@@ -11,8 +11,8 @@
 //               (ORG#<company>#SETTINGS / LEARNING_MODEL, core-host/company-learning-model.ts, set by its owners or admins from the Claude models the gateway offers it), else the install's
 //               (ROVARA_CORE_LEARNING_MODEL: the stack parameter CoreLearningModel, `agentx config set coreEngine.learningModel`), else CORE_LEARNING_MODEL_DEFAULT (Claude Haiku 5.5). A company
 //               that is not offered the model by its selected source gets the gateway's own pause (the Lessons tab and Home say why); nothing is spent.
-//   THE SOURCE  A company whose AI is its own OpenAI key (the saved choice the gateway holds, `context.source`: company-learning-source.ts) learns on the gateway's OpenAI learning path, on gpt-5 (the reflector)
-//               and gpt-5-mini (the judges), never on a Claude model; the token's `mdl` names that one model, as on the Anthropic path. A source with no learning path (own Bedrock, OpenRouter, an own
+//   THE SOURCE  A company whose AI is its own OpenAI key (the saved choice the gateway holds, `context.source`: company-learning-source.ts) learns on the gateway's OpenAI learning path, on gpt-6.2-sol (the reflector)
+//               and gpt-6.1-terra (the judges), never on a Claude model; the token's `mdl` names that one model, as on the Anthropic path. A source with no learning path (own Bedrock, OpenRouter, an own
 //               endpoint, an unreadable record) pauses as `no_provider` and nothing is sent. No source reader (an install without company records): the Anthropic path, as before.
 //   FAIL CLOSED No gateway settings, no task-token signer or issuer, a SET install learning model that is not a Claude engine name (the route is Anthropic Messages; never a fall back to another
 //               model), a company id that is not well formed, a call with no project or a project name that is not one, a call for another company, a company setting that cannot be read or is

@@ -14,7 +14,7 @@ import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { StaticInstallRegistry } from "../../packages/model-gateway/src/installs.js";
 import {
   AGENT_MODELS_DISABLED_DEFAULT, ANTHROPIC_KEY_AGENT_MODELS, answerOfferedModels, createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_MAX, OFFERED_MODELS_PER_MINUTE,
-  OFFERED_SWITCHED_OFF, OPENAI_KEY_AGENT_MODELS, offeredModelsFor, parseDisabledAgentModels, SERVICE_TOKEN_AUDIENCE, SERVICE_TOKEN_KIND, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE, type OfferedModelsHandlerOptions,
+  OFFERED_SWITCHED_OFF, OPENAI_KEY_AGENT_MODELS, OPENAI_KEY_RETIRING_MODELS, openAiKeySeeds, offeredModelsFor, parseDisabledAgentModels, SERVICE_TOKEN_AUDIENCE, SERVICE_TOKEN_KIND, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE, type OfferedModelsHandlerOptions,
 } from "../../packages/model-gateway/src/offered-models.js";
 import { OFFERED_BODY_MAX_BYTES } from "../../packages/model-gateway/src/offered-models.js";
 import { OPENROUTER_TESTED_MODELS } from "../../packages/model-gateway/src/openrouter-policy.js";
@@ -365,16 +365,29 @@ describe("gateway process: two companies, one server", () => {
       expect(answer.statusCode).toBe(status);
       const off = OFFERED_SWITCHED_OFF as { code: string; message: string };
       if (status === 403) expect(JSON.parse(answer.text())).toEqual({ error: { type: off.code, message: off.message } });
-      else expect(names(JSON.parse(answer.text()))).toEqual([...OPENAI_KEY_AGENT_MODELS]);
+      else expect(names(JSON.parse(answer.text()))).toEqual([...openAiKeySeeds()]);
     }
   });
-  it("an OpenAI-key company is never offered a Responses-API-only model (gpt-5-codex answers 404 on Chat Completions), and the first name is the source's default", () => {
-    expect([...OPENAI_KEY_AGENT_MODELS]).toEqual(["gpt-5", "gpt-5-mini"]);
-    for (const responsesOnly of ["gpt-5-codex"]) {
-      expect(OPENAI_KEY_AGENT_MODELS).not.toContain(responsesOnly);
-      const offered = offeredModelsFor("openai_key", undefined, new Set());
-      expect(offered.ok && offered.models).toEqual(["gpt-5", "gpt-5-mini"]);
-    }
+  it("an OpenAI-key company is never offered a model the gateway cannot reach (gpt-5-codex is gone), and the first name is the source's default", () => {
+    expect([...OPENAI_KEY_AGENT_MODELS]).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    expect(OPENAI_KEY_AGENT_MODELS).not.toContain("gpt-5-codex");
+    // After the retiring models' date the list is exactly the seeds; the default (first) is gpt-6.2-sol at any time.
+    expect(openAiKeySeeds(Date.parse("2026-12-11T00:00:00Z"))).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    expect(openAiKeySeeds(Date.parse("2026-12-06T12:00:00Z"))[0]).toBe("gpt-6.2-sol");
+  });
+  it("gpt-5 and gpt-5-mini are offered after the seeds, never as the default, only until OpenAI shuts them down (2026-12-11), so a company set to one keeps working until then", () => {
+    expect([...OPENAI_KEY_RETIRING_MODELS]).toEqual(["gpt-5", "gpt-5-mini"]);
+    expect(openAiKeySeeds(Date.parse("2026-12-10T23:59:59Z"))).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-5", "gpt-5-mini"]);
+    expect(openAiKeySeeds(Date.parse("2026-12-11T00:00:00Z"))).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.parse("2026-12-06T12:00:00Z"));
+      const before = offeredModelsFor("openai_key", undefined, new Set());
+      expect(before.ok && before.models).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-5", "gpt-5-mini"]);
+      vi.setSystemTime(Date.parse("2026-12-12T12:00:00Z"));
+      const after = offeredModelsFor("openai_key", undefined, new Set());
+      expect(after.ok && after.models).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    } finally { vi.useRealTimers(); }
   });
   it("R-1: deployed no-choice companies keep connected own keys; unconnected companies get Rovara models", async () => {
     const cidC = `org_${"c".repeat(20)}`;

@@ -14,6 +14,7 @@
 //   - the hold is the draft AND Rovara's merge press: neither merges while the question is open (a person who marks the draft ready on the code host is noted; the press still refuses).
 //
 // The record lives beside the task (`SCOPE_QUESTION`), not in the workflow's strict `flow` record. This module is the Code API Cloud shows on the web and in Slack: `scopeQuestionOf`, `answerScopeQuestion`, `retryScopeChecks`.
+import { resetReviewerCallsOnRetry } from "./tier-review-budget.js";
 import { createHash } from "node:crypto";
 import { approvalProofKey, change, when, type ApprovalProof, type ApprovalRequest, type Approvers, type FlowTier, type TransactItem, type WorkflowFlow, type WorkflowSnapshot } from "@agentx/contracts";
 import { TIER_QUESTIONS } from "../decisions/tier-reviewer.js";
@@ -353,7 +354,7 @@ export async function answerScopeQuestion(deps: TaskFlowDeps & { approvers: Appr
  * of the current head that did not run are cleared, so the next pass asks again. Refused when any review of the head found something that must be fixed: that is not an outage, and a re-run must not wash it out.
  * A raise by a reviewer's answer (a yes) or by the change itself is never taken off.
  */
-export async function retryScopeChecks(deps: Pick<TaskFlowDeps, "store" | "now">, taskId: string): Promise<"retrying" | "nothing_to_retry" | "refused_must_fix"> {
+export async function retryScopeChecks(deps: Pick<TaskFlowDeps, "store" | "now"> & Partial<Pick<TaskFlowDeps, "companyId" | "audit">>, taskId: string, by?: string): Promise<"retrying" | "nothing_to_retry" | "refused_must_fix"> {
   const task = await readTask(deps, taskId);
   const flow = task?.workflow?.flow;
   const tier = flow?.tier;
@@ -373,5 +374,8 @@ export async function retryScopeChecks(deps: Pick<TaskFlowDeps, "store" | "now">
   };
   const written = await deps.store.update({ key: taskKey(taskId), ops: [change.set(["workflow", "flow"], JSON.parse(JSON.stringify(next)) as never)], condition: when.and(when.notExists("closedAt"), flowIs(flow)) })
     .then((result) => result.applied).catch(() => false);
+  // A person's Retry is also the answer to the task's reviewer-call cap (`tier-review-budget.ts`): it starts the count again, once for this press and audited, so the reviews it clears can run. Only with an audit sink: an
+  // unaudited reset never happens.
+  if (written) await resetReviewerCallsOnRetry(deps, task.companyId, taskId, by);
   return written ? "retrying" : "nothing_to_retry";
 }

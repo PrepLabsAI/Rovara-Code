@@ -32,11 +32,11 @@ export function defaultAppName(input: { owner: string; env: string }): string {
 export const DEFAULT_ORCHESTRATOR_MODEL = DEFAULT_BEDROCK_MODELS.orchestrator;
 export const DEFAULT_CLASSIFIER_MODEL = DEFAULT_BEDROCK_MODELS.classifier;
 export const DEFAULT_WORKER_MODEL = DEFAULT_BEDROCK_MODELS.worker;
-const GLM = "zai.glm-4.7";
+const GLM = "zai.glm-5";
 const HAIKU = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
 
 export const GLM_NOTE =
-  "GLM 4.7 costs about $0.007 a turn against Claude Sonnet 4.6's $0.025, and passed as many evaluation cases (58 of 65), but it refused correctly in only 6 of 7 cases that needed a refusal (Sonnet 4.6: 7 of 7).";
+  "GLM 5 costs about $0.009 a turn against Claude Sonnet 4.6's $0.025. It has not been through the 65-case evaluation: its predecessor GLM 4.7 (now Legacy on Bedrock) passed 58 of 65 and refused correctly in only 6 of 7 cases that needed a refusal (Sonnet 4.6: 7 of 7), so check refusals on your own work before relying on it.";
 export const HAIKU_NOTE =
   "Claude Haiku 4.5 needs Anthropic model access in this account: a one-time use-case form in the Bedrock console. The prerequisite check below tests it.";
 const NO_ALERTS_NOTE = "No alert address: nobody is told when AgentX fails until you add one (agentx config set alerts.address, phase 15e).";
@@ -142,7 +142,7 @@ type SettingsValues = Readonly<Record<string, string>>;
 /** Recommended core agent model name (gateway model name) for the chosen worker provider. */
 export function defaultCoreAgentModel(models: InitAnswers["models"]): string {
   const provider = models.providers?.worker ?? "amazon-bedrock";
-  if (provider === "openai") return "gpt-5";
+  if (provider === "openai") return "gpt-6.2-sol";
   if (provider === "openrouter") return models.worker;
   return "claude-sonnet-4-6";
 }

@@ -1,5 +1,5 @@
 // A company's saved step model that its sources no longer offer (for example an OpenAI model the gateway stopped offering) must not keep failing every step. The saved setting is never rewritten:
-// it is read through this view, which leaves the model out, so the step runs on the source's default (the install default as the company can run it: the gateway's first offered model, `gpt-5` on an OpenAI key)
+// it is read through this view, which leaves the model out, so the step runs on the source's default (the install default as the company can run it: the gateway's first offered model, `gpt-6.2-sol` on an OpenAI key)
 // and says so with the contract's own fallback note (`effective.fallback`: wanted, used, DEFAULT_MODEL_UNAVAILABLE) that the models screen shows. A LOCKED setting is a company rule and stays as it is (it refuses).
 import { agentModelName, type ModelFallback, type ModelIdentifier, type StageId } from "@agentx/contracts";
 

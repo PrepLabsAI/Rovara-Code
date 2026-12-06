@@ -26,6 +26,7 @@ export type CompanyEngineModelBody = z.infer<typeof CompanyEngineModelBodySchema
  *   defaultNotOffered  only then: the install default the sources cannot run, which `model` replaces (the page says "Rovara is using <model> because your sources can't run <default>");
  *   offered    the model ids the gateway offers THIS company now, in the gateway's order;
  *   displayNames  Code API 1.31: the name people read for every id above (`model`, `defaultNotOffered`, `offered`, `preselect`), by id; the id stays the key;
+ *   modelNote  only when the company's own model is a retired one the gateway no longer offers: the words that name the replacement;
  *   preselect  what a picker preselects: `model` when it is offered, else the BEST offered model, which is the gateway's first (the gateway lists its preferred model first).
  */
 export const CompanyEngineModelViewSchema = z.object({
@@ -35,6 +36,8 @@ export const CompanyEngineModelViewSchema = z.object({
   offered: z.array(z.string().regex(AGENT_MODEL_NAME)).min(1),
   preselect: z.string().regex(AGENT_MODEL_NAME),
   displayNames: z.record(z.string().regex(AGENT_MODEL_NAME), ModelDisplayNameSchema).optional(),
+  /** Only when the company's own `model` is one its maker has retired (gateway-client retired-models.ts) and the gateway no longer offers: what happened and the one switch to make ("gpt-5 was shut down by its maker on 11 December 2026. Switch to gpt-6.2-sol in ..."). */
+  modelNote: z.string().min(1).max(400).optional(),
 }).strict();
 export type CompanyEngineModelView = z.infer<typeof CompanyEngineModelViewSchema>;
 

@@ -28,12 +28,12 @@ export const SETTINGS_FIELD = {
 } as const;
 export type SettingsFieldName = (typeof SETTINGS_FIELD)[keyof typeof SETTINGS_FIELD];
 
-const GLM = "zai.glm-4.7";
+const GLM = "zai.glm-5";
 const DEFAULT = DEFAULT_BEDROCK_MODELS;
 
 export const ORCHESTRATOR_MODEL_CHOICES: ReadonlyArray<{ value: string; label: string }> = [
   { value: DEFAULT.orchestrator, label: `Claude Sonnet 4.6 (recommended; ${modelPriceLabel("orchestrator", DEFAULT.orchestrator)})` },
-  { value: GLM, label: `GLM 4.7 (lower cost; ${modelPriceLabel("orchestrator", GLM)})` },
+  { value: GLM, label: `GLM 5 (lower cost; ${modelPriceLabel("orchestrator", GLM)})` },
 ];
 export const CLASSIFIER_MODEL_CHOICES: ReadonlyArray<{ value: string; label: string }> = [
   { value: DEFAULT.classifier, label: `Claude Haiku 4.5 (recommended; ${modelPriceLabel("classifier", DEFAULT.classifier)}; needs a one-time Anthropic form in Bedrock)` },

@@ -281,3 +281,22 @@ describe("a review recorded by a build without the gate keeps the meaning it had
     expect(lines).toContain("Problem: Wrong file");
   });
 });
+
+describe("the gate and the scaled security review compose through findingBlocks", () => {
+  it("an unrated checker's finding labelled robustness that names a security class is a note, not a block; the same finding from a full checker blocks", () => {
+    const mislabelled = { text: "SQL injection: the search term is pasted into the query", origin: "INTRODUCED", severity: "HIGH", kind: "robustness", file: "src/search.ts", line: 9 };
+    // findingBlocks alone (the scaled security review's rule) reads it as security, so by its own words it would block.
+    expect(findingBlocks(mislabelled, "SECURITY")).toBe(true);
+    const unrated = report("SECURITY", UNKNOWN, { findings: [mislabelled] });
+    expect(blockingFindings(unrated)).toEqual([]);
+    expect(reviewCleared(unrated, undefined)).toBe(true);
+    expect(reviewFindingBlocks(mislabelled, unrated)).toBe(false);
+    expect(reviewNoteFindings(unrated).map((finding) => finding.text)).toEqual([mislabelled.text]);
+    const full = report("SECURITY", OPUS, { findings: [mislabelled] });
+    expect(blockingFindings(full)).toHaveLength(1);
+    expect(reviewCleared(full, undefined)).toBe(false);
+    // A plain robustness finding blocks for no one: the scaled review's rule still holds under the gate.
+    const robustness = { text: "The retry loop has no upper bound", origin: "INTRODUCED", severity: "MEDIUM", kind: "robustness" };
+    expect(blockingFindings(report("SECURITY", OPUS, { status: "PASS", findings: [robustness] }))).toEqual([]);
+  });
+});

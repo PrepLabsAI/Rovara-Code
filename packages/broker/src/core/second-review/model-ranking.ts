@@ -21,15 +21,15 @@ export function distinct(models: readonly ModelIdentifier[]): ModelIdentifier[] 
  * How strong a model is taken to be, for choosing a critic on purpose (never by the order a catalog lists its models). Strongest tier first; a model is in the first tier whose pattern its
  * canonical name matches, and a model no tier names is last. The one place this order lives: change it here.
  *
- * Hand-made until the replay eval ranks models; no vendor is ranked above another. So the top tier is ONE "frontier" tier (Fable, Opus, GPT-5 that is not a mini or nano, Gemini Pro) with no order
+ * Hand-made until the replay eval ranks models; no vendor is ranked above another. So the top tier is ONE "frontier" tier (Fable, Opus, GPT-5 that is not a mini or nano, GPT-6 Sol and Astra, Gemini Pro) with no order
  * inside it by vendor or by name; below it Sonnet, then the small models (Haiku, mini, nano, flash), then models no tier names. Among frontier models a stage prefers (1) a different company from the
  * step it checks, then (2) the cheaper model by the catalog's list price (a model with no price counts as the middle price of the frontier models that have one, see `neutralCost`), then
  * (3) the newer version. Sonnet and below keep "newer version first".
  */
 export const CRITIC_CAPABILITY_TIERS: ReadonlyArray<RegExp> = [
-  /(^|-)fable(-|$)|(^|-)opus(-|$)|^gpt-5(?!.*(mini|nano))|(^|-)gemini-.*pro/u,
+  /(^|-)fable(-|$)|(^|-)opus(-|$)|^gpt-5(?!.*(mini|nano))|^gpt-6(?:[.-]\d+)?-(?:sol|astra)$|(^|-)gemini-.*pro/u,
   /(^|-)sonnet(-|$)/u,
-  /(^|-)(haiku|mini|nano|flash)(-|$)/u,
+  /(^|-)(haiku|mini|nano|flash|terra|luna)(-|$)/u,
 ];
 /** The frontier tier: the one whose models are ordered by company, then cost, then version. */
 const FRONTIER_TIER = 0;
