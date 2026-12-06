@@ -2394,7 +2394,7 @@ export function workflowSendBackOffered(workflow: {
   stage: string; state: string; blockReason?: string | undefined; pullRequests?: readonly unknown[] | undefined;
   checkPolicy?: WorkflowCheckPolicy | undefined;
   candidate?: { digest?: string } | undefined;
-  reviews?: ReadonlyArray<{ candidateDigest?: string; role?: string; provider?: string; version?: string; status?: string; recordedAt?: string; findings?: ReadonlyArray<{ text?: string; file?: string | undefined; line?: number | undefined; origin?: string; advisory?: boolean | undefined; blocking?: boolean | undefined; severity?: string | undefined } | string> | undefined }> | undefined;
+  reviews?: ReadonlyArray<{ candidateDigest?: string; role?: string; provider?: string; version?: string; status?: string; reviewGate?: string | undefined; findings?: ReadonlyArray<{ text?: string; file?: string | undefined; line?: number | undefined; origin?: string; advisory?: boolean | undefined; blocking?: boolean | undefined; severity?: string | undefined } | string> | undefined }> | undefined;
   acceptedFindings?: ReadonlyArray<{ candidateDigest: string; role: string; fingerprint: string }> | undefined;
   verification?: { candidateDigest?: string; results?: ReadonlyArray<{ status: string; broken?: boolean | undefined; programNotFound?: boolean | undefined; alreadyFailing?: boolean | undefined }> | undefined } | undefined;
   e2e?: { required?: boolean | undefined; currentRoundId?: string | undefined; currentGroupRunIds?: readonly string[] | undefined;

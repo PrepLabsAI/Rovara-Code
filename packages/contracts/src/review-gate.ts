@@ -45,28 +45,20 @@ export function reviewGateLine(gate: ReviewGate, model: ModelIdentifier): string
 }
 
 /**
- * The gate applies only to reviews recorded at or after this instant (the report's own `recordedAt`). A review recorded before it was made by a build that had no gate: it keeps the blocking meaning it had
- * when it was recorded, so a task that already finished, or is waiting on a decision, never changes outcome or wording when this build is deployed. Set no earlier than this build reaches production; a
- * later value only delays the gate (a weak review keeps blocking, as before), an earlier one could flip a review an older build recorded.
+ * The marker a gate-aware broker writes on every review report it records (`WorkflowReviewReport.reviewGate`). Only a marked report is gated: a report recorded by a build without the gate carries no marker and keeps the
+ * blocking meaning it had, so deploying this build never changes the outcome or wording of a task that already finished or is waiting on a decision. The broker writes it itself; a worker's own value is dropped.
  */
-export const GATE_APPLIES_FROM = "2026-12-08T00:00:00.000Z";
-const GATE_APPLIES_FROM_MS = Date.parse(GATE_APPLIES_FROM);
-
-/** Whether a review recorded at `recordedAt` falls under the gate: only one recorded at or after `GATE_APPLIES_FROM`. A missing or unreadable time is an older report and is not gated. */
-export function gateAppliesToReviewAt(recordedAt: unknown): boolean {
-  const at = typeof recordedAt === "string" ? Date.parse(recordedAt) : Number.NaN;
-  return Number.isFinite(at) && at >= GATE_APPLIES_FROM_MS;
-}
+export const REVIEW_GATE_MARKER = "v1" as const;
 
 /**
  * The gate a review report is under: set when the report's model (its `provider` and `version`) is not rated "full" for the review's job, else undefined. Only a review that gave an answer (PASS or FINDINGS) is
- * gated: one that could not finish blocks as it always did, and is not shown as a weak gate. A review recorded before `GATE_APPLIES_FROM` is not gated (it keeps its original blocking meaning). Anything that is not a
- * readable report is not gated. Read each time, from the report as stored, never stored itself.
+ * gated: one that could not finish blocks as it always did, and is not shown as a weak gate. A report without `REVIEW_GATE_MARKER` (recorded by a build without the gate) is not gated: it keeps its original
+ * blocking meaning. Anything that is not a readable report is not gated. Read each time, from the report as stored, never stored itself.
  */
-export function reviewGateOfReport(report: { role?: unknown; provider?: unknown; version?: unknown; status?: unknown; recordedAt?: unknown }): ReviewGate | undefined {
-  const { role, provider, version, status, recordedAt } = report;
+export function reviewGateOfReport(report: { role?: unknown; provider?: unknown; version?: unknown; status?: unknown; reviewGate?: unknown }): ReviewGate | undefined {
+  const { role, provider, version, status, reviewGate } = report;
   if ((role !== "CRITIC" && role !== "SECURITY") || typeof provider !== "string" || typeof version !== "string" || (status !== "PASS" && status !== "FINDINGS")) return undefined;
-  if (!gateAppliesToReviewAt(recordedAt)) return undefined;
+  if (reviewGate !== REVIEW_GATE_MARKER) return undefined;
   return reviewGateFor({ provider, modelId: version }, GATE_JOB_OF_ROLE[role]);
 }
 

@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  GATE_APPLIES_FROM, GATE_RATINGS_AS_OF, GATE_RATINGS_STATUS, WorkflowReviewReportSchema, WorkflowSnapshotSchema, blockingFindings, createCandidateManifest, createWorkflowSnapshot, findingBlocks, gateRatingFor, reviewCleared, reviewFindingBlocks, reviewGateFor,
+  REVIEW_GATE_MARKER, GATE_RATINGS_AS_OF, GATE_RATINGS_STATUS, WorkflowReviewReportSchema, WorkflowSnapshotSchema, blockingFindings, createCandidateManifest, createWorkflowSnapshot, findingBlocks, gateRatingFor, reviewCleared, reviewFindingBlocks, reviewGateFor,
   gatedPlanCheck, reviewGateLine, reviewGateOfReport, reviewNoteFindings, submitWorkflowReview, ungatedBlockingFindings, workflowSendBackOffered, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { recordReviewed } from "../../packages/broker/src/core/build-step/results.js";
@@ -17,9 +17,7 @@ import type { OperationRecord } from "../../packages/broker/src/core/task-flow/r
 import { createHarness, type Harness } from "../support/task-flow-harness.js";
 import { COMPANY, plain } from "../support/second-review-world.js";
 
-// After `GATE_APPLIES_FROM`: the gate applies only to reviews recorded from then on.
-const NOW = "2026-12-08T10:00:00.000Z";
-const BEFORE_GATE = "2026-12-05T10:00:00.000Z";
+const NOW = "2026-12-06T10:00:00.000Z";
 const taskId = "5a1f2c3b-4a59-4687-8695-a4b3c2d1e0f1";
 const workspaceId = "0f1d2c3b-4a59-4687-8695-a4b3c2d1e0f9";
 const code = createCandidateManifest([{ repositoryId: "demo", commitSha: "1".repeat(40), treeSha: "1".repeat(40), baseCommitSha: "e".repeat(40) }]);
@@ -49,7 +47,7 @@ describe("the ratings are data read by one function", () => {
     expect(reviewGateFor(OPUS, "security_review")).toBeUndefined();
     expect(reviewGateFor(GLM, "security_review")).toEqual({ job: "security_review", rating: "notes only" });
     expect(reviewGateFor(UNKNOWN, "code_review")).toEqual({ job: "code_review", rating: "unrated" });
-    const report = (over: Record<string, unknown>) => ({ role: "SECURITY", provider: GLM.provider, version: GLM.modelId, status: "FINDINGS", recordedAt: NOW, ...over });
+    const report = (over: Record<string, unknown>) => ({ role: "SECURITY", provider: GLM.provider, version: GLM.modelId, status: "FINDINGS", reviewGate: REVIEW_GATE_MARKER, ...over });
     expect(reviewGateOfReport(report({}))).toEqual({ job: "security_review", rating: "notes only" });
     expect(reviewGateOfReport(report({ role: "CRITIC", provider: UNKNOWN.provider, version: UNKNOWN.modelId, status: "PASS" }))).toEqual({ job: "code_review", rating: "unrated" });
     expect(reviewGateOfReport(report({ status: "UNKNOWN" }))).toBeUndefined();
@@ -86,7 +84,7 @@ describe("the models the pilot and the owner run on keep blocking; weak open mod
 });
 
 const report = (role: "CRITIC" | "SECURITY", model: { provider: string; modelId: string }, over: Record<string, unknown> = {}) => WorkflowReviewReportSchema.parse({
-  operationId: randomUUID(), candidateDigest: code.digest, role, provider: model.provider, version: model.modelId, status: "FINDINGS", findings: [FINDING], readOnly: true, recordedAt: NOW, ...over,
+  operationId: randomUUID(), candidateDigest: code.digest, role, provider: model.provider, version: model.modelId, status: "FINDINGS", findings: [FINDING], readOnly: true, recordedAt: NOW, reviewGate: REVIEW_GATE_MARKER, ...over,
 });
 
 describe("an unrated checker cannot block; a full checker can", () => {
@@ -163,8 +161,9 @@ describe("the broker records the model and the rating on the task", () => {
     const security = workflow.reviews!.find((review) => review.role === "SECURITY")!;
     expect(security).toMatchObject({ provider: GLM.provider, version: GLM.modelId, status: "FINDINGS" });
     expect(security.findings).toHaveLength(1);
-    // Nothing new is stored: the record holds exactly the keys a build before this one reads (a strict reader would reject any other).
-    expect(Object.keys(security).sort()).toEqual(["candidateDigest", "findings", "operationId", "provider", "readOnly", "recordedAt", "role", "status", "version"]);
+    // The one new key is the broker's marker that the review was recorded under the gate; the rating itself is never stored.
+    expect(Object.keys(security).sort()).toEqual(["candidateDigest", "findings", "operationId", "provider", "readOnly", "recordedAt", "reviewGate", "role", "status", "version"]);
+    expect(security.reviewGate).toBe(REVIEW_GATE_MARKER);
     expect(reviewGateOfReport(security)).toEqual({ job: "security_review", rating: "notes only" });
     expect(reviewGateOfReport(workflow.reviews!.find((review) => review.role === "CRITIC")!)).toBeUndefined();
     expect(reviewGateLines(workflow)).toEqual([GLM_SECURITY_LINE]);
@@ -183,6 +182,8 @@ describe("the broker records the model and the rating on the task", () => {
   it("a worker cannot award itself a gate or remove one: the rating is the table's, read from the model the report names", async () => {
     const h = await seeded();
     const workflow = await ends(h, [raw("CRITIC", UNKNOWN, { status: "FINDINGS", findings: [{ ...FINDING, text: "A bug" }], gate: undefined }), raw("SECURITY", OPUS, { gate: { job: "security_review", rating: "unrated" } })]);
+    // A worker's own marker is dropped and replaced by the broker's: every report this broker records is marked, whatever the worker sent.
+    expect(workflow.reviews!.every((review) => review.reviewGate === REVIEW_GATE_MARKER)).toBe(true);
     const [critic, security] = [workflow.reviews!.find((review) => review.role === "CRITIC")!, workflow.reviews!.find((review) => review.role === "SECURITY")!];
     expect(reviewGateOfReport(critic)).toEqual({ job: "code_review", rating: "unrated" });
     expect(reviewGateOfReport(security)).toBeUndefined();
@@ -236,17 +237,17 @@ describe("the task page and the checks view say it", () => {
   });
 });
 
-describe("a review recorded before the gate keeps the meaning it had (deploying this build never flips a finished or waiting task)", () => {
-  const old = (role: "CRITIC" | "SECURITY", model: { provider: string; modelId: string }, over: Record<string, unknown> = {}) => report(role, model, { recordedAt: BEFORE_GATE, ...over });
+describe("a review recorded by a build without the gate keeps the meaning it had (deploying this build never flips a finished or waiting task)", () => {
+  const old = (role: "CRITIC" | "SECURITY", model: { provider: string; modelId: string }, over: Record<string, unknown> = {}) => report(role, model, { reviewGate: undefined, ...over });
 
-  it("the cut-over is a fixed instant; a review recorded at it or after is gated, one before it, or with no readable time, is not", () => {
-    expect(Date.parse(GATE_APPLIES_FROM)).toBeLessThanOrEqual(Date.parse(NOW));
+  it("only a report carrying the broker's marker is gated; one without it, or with any other value, is not, and an old stored report still parses", () => {
     const raw = { role: "SECURITY", provider: GLM.provider, version: GLM.modelId, status: "FINDINGS" };
-    expect(reviewGateOfReport({ ...raw, recordedAt: GATE_APPLIES_FROM })).toEqual({ job: "security_review", rating: "notes only" });
-    expect(reviewGateOfReport({ ...raw, recordedAt: new Date(Date.parse(GATE_APPLIES_FROM) - 1).toISOString() })).toBeUndefined();
-    expect(reviewGateOfReport({ ...raw, recordedAt: BEFORE_GATE })).toBeUndefined();
+    expect(reviewGateOfReport({ ...raw, reviewGate: REVIEW_GATE_MARKER })).toEqual({ job: "security_review", rating: "notes only" });
     expect(reviewGateOfReport(raw)).toBeUndefined();
-    expect(reviewGateOfReport({ ...raw, recordedAt: "not a time" })).toBeUndefined();
+    expect(reviewGateOfReport({ ...raw, reviewGate: "v2" })).toBeUndefined();
+    expect(reviewGateOfReport({ ...raw, reviewGate: true })).toBeUndefined();
+    expect(old("SECURITY", GLM).reviewGate).toBeUndefined();
+    expect(() => report("SECURITY", GLM, { reviewGate: "v2" })).toThrow();
   });
 
   it("an older weak review still blocks, is not cleared, lists its finding as a finding, and still offers the send-back", () => {

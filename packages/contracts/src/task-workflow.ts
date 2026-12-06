@@ -354,6 +354,11 @@ export const WorkflowReviewReportSchema = z.object({
   earlier: z.array(z.object({ n: z.number().int().min(1).max(20), status: z.enum(["fixed", "not_fixed"]), evidence: z.string().trim().min(1).max(300) }).strict()).max(20).optional(),
   /** The reviewer's model call failed and the review has no answer: why, as a fixed sentence (see `WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN`). The model that failed is this report's provider and version. Optional, so reports stored before it parse. */
   modelFailure: z.string().max(300).regex(WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN).optional(),
+  /**
+   * No silent weak gate: written by a gate-aware broker on every report it records (`REVIEW_GATE_MARKER`, review-gate.ts), never by a worker. Only a marked report is gated (a model not rated "full" for the job gives notes
+   * only); a report without it was recorded by a build without the gate and keeps its original blocking meaning. Optional, so every report stored before it parses.
+   */
+  reviewGate: z.literal("v1").optional(),
 }).strict().superRefine((report, context) => {
   if (report.risk !== undefined && report.role !== "CRITIC") context.addIssue({ code: "custom", path: ["risk"], message: "only the code review states a risk level" });
   const introduced = report.findings.some((finding) => findingBlocks(finding, report.role));
@@ -423,7 +428,7 @@ export function ungatedBlockingFindings(report: WorkflowReviewReport, accepted?:
 }
 
 /** Whether one finding of `report` blocks: it does by `findingBlocks`, unless the report's model is not rated "full" for its job, when nothing in it blocks. */
-export function reviewFindingBlocks(finding: Parameters<typeof findingBlocks>[0], report: { role?: string | undefined; provider?: string | undefined; version?: string | undefined; status?: string | undefined; recordedAt?: string | undefined }): boolean {
+export function reviewFindingBlocks(finding: Parameters<typeof findingBlocks>[0], report: { role?: string | undefined; provider?: string | undefined; version?: string | undefined; status?: string | undefined; reviewGate?: string | undefined }): boolean {
   return reviewGateOfReport(report) === undefined && findingBlocks(finding, report.role);
 }
 
@@ -431,7 +436,7 @@ export function reviewFindingBlocks(finding: Parameters<typeof findingBlocks>[0]
  * The findings of `report` shown as notes: those the reviewer marked not blocking and `findingBlocks` lets be notes; for a review by a model that is not rated "full" for its job, also every finding that would have
  * blocked. A pre-existing or advisory remark is not a note here, as before.
  */
-export function reviewNoteFindings(report: Pick<WorkflowReviewReport, "role" | "findings" | "provider" | "version" | "status" | "recordedAt">): WorkflowReviewFinding[] {
+export function reviewNoteFindings(report: Pick<WorkflowReviewReport, "role" | "findings" | "provider" | "version" | "status" | "reviewGate">): WorkflowReviewFinding[] {
   const gated = reviewGateOfReport(report) !== undefined;
   return report.findings.filter((finding) => !gated ? finding.blocking === false && !findingBlocks(finding, report.role) : finding.blocking === false || findingBlocks(finding, report.role));
 }
