@@ -5,6 +5,10 @@
 //     `function_call` and `function_call_output` for tool_use and tool_result), `tools`, `tool_choice`, `max_output_tokens`. Anything with no
 //     faithful form (images, documents, thinking, server tools, strict tools, structured output, top_k, stop sequences) is refused as a
 //     whole (free, before any hold), never guessed in part. `store: false`: OpenAI keeps nothing of the company's conversation;
+//   - carries the model's reasoning across tool turns (OpenAI, function-calling guide: "any reasoning items returned in model responses with tool calls must also be passed back with
+//     tool call outputs"; with `store: false` that means the item's `encrypted_content`). A reasoning item that comes back with its encrypted content becomes an Anthropic
+//     `redacted_thinking` block whose `data` is the item exactly as OpenAI sent it (JSON); a `redacted_thinking` block in the history goes back as that same item, untouched (never
+//     decoded, trimmed or rebuilt, and never logged), in the same place among the assistant turn's items. A reasoning item without encrypted content cannot be replayed statelessly and is dropped;
 //   - translates the streamed (or whole) answer back into Anthropic SSE (or an Anthropic message) with the usage in Anthropic's fields, so
 //     the money core's UsageCollector reads it as it reads the chat path's: the same counts (input minus cached, output, cached as cache reads);
 //   - is total over untrusted data: a malformed, failed or incomplete answer throws (the call is then a broken stream: charged at its hold).
@@ -58,6 +62,11 @@ export function textOf(value: unknown): string | undefined {
 }
 
 const KEYS_TEXT = ["type", "text", "cache_control"];
+const KEYS_REDACTED = ["type", "data", "cache_control"];
+/** The fields of an OpenAI reasoning item (the Responses reference's Reasoning object); anything else in a carried item is not one OpenAI sent. */
+const KEYS_REASONING_ITEM = ["type", "id", "summary", "content", "encrypted_content", "status"];
+/** The most bytes one carried reasoning item may take (its encrypted content is bounded by the model's output; this is the stream's per-event bound). */
+const MAX_REASONING_ITEM_BYTES = 4 * 1024 * 1024;
 const KEYS_USE = ["type", "id", "name", "input", "cache_control"];
 const KEYS_RESULT = ["type", "tool_use_id", "content", "is_error", "cache_control"];
 const hasOnly = (b: Json, keys: string[]) => Object.keys(b).every((k) => keys.includes(k));
@@ -74,15 +83,41 @@ function toolResultItem(b: Json): Json | undefined {
   return { type: "function_call_output", call_id: b.tool_use_id, output: b.is_error === true ? `Error: ${content}` : content };
 }
 
+/**
+ * An OpenAI reasoning item that can be replayed with `store: false`: type `reasoning`, a string id, non-empty encrypted content, only the fields OpenAI defines. undefined: not one.
+ */
+export function replayableReasoning(value: unknown): Json | undefined {
+  const item = record(value);
+  if (item === undefined || item.type !== "reasoning" || !text(item.id) || item.id === "" || !text(item.encrypted_content) || item.encrypted_content === "") return undefined;
+  if ((item.summary !== undefined && !Array.isArray(item.summary)) || (item.content !== undefined && item.content !== null && !Array.isArray(item.content))) return undefined;
+  return hasOnly(item, KEYS_REASONING_ITEM) ? item : undefined;
+}
+/** A reasoning item OpenAI sent, as the Anthropic block that carries it (its JSON, untouched, in `data`). undefined: no encrypted content (not replayable statelessly), so dropped. */
+export function carriedReasoningBlock(value: unknown): Json | undefined {
+  const item = replayableReasoning(value);
+  if (item === undefined) return undefined;
+  const data = JSON.stringify(item);
+  return Buffer.byteLength(data, "utf8") > MAX_REASONING_ITEM_BYTES ? undefined : { type: "redacted_thinking", data };
+}
+/** A `redacted_thinking` block of the history back as the reasoning item it carries (parsed, checked, never changed). undefined: not a block this gateway made. */
+function reasoningItemOf(b: Json): Json | undefined {
+  if (!text(b.data) || b.data === "" || !hasOnly(b, KEYS_REDACTED) || Buffer.byteLength(b.data, "utf8") > MAX_REASONING_ITEM_BYTES) return undefined;
+  try { return replayableReasoning(JSON.parse(b.data) as unknown); } catch { return undefined; }
+}
+
 type Block = { text: string } | { item: Json };
-/** One content block of a message: its text, or the Responses item for a tool_use (assistant) or tool_result (user). undefined: no faithful form (images, documents, thinking, server tool blocks, anything unknown). */
+/**
+ * One content block of a message: its text, or the Responses item for a tool_use or carried reasoning (assistant) or tool_result (user). undefined: no faithful form (images, documents,
+ * readable thinking, server tool blocks, a `redacted_thinking` this gateway did not make, anything unknown).
+ */
 function blockOf(role: string, b: Json): Block | undefined {
   if (b.type === "text" && text(b.text) && hasOnly(b, KEYS_TEXT)) return { text: b.text };
-  const item = role === "assistant" && b.type === "tool_use" ? toolUseItem(b) : role === "user" && b.type === "tool_result" ? toolResultItem(b) : undefined;
+  const assistantItem = (): Json | undefined => b.type === "tool_use" ? toolUseItem(b) : b.type === "redacted_thinking" ? reasoningItemOf(b) : undefined;
+  const item = role === "assistant" ? assistantItem() : role === "user" && b.type === "tool_result" ? toolResultItem(b) : undefined;
   return item === undefined ? undefined : { item };
 }
 
-/** The text parts and the tool items of a message's content blocks, in order. undefined: a block with no faithful form. */
+/** The text parts and the other items of a message's content blocks, in order. undefined: a block with no faithful form. */
 function partsOf(role: string, content: unknown[]): { texts: string[]; extra: Json[] } | undefined {
   const texts: string[] = []; const extra: Json[] = [];
   for (const each of content) {
@@ -92,6 +127,10 @@ function partsOf(role: string, content: unknown[]): { texts: string[]; extra: Js
     if ("text" in part) { if (part.text !== "") texts.push(part.text); } else extra.push(part.item);
   }
   return { texts, extra };
+}
+/** An assistant turn's items: carried reasoning first, as OpenAI answered it (reasoning, then the message, then the calls), then its text, then its calls. */
+function assistantItems(parts: { texts: string[]; extra: Json[] }, message: Json[]): Json[] {
+  return [...parts.extra.filter((i) => i.type === "reasoning"), ...message, ...parts.extra.filter((i) => i.type !== "reasoning")];
 }
 
 /** One Anthropic message to Responses input items (a user turn: its tool results first, then its text; an assistant turn: its text, then its calls). */
@@ -103,7 +142,7 @@ function itemsOf(m: Json): Json[] | undefined {
   const parts = partsOf(role, m.content);
   if (parts === undefined || (parts.texts.length === 0 && parts.extra.length === 0)) return undefined;
   const message = parts.texts.length === 0 ? [] : [{ role, content: parts.texts.join("\n\n") }];
-  return role === "user" ? [...parts.extra, ...message] : [...message, ...parts.extra];
+  return role === "user" ? [...parts.extra, ...message] : assistantItems(parts, message);
 }
 
 const TOOL_KEYS = ["name", "description", "input_schema", "type", "cache_control", "strict", "eager_input_streaming"];
@@ -194,7 +233,8 @@ export function toResponses(body: Json, model: string, maxTokens: number): Json 
   const input = inputOf(body);
   const tools = toolsOf(body.tools);
   if (sampling === undefined || system === undefined || input === undefined || tools === undefined) return undefined;
-  const out: Json = { model, input, stream: body.stream === true, store: false, max_output_tokens: maxTokens, ...sampling };
+  // `include`: the reasoning items' encrypted content, so they can be carried to the next tool turn with nothing stored (OpenAI returns it by default when `store` is false and still accepts this).
+  const out: Json = { model, input, stream: body.stream === true, store: false, include: ["reasoning.encrypted_content"], max_output_tokens: maxTokens, ...sampling };
   if (system !== "") out.instructions = system;
   if (tools.length > 0) out.tools = tools;
   if (!applyChoice(body, out)) return undefined;
@@ -208,19 +248,23 @@ export function responsesBodyChecked(body: Uint8Array): boolean {
   try { const b = record(JSON.parse(Buffer.from(body).toString("utf8")) as unknown); return Array.isArray(b?.input) && b.messages === undefined && b.store === false; } catch { return false; }
 }
 
-/** Responses usage in Anthropic's fields, as anthropicUsageOf reads the chat path's: cached input tokens as cache reads, the rest as input; reasoning inside output. */
+/**
+ * Responses usage in Anthropic's fields: cached input tokens (`input_tokens_details.cached_tokens`, billed reads) as cache reads, cache writes (`cache_write_tokens`, which OpenAI bills above
+ * the input rate from GPT-5.6 on: prompt-caching guide) as cache writes, the rest as input; reasoning inside output (`output_tokens` counts it). Both details are parts of `input_tokens`
+ * ("1,000 input tokens are ordinary input: `12000 - 4000 - 7000`", prompt-caching guide), so together they may not exceed it.
+ */
 export function responsesUsageOf(value: unknown): Json {
   const u = record(value);
   if (u === undefined || !whole(u.input_tokens) || !whole(u.output_tokens) || u.input_tokens > 1_000_000_000 || u.output_tokens > 1_000_000_000) throw unreadable();
-  let cached = 0;
+  let cached = 0; let written = 0;
   const details = u.input_tokens_details;
   if (details !== undefined && details !== null) {
     const d = record(details);
-    const c = d?.cached_tokens ?? 0;
-    if (d === undefined || !whole(c) || c > u.input_tokens) throw unreadable();
-    cached = c;
+    const c = d?.cached_tokens ?? 0; const w = d?.cache_write_tokens ?? 0;
+    if (d === undefined || !whole(c) || !whole(w) || c + w > u.input_tokens) throw unreadable();
+    cached = c; written = w;
   }
-  return { input_tokens: u.input_tokens - cached, output_tokens: u.output_tokens, cache_read_input_tokens: cached, cache_creation_input_tokens: 0 };
+  return { input_tokens: u.input_tokens - cached - written, output_tokens: u.output_tokens, cache_read_input_tokens: cached, cache_creation_input_tokens: written };
 }
 
 const event = (type: string, data: Json): Buffer => Buffer.from(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`, "utf8");
@@ -238,15 +282,16 @@ function stopOf(type: string, response: Json | undefined, sawCall: boolean): str
   throw unreadable();
 }
 
-/** The events that carry nothing the agent reads (progress, reasoning summaries, content-part bookkeeping, the text's own end). */
-const IGNORED = /^(keepalive|response\.(created|in_progress|queued|content_part\.(added|done)|output_text\.(done|annotation\.added)|refusal\.done|reasoning[._a-z]*|output_item\.done))$/u;
+/** The events that carry nothing the agent reads (progress, reasoning summaries, content-part bookkeeping, the text's own end). `output_item.done` is read for reasoning items only. */
+const IGNORED = /^(keepalive|response\.(created|in_progress|queued|content_part\.(added|done)|output_text\.(done|annotation\.added)|refusal\.done|reasoning[._a-z]*))$/u;
 /** Never ignored: a failure, or an unknown stream of content (a `.delta` this module does not read would be an answer dropped). Anything else unknown and non-content is skipped. */
 const BROKEN = /^(error|response\.(failed|cancelled))$|\.delta$|^(?!response\.)/u;
 
 /**
  * Responses SSE to Anthropic SSE. message_start carries zero counts; the final message_delta carries the real ones (from `response.completed`
  * or `response.incomplete`), then message_stop. Text and each function call are Anthropic blocks in order (a new kind or a new call closes the
- * open block). Reasoning items are dropped. `response.failed`, `error`, a cancelled response and any malformed event throw. The stream must end
+ * open block). A finished reasoning item (`output_item.done`, whose encrypted content is whole: the `added` event's may not be) is one `redacted_thinking`
+ * block carrying it (carriedReasoningBlock); one without encrypted content is dropped. `response.failed`, `error`, a cancelled response and any malformed event throw. The stream must end
  * after a terminal event with usage (there is no `[DONE]`).
  */
 export class ResponsesStreamToSse {
@@ -307,6 +352,7 @@ export class ResponsesStreamToSse {
   #event(type: string, ev: Json, out: Buffer[]): void {
     if (type === "response.output_text.delta" || type === "response.refusal.delta") this.#text(ev.delta, out);
     else if (type === "response.output_item.added") this.#item(ev, out);
+    else if (type === "response.output_item.done") this.#itemDone(ev, out);
     else if (type === "response.function_call_arguments.delta") this.#args(ev.output_index, ev.delta, out);
     else if (type === "response.function_call_arguments.done") this.#argsDone(ev, out);
     else if (type === "response.completed" || type === "response.incomplete") this.#end(type, record(ev.response), out);
@@ -329,6 +375,17 @@ export class ResponsesStreamToSse {
     this.#close(out);
     this.#tools.set(index, { block: this.#next, args: false }); this.#open = { kind: "tool", index }; this.#sawCall = true;
     out.push(event("content_block_start", { index: this.#next++, content_block: { type: "tool_use", id: item.call_id, name: item.name, input: {} } }));
+  }
+  /** A finished output item: a reasoning item is carried whole (one block, opened and closed); every other kind was read as it streamed. */
+  #itemDone(ev: Json, out: Buffer[]): void {
+    const item = record(ev.item);
+    if (item === undefined) throw unreadable();
+    if (item.type !== "reasoning") return;
+    const block = carriedReasoningBlock(item);
+    if (block === undefined) return;
+    this.#close(out);
+    out.push(event("content_block_start", { index: this.#next++, content_block: block }));
+    out.push(event("content_block_stop", { index: this.#next - 1 }));
   }
   #args(index: unknown, args: unknown, out: Buffer[]): void {
     const call = whole(index) ? this.#tools.get(index) : undefined;
@@ -380,7 +437,7 @@ export function fromResponse(answer: unknown, model: string, id: string): Json {
   const content: Json[] = []; let sawCall = false;
   for (const each of a.output) {
     const item = record(each);
-    if (item?.type === "reasoning") continue;
+    if (item?.type === "reasoning") { const carried = carriedReasoningBlock(item); if (carried !== undefined) content.push(carried); continue; }
     if (item?.type === "message") content.push(...contentOf(item));
     else if (item?.type === "function_call") { content.push(callOf(item)); sawCall = true; }
     else throw unreadable();

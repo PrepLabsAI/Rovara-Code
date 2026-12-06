@@ -11,7 +11,7 @@ import {
   agentUpstreamRequest, createChatTransport, OPENAI_AGENT_UPSTREAM, OPENAI_RESPONSES_PATH, toChatCompletions,
 } from "../../packages/model-gateway/src/agent-openai.js";
 import {
-  fromResponse, MAX_UPSTREAM_STREAM_BYTES, OPENAI_RESPONSES_ONLY_MODELS, responsesUsageOf, ResponsesStreamToSse, toResponses, usesResponsesApi,
+  carriedReasoningBlock, fromResponse, MAX_UPSTREAM_STREAM_BYTES, OPENAI_RESPONSES_ONLY_MODELS, responsesUsageOf, ResponsesStreamToSse, toResponses, usesResponsesApi,
 } from "../../packages/model-gateway/src/agent-openai-responses.js";
 import type { AgentAiSource } from "../../packages/model-gateway/src/agent-ai.js";
 import type { CompanyKeyProvider, LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
@@ -88,7 +88,7 @@ describe("Anthropic Messages to a Responses request", () => {
 
   it("system, messages, tools, tool results and max tokens become instructions, input items, tools and max_output_tokens (store off, tools not strict)", () => {
     expect(toResponses(body, CODEX, 400)).toEqual({
-      model: CODEX, stream: true, store: false, max_output_tokens: 400, temperature: 0.2, instructions: "You are a coder.",
+      model: CODEX, stream: true, store: false, include: ["reasoning.encrypted_content"], max_output_tokens: 400, temperature: 0.2, instructions: "You are a coder.",
       input: [
         { role: "user", content: "Read a.ts" },
         { role: "assistant", content: "Reading." },
@@ -105,7 +105,7 @@ describe("Anthropic Messages to a Responses request", () => {
 
   it("a plain text request: no instructions, tools or choice, and not streaming unless asked", () => {
     expect(toResponses({ model: CODEX, messages: [{ role: "user", content: [{ type: "text", text: "hi" }, { type: "text", text: "there" }] }] }, CODEX, 64))
-      .toEqual({ model: CODEX, stream: false, store: false, max_output_tokens: 64, input: [{ role: "user", content: "hi\n\nthere" }] });
+      .toEqual({ model: CODEX, stream: false, store: false, include: ["reasoning.encrypted_content"], max_output_tokens: 64, input: [{ role: "user", content: "hi\n\nthere" }] });
   });
 
   it.each([
@@ -145,7 +145,7 @@ describe("Anthropic Messages to a Responses request", () => {
   });
   it("forwards nothing the translated body is not built from (no client field rides along)", () => {
     const out = toResponses({ ...body, metadata: { user_id: "u1" }, tools: [{ name: "read", input_schema: { type: "object" }, eager_input_streaming: true, cache_control: { type: "ephemeral" } }] }, CODEX, 64)!;
-    expect(Object.keys(out).sort()).toEqual(["input", "instructions", "max_output_tokens", "model", "parallel_tool_calls", "store", "stream", "temperature", "tool_choice", "tools"]);
+    expect(Object.keys(out).sort()).toEqual(["include", "input", "instructions", "max_output_tokens", "model", "parallel_tool_calls", "store", "stream", "temperature", "tool_choice", "tools"]);
     expect(out.tools).toEqual([{ type: "function", name: "read", parameters: { type: "object" }, strict: false }]);
   });
 });
@@ -557,7 +557,10 @@ describe("GPT-6 on the company's own OpenAI key", () => {
   it("reasoning: no request ever asks for effort `none` (gpt-6.2-sol rejects it) or sets any reasoning field; the model reasons at its own default, inside the held output ceiling", () => {
     for (const model of GPT6) {
       const upstream = agentUpstreamRequest({ ...body, model, thinking: { type: "disabled" } }, model, 1000, "openai")!;
-      const text = JSON.stringify(upstream.body);
+      // The one reasoning word sent is the ask for the encrypted reasoning items (carried to the next tool turn); no effort, summary or other reasoning setting.
+      const { include, ...rest } = upstream.body;
+      expect(include, model).toEqual(["reasoning.encrypted_content"]);
+      const text = JSON.stringify(rest);
       expect(text, model).not.toContain("reasoning");
       expect(text, model).not.toContain("\"none\"");
       expect(upstream.body, model).toMatchObject({ max_output_tokens: 1000, store: false });
@@ -638,6 +641,27 @@ describe("a retired OpenAI model gets a clear refusal with the replacement OpenA
     const live = route({ responses: [403, [Buffer.from("{}")]] });
     const liveSink = await call(live.deps, anthropicBody("gpt-5-codex"), gpt6Token()); expect(errorOf(liveSink).type).toBe(AGENT_KEY_REFUSED.code);
   });
+  it("a genuine bad key still marks the key refused: 401 or 403 before the shutdown date, and 401 after it; only a 403 after the date is read as the model being gone", async () => {
+    const run = async (status: number, nowMs?: number) => {
+      const r = route({ chat: [status, [Buffer.from("{}")]] });
+      if (nowMs !== undefined) r.deps.now = () => nowMs;
+      const sink = await call(r.deps, anthropicBody("gpt-5"), gpt6Token());
+      await new Promise((resolve) => setImmediate(resolve));
+      return { error: errorOf(sink), refused: r.keys.refusedOf, committed: await committedOf(r.meter) };
+    };
+    for (const status of [401, 403]) {
+      const before = await run(status, DEC_5);
+      expect(before.error, String(status)).toEqual({ type: AGENT_KEY_REFUSED.code, message: AGENT_KEY_REFUSED.message });
+      expect(before.refused, String(status)).toEqual([`${cidA}:openai`]);
+      expect(before.committed).toBe(0);
+    }
+    const after401 = await run(401);
+    expect(after401.error.type).toBe(AGENT_KEY_REFUSED.code);
+    expect(after401.refused).toEqual([`${cidA}:openai`]);
+    const after403 = await run(403);
+    expect(after403.error.message).toContain("Switch to gpt-6.2-sol");
+    expect(after403.refused).toEqual([]);
+  });
   it("with a saved fallback, a shut-down model is refused at admission with the replacement before any hold or send", async () => {
     const r = route({ chat: [200, chatAnswer()] });
     r.deps.agentAi!.sources = { sourceFor: async (): Promise<AgentAiSource> => "openai_key", orderFor: async () => ({ source: "openai_key", fallback: ["anthropic_key"] }) };
@@ -646,5 +670,102 @@ describe("a retired OpenAI model gets a clear refusal with the replacement OpenA
     expect(errorOf(sink).message).toContain("Switch to gpt-6.2-sol");
     expect(r.seen).toHaveLength(0);
     expect(await committedOf(r.meter)).toBe(0);
+  });
+});
+
+describe("reasoning carried across tool turns (store: false, encrypted content)", () => {
+  // OpenAI, function-calling guide: "any reasoning items returned in model responses with tool calls must also be passed back with tool call outputs".
+  const ITEM: Json = { id: "rs_7", type: "reasoning", summary: [], encrypted_content: "gAAAAB-opaque+/=", status: "completed" };
+  const tool = { name: "ping", input_schema: { type: "object" } };
+  const turn = (assistant: unknown[]): Json => ({ model: SOL, max_tokens: 500, tools: [tool], messages: [
+    { role: "user", content: "go" },
+    { role: "assistant", content: assistant },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: "pong" }] },
+  ] });
+  function* reasoningStream(item: Json = ITEM): Generator<Buffer> {
+    yield sse("response.created", { response: { id: "resp_1", status: "in_progress" } });
+    // The added event's encrypted content may be incomplete: only the done event's item is carried.
+    yield sse("response.output_item.added", { output_index: 0, item: { id: "rs_7", type: "reasoning", summary: [], encrypted_content: "gAAA" } });
+    yield sse("response.output_item.done", { output_index: 0, item });
+    yield sse("response.output_item.added", { output_index: 1, item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "ping", arguments: "" } });
+    yield sse("response.function_call_arguments.done", { item_id: "fc_1", output_index: 1, arguments: "{\"a\":1}" });
+    yield sse("response.output_item.done", { output_index: 1, item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "ping", arguments: "{\"a\":1}" } });
+    yield completed();
+  }
+
+  it("every Responses request asks for the encrypted reasoning and stores nothing", () => {
+    expect(toResponses(turn([{ type: "tool_use", id: "call_1", name: "ping", input: { a: 1 } }]), SOL, 500)).toMatchObject({ store: false, include: ["reasoning.encrypted_content"] });
+  });
+  it("a streamed reasoning item becomes one redacted_thinking block before the call, carrying the done event's item exactly", () => {
+    const list = events(convert(reasoningStream()));
+    expect(list.map((e) => e.type)).toEqual(["message_start", "content_block_start", "content_block_stop", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"]);
+    expect(list[1]).toMatchObject({ index: 0, content_block: { type: "redacted_thinking" } });
+    expect(JSON.parse(list[1]!.content_block!.data as string)).toEqual(ITEM);
+    expect(list[3]).toMatchObject({ index: 1, content_block: { type: "tool_use", id: "call_1", name: "ping" } });
+    expect(list[6]).toMatchObject({ delta: { stop_reason: "tool_use" } });
+  });
+  it("a reasoning item with no encrypted content (or not of OpenAI's shape) is dropped, as before: it could not be sent back with nothing stored", () => {
+    for (const item of [{ id: "rs_7", type: "reasoning", summary: [] }, { ...ITEM, encrypted_content: "" }, { ...ITEM, encrypted_content: null }, { ...ITEM, extra: 1 }, { ...ITEM, id: 7 }]) {
+      const list = events(convert(reasoningStream(item)));
+      expect(list.some((e) => e.content_block?.type === "redacted_thinking"), JSON.stringify(item)).toBe(false);
+      expect(carriedReasoningBlock(item)).toBeUndefined();
+    }
+  });
+  it("a whole answer carries its reasoning item the same way, in order", () => {
+    const answer = { id: "resp_1", status: "completed", output: [ITEM, { type: "function_call", id: "fc_1", call_id: "call_1", name: "ping", arguments: "{}" }], usage: usageOf() };
+    const message = fromResponse(answer, SOL, "m") as { content: Json[] };
+    expect(message.content.map((b) => b.type)).toEqual(["redacted_thinking", "tool_use"]);
+    expect(JSON.parse(message.content[0]!.data as string)).toEqual(ITEM);
+  });
+  it("the carried block in the next turn's history goes back as the same reasoning item, untouched, before the turn's text and call", () => {
+    const carried = carriedReasoningBlock(ITEM)!;
+    const out = toResponses(turn([carried, { type: "text", text: "Calling." }, { type: "tool_use", id: "call_1", name: "ping", input: { a: 1 } }]), SOL, 500)!;
+    expect(out.input).toEqual([
+      { role: "user", content: "go" },
+      ITEM,
+      { role: "assistant", content: "Calling." },
+      { type: "function_call", call_id: "call_1", name: "ping", arguments: "{\"a\":1}" },
+      { type: "function_call_output", call_id: "call_1", output: "pong" },
+    ]);
+    expect(out.store).toBe(false);
+  });
+  it("round trip: the stream's block, replayed, is byte-for-byte the item OpenAI sent", () => {
+    const block = events(convert(reasoningStream()))[1]!.content_block!;
+    const out = toResponses(turn([block, { type: "tool_use", id: "call_1", name: "ping", input: { a: 1 } }]), SOL, 500)!;
+    expect(JSON.stringify((out.input as Json[])[1])).toBe(JSON.stringify(ITEM));
+  });
+  it("a redacted_thinking block this gateway did not make is refused whole (free), never sent on: not JSON, not a reasoning item, no encrypted content, extra fields, or in a user turn", () => {
+    const bad: Json[] = [
+      { type: "redacted_thinking", data: "not json" },
+      { type: "redacted_thinking", data: "" },
+      { type: "redacted_thinking", data: JSON.stringify({ ...ITEM, type: "message" }) },
+      { type: "redacted_thinking", data: JSON.stringify({ ...ITEM, encrypted_content: undefined }) },
+      { type: "redacted_thinking", data: JSON.stringify({ ...ITEM, role: "system" }) },
+      { type: "redacted_thinking", data: JSON.stringify(ITEM), signature: "x" },
+      { type: "thinking", thinking: "readable", signature: "s" },
+    ];
+    for (const b of bad) expect(toResponses(turn([b, { type: "tool_use", id: "call_1", name: "ping", input: { a: 1 } }]), SOL, 500), JSON.stringify(b)).toBeUndefined();
+    const userTurn = { model: SOL, max_tokens: 500, messages: [{ role: "user", content: [carriedReasoningBlock(ITEM)] }] };
+    expect(toResponses(userTurn, SOL, 500)).toBeUndefined();
+  });
+  it("end to end on the route: the carried block reaches OpenAI unchanged in the next call's input", async () => {
+    const r = route({ responses: [200, [...toolStream()]] });
+    const next = { ...anthropicBody(SOL), tools: [tool], messages: (turn([carriedReasoningBlock(ITEM), { type: "tool_use", id: "call_1", name: "ping", input: { a: 1 } }]) as { messages: unknown[] }).messages };
+    const sink = await call(r.deps, next, gpt6Token());
+    expect(sink.status).toBe(200);
+    const upstream = JSON.parse(r.seen[0]!.body.toString("utf8")) as Json;
+    expect(upstream).toMatchObject({ store: false, include: ["reasoning.encrypted_content"] });
+    expect((upstream.input as Json[])[1]).toEqual(ITEM);
+  });
+});
+
+describe("Responses usage: cache writes", () => {
+  it("cache writes (billed above the input rate from GPT-5.6 on) are cache writes, not input; reads and writes together may not exceed the input", () => {
+    // The prompt-caching guide's own example: 12000 input, 4000 cached, 7000 written, 1000 ordinary.
+    expect(responsesUsageOf({ input_tokens: 12_000, input_tokens_details: { cached_tokens: 4_000, cache_write_tokens: 7_000, cache_write_tokens_details: { ttl_30m_tokens: 7_000, ttl_12h_tokens: 0 } }, output_tokens: 5 }))
+      .toEqual({ input_tokens: 1_000, output_tokens: 5, cache_read_input_tokens: 4_000, cache_creation_input_tokens: 7_000 });
+    for (const d of [{ cached_tokens: 6, cache_write_tokens: 5 }, { cache_write_tokens: -1 }, { cache_write_tokens: 1.5 }, { cache_write_tokens: "3" }]) {
+      expect(() => responsesUsageOf({ input_tokens: 10, input_tokens_details: d, output_tokens: 1 }), JSON.stringify(d)).toThrow("unreadable answer");
+    }
   });
 });

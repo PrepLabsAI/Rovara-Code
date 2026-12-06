@@ -644,7 +644,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         // company's to fix (marked on its settings page), in fixed words; nothing from the answer is echoed.
         // A model OpenAI has switched off (our table, past its date): whichever refusal OpenAI answers it with (its status for a shut-down model is not documented), it is the model that is gone, not the key:
         // the retired words with the replacement, and the key is not marked refused.
-        const gone = status === 400 || status === 403 || status === 404 || status === 410 ? retiredAnswerRefusal(chat.provider, chatModel, clockOf(deps)) : undefined;
+        const gone = RETIRED_ANSWER_STATUSES.has(status) ? retiredAnswerRefusal(chat.provider, chatModel, clockOf(deps)) : undefined;
         if (gone !== undefined) return { charged: false, refusal: gone };
         if (status === 401 || status === 403) {
           if (claimsOf !== undefined) { const who = claimsOf; void (async () => { try { await keys.refused?.(who.iss, who.cid, chat.provider); } catch { /* a warning never changes a call */ } })(); }
@@ -679,6 +679,8 @@ function retiredCallRefusal(provider: OpenAiAgentProvider, checkModel: boolean, 
   const gone = provider === "openai" && checkModel ? models.find((m) => agentModelShutDown(m, nowMs)) : undefined;
   return gone === undefined ? undefined : retiredModelRefusal(gone, nowMs);
 }
+/** The refusal statuses OpenAI may answer a switched-off model with (undocumented): 400, 403, 404 and 410. */
+const RETIRED_ANSWER_STATUSES: ReadonlySet<number> = new Set([400, 403, 404, 410]);
 /** OpenAI's 404 for a model it has switched off, in the retired model's words (undefined: not an OpenAI call, no model, or not shut down). */
 function retiredAnswerRefusal(provider: OpenAiAgentProvider, model: string | undefined, nowMs: number): RouteRefusal | undefined {
   return provider === "openai" && model !== undefined && agentModelShutDown(model, nowMs) ? retiredModelRefusal(model, nowMs, 404) : undefined;
