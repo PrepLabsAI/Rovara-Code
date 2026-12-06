@@ -513,6 +513,17 @@ async function withTaskInstallFallback(deps: TaskFlowDeps, project: string, defi
   return withDetectedInstall({ store: deps.store, companyId: deps.companyId, codeHosts: deps.codeHosts, now: deps.now, log: (entry) => log(deps, entry) }, project, definition, environment);
 }
 
+/** What the task's own preparation detected to install (or why nothing), kept on the workspace; the end of the preparation copies it onto the task for the pull request's "Test setup" line. Best effort: a row that cannot be written changes nothing. */
+async function keepDetectedInstall(deps: TaskFlowDeps, workspace: WorkspaceRecord, detected: EnvironmentUse["detected"]): Promise<void> {
+  if (detected === undefined || detected.length === 0) return;
+  try {
+    const key = (await workspaceKeys(deps, workspace.id)).workspaceKey;
+    await deps.store.update({ key, ops: [change.set("detectedInstall", detected as unknown as JsonValue)], condition: when.exists("pk") });
+  } catch (error) {
+    log(deps, { event: "detected_install.not_kept", error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
 /**
  * The Environment this workspace runs from (ENVREC): the revisions it pinned, or, for a workspace that has no pin (a setup check, a night's run, a rebuild: nothing but a task start pins when it is made), the current ones, pinned
  * now so every later step of the workspace (a publication, the check's own failing-step words) reads the same revisions. The project's own `setup` and `readiness` lists are never what a worker is sent.
@@ -555,6 +566,7 @@ const withProjectSecretsGate = (forWorker: object | string, features: readonly s
 async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition, spec: OperationRecord["dispatch"], features: readonly string[], toWorker: (definition: ProjectDefinition) => object | string, rebuild: { operation: OperationRecord; workspace: WorkspaceRecord }): Promise<string | { forWorker: object; registries: Awaited<ReturnType<typeof registriesForPrepare>> & object; rebuildBuild: object }> {
   // What the worker runs is the workspace's Environment, never the project's own lists (ENVREC).
   const environment = await withTaskInstallFallback(deps, rebuild.workspace.projectName, definition, spec, features, await environmentFor(deps, rebuild.workspace, definition));
+  await keepDetectedInstall(deps, rebuild.workspace, environment.detected);
   const unusable = unusableEnvironmentWords(spec, environment);
   if (unusable !== undefined) return unusable;
   const forWorker = withProjectSecretsGate(toWorker(withEnvironmentCommands(definition, environment)), features);

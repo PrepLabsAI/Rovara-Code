@@ -3,7 +3,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // answer is read as a plan document (`answer.ts`); an answer that cannot be read is sent back to the planner once by itself (the same automatic second run a plan the self-check sends back gets),
 // else it blocks planning with the problems kept for Retry planning; a readable plan is stored as canonical JSON in the object-storage point under Cloud's key layout and handed to the flow as
 // the artifact to submit. The cited code is read afterwards (`store.ts`), so a slow code host never holds a plan up.
-import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, type PlanDocument, type WorkflowCheckProposal, type PlanDryRunClass, type PlanQualityFinding, type WorkflowArtifact, planRepairSuffix, planUnreadableCategory } from "@agentx/contracts";
+import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, planQualityFinding, type PlanDocument, type WorkflowCheckProposal, type PlanDryRunClass, type PlanQualityFinding, type WorkflowArtifact, planRepairSuffix, planUnreadableCategory } from "@agentx/contracts";
 import { planCitesCode } from "../../developer/plan-evidence-keys.js";
 import { planDryRunFindings, readPlanDryRunOutcome } from "../../developer/plan-dry-run-results.js";
 import { isDocsOnlyTier, planQualityFindings } from "../../developer/plan-quality.js";
@@ -53,7 +53,13 @@ function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFin
   if (flagged.length === 0) return undefined;
   const { plan: reduced, dropped } = withoutChecks(plan, flagged);
   // The findings of what is left: the other findings stay; coverage is judged again without the dropped checks (a claim only they proved is now said to be unproved).
-  const remaining = [...findings.filter((finding) => !["check-command-lint", "check-broken-on-base", "check-base-mismatch", "claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code)), ...planQualityFindings(reduced, { kind: "plan", needs }).filter((finding) => ["claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code))];
+  const gone = new Set(dropped.map((check) => check.id));
+  // A check that ran and did the other thing than the plan predicted works, so it stays; only the ids of dropped checks leave its finding.
+  const mismatches = findings.filter((finding) => finding.code === "check-base-mismatch").flatMap((finding) => {
+    const ids = (finding.checkIds ?? []).filter((id) => !gone.has(id));
+    return ids.length === 0 ? [] : [planQualityFinding({ code: "check-base-mismatch", checkIds: ids })];
+  });
+  const remaining = [...findings.filter((finding) => !["check-command-lint", "check-broken-on-base", "check-base-mismatch", "claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code)), ...mismatches, ...planQualityFindings(reduced, { kind: "plan", needs }).filter((finding) => ["claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code))];
   const uncovered = remaining.some((finding) => finding.code === "claim-not-covered" || finding.code === "claim-static-only");
   return { plan: reduced, droppedIds: dropped.map((check) => check.id), findings: remaining, notes: dropped.map((check) => ({ code: "check-dropped" as const, ownerSentence: droppedCheckSentence(check.label, uncovered) })) };
 }

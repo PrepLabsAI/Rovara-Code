@@ -4,11 +4,13 @@
 import { createHash } from "node:crypto";
 import { INDEX_EXPIRY_ATTRIBUTE, type CodeHost, type DocumentStore, type HostScope, type OrgId } from "@agentx/contracts";
 import { boundedReader, emptyScan, scanGuarded, SCANNER_VERSION, type ThreadEntry } from "@agentx/environment";
-import { environmentScanKey, environmentScanRecentKey } from "./store.js";
+import { environmentScanKey, environmentScanLastKey, environmentScanRecentKey } from "./store.js";
 import { SCAN_WORDS, ScanRepoSchema, type ScanRepo } from "@preplabsai/rovara-code-api";
 
 const COMMIT = /^[a-f0-9]{40,64}$/u;
 export const SCAN_MEMO_SECONDS = 7 * 86_400;
+/** The last good scan of a repository is kept this long (a task that cannot ask the code host falls back on it). */
+export const SCAN_LAST_GOOD_SECONDS = 30 * 86_400;
 /** A call that could not be remembered is answered again, unchanged, for this long: one viewer's loop cannot drain the company's code host quota. */
 export const SCAN_RECENT_SECONDS = 60;
 const FILE_MAX_BYTES = 256 * 1024;
@@ -33,12 +35,14 @@ export interface ScanDeps {
   log?: ((entry: Record<string, unknown>) => void) | undefined;
 }
 
-const memoKey = (deps: Pick<ScanDeps, "orgId" | "project">, url: string, commit: string) => environmentScanKey(deps.orgId, deps.project, createHash("sha256").update(url).digest("hex").slice(0, 16), commit, SCANNER_VERSION);
+const urlHashOf = (url: string): string => createHash("sha256").update(url).digest("hex").slice(0, 16);
+const memoKey = (deps: Pick<ScanDeps, "orgId" | "project">, url: string, commit: string) => environmentScanKey(deps.orgId, deps.project, urlHashOf(url), commit, SCANNER_VERSION);
 
-export async function scanRepositoryOf(deps: ScanDeps, handle: ScanRepositoryHandle): Promise<ScanRepo> {
+/** `fresh`: the call is a second try (a task's own start): the minute's guard row is not read, so a host that answered `unavailable` a moment ago is asked again. */
+export async function scanRepositoryOf(deps: ScanDeps, handle: ScanRepositoryHandle, options: { fresh?: boolean } = {}): Promise<ScanRepo> {
   const recentKey = environmentScanRecentKey(deps.orgId, deps.project, handle.name);
   try {
-    const recent = await deps.store.get(recentKey);
+    const recent = options.fresh === true ? undefined : await deps.store.get(recentKey);
     const until = recent?.["until"];
     if (recent !== undefined && typeof until === "number" && until > deps.now()) {
       const read = ScanRepoSchema.safeParse(recent["scan"]);
@@ -53,6 +57,23 @@ export async function scanRepositoryOf(deps: ScanDeps, handle: ScanRepositoryHan
     } catch { /* only a missed guard */ }
   }
   return scan;
+}
+
+/**
+ * The last scan that read this repository, with the commit it was made at (written by `computeScan` each time a scan is remembered by commit). A row made for another address, of another scanner version, expired or
+ * unreadable is nothing. Read through the schema, never trusted blindly.
+ */
+export async function lastGoodScanOf(deps: Pick<ScanDeps, "store" | "orgId" | "project" | "now">, handle: Pick<ScanRepositoryHandle, "name" | "repository">): Promise<{ scan: ScanRepo; commit: string } | undefined> {
+  try {
+    const row = await deps.store.get(environmentScanLastKey(deps.orgId, deps.project, handle.name));
+    const expires = row?.[INDEX_EXPIRY_ATTRIBUTE];
+    if (row === undefined || typeof expires !== "number" || expires * 1000 <= deps.now() || row["urlHash"] !== urlHashOf(handle.repository.url)) return undefined;
+    const read = ScanRepoSchema.safeParse(row["scan"]);
+    const commit = row["commit"];
+    return read.success && read.data.digest !== "" && read.data.state !== "unavailable" && read.data.scannerVersion === SCANNER_VERSION && typeof commit === "string" && COMMIT.test(commit) ? { scan: { ...read.data, repo: handle.name }, commit } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The remembered scan of this repository at this commit, if there is a live one of this scanner version (read through the schema; the name is the project's own, so a repository renamed since reads under its new name). */
@@ -79,7 +100,11 @@ async function computeScan(deps: ScanDeps, handle: ScanRepositoryHandle): Promis
   if (!COMMIT.test(commit)) return emptyScan(input, "unavailable", SCAN_WORDS.unavailable);
   const key = memoKey(deps, handle.repository.url, commit);
   const remembered = await memoOf(deps, key, handle.name);
-  if (remembered !== undefined) return remembered;
+  if (remembered !== undefined) {
+    // A memo made before the last-good row existed (or for an older commit) still becomes the fallback, once.
+    if ((await lastGoodScanOf(deps, handle))?.commit !== commit) await keepLastGood(deps, handle, commit, remembered);
+    return remembered;
+  }
   if (handle.host.repositoryTree === undefined) return emptyScan({ ...input, commit }, "unavailable", SCAN_WORDS.unavailable);
   let tree;
   try {
@@ -98,6 +123,15 @@ async function computeScan(deps: ScanDeps, handle: ScanRepositoryHandle): Promis
     try {
       await deps.store.put({ item: { ...key, entityType: "ENV_SCAN", orgId: deps.orgId, project: deps.project, scan: JSON.parse(JSON.stringify(scan)) as never, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(deps.now() / 1000) + SCAN_MEMO_SECONDS } });
     } catch { /* a memo that cannot be written is only a miss next time */ }
+    await keepLastGood(deps, handle, commit, scan);
   }
   return scan;
+}
+
+/** Remembers this scan as the repository's last good one (a fallback for a task that cannot ask the code host later). Only a scan that read the repository; a row that cannot be written changes nothing. */
+async function keepLastGood(deps: ScanDeps, handle: ScanRepositoryHandle, commit: string, scan: ScanRepo): Promise<void> {
+  if (scan.digest === "" || scan.state === "unavailable") return;
+  try {
+    await deps.store.put({ item: { ...environmentScanLastKey(deps.orgId, deps.project, handle.name), entityType: "ENV_SCAN", orgId: deps.orgId, project: deps.project, urlHash: urlHashOf(handle.repository.url), commit, scan: JSON.parse(JSON.stringify(scan)) as never, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(deps.now() / 1000) + SCAN_LAST_GOOD_SECONDS } });
+  } catch { /* only a missed fallback */ }
 }

@@ -1,0 +1,320 @@
+// Owner, 2026-12-06 (beta proof run L2 and L6): Rovara never refuses or blocks a task because of setup; it plans, builds and tests its own work. Six fixes, each tested with the shape of the beta task it came from.
+//   1. Detected install is reliable: a code host that cannot answer does not mean "install nothing", and the pull request says what was installed or why nothing was.
+//   2. A working test check is never dropped for a critic's remark.
+//   3. A proposed test-suite check that fails the same way on the unchanged code reads "already failing"; one the plan said should fail first never does.
+//   4. Rovara's own text check does not block correct work for a quote style, and when it fails it is the change's to fix, never "the original code also fails".
+//   5. A requirement that only a passing file-reading check covers says why it is not proven.
+//   6. Tests added to the test file the plan lists are not "existing tests the plan did not mention".
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  PREPARE_BEST_EFFORT_FEATURE, WORKER_INVOCATION_FEATURES, WorkflowDecisionRecordSchema, WorkflowSnapshotSchema, WORKFLOW_AGENTX_ACTOR_ID, autoFixDecision, builtinFileCheckCommand, builtinFileCheckOf, createCandidateManifest, createWorkflowSnapshot,
+  formatCommandLine, planQualityFinding, projectMetaKey, wholeTaskSpendUsd, workflowCheckResultCleared, type AutoFixBudget, type CheckEntry, type WorkflowSnapshot,
+} from "@agentx/contracts";
+import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
+import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
+import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
+import { excusableProposedIds, isTestSuiteRun, verificationResultsOf } from "../../packages/broker/src/core/build-step/check-results.js";
+import { DETECTED_INSTALL_WORDS, withDetectedInstall } from "../../packages/broker/src/core/environment/detected-install.js";
+import { detectedInstallLine, type EnvironmentUse } from "../../packages/broker/src/core/environment/derive.js";
+import { lastGoodScanOf, scanRepositoryOf, type ScanRepositoryHandle } from "../../packages/broker/src/core/environment/scan.js";
+import { prepareLinesOf } from "../../packages/broker/src/core/prepare/outcome.js";
+import { flaggedOwnCheckIds } from "../../packages/broker/src/developer/plan-self-check.js";
+import { requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
+import { proofParts } from "../../packages/broker/src/core/proof/proof-section.js";
+import { judgeBuiltTestChanges, type TestChangeFacts } from "../../packages/broker/src/core/build-step/test-change-gate.js";
+import { observedTestChanges } from "../../packages/broker/src/core/proof/test-change-check.js";
+import type { ChangedFileEntry } from "../../packages/broker/src/core/proof/verification-report.js";
+import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
+import type { TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
+import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
+import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
+import { createHarness, definition, newRequestId } from "../support/task-flow-harness.js";
+import { TEST_COMPANY } from "../support/test-owner.js";
+
+const HOST_URL = "https://examplehost.test/acme/app";
+const PNPM_MONOREPO: Record<string, string> = { "README.md": "readme", "package.json": "{\"private\":true}", "pnpm-lock.yaml": "lock", "pnpm-workspace.yaml": "packages:\n  - packages/*\n", "packages/a/package.json": "{\"name\":\"a\"}" };
+const PNPM_LINES = ["corepack enable || true", "pnpm install --frozen-lockfile"];
+
+/** The same host, but it cannot name the base commit (the beta case: the code host's quota was spent at that second). */
+const hostWithout = (host: FakeCodeHost, what: "baseBranchHead", times = Infinity): FakeCodeHost => {
+  let failures = 0;
+  return Object.assign(Object.create(host) as FakeCodeHost, { [what]: async (...args: Parameters<FakeCodeHost["baseBranchHead"]>) => { failures += 1; if (failures <= times) throw new Error("code host budget exhausted"); return host.baseBranchHead(...args); } });
+};
+
+async function world(files: Record<string, string> = PNPM_MONOREPO) {
+  const h = createHarness({ understandFirst: false, machines: { startingChecks: 0, features: WORKER_INVOCATION_FEATURES } });
+  expect(WORKER_INVOCATION_FEATURES).toContain(PREPARE_BEST_EFFORT_FEATURE);
+  await h.registerProject({ ...definition, name: "payments", repositories: [{ ...definition.repositories[0]!, url: HOST_URL, host: { kind: "fake" } }] });
+  await h.store.put({ item: { ...projectMetaKey(h.deps.companyId, "payments"), entityType: "PROJECT_META" } });
+  const model = new FakeHostModel({ url: HOST_URL, id: "1", fullName: "acme/app", initialFiles: files });
+  const host = new FakeCodeHost(model);
+  const useHost = (value: FakeCodeHost) => { const registry = createAdapterRegistry(); registry.register("code-host", "fake", value); h.deps.codeHosts = registry; };
+  useHost(host);
+  const start = () => h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add isNonEmptyString and a unit test, run pnpm tests", workflow: true, workflowPath: "QUICK" });
+  const prepareJob = async (taskId: string, workspaceId: string) => {
+    const workspace = (await readWorkspace(h.deps, workspaceId))!;
+    const operation = (await workspaceOperations(h.deps, workspaceId)).find((entry) => entry.kind === "prepare")!;
+    const job = h.machines.delivered(workspace.machine!.machineId).find((entry) => entry.operationId === operation.id) as { payload?: { project?: { setup?: Array<{ executable: string; args: string[]; cwd: string }> } } } | undefined;
+    return { job, workspace, operation, taskId };
+  };
+  return { h, host, model, useHost, start, prepareJob };
+}
+
+const pinsFor = (repo: string): EnvironmentUse => ({ pins: [{ repo, state: "not_set_up" }], setup: [], checks: [], readiness: [] });
+const handleOf = (host: FakeCodeHost, name = "demo"): ScanRepositoryHandle => ({ name, defaultBranch: "main", repository: { url: HOST_URL }, scope: { orgId: TEST_COMPANY }, host });
+
+describe("1. detected install is reliable when the code host cannot answer (L2: the good scan was ignored and nothing was installed)", () => {
+  it("L2 shape: a good scan is remembered, then the host cannot name the base commit: the next task still installs from that scan, and its pull request says what ran and from where", async () => {
+    const w = await world();
+    const first = await w.start();
+    await w.h.flow.dispatchOnce({ maxMessages: 10 });
+    const warm = await w.prepareJob(first.task.taskId, first.task.workspaceId);
+    expect((warm.job?.payload?.project?.setup ?? []).map((step) => formatCommandLine(step as never))).toEqual(PNPM_LINES);
+    // The next task starts while the host is healthy; the host then fails (its budget is spent) just as the preparation is sent.
+    const second = await w.start();
+    w.useHost(hostWithout(w.host, "baseBranchHead"));
+    await w.h.flow.dispatchOnce({ maxMessages: 10 });
+    const sent = await w.prepareJob(second.task.taskId, second.task.workspaceId);
+    expect((sent.job?.payload?.project?.setup ?? []).map((step) => formatCommandLine(step as never))).toEqual(PNPM_LINES);
+    // The end of the preparation keeps what was installed on the task, and the pull request's Test setup line says it.
+    await w.h.flow.recordResult({ workspaceId: second.task.workspaceId, operationId: sent.operation.id, fence: sent.workspace.fence, status: "SUCCEEDED", outcome: { kind: "prepared", setup: { setup: "ok", readinessSkipped: true } } });
+    const task = (await readTask(w.h.deps, second.task.taskId))!;
+    expect(task.detectedInstall).toEqual([expect.objectContaining({ repo: "demo", installed: PNPM_LINES })]);
+    const lines = prepareLinesOf(task);
+    expect(lines.join("\n")).toContain("detected its install from the repository's files and ran: corepack enable || true; pnpm install --frozen-lockfile");
+    expect(lines.join("\n")).toContain("last good read");
+    expect(lines.join("\n")).not.toContain("nothing was installed there before this work started");
+  });
+
+  it("the scan is asked once more before giving up: a host that fails once and then answers gives the live scan, with no fallback words", async () => {
+    const w = await world();
+    const logged: Array<Record<string, unknown>> = [];
+    const flaky = hostWithout(w.host, "baseBranchHead", 1);
+    const used = await withDetectedInstall({ store: w.h.store, companyId: w.h.deps.companyId, codeHosts: (() => { const registry = createAdapterRegistry(); registry.register("code-host", "fake", flaky); return registry; })(), log: (entry) => logged.push(entry) }, "payments",
+      { repositories: [{ ...definition.repositories[0]!, url: HOST_URL, host: { kind: "fake" } }] }, pinsFor("demo"));
+    expect(used.setup.map((step) => formatCommandLine(step))).toEqual(PNPM_LINES);
+    expect(used.detected).toEqual([{ repo: "demo", installed: PNPM_LINES }]);
+    expect(logged.map((entry) => entry["event"])).toContain("detected_install.scan_unavailable_retry");
+  });
+
+  const registryOf = (host: FakeCodeHost) => { const registry = createAdapterRegistry(); registry.register("code-host", "fake", host); return registry; };
+  const projectOf = { repositories: [{ ...definition.repositories[0]!, url: HOST_URL, host: { kind: "fake" } }] };
+
+  it("same base commit, or a lockfile that did not change: the last good scan stands; a changed lockfile or no earlier read installs nothing and says why", async () => {
+    const w = await world();
+    const deps = { store: w.h.store, orgId: w.h.deps.companyId, project: "payments", now: () => Date.now() };
+    await scanRepositoryOf(deps, handleOf(w.host));
+    expect((await lastGoodScanOf(deps, handleOf(w.host)))?.scan.install.map((line) => line.text)).toEqual(["pnpm install --frozen-lockfile"]);
+    const base = { store: w.h.store, companyId: w.h.deps.companyId };
+    // The host answers the commit but cannot list the tree (so the scan is unavailable): the base is unchanged, so the last good scan stands.
+    const treeDown = Object.assign(Object.create(w.host) as FakeCodeHost, { repositoryTree: async () => { throw new Error("tree unavailable"); } });
+    const same = await withDetectedInstall({ ...base, codeHosts: registryOf(treeDown) }, "payments", projectOf, pinsFor("demo"));
+    expect(same.detected?.[0]?.installed).toEqual(PNPM_LINES);
+    // The base moved and the lockfile is the same: still stands.
+    w.model.commit("main", { "README.md": "readme two" });
+    const movedSameLock = await withDetectedInstall({ ...base, codeHosts: registryOf(treeDown) }, "payments", projectOf, pinsFor("demo"));
+    expect(movedSameLock.detected?.[0]?.installed).toEqual(PNPM_LINES);
+    expect(movedSameLock.detected?.[0]?.why).toContain("last good read");
+    // The base moved and the lockfile changed: nothing is installed, and the row says why.
+    w.model.commit("main", { "pnpm-lock.yaml": "a different lock" });
+    const movedNewLock = await withDetectedInstall({ ...base, codeHosts: registryOf(treeDown) }, "payments", projectOf, pinsFor("demo"));
+    expect(movedNewLock.setup).toEqual([]);
+    expect(movedNewLock.detected).toEqual([{ repo: "demo", installed: [], why: DETECTED_INSTALL_WORDS.baseMoved }]);
+  });
+
+  it("no earlier read and a host that cannot answer: nothing is installed and the pull request line says why; a repository with nothing to install says that", async () => {
+    const w = await world();
+    const none = await withDetectedInstall({ store: w.h.store, companyId: w.h.deps.companyId, codeHosts: (() => { const registry = createAdapterRegistry(); registry.register("code-host", "fake", hostWithout(w.host, "baseBranchHead")); return registry; })() }, "payments", projectOf, pinsFor("demo"));
+    expect(none.detected).toEqual([{ repo: "demo", installed: [], why: DETECTED_INSTALL_WORDS.unreadable }]);
+    const bare = await world({ "README.md": "readme" });
+    const nothing = await withDetectedInstall({ store: bare.h.store, companyId: bare.h.deps.companyId, codeHosts: bare.h.deps.codeHosts }, "payments", projectOf, pinsFor("demo"));
+    expect(nothing.detected).toEqual([{ repo: "demo", installed: [], why: DETECTED_INSTALL_WORDS.nothingToInstall }]);
+    expect(detectedInstallLine(nothing.detected![0]!)).toBe(`No setup is saved for demo, and Rovara installed nothing there before this work started: ${DETECTED_INSTALL_WORDS.nothingToInstall}.`);
+    // No code host at all: still a row, so the pull request never says "nothing was installed" without a reason.
+    const noHost = await withDetectedInstall({ store: bare.h.store, companyId: bare.h.deps.companyId }, "payments", projectOf, pinsFor("demo"));
+    expect(noHost.detected).toEqual([{ repo: "demo", installed: [], why: DETECTED_INSTALL_WORDS.noHost }]);
+    // A repository that has a saved setup is left alone (no row, no step).
+    const saved = await withDetectedInstall({ store: bare.h.store, companyId: bare.h.deps.companyId }, "payments", projectOf, { pins: [{ repo: "demo", state: "set_up", revision: 1 }], setup: [], checks: [], readiness: [] });
+    expect(saved.detected).toBeUndefined();
+  });
+
+  it("the Test setup line keeps the old sentence only for repositories whose install was not detected", () => {
+    const pins = [{ repo: "api", state: "not_set_up" as const }, { repo: "web", state: "not_set_up" as const }];
+    const lines = prepareLinesOf({ environmentPin: pins, detectedInstall: [{ repo: "api", installed: ["npm ci"] }] });
+    expect(lines).toEqual([
+      "No setup is saved for api, so Rovara detected its install from the repository's files and ran: npm ci.",
+      "No setup is saved for web, so nothing was installed there before this work started.",
+    ]);
+  });
+});
+
+describe("2 and 3. a working check is kept, and a proposed test-suite check that failed the same way before is already failing", () => {
+  const entry = (patch: Partial<CheckEntry>): CheckEntry => ({ id: "readiness:0", label: "Tests", source: "project", before: "unknown", after: "failed", class: "failing_no_before", output: "", durationMs: 1, exitCode: 1, ...patch });
+  const pnpmTest = { id: "proposed-1", command: { executable: "pnpm", args: ["--filter", "@acme/core", "test"], cwd: "repo/demo" } };
+  const pytest = { id: "proposed-2", command: { executable: "uv", args: ["run", "pytest"], cwd: "repo/demo" } };
+  const textCheck = { id: "proposed-3", command: { ...builtinFileCheckCommand({ kind: "file-contains", cwd: "repo/demo", path: "app/calc.py", text: "No-setup check" }) } };
+
+  it("reads a run of the project's test suite from its command (the L2 and L6 commands), and nothing else", () => {
+    expect(isTestSuiteRun(pnpmTest)).toBe(true);
+    expect(isTestSuiteRun(pytest)).toBe(true);
+    expect(isTestSuiteRun({ command: { executable: "bash", args: ["-lc", "cd packages/a && pnpm run test"] } })).toBe(true);
+    expect(isTestSuiteRun({ command: { executable: "npm", args: ["test"] } })).toBe(true);
+    expect(isTestSuiteRun({ kind: "test", command: { executable: "make", args: ["verify"] } })).toBe(true);
+    expect(isTestSuiteRun(textCheck)).toBe(false);
+    expect(isTestSuiteRun({ command: { executable: "pnpm", args: ["install", "--frozen-lockfile"] } })).toBe(false);
+    expect(isTestSuiteRun({ command: { executable: "grep", args: ["-q", "test", "README.md"] } })).toBe(false);
+  });
+
+  it("L6: the proposed `uv run pytest` that failed the same way on the unchanged code is already failing (cleared); L2: so is `pnpm --filter ... test`", () => {
+    const proposed = [pnpmTest, pytest];
+    const selected = proposed.map((check) => ({ id: check.id, command: check.command }));
+    const excusable = excusableProposedIds(proposed, undefined);
+    expect([...excusable]).toEqual(["proposed-1", "proposed-2"]);
+    const results = verificationResultsOf(selected, [entry({ id: "readiness:0", before: "failed", class: "already_failing", output: "FAIL a" }), entry({ id: "readiness:1", before: "failed", class: "already_failing", output: "FAILED test_x" })], new Set(proposed.map((check) => check.id)), excusable);
+    expect(results.map((result) => ({ status: result.status, alreadyFailing: result.alreadyFailing }))).toEqual([{ status: "FAILED", alreadyFailing: true }, { status: "FAILED", alreadyFailing: true }]);
+    expect(results.every(workflowCheckResultCleared)).toBe(true);
+  });
+
+  it("a regression stays a failure: a suite that passed on the unchanged code and fails now, or one whose failure lines the original code did not have, is blocked (the worker's class `regression`)", () => {
+    const selected = [{ id: pytest.id, command: pytest.command }];
+    const [result] = verificationResultsOf(selected, [entry({ before: "passed", class: "regression", output: "FAILED test_new" })], new Set([pytest.id]), excusableProposedIds([pytest], undefined));
+    expect(result).toEqual({ checkId: pytest.id, status: "FAILED" });
+    expect(workflowCheckResultCleared(result!)).toBe(false);
+  });
+
+  it("a proposed check the plan said should fail now is never excused, whatever its command; one it said should pass now is, whatever its command", () => {
+    expect([...excusableProposedIds([pnpmTest, pytest], { "proposed-1": "fail" })]).toEqual(["proposed-2"]);
+    expect([...excusableProposedIds([textCheck], { "proposed-3": "pass" })]).toEqual(["proposed-3"]);
+    expect([...excusableProposedIds([textCheck], { "proposed-3": "fail" })]).toEqual([]);
+    expect([...excusableProposedIds([textCheck], undefined)]).toEqual([]);
+    const selected = [{ id: pytest.id, command: pytest.command }];
+    const [unexcused] = verificationResultsOf(selected, [entry({ before: "failed", class: "already_failing", output: "FAILED test_x" })], new Set([pytest.id]), excusableProposedIds([pytest], { "proposed-2": "fail" }));
+    expect(unexcused).toEqual({ checkId: pytest.id, status: "FAILED" });
+  });
+});
+
+describe("4. Rovara's own text check does not block correct work for a quote style, and its failure is the change's to fix", () => {
+  const dirs: string[] = [];
+  afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
+  const runCheck = async (kind: "file-contains" | "file-not-contains", file: string | undefined, text: string, content?: string, link = false): Promise<number> => {
+    const dir = await mkdtemp(join(tmpdir(), "text-check-"));
+    dirs.push(dir);
+    if (content !== undefined && !link) await writeFile(join(dir, file ?? "f.txt"), content);
+    if (link) { await writeFile(join(dir, "real.txt"), content ?? ""); await symlink(join(dir, "real.txt"), join(dir, file ?? "f.txt")); }
+    const command = builtinFileCheckCommand({ kind, cwd: ".", path: file ?? "f.txt", text });
+    return spawnSync(command.executable, command.args, { cwd: dir }).status ?? -1;
+  };
+
+  it("L2: the check `import { isNonEmptyString } from '../src/index.js'` passes against double quotes, and a real difference still fails", async () => {
+    const wanted = "import { isNonEmptyString } from '../src/index.js'";
+    expect(await runCheck("file-contains", "core.test.js", wanted, 'import { isNonEmptyString } from "../src/index.js";\n')).toBe(0);
+    expect(await runCheck("file-contains", "core.test.js", wanted, "import { isNonEmptyString } from '../src/index.js';\n")).toBe(0);
+    expect(await runCheck("file-contains", "core.test.js", wanted, 'import { isEmpty } from "../src/index.js";\n')).not.toBe(0);
+    // Whitespace and case still matter: only the quote character is read as the same.
+    expect(await runCheck("file-contains", "core.test.js", wanted, 'import {isNonEmptyString} from "../src/index.js";\n')).not.toBe(0);
+  });
+
+  it("a text that has a double quote itself, a leading dash and a percent sign is looked for literally; a missing file, a directory and a symbolic link fail", async () => {
+    expect(await runCheck("file-contains", undefined, '--x "100%" ok', "a --x '100%' ok b\n")).toBe(0);
+    expect(await runCheck("file-contains", undefined, "needle", undefined)).not.toBe(0);
+    expect(await runCheck("file-contains", undefined, "needle", "needle\n", true)).not.toBe(0);
+    // The not-contains kind stays exact: a different quote style is a different text, and a missing file never passes.
+    expect(await runCheck("file-not-contains", undefined, "say \"hi\"", "say 'hi'\n")).toBe(0);
+    expect(await runCheck("file-not-contains", undefined, "say \"hi\"", 'say "hi"\n')).not.toBe(0);
+    expect(await runCheck("file-not-contains", undefined, "needle", undefined)).not.toBe(0);
+  });
+
+  it("a check stored with the earlier script still reads as the same built-in kind", () => {
+    const earlier = { executable: "sh", args: ["-c", 'test ! -L "$2" && grep -qF -e "$1" -- "$2"', "sh", "text", "a.txt"] };
+    expect(builtinFileCheckOf(earlier)).toEqual({ kind: "file-contains", text: "text", path: "a.txt" });
+    expect(builtinFileCheckOf(builtinFileCheckCommand({ kind: "file-contains", cwd: ".", path: "a.txt", text: "text" }))).toEqual({ kind: "file-contains", text: "text", path: "a.txt" });
+  });
+
+  it("flagging: lint and a broken dry run drop a check, a check that works but did the other thing on the unchanged code does not", () => {
+    const plan = { checks: { proposed: [{ id: "proposed-1" }, { id: "proposed-2" }, { id: "proposed-3" }] } } as never;
+    const findings = [planQualityFinding({ code: "check-command-lint", checkIds: ["proposed-1"], lint: "grep-absence" }), planQualityFinding({ code: "check-broken-on-base", checkIds: ["proposed-2"] }), planQualityFinding({ code: "check-base-mismatch", checkIds: ["proposed-3"] })];
+    expect(flaggedOwnCheckIds(plan, findings)).toEqual(["proposed-1", "proposed-2"]);
+  });
+
+  const ownerId = "a".repeat(64);
+  const candidate = createCandidateManifest([{ repositoryId: "app", commitSha: "1".repeat(40), treeSha: "2".repeat(40), baseCommitSha: "3".repeat(40) }]);
+  const budget = (): AutoFixBudget => ({ enabled: true, dayBudgetHasRoom: true, baselineRequests: 0, spend: { spentUsd: wholeTaskSpendUsd(2), roundEstimateUsd: 2, capUsd: 15 } });
+  const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const approval = WorkflowDecisionRecordSchema.parse({ requestId: uuid(1), workflowRevision: 2, decision: "APPROVE", actorId: ownerId, actorRole: "TASK_OWNER", reason: "approved", artifactDigest: "b".repeat(64), at: "2026-12-06T12:00:00.000Z" });
+  const blocked = (ids: string[]): WorkflowSnapshot => WorkflowSnapshotSchema.parse({
+    ...createWorkflowSnapshot({ taskId: "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", ownerId, now: "2026-12-06T12:00:00.000Z" }), revision: 7, stage: "VERIFY", state: "BLOCKED", candidate, decisions: [approval],
+    verification: { candidateDigest: candidate.digest, producer: "worker", environmentId: "env", recordedAt: "2026-12-06T12:00:00.000Z", results: ids.map((checkId) => ({ checkId, status: "FAILED" })) },
+  });
+
+  it("a proposed text check the plan said should fail now, and that still fails, is sent back to the coder (it failed on the unchanged code as predicted: not 'the original code also fails')", () => {
+    // Before: the dry run saw it fail on the unchanged code, so the policy asked a person.
+    expect(autoFixDecision(blocked(["proposed-1"]), { checkOriginal: { "proposed-1": "failed" } }, budget())).toMatchObject({ action: "ASK", reason: "original-code-also-fails" });
+    // The plan said it should fail first: failing now is the code's.
+    expect(autoFixDecision(blocked(["proposed-1"]), { checkOriginal: { "proposed-1": "failed" }, mustFailBefore: ["proposed-1"] }, budget())).toEqual({ action: "SEND_BACK", codes: ["check-failed"] });
+    expect(autoFixDecision(blocked(["proposed-1"]), { mustFailBefore: ["proposed-1"] }, budget())).toEqual({ action: "SEND_BACK", codes: ["check-failed"] });
+    // Only the named check changes.
+    expect(autoFixDecision(blocked(["proposed-2"]), { checkOriginal: { "proposed-2": "failed" }, mustFailBefore: ["proposed-1"] }, budget())).toMatchObject({ action: "ASK", reason: "original-code-also-fails" });
+    void WORKFLOW_AGENTX_ACTOR_ID;
+  });
+});
+
+describe("5. a requirement that only a passing file-reading check covers says why it is not proven (L6)", () => {
+  it("the check passed, the requirement is not tested, and the reason is the table's own words, never 'no check covered it'", () => {
+    const check = { id: "proposed-1", label: 'app/calc.py contains "No-setup check L6 1206."', command: builtinFileCheckCommand({ kind: "file-contains", cwd: "repo/calc", path: "app/calc.py", text: "No-setup check L6 1206." }) };
+    const plan = { schemaVersion: 1, title: "t", why: [], claims: [{ id: "1", text: "Comment is at the top of app/calc.py" }], notChanging: [], risks: [], decisions: [], checks: { proposed: [{ ...check, command: { ...check.command, timeoutSeconds: 30 } }], proves: { "proposed-1": ["1"] } } } as never;
+    const candidate = createCandidateManifest([{ repositoryId: "calc", commitSha: "1".repeat(40), treeSha: "2".repeat(40), baseCommitSha: "3".repeat(40) }]);
+    const workflow = WorkflowSnapshotSchema.parse({
+      ...createWorkflowSnapshot({ taskId: "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", ownerId: "a".repeat(64), now: "2026-12-06T12:00:00.000Z", definitionVersion: "1.1.0" }), stage: "VERIFY", state: "RUNNING", candidate,
+      checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [{ ...check, command: { ...check.command, timeoutSeconds: 30 } }], selectedProposedIds: ["proposed-1"] },
+      verification: { candidateDigest: candidate.digest, producer: "worker", environmentId: "env", recordedAt: "2026-12-06T12:00:00.000Z", results: [{ checkId: "proposed-1", status: "PASS" }] },
+    });
+    const parts = proofParts(workflow, { plan, planOnly: true }, { files: [{ repository: "calc", path: "app/calc.py", added: 1, removed: 0 }], complete: true });
+    expect(parts?.table.rows[0]?.evidence).toEqual([expect.objectContaining({ kind: "check", state: "passed" })]);
+    const summary = requirementSummaryOf(parts);
+    expect(summary?.results).toEqual([expect.objectContaining({ id: "1", result: "not_tested", reason: "only checks that read files prove it" })]);
+    // A requirement nothing names says that instead, and a proven one carries no reason.
+    const nothing = requirementSummaryOf(proofParts(workflow, { plan: { ...(plan as object), checks: { proposed: [], proves: {} } } as never, planOnly: true }, { files: [{ repository: "calc", path: "app/calc.py", added: 1, removed: 0 }], complete: true }));
+    expect(nothing?.results[0]).toMatchObject({ result: "not_tested", reason: "no check or scenario names it" });
+  });
+});
+
+describe("6. tests added to the test file the plan lists are not 'existing tests the plan did not mention' (L2)", () => {
+  const file = (path: string, more: Partial<ChangedFileEntry> = {}): ChangedFileEntry => ({ repository: "demo", path, ...more });
+  const PLANNED = ["packages/core/src/index.js", "packages/core/test/core.test.js"];
+
+  it("L2: a test added to the planned test file, with its import line widened (one line out, seven in), is not a change to an existing test", () => {
+    const edited = file("packages/core/test/core.test.js", { added: 7, removed: 1 });
+    expect(observedTestChanges([edited], [], true, PLANNED)).toEqual([]);
+    expect(observedTestChanges([edited], [], true, ["core.test.js"])).toEqual([]);
+    // The plan did not list the file: it is an update, as before.
+    expect(observedTestChanges([edited], [], true, ["packages/core/src/index.js"])).toEqual([{ test: "packages/core/test/core.test.js", change: "update" }]);
+    expect(observedTestChanges([edited], [], true)).toEqual([{ test: "packages/core/test/core.test.js", change: "update" }]);
+  });
+
+  it("anything that takes a test away still counts, even in a listed file: a removed test definition, a skip, a deletion, a rename, or more lines out than in", () => {
+    const planned = (more: Partial<ChangedFileEntry>) => observedTestChanges([file("packages/core/test/core.test.js", more)], [], true, PLANNED);
+    expect(planned({ added: 3, removed: 1, testNamesRemoved: ["old test"] })).toEqual([{ test: "packages/core/test/core.test.js", change: "update" }, { test: "packages/core/test/core.test.js::old test", change: "remove" }]);
+    expect(planned({ added: 3, removed: 1, testsSkipped: true })).toEqual([{ test: "packages/core/test/core.test.js", change: "skip" }]);
+    expect(planned({ added: 0, removed: 20, testsRemoved: true })).toEqual([{ test: "packages/core/test/core.test.js", change: "remove" }]);
+    expect(planned({ added: 1, removed: 5 })).toEqual([{ test: "packages/core/test/core.test.js", change: "update" }]);
+    expect(observedTestChanges([file("packages/core/test/new-name.test.js", { added: 3, removed: 0, renamedFrom: "packages/core/test/core.test.js" })], [], true, PLANNED)).toEqual([{ test: "packages/core/test/core.test.js", change: "update" }]);
+  });
+
+  it("the build step reads the plan's files list: clear with the file listed, an extra builder turn without it (and a request with no approved plan lists nothing)", async () => {
+    const deps = { companyId: TEST_COMPANY, log: () => undefined } as unknown as TaskFlowDeps;
+    const task = { taskId: "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6" } as unknown as TaskRecord;
+    const workflow = WorkflowSnapshotSchema.parse({ ...createWorkflowSnapshot({ taskId: task.taskId, ownerId: "a".repeat(64), now: "2026-12-06T12:00:00.000Z", definitionVersion: "1.1.0" }) });
+    const factsOf = (plannedFiles: string[]): TestChangeFacts => ({
+      plan: async () => ({ sha256: "a".repeat(64), plannedFiles }),
+      files: async () => ({ files: [file("packages/core/test/core.test.js", { added: 7, removed: 1 })], complete: true }),
+      pack: async () => undefined,
+    });
+    const digest = "c".repeat(64);
+    expect((await judgeBuiltTestChanges(deps, task, workflow, digest, {}, factsOf(PLANNED)))?.step.step).toBe("clear");
+    expect((await judgeBuiltTestChanges(deps, task, workflow, digest, {}, factsOf([])))?.step.step).toBe("builder_turn");
+  });
+});

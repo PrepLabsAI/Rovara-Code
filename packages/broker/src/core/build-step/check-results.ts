@@ -112,16 +112,34 @@ function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined): 
   return { checkId: check.id, status, ...(alreadyFailing ? { alreadyFailing: true as const } : {}), ...(reason === undefined ? {} : { reason }), ...(programNotFound ? { programNotFound: true as const } : {}), ...(broken ? { broken: true as const } : {}), ...(neverStarted ? { neverStarted: true as const } : {}), ...madeByRovara };
 }
 
+/** Words that make a command a run of a project's test suite (a package manager's test script, a runner by name). Read from the program and its arguments as written; a shell wrapper's script text counts. */
+const TEST_SUITE_COMMAND = /(?:^|[\s;&|(])(?:(?:npm|yarn|bun)\s+(?:run\s+)?test|pnpm\s+(?:\S+\s+)*?(?:run\s+)?test|(?:uv|poetry|pipenv)\s+run\s+(?:python\s+-m\s+)?(?:pytest|unittest)|python3?\s+-m\s+(?:pytest|unittest)|node\s+--test|go\s+test|cargo\s+(?:test|nextest)|make\s+(?:test|check)|dotnet\s+test|(?:mvn|gradlew?)\s+(?:\S+\s+)*test|vitest|jest|mocha|pytest|py\.test|tox|nox|rspec|phpunit|ctest)(?=\s|$|[;&|)])/iu;
+
+/** A check that runs the project's test suite (its kind says `test`, or its command reads as one). */
+export function isTestSuiteRun(check: { kind?: string | undefined; command: Pick<ProjectCommand, "executable" | "args"> }): boolean {
+  return check.kind === "test" || TEST_SUITE_COMMAND.test([check.command.executable, ...check.command.args].join(" "));
+}
+
+/**
+ * The plan's proposed checks that may be excused as "already failing" on the unchanged code. A proposed check exists to prove the NEW behaviour, so failing on the unchanged code is what it should do before the work: one the plan said
+ * "Should fail now" (`expectOnBase: "fail"`) is never excused, whatever its command. Only a check the plan said "Should pass now" (`expectOnBase: "pass"`), or a run of the project's test suite the plan made no prediction for, is: with no saved
+ * setup every check is a proposal, and a suite that was already red on the base failed there for reasons that are not this change's.
+ */
+export function excusableProposedIds(proposed: readonly { id: string; kind?: string | undefined; command: Pick<ProjectCommand, "executable" | "args"> }[], expectOnBase: Readonly<Record<string, "pass" | "fail">> | undefined): Set<string> {
+  return new Set(proposed.filter((check) => expectOnBase?.[check.id] !== "fail" && (expectOnBase?.[check.id] === "pass" || isTestSuiteRun(check))).map((check) => check.id));
+}
+
 /**
  * The worker's report as the verification's results: it reports the readiness commands it was sent as `readiness:<index>`, in the order of the selected checks. An agent-claimed entry never stands in for one, and a
  * missing or unrun one is UNKNOWN. A program the worker could not start is told apart from a check that failed; the Made by Rovara label (general fakes, DEC 234) is copied from the entry, only when the worker set it.
+ * `proposedIds` are the checks the plan proposed; `excusable` are those of them that may still read "already failing" (see `excusableProposedIds`).
  */
-export function verificationResultsOf(selected: readonly { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> }[], entries: readonly CheckEntry[], proposedIds: ReadonlySet<string> = new Set()): RecordedCheckResult[] {
+export function verificationResultsOf(selected: readonly { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> }[], entries: readonly CheckEntry[], proposedIds: ReadonlySet<string> = new Set(), excusable: ReadonlySet<string> = new Set()): RecordedCheckResult[] {
   const byId = new Map(entries.filter((entry) => entry.source === "project").map((entry) => [entry.id, entry]));
   return selected.map((check, index) => {
     const result = recordedResultOf(check, byId.get(`readiness:${index}`));
-    // A check the plan proposed exists to prove the NEW behaviour: failing on the unchanged code too is what it should do before the work, so it is never excused as "already failing".
-    if (!proposedIds.has(check.id) || result.alreadyFailing !== true) return result;
+    // A check the plan proposed to prove the NEW behaviour is never excused as "already failing" (failing on the unchanged code is what it should do before the work), except one the plan expected to pass there or a test-suite run.
+    if (!proposedIds.has(check.id) || excusable.has(check.id) || result.alreadyFailing !== true) return result;
     return Object.fromEntries(Object.entries(result).filter(([key]) => key !== "alreadyFailing")) as unknown as RecordedCheckResult;
   });
 }

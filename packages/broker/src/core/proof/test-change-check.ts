@@ -35,6 +35,18 @@ function kindOfFile(file: ChangedFileEntry): TestChangeKind | undefined {
   return file.testsRemoved === true || (file.removed ?? 0) > 0 || file.renamedFrom !== undefined ? "update" : undefined;
 }
 
+const samePath = (left: string, right: string): boolean => { const a = normalize(left); const b = normalize(right); return a !== "" && b !== "" && (a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`)); };
+
+/**
+ * A test file the plan lists as a file it changes that the change only ADDS to: it gains lines (new tests), loses no test definition and skips none, and takes out no more lines than it adds (a widened import, a renamed
+ * helper). A rename, or a file the plan does not list, is judged as before: a plan entry in `expectedTestChanges` is how it is planned.
+ */
+function addsToPlannedFile(file: ChangedFileEntry, plannedFiles: readonly string[]): boolean {
+  const added = file.added ?? 0;
+  return file.renamedFrom === undefined && added > 0 && file.testsRemoved !== true && file.testsSkipped !== true && (file.testNamesRemoved ?? []).length === 0 && (file.removed ?? 0) <= added
+    && plannedFiles.some((planned) => samePath(planned, file.path));
+}
+
 /** The tests a file's diff takes out (names from the removed test definitions, which the diff does not put back), as `file::name`; not those a test id from the report already names. */
 function removedInFile(file: ChangedFileEntry, path: string, absentOnNew: readonly string[]): string[] {
   if (file.testsRemoved === true && (file.added ?? 0) === 0) return [];
@@ -48,7 +60,7 @@ function removedInFile(file: ChangedFileEntry, path: string, absentOnNew: readon
  * - any other test file that has lines changed or taken out, or is renamed: `update` (its path, or its old path for a rename);
  * - a test id that ran on the original code and is not in the new report (`absentOnNew`): `remove` (the id).
  */
-export function observedTestChanges(files: readonly ChangedFileEntry[], absentOnNew: readonly string[] = [], complete = true): ObservedTestChange[] {
+export function observedTestChanges(files: readonly ChangedFileEntry[], absentOnNew: readonly string[] = [], complete = true, plannedFiles: readonly string[] = []): ObservedTestChange[] {
   const seen = new Set<string>();
   const out: ObservedTestChange[] = [];
   const add = (test: string, change: TestChangeKind): void => {
@@ -63,7 +75,8 @@ export function observedTestChanges(files: readonly ChangedFileEntry[], absentOn
     if (!isTestPath(file.path) && !wasTest) continue;
     const name = wasTest ? file.renamedFrom! : file.path;
     const kind = kindOfFile(file);
-    if (kind !== undefined) add(name, kind);
+    // Tests added to a test file the plan lists as a file it changes are new tests, not a change to the file's existing ones (beta 2026-12-06: a test added to the plan's own test file, with its import line widened, read as "touches existing tests").
+    if (kind !== undefined && !(kind === "update" && addsToPlannedFile(file, plannedFiles))) add(name, kind);
     // A test taken out of a file that also gains lines reads as an update of the file; the test definitions the diff takes out (and does not put back) say it is a removal, test ids or not.
     for (const gone of removedInFile(file, name, absentOnNew)) add(gone, "remove");
   }

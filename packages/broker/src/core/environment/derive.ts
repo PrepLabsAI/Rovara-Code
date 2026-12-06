@@ -17,7 +17,15 @@ export interface EnvironmentUseCheck {
   reportPath?: string; coveragePath?: string; sarifPath?: string; selectArgs?: string[];
 }
 
+/**
+ * What a task with no saved setup did about installing for one repository: the install lines Rovara detected and ran (those that read as commands; none when there were none), and plain words for why none, or where the lines came from
+ * (an earlier read of the repository). Plain data, kept on the workspace and the task; the pull request's "Test setup" line prints it.
+ */
+export interface DetectedInstallRow { repo: string; installed: string[]; why?: string }
+
 export interface EnvironmentUse {
+  /** Set only by a task's own start for repositories with no saved setup (`withDetectedInstall`). */
+  detected?: DetectedInstallRow[];
   pins: EnvironmentPinRow[];
   /** The install lines of every repository that is set up, as the worker's setup steps. */
   setup: ProjectCommand[];
@@ -108,10 +116,23 @@ export function withEnvironmentCommands<D extends { setup: unknown; readiness: u
 /** The repositories whose saved setup could not be used (damaged, or made for another address): what a strict preparation refuses on. */
 export const unusableRepositories = (pins: readonly EnvironmentPinRow[] | undefined): string[] => (pins ?? []).filter((pin) => pin.state === "unreadable" || pin.state === "address_changed").map((pin) => pin.repo);
 
-/** The lines a pull request carries about repositories that were not set up, in fixed words (none when every repository was). */
-export function environmentGapLines(pins: readonly EnvironmentPinRow[] | undefined): string[] {
-  const named = (state: EnvironmentState): string[] => (pins ?? []).filter((pin) => pin.state === state).map((pin) => pin.repo);
+/**
+ * The pull request's line for a repository with no saved setup whose task detected its own install: what was installed ("Rovara found no saved setup for api and installed from its files: pnpm install --frozen-lockfile"), or why
+ * nothing was. Fixed words around the lines; the lines are the scanner's own (a lockfile's install command).
+ */
+export function detectedInstallLine(row: DetectedInstallRow): string {
+  const words = row.why === undefined ? "" : ` (${row.why})`;
+  return row.installed.length > 0
+    ? `No setup is saved for ${row.repo}, so Rovara detected its install from the repository's files and ran: ${row.installed.join("; ")}${words}.`
+    : `No setup is saved for ${row.repo}, and Rovara installed nothing there before this work started${row.why === undefined ? "" : `: ${row.why}`}.`;
+}
+
+/** The lines a pull request carries about repositories that were not set up, in fixed words (none when every repository was). A repository with no saved setup whose task detected its install says what was installed, or why nothing was. */
+export function environmentGapLines(pins: readonly EnvironmentPinRow[] | undefined, detected: readonly DetectedInstallRow[] = []): string[] {
+  const named = (state: EnvironmentState): string[] => (pins ?? []).filter((pin) => pin.state === state && !(state === "not_set_up" && detected.some((row) => row.repo === pin.repo))).map((pin) => pin.repo);
+  const detectedHere = detected.filter((row) => (pins ?? []).some((pin) => pin.state === "not_set_up" && pin.repo === row.repo));
   return [
+    ...detectedHere.map(detectedInstallLine),
     ...(named("not_set_up").length === 0 ? [] : [ENVIRONMENT_WORDS.prNotSetUp(named("not_set_up"))]),
     ...(named("unreadable").length === 0 ? [] : [ENVIRONMENT_WORDS.prUnreadable(named("unreadable"))]),
     ...(named("address_changed").length === 0 ? [] : [ENVIRONMENT_WORDS.prAddressChanged(named("address_changed"))]),

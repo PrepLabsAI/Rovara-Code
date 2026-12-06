@@ -97,6 +97,11 @@ export interface AutoFixFacts {
    * fault (within the same limits: two send backs, then a person is asked), and is never "fails on the original code" (which asks a person straight away).
    */
   newFailingChecks?: readonly string[] | undefined;
+  /**
+   * The proposed checks (by ID) the plan said should FAIL on the unchanged code (`expectOnBase: "fail"`: they test the new behaviour). Such a check that fails after the change is the code's: the change does not do what the plan said,
+   * so it is sent back like any code fault, and what the dry run saw on the unchanged code (it failed there too, as predicted) is never read as "the original code also fails". Absent: nothing was predicted.
+   */
+  mustFailBefore?: readonly string[] | undefined;
   /** The blocked run ended RUNTIME_UNAVAILABLE with a provider-outage class. */
   providerOutage?: boolean | undefined;
   /** The runner was busy. */
@@ -176,6 +181,7 @@ function groupSignal(groupCode: string, facts: AutoFixFacts): Signal {
 /** What the original-code result of a failed check says. `undefined`: nothing is known about the original code. */
 function failedCheckSignal(checkId: string, facts: AutoFixFacts): Signal {
   if (facts.newFailingChecks?.includes(checkId) === true) return code("new-failing-test");
+  if (facts.mustFailBefore?.includes(checkId) === true) return code("check-failed");
   const original = facts.checkOriginal?.[checkId];
   if (original === "passed") return code("check-failed");
   if (original === "failed" || original === "cannot-run") return person("fails-on-original-code");

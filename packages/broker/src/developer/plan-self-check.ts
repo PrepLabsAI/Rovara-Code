@@ -183,8 +183,11 @@ export interface PlanGroundingHold {
 
 
 
-/** The finding codes that name a proposed check Rovara itself wrote wrongly: it cannot run, runs the wrong way, or does the other thing on the unchanged code. A customer never has to judge these; Rovara fixes or drops the check. */
-const OWN_CHECK_FLAW_CODES = new Set<PlanQualityFinding["code"]>(["check-command-lint", "check-broken-on-base", "check-base-mismatch"]);
+/**
+ * The finding codes that name a proposed check Rovara itself wrote so that it cannot work: lint refuses its command, or its dry run could not run it at all. A customer never has to judge these; Rovara fixes or drops the check.
+ * A check that ran and did the other thing on the unchanged code than the plan predicted (`check-base-mismatch`) works: it stays, and the finding is told to the person (a working check is never dropped, G1206).
+ */
+const OWN_CHECK_FLAW_CODES = new Set<PlanQualityFinding["code"]>(["check-command-lint", "check-broken-on-base"]);
 
 /** The ids of the proposed checks the findings flag as Rovara's own mistake, in plan order. */
 export function flaggedOwnCheckIds(plan: PlanDocument, findings: readonly PlanQualityFinding[]): string[] {

@@ -53,12 +53,22 @@ export type WorkflowBuiltinCheckKind = (typeof WORKFLOW_BUILTIN_CHECK_KINDS)[num
 /** The longest literal text a built-in file check looks for. */
 export const WORKFLOW_BUILTIN_CHECK_TEXT_MAX = 300;
 
-/** The fixed script of each built-in kind: `$1` is the literal text, `$2` the file (relative to the check's folder). */
+/**
+ * The fixed script of each built-in kind: `$1` is the literal text, `$2` the file (relative to the check's folder).
+ * `file-contains` reads a double quote and a single quote as the same character, on both sides: a planner and a coder differ on quote style (`import { x } from '../src'` against `"../src"`), never on meaning, and a check that
+ * fails only for that would block correct work (beta 2026-12-06). Nothing else is loosened, and `file-not-contains` stays exact. A file that is not a plain readable file fails both kinds (`test -f`, no symbolic link).
+ */
 const BUILTIN_SCRIPTS: Record<WorkflowBuiltinCheckKind, string> = {
   // A symbolic link may point outside the repository, so neither kind follows one (the check fails).
-  "file-contains": 'test ! -L "$2" && grep -qF -e "$1" -- "$2"',
+  "file-contains": 'test -f "$2" && test -r "$2" && test ! -L "$2" && tr \'"\' "\'" < "$2" | grep -qF -e "$(printf %s "$1" | tr \'"\' "\'")"',
   // grep exits 1 for "no match" and 2 for a trouble (such as a missing file); only "no match" passes.
   "file-not-contains": 'test ! -L "$2" && { grep -qF -e "$1" -- "$2"; test "$?" -eq 1; }',
+};
+
+/** The scripts a built-in check was written with before, still read as that kind (a plan stored with one keeps running as it was written). */
+const EARLIER_BUILTIN_SCRIPTS: Record<WorkflowBuiltinCheckKind, readonly string[]> = {
+  "file-contains": ['test ! -L "$2" && grep -qF -e "$1" -- "$2"'],
+  "file-not-contains": [],
 };
 
 const SECRET_FILE_NAME = /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_.*|.*\.pem|.*\.key)$/u;
@@ -92,7 +102,7 @@ export function builtinFileCheckCommand(input: Pick<WorkflowBuiltinCheckInput, "
 export function builtinFileCheckOf(command: { executable: string; args: readonly string[] }): { kind: WorkflowBuiltinCheckKind; text: string; path: string } | undefined {
   const [flag, script, name, text, path, ...rest] = command.args;
   if (command.executable !== "sh" || flag !== "-c" || name !== "sh" || text === undefined || path === undefined || rest.length > 0) return undefined;
-  const kind = WORKFLOW_BUILTIN_CHECK_KINDS.find((candidate) => BUILTIN_SCRIPTS[candidate] === script);
+  const kind = WORKFLOW_BUILTIN_CHECK_KINDS.find((candidate) => BUILTIN_SCRIPTS[candidate] === script || EARLIER_BUILTIN_SCRIPTS[candidate].includes(script ?? ""));
   return kind === undefined ? undefined : { kind, text, path };
 }
 

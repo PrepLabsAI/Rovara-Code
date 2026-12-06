@@ -29,7 +29,7 @@ export interface BuiltTestChanges {
 
 /** Where the facts come from: the approved plan, the files the worker's diff names, and the evidence pack. A test replaces them with fixed answers; the build step reads the task's own. */
 export interface TestChangeFacts {
-  plan: () => Promise<Pick<Awaited<ReturnType<typeof approvedCodingPlan>>, "sha256" | "expectedTestChanges"> | undefined>;
+  plan: () => Promise<Pick<Awaited<ReturnType<typeof approvedCodingPlan>>, "sha256" | "expectedTestChanges" | "plannedFiles"> | undefined>;
   /** The files the worker's diff names and whether the diff was read in full (`complete`); undefined only when no diff reader exists on this host. */
   files: () => Promise<{ files: readonly ChangedFileEntry[]; complete: boolean } | undefined>;
   pack: () => Promise<EvidencePack | undefined>;
@@ -54,8 +54,9 @@ export async function judgeBuiltTestChanges(
     const read = await facts.files();
     if (read === undefined) { log(deps, { event: "build_step.test_changes_unjudged", taskId: task.taskId, why: "no_diff_reader" }); return undefined; }
     const pack = await facts.pack();
-    const observed = observedTestChanges(read.files, weakeningFactsOf(read.files, pack).absentOnNew, read.complete);
     const basis: TestChangeBasis = plan === undefined || planApprovalSkipped(workflow, plan.sha256) ? "request" : "plan";
+    // The files the approved plan lists as changing: tests added to one of them are new tests, not a change to existing ones (a plan nobody approved lists nothing).
+    const observed = observedTestChanges(read.files, weakeningFactsOf(read.files, pack).absentOnNew, read.complete, basis === "plan" ? plan?.plannedFiles ?? [] : []);
     const stated = StatedTestChangeReasonsSchema.safeParse(reported["testChangeReasons"]);
     const step = decideTestChanges({
       basis, expected: plan?.expectedTestChanges ?? [], observed, previous: workflow.testChanges, ...(stated.success ? { stated: stated.data } : {}),
