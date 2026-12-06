@@ -904,14 +904,14 @@ async function handleTaskAction(ctx: RouteContext, taskId: string, actionName: s
   // Not wired here: the caller of these routes (the engine boundary) tells a person who may read the task that it is not on the core yet, and anyone else that there is no such task.
   if (ctx.target.actions === undefined) return undefined;
   // The task is read first, so someone who may not see it reads "no such task" whatever they sent (a body the move refuses would otherwise tell them the task exists). Review findings also take a project admin or an org owner (G1206).
-  const load = actionName === "workflow/review-findings" ? loadFindingsTask : loadOwnedTask;
-  await load(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId);
+  const loadMoveTask = (): Promise<TaskRecord> => actionName === "workflow/review-findings" ? loadFindingsTask(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId) : loadOwnedTask(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId);
+  await loadMoveTask();
   // The body as JSON, judged by the move's own schema (its words name the field), as the old workflow routes do.
   const body = jsonBodyOf(ctx.request);
   // Each move re-checks who acts (owner or co-owner, else "no such task"), the revision they saw, and the round's money, and writes nothing on a refusal.
   const publication = await performTaskAction(ctx.target, ctx.taskCaller, taskId, actionName, body);
   return await committedResponse(async () => {
-    const record = await load(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId);
+    const record = await loadMoveTask();
     return json(200, { ...publicationAnswer(publication), task: await taskViewFor(ctx.target, record, ctx.caller, ctx.membership) });
   });
 }

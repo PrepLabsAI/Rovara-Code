@@ -532,7 +532,8 @@ describe("the one read rule: no second copy of the rule", () => {
 
   it("`loadOwnedTask` in the core host is for owner MOVES only: a GET read asks the rule (the count of each file is pinned, so a new use is looked at)", () => {
     const owned = count(/\bloadOwnedTask\(/u);
-    expect(Object.fromEntries(Object.entries(owned).filter(([path]) => path.startsWith("core-host/")))).toEqual({ "core-host/dev-routes.ts": 7, "core-host/parity-task-routes.ts": 2 });
+    // dev-routes 7 -> 4 (G1206): the review-findings move (page route, and the token route for that one action) loads through `loadTaskAsFindingsAcceptor` (owner rule, then project admins and org owners), never a reader; every other owner move still calls loadOwnedTask.
+    expect(Object.fromEntries(Object.entries(owned).filter(([path]) => path.startsWith("core-host/")))).toEqual({ "core-host/dev-routes.ts": 4, "core-host/parity-task-routes.ts": 2 });
   });
 
   it("only the read rule and the two files that bind its seams call the stored share's reader", () => {
