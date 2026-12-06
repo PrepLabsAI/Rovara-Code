@@ -71,6 +71,24 @@ export function workflowStopOf(workflow: { state: string; blockReason?: string |
   return stop !== undefined && workflow.state === "BLOCKED" && workflow.blockReason === stopWords(stop) ? stop : undefined;
 }
 
+/**
+ * The words the task's own limit stop and the planning stop were blocked with BEFORE the one task ceiling, which a task blocked then still carries (`blockReason`). The words of both changed with the ceiling (a task's limit is now raised
+ * by the decision "Keep going?", not on Spending limits), so a task blocked by the old words no longer matches `stopWords`; `legacyWorkflowStopOf` reads it by these, so it is answered by the same card instead of stranded.
+ */
+const LEGACY_TASK_ACTION = "A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.";
+const LEGACY_PLANNING_WORDS = "Stopped: planning needs more than expected. Open the decision \"Planning needs more than expected\" to allow more, or close the task.";
+function legacyStopWords(stop: Stop): string | undefined {
+  if (stop.limit === "planning") return LEGACY_PLANNING_WORDS;
+  if (stop.limit !== "task") return undefined;
+  if (stop.overMicros !== undefined) return afterSpendWords("task", stop.overMicros).replace(AFTER_SPEND_ACTION.task!, LEGACY_TASK_ACTION);
+  return withFigureWords(`Stopped: this task reached its own spending limit. ${LEGACY_TASK_ACTION}`, spentOfLimitWords(stop.spentMicros, stop.limitMicros));
+}
+/** The task-limit or planning stop of a workflow blocked by the words those stops had before the one ceiling (see `legacyStopWords`); undefined for any other block. */
+export function legacyWorkflowStopOf(workflow: { state: string; blockReason?: string | undefined; stop?: { limit: string; overMicros?: number | undefined; spentMicros?: number | undefined; limitMicros?: number | undefined } | undefined }): Stop | undefined {
+  const stop = readStop(workflow.stop);
+  return stop !== undefined && workflow.state === "BLOCKED" && legacyStopWords(stop) === workflow.blockReason ? stop : undefined;
+}
+
 /** A stop's words as the sentence that follows "Rovara stopped this run.": a leading "Stopped: " is dropped (the line already says it) and the first letter is a capital. The worker writes it and the broker's check for a line already said uses it. */
 export const stopSentence = (words: string): string => {
   const rest = words.trim().replace(/^Stopped:\s*/u, "");

@@ -6,6 +6,7 @@ import { WORKFLOW_DOCUMENT_KIND } from "../../packages/broker/src/core/decisions
 import { createDecisionService, checkPlanConfirmed } from "../../packages/broker/src/services/decisions.js";
 import { KEEP_GOING_AUDIT_ACTION, allowKeepGoing } from "../../packages/broker/src/core/task-flow/keep-going-more.js";
 import { KEEP_GOING_REFUSED_WORDS, keepGoingOf, keepGoingStopOf, waitsForKeepGoing } from "../../packages/broker/src/core/task-flow/keep-going.js";
+import { planningEndedOps } from "../../packages/broker/src/core/task-flow/task-limit.js";
 import { keepGoingCardItem, mayAnswer } from "../../packages/broker/src/core-host/keep-going-card.js";
 import { requireRoomUnderCap } from "../../packages/broker/src/core/task-flow/owner-round.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -218,6 +219,67 @@ describe("a task that hits its limit pauses on a card instead of failing", () =>
     expect(stopWords({ limit: "planning" })).toMatch(/Keep going\?/u);
     expect(waitsForKeepGoing(legacy as never)).toBe(true);
     expect(await keepGoingOf(w.h.deps, legacy as never)).toMatchObject({ moreMicros: 5_000_000 });
+  });
+});
+
+describe("a task stopped before the one ceiling, and a task with no limit stored on it, are answered by the same card", () => {
+  it("the task's own limit stops a task was blocked with before the ceiling (task, project_task) wait on the card too, so none is left without a way on", async () => {
+    const w = await world({ mode: "never", quote: true });
+    const task = await taskOf(w);
+    // The words these stops were blocked with before the ceiling (a task blocked then still carries them, and they no longer equal `stopWords`).
+    const OLD = {
+      task: "Stopped: this task reached its own spending limit. A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.",
+      project_task: stopWords({ limit: "project_task" }),
+      planning: "Stopped: planning needs more than expected. Open the decision \"Planning needs more than expected\" to allow more, or close the task.",
+    };
+    for (const limit of ["task", "project_task", "planning"] as const) {
+      const old = { ...task, workflow: { ...task.workflow, state: "BLOCKED" as const, stop: { limit }, blockReason: OLD[limit] } };
+      expect(waitsForKeepGoing(old as never), limit).toBe(true);
+      expect(await keepGoingOf(w.h.deps, old as never), limit).toMatchObject({ moreMicros: 5_000_000, answerer: "task_owner" });
+    }
+    // Other words under the same stop are another block, not this one.
+    expect(waitsForKeepGoing({ ...task, workflow: { ...task.workflow, state: "BLOCKED" as const, stop: { limit: "task" }, blockReason: "Rovara stopped while checking." } })).toBe(false);
+    // A stop that is no task limit (the month's, a person's) never waits on it.
+    for (const limit of ["org", "member", "project", "upkeep"]) expect(waitsForKeepGoing({ ...task, workflow: { ...task.workflow, state: "BLOCKED" as const, stop: { limit } } }), limit).toBe(false);
+  });
+
+  it("a task with no limit stored on it is lifted over what it has spent by one step at its first answer, so the card does not creep $5 at a time", async () => {
+    const legacy = { taskId: "t-legacy", project: "demo" } as unknown as Parameters<typeof keepGoingOf>[1];
+    const flow = (spentUsd: number | undefined) => ({ taskCapUsd: async () => 10, taskMaximumUsd: async () => 50, taskSpendUsd: async () => spentUsd });
+    // Spent $30 against the live ceiling of $10: the one step ($5) is added on top of the spend, so the limit becomes $35, and past twice the ceiling that is an admin's.
+    expect(await keepGoingOf(flow(30), legacy)).toEqual({ moreMicros: 25_000_000, limitMicros: 10_000_000, answerer: "company_admin" });
+    // Spent $12: limit $17. Spent under the ceiling, or exactly at it: the ordinary step.
+    expect(await keepGoingOf(flow(12), legacy)).toMatchObject({ moreMicros: 7_000_000, answerer: "task_owner" });
+    expect(await keepGoingOf(flow(10), legacy)).toMatchObject({ moreMicros: 5_000_000 });
+    expect(await keepGoingOf(flow(4), legacy)).toMatchObject({ moreMicros: 5_000_000 });
+    // A spend that cannot be read leaves the ordinary step; the safety net still holds ($50 here: $10 + $25 cannot pass it).
+    expect(await keepGoingOf(flow(undefined), legacy)).toMatchObject({ moreMicros: 5_000_000 });
+    expect(await keepGoingOf({ ...flow(200), taskMaximumUsd: async () => 20 }, legacy)).toMatchObject({ moreMicros: 10_000_000 });
+    // A task with a limit stored on it is held to it, so its spend never lifts the step.
+    expect(await keepGoingOf(flow(30), { ...legacy, taskLimitMicros: 10_000_000 })).toMatchObject({ moreMicros: 5_000_000 });
+  });
+
+  it("answering lifts the limit over the spend in one answer, audited once, with the ceiling kept apart from the amount added", async () => {
+    const w = await world({ mode: "never", quote: true });
+    const events = recordAudit(w);
+    await stoppedAtLimit(w);
+    const stored = await w.h.store.get(taskKey(w.taskId));
+    const legacy: Record<string, unknown> = { ...stored };
+    delete legacy["taskLimitMicros"];
+    await w.h.store.put({ item: legacy as never });
+    w.h.deps.taskCapUsd = async () => 10;
+    w.h.deps.taskMaximumUsd = async () => 50;
+    w.h.deps.taskSpendUsd = async () => 12;
+    await allowKeepGoing(w.h.deps, w.taskId, ANYONE);
+    const after = await taskOf(w);
+    expect(after.taskLimitMicros).toBe(17_000_000);
+    expect(after.keepGoingAddedMicros).toBe(7_000_000);
+    expect(events.filter((event) => event.action === "task.limit_lifted")).toHaveLength(1);
+  });
+
+  it("a plan's approval clears what answers added: the approved plan's limit is a new first limit", () => {
+    expect(planningEndedOps({ keepGoingAddedMicros: 10_000_000, keepGoingRevision: 9, planningAllowanceMicros: 1 }).map((op) => op.path.join("."))).toEqual(["planningAllowanceMicros", "keepGoingAddedMicros", "keepGoingRevision"].sort((a, b) => ["planningAllowanceMicros", "planningMoreRevision", "keepGoingAddedMicros", "keepGoingRevision"].indexOf(a) - ["planningAllowanceMicros", "planningMoreRevision", "keepGoingAddedMicros", "keepGoingRevision"].indexOf(b)));
+    expect(planningEndedOps({}).length).toBe(0);
   });
 });
 

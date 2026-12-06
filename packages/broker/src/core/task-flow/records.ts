@@ -63,10 +63,6 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   planningAllowanceMicros?: number;
   /** Legacy (before the one ceiling): the revision whose planning stop the planning card already answered. */
   planningMoreRevision?: number;
-  /** What steps past a spending stop have added to `taskLimitMicros` since the plan was approved, in micro-dollars (`task-limit-lift.ts`): the limit without it is the task's first limit, which decides who may add the next step. */
-  keepGoingAddedMicros?: number;
-  /** The workflow revision whose spending stop a step was already added for: pressing again for the same stop never adds a second one. */
-  keepGoingRevision?: number;
   /** How big the approved-for-review plan is (files it changes, work items, checks), written with the plan: the size the finished task's tokens are recorded against, so the project's history can be scaled to a new plan (`cost/calibration.ts`). */
   planSize?: { files: number; workItems: number; checks: number };
   /** The plan's estimate is the plan's own price for the work still to do (Full path), so the card says "This plan: ...". Kept beside `runEstimate`, never inside it: an older build's strict estimate has no such key. */

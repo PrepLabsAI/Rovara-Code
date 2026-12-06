@@ -28,6 +28,21 @@ describe("budgets from the Cloud company backend's Companies table", () => {
     expect(reads.map((c) => [c.operation, c.table, c.keys])).toEqual([["GetItem", COMPANIES, [{ pk: `COMPANY#${cid}`, sk: "SETTINGS" }]], ["GetItem", COMPANIES, [{ pk: `COMPANY#${cid}`, sk: "SPEND_LIMIT#PROJECT#web" }]]]);
   });
 
+  it("the company's default task limit (taskDefaultUsdMicros) rides along as `taskDefault`, never as a cap; absent, null or a value that does not read leaves it out and refuses nothing", async () => {
+    const { caps, seed } = setup();
+    await seed({ ...all, taskDefaultUsdMicros: 30_000_000 });
+    const read = await caps.capsFor(scope);
+    expect(read).toEqual({ task: 2_000_000, projectMonth: 20_000_000, personMonth: 10_000_000, companyMonth: 50_000_000, taskDefault: 30_000_000 });
+    expect(validCaps(read)).toBe(true);
+    for (const value of [null, 0, -1, "x", 1_000_000_000_001]) {
+      const f = setup();
+      await f.seed({ ...all, taskDefaultUsdMicros: value });
+      const bad = await f.caps.capsFor(scope);
+      expect(bad, String(value)).toEqual({ task: 2_000_000, projectMonth: 20_000_000, personMonth: 10_000_000, companyMonth: 50_000_000 });
+      expect(validCaps(bad)).toBe(true);
+    }
+  });
+
   it("under a company monthly cap, null is no cap of that kind (the backend's meaning): task and project unbounded, member drops out", async () => {
     const { caps, seed } = setup();
     await seed({ companyMonthlyUsdMicros: 9, memberMonthlyUsdMicros: null, projectMonthlyUsdMicros: null, taskUsdMicros: null });

@@ -254,6 +254,11 @@ export const GATEWAY_COMPANY_BUDGET_MAX = 1_000_000_000_000;
  */
 export const GATEWAY_COMPANY_LEARNING_BUDGET_FIELD = "learningMonthlyUsdMicros";
 /**
+ * The company's default task limit (owner decision 2026-12-06, "task ceiling"), a sixth budget in the same item: whole micro-dollars, absent or null when the company set none. It is NOT a cap: no call is held to it. It only rides along
+ * in `taskDefault` for the broker's task-cap read, which makes it the ceiling of a project that sets none (the broker's own bootstrap stands without it). Anything that is not whole micro-dollars is read as none.
+ */
+export const GATEWAY_COMPANY_TASK_DEFAULT_FIELD = "taskDefaultUsdMicros";
+/**
  * The company's lessons switch (DEC 226): the feature gate of this name in the same settings item (`settings.featureGates`), on
  * only when exactly true. The learning route reads it on every call; off, missing or anything else makes no learning call.
  */

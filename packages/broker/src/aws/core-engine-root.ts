@@ -75,7 +75,7 @@ import { isWholeLimit, MAX_PER_PERSON, MAX_PER_ORGANIZATION, readWorkspaceLimits
 import { costUsdOf } from "../core/cost/ledger.js";
 import { estimatePathOf, recordRunCost } from "../core/cost/estimate.js";
 import { calibrationFields } from "../core/cost/stage-tokens.js";
-import { companyTaskCapReaderFromEnvironment, withCompanyTaskCap } from "../core-host/company-task-cap-read.js";
+import { companyTaskReadersFromEnvironment, withCompanyTaskCap } from "../core-host/company-task-cap-read.js";
 import { gatewayTaskLimitProbeFromEnvironment } from "../core-host/gateway-capabilities.js";
 import { withSharedMergeRecovery, policyCiReporting } from "./core-job-services.js";
 import type { CoreServiceWiring, CoreRuntimeOptions, CoreService, CoreServiceName } from "../core-host/core-runtime.js";
@@ -853,7 +853,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // The company's rules service, when the install has one, as the settings page reads it (read each time: unreadable settings or no install signer refuse).
   const engineHook = () => enginePolicyHook(hookSettings, hookProblem, inputs.policyHookInstall, inputs.policyHookFetch);
   // PRICING PR 12 (F2): the company's per-task budget, asked of the gateway that enforces it, is part of the one per-task maximum (lower of the project's and the company's).
-  const projectTaskCap: ProjectTaskCap = withCompanyTaskCap(projectTaskCapReader({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, now: () => now().getTime() }, engineHook), companyTaskCapReaderFromEnvironment(env, inputs.taskTokens));
+  const companyReaders = companyTaskReadersFromEnvironment(env, inputs.taskTokens);
+  const projectTaskCap: ProjectTaskCap = withCompanyTaskCap(projectTaskCapReader({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, now: () => now().getTime() }, engineHook), companyReaders?.cap, companyReaders?.default);
   // L4-HW3d: one cached, company-scoped source for every company's CI mode (its cache is per company and project).
   const policySource = inputs.policySource ?? inputs.hostedPolicySource?.(engineHook);
   const projectGrant = async (personId: string, project: string, checkedCompany?: string): Promise<boolean> => mayUseProject(await projectGrantRole(personId, project, checkedCompany));

@@ -8,7 +8,7 @@ import { retryBlockedStep } from "./retry.js";
 import { taskKey } from "./keys.js";
 
 /** The audit action of one answer: who allowed how much, and under which rule (`KeepGoingAuditFacts`). */
-export const KEEP_GOING_AUDIT_ACTION = "task.keep_going_allowed";
+export const KEEP_GOING_AUDIT_ACTION = "task.limit_lifted";
 
 /**
  * What an answer needs to know before it adds anything: the amount and who must give it. Throws a refusal in words when the task no longer waits on the card or the maximum leaves no room. The caller (`allowKeepGoing`) first asks
