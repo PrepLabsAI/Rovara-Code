@@ -1,7 +1,7 @@
 // Trust fix A2: what a person reads about the model that reviewed the code, in the task's message and the pull request's Reviews section. The model is the one the review report records (the
 // worker names the model its reviewer sessions ran on); the note says so when review used the build's own model. A model name is a report's text, so each line passes through the caller's
 // inert helper before it is shown.
-import { redactText, type WorkflowSnapshot } from "@agentx/contracts";
+import { redactText, reviewGateLine, type WorkflowSnapshot } from "@agentx/contracts";
 
 /**
  * Whether the reviews of the workflow's current code ran on the build's own model. The broker keeps this on the task record beside the workflow (`reviewSameModel`, naming the code it is about), never in the
@@ -39,5 +39,17 @@ export function reviewModelLines(workflow: Pick<WorkflowSnapshot, "definitionVer
   const ordered = (["CRITIC", "SECURITY"] as const).flatMap((role) => current.filter((review) => review.role === role));
   const names = new Set(ordered.map(modelName));
   const line = names.size === 1 ? `Reviewed by ${[...names][0]!}` : `Reviewed by ${ordered.map((review) => `${ROLE_WORD[review.role]}: ${modelName(review)}`).join("; ")}`;
-  return [line, ...(sameModel ? [REVIEW_SAME_MODEL_NOTE] : [])];
+  return [line, ...(sameModel ? [REVIEW_SAME_MODEL_NOTE] : []), ...reviewGateLines(workflow)];
 }
+
+/**
+ * No silent weak gate: one plain line for each review of the current code whose model is not rated "full" for its job (or not rated), saying its findings are notes and nothing blocked. Nothing when every
+ * review's model may block. The same words on the task page, the pull request, Slack and the checks view; each line is for the caller to make inert.
+ */
+export function reviewGateEntries(workflow: Pick<WorkflowSnapshot, "candidate" | "reviews">): Array<{ role: "code" | "security"; line: string }> {
+  const current = (workflow.reviews ?? []).filter((review) => workflow.candidate === undefined || review.candidateDigest === workflow.candidate.digest);
+  return (["CRITIC", "SECURITY"] as const).flatMap((role) => current.filter((review) => review.role === role && review.gate !== undefined))
+    .map((review) => ({ role: review.role === "SECURITY" ? "security" as const : "code" as const, line: redactText(reviewGateLine(review.gate!, { provider: review.provider, modelId: review.version })).replace(/\s+/gu, " ").trim() }));
+}
+
+export const reviewGateLines = (workflow: Pick<WorkflowSnapshot, "candidate" | "reviews">): string[] => reviewGateEntries(workflow).map((entry) => entry.line);

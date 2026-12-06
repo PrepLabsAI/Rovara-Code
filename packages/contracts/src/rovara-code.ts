@@ -10,6 +10,7 @@ import { CommitIdSchema } from "./plugins/common.js";
 import { EVIDENCE_NOT_TESTED_KINDS, ProofDetailSchema } from "./evidence.js";
 import { MODEL_COMPANIES, ModelCompanySchema, ModelIdentifierSchema } from "./models.js";
 import { redactText } from "./redaction.js";
+import { ReviewGateSchema } from "./review-gate.js";
 import { MutationCheckSettingSchema } from "./mutation-auto.js";
 import { CI_EVIDENCE_BLOCK_PREFIXES, CI_EVIDENCE_LIMITS } from "./ci-evidence.js";
 import { SetupApplyBodySchema, SetupProposalSchema, SetupReviewEntrySchema } from "./setup-proposal.js";
@@ -278,6 +279,8 @@ export const PlanCritiqueSchema = z
       .max(PLAN_CRITIC_POINTS_MAX),
     // A stored critique is read leniently: a company name this build does not know reads as "other" rather than failing the whole workflow snapshot (a rollback must never strand a task).
     model: ModelIdentifierSchema.extend({ company: z.preprocess((value) => (typeof value === "string" && !(MODEL_COMPANIES as readonly string[]).includes(value) ? "other" : value), ModelCompanySchema) }).strict(),
+    /** No silent weak gate: present only when this check's model is not rated "full" for the plan check (or is not rated). Its points were recorded as notes and cannot send the plan back. Written by the broker alone. */
+    gate: ReviewGateSchema.optional(),
   })
   .strict();
 export type PlanCritique = z.infer<typeof PlanCritiqueSchema>;

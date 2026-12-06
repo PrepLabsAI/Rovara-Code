@@ -13,7 +13,7 @@ import {
   WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, WorkflowSnapshotSchema, WORKFLOW_MISSING_COMMITTED_SOURCE_EXPORT_REASON,
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
-  blockingFindings, change, findingBlocks, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
+  blockingFindings, change, reviewFindingBlocks, reviewGateOf, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
   flakyHoldFactOf, branchConflictStopMessage, type WorkflowTestChanges,
 } from "@agentx/contracts";
 import { testStrengthFact } from "./mutation-check.js";
@@ -429,9 +429,10 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
     // What the workflow keeps of a report: neither the same-model flag (the broker's own record of the dispatch, never the worker's say) nor the model-failure sentence. The workflow's review
     // record is strict, so a key a build that does not know it would fail after a rollback.
     const reportsAsGiven = reviews.map((review) => {
-      const { sameModelAsBuild: _reported, modelFailure: _failure, ...report } = recordOf(review);
-      void _reported; void _failure;
-      return report;
+      const { sameModelAsBuild: _reported, modelFailure: _failure, gate: _reportedGate, ...report } = recordOf(review);
+      void _reported; void _failure; void _reportedGate;
+      // No silent weak gate: a review that ran on a model not rated "full" for its job is recorded with the rating used, and its findings are notes (the broker's own record, never the worker's say).
+      return { ...report, ...reviewGateOf(report) };
     });
     // Plan-checked test changes: when the code review was asked about test changes the plan did not name, its answers are read and its findings set right here (a no, or no answer, is a blocking finding).
     const answered = applyTestChangeAnswers(workflow, candidate.digest, reportsAsGiven);
@@ -463,7 +464,7 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
       const findings = Array.isArray(review["findings"]) ? (review["findings"] as Array<Record<string, unknown>>) : [];
       flow = recordCatch(flow, {
         step: review["role"] === "SECURITY" ? "security_review" : "code_review", findings: findings.length,
-        mustFix: findings.filter((finding) => findingBlocks(finding as { origin?: string; advisory?: boolean; blocking?: boolean; severity?: string }, review["role"] as string)).length,
+        mustFix: findings.filter((finding) => reviewFindingBlocks(finding as { origin?: string; advisory?: boolean; blocking?: boolean; severity?: string }, review as { role: string; gate?: unknown })).length,
       });
     }
     if (flow !== undefined) next = { ...next, flow };
