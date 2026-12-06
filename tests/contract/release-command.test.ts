@@ -443,7 +443,8 @@ describe("release pipeline trigger", () => {
     // (tests/contract/legacy-templates.test.ts), and every commit that changes it so far also changes contracts or the broker, which start the pipeline. Adding it is a change to the production pipeline's own stack.
     // #1478: the model gateway's manifest likewise (the gateway is its own image and stacks; the worker and Slack images never run it).
     // The shared gateway client package's manifest (packages/gateway-client): copied so npm ci sees the workspace the gateway depends on; it is not in the trigger list for the same reason (the legacy template stays byte-identical), and a change to its code reaches the gateway image's hash. Pricing PR 9: the worker and Slack images now build it (model-runtime, broker and worker import its pricing module), so the whole folder is an image input, not in the trigger list either.
-    const notTriggered = new Set(["packages/aws-adapters/package.json", "packages/testing/package.json", "packages/code-api", "packages/environment", "packages/environment/package.json", "packages/gateway-client/package.json", "packages/gateway-client"]);
+    // The environment, aws-adapters and gateway-client packages ship in the deployed bundles (worker and Slack images, control-plane Lambdas, model gateway), so a change only there now starts the pipeline.
+    const notTriggered = new Set(["packages/testing/package.json"]);
     const samples = [...WORKER_IMAGE_INPUTS, ...SLACK_ORCHESTRATOR_IMAGE_INPUTS].filter((input) => !notTriggered.has(input)).map((input) =>
       statSync(input).isDirectory() ? `${input}/src/index.ts` : input);
     expect(samples.filter((sample) => !triggered(sample))).toEqual([]);
@@ -451,7 +452,11 @@ describe("release pipeline trigger", () => {
     expect(triggered("scripts/model-gateway-image.ts")).toBe(true);
     expect(triggered("scripts/model-gateway-release/cli.ts")).toBe(true);
     expect(triggered("package-lock.json")).toBe(true);
-    expect(triggered("packages/aws-adapters/src/index.ts")).toBe(false);
+    expect(triggered("packages/aws-adapters/src/index.ts")).toBe(true);
+    expect(triggered("packages/environment/src/index.ts")).toBe(true);
+    expect(triggered("packages/environment/package.json")).toBe(true);
+    expect(triggered("packages/gateway-client/src/index.ts")).toBe(true);
+    expect(triggered("packages/testing/src/index.ts")).toBe(false);
     expect(triggered("packages/broker/src/aws/dispatcher.ts")).toBe(true);
     expect(triggered("infra/lib/control-plane.ts")).toBe(true);
     expect(triggered("packages/orchestrator/src/orchestrator.ts")).toBe(true);

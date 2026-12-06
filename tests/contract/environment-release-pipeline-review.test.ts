@@ -60,7 +60,8 @@ describe("P1 review: production pipeline", () => {
     // REPO-RENAME (2026-11-27): re-pinned from df1212323e4debfdaa5a5ef1aa49caba306fe23bba2b43c2fa398cc0c2783b8f; the repository is now PrepLabsAI/Rovara-Code, so only the GitHub source action's FullRepositoryId, the connection parameter's description and the two release-ci-proof --repository arguments changed (reverting the name gives the old digest).
     // X86-PR3 (2026-11-29; pin before it: 5b05c7f56bf04cf2ddd98889a44714025db9c2362a74194843a14d6ec769ab04): every CodeBuild project of the pipeline is x86 (LINUX_CONTAINER, amazonlinux-x86_64-standard:5.0) and the pinned tool downloads are the x64 builds (Node, AWS CLI, gitleaks with its x64 checksum, crane with its x86_64 checksum). Nothing else changed.
     // MACHINE-IMAGE round 3 (2026-11-30): re-pinned from ff0777990fc1c107f08477221131e85d1ac9e6edf464a8e830b262bed5a999fb; only TagMachineImages gained Null aws:TagKeys false (see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts).
-    expect(digest).toBe("8589ba63dd0fd376e4232af045b8894c258d30be96bed7f7d798d5d4d5a4dcf4");
+    // PIPELINE-TRIGGER-ENVIRONMENT (2026-12-06; pin before it: 8589ba63dd0fd376e4232af045b8894c258d30be96bed7f7d798d5d4d5a4dcf4): the mainline push trigger's packages FilePaths include gains aws-adapters, environment and gateway-client. Nothing else changed.
+    expect(digest).toBe("5afe2804ed169c5ff3c8fa2a029e73f8f8fa313b772a2c8fcb169e3d289a834f");
   });
 });
 
