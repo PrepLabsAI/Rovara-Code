@@ -108,19 +108,15 @@ export const STAGE_OPERATION_MAPPING = {
  CHECKS:{stages:[],stepKind:"check"},
  FEEDBACK_REVIEW:{stages:["pull_request"],stepKind:"pull_request"},
 } as const;
-export const STAGE_EDIT_GROUPS = [["understand","plan"],["plan_check"],["build"],["code_review","security_review"],["pull_request"]] as const;
+/** Security review is its own job (owner decision 2026-12-06): a pin on it never moves code review, and the other way round. Only understand and plan still share one setting. */
+export const STAGE_EDIT_GROUPS = [["understand","plan"],["plan_check"],["build"],["code_review"],["security_review"],["pull_request"]] as const;
 /** Metadata only: eligibility, lock state, validation and model decisions remain server-owned. */
 export const STAGE_EDIT_RULES = {
  understand:{stepKind:"plan",editGroup:"plan",reviewerSlot:null},
  plan:{stepKind:"plan",editGroup:"plan",reviewerSlot:null},
  plan_check:{stepKind:"plan_critic",editGroup:"plan_check",reviewerSlot:null},
  build:{stepKind:"build",editGroup:"build",reviewerSlot:null},
- code_review:{stepKind:"review",editGroup:"review",reviewerSlot:"code"},
- security_review:{stepKind:"review",editGroup:"review",reviewerSlot:"security"},
+ code_review:{stepKind:"review",editGroup:"code_review",reviewerSlot:"code"},
+ security_review:{stepKind:"review",editGroup:"security_review",reviewerSlot:"security"},
  pull_request:{stepKind:"pull_request",editGroup:"pull_request",reviewerSlot:null},
 } as const;
-/** Owner decision 2026-11-02: the one-time notice on How we work that reviews now use a model from a different company. `GET` and `POST /v1/app/org/review-default-notice`; the dismissal is the company's, made by an owner or admin and audited. */
-export const ReviewDefaultNoticeAnswerSchema = z.object({ dismissed: z.boolean(), canDismiss: z.boolean() }).strict();
-export const ReviewDefaultNoticeBodySchema = z.object({ action: z.literal("dismiss") }).strict();
-export type ReviewDefaultNoticeAnswer = z.infer<typeof ReviewDefaultNoticeAnswerSchema>;
-export const ReviewDefaultNoticeAnswerReaderSchema = forwardReader(ReviewDefaultNoticeAnswerSchema);

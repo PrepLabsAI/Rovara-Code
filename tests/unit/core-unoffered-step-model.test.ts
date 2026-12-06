@@ -83,8 +83,8 @@ describe("a saved step model that is no longer offered", () => {
     expect(await choice.stepModels.choose({ stage: "plan" })).toMatchObject({ ok: true, step: { model: GPT5 } });
     expect((await choice.stepModels.choose({ stage: "plan" }) as { step: { fallback?: unknown } }).step.fallback).toBeUndefined();
     const after = await w.store.get(modelSelectionPolicyKey(ORG));
-    expect(after?.["stepOverrides"]).toEqual(before?.["stepOverrides"]);
-    expect(after?.["stepOverrides"]).toMatchObject({ build: { model: CODEX } });
+    expect(after?.["pins"]).toEqual(before?.["pins"]);
+    expect(after?.["pins"]).toMatchObject({ build: { model: CODEX } });
     expect(after?.["revision"]).toBe(before?.["revision"]);
   });
 
@@ -124,7 +124,7 @@ describe("a saved step model that is no longer offered", () => {
     await choice.stepModels.choose({ stage: "build" });
     const key = modelSelectionPolicyKey(ORG);
     const row = (await w.store.get(key))!;
-    await w.store.put({ item: { ...row, ...key, stepOverrides: { ...(row["stepOverrides"] as object), plan: { model: GPT5 } } } });
+    await w.store.put({ item: { ...row, ...key, pins: { ...(row["pins"] as object), plan: { model: agentModelIdentity("gpt-5-mini"), source: "rovara", by: "someone", at: "2026-12-06T00:00:00.000Z" } } } });
     expect(await storedAgentModelChoice({ store: w.store, companyId: ORG, now: w.now }).choose({ stage: "build" })).toMatchObject({ ok: false, code: "MODEL_STALE" });
   });
 

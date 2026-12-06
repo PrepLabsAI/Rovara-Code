@@ -1,24 +1,32 @@
 // The model each step uses. One service, over the ports, that answers two questions and takes one change:
 //   - `choose`: the model a step of a task runs on, with the reason, the thinking level and any fallback (the choice function is the hosted product's, `resolver.ts`, unchanged);
 //   - `state`: what the owner's page, the CLI and the MCP tool read: the setting, what each step would use now, and the models a step could be set to;
-//   - `apply`: the owner's change of the setting, made on the local page only (a token reads, never writes).
+//   - `apply`: the owner's change of one step, made on the local page only (a token reads, never writes). DEPRECATED shape: it edits the company record like any other change (Cloud follow-up: the web moves to `preview`/`save`);
+//   - `preview` and `save`: the company record of design 2.4 (rules and pins, one revision, one Save). `preview` returns before, after and what the change does in fixed words; `save` makes the same plan, refuses a stale
+//     revision, and writes it (and the migration of the old settings, on the first write) with an audit event holding before and after.
 // Code runs as one company whose owner decides, so the hosted product's company policy row is the owner's setting (`policy-store.ts`). What stays the hosted product's: locks, per-project choices, the sources a
 // company brings (its own keys, endpoints, AWS role), a person's own plan, the second-person confirmation of a less-safe change and the preview of a change across projects.
 // A model's price decides one thing here: where a cap applies (a run limit is held on the model proxy), a model with no price is not a candidate, exactly as the proxy would refuse it (`model_not_priced`).
 import { createHash } from "node:crypto";
 import {
-  ModelSelectionBodySchema, STAGE_EDIT_GROUPS, STAGE_IDS, STAGE_REFERENCE, StageModelOverridesSchema, canonicalModelName, modelCompany, modelDisplayName, sameModelOrUnrecognised,
-  type ApprovalRequest, type Approvers, type AuditSink, type InvocationModelRoute, type ModelChoiceView, type ModelFallback, type ModelIdentifier, type ModelSelectionState, type ModelStepView,
-  type OrgId, type Principal, type StageId, type StageModelChoice, type StageModelRefusalCode, type DocumentStore, type ThinkingLevel,
+  ACCEPT_WORDS_VERSION, ModelPolicyDraftSchema, ModelSelectionBodySchema, STAGE_EDIT_GROUPS, STAGE_IDS, STAGE_REFERENCE, StageModelOverridesSchema, canonicalModelName, modelCompany, modelDisplayName, sameModelOrUnrecognised,
+  type ApprovalRequest, type Approvers, type AuditSink, type InvocationModelRoute, type ModelChoiceView, type ModelFallback, type ModelIdentifier, type ModelPin, type ModelPinInput, type ModelPins, type ModelPolicyChange,
+  type ModelPolicyPreview, type ModelRules, type ModelSelectionState, type ModelStepView, type OrgId, type Principal, type StageId, type StageModelChoice, type StageModelRefusalCode, type DocumentStore, type ThinkingLevel,
 } from "@agentx/contracts";
 import { usdPerMillion, type ModelPrices } from "../cost/price-table.js";
 import { stagedAudit } from "../second-review/mode.js";
-import { criticCapabilityTier } from "../second-review/model-ranking.js";
-import { classifyStageChoiceChange } from "./classify.js";
+import { classifyStageChoiceChange, weakerChecker } from "./classify.js";
+import { migrateRecord, type MigrationFacts } from "./migration.js";
+import { DEFAULT_PIN_SOURCE, PolicyUnreadable, pinToSetting, pinsToOverrides, policyWrite, readModelSelectionPolicy, type ModelSelectionPolicy, type StepOverrides } from "./policy-store.js";
+import { newAccepts, viewJson } from "./policy-audit.js";
+import { describeChanges, ruleLessSafe, sameChoice, type RecordView } from "./policy-words.js";
+import { NO_RATINGS, belowTheBar, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
 import { STAGE_POOL_MAX, poolKey, reviewDefaultExtras } from "./review-default-pool.js";
 import { resolveStageModel, type StageDecisionReason, type StageModelInput, type VerifiedStageCandidate } from "./resolver.js";
-import { PolicyUnreadable, policyWrite, readModelSelectionPolicy, type ModelSelectionPolicy, type ReviewDefault, type StepOverrides } from "./policy-store.js";
 import type { UsableModels } from "./usable-models.js";
+
+/** What a checking step nobody pinned uses on this host: the install's one model (a laptop), or the strongest model of a different AI company than the step it checks (the hosted product). The host's rule, never a column of the company. */
+export type ReviewDefault = "install-model" | "different-company";
 
 /** What the install answers for the service (the core knows no provider): which models it can call, which is its own, and how a call to one is routed. */
 export interface ModelSelectionSeams {
@@ -32,6 +40,8 @@ export interface ModelSelectionSeams {
   installModel(): Promise<ModelIdentifier | undefined>;
   /** How a call to the model reaches it (the proxy alias and the request format). Undefined: it cannot be routed. */
   route(model: ModelIdentifier): Promise<InvocationModelRoute | undefined>;
+  /** Whether the company is on its own key today (nothing of its code has gone to Rovara's AI): the migration then starts it on `rovaraAi: "never"`. Absent: a laptop has no Rovara AI, so no. */
+  onOwnKey?(): Promise<boolean>;
 }
 
 export interface ModelSelectionDependencies {
@@ -42,8 +52,10 @@ export interface ModelSelectionDependencies {
   seams: ModelSelectionSeams;
   prices: ModelPrices;
   usable: UsableModels;
-  /** What a policy that does not say reads as: `install-model` for a laptop (Code's own default), `different-company` for a host whose rule that is. */
+  /** The host's rule for a checking step nobody pinned: `install-model` for a laptop (Code's own default), `different-company` for a host whose rule that is. */
   defaultReviewDefault?: ReviewDefault;
+  /** What the models are rated for as checkers. Absent: this install has no rating data, and the older comparison by a model's name stands (`ratings.ts`). */
+  ratings?: ModelRatingsReader;
   /** Whether a run limit is held on the model proxy (a model with no price then cannot be used). Read at each choice. */
   capApplies(): boolean;
   now(): number;
@@ -75,11 +87,11 @@ export interface StepModel {
 }
 export type StepChoice = { ok: true; step: StepModel } | { ok: false; code: StageModelRefusalCode | "NO_MODEL"; words: string };
 
-export type ChangeFailure = "reauth_required" | "stale" | "invalid" | "model_unavailable" | "same_model" | "second_person_required" | "approval_unavailable" | "settings_unreadable";
+export type ChangeFailure = "reauth_required" | "stale" | "invalid" | "model_unavailable" | "same_model" | "second_person_required" | "approval_unavailable" | "settings_unreadable" | "accept_needs_owner" | "maker_not_allowed";
 /** `cause` (only on `model_unavailable`, and only when the model could not be called at all): `not_offered` (the list was read and the model is not on it) or `list_unreadable` (it could not be read). */
 export type ModelUnavailableCause = "not_offered" | "list_unreadable";
 /** Said once `canServe` has said no: the list could not be read, or it was read and the model is not on it (a seam that cannot tell says the latter). */
-async function unavailable(deps: ModelSelectionDependencies, ctx: { capApplies: boolean }, model: ModelIdentifier, callable: boolean): Promise<ChangeResult> {
+async function unavailable(deps: ModelSelectionDependencies, ctx: { capApplies: boolean }, model: ModelIdentifier, callable: boolean): Promise<ChangeRefused> {
   const cause = callable ? undefined : await whyNotCallable(deps.seams);
   const words = deps.words?.unavailable?.(label(model), ctx.capApplies) ?? `${label(model)} cannot be called on this computer now: its provider has no sign-in here${ctx.capApplies ? ", or it has no price while a run limit is held" : ""}.`;
   return { ok: false, code: "model_unavailable", ...(cause === undefined ? {} : { cause }), words };
@@ -88,7 +100,10 @@ async function whyNotCallable(seams: ModelSelectionSeams): Promise<ModelUnavaila
   const unreadable = await (seams.listUnreadable?.() ?? Promise.resolve(false)).catch(() => true);
   return unreadable ? "list_unreadable" : "not_offered";
 }
-export type ChangeResult = { ok: true; revision: number; lessSafe: string[] } | { ok: false; code: ChangeFailure; words: string; cause?: ModelUnavailableCause };
+type ChangeRefused = { ok: false; code: ChangeFailure; words: string; cause?: ModelUnavailableCause };
+export type ChangeResult = { ok: true; revision: number; lessSafe: string[] } | ChangeRefused;
+export type SaveResult = { ok: true; revision: number; lessSafe: string[]; changes: ModelPolicyChange[] } | ChangeRefused;
+export type PreviewResult = { ok: true; preview: ModelPolicyPreview; lessSafe: string[] } | ChangeRefused;
 
 export interface ModelSelectionService {
   choose(input: {
@@ -102,12 +117,19 @@ export interface ModelSelectionService {
   }): Promise<StepChoice>;
   state(): Promise<ModelSelectionState>;
   apply(owner: Principal, body: unknown, context: { fresh: boolean }): Promise<ChangeResult>;
+  /** What a change to the company record would do: the record before and after, and each change with its effects in fixed words. Changes nothing; a token may read it. */
+  /** `as`: the person the page is open for (their roles decide whether an accept in the draft stands); absent, a person with no say, so a token sees what a non-owner's Save would do. */
+  preview(body: unknown, as?: Principal): Promise<PreviewResult>;
+  /** The Save: the same plan as `preview`, refused when the revision is stale, written with the migration of the old settings on the first write and an audit event holding before and after. The owner's own act on a fresh page. */
+  save(owner: Principal, body: unknown, context: { fresh: boolean }): Promise<SaveResult>;
   /** What the installed prices say for a model (the picker and a page show it). */
   priceOf: ModelPrices["find"];
 }
 
 const CHECKING_STAGES = ["plan_check", "code_review", "security_review"] as const;
 const CHECKING: ReadonlySet<StageId> = new Set<StageId>(["plan_check", "code_review", "security_review"]);
+/** The reasons a step runs on the install default: what the migration keeps. */
+const KEPT_REASONS: ReadonlySet<string> = new Set(["INSTALL_MODEL", "BUILTIN_DEFAULT"]);
 const same = (a: ModelIdentifier, b: ModelIdentifier): boolean => canonicalModelName(a) === canonicalModelName(b);
 const label = (model: ModelIdentifier): string => `${model.provider}/${model.modelId}`;
 const groupOf = (stage: StageId): readonly StageId[] => STAGE_EDIT_GROUPS.find((group) => (group as readonly StageId[]).includes(stage)) as readonly StageId[];
@@ -138,10 +160,11 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
    * `wide`: also ask the install which models it could serve across ALL its providers (the page and the state read do, to offer them; so does a "different company" default, which draws from them). Without it only the
    * providers the setting and the install's own model name are asked for a credential: a provider that is installed but not chosen is never asked (an AWS role is not resolved for a task that does not use it).
    */
-  async function context(wide: boolean): Promise<{ policy: ModelSelectionPolicy; unusable: ReadonlySet<string>; install: ModelIdentifier | undefined; candidates: VerifiedStageCandidate[]; capApplies: boolean }> {
-    const policy = await readModelSelectionPolicy(deps.store, orgId, deps.defaultReviewDefault);
+  async function context(wide: boolean): Promise<{ policy: ModelSelectionPolicy; reviewDefault: ReviewDefault; unusable: ReadonlySet<string>; install: ModelIdentifier | undefined; servable: ModelIdentifier[]; candidates: VerifiedStageCandidate[]; capApplies: boolean }> {
+    const policy = await readModelSelectionPolicy(deps.store, orgId);
+    const reviewDefault = deps.defaultReviewDefault ?? "install-model";
     // A rule that a step differ from the step it checks needs other companies' models to draw from, like the "different company" default.
-    const reach = wide || policy.reviewDefault === "different-company" || Object.values(policy.stepOverrides).some((override) => override?.differentFrom !== undefined);
+    const reach = wide || reviewDefault === "different-company" || Object.values(policy.stepOverrides).some((override) => override?.differentFrom !== undefined);
     const [unusable, install, servable] = await Promise.all([deps.usable.unusable(), deps.seams.installModel(), reach ? deps.seams.servable().catch(() => [] as ModelIdentifier[]) : Promise.resolve([] as ModelIdentifier[])]);
     const capApplies = deps.capApplies();
     // The pool: the models the setting names, the install's own, and (within the pool's limit) the strongest the install could serve, a few of each maker, which a "different company" default draws from.
@@ -163,7 +186,7 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
         ...(unusable.has(canonicalModelName(model)) ? { accountCannotUse: true as const } : {}),
       });
     }
-    return { policy, unusable, install, candidates, capApplies };
+    return { policy, reviewDefault, unusable, install, servable, candidates, capApplies };
   }
 
   type Context = Awaited<ReturnType<typeof context>>;
@@ -210,13 +233,13 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
       return routed(candidate.model, { thinkingLevel: null, reason: "INSTALL_MODEL", sameModelAsChecked: referenceModel !== undefined && same(candidate.model, referenceModel) });
     };
     // A checking step nobody set, on an install that keeps one model for everything (what a laptop always did): the install's model, and the step says it is the same one.
-    if (checking && setting?.model === undefined && setting?.differentFrom === undefined && ctx.policy.reviewDefault === "install-model") return installOnly();
+    if (checking && setting?.model === undefined && setting?.differentFrom === undefined && ctx.reviewDefault === "install-model") return installOnly();
     const input: StageModelInput = {
       orgId, stage, sourcesRevision: 0, candidates: ctx.candidates, forbidden: [],
       ...(setting?.locked === true ? { companyLock: setting } : setting === undefined ? {} : { companyDefault: setting }),
       ...(ctx.install === undefined ? {} : { builtinDefault: ctx.install }),
       ...(referenceModel === undefined ? {} : { referenceModel }),
-      reviewDefaultDifferentCompany: ctx.policy.reviewDefault === "different-company",
+      reviewDefaultDifferentCompany: ctx.reviewDefault === "different-company",
       // Where nothing else than the reference's own model is left, the step runs on it and says so, as the hosted product's default does.
       allowLegacyDefaultFallback: true,
       ...(denied.length === 0 ? {} : { deniedModels: denied }),
@@ -240,14 +263,16 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     const ctx = await context(true);
     const steps: ModelStepView[] = [];
     for (const stage of STAGE_IDS) {
-      const setting = settingOf(ctx.policy, stage);
+      // A pin the migration kept from before is the install default written down, and a pin of the old engine-model setting is "the company's model": to a reader of this (older) answer neither is a setting of the step, and the step says it runs on the default.
+      const kept = ctx.policy.pins[stage]?.keptFromBefore === true || ctx.policy.pins[stage]?.via === "engine-model";
+      const setting = kept ? undefined : settingOf(ctx.policy, stage);
       const outcome = await choose(ctx, stage);
       const price = outcome.ok ? viewOfPrice(outcome.step.model) : undefined;
       steps.push({
         stage, setting: choiceOf(setting),
         ...(outcome.ok
           ? { effective: {
-            model: outcome.step.model, displayName: modelDisplayName(outcome.step.model.modelId), thinkingLevel: outcome.step.thinkingLevel, reason: outcome.step.reason, sameModelAsChecked: outcome.step.sameModelAsChecked,
+            model: outcome.step.model, displayName: modelDisplayName(outcome.step.model.modelId), thinkingLevel: outcome.step.thinkingLevel, reason: kept && outcome.step.reason === "COMPANY_DEFAULT" ? "BUILTIN_DEFAULT" : outcome.step.reason, sameModelAsChecked: outcome.step.sameModelAsChecked,
             ...(outcome.step.fallback === undefined ? {} : { fallback: outcome.step.fallback }), ...(price === undefined ? {} : { priceUsdPerMillion: price }),
           } }
           : { refusal: { code: outcome.code, words: outcome.words } }),
@@ -261,96 +286,193 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
         ...(price === undefined ? {} : { priceUsdPerMillion: price }), usable: entry.accountCannotUse !== true,
       };
     });
-    return { version: 1, revision: ctx.policy.revision, reviewDefault: ctx.policy.reviewDefault, runLimit: { enforced: ctx.capApplies }, install: ctx.install ?? null, steps, models };
+    return { version: 1, revision: ctx.policy.revision, reviewDefault: ctx.reviewDefault, runLimit: { enforced: ctx.capApplies }, install: ctx.install ?? null, steps, models };
   }
 
-  /** The approval request a less-safe change is asked under, bound to exactly this change (the stages and the setting they get). */
-  function approvalRequest(next: StepOverrides, reviewDefault: ReviewDefault, revision: number, owner: Principal): ApprovalRequest {
-    const digest = createHash("sha256").update(JSON.stringify(["model-selection", revision, next, reviewDefault])).digest("hex");
+  const ratings = deps.ratings ?? NO_RATINGS;
+  const refuse = (code: ChangeFailure, words: string): ChangeRefused => ({ ok: false, code, words });
+  const STALE = "The model setting changed since this page was drawn. Reload it and try again.";
+  const makerAllowed = (rules: ModelRules, model: ModelIdentifier): boolean => rules.makersAllowed === "all" || rules.makersAllowed.includes(modelCompany(model));
+  /** The pins a person made: a pin the migration kept from before is the install default written down, not a setting anyone chose, so it counts as nothing set where a change is judged. */
+  const personPins = (pins: ModelPins): ModelPins => Object.fromEntries(Object.entries(pins).filter(([, pin]) => pin?.keptFromBefore !== true));
+  const samePin = (a: ModelPin | undefined, b: ModelPin | undefined): boolean => (a === undefined || b === undefined ? a === b : sameChoice(a, b) && JSON.stringify(a.accept) === JSON.stringify(b.accept));
+  /** What a pin asks of the choice function, without who made it (the shape a person's change is made in). */
+  const inputsOf = (pins: ModelPins): Partial<Record<StageId, ModelPinInput>> => {
+    const out: Partial<Record<StageId, ModelPinInput>> = {};
+    for (const [stage, pin] of Object.entries(pins) as Array<[StageId, ModelPin]>) { const choice = choiceOf(pinToSetting(pin)); if (choice !== null) out[stage] = choice; }
+    return out;
+  };
+
+  /** The approval request a less-safe change is asked under, bound to exactly this change (the stages and the setting they get, and the rules). */
+  function approvalRequest(next: StepOverrides, rules: ModelRules, revision: number, owner: Principal): ApprovalRequest {
+    const digest = createHash("sha256").update(JSON.stringify(["model-selection", revision, next, rules])).digest("hex");
     return { companyId: orgId, requestId: `model-selection:${digest.slice(0, 32)}`, kind: "setting", subject: { type: "model-selection", id: "company" }, revision, artifactDigest: digest, requestedBy: owner, risk: "high" };
   }
 
-  async function apply(owner: Principal, rawBody: unknown, ctxIn: { fresh: boolean }): Promise<ChangeResult> {
-    const parsed = ModelSelectionBodySchema.safeParse(rawBody);
-    if (!parsed.success) return { ok: false, code: "invalid", words: "That is not a change the model setting offers." };
-    const body = parsed.data;
-    // Every change is the owner's own act in a page session opened within ten minutes, never a token's.
-    if (!ctxIn.fresh) return { ok: false, code: "reauth_required", words: deps.words?.reauth ?? "That change needs a recent sign-in. Sign in to Rovara again, then make the change within ten minutes." };
-    let ctx: Context;
-    try { ctx = await context(true); } catch { return { ok: false, code: "settings_unreadable", words: "The model setting could not be read, so it was not changed." }; }
-    const policy = ctx.policy;
-    if (body.expectedRevision !== policy.revision) return { ok: false, code: "stale", words: "The model setting changed since this page was drawn. Reload it and try again." };
-    let nextOverrides: StepOverrides = { ...policy.stepOverrides };
-    let reviewDefault: ReviewDefault = policy.reviewDefault;
-    if (body.action === "review-default") {
-      reviewDefault = body.value;
-    } else {
-      // A group of steps shares one setting (the plan and understand steps; the code and security reviews): the change is made to the whole group.
-      // A choice that sets nothing is not a setting: clearing a step is its own action.
-      if (body.action === "set" && Object.values(body.choice).every((value) => value === undefined)) return { ok: false, code: "invalid", words: "Choose a model, a thinking level, a backup or a rule for the step; to go back to the default, clear it." };
-      const members = groupOf(body.stage);
-      for (const member of members) {
-        if (body.action === "clear") delete nextOverrides[member];
-        else nextOverrides[member] = { ...body.choice, locked: false };
-      }
-      if (body.action === "set") {
-        const named = [body.choice.model, body.choice.fallbackModel].filter((model): model is ModelIdentifier => model !== undefined);
-        for (const model of named) {
-          const callable = await deps.seams.canServe(model).catch(() => false);
-          if (!callable || (ctx.capApplies && !pricedInDollars(model))) {
-            return await unavailable(deps, ctx, model, callable);
-          }
-        }
-      }
+  /** The jobs that run today through the install default, found by the choice function with nothing changed: what the migration keeps. A job with a saved setting, a rule or a fallback is not one; a check on the very model of the step it checks is a rule. */
+  async function migrationFacts(ctx: Context): Promise<MigrationFacts> {
+    const installDefault: MigrationFacts["installDefault"] = {};
+    for (const stage of STAGE_IDS) {
+      if (ctx.policy.pins[stage] !== undefined) continue;
+      const found = await choose(ctx, stage);
+      if (!found.ok || found.step.fallback !== undefined || !KEPT_REASONS.has(found.step.reason)) continue;
+      if (CHECKING.has(stage) && found.step.sameModelAsChecked) continue;
+      installDefault[stage] = found.step.model;
     }
-    const checkedOverrides = StageModelOverridesSchema.safeParse(nextOverrides);
-    if (!checkedOverrides.success) return { ok: false, code: "invalid", words: "That setting is not valid for these steps." };
-    nextOverrides = checkedOverrides.data;
+    const onOwnKey = await (deps.seams.onOwnKey?.() ?? Promise.resolve(false)).catch(() => false);
+    return { installDefault, onOwnKey };
+  }
+
+  /** A pin the person's draft names: the pin it already was when nothing about the choice changed, else a new one made by this person now. An accept is an owner's, for a checker the ratings put below the bar. */
+  function pinFrom(stage: StageId, input: ModelPinInput, prior: ModelPin | undefined, owner: Principal, at: string): ModelPin | ChangeRefused {
+    const { accept, ...choice } = input;
+    const candidate: ModelPin = { ...choice, source: prior?.source ?? DEFAULT_PIN_SOURCE, by: owner.personId, at };
+    const kept = prior !== undefined && sameChoice(prior, candidate) ? prior : candidate;
+    if (accept === undefined) return kept;
+    if (!owner.roles.includes("owner")) return refuse("accept_needs_owner", "Only an owner can let a model that is not rated for a job block in it.");
+    if (kept.model === undefined || !CHECKING.has(stage) || !belowTheBar(ratings, kept.model, stage as CheckingJob)) return refuse("invalid", "An accept is for a checking job's model that Rovara has not rated for it.");
+    if (kept === prior && kept.accept !== undefined) return kept;
+    return { ...kept, accept: { by: owner.personId, at, wordsVersion: ACCEPT_WORDS_VERSION } };
+  }
+
+  /** Everything one change is checked against and says, made once so `preview` and `save` agree word for word. */
+  interface Planned {
+    ctx: Context; at: string; migrated: boolean; legacyEngine: ModelSelectionPolicy["legacyEngine"];
+    base: RecordView; next: RecordView; nextOverrides: StepOverrides; changes: ModelPolicyChange[]; personChanges: number; lessSafe: Set<string>;
+  }
+  type Draft = { rules: ModelRules; pins: Partial<Record<StageId, ModelPinInput>> };
+
+  async function plan(owner: Principal, expectedRevision: number, edit: (base: RecordView) => Draft | ChangeRefused): Promise<{ ok: true; planned: Planned } | ChangeRefused> {
+    let ctx: Context;
+    try { ctx = await context(true); } catch { return refuse("settings_unreadable", "The model setting could not be read, so it was not changed."); }
+    const policy = ctx.policy;
+    if (expectedRevision !== policy.revision) return refuse("stale", STALE);
+    const at = new Date(deps.now()).toISOString();
+    // The migration of 2.4 on the first write of version 2: what a company saved is already a pin; the install-default jobs are kept; an own-key company starts on "never". A record already at version 2 is left alone.
+    const migration = migrateRecord(policy, policy.stored === "v2" ? { installDefault: {}, onOwnKey: false } : await migrationFacts(ctx), at);
+    const stored: RecordView = { rules: policy.rules, pins: policy.pins };
+    const base: RecordView = { rules: migration.rules, pins: migration.pins };
+    const drafted = edit(base);
+    if ("ok" in drafted) return drafted;
+    const pins: ModelPins = {};
+    for (const stage of STAGE_IDS) {
+      const input = drafted.pins[stage];
+      if (input === undefined) continue;
+      const made = pinFrom(stage, input, base.pins[stage], owner, at);
+      if ("ok" in made) return made;
+      pins[stage] = made;
+    }
+    const next: RecordView = { rules: drafted.rules, pins };
+    const changed = new Set(STAGE_IDS.filter((stage) => !samePin(base.pins[stage], pins[stage])));
+    for (const stage of STAGE_IDS) {
+      const pin = pins[stage];
+      if (!changed.has(stage) || pin === undefined) continue;
+      for (const model of [pin.model, pin.fallbackModel].filter((entry): entry is ModelIdentifier => entry !== undefined)) {
+        const callable = await deps.seams.canServe(model).catch(() => false);
+        if (!callable || (ctx.capApplies && !pricedInDollars(model))) return await unavailable(deps, ctx, model, callable);
+      }
+      if (pin.model !== undefined && !makerAllowed(next.rules, pin.model)) return refuse("maker_not_allowed", `${modelDisplayName(pin.model.modelId)} is from an AI company this company does not allow. Allow it in the rules first.`);
+    }
+    const checkedOverrides = StageModelOverridesSchema.safeParse(pinsToOverrides(pins));
+    if (!checkedOverrides.success) return refuse("invalid", "That setting is not valid for these steps.");
+    const nextOverrides: StepOverrides = checkedOverrides.data;
     // A checking step is set to a model other than the one that writes what it checks: the plan check against the plan, the reviews against the build. The step it checks is read as it would run under the new
     // setting (an unset step runs on the install's model), so a check cannot be saved that the dispatch would refuse every time.
-    const nextCtx: Context = { ...ctx, policy: { ...policy, stepOverrides: nextOverrides, reviewDefault } };
+    const nextCtx: Context = { ...ctx, policy: { ...policy, rules: next.rules, pins, stepOverrides: nextOverrides } };
     for (const stage of CHECKING_STAGES) {
-      const named = [nextOverrides[stage]?.model, nextOverrides[stage]?.fallbackModel].filter((model): model is ModelIdentifier => model !== undefined);
-      if (named.length === 0) continue;
+      const named = [pins[stage]?.model, pins[stage]?.fallbackModel].filter((model): model is ModelIdentifier => model !== undefined);
+      if (named.length === 0 || (!changed.has(stage) && !changed.has(STAGE_REFERENCE[stage]))) continue;
       const checked = await choose(nextCtx, STAGE_REFERENCE[stage], undefined, 1);
-      const reference = checked.ok ? checked.step.model : nextOverrides[STAGE_REFERENCE[stage]]?.model;
-      if (reference !== undefined && named.some((model) => sameModelOrUnrecognised(model, reference))) {
-        return { ok: false, code: "same_model", words: "A checking step must use a different model than the step it checks. Choose another model." };
-      }
+      const reference = checked.ok ? checked.step.model : pins[STAGE_REFERENCE[stage]]?.model;
+      if (reference !== undefined && named.some((model) => sameModelOrUnrecognised(model, reference))) return refuse("same_model", "A checking step must use a different model than the step it checks. Choose another model.");
     }
-    const lessSafe = new Set(classifyStageChoiceChange({ kind: "company", before: policy.stepOverrides, after: nextOverrides }));
-    // Two less-safe changes the classifier cannot see from the settings alone: a weaker model for a check that had none set (it ran on whatever the default chose), and giving up the different-company default.
+    const lessSafe = new Set(classifyStageChoiceChange({ kind: "company", before: pinsToOverrides(personPins(base.pins)), after: nextOverrides }, ratings));
+    // A weaker model for a check that had none set (it ran on whatever the default chose), which the classifier cannot see from the settings alone.
     for (const stage of CHECKING_STAGES) {
-      const now = nextOverrides[stage]?.model;
-      if (now === undefined || policy.stepOverrides[stage]?.model !== undefined) continue;
+      const now = pins[stage]?.model;
+      if (now === undefined || personPins(base.pins)[stage]?.model !== undefined) continue;
       const was = await choose(ctx, stage, undefined, 0);
-      if (was.ok && criticCapabilityTier(now) > criticCapabilityTier(was.step.model)) lessSafe.add(`Moves the company ${stage} default to a weaker model`);
+      if (was.ok && weakerChecker(now, was.step.model, stage, ratings)) lessSafe.add(`Moves the company ${stage} default to a weaker model`);
     }
-    if (policy.reviewDefault === "different-company" && reviewDefault === "install-model") lessSafe.add("Stops checking steps nobody set from using a different AI company's model");
+    for (const found of ruleLessSafe(base.rules, next.rules)) lessSafe.add(found);
+    const words = { ratings, servable: ctx.servable };
+    const personChanges = describeChanges({ before: base, after: next, ...words });
+    const migrationChanges = policy.stored === "v2" ? [] : describeChanges({ before: stored, after: base, ...words });
+    return { ok: true, planned: { ctx, at, migrated: policy.stored !== "v2", legacyEngine: policy.legacyEngine, base, next, nextOverrides, changes: [...migrationChanges, ...personChanges], personChanges: personChanges.length, lessSafe } };
+  }
+
+  async function commit(owner: Principal, planned: Planned): Promise<SaveResult> {
+    const { ctx, base, next, nextOverrides, lessSafe, changes } = planned;
+    const policy = ctx.policy;
+    // Nothing the person changed: nothing is written (the migration waits for the first change).
+    if (planned.personChanges === 0) return { ok: true, revision: policy.revision, lessSafe: [], changes: [] };
     if (lessSafe.size > 0) {
-      // A less-safe change (a weaker model for a check, a new AI company, the same model as the step it checks) is made only when this install's approval rules let the owner approve their own change; rules that
+      // A less-safe change (a weaker model for a check, a new AI company, the same model as the step it checks, more of Rovara's AI) is made only when this install's approval rules let the owner approve their own change; rules that
       // need a different person cannot be met on a laptop, and the change is not made.
       try {
-        const requirement = await deps.approvers.requirement(approvalRequest(nextOverrides, reviewDefault, policy.revision, owner));
-        if (requirement.minApprovers > 1 || !requirement.selfApprovalAllowed) return { ok: false, code: "second_person_required", words: "This change needs a different person to confirm it, and this install has no second person. It was not made." };
-      } catch { return { ok: false, code: "approval_unavailable", words: "The approval rules could not be read, so the change was not made." }; }
+        const requirement = await deps.approvers.requirement(approvalRequest(nextOverrides, next.rules, policy.revision, owner));
+        if (requirement.minApprovers > 1 || !requirement.selfApprovalAllowed) return refuse("second_person_required", "This change needs a different person to confirm it, and this install has no second person. It was not made.");
+      } catch { return refuse("approval_unavailable", "The approval rules could not be read, so the change was not made."); }
     }
-    const at = deps.now();
+    const atMs = deps.now();
     const items = [
-      policyWrite({ orgId, seenRevision: policy.revision, stepOverrides: nextOverrides, reviewDefault, by: owner.personId, at: new Date(at).toISOString() }),
+      ...policyWrite({ orgId, seenRevision: policy.revision, rules: next.rules, pins: next.pins, by: owner.personId, at: new Date(atMs).toISOString(), legacyEngine: policy.legacyEngine }),
       ...stagedAudit({ audit: deps.audit, companyId: orgId }, {
         action: "model.policy.changed", subject: { type: "company", id: orgId.slice(0, 100) },
         details: {
-          revision: policy.revision + 1, policyDigest: createHash("sha256").update(JSON.stringify(nextOverrides)).digest("hex"), previousDigest: createHash("sha256").update(JSON.stringify(policy.stepOverrides)).digest("hex"),
-          reviewDefault, lessSafe: lessSafe.size,
+          revision: policy.revision + 1, before: viewJson(base), after: viewJson(next), changes: changes.map((change) => ({ what: change.what, before: change.before, after: change.after })),
+          accepts: newAccepts(base, next), migrated: planned.migrated, lessSafe: lessSafe.size,
+          policyDigest: createHash("sha256").update(JSON.stringify(nextOverrides)).digest("hex"), previousDigest: createHash("sha256").update(JSON.stringify(pinsToOverrides(base.pins))).digest("hex"),
         },
-      }, owner.personId, at),
+      }, owner.personId, atMs),
     ];
     const committed = await deps.store.transact(items);
-    if (!committed.applied) return { ok: false, code: "stale", words: "The model setting changed since this page was drawn. Reload it and try again." };
-    return { ok: true, revision: policy.revision + 1, lessSafe: [...lessSafe] };
+    if (!committed.applied) return refuse("stale", STALE);
+    return { ok: true, revision: policy.revision + 1, lessSafe: [...lessSafe], changes };
   }
 
+  const NOT_A_CHANGE = "That is not a change the model setting offers.";
+  const REAUTH = (): ChangeRefused => refuse("reauth_required", deps.words?.reauth ?? "That change needs a recent sign-in. Sign in to Rovara again, then make the change within ten minutes.");
+  /** A person with no say, for a preview asked by a token: it shows what a Save by someone who is not an owner would do. */
+  const READER: Principal = { companyId: orgId, personId: "reader", displayName: "reader", roles: [], provider: "reader" };
+
+  async function preview(body: unknown, as?: Principal): Promise<PreviewResult> {
+    const parsed = ModelPolicyDraftSchema.safeParse(body);
+    if (!parsed.success) return refuse("invalid", NOT_A_CHANGE);
+    const planned = await plan(as ?? READER, parsed.data.expectedRevision, () => parsed.data);
+    if (!planned.ok) return planned;
+    const { ctx, base, next, changes, personChanges, lessSafe } = planned.planned;
+    const revision = ctx.policy.revision;
+    return { ok: true, lessSafe: [...lessSafe], preview: { revision, before: { revision, ...base }, after: { revision: revision + (personChanges === 0 ? 0 : 1), ...next }, changes } };
+  }
+
+  async function save(owner: Principal, body: unknown, ctxIn: { fresh: boolean }): Promise<SaveResult> {
+    const parsed = ModelPolicyDraftSchema.safeParse(body);
+    if (!parsed.success) return refuse("invalid", NOT_A_CHANGE);
+    // Every change is the owner's own act in a page session opened within ten minutes, never a token's.
+    if (!ctxIn.fresh) return REAUTH();
+    const planned = await plan(owner, parsed.data.expectedRevision, () => parsed.data);
+    return planned.ok ? commit(owner, planned.planned) : planned;
+  }
+
+  /** The old one-step change (`set` or `clear` of a step), as an edit of the company record. DEPRECATED with its callers (the prod web card and the CLI); see the Cloud follow-up. */
+  async function apply(owner: Principal, rawBody: unknown, ctxIn: { fresh: boolean }): Promise<ChangeResult> {
+    const parsed = ModelSelectionBodySchema.safeParse(rawBody);
+    if (!parsed.success) return refuse("invalid", NOT_A_CHANGE);
+    const body = parsed.data;
+    if (!ctxIn.fresh) return REAUTH();
+    // A choice that sets nothing is not a setting: clearing a step is its own action.
+    if (body.action === "set" && Object.values(body.choice).every((value) => value === undefined)) return refuse("invalid", "Choose a model, a thinking level, a backup or a rule for the step; to go back to the default, clear it.");
+    const planned = await plan(owner, body.expectedRevision, (base) => {
+      const pins = inputsOf(base.pins);
+      // A group of steps shares one setting (the plan and understand steps): the change is made to the whole group.
+      for (const member of groupOf(body.stage)) { if (body.action === "clear") delete pins[member]; else pins[member] = { ...body.choice }; }
+      return { rules: base.rules, pins };
+    });
+    if (!planned.ok) return planned;
+    const saved = await commit(owner, planned.planned);
+    return saved.ok ? { ok: true, revision: saved.revision, lessSafe: saved.lessSafe } : saved;
+  }
   return {
     async choose(input) {
       let ctx: Context;
@@ -359,6 +481,8 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     },
     state,
     apply,
+    preview,
+    save,
     priceOf: (model) => deps.prices.find(model),
   };
 }

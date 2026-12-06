@@ -1,24 +1,30 @@
-// Guided onboarding PR 14 (DEC 254n item 1): the company's own engine model on the deployed developer API (contracts company-engine-model.ts; core-host/company-engine-model.ts reads it).
+// The company's engine model on the deployed developer API: an ADAPTER over the company record (model system slice 3, "one company record"), kept so the prod web (v0.13.109) and the CLI keep working unchanged.
 //
 //   GET /v1/dev/company/engine-model   any member of the company     -> { model, source, offered, preselect, displayNames }
 //   PUT /v1/dev/company/engine-model   owner or admin of the company  { model: <id> | null } -> the same view (null clears it: the install default applies again)
+//
+// DEPRECATED, with the Cloud follow-up: the web model dialog moves to the record's preview and save (`core/model-selection/service.ts`); then this route, `contracts/src/company-engine-model.ts` and `core-host/company-engine-model.ts`
+// are deleted. Until then there is ONE source of truth: this adapter reads and writes the company record (`MODEL_SELECTION_POLICY`, version 2) and nothing else. The old `ENGINE_MODEL` row is read once, by the record's migration,
+// and deleted by the write that folds it into pins (`policy-store.ts`).
+//   The engine model is the pin of the build job a person made; setting it pins the steps the engine model stood for (`ENGINE_STAGES`) that were not set on their own, clearing it lets Rovara pick for them again.
 //
 // Rules:
 //   - The company and role are the caller's LIVE membership (sign-in table), read at every call; never a body, query, header or token claim. Full access only (the route table's row).
 //   - A model is accepted only when the model gateway offers it to THIS company now (its live list, read with a service token naming the company). The gateway stays the authority:
 //     Code holds no list. A list that cannot be read changes nothing and says so in fixed words (never a guess).
-//   - The setting is written under the company's own key (ORG#<company>#SETTINGS / ENGINE_MODEL) in one transaction with an audit row naming the person, plus a company log line.
+//   - The record is written in one transaction with an audit row (`model.policy.changed`, before and after) naming the person, plus a company log line.
 //   - Every refusal is fixed words: no model id, company id or cause is echoed.
 import { change, companyEventStep } from "../events/company-events.js";
 
-import { GetCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import type { z } from "zod";
-import { routeNotServed, CompanyEngineModelBodySchema, agentXError, companyLog, OrgIdSchema, orgSettingsKey, type CompanyEngineModelView } from "@agentx/contracts";
+import { routeNotServed, CompanyEngineModelBodySchema, DEFAULT_MODEL_RULES, agentXError, companyLog, legacyEngineModelKey, OrgIdSchema, type CompanyEngineModelView } from "@agentx/contracts";
 import { retiredModelWords } from "@preplabsai/rovara-gateway-client/retired-models";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
-import { COMPANY_ENGINE_MODEL_ENTITY, companyEngineModelKey, displayNamesOf, offeredEngineModelList, readCompanyEngineModel, type EngineModelOfferedReader, type OfferedEngineModelList } from "../core-host/company-engine-model.js";
+import { displayNamesOf, engineModelOf, engineModelPins, offeredEngineModelList, type EngineModelOfferedReader, type OfferedEngineModelList } from "../core-host/company-engine-model.js";
+import { policyRow, readModelSelectionPolicy, type ModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { roleMay } from "../developer/role-may.js";
 
 export const COMPANY_ENGINE_MODEL_PATH = "/v1/dev/company/engine-model";
@@ -84,8 +90,8 @@ export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, ca
   const member = await liveMembership(ctx, caller, companyId);
   const company = member.companyId;
   const reader = { get: async (key: { pk: string; sk: string }) => (await ctx.documentClient.send(new GetCommand({ TableName: ctx.tableName, Key: key, ConsistentRead: true })) as { Item?: Record<string, unknown> }).Item };
-  const readOwn = async (): Promise<string | undefined> => {
-    try { return await readCompanyEngineModel(reader, company); } catch { throw agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_SETTING_UNAVAILABLE); }
+  const readRecord = async (): Promise<ModelSelectionPolicy> => {
+    try { return await readModelSelectionPolicy(reader as never, company); } catch { throw agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_SETTING_UNAVAILABLE); }
   };
   const readOffered = async (): Promise<OfferedEngineModelList> => {
     try { return await offeredEngineModelList(ctx.wiring.offered, company); } catch { throw agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_LIST_UNAVAILABLE); }
@@ -95,8 +101,8 @@ export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, ca
   };
 
   if (request.method === "GET") {
-    const own = await readOwn();
-    return viewOf(own, installModel(), await readOffered());
+    const record = await readRecord();
+    return viewOf(engineModelOf(record.pins), installModel(), await readOffered());
   }
 
   // PUT: the live role first (nobody learns more than "owner or admin"), then the body, then the gateway's live list for this company.
@@ -104,28 +110,29 @@ export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, ca
   const parsed = CompanyEngineModelBodySchema.safeParse(bodyOf(request));
   if (!parsed.success) throw agentXError("CONFIG_INVALID", ENGINE_MODEL_BODY_INVALID);
   const chosen = parsed.data.model;
-  const previous = await readOwn();
+  const record = await readRecord();
+  const previous = engineModelOf(record.pins);
   const list = await readOffered();
   if (chosen !== null && !list.ids.includes(chosen)) throw agentXError("CONFIG_INVALID", ENGINE_MODEL_NOT_OFFERED_TO_COMPANY);
 
   const at = new Date(ctx.now()).toISOString();
-  const key = companyEngineModelKey(company);
+  const pins = engineModelPins(record.pins, chosen, caller.developerId, at);
+  // Nothing to change (the pins already say it): the answer is the view, and nothing is written or audited.
+  if (pins === undefined) return viewOf(previous, installModel(), list);
+  // The first write of version 2 starts the rules (an own-key company on "never"); a record already at version 2 keeps its own.
+  const rules = record.stored === "v2" ? record.rules : { ...DEFAULT_MODEL_RULES, ...(list.onOwnKey ? { rovaraAi: "never" as const } : {}) };
+  const row = policyRow({ orgId: company, revision: record.revision + 1, rules, pins, by: caller.developerId, at });
   // The audit event of the change (an outbox row in this table, in this same transaction): the model before and after, and who.
-  const audit = companyEventStep(ctx.tableName, { action: chosen === null ? "company.engine_model_cleared" : "company.engine_model_set", company, at, actor: caller.developerId, changes: change("model", chosen, previous ?? null) });
-  const setting = chosen === null
-    ? { Delete: { TableName: ctx.tableName, Key: key } }
-    : { Put: { TableName: ctx.tableName, Item: { ...key, entityType: COMPANY_ENGINE_MODEL_ENTITY, orgId: company, version: 1, model: chosen, updatedAt: at, updatedBy: caller.developerId } } };
+  const audit = companyEventStep(ctx.tableName, { action: "model.policy.changed", company, at, actor: caller.developerId, changes: change("model", chosen, previous ?? null) });
+  const guard = record.revision === 0
+    ? { ConditionExpression: "attribute_not_exists(pk) OR #revision = :seen", ExpressionAttributeNames: { "#revision": "revision" }, ExpressionAttributeValues: { ":seen": 0 } }
+    : { ConditionExpression: "#revision = :seen", ExpressionAttributeNames: { "#revision": "revision" }, ExpressionAttributeValues: { ":seen": record.revision } };
+  const items: unknown[] = [{ Put: { TableName: ctx.tableName, Item: row, ...guard } }, audit];
+  // The old engine-model row is folded into the pins just written: it goes in the same transaction (one source of truth).
+  if (record.legacyEngine !== undefined) items.push({ Delete: { TableName: ctx.tableName, Key: legacyEngineModelKey(company), ConditionExpression: "updatedAt = :legacy", ExpressionAttributeValues: { ":legacy": record.legacyEngine.at } } });
   try {
-    await ctx.documentClient.send(new TransactWriteCommand({ TransactItems: [setting, audit] }));
+    await ctx.documentClient.send(new TransactWriteCommand({ TransactItems: items as never }));
   } catch { throw agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_SETTING_UNAVAILABLE); }
-  // The per-step model choice (DEC 243c) keeps a short-lived validation on the company's policy row whose default model was this setting; drop it so no step runs on the previous
-  // model for its remaining lifetime (the broker writes a fresh one before its next dispatch). Only an existing row is touched; a failure leaves it to expire (at most 60 s), and is logged.
-  try {
-    await ctx.documentClient.send(new UpdateCommand({ TableName: ctx.tableName, Key: orgSettingsKey(company, "MODEL_SELECTION_POLICY"), UpdateExpression: "REMOVE agentModelValidation",
-      ConditionExpression: "attribute_exists(pk) AND orgId = :company", ExpressionAttributeValues: { ":company": company } }));
-  } catch (error) {
-    if (!(error instanceof Error && error.name === "ConditionalCheckFailedException")) companyLog(company, ctx.wiring.log)({ event: "company.engine_model_validation_not_cleared" });
-  }
-  companyLog(company, ctx.wiring.log)({ event: chosen === null ? "company.engine_model_cleared" : "company.engine_model_set", actor: caller.developerId });
+  companyLog(company, ctx.wiring.log)({ event: "company.model_policy_changed", via: "engine-model", actor: caller.developerId });
   return viewOf(chosen ?? undefined, installModel(), list);
 }
