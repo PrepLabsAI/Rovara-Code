@@ -1,0 +1,152 @@
+// Making and keeping one company's reachable-models snapshot (C-DISCOVER). It reads each source the company connected with the company's OWN key or role, attaches prices, carries over the checks already made,
+// runs the tool-use and structured-output checks that are due, and stores the result with the time it was taken.
+//
+// Cadence (model combinations design, section 4): lists and access every day (a read older than a day refreshes), prices every day with them, the tool and shape checks every week (and again for a new model version),
+// on connect, on demand (a person pressed Check again), and again for one model when a call to it was refused (403 or not found: `markDenied`). A refresh that cannot read a source keeps that source's last models
+// (marked by the source's own state) unless the provider refused the key or role, in which case they are dropped (a refused key reaches nothing).
+//
+// Safety: credentials never leave the source adapters (they are closures over the company's key or role session); nothing here logs a model name, an id or a company's list: only counts, at info level.
+import { callPriceMicros, REACHABLE_MODELS_MAX, REACHABLE_PROBE_AGAIN_AFTER_MS, REACHABLE_REFRESH_AFTER_MS, REACHABLE_VERSION, reachableMessage, reachableStale, sourceMessage,
+  type ReachableModel, type ReachableSnapshot, type ReachableSource, type ReachableSourceStatus, type SourceReason } from "@preplabsai/rovara-gateway-client/reachable-models";
+import { CatalogCallError } from "./model-catalog-ports.js";
+import { runCompanyProbes, type CompanyProbeOptions } from "./reachable-models-probe.js";
+import type { ReachableStore } from "./reachable-models-store.js";
+
+/** What one source says now: its rows (priced) and its own state. */
+export interface SourceRead { models: ReachableModel[]; state: ReachableSourceStatus["state"]; reason?: SourceReason; region?: string }
+/** One connected source: how to read it and how to check one of its models, both with the company's own credential. */
+export interface SourceAdapter {
+  source: ReachableSource;
+  read(nowMs: number, signal: AbortSignal): Promise<SourceRead>;
+  /** The check of one model (absent: this source's models are never checked here). */
+  probe?: Pick<CompanyProbeOptions, "request" | "send" | "versionOf" | "refusedReason">;
+}
+export interface RefreshOptions {
+  store: ReachableStore;
+  /** The adapters of the sources this company has connected now (never another company's), read fresh each time. */
+  adapters(iss: string, cid: string): Promise<SourceAdapter[]>;
+  now(): number;
+  /** Counts only. */
+  log?(event: { event: string } & Record<string, string | number | boolean>): void;
+  /** The most model checks one refresh makes (default 12). */
+  maxChecks?: number;
+  /** A whole refresh stops after this long (default 90 s). */
+  timeoutMs?: number;
+}
+export const REFRESH_CHECKS_DEFAULT = 12;
+export const REFRESH_TIMEOUT_MS = 90_000;
+
+/** A source that could not be read, with the fixed reason an adapter knows (a key the provider refused, a role AWS refused). `denied`: the credential reaches nothing, so the last list is dropped. */
+export class SourceFailure extends Error {
+  constructor(readonly reason: SourceReason, readonly denied: boolean) { super(`source failed: ${reason}`); this.name = "SourceFailure"; }
+}
+/** What a thrown value says of the source: an adapter's own word, else a refused credential (401 and 403 from the list), else "did not answer". */
+export function sourceFailureOf(error: unknown, denied: SourceReason): { reason: SourceReason; denied: boolean } {
+  if (error instanceof SourceFailure) return { reason: error.reason, denied: error.denied };
+  if (error instanceof CatalogCallError && (error.reason === "access_denied" || error.reason === "no_key")) return { reason: denied, denied: true };
+  return { reason: "list_unavailable", denied: false };
+}
+
+/**
+ * The checks already made, carried to the fresh rows: a row seen before with the same version and a check younger than a week keeps its tool and shape facts; a model a check refused (the company's key cannot use it)
+ * stays unavailable for that week. A fresh `strict` word (the provider's own list) is kept unless the earlier check said the model does not fill a shape.
+ */
+export function carryChecks(fresh: readonly ReachableModel[], previous: readonly ReachableModel[], nowMs: number, versionOf: (m: ReachableModel) => string): ReachableModel[] {
+  const before = new Map(previous.map((m) => [`${m.source}\n${m.id}`, m]));
+  return fresh.map((m) => {
+    const old = before.get(`${m.source}\n${m.id}`);
+    if (old === undefined || old.checkedAt === undefined || old.checkedVersion !== versionOf(m) || nowMs - old.checkedAt >= REACHABLE_PROBE_AGAIN_AFTER_MS || old.checkedAt > nowMs + 60_000) return m;
+    const refused = old.availability.state === "unavailable" && old.availability.reason === "key_cannot_use" && m.availability.state !== "unavailable";
+    const structuredOutput = m.structuredOutput === "strict" && old.structuredOutput !== "none" ? "strict" as const : old.structuredOutput;
+    // A source that says "unavailable" itself (a Bedrock model not switched on) is never overridden by an older check.
+    return { ...m, ...(refused ? { availability: old.availability } : {}), toolUse: old.toolUse, structuredOutput, checkedAt: old.checkedAt, checkedVersion: old.checkedVersion };
+  });
+}
+
+/** The snapshot's models in a stable order, at most REACHABLE_MODELS_MAX: usable ones first (dearest first, the end the proposal rule works from), then the rest by name. */
+export function boundedModels(models: readonly ReachableModel[]): ReachableModel[] {
+  const rank = (m: ReachableModel): number => (m.availability.state === "ready" ? 0 : m.availability.state === "unchecked" ? 1 : 2);
+  const price = (m: ReachableModel): number => (m.prices === undefined ? -1 : callPriceMicros(m.prices));
+  return [...models].sort((a, b) => rank(a) - rank(b) || price(b) - price(a) || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).slice(0, REACHABLE_MODELS_MAX);
+}
+
+const inFlight = new Map<string, Promise<ReachableSnapshot>>();
+
+/**
+ * One refresh: read, price, carry checks, check what is due, store. Concurrent refreshes of one company share one run. A refresh with no source connected stores an empty snapshot (so a company that disconnected its
+ * last source sees none, not a stale list). Never throws for a source's failure; throws only when the store cannot be written.
+ */
+export function refreshReachable(options: RefreshOptions, iss: string, cid: string, input: { checks?: boolean } = {}): Promise<ReachableSnapshot> {
+  const key = JSON.stringify([iss, cid]);
+  const running = inFlight.get(key);
+  if (running !== undefined) return running;
+  const run = refreshOnce(options, iss, cid, input.checks !== false).finally(() => { inFlight.delete(key); });
+  inFlight.set(key, run);
+  return run;
+}
+
+async function refreshOnce(options: RefreshOptions, iss: string, cid: string, checks: boolean): Promise<ReachableSnapshot> {
+  const nowMs = options.now();
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), options.timeoutMs ?? REFRESH_TIMEOUT_MS);
+  try {
+    const previous = await options.store.read(iss, cid, abort.signal).catch(() => undefined);
+    const adapters = await options.adapters(iss, cid);
+    const reads = await Promise.all(adapters.map(async (adapter): Promise<{ adapter: SourceAdapter; read: SourceRead }> => {
+      try { return { adapter, read: await adapter.read(nowMs, abort.signal) }; } catch (error) {
+        const { reason, denied } = sourceFailureOf(error, adapter.source === "bedrock" ? "role_refused" : "key_refused");
+        // A provider that refused the key or role reaches nothing; one that merely did not answer keeps its last list.
+        const kept = denied ? [] : (previous?.models ?? []).filter((m) => m.source === adapter.source);
+        return { adapter, read: { models: kept, state: "failed", reason } };
+      }
+    }));
+    const statuses: ReachableSourceStatus[] = [];
+    let models: ReachableModel[] = [];
+    let ran = 0; let spent = 0;
+    for (const { adapter, read } of reads) {
+      let rows = carryChecks(read.models, previous?.models ?? [], nowMs, (m) => adapter.probe?.versionOf?.(m) ?? m.id);
+      if (checks && adapter.probe !== undefined && read.state !== "failed") {
+        const outcome = await runCompanyProbes(rows, { ...adapter.probe, now: () => options.now(), max: Math.max(0, (options.maxChecks ?? REFRESH_CHECKS_DEFAULT) - ran) });
+        rows = outcome.models; ran += outcome.ran; spent += outcome.spentMicros;
+      }
+      models = models.concat(rows);
+      const reason = read.reason;
+      statuses.push({ source: adapter.source, state: read.state, checkedAt: nowMs, models: rows.length, ...(reason === undefined ? {} : { reason, message: sourceMessage(reason) }), ...(read.region === undefined ? {} : { region: read.region }) });
+    }
+    const snapshot: ReachableSnapshot = { v: REACHABLE_VERSION, companyId: cid, takenAt: nowMs, sources: statuses, models: boundedModels(models) };
+    await options.store.write(iss, cid, snapshot, abort.signal);
+    // Counts only: never a model name, an id or a key. The company id is the partition, not a model list.
+    options.log?.({ event: "reachable_models_refreshed", sources: statuses.length, models: snapshot.models.length, ready: snapshot.models.filter((m) => m.availability.state === "ready").length, checks: ran, checkSpendMicros: spent });
+    return snapshot;
+  } finally { clearTimeout(timer); }
+}
+
+/**
+ * The snapshot a reader gets: the stored one while it is under a day old, else a fresh refresh. A refresh that fails leaves the old one standing; with none stored it throws (the route answers 503), so a store that is down is
+ * never read as "this company can reach nothing".
+ */
+export async function readReachable(options: RefreshOptions, iss: string, cid: string): Promise<{ snapshot: ReachableSnapshot; refreshed: boolean }> {
+  const stored = await options.store.read(iss, cid).catch(() => undefined);
+  if (stored !== undefined && !reachableStale(stored, options.now())) return { snapshot: stored, refreshed: false };
+  try { return { snapshot: await refreshReachable(options, iss, cid), refreshed: true }; } catch (error) { if (stored !== undefined) return { snapshot: stored, refreshed: false }; throw error; }
+}
+
+/**
+ * A call to one model was refused (403, not found, or "model not enabled"): the model is marked unavailable at once and the snapshot is made stale so the next read refreshes it. Nothing here asks the provider.
+ * `why` is a fixed reason; no provider text is stored.
+ */
+export async function markDenied(options: Pick<RefreshOptions, "store" | "now" | "log">, iss: string, cid: string, source: ReachableSource, id: string, why: "key_cannot_use" | "not_switched_on"): Promise<boolean> {
+  const stored = await options.store.read(iss, cid).catch(() => undefined);
+  if (stored === undefined) return false;
+  let changed = false;
+  const models = stored.models.map((m) => {
+    if (m.source !== source || m.id !== id || m.availability.state === "unavailable") return m;
+    changed = true;
+    return { ...m, availability: { state: "unavailable" as const, reason: why, message: reachableMessage(why, { model: m.displayName ?? m.name }) } };
+  });
+  if (!changed) return false;
+  // Stale at once: the next read refreshes the lists (the model may be open again by then).
+  await options.store.write(iss, cid, { ...stored, models, takenAt: Math.min(stored.takenAt, options.now() - REACHABLE_REFRESH_AFTER_MS) });
+  options.log?.({ event: "reachable_model_denied", source });
+  return true;
+}

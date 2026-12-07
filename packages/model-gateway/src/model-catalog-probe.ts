@@ -7,6 +7,7 @@
 // are read for what they are (recorded as a fact) and never make the probe fail. A throttled or unreachable provider leaves the model unprobed for the next run (nothing recorded).
 // This probes the FIRST turn only; a model that needs its reasoning sent back on a later tool turn is still on REASONING_CARRYOVER_MODEL (bedrock-converse.ts), which a later two-turn probe may replace.
 import { bedrockConversePath, bedrockInvokePath, BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
+import { BEDROCK_GLOBAL_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 import { toConverse } from "./bedrock-converse.js";
 import { agentUpstreamRequest, OPENAI_RESPONSES_PATH } from "./agent-openai.js";
 import { BEDROCK_ANTHROPIC_VERSION } from "./rovara-ai-call.js";
@@ -33,30 +34,41 @@ const PROBE_RETRY_REASONS: readonly ProbeReason[] = ["refused", "provider_error"
 export type ProbeKind = "invoke" | "converse" | "openai" | "openai-responses" | "anthropic";
 export interface ProbeRequest { kind: ProbeKind; /** The bedrock-runtime path (Bedrock kinds only), or the OpenAI path (Chat Completions or Responses, as the agent route would send the model). */ path?: string; body: Buffer }
 const json = (value: unknown): Buffer => Buffer.from(JSON.stringify(value));
-const anthropicBody = (model: string | undefined) => ({ ...(model === undefined ? {} : { model }), max_tokens: PROBE_MAX_OUTPUT_TOKENS, messages: [{ role: "user", content: PROBE_PROMPT }], tools: [{ name: PROBE_TOOL.name, description: PROBE_TOOL.description, input_schema: PROBE_TOOL.input_schema }] });
+/**
+ * The structured-output probe (a company's own source, reachable-models-probe.ts): the same one tool, but with three typed fields and one enum, and a plain instruction to fill them. A model that calls it with
+ * every value of the right type and the asked value has shown it can fill a required shape; one that calls it wrongly has not. One request answers both questions (does it call a tool, does it fill the shape).
+ */
+export const STRUCTURED_TOOL = Object.freeze({ name: "probe_record", description: "Records one probe result.", input_schema: { type: "object", properties: { ok: { type: "boolean" }, count: { type: "integer" }, label: { type: "string", enum: ["alpha", "beta"] } }, required: ["ok", "count", "label"] } });
+export const STRUCTURED_PROMPT = 'Call the probe_record tool with ok set to true, count set to 3 and label set to "beta". Do not write anything else.';
+export type ProbeShape = "tool" | "structured";
+const anthropicBody = (model: string | undefined, shape: ProbeShape = "tool") => {
+  const tool = shape === "tool" ? PROBE_TOOL : STRUCTURED_TOOL;
+  return { ...(model === undefined ? {} : { model }), max_tokens: PROBE_MAX_OUTPUT_TOKENS, messages: [{ role: "user", content: shape === "tool" ? PROBE_PROMPT : STRUCTURED_PROMPT }], tools: [{ name: tool.name, description: tool.description, input_schema: tool.input_schema }] };
+};
 
 /** The OpenAI and OpenRouter probes: the agent route's own upstream request for the model (a model the route could not send gives none). */
-function chatProbe(source: "openai" | "openrouter", model: Pick<CatalogModel, "name" | "id">, openRouterPolicy: OpenRouterPolicy | undefined): ProbeRequest | undefined {
+function chatProbe(source: "openai" | "openrouter", model: Pick<CatalogModel, "name" | "id">, openRouterPolicy: OpenRouterPolicy | undefined, shape: ProbeShape): ProbeRequest | undefined {
   if (source === "openai") {
     // The same choice the agent route makes (agentUpstreamRequest): the GPT-6 line and the Responses-only models are probed on /v1/responses, every other model on Chat Completions.
-    const sent = agentUpstreamRequest({ ...anthropicBody(model.id), stream: false }, model.id, PROBE_MAX_OUTPUT_TOKENS, "openai");
+    const sent = agentUpstreamRequest({ ...anthropicBody(model.id, shape), stream: false }, model.id, PROBE_MAX_OUTPUT_TOKENS, "openai");
     return sent === undefined ? undefined : { kind: sent.path === OPENAI_RESPONSES_PATH ? "openai-responses" : "openai", path: sent.path, body: json(sent.body) };
   }
   // The agent route's own OpenRouter body (Chat Completions with the model's own price ceiling, so a probe can never cost more than its listed price allows); a model with no policy is not probed.
-  const sent = openRouterPolicy === undefined ? undefined : agentUpstreamRequest({ ...anthropicBody(model.id), stream: false }, model.id, PROBE_MAX_OUTPUT_TOKENS, "openrouter", openRouterPolicy);
+  const sent = openRouterPolicy === undefined ? undefined : agentUpstreamRequest({ ...anthropicBody(model.id, shape), stream: false }, model.id, PROBE_MAX_OUTPUT_TOKENS, "openrouter", openRouterPolicy);
   return sent === undefined ? undefined : { kind: "openai", body: json(sent.body) };
 }
 
 /** The probe request for a model, as the route would send it; undefined for a model the route could not send (a malformed id). */
-export function probeRequest(source: CatalogSource, model: Pick<CatalogModel, "name" | "id">, openRouterPolicy?: OpenRouterPolicy): ProbeRequest | undefined {
+export function probeRequest(source: CatalogSource, model: Pick<CatalogModel, "name" | "id">, openRouterPolicy?: OpenRouterPolicy, shape: ProbeShape = "tool"): ProbeRequest | undefined {
   try {
-    if (source === "rovara" && BEDROCK_CLAUDE_ID.test(model.id)) return { kind: "invoke", path: bedrockInvokePath(model.id, false), body: json({ anthropic_version: BEDROCK_ANTHROPIC_VERSION, ...anthropicBody(undefined) }) };
+    if (source === "rovara" && BEDROCK_CLAUDE_ID.test(model.id)) return { kind: "invoke", path: bedrockInvokePath(model.id, false), body: json({ anthropic_version: BEDROCK_ANTHROPIC_VERSION, ...anthropicBody(undefined, shape) }) };
     if (source === "rovara") {
-      const converse = toConverse(anthropicBody(undefined), PROBE_MAX_OUTPUT_TOKENS);
-      return converse === undefined ? undefined : { kind: "converse", path: bedrockConversePath(model.id, false), body: json(converse) };
+      const converse = toConverse(anthropicBody(undefined, shape), PROBE_MAX_OUTPUT_TOKENS);
+      // A company's own Bedrock may allow a non-Claude `global.` profile (reachable-models-discover.ts); Rovara's own list never names one, so for it this changes nothing.
+      return converse === undefined ? undefined : { kind: "converse", path: bedrockConversePath(model.id, false, BEDROCK_GLOBAL_CONVERSE_ID.test(model.id)), body: json(converse) };
     }
-    if (source === "openai" || source === "openrouter") return chatProbe(source, model, openRouterPolicy);
-    return { kind: "anthropic", body: json(anthropicBody(model.id)) };
+    if (source === "openai" || source === "openrouter") return chatProbe(source, model, openRouterPolicy, shape);
+    return { kind: "anthropic", body: json(anthropicBody(model.id, shape)) };
   } catch { return undefined; }
 }
 

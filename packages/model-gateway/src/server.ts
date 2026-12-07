@@ -14,10 +14,10 @@ import { agentUpstreamRequest, OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, OPENAI_AG
 import type { AwsCredentials } from "./aws.js";
 import { BEDROCK_BYO_REGION } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
-import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
+import { notifyModelDenied, type ModelDenied } from "./model-denied.js";
 import { ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
 import { retiredModelWords, type RetiredModelRow } from "@preplabsai/rovara-gateway-client/retired-models";
-import { invokeCall, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
+import { byoCall, byoServable, claudePricedAs, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
 export { BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_FEATURE, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE } from "./rovara-ai-call.js";
 import { validCaps, withTaskLimit, type Caps, type CapsSource } from "./caps.js";
 import type { EndedTasks } from "./ended.js";
@@ -129,6 +129,11 @@ export interface GatewayDependencies {
     switchedOn?: ReadonlySet<string>;
     /** DEC 254zzz84(4): Rovara's AI models not enabled yet (GATEWAY_AGENT_MODELS_DISABLED). Read only to pass Rovara's AI over in a company's saved order. Absent: none. */
     rovaraDisabled?: ReadonlySet<string>;
+    /**
+     * C-DISCOVER: a call to one model on a company's OWN source was refused for that model (the key's project does not allow it, or AWS says the model is not switched on in the account). The company's reachable-models snapshot marks it
+     * unavailable at once and refreshes at the next read. Fire and forget: it never changes the call, and it carries only the source, the model name the call used and a fixed reason (no provider text).
+     */
+    modelDenied?: ModelDenied;
   };
 }
 /** One provider call shape after its route's guard. `path` is built by the guard from checked parts, never copied from the request. */
@@ -435,6 +440,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
   let chat: { provider: OpenAiAgentProvider; ai: CompanyChatAi } | undefined;
   // The model of the own-key call being sent (the checked request's), for the words of a retired model's 404.
   let chatModel: string | undefined;
+  /** The Bedrock id of the model a company-Bedrock call was sent to (reachable-models: a refusal marks it). */
+  let byoModel: string | undefined;
   let claimsOf: TaskClaims | undefined;
   // DEC 254t (A3): set by admit when the company chose its own endpoint (its sealed connection, opened for this company only).
   let endpoint: { ai: CompanyEndpointAi; connection: CatalogEndpointConnection; target: EndpointTarget; transport: ProviderTransport; model?: CatalogEndpointModel; refused?: "address" | "busy" } | undefined;
@@ -463,7 +470,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       try { found = await choice.byo.connection(claims.iss, claims.cid, signal); } catch { return hard(AGENT_UNAVAILABLE); }
       if (found === undefined) return soft(BYO_BEDROCK_NOT_CONNECTED);
       const models = found.connection.models;
-      if (!serves(checkModel, claims, (m) => Object.hasOwn(models, m) && BEDROCK_CLAUDE_ID.test(models[m]!))) return soft(AGENT_MODEL_NOT_SERVED);
+      // Any model the company picked on its own Bedrock: Claude through InvokeModel, any other maker's through Converse.
+      if (!serves(checkModel, claims, (m) => Object.hasOwn(models, m) && byoServable(models[m]!, found.connection.allowGlobal))) return soft(AGENT_MODEL_NOT_SERVED);
       const byoDeps = choice.byo, connected = found;
       return { admit() {
         const state = { deps: byoDeps, row: connected.row, connection: connected.connection, marker: `byo-bedrock-${randomUUID()}` } as NonNullable<typeof byo>;
@@ -638,10 +646,11 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         return { ...checked, usesPromptCache: false, maxTokens, bytes: forwarded, headers: { "content-type": "application/json" }, path: translated.path };
       }
       if (byo !== undefined && checked.ok) {
-        // Only a model the company picked, sent as the Claude id or profile it picked for it (Claude only in slice 1).
+        // Only a model the company picked, sent as the id or profile it picked for it: Claude through InvokeModel, any other maker's model through Converse (a `global.` profile only on a connection that allows it).
         const id = Object.hasOwn(byo.connection.models, checked.model) ? byo.connection.models[checked.model] : undefined;
-        if (id === undefined || !BEDROCK_CLAUDE_ID.test(id)) return BYO_BEDROCK_MODEL;
-        return invokeCall(checked, id);
+        if (id === undefined || !byoServable(id, byo.connection.allowGlobal)) return BYO_BEDROCK_MODEL;
+        byoModel = id;
+        return byoCall(checked, id, byo.connection.allowGlobal);
       }
       if (rovara === undefined || !checked.ok) return checked;
       return rovaraGuard(checked, rovara.ai);
@@ -650,7 +659,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     // (like Vertex's), so the cap never counts less than either list price.
     alsoPricedAs(model) {
       if (byo === undefined) return [];
-      return Object.entries(byo.connection.models).filter(([, id]) => id === model).map(([name]) => ({ provider: "anthropic", model: name }));
+      // Only a Claude id has an Anthropic row to be priced against; any other maker's model is priced on its Bedrock row alone.
+      return claudePricedAs(byo.connection.models, model);
     },
     line(claims, model) {
       if (rovara === undefined) return undefined;
@@ -699,6 +709,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         if (gone !== undefined) return { charged: false, refusal: gone };
         if (status === 401 || status === 403) {
           if (claimsOf !== undefined) { const who = claimsOf; void (async () => { try { await keys.refused?.(who.iss, who.cid, chat.provider); } catch { /* a warning never changes a call */ } })(); }
+          // A 403 can be this model only (the key's project does not allow it): the company's reachable list marks it, never the whole key.
+          notifyModelDenied(deps.agentAi?.modelDenied, status, claimsOf, chat.provider, chatModel, "key_cannot_use");
           return { charged: false, refusal: AGENT_KEY_REFUSED };
         }
         return chatProviderFailure(deps.catalog, status, chat.provider, chatModel, clockOf(deps));
@@ -706,7 +718,10 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       if (byo !== undefined) {
         // A Bedrock error answer carries no output: nothing used, never charged (AWS bills the customer only for what it generated).
         // A refusal of the role means the session is no longer good: the next call assumes it again.
-        if (status === 403 && body !== undefined && BEDROCK_MODEL_ACCESS_WORDS.test(Buffer.from(body).toString("utf8"))) return { charged: false, refusal: BYO_BEDROCK_MODEL_NOT_ENABLED };
+        if (status === 403 && body !== undefined && BEDROCK_MODEL_ACCESS_WORDS.test(Buffer.from(body).toString("utf8"))) {
+          notifyModelDenied(deps.agentAi?.modelDenied, status, byo.row, "bedrock", byoModel, "not_switched_on");
+          return { charged: false, refusal: BYO_BEDROCK_MODEL_NOT_ENABLED };
+        }
         if (status === 401 || status === 403) { byo.deps.sessions.forget(byo.row); void byo.deps.refused?.(byo.row.iss, byo.row.cid, byo.row).catch(() => undefined); return { charged: false, refusal: BYO_BEDROCK_REFUSED }; }
         if (status === 429 && BEDROCK_BYO_REGION.test(byo.connection.region)) return { charged: false, refusal: byoBedrockQuota(byo.connection.region), reason: "bedrock_429" };
         return { charged: false, refusal: PROVIDER_ERROR };

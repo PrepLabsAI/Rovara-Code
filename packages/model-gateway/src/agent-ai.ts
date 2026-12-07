@@ -327,7 +327,7 @@ export interface ByoBedrock {
   refused?(iss: string, cid: string, row: ProductKeyRow): Promise<void>;
 }
 /** The deployed ByoBedrock: the product key store's company source, the sessions, and the fixed Bedrock transport. */
-export function storedBedrock(store: Pick<ProductKeyStore, "companyBedrock" | "useKey" | "recordWarning">, sessions: BedrockSessionSource, transport: (region: string, credentials: CredentialSource) => ProviderTransport = (region, credentials) => createBedrockTransport({ region, credentials })): ByoBedrock {
+export function storedBedrock(store: Pick<ProductKeyStore, "companyBedrock" | "useKey" | "recordWarning">, sessions: BedrockSessionSource, transport: (region: string, credentials: CredentialSource) => ProviderTransport = (region, credentials) => createBedrockTransport({ region, credentials, allowGlobalConverse: true })): ByoBedrock {
   return {
     async connection(iss, cid) {
       const source = await store.companyBedrock(iss, cid);

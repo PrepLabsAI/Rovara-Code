@@ -43,7 +43,7 @@ export interface StageProfile { typical: TokenProfile; upTo: TokenProfile }
 export type ProfileSet = Readonly<Record<CallStage, StageProfile>>;
 
 /** The default per-call token mix: a coding step reads a long cached context and writes a short answer. At Sonnet's list price one default call is about $0.057. */
-const CALL_MIX = { input: 4_000, output: 1_200, cacheRead: 40_000, cacheWrite: 4_000 } as const;
+export const CALL_MIX = { input: 4_000, output: 1_200, cacheRead: 40_000, cacheWrite: 4_000 } as const;
 const callsOf = (calls: number): TokenProfile => {
   const n = Math.ceil(calls - 1e-9);
   return { calls: n, input: Math.ceil(calls * CALL_MIX.input - 1e-9), output: Math.ceil(calls * CALL_MIX.output - 1e-9), cacheRead: Math.ceil(calls * CALL_MIX.cacheRead - 1e-9), cacheWrite: Math.ceil(calls * CALL_MIX.cacheWrite - 1e-9) };

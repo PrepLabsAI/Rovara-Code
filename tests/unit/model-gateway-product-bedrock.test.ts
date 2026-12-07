@@ -33,7 +33,7 @@ const refusal = (result: unknown) => result as { ok: false; status: number; code
 const parsed = (call: unknown) => JSON.parse((call as { bytes: Buffer }).bytes.toString("utf8")) as unknown as Record<string, unknown>;
 
 describe("the connection's product models", () => {
-  it("are optional, any family, distinct, valid for the Region, and at most 12 ids in all; the sealed text is unchanged without them", () => {
+  it("are optional, any family, distinct, valid for the Region, and at most 24 ids in all; the sealed text is unchanged without them", () => {
     expect(connection.productModels).toEqual([LLAMA, NOVA, TITAN1, TITAN].sort());
     const base = { scheme: "assume_role", roleArn: "arn:aws:iam::111111111111:role/RovaraBedrockInvoke-org_aaaaaaaaaaaaaaaaaaaa", region: "us-west-2", models: { "claude-sonnet-4-5-20250929": CLAUDE }, allowGlobal: false };
     const withoutProduct = parseBedrockConnect(JSON.stringify(base))!;
@@ -43,10 +43,12 @@ describe("the connection's product models", () => {
     expect(serializeBedrockConnection({ ...withoutProduct, productModels: [] })).toBe(serializeBedrockConnection(withoutProduct));
     const bad = (productModels: unknown) => parseBedrockConnect(JSON.stringify({ ...base, productModels }));
     for (const productModels of [[], [NOVA, NOVA], ["eu.amazon.nova-pro-v1:0"], ["global.amazon.nova-pro-v1:0"], ["arn:aws:bedrock:us-west-2:111111111111:provisioned-model/abc"], [42], "x", Array.from({ length: 9 }, (_, i) => `meta.llama${String(i)}-v1:0`)]) expect(bad(productModels), JSON.stringify(productModels)).toBeUndefined();
-    // 8 product models and 5 agent models are 13 different ids: over the 12.
+    // The ids of all kinds together were 12 before C-DISCOVER (the agents' models can now be any maker's and up to 24): 8 product and 5 agent models are 13 ids, now allowed; 20 other-maker agent models and 5 product models are 25, not.
     const agents = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`claude-m${String(i)}`, `us.anthropic.claude-m${String(i)}`]));
-    expect(parseBedrockConnect(JSON.stringify({ ...base, models: agents, productModels: Array.from({ length: 8 }, (_, i) => `meta.llama${String(i)}-v1:0`) }))).toBeUndefined();
-    expect(parseBedrockConnect(JSON.stringify({ ...base, models: agents, productModels: Array.from({ length: 7 }, (_, i) => `meta.llama${String(i)}-v1:0`) }))).toBeDefined();
+    expect(parseBedrockConnect(JSON.stringify({ ...base, models: agents, productModels: Array.from({ length: 8 }, (_, i) => `meta.llama${String(i)}-v1:0`) }))).toBeDefined();
+    const others = Object.fromEntries(Array.from({ length: 20 }, (_, i) => { const id = `us.amazon.nova-${String(i)}-v1:0`; return [id, id]; }));
+    expect(parseBedrockConnect(JSON.stringify({ ...base, models: others, productModels: Array.from({ length: 5 }, (_, i) => `meta.llama${String(i)}-v1:0`) }))).toBeUndefined();
+    expect(parseBedrockConnect(JSON.stringify({ ...base, models: others, productModels: Array.from({ length: 4 }, (_, i) => `meta.llama${String(i)}-v1:0`) }))).toBeDefined();
     expect(allowedProductModel("global.anthropic.claude-sonnet-5-5", "us-west-2", false)).toBe(false);
     expect(allowedProductModel("global.anthropic.claude-sonnet-5-5", "us-west-2", true)).toBe(true);
     expect(allowedProductModel("eu.meta.llama3-1-70b-instruct-v1:0", "us-west-2", false)).toBe(false);

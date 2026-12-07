@@ -144,11 +144,11 @@ describe("bring your own Bedrock (DEC 238): the company's own connection is the 
     choices.saved.set(cidA, "bedrock_byo"); choices.saved.set(cidB, "bedrock_byo");
     return { opts, choices, asked, store };
   }
-  it("offers exactly the Claude names the company connected (not Rovara's list, not the disabled list, no non-Claude id, no bad name)", async () => {
+  it("offers exactly the names the company connected (Claude by its name, any other maker by its id; not Rovara's list, not the disabled list, no bad name)", async () => {
     const { opts, asked } = byoSetup();
     const a = await get(opts, cidA, mintService());
     expect(a.status).toBe(200);
-    expect(names(a.body)).toEqual(["claude-sonnet-5-5", "claude-haiku-5-5"]);
+    expect(names(a.body)).toEqual(["claude-sonnet-5-5", "claude-haiku-5-5", "qwen.qwen3-coder-480b-a35b-v1:0"]);
     expect(CodeOfferedAgentModelsSchema.safeParse(a.body).success).toBe(true);
     expect(asked).toEqual([[ISS, cidA]]);
   });
@@ -158,7 +158,7 @@ describe("bring your own Bedrock (DEC 238): the company's own connection is the 
     expect((await get(opts, cidA, mintService({ cid: cidB }))).status).toBe(401);
     expect(asked).toEqual([[ISS, cidB]]);
   });
-  it("not connected: 403 in the agent route's words; unreadable: 503; not built on this gateway: 403; no Claude model: refusal", async () => {
+  it("not connected: 403 in the agent route's words; unreadable: 503; not built on this gateway: 403; no usable model: refusal", async () => {
     const s = byoSetup();
     s.store.delete(cidA);
     const none = await get(s.opts, cidA, mintService());
@@ -168,7 +168,10 @@ describe("bring your own Bedrock (DEC 238): the company's own connection is the 
     expect(down.status).toBe(503); expect(JSON.stringify(down.body)).not.toContain("sealed");
     const off = options(); off.choices.saved.set(cidA, "bedrock_byo");
     expect((await get(off.opts, cidA, mintService())).status).toBe(403);
+    // Another maker's model alone is a list (C-DISCOVER); a list of nothing the route could send is not.
     s.store.set(cidA, { "qwen.qwen3-coder-480b-a35b-v1:0": "qwen.qwen3-coder-480b-a35b-v1:0" });
+    expect(names((await get(s.opts, cidA, mintService())).body)).toEqual(["qwen.qwen3-coder-480b-a35b-v1:0"]);
+    s.store.set(cidA, { "bad name": "us.anthropic.claude-x" });
     expect((await get(s.opts, cidA, mintService())).status).toBe(503);
   });
 });

@@ -6,8 +6,9 @@ import type { RovaraAi } from "./agent-ai.js";
 import { createHash } from "node:crypto";
 import type { ChargeSource } from "./charge-producer.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
-import { CONVERSE_DEFAULT_MAX_OUTPUT_TOKENS, REASONING_CARRYOVER_MODEL, REDACTED_REASONING_MODEL, toConverse } from "./bedrock-converse.js";
+import { BEDROCK_CONVERSE_ID, CONVERSE_DEFAULT_MAX_OUTPUT_TOKENS, REASONING_CARRYOVER_MODEL, REDACTED_REASONING_MODEL, toConverse } from "./bedrock-converse.js";
 import { BEDROCK_CLAUDE_ID, bedrockConversePath, bedrockInvokePath } from "./bedrock-transport.js";
+import { BEDROCK_GLOBAL_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 import type { GuardFailure } from "./guard.js";
 import type { RefusedLogReason, RouteCall, RouteRefusal } from "./server.js";
 
@@ -47,21 +48,28 @@ export function invokeCall(checked: RouteCall, id: string): RouteCall {
   return { ...checked, model: id, bytes: Buffer.from(JSON.stringify(body)), headers: { "content-type": "application/json" }, path: bedrockInvokePath(id, checked.streaming) };
 }
 
+/**
+ * The checked call as Converse takes it, for a non-Claude Bedrock id (DEC 243c): held to at most the model's own output limit (`limit`, else the default), text and tools only. `refused` is the failure a
+ * request Converse cannot carry gets (each route words its own). A `global.` profile is sent only when `allowGlobal` (a company's own Bedrock that allows global routing; Rovara's own account never).
+ */
+export function converseCall(checked: RouteCall, id: string, limit: number | undefined, refused: GuardFailure, allowGlobal = false): RouteCall | GuardFailure {
+  const maxTokens = Math.min(checked.maxTokens, typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : CONVERSE_DEFAULT_MAX_OUTPUT_TOKENS);
+  const converse = toConverse(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>, maxTokens, REASONING_CARRYOVER_MODEL.test(id), REDACTED_REASONING_MODEL.test(id));
+  if (converse === undefined) return refused;
+  // Converse emits no cachePoint: the dropped Anthropic markers cannot incur a cache-write charge.
+  return { ...checked, usesPromptCache: false, model: id, maxTokens, bytes: Buffer.from(JSON.stringify(converse)), headers: { "content-type": "application/json" }, path: bedrockConversePath(id, checked.streaming, allowGlobal && BEDROCK_GLOBAL_CONVERSE_ID.test(id)) };
+}
+
 /** The checked call (model by its agent name) as Rovara's AI sends it: only an allow-listed model; Claude through InvokeModel, any other through Converse (DEC 243c). */
 export function rovaraGuard(checked: RouteCall, ai: Pick<RovaraAi, "models" | "maxOutputTokens">): RouteCall | GuardFailure {
   const id = ai.models.get(checked.model);
   if (id === undefined) return ROVARA_AI_MODEL;
-  if (!BEDROCK_CLAUDE_ID.test(id)) {
-    // DEC 243c: any other model through Converse, held to at most its own output limit.
-    const limit = ai.maxOutputTokens?.(id);
-    const maxTokens = Math.min(checked.maxTokens, typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : CONVERSE_DEFAULT_MAX_OUTPUT_TOKENS);
-    const converse = toConverse(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>, maxTokens, REASONING_CARRYOVER_MODEL.test(id), REDACTED_REASONING_MODEL.test(id));
-    if (converse === undefined) return ROVARA_AI_FEATURE;
-    // Converse emits no cachePoint: the dropped Anthropic markers cannot incur a cache-write charge.
-    return { ...checked, usesPromptCache: false, model: id, maxTokens, bytes: Buffer.from(JSON.stringify(converse)), headers: { "content-type": "application/json" }, path: bedrockConversePath(id, checked.streaming) };
-  }
+  if (!BEDROCK_CLAUDE_ID.test(id)) return converseCall(checked, id, ai.maxOutputTokens?.(id), ROVARA_AI_FEATURE);
   return invokeCall(checked, id);
 }
+/** A request a non-Claude model on the company's own Bedrock is not offered with (images, documents, thinking blocks, tool_choice none): the same limit as Rovara's AI. */
+export const BYO_BEDROCK_FEATURE: GuardFailure = Object.freeze({ ok: false as const, status: 400, code: "invalid_request", message: "This request uses something your Bedrock models are not offered with here (only text and tools)." });
+
 
 /**
  * A Bedrock error answer on Rovara's own account carries no output and no token counts: nothing the company used, so it is never charged
@@ -76,3 +84,10 @@ export function rovaraProviderFailure(status: number, body?: Uint8Array): { char
   if (status === 429) return { charged: false, refusal: ROVARA_AI_QUOTA, reason: "bedrock_429" };
   return { charged: false, refusal: PROVIDER_ERROR, reason: "bedrock_other" };
 }
+
+/** Whether a model id a company picked on its OWN Bedrock can be sent: Claude (InvokeModel), any other maker's (Converse), and a `global.` profile of another maker only on a connection that allows global routing. */
+export const byoServable = (id: string, allowGlobal: boolean): boolean => BEDROCK_CLAUDE_ID.test(id) || BEDROCK_CONVERSE_ID.test(id) || (allowGlobal && BEDROCK_GLOBAL_CONVERSE_ID.test(id));
+/** The call to a model a company picked on its OWN Bedrock: Claude through InvokeModel, any other maker's through Converse (a `global.` profile only on a connection that allows global routing). */
+export const byoCall = (checked: RouteCall, id: string, allowGlobal: boolean): RouteCall | RouteRefusal => (BEDROCK_CLAUDE_ID.test(id) ? invokeCall(checked, id) : converseCall(checked, id, undefined, BYO_BEDROCK_FEATURE, allowGlobal));
+/** The Anthropic rows a company's Bedrock model is also priced against: only a Claude id has one, so any other maker's model is priced on its Bedrock row alone. */
+export const claudePricedAs = (models: Readonly<Record<string, string>>, model: string): Array<{ provider: string; model: string }> => Object.entries(models).filter(([, id]) => id === model && BEDROCK_CLAUDE_ID.test(id)).map(([name]) => ({ provider: "anthropic", model: name }));

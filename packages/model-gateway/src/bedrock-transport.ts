@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { BEDROCK_CONVERSE_ID, ConverseStreamToSse, fromConverse, LEADING_THINKING_TEXT_MODEL, REASONING_CARRYOVER_MODEL, REDACTED_REASONING_MODEL } from "./bedrock-converse.js";
 import { BedrockStreamToSse, EventStreamDecoder, EventStreamError, exceptionStatus, type EventStreamMessage } from "./bedrock-event-stream.js";
 import { AnswerBrokeError, NotSentError, type ProviderResponse, type ProviderTransport } from "./provider.js";
-import { BEDROCK_CLAUDE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
+import { BEDROCK_CLAUDE_ID, BEDROCK_GLOBAL_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 
 /**
  * Rovara's AI (DEC 240): Bedrock's InvokeModel / InvokeModelWithResponseStream in Rovara's OWN AWS account, signed with the
@@ -32,12 +32,14 @@ export function bedrockInvokePath(modelId: string, streaming: boolean): string {
 }
 
 /** The Converse path for an allow-listed non-Claude model id (DEC 243c). Throws for anything else. */
-export function bedrockConversePath(modelId: string, streaming: boolean): string {
-  if (!BEDROCK_CONVERSE_ID.test(modelId)) throw new Error("invalid bedrock model");
+export function bedrockConversePath(modelId: string, streaming: boolean, allowGlobal = false): string {
+  if (!BEDROCK_CONVERSE_ID.test(modelId) && !(allowGlobal && BEDROCK_GLOBAL_CONVERSE_ID.test(modelId))) throw new Error("invalid bedrock model");
   return `/model/${encodeURIComponent(modelId)}/${streaming ? "converse-stream" : "converse"}`;
 }
 
-export interface BedrockTransportOptions { region: string; credentials: CredentialSource; request?: typeof https.request; now?: () => number }
+export interface BedrockTransportOptions { region: string; credentials: CredentialSource; request?: typeof https.request; now?: () => number;
+  /** A company's own Bedrock only: a non-Claude `global.` profile may be called (its connection allowed global routing). Rovara's own account never sets it. */
+  allowGlobalConverse?: boolean }
 
 export function createBedrockTransport(options: BedrockTransportOptions): ProviderTransport {
   if (!REGION.test(options.region)) throw new Error("invalid aws region");
@@ -52,7 +54,7 @@ export function createBedrockTransport(options: BedrockTransportOptions): Provid
     const modelId = decodeURIComponent(match[1]!);
     const converse = match[2] === "converse" || match[2] === "converse-stream";
     // Claude through InvokeModel with the Anthropic body; every other model only through Converse.
-    if (!(converse ? BEDROCK_CONVERSE_ID : BEDROCK_CLAUDE_ID).test(modelId)) throw new NotSentError();
+    if (!(converse ? BEDROCK_CONVERSE_ID.test(modelId) || (options.allowGlobalConverse === true && BEDROCK_GLOBAL_CONVERSE_ID.test(modelId)) : BEDROCK_CLAUDE_ID.test(modelId))) throw new NotSentError();
     // Claude never through Converse, whatever its prefix.
     if (converse && /(?:^|\.)anthropic\./u.test(modelId)) throw new NotSentError();
     const streaming = match[2] === "invoke-with-response-stream" || match[2] === "converse-stream";
