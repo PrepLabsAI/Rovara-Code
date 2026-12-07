@@ -67,6 +67,8 @@ export const AUTO_FIX_ASK_REASONS = [
   "send-back-limit", "retry-limit", "total-limit", "spend-cap", "day-budget", "history-full", "inputs-missing",
   // The progress guard: a fix round did not lower the number of findings the reviews say must be fixed (a finding that restates an earlier one counts once), so another round would only repeat the same cost.
   "no-progress",
+  // Checks (owner D9): the coder said the plan's own check is wrong (it is not sent back again), or two fix rounds failed only Rovara-written checks while the project's checks pass. One ask, with "Continue without this check".
+  "check-disputed", "check-written-by-rovara",
 ] as const;
 export type AutoFixAskReason = (typeof AUTO_FIX_ASK_REASONS)[number];
 
@@ -204,6 +206,43 @@ function fixedCodeFault(reason: string | undefined): AutoFixCode | undefined {
 
 /** A result the task goes on from because the unchanged code failed it the same way: not a fault to fix (a command that could not run is still the person's, as it was). */
 const failedBeforeToo = (result: { status: string; alreadyFailing?: boolean | undefined; neverStarted?: boolean | undefined }): boolean => result.status === "FAILED" && result.alreadyFailing === true && result.neverStarted !== true;
+
+/** The checks of the current code that failed against the change (not one that could not run, not one already failing before it). */
+export function failedCheckIdsOf(workflow: Pick<WorkflowSnapshot, "candidate" | "verification">): string[] {
+  const current = workflow.candidate?.digest;
+  if (current === undefined || workflow.verification?.candidateDigest !== current) return [];
+  return workflow.verification.results.filter((result) => result.status === "FAILED" && result.checkId !== E2E_PROJECT_CHECK_ID && result.neverStarted !== true && !workflowCheckResultBroken(result) && !failedBeforeToo(result)).map((result) => result.checkId);
+}
+
+/** Whether every check of the current code that was not written by the plan passed (the project's own checks): with none recorded, nothing is known and the answer is no. */
+function projectChecksPassed(workflow: Pick<WorkflowSnapshot, "candidate" | "verification" | "checkPolicy">): boolean {
+  const current = workflow.candidate?.digest;
+  if (current === undefined || workflow.verification?.candidateDigest !== current) return false;
+  const proposed = new Set((workflow.checkPolicy?.proposed ?? []).map((check) => check.id));
+  return workflow.verification.results.filter((result) => !proposed.has(result.checkId)).every((result) => result.status === "PASS" || failedBeforeToo(result));
+}
+
+/**
+ * What the failed checks say about who wrote them (owner D9). `allDisputed` (2.5): the only faults are failed checks the plan wrote and the coder said are wrong. `onlyPlan` (2.6): the faults to fix are only failed checks the plan
+ * wrote, and the project's own checks pass. The project's own checks are never part of either (they cannot be disputed or dropped).
+ */
+function planCheckFaults(workflow: WorkflowSnapshot, stage: string, signals: readonly Signal[]): { allDisputed: boolean; onlyPlan: boolean } {
+  const failedIds = stage === "VERIFY" ? failedCheckIdsOf(workflow) : [];
+  const proposed = new Set((workflow.checkPolicy?.proposed ?? []).map((check) => check.id));
+  const disputed = new Set((workflow.checkPolicy?.disputed ?? []).map((entry) => entry.checkId));
+  const checkFaults = signals.every((signal) => signal.code === "check-failed" || signal.code === "new-failing-test" || signal.code === "check-failed-cause-unknown");
+  const planChecksOnly = failedIds.length > 0 && checkFaults && failedIds.every((id) => proposed.has(id));
+  return { allDisputed: planChecksOnly && failedIds.every((id) => disputed.has(id)), onlyPlan: planChecksOnly && signals.some((signal) => signal.class === "code") && projectChecksPassed(workflow) };
+}
+
+/** After the fix rounds are used up, when only Rovara-written checks still fail and the project's checks pass, the person is asked once about those checks, not about "a limit" (2.6). */
+const askedInsteadOfLimit = <T extends string>(refusal: T | undefined, faults: { onlyPlan: boolean }): T | "check-written-by-rovara" | undefined => (refusal === "send-back-limit" && faults.onlyPlan ? "check-written-by-rovara" : refusal);
+
+/** Asks that come before anything acts: the coder's disputed check is the only fault (2.5), or an input the money counts need is missing. */
+function askBeforeActing(faults: { allDisputed: boolean }, budget: AutoFixBudget): "check-disputed" | "inputs-missing" | undefined {
+  if (faults.allDisputed) return "check-disputed";
+  return inputsMissing(budget) ? "inputs-missing" : undefined;
+}
 
 function verifySignals(workflow: WorkflowSnapshot, facts: AutoFixFacts): Signal[] {
   const signals: Signal[] = [];
@@ -428,8 +467,11 @@ function decideAutoFix(workflow: WorkflowSnapshot, facts: AutoFixFacts, budget: 
 
   const people = of("person");
   if (people.length > 0) return ask(people[0]?.code === "fails-on-original-code" ? "original-code-also-fails" : people[0]?.code === "owner-stopped" ? "owner-stopped" : "needs-a-person");
+  // 2.5 (owner D9): the coder said the plan's own check is wrong, and that check is the only fault: it is not sent back again, the person is asked once (with the coder's words). The project's own checks can never be disputed.
+  const planFaults = planCheckFaults(workflow, stage, signals);
   // Everything below acts or waits on money and counts: with an input missing, a person decides.
-  if (inputsMissing(budget)) return ask("inputs-missing");
+  const askFirst = askBeforeActing(planFaults, budget);
+  if (askFirst !== undefined) return ask(askFirst);
 
   const counts = workflowAutoFixCounts(workflow.decisions);
   const baseMerged = facts.blockCause === "base-merged";
@@ -444,7 +486,7 @@ function decideAutoFix(workflow: WorkflowSnapshot, facts: AutoFixFacts, budget: 
     return budgetRefusal(budget);
   };
   const sendBack = (): AutoFixDecision => {
-    const refusal = limitRefusal("send-back");
+    const refusal = askedInsteadOfLimit(limitRefusal("send-back"), planFaults);
     return refusal === undefined ? { action: "SEND_BACK", codes } : ask(refusal);
   };
 

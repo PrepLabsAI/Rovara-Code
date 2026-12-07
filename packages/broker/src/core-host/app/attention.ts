@@ -13,7 +13,7 @@ import { proofHoldLine, type ProofHoldReason } from "@agentx/contracts";
 import { readProofHold } from "../../core/merge/proof-hold.js";
 import { CHANGED_OUTSIDE_NOTE } from "../../core/build-step/head-check.js";
 import { pullRequestRecordOf } from "../../core/build-step/records.js";
-import { AutoFixAskSchema, autoFixAskReasonSentence, autoFixCodeSentence } from "../../developer/autofix-messages.js";
+import { AutoFixAskSchema, autoFixAskReasonSentence, autoFixCodeSentence, disputedCheckLines } from "../../developer/autofix-messages.js";
 import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
 
@@ -77,7 +77,7 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
     const current = ask.success && ask.data.workflowRevision === workflow.revision ? ask.data : undefined;
     const lines = [
       ...(workflow.blockReason === undefined ? [] : [blockReasonSentence(line(rovaraWords(workflow.blockReason), 400))]),
-      ...(current === undefined ? [] : [`Why I'm asking you: ${autoFixAskReasonSentence(current.reason, current.capUsd)}`, ...current.codes.slice(0, 5).map((code) => autoFixCodeSentence(code))]),
+      ...(current === undefined ? [] : [`Why I'm asking you: ${autoFixAskReasonSentence(current.reason, current.capUsd)}`, ...disputedCheckLines(workflow, current.reason), ...current.codes.slice(0, 5).map((code) => autoFixCodeSentence(code))]),
     ];
     if (lines.length > 0) view.ask = { lines, retry: retryableBlock(workflow) };
     display = { state: "needs_you", reason: current === undefined ? "the task is blocked" : autoFixAskReasonSentence(current.reason, current.capUsd), next: retryableBlock(workflow) ? "Retry the step from the task page, or ask for changes." : "Look at the task page." };

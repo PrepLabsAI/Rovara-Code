@@ -102,6 +102,7 @@ function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring; chat:
         ...(decision.selectedOptionalCheckIds === undefined ? {} : { selectedOptionalCheckIds: decision.selectedOptionalCheckIds }),
         ...(decision.acknowledgedRunLimitUsd === undefined ? {} : { acknowledgedRunLimitUsd: decision.acknowledgedRunLimitUsd }),
         ...(decision.acknowledgedNotInPlan === undefined ? {} : { acknowledgedNotInPlan: decision.acknowledgedNotInPlan }),
+        ...(decision.trustedCheckIds === undefined || decision.trustedCheckIds.length === 0 ? {} : { trustedCheckIds: decision.trustedCheckIds }),
       };
       const result = await gate.decide({
         companyId, kind: WORKFLOW_DOCUMENT_KIND, subjectId: decision.task.taskId, requestId: decision.requestId, outcome, seen: { revision: decision.binding.revision, artifactDigest: decision.binding.digest },
