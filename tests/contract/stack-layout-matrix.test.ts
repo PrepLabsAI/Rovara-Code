@@ -62,7 +62,6 @@ const MAY_DIFFER: Readonly<Record<string, string>> = {
  * The environment's name inside a value ("production" on legacy, "staging" here) is the same value, and is read as one.
  */
 const VALUE_MAY_DIFFER: Readonly<Record<string, string>> = {
-  SHARED_TASKS: "NOT a decision: G1206-272, legacy set shared tasks off for the channel path and it reached a retired chat route that always refuses. fix/slack-shared-tasks-1207 turns it on for legacy; this entry is tolerated only so this file does not depend on that branch, and means nothing once it merges",
 };
 const sameEnvironment = (value: string): string => value.replace(/\b(?:production|staging)\b/gu, "<env>");
 

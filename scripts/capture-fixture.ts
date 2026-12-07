@@ -25,6 +25,8 @@ const NAME_KEY = /^(?:name|real_name|display_name|displayName|username|user_name
 const FREE_TEXT_KEY = /^(?:text|body|title|description|comment|message|prompt|bodyData|content)$/u;
 const TOKEN_TEXT = /\b(?:xox[abeoprs](?:\.xox[bp])?-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|lin_(?:api|oauth|wh)_[A-Za-z0-9]+|sk-[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*)\b|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/giu;
 /** A Linear issue identifier: the team's key and a number (ACME-12). The key names the customer's team; the number is kept. */
+/** Well-known names that look like an identifier (UTF-8, SHA-256, ISO-8601): kept, since they name no team. */
+const STANDARD_PREFIXES = new Set(["UTF", "ISO", "SHA", "MD", "GPT", "RFC", "HTTP", "TLS", "SSL", "AES", "RSA", "HS", "RS", "ES", "CVE", "IPV", "TCP", "UDP", "USB", "ASCII", "UCS", "SQL", "TS", "ECMA", "WCAG", "RGB"]);
 const ISSUE_IDENTIFIER = /(?<![A-Za-z0-9_-])([A-Z][A-Z0-9]{1,9})-(\d{1,6})(?![A-Za-z0-9_])/gu;
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/giu;
 const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu;
@@ -75,10 +77,14 @@ function urlOf(match: string, notes: RedactionNotes): string {
 export function redactText(text: string, notes: RedactionNotes): string {
   return text
     .replace(TOKEN_TEXT, () => { notes.redacted += 1; return "[redacted-token]"; })
-    .replace(ISSUE_IDENTIFIER, (_whole, key: string, number: string) => { notes.redacted += 1; return `${pseudonym(key, "team-key", "ABCDEFGHJKLMNPQRSTUVWXYZ")}-${number}`; })
     .replace(EMAIL, (address) => { notes.redacted += 1; return `person-${digest(address.toLowerCase(), "email").toString("hex").slice(0, 6)}@example.test`; })
     .replace(URL_IN_TEXT, (link) => urlOf(link, notes))
     .replace(UUID, (id) => { notes.redacted += 1; return uuidLike(id); })
+    .replace(ISSUE_IDENTIFIER, (whole, key: string, number: string) => {
+      if (STANDARD_PREFIXES.has(key)) return whole;
+      notes.redacted += 1;
+      return `${pseudonym(key, "team-key", "ABCDEFGHJKLMNPQRSTUVWXYZ")}-${number}`;
+    })
     .replace(SLACK_ID, (_whole, prefix: string, rest: string) => { notes.redacted += 1; return slackIdLike(prefix, rest); });
 }
 

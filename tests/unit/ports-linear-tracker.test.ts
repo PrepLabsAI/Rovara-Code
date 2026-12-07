@@ -8,7 +8,7 @@ import { linearIssueCreated } from "../../packages/broker/src/plugins/tracker/li
 import { runContract } from "../support/ports/plugin-contract-kit.js";
 import { SCOPE } from "../support/ports/plugin-fake-worlds.js";
 import { trackerChecks, type TrackerWorld } from "../support/ports/tracker-conformance.js";
-import { HOOK, NOW, SECRET, linearBody, signedLinear } from "../support/ports/linear-fixtures.js";
+import { HOOK, NOW, SECRET, TEAM as TEAM_ID, linearBody, signedLinear } from "../support/ports/linear-fixtures.js";
 
 type OrgId = Extract<HostScope, { orgId: string }>["orgId"];
 const ORG: OrgId = "org_aaaaaaaaaaaaaaaaaaaa";
@@ -100,6 +100,15 @@ describe("comments go through the reply port", () => {
 
 describe("a Linear delivery", () => {
   const normalise = (w: LinearWorld, delivery: RawDelivery) => w.tracker.events!.normalise!(delivery, SCOPE);
+
+  it("reads an issue whose nullable `team` (or team key) Linear sends as an explicit null, by its teamId, like any other", () => {
+    const body = linearBody({ labels: ["rovara"] }) as { data: Record<string, unknown> };
+    body.data.team = null;
+    expect(linearIssueCreated(body, HOOK)).toMatchObject({ events: [{ identifier: "ENG-1", labels: ["rovara"] }] });
+    delete body.data.identifier;
+    body.data.team = { id: TEAM_ID, key: null };
+    expect(linearIssueCreated(body, HOOK)).toMatchObject({ events: [{ identifier: body.data.id }] });
+  });
 
   it("becomes one labelled event per label of the issue created, from the same bytes the webhook rules read", async () => {
     const w = linearWorld();

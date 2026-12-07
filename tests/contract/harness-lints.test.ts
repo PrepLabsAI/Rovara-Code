@@ -234,6 +234,15 @@ describe("the capture tool", () => {
     expect(out.text.match(/[A-Z]{4}-12/gu)).toHaveLength(1);
   });
 
+  it("keeps standard names such as UTF-8 and replaces a UUID before the issue-identifier rule can touch it", () => {
+    const notes = { redacted: 0, freeTextPaths: [] as string[] };
+    const text = redactText("charset UTF-8, SHA-256 and ISO-8601; ACME-12 and 6F1F3A52-3D0E-4C1B-9A53-0F0A7C1D2E11", notes);
+    expect(text).toContain("charset UTF-8, SHA-256 and ISO-8601;");
+    expect(text).not.toContain("ACME-12");
+    expect(text).not.toMatch(/6F1F3A52|9A53-0F0A/iu);
+    expect(text).toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/u);
+  });
+
   it("writes the redacted body and its manifest entry, and never overwrites a capture", () => {
     const dir = tree({ "tests/fixtures/captured/manifest.json": JSON.stringify({ fixtures: [], boundaries: {}, notProviderBodies: {} }) });
     const args = parseCaptureArgs(["--provider", "linear", "--id", "session-created", "--source", "beta webhook delivery log, 2026-12-07", "--reader-arg", "teamId=team-1"]);

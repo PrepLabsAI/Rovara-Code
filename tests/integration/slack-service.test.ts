@@ -7,6 +7,7 @@ import type {
 } from "../../packages/contracts/src/index.js";
 import { inboundFromSlackRequest } from "../../packages/contracts/src/index.js";
 import { processGroup, runConsumer, type QueueClient, type QueueMessage } from "../../packages/slack-service/src/slack-consumer.js";
+import { BROKER_UNEXPECTED_ERROR_TEXT, GENERIC_FAILURE_TEXT, ServiceRequestError } from "../../packages/slack-service/src/error-fields.js";
 import { deterministicUuid, requestIdSequence } from "../../packages/slack-service/src/ids.js";
 import {
   isCloseWorkspaceRequest,
@@ -438,7 +439,7 @@ describe("Slack request processing", () => {
   it("posts a safe failure when the orchestrator turn fails", async () => {
     const harness = processorHarness({ turn: async () => { throw new Error("RUNTIME_UNAVAILABLE: Bedrock throttled the request"); } });
     await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: false });
-    expect(harness.posts.at(-1)).toBe("Rovara could not complete the request: RUNTIME_UNAVAILABLE: Bedrock throttled the request");
+    expect(harness.posts.at(-1)).toBe(`Rovara could not complete the request: ${GENERIC_FAILURE_TEXT}`);
     expect(harness.finished).toHaveLength(1);
   });
 
@@ -450,12 +451,69 @@ describe("Slack request processing", () => {
 
     const final = processorHarness({ ensureError: new Error("control plane unavailable") });
     await processSlackRequest(slackMessage(), final.dependencies, { finalAttempt: true });
-    expect(final.posts).toEqual(["Rovara could not process this request: control plane unavailable"]);
+    // Not a control-plane answer: its message is never posted (a provider's can echo a key), a fixed sentence is.
+    expect(final.posts).toEqual([`Rovara could not process this request: ${GENERIC_FAILURE_TEXT}`]);
     expect(final.finished).toHaveLength(1);
   });
 
+  it("tells the member at once, on the first delivery, when the control plane refuses for good (FORBIDDEN), and does not retry", async () => {
+    const refusal = new ServiceRequestError("thread workspace request failed: FORBIDDEN This request names no company.", 403, "FORBIDDEN", "This request names no company.");
+    const first = processorHarness({ ensureError: refusal });
+    // Not rejected: the consumer deletes the message, so SQS does not redeliver it.
+    await processSlackRequest(slackMessage(), first.dependencies, { finalAttempt: false });
+    expect(first.posts).toEqual(["Rovara could not process this request: This request names no company."]);
+    expect(first.finished).toHaveLength(1);
+  });
+
+  it("keeps retrying a transient control-plane failure (HTTP 503) and says nothing until the final attempt", async () => {
+    const transient = () => new ServiceRequestError("thread workspace request failed: RUNTIME_UNAVAILABLE", 503, "RUNTIME_UNAVAILABLE", "The runtime is unavailable.");
+    const retry = processorHarness({ ensureError: transient() });
+    await expect(processSlackRequest(slackMessage(), retry.dependencies, { finalAttempt: false })).rejects.toThrow(/RUNTIME_UNAVAILABLE/);
+    expect(retry.posts).toHaveLength(0);
+    expect(retry.finished).toHaveLength(0);
+
+    const final = processorHarness({ ensureError: transient() });
+    await processSlackRequest(slackMessage(), final.dependencies, { finalAttempt: true });
+    expect(final.posts).toEqual(["Rovara could not process this request: thread workspace request failed: RUNTIME_UNAVAILABLE"]);
+  });
+
+  it("tells the member at once of a NOT_FOUND refusal by code, with one reply and no retry", async () => {
+    const harness = processorHarness({ ensureError: new ServiceRequestError("thread workspace request failed: NOT_FOUND no such project", 404, "NOT_FOUND", "no such project") });
+    await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: false });
+    expect(harness.posts).toEqual(["Rovara could not process this request: no such project"]);
+    expect(harness.finished).toHaveLength(1);
+  });
+
+  it("keeps retrying what is not the control plane's own refusal: a provider's 403 or 401, a bare gateway 403 (clock skew), a plain error carrying a status", async () => {
+    const providerKey = Object.assign(new Error("401 Incorrect API key provided: sk-proj-abc123"), { status: 401, code: "invalid_api_key" });
+    const providerForbidden = Object.assign(new Error("403 Forbidden"), { status: 403, code: "FORBIDDEN" });
+    const bareGateway = new ServiceRequestError("control plane request failed with HTTP 403", 403, undefined);
+    for (const error of [providerKey, providerForbidden, bareGateway]) {
+      const retry = processorHarness({ ensureError: error });
+      await expect(processSlackRequest(slackMessage(), retry.dependencies, { finalAttempt: false })).rejects.toBe(error);
+      expect(retry.posts).toHaveLength(0);
+      expect(retry.finished).toHaveLength(0);
+    }
+  });
+
+  it("keeps retrying the broker's catch-all answer (an error it did not recognise, often a dropped connection)", async () => {
+    const unexpected = new ServiceRequestError("thread workspace request failed: CONFIG_INVALID", 400, "CONFIG_INVALID", BROKER_UNEXPECTED_ERROR_TEXT);
+    const retry = processorHarness({ ensureError: unexpected });
+    await expect(processSlackRequest(slackMessage(), retry.dependencies, { finalAttempt: false })).rejects.toBe(unexpected);
+    expect(retry.posts).toHaveLength(0);
+    expect(retry.finished).toHaveLength(0);
+  });
+
+  it("never posts a provider's message, even on the final attempt", async () => {
+    const providerKey = Object.assign(new Error("401 Incorrect API key provided: sk-proj-abc123"), { status: 401, code: "invalid_api_key" });
+    const final = processorHarness({ ensureError: providerKey });
+    await processSlackRequest(slackMessage(), final.dependencies, { finalAttempt: true });
+    expect(final.posts).toEqual([`Rovara could not process this request: ${GENERIC_FAILURE_TEXT}`]);
+    expect(final.posts.join()).not.toContain("sk-proj");
+  });
+
   it("escapes Slack control characters in the abandonment notice (M5)", async () => {
-    const final = processorHarness({ ensureError: new Error("<!here> control plane unavailable") });
+    const final = processorHarness({ ensureError: new ServiceRequestError("<!here> control plane unavailable", 503, "RUNTIME_UNAVAILABLE") });
     await processSlackRequest(slackMessage(), final.dependencies, { finalAttempt: true });
     expect(final.posts).toEqual(["Rovara could not process this request: &lt;!here&gt; control plane unavailable"]);
     expect(final.finished).toHaveLength(1);
@@ -544,6 +602,16 @@ describe("thread-ordered queue consumer", () => {
     expect(deleted).toEqual([]);
   });
 
+  it("deletes a message the control plane refused for good on its first delivery, after one reply, instead of retrying it", async () => {
+    const { queue, deleted } = fakeQueue([]);
+    const harness = processorHarness({ ensureError: new ServiceRequestError("thread workspace request failed: FORBIDDEN no company", 403, "FORBIDDEN", "no company") });
+    await processGroup(queue, async (_message, context) => {
+      await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: context.finalAttempt });
+    }, [queueMessage("Ev000000A1", "thread-a", 1)], groupOptions, () => undefined);
+    expect(harness.posts).toEqual(["Rovara could not process this request: no company"]);
+    expect(deleted).toEqual(["receipt-Ev000000A1"]);
+  });
+
   it("marks the last allowed delivery as the final attempt and discards malformed messages", async () => {
     const { queue, deleted } = fakeQueue([]);
     const attempts: boolean[] = [];
@@ -596,9 +664,10 @@ describe("Slack reply formatting in the processor", () => {
     expect(harness.posts.at(-1)).toBe("Created <https://linear.app/x/issue/CHA-6>.\nNothing else changed.");
   });
 
-  it("formats a failed turn's message too, so an error cannot notify the channel", async () => {
+  it("never posts a failed turn's own words (a provider's or a model's text can carry a key or notify the channel)", async () => {
     const harness = processorHarness({ turn: async () => { throw new Error("vendor said <!channel>"); } });
     await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: false });
-    expect(harness.posts.at(-1)).toBe("Rovara could not complete the request: vendor said &lt;!channel&gt;");
+    expect(harness.posts.at(-1)).toBe(`Rovara could not complete the request: ${GENERIC_FAILURE_TEXT}`);
+    expect(harness.posts.join()).not.toContain("vendor said");
   });
 });
