@@ -58,7 +58,8 @@ export type LinearDelivery = { events: LinearIssueCreated[] } | { ignored: strin
 const same = (left: string, right: string): boolean => left.toLowerCase() === right.toLowerCase();
 
 const Envelope = z.object({ type: z.string().max(64), action: z.string().max(64), organizationId: z.string().min(1).max(100) }).passthrough();
-const TeamOf = z.object({ data: z.object({ teamId: z.string().min(1).max(100).optional(), team: z.object({ id: z.string().min(1).max(100).optional() }).passthrough().optional() }).passthrough() }).passthrough();
+// Linear's webhook schema declares `IssueWebhookPayload.team` nullable and sends it as an explicit JSON null: `.nullish()` so a null reads as absent.
+const TeamOf = z.object({ data: z.object({ teamId: z.string().min(1).max(100).nullish(), team: z.object({ id: z.string().min(1).max(100).nullish() }).passthrough().nullish() }).passthrough() }).passthrough();
 const Issue = z.object({
   webhookTimestamp: z.unknown(),
   url: z.unknown().optional(),
@@ -67,7 +68,7 @@ const Issue = z.object({
     id: z.string().min(1).max(100),
     identifier: z.string().min(1).max(100).optional(),
     number: z.number().int().positive().optional(),
-    team: z.object({ key: z.string().min(1).max(50).optional() }).passthrough().optional(),
+    team: z.object({ key: z.string().min(1).max(50).nullish() }).passthrough().nullish(),
     url: z.unknown().optional(),
     labels: z.unknown().optional(),
   }).passthrough(),
@@ -101,13 +102,13 @@ export function linearIssueCreated(body: unknown, hook: LinearHook): LinearDeliv
   if (!envelope.success || !same(envelope.data.organizationId, hook.organizationId)) return { tenantMismatch: true };
   if (envelope.data.type !== "Issue" || envelope.data.action !== "create") return { ignored: "not an issue created" };
   const team = TeamOf.safeParse(body);
-  const teamId = team.success ? (team.data.data.teamId ?? team.data.data.team?.id) : undefined;
+  const teamId = team.success ? (team.data.data.teamId ?? team.data.data.team?.id ?? undefined) : undefined;
   if (teamId === undefined || !same(teamId, hook.teamId)) return { tenantMismatch: true };
   const issue = Issue.safeParse(body);
   const occurredAt = issue.success ? isoOfMillis(issue.data.webhookTimestamp) : undefined;
   if (!issue.success || occurredAt === undefined) return { ignored: "an issue that can't be read" };
   const { data } = issue.data;
-  const identifier = data.identifier ?? (data.team?.key !== undefined && data.number !== undefined ? `${data.team.key}-${String(data.number)}` : data.id);
+  const identifier = data.identifier ?? (data.team?.key != null && data.number !== undefined ? `${data.team.key}-${String(data.number)}` : data.id);
   const labels = Array.isArray(data.labels)
     ? data.labels.map((label: unknown) => (label !== null && typeof label === "object" ? (label as { name?: unknown }).name : undefined)).filter((name): name is string => typeof name === "string" && name !== "").map((name) => name.slice(0, 200)).slice(0, 50)
     : [];

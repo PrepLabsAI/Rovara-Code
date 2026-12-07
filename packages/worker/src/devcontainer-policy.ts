@@ -27,8 +27,13 @@ export const DEVCONTAINER_NET_RAW = "the NET_RAW capability (raw packets on the 
 export const DOCKER_DATA_VISIBLE = "the workspace's Docker data folder (.docker) visible inside it";
 /** The problem a missing mask over one of the worker's own folders of the workspace is reported as (workspace-state.ts). */
 export const WORKER_STATE_VISIBLE = "the worker's own folders of the workspace (.agentx, agent-sessions, .agentx-runtime) visible inside it";
-/** Folders of the workspace volume that are the worker's: no bind mount may reach into one. */
-const WORKER_FOLDERS = [DOCKER_DATA_DIRECTORY, ".agentx", "agent-sessions", RUNTIME_BACKING_DIRECTORY];
+/**
+ * What the worker keeps on the workspace volume that is not the project's (ruling R56): its manifest, conversation index, operation journal and check history (`.agentx`) and Pi's saved
+ * transcripts (`agent-sessions`). Each task container hides them behind an empty mount (workspace-state.ts).
+ */
+export const WORKER_STATE_DIRECTORIES = [".agentx", "agent-sessions"] as const;
+/** Folders of the workspace volume that are the worker's: no bind mount may reach into one, and no copy of the workspace (the multi-repository check root) may take one in. The one list. */
+export const WORKER_FOLDERS: readonly string[] = [DOCKER_DATA_DIRECTORY, ...WORKER_STATE_DIRECTORIES, RUNTIME_BACKING_DIRECTORY];
 
 export interface DevcontainerPolicyContext {
   /** The AgentX workspace (canonical). */

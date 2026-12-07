@@ -7,12 +7,18 @@ import type { CheckPlan, CheckRound, CheckRunners } from "./verification/checks.
 import { gitOriginalCode } from "./verification/original-code.js";
 
 /**
- * Whether a local multi-repository task with derived edges runs its check rounds in MR1's candidate-bound check root (multi-repo-checks.ts).
+ * Whether a multi-repository task with derived edges runs its check rounds in MR1's candidate-bound check root (multi-repo-checks.ts).
  * ON (MR1-LIVE): the check root carries the workspace's installed dependency folders (multi-repo-dependencies.ts), and any refusal before a check runs, or a
  * failed dependency wiring setup, falls back to today's per-repository path with a fixed "multi-repo check not run: <reason>" note in the evidence.
+ * Runners: "local" (host commands) and "sandbox" (the hosted task sandbox: it mounts the workspace at its own path and runs as the worker's own user, so the check root the worker copies
+ * into the workspace is the very folder its commands run in, and no package manager runs in the worker). The other hosted kinds ("devcontainer": its user can differ from the worker's and
+ * the check root is private to the worker; "sealed": test-services rounds, not proven with the check root) keep today's per-repository path, with a note.
  * Off (tests only, `live: false`): checks run exactly as before on every path and the derived edges are only recorded in the evidence.
  */
 export const MULTI_REPO_CHECKS_LIVE: boolean = true;
+
+/** The runner kinds whose commands see the worker's check root exactly as a local command does (see MULTI_REPO_CHECKS_LIVE). */
+const checkRootRunner = (kind: CheckRunners["kind"]): boolean => kind === "local" || kind === "sandbox";
 
 /** The most an evidence-time derivation may take, whatever the round has left (it is informational and never changes a check). */
 export const EVIDENCE_EDGES_MAX_MS = 15_000;
@@ -61,7 +67,7 @@ export function createRepositoryCheckSupplier(input: {
       if (!live) return base;
       // Nightly remains single-repository; multi-repository nightly belongs to MR2b.
       if (input.nightly === true || input.repositories.length < 2) return base;
-      if (base.kind !== "local") {
+      if (!checkRootRunner(base.kind)) {
         notes = [MULTI_REPO_NOT_TOGETHER_NOTE];
         return base;
       }

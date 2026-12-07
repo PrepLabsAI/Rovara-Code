@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, opendir, realpath, rename, rmdir, unlink } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { agentXError } from "@agentx/contracts";
 
@@ -209,4 +209,30 @@ export async function releaseLock(lock: DirectoryLock): Promise<void> {
 export async function removeIn(directory: HeldDirectory, name: string): Promise<void> {
   await candidateWriteStep(`remove ${name}`);
   await unlink(directory.entry(name));
+}
+
+const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === "ENOENT";
+
+/**
+ * Removes `name` of `directory` with everything under it, never following a link: each folder is opened without following one (held, so its path swapping later changes
+ * nothing) and emptied through that open descriptor. A link, or a file, where a folder was listed is removed itself and its target is left alone. Absent: nothing to do.
+ * `rm({recursive})` walks by path, so a program that shares the folder could swap a folder for a link between its checks and its deletes and have the worker empty the link's target.
+ */
+export async function removeTreeIn(directory: HeldDirectory, name: string): Promise<void> {
+  await candidateWriteStep(`remove tree ${name}`);
+  let child: HeldDirectory | undefined;
+  try { child = await directory.subdirectory(name, false); } catch (error) {
+    if (missing(error)) return;
+    // Not a plain folder: a link or a file where one should be. Only that entry goes.
+    await unlink(directory.entry(name)).catch((cause: unknown) => { if (!missing(cause)) throw error; });
+    return;
+  }
+  if (child === undefined) return;
+  try {
+    for await (const entry of await opendir(child.descriptorPath ?? child.path)) {
+      if (entry.isDirectory()) await removeTreeIn(child, entry.name);
+      else await unlink(child.entry(entry.name)).catch((error: unknown) => { if (!missing(error)) throw error; });
+    }
+  } finally { await child.close(); }
+  await rmdir(directory.entry(name)).catch((error: unknown) => { if (!missing(error)) throw error; });
 }

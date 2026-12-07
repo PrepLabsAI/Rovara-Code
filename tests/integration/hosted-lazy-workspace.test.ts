@@ -48,14 +48,15 @@ describe("workspace only when needed, end to end (#1650)", () => {
     });
     const posts: string[] = [];
     let turns = 0;
-    await expect(processSlackRequest(message, {
+    // The refusal is final, so the member is told on this first delivery (no rejection for SQS to redeliver an hour of times).
+    await processSlackRequest(message, {
       api: () => createThreadApi({ controlPlaneUrl: CONTROL_PLANE, signedFetch }),
       threads: memoryThreads(),
       runTurn: async () => { turns += 1; return "unreachable"; },
       post: async (_thread, posted) => { posts.push(posted); },
-    }, { finalAttempt: false })).rejects.toThrow(`thread workspace request failed: FORBIDDEN ${NO_COMPANY_REFUSED}`);
+    }, { finalAttempt: false });
     expect(turns).toBe(0);
-    expect(posts).toEqual([]);
+    expect(posts).toEqual([`Rovara could not process this request: ${NO_COMPANY_REFUSED}`]);
     expect(invoke).not.toHaveBeenCalled();
     expect(db.find((item) => ["WORKSPACE", "SLACK_THREAD", "OPERATION", "SLACK_LIMIT"].includes(String(item.entityType)))).toHaveLength(0);
   });
