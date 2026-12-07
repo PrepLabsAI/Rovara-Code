@@ -175,11 +175,11 @@ function planFormatWhy(workflow: WorkflowSnapshot, unreadable: PlanUnreadableFac
 }
 
 /** A task paused at its limit is not failed: it waits for a person to say "Keep going". The words say what was spent when the stop knows it; the action is the one move that works, or only a close when nothing more may be added. */
-function pausedAtLimitWhy(workflow: WorkflowSnapshot, taskId: string | undefined, keepGoing: KeepGoingFacts | undefined): BlockedWhy {
+function pausedAtLimitWhy(workflow: WorkflowSnapshot, taskId: string | undefined, keepGoing: KeepGoingFacts | undefined, showMoney: boolean): BlockedWhy {
   const stop = workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow) ?? readStop(workflow.stop);
-  const figure = stop === undefined ? undefined : spentOfLimitWords(stop.spentMicros, stop.limitMicros);
+  const figure = stop === undefined || !showMoney ? undefined : spentOfLimitWords(stop.spentMicros, stop.limitMicros);
   const reason = `Paused at its limit${figure === undefined ? "" : ` (${figure})`}. The task has not failed: nothing was lost.`;
-  if (keepGoing === "no_room") return { kind: "paused_at_limit", reason, next: "This task is at the most your company allows. Close it, or start a new task.", actions: ["task.close"], primary: "task.close" };
+  if (keepGoing === "no_room") return { kind: "paused_at_limit", reason, next: "This task is at the company's limit for one task. Close it, or start a new task.", actions: ["task.close"], primary: "task.close" };
   return {
     kind: "paused_at_limit", reason, next: "Choose Keep going to add more and continue, or close the task.", actions: ["keep_going"], primary: "keep_going",
     ...(taskId === undefined ? {} : { keepGoing: { answerer: keepGoing?.answerer ?? "task_owner", cardId: `approve_spend:${taskId}` } }),
@@ -193,13 +193,13 @@ export type KeepGoingFacts = "no_room" | { answerer: KeepGoingAnswerer };
 
 /**
  * The stop record of a blocked task, or undefined when the task is not blocked (or waits for money other than its own limit, which has its own words). `tail` is the failed check's output as the store holds it; `setupTail` the end of
- * the task's own setup output; `planUnreadable` the task's record of why its plan could not be read; `autofixAsk` Rovara's record of why it asked a person instead of fixing; `keepGoing` whether and by whom a paused task can be answered.
+ * the task's own setup output; `planUnreadable` the task's record of why its plan could not be read; `autofixAsk` Rovara's record of why it asked a person instead of fixing; `keepGoing` whether and by whom a paused task can be answered; `showMoney` whether the reader may see money (the dollar figures of a pause are left out for everyone else).
  */
-export function blockedWhyOf(input: { workflow: WorkflowSnapshot | undefined; taskId?: string | undefined; tail?: string | undefined; setupTail?: string | undefined; planUnreadable?: PlanUnreadableFacts | undefined; autofixAsk?: AutoFixAsk | undefined; keepGoing?: KeepGoingFacts | undefined }): BlockedWhy | undefined {
+export function blockedWhyOf(input: { workflow: WorkflowSnapshot | undefined; taskId?: string | undefined; tail?: string | undefined; setupTail?: string | undefined; planUnreadable?: PlanUnreadableFacts | undefined; autofixAsk?: AutoFixAsk | undefined; keepGoing?: KeepGoingFacts | undefined; showMoney?: boolean | undefined }): BlockedWhy | undefined {
   const { workflow } = input;
   if (workflow === undefined || workflow.state !== "BLOCKED") return undefined;
   // A task held at its own limit is paused, never failed: it is answered by "Keep going", and says so.
-  if (pausedAtLimit(workflow)) return pausedAtLimitWhy(workflow, input.taskId, input.keepGoing);
+  if (pausedAtLimit(workflow)) return pausedAtLimitWhy(workflow, input.taskId, input.keepGoing, input.showMoney === true);
   if (blockedOnSpend(workflow)) return undefined;
   const review = reviewBlockWhy(workflow);
   if (review !== undefined) return review;

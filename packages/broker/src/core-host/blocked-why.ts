@@ -24,13 +24,13 @@ function storedFacts(task: TaskRecord): { planUnreadable?: NonNullable<Parameter
   };
 }
 
-export async function hostedBlockedWhy(flow: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">>, blobs: ObjectStorage, task: TaskRecord): Promise<BlockedWhy | undefined> {
+export async function hostedBlockedWhy(flow: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">>, blobs: ObjectStorage, task: TaskRecord, showMoney = false): Promise<BlockedWhy | undefined> {
   const workflow = task.workflow;
   if (workflow === undefined || workflow.state !== "BLOCKED" || task.closedAt !== undefined) return undefined;
   // A task paused at its limit is answered by "Keep going": who answers, or that nothing more may be added, is what the card would say, read the same way.
   if (waitsForKeepGoing(task)) {
     const more = await keepGoingOf(flow, task).catch(() => undefined);
-    return blockedWhyOf({ workflow, taskId: task.taskId, keepGoing: more === undefined ? "no_room" : { answerer: more.answerer } });
+    return blockedWhyOf({ workflow, taskId: task.taskId, keepGoing: more === undefined ? "no_room" : { answerer: more.answerer }, showMoney });
   }
   const setupTail = setupFailureOf(task)?.outputTail;
   let tail: string | undefined;

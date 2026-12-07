@@ -59,4 +59,6 @@ export const withFigureWords = (words: string, figure: string | undefined): stri
  * (`budgetExhaustedWords("keep_going")`) name this card by its title.
  */
 export const KEEP_GOING_TITLE = "Keep going?";
+/** The card of a task at the company's per-task maximum (D4: nobody goes past it): said plainly, and only Close is offered. */
+export const KEEP_GOING_NO_ROOM = "This task is at the company's limit for one task.";
 export const keepGoingQuestion = (moreUsd?: number): string => (moreUsd === undefined ? `${KEEP_GOING_TITLE} This task reached its limit.` : `${KEEP_GOING_TITLE} This task reached its limit. Add ${usdWords(moreUsd)} more?`);

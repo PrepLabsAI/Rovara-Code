@@ -234,10 +234,10 @@ export const DecisionCardSchema = z
     /** A coding plan's card only: the plan's up-to figure is above the amount a company owner or admin alone may approve, and `viewerMay` is whether the person the card is drawn for is one. A card with `viewerMay: false` carries no Approve. Absent: any approver may approve. */
     needsAdmin: z.object({ viewerMay: z.boolean() }).strict().optional(),
     /**
-     * A Keep going card only (the task reached its limit): the figures the card is drawn from, so no client reads them out of its words. `limitUsd` is the task's limit now, `moreUsd` what Approve adds, `answerer` who has to answer
-     * (`task_owner`, or `company_admin` when the amount would take the company over its budget) and `companyMaxUsd` the most a task's limit may be under the company's budget. Only on a pending card for a person who may see money.
+     * A Keep going card only (the task reached its limit): the figures the card is drawn from, so no client reads them out of its words. `limitUsd` is the task's limit now, `moreUsd` what Approve adds, `answerer` who answers
+     * (the task's owner: D4, nobody goes past the company's per-task maximum), `companyMaxUsd` that maximum, and `noRoom` is true when it leaves nothing to add (only Close is offered). Only on a pending card for a person who may see money.
      */
-    keepGoing: z.object({ limitUsd: z.number().min(0).max(1_000_000).optional(), moreUsd: z.number().min(0).max(1_000_000), answerer: z.enum(["task_owner", "company_admin"]), companyMaxUsd: z.number().min(0).max(1_000_000).optional() }).strict().optional(),
+    keepGoing: z.object({ limitUsd: z.number().min(0).max(1_000_000).optional(), moreUsd: z.number().min(0).max(1_000_000), answerer: z.literal("task_owner"), companyMaxUsd: z.number().min(0).max(1_000_000).optional(), noRoom: z.literal(true).optional() }).strict().optional(),
     /** A coding plan's card only: the points the plan check left open, blocking ones first (`PlanCheckPointSchema`). Absent when it left none. */
     planPoints: z.array(PlanCheckPointSchema).min(1).max(PLAN_CARD_POINTS_MAX).optional(),
     rejectReasons: z.array(DecisionRejectReasonSchema).max(6),

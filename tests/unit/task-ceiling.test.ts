@@ -3,9 +3,10 @@
 import { describe, expect, it } from "vitest";
 import {
   KEEP_GOING_MIN_USD, KEEP_GOING_SHARE, MAX_RUN_LIMIT_USD, MONTHLY_ALERT_LEVELS, PLAN_CEILING_MULTIPLE, TASK_CEILING_BOOTSTRAP_USD,
-  ceilingChangeDetails, keepGoingAnswerer, keepGoingMoreUsd, limitAfterPlanApproval, monthOf, monthlyAlertKey, monthlyAlertsDue, monthlyForecast, taskCeilingUsd,
+  ceilingChangeDetails, keepGoingMoreUsd, limitAfterPlanApproval, monthOf, monthlyAlertKey, monthlyAlertsDue, monthlyForecast, taskCeilingUsd,
   type MonthlyAlertLevel,
 } from "@agentx/contracts";
+import * as contracts from "@agentx/contracts";
 import { CAPABILITIES } from "@preplabsai/rovara-code-api";
 import { grantMay, roleMay } from "../../packages/broker/src/developer/role-may.js";
 
@@ -44,32 +45,16 @@ describe("keep going: the amount and who answers", () => {
     expect([2, 10, 11, 40].map(keepGoingMoreUsd)).toEqual([5, 5, 5.5, 20]);
   });
 
-  it("D4: the task's owner may approve ANY amount, unless it would take the company over its company budget; then a company owner or admin", () => {
-    // No company budget known: the owner answers, however far past the ceiling the limit is.
-    expect(keepGoingAnswerer({ limitUsd: 10, moreUsd: 5 })).toBe("task_owner");
-    expect(keepGoingAnswerer({ limitUsd: 500, moreUsd: 250 })).toBe("task_owner");
-    expect(keepGoingAnswerer({ limitUsd: 10, moreUsd: 5, companyMaxUsd: Number.POSITIVE_INFINITY })).toBe("task_owner");
-    // The company's maximum is the only line: exactly at it the owner still answers, a cent over it is an admin's.
-    expect(keepGoingAnswerer({ limitUsd: 10, moreUsd: 5, companyMaxUsd: 15 })).toBe("task_owner");
-    expect(keepGoingAnswerer({ limitUsd: 10, moreUsd: 5.01, companyMaxUsd: 15 })).toBe("company_admin");
-    expect(keepGoingAnswerer({ limitUsd: 10, moreUsd: 5, companyMaxUsd: 14.99 })).toBe("company_admin");
+  it("D4: the answer is the task's owner's up to the company's per-task maximum and nobody's past it: the contracts hold no rule that hands a Keep going to an admin", () => {
+    expect(Object.keys(contracts)).not.toContain("keepGoingAnswerer");
+    expect(Object.keys(contracts)).not.toContain("KEEP_GOING_OWNER_MULTIPLE");
   });
 
-  it("D4 at the ceilings of $0.01, $3, $10 and $50: the owner takes the task to ten times its ceiling (the old rule stopped at twice, and never let the owner answer under $5)", () => {
+  it("D4 at the ceilings of $0.01, $3, $10 and $50: each answer is the amount the card asks (half the ceiling, at least $5), the old two-times rule is gone", () => {
     for (const ceiling of [0.01, 3, 10, 50]) {
       const more = keepGoingMoreUsd(ceiling);
-      let limit = ceiling;
-      // Ten answers in a row, each the amount the card asks, none past a company budget of a hundred times the ceiling plus the amounts: all the owner's.
-      for (let answer = 0; answer < 10; answer += 1) {
-        expect(keepGoingAnswerer({ limitUsd: limit, moreUsd: more, companyMaxUsd: ceiling * 100 + more * 100 }), `ceiling ${String(ceiling)}, answer ${String(answer + 1)}`).toBe("task_owner");
-        limit += more;
-      }
-      // The answer that would pass the company's budget is the admin's.
-      expect(keepGoingAnswerer({ limitUsd: limit, moreUsd: more, companyMaxUsd: limit })).toBe("company_admin");
+      expect(more, String(ceiling)).toBe(Math.max(5, Math.ceil(ceiling * 50) / 100));
     }
-    // The old rule at a $3 ceiling: $3 + $5 = $8 is over twice the ceiling ($6), so the owner could never answer.
-    expect(keepGoingAnswerer({ limitUsd: 3, moreUsd: 5, companyMaxUsd: 1000 })).toBe("task_owner");
-    expect(keepGoingAnswerer({ limitUsd: 0.01, moreUsd: 5, companyMaxUsd: 1000 })).toBe("task_owner");
   });
 });
 
@@ -90,10 +75,6 @@ describe("who may change the ceiling, and what the audit trail keeps", () => {
   it("the company's default for projects that set none: the company owner alone", () => {
     expect(["owner", "admin", "member", undefined, "auditor"].map((role) => roleMay(role, "company.task_limit_default"))).toEqual([true, false, false, false, false]);
     expect(CAPABILITIES["company.task_limit_default"]).toBeDefined();
-  });
-
-  it("a task over the company's budget: a company owner or admin; the task's owner as a member cannot", () => {
-    expect(["owner", "admin", "member", undefined].map((role) => roleMay(role, "task.keep_going_beyond"))).toEqual([true, true, false, false]);
   });
 
   it("a change of the ceiling is audited with the scope, the project and the figures before and after", () => {

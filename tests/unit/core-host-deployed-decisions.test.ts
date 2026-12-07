@@ -24,8 +24,6 @@ import { decisionCardPath, projectDecisionCards } from "../../packages/broker/sr
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
 import { taskIndexKey, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { keepGoingAdminKey, noteKeepGoingForAdmins } from "../../packages/broker/src/core/task-flow/keep-going-admin.js";
-import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { CompanyReadItemLimit } from "../../packages/broker/src/aws/company-check.js";
 import { environmentRepoRowKey, setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { deleteInvolvedRow, writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
@@ -1070,13 +1068,22 @@ describe("the card Keep going? (owner decision 2026-12-06)", () => {
     expect(await t.keepGoing()).toMatchObject({ kind: "approve_spend", keepGoing: { moreUsd: 5 } });
   });
 
-  it("a task that is not waiting on the stop, or whose maximum leaves no room, has no card", async () => {
+  it("a task that is not waiting on the stop has no card; one whose per-task maximum leaves no room has a card that says so plainly and offers only Close (D4: nobody goes past the maximum)", async () => {
     const stopped = await stoppedWorld();
     const row = await taskRow(stopped, stopped.taskId);
     await stopped.world.store.put({ item: { ...row, closedAt: NOW_ISO } as never });
     expect(await stopped.keepGoing()).toBeUndefined();
     const capped = await stoppedWorld({ limitMicros: 1_000_000_000 });
-    expect(await capped.keepGoing()).toBeUndefined();
+    const none = (await capped.keepGoing())!;
+    expect(none).toMatchObject({ kind: "approve_spend", keepGoing: { moreUsd: 0, noRoom: true, answerer: "task_owner" } });
+    const card = projectDecisionCards([none]).cards[0]!;
+    expect(card.question).toBe("This task is at the company's limit for one task.");
+    expect(card.actions.map((action) => action.kind)).not.toContain("approve");
+    expect(card.actions.map((action) => action.kind)).toContain("reject");
+    expect(card.keepGoing).toMatchObject({ moreUsd: 0, noRoom: true });
+    // No approve route for it, and a forced answer is refused: nothing is raised.
+    expect(await capped.deps.performer.approve(cardCaller("dev-a"), { card, item: none, requestId: randomUUID() })).toMatchObject({ kind: "refused" });
+    expect((await taskRow(capped, capped.taskId))["taskLimitMicros"]).toBe(1_000_000_000);
   });
 
   it("D4: past twice the ceiling the task's owner still answers: the card carries the figures as fields and no admin line, and the answer adds the amount", async () => {
@@ -1113,13 +1120,10 @@ describe("the card Keep going? (owner decision 2026-12-06)", () => {
     expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(15_000_000);
   });
 
-  describe("a company owner or admin who does not own the task (D4: the card is the task's owner's inside the company's budget)", () => {
+  describe("a company owner or admin who does not own the task (D4: the card is the task's owner's alone, admin included)", () => {
     it("is not listed the card, may not answer it and may not close the task; nothing is raised", async () => {
       const t = await stoppedWorld({ limitMicros: 20_000_000, addedMicros: 10_000_000 });
-      const flow = t.runtime.flow.deps;
-      await noteKeepGoingForAdmins(flow, (await readTask(flow, t.taskId))!, { limit: "keep_going" });
-      // The pointer is only written for an amount that is an admin's; an owner's amount writes none.
-      expect(await t.world.store.get(keepGoingAdminKey(ORG, t.taskId))).toBeUndefined();
+      // dev-b is a company admin (see `setup`): D4 has no admin path, so the admin sees no card for another person's task.
       expect(await t.keepGoing("dev-b")).toBeUndefined();
       const item = (await t.keepGoing("dev-a"))!;
       const card = projectDecisionCards([item]).cards[0]!;

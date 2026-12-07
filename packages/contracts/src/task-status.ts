@@ -72,7 +72,7 @@ export const statusNeedsSomeone = (status: { state: string }): boolean => status
 
 /** Who may raise the limit a budget pause reached, by the pause's scope kind: said to the person whose work waits (MoneyBanners, Home, notifications). Fixed words. */
 const BUDGET_RAISERS: Record<string, string> = {
-  task: "a project maintainer or an org admin", max_per_run: "a project maintainer or an org admin", planning: "a project maintainer or an org admin", keep_going: "the task's owner, or an org admin for a larger amount", test: "a project maintainer or an org admin",
+  task: "a project maintainer or an org admin", max_per_run: "a project maintainer or an org admin", planning: "a project maintainer or an org admin", keep_going: "the task's owner", test: "a project maintainer or an org admin",
   project: "a project maintainer or an org admin", agent: "the agent's owner or an org admin", chain: "the chain's owner or an org admin", org: "an org admin", member: "an org admin", testing: "an org admin",
 };
 export const budgetRaisers = (scopeKind: string | undefined): string => (scopeKind === undefined ? undefined : BUDGET_RAISERS[scopeKind]) ?? "an org admin";

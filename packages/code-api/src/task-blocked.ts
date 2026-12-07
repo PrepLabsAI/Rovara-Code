@@ -27,7 +27,7 @@ export const TaskBlockedWireSchema = z.object({
   primary: z.string().max(40).optional().catch(undefined),
   /** The failed checks, each with the last lines of its output (secrets removed): the same fact as `failedCheck`, as a list a client can show whatever the kind. */
   detail: z.array(z.object({ label: z.string().max(200).optional(), output: z.string().max(2000).optional() }).passthrough()).max(8).optional().catch(undefined),
-  /** A task paused at its limit: who answers "Keep going" (`task_owner`, or `company_admin` when the amount would take the company over its budget) and the decision card that carries the question. No dollar figure here: the card has them, for a person who may see money. */
+  /** A task paused at its limit: who answers "Keep going" (`task_owner`: nobody goes past the company's per-task maximum) and the decision card that carries the question. No dollar figure here: the card has them, for a person who may see money. */
   keepGoing: z.object({ answerer: z.string().max(40).optional(), cardId: z.string().max(200).optional() }).passthrough().optional().catch(undefined),
   /** The failed check: its plain name and the last lines of its output (secrets removed). */
   failedCheck: z.object({ name: z.string().max(200).optional(), output: z.string().max(2000).optional() }).passthrough().optional().catch(undefined),

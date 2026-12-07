@@ -1,6 +1,7 @@
 // C-STOP (G1206-281, 284, 269): the ONE record that says why a task stopped and what the person can do (`task.blocked`). One fixture per kind, built from the real stage machine where the machine makes the stop (a plan that could not be
 // read after its second try, a run that hit the task's limit, a step that failed) and from a workflow snapshot where a check or a review makes it. Each has a reason, a next step and at least one working action; each reads through the
 // wire schema a client uses; and each is written to `tests/fixtures/blocked-record/<kind>.json`, the golden the Cloud web tests render (`now-bar-blocked`). A limit pause is not a failure.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { WORKFLOW_BLOCK_REASONS, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "@agentx/contracts";
 import { BLOCKED_ACTION_IDS, BLOCKED_KINDS as WIRE_KINDS, TaskBlockedWireSchema } from "@preplabsai/rovara-code-api";
@@ -83,7 +84,7 @@ describe("the stop record: one per kind, from the real stage machine where the m
     const task = await taskOf(w);
     const more = await keepGoingOf(w.h.deps, task);
     expect(more?.answerer).toBe("task_owner");
-    const why = expectUsable(blockedWhyOf({ workflow: task.workflow, taskId: w.taskId, keepGoing: { answerer: more!.answerer } }), "paused_at_limit");
+    const why = expectUsable(blockedWhyOf({ workflow: task.workflow, taskId: w.taskId, keepGoing: { answerer: more!.answerer }, showMoney: true }), "paused_at_limit");
     expect(why.reason).toMatch(/^Paused at its limit \(about \$9\.98 spent of \$10\.00\)\./u);
     // A pause says the task has not failed; it never calls itself a failure.
     expect(why.reason).toMatch(/has not failed/u);
@@ -93,7 +94,12 @@ describe("the stop record: one per kind, from the real stage machine where the m
     expect(why.keepGoing).toEqual({ answerer: "task_owner", cardId: `approve_spend:${w.taskId}` });
     // No dollar amount of the card rides on the record: a member who may not see money reads it too.
     expect(JSON.stringify(why)).not.toMatch(/moreUsd|companyMax/u);
-    expect(await hostedBlockedWhy(w.h.deps, { get: async () => undefined } as never, task)).toEqual(why);
+    expect(await hostedBlockedWhy(w.h.deps, { get: async () => undefined } as never, task, true)).toEqual(why);
+    // A reader who may not see money gets the same record without the dollar figure (the task read's default).
+    const hidden = await hostedBlockedWhy(w.h.deps, { get: async () => undefined } as never, task);
+    expect(hidden?.reason).toBe("Paused at its limit. The task has not failed: nothing was lost.");
+    expect(JSON.stringify(hidden)).not.toMatch(/\$\d/u);
+    expect({ ...hidden, reason: why.reason }).toEqual(why);
   });
 
   it("paused_at_limit at the most the company allows: the only action is Close, and it says why", async () => {
@@ -104,7 +110,7 @@ describe("the stop record: one per kind, from the real stage machine where the m
     const why = blockedWhyOf({ workflow: task.workflow, taskId: w.taskId, keepGoing: "no_room" });
     expect(why?.kind).toBe("paused_at_limit");
     expect(why?.actions).toEqual(["task.close"]);
-    expect(why?.next).toMatch(/most your company allows/u);
+    expect(why?.next).toMatch(/at the company.s limit for one task/u);
     expect(why?.keepGoing).toBeUndefined();
   });
 
@@ -153,6 +159,11 @@ describe("the stop record: one per kind, from the real stage machine where the m
     const why = expectUsable(blockedWhyOf({ workflow }), "needs_reapproval");
     expect(why.reason).toMatch(/outside the approved plan/u);
     expect(why.actions).toContain("step.retry");
+  });
+
+  it("the task read passes the reader's money standing to the record (the same rule that decides who reads `money`), so the pause's dollar figure reaches no one else", () => {
+    const routes = readFileSync(new URL("../../packages/broker/src/core-host/dev-routes.ts", import.meta.url), "utf8");
+    expect(routes).toMatch(/hostedBlockedWhy\([^)]*maySeeTaskMoney\(target, record, ctx\.caller, ctx\.membership\)/u);
   });
 
   it("a workflow that is not blocked, or waits for the company's budget, has no stop record", () => {

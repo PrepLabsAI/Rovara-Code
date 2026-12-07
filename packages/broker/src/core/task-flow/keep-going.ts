@@ -1,9 +1,9 @@
 // "Keep going" (owner decision 2026-12-06, "task ceiling"): a task that reaches its limit is never a dead end, it is a question to the right person. The limit is the task ceiling (project setting, company default or the bootstrap), raised
 // by an approved plan to twice its up-to figure (`task-limit.ts`); when a run stops at it, the step is blocked with a typed stop (`keep_going`) whose words name the decision "Keep going?". Approving it adds half the task's ceiling, at
-// least $5, to the one limit (`taskLimitMicros`) and runs the stopped step again (`keep-going-more.ts`); closing the card ends the task. The task's owner may answer with any amount (owner decision D4, 2026-12-07) unless it would take the
-// company over its company budget; only a company owner or admin may then (`keepGoingAnswerer`). The decision card that carries the question is `core-host/keep-going-card.ts`. This is the one question path for every money stop of a task: it replaces the planning allowance (a separate limit
+// least $5, to the one limit (`taskLimitMicros`) and runs the stopped step again (`keep-going-more.ts`); closing the card ends the task. The task's owner may answer up to the company's per-task maximum and nobody goes past it (owner decision D4,
+// 2026-12-07, final: no admin path). The decision card that carries the question is `core-host/keep-going-card.ts`. This is the one question path for every money stop of a task: it replaces the planning allowance (a separate limit
 // with its own card and its own adds) and is shaped so the Ask card can take it over: a stop, the amounts, who answers, and the facts one answer leaves in the audit trail.
-import { MAX_RUN_LIMIT_USD, change, keepGoingAnswerer, keepGoingMoreUsd, legacyWorkflowStopOf, readStop, workflowStopOf, type KeepGoingAnswerer, type Stop, type UpdateOp as ChangeOp, type WorkflowSnapshot } from "@agentx/contracts";
+import { MAX_RUN_LIMIT_USD, change, keepGoingMoreUsd, legacyWorkflowStopOf, readStop, workflowStopOf, type KeepGoingAnswerer, type Stop, type UpdateOp as ChangeOp, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import type { TaskRecord } from "./records.js";
 
@@ -15,7 +15,7 @@ export interface KeepGoing {
   moreMicros: number;
   /** The limit the task is held to now. */
   limitMicros: number;
-  /** Who has to answer: the task's owner, or (over the company's budget) a company owner or admin. */
+  /** Who answers: the task's owner (the only answerer; nobody goes past the company's per-task maximum). */
   answerer: KeepGoingAnswerer;
   /** The most a task's limit may be under the company's budget and the install's safety net, in micro-dollars; undefined when no maximum is known. */
   companyMaxMicros?: number;
@@ -55,16 +55,18 @@ export async function keepGoingOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "t
   if (!Number.isSafeInteger(moreMicros) || moreMicros <= 0) return undefined;
   return {
     moreMicros, limitMicros, ...(Number.isFinite(maximum) ? { companyMaxMicros: maximum } : {}),
-    answerer: keepGoingAnswerer({ limitUsd: limitMicros / 1_000_000, moreUsd: moreMicros / 1_000_000, companyMaxUsd: Number.isFinite(maximum) ? maximum / 1_000_000 : undefined }),
+    answerer: "task_owner",
   };
 }
 
 /**
  * The stop a run that hit the task's limit ends with: the `keep_going` stop, whose words name the card, with the task's own figures (what it spent, the limit). Undefined (the stop stays as it was) for any other limit (the month's, a
- * person's, the day's) or a task whose limit no card can raise.
+ * person's, the day's); a task whose limit no card can raise keeps its own limit stop (still a pause: the card says there is no room).
  */
 export async function keepGoingStopOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">, task: TaskRecord, stop: Stop | undefined): Promise<Stop | undefined> {
-  if (stop === undefined || !OWN_LIMIT_STOPS.has(stop.limit) || (await keepGoingOf(flow, task)) === undefined) return undefined;
+  if (stop === undefined || !OWN_LIMIT_STOPS.has(stop.limit)) return undefined;
+  // No room under the company's per-task maximum (D4: nobody goes past it): the stop stays the task's own limit stop ("Close it, or start a new task."), still a pause, and the card says so and offers only Close.
+  if ((await keepGoingOf(flow, task)) === undefined) return readStop(stop);
   return readStop({ limit: "keep_going", ...(stop.overMicros === undefined ? {} : { overMicros: stop.overMicros }), ...(stop.spentMicros === undefined || stop.limitMicros === undefined ? {} : { spentMicros: stop.spentMicros, limitMicros: stop.limitMicros }) });
 }
 

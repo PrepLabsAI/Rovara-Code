@@ -47,8 +47,7 @@ import { engineProjectRole, grantMay, roleMay, taskMay } from "../developer/role
 import { developerIdOf } from "../core/sessions/create.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
 import { waitsForKeepGoing } from "../core/task-flow/keep-going.js";
-import { beyondStandingOf, keepGoingCardActs, keepGoingCardItem, needsAdminOf, type BeyondTask } from "./keep-going-card.js";
-import { dropKeepGoingAdmin, keepGoingAdminTaskIds } from "../core/task-flow/keep-going-admin.js";
+import { keepGoingCardActs, keepGoingCardItem, needsAdminOf } from "./keep-going-card.js";
 import { listTasks, readTask } from "../core/task-flow/reads.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
@@ -378,20 +377,6 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     if (task === undefined || task.companyId !== companyId || !(await isOwner(principal, task))) return undefined;
     return (await liveGrant(people, personId, task.project)) === undefined ? undefined : task;
   };
-  /**
-   * The task, for a member who may answer its "Keep going?" over the company's budget without owning it (owner decisions 2026-12-06 and D4, 2026-12-07): this company's, waiting on the card, and the person a company owner or admin or the project's
-   * administrator, each read live now (`beyondStandingOf`). Undefined for anyone else; whether the amount is over the company's budget is the answer's own check.
-   */
-  const beyondTask = async (principal: Principal, taskId: string | undefined): Promise<BeyondTask | undefined> => {
-    const personId = principal.personId;
-    const role = taskId === undefined ? undefined : await liveMemberRole(people, companyId, personId);
-    if (taskId === undefined || role === undefined) return undefined;
-    const task = await readTask(deps, taskId);
-    if (task === undefined || task.companyId !== companyId || !waitsForKeepGoing(task)) return undefined;
-    const beyond = beyondStandingOf(role, await liveGrant(people, personId, task.project), task.project);
-    return beyond === undefined ? undefined : { task, beyond };
-  };
-
   /** The card for one task, or undefined when it waits on nothing the person can see. A structured document that does not read back is not offered (the decision would refuse it too). */
   const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }, live: DeployedPeople = people): Promise<DecisionItem | undefined> => {
     const waiting = waitingDocument(task);
@@ -447,25 +432,15 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const granted = async (project: string): Promise<boolean> => (await liveGrant(live, personId, project)) !== undefined;
       const items: DecisionItem[] = [];
       const seen = new Set<string>();
-      /** The tasks pointed to for the company's admins (`keep-going-admin.ts`), as this listing read them. */
-      const pointed = new Set<string>();
-      /** The "Keep going?" card of a task the person does not own: drawn only when its amount is over the company's budget and the person may give it (a company owner or admin, or the project's administrator, read live). */
-      const adminKeepGoingCard = async (task: TaskRecord): Promise<DecisionItem | undefined> => {
-        const projectRole = await liveGrant(live, personId, task.project);
-        if (beyondStandingOf(viewer.role, projectRole, task.project) === undefined) return undefined;
-        const item = await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer), viewer.role, projectRole);
-        return item?.kind === "approve_spend" && item.keepGoing?.needsAdmin !== undefined ? item : undefined;
-      };
       /** One task's card, if the task waits on the person's decision now: this company's, waiting, with the grant, and the person an owner of it (read live). */
       const cardOf = async (taskId: string): Promise<DecisionItem | undefined> => {
         const task = await readTask(deps, taskId);
-        if (pointed.has(taskId) && (task === undefined || !waitsForKeepGoing(task))) await dropKeepGoingAdmin(deps, taskId);
         // A task that is neither blocked nor waiting on a document answers nothing for anyone, so it never pays the grant and owner checks (a People list's live proof of each person is several reads).
         if (task === undefined || task.companyId !== companyId || !mayDrawCard(task)) return undefined;
-        // Not the task's own person: only a "Keep going?" over the company's budget can be theirs, when they are an admin of it (read live).
-        if (!(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return waitsForKeepGoing(task) ? await adminKeepGoingCard(task) : undefined;
+        // Not the task's own person: no card (D4: "Keep going?" is the task owner's alone, an admin included).
+        if (!(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return undefined;
         if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
-        if (waitsForKeepGoing(task)) return await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer), viewer.role, await liveGrant(live, personId, task.project));
+        if (waitsForKeepGoing(task)) return await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer));
         if (waitingDocument(task) === undefined) return undefined;
         return await itemOf(task, viewer, live);
       };
@@ -510,9 +485,6 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
           const ids = (Array.isArray(involved) ? involved : []).filter((id): id is string => typeof id === "string" && TASK_ID.test(id) && !seen.has(id)).slice(0, INVOLVED_TASKS_MAX);
           await drawCards(unseen(ids));
         }
-        // The tasks of the company whose "Keep going?" waits for an admin (`keep-going-admin.ts`): ids only, each judged like the rest (a pointer whose task no longer waits on the card is removed).
-        for (const id of await keepGoingAdminTaskIds(deps)) if (TASK_ID.test(id)) pointed.add(id);
-        await drawCards(unseen([...pointed]));
         // An older task past the bound is not shown here (it is still decided on its own page); the log says the listing was cut.
         if (cursor !== undefined) log({ event: "core_engine.decision_cards_cut", companyId, read });
       };
@@ -604,7 +576,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     const result = await kfGate.decide({ companyId, kind: "known_failing", subjectId: input.item.subjectId, requestId: input.requestId, outcome, seen: binding, credentials: [credential], card: { cardId: input.card.id, contentVersion: input.item.contentVersion }, details: { webApp: true } });
     return result.status === "refused" ? { kind: "refused", reason: CARD_REFUSAL_OF_GATE[result.reason] } : { kind: "done" };
   };
-  const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: keepGoingCardActs({ deps, companyId, ownTask, beyondTask, personOf: (caller) => personOfCaller(companyId, caller), roleOf: (personId) => liveMemberRole(people, companyId, personId), projectRoleOf: (personId, project) => liveGrant(people, personId, project) }) });
+  const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: keepGoingCardActs({ deps, companyId, ownTask, personOf: (caller) => personOfCaller(companyId, caller) }) });
 
   return {
     decideWorkflow, sources, performer, store: documentDecisionStore({ store: deps.store, now: nowMs }), now: nowMs,

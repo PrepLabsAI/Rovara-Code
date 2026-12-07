@@ -62,7 +62,7 @@ import { planUnreadablePrompt } from "../plan/process.js";
 import { readTask } from "./reads.js";
 import { baseOf, fromDocument, READING_DISPATCH_KINDS, toDocument, type DispatchRowRecord, type DispatchSpec, type MaintenanceExpectation, type OperationRecord, type PublicationExpectation, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
 import { blockStoppedStep } from "./stopped-step.js";
-import { keepGoingStopOf } from "./keep-going.js"; import { noteKeepGoingForAdmins } from "./keep-going-admin.js";
+import { keepGoingStopOf } from "./keep-going.js";
 import { planningEndedOps } from "./task-limit.js";
 import { startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
@@ -586,6 +586,8 @@ export async function runDispatchRow(deps: TaskFlowDeps, row: DispatchRowTarget)
   const accepted = await acceptStepWithNotes(deps, {
     task, workspace, requestId: prepared.requestId, prompt: prepared.prompt, workflowMode: prepared.mode, workflow: { current: workflow, next: prepared.next }, extra: [resolve()],
     requires: prepared.dispatched?.requires ?? ["task.workflowMode"], ...(prepared.dispatched?.payload === undefined ? {} : { payload: prepared.dispatched.payload }),
+    // A Retry's activity line (who asked, which step) is the run's first event, as it is on the build steps.
+    ...(row.firstEvent === undefined ? {} : { firstEvent: row.firstEvent }),
   });
   if (accepted.result === "DUPLICATE") await deps.store.transact([resolve()]);
   return accepted.result;
@@ -815,8 +817,6 @@ async function handleWorkflowStepFailure(
   const modelWords = ended.error === undefined ? undefined : modelFailureWords(ended.error, operation.workflowMode === "UNDERSTAND" ? undefined : "planning");
   const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : keepGoing !== undefined ? stopWords(keepGoing) : redactBlockReason(modelWords ?? `Rovara stopped while ${what}${detail}`, 500);
   await blockTaskWorkflow(deps, task.taskId, workflow.revision, reason, keepGoing);
-  // An amount past twice the ceiling is an admin's to give: the card is pointed to for the company's admins too.
-  await noteKeepGoingForAdmins(deps, task, keepGoing);
   if (reapproval) await settleLiveSteerReapproval(liveSteerDeps(deps), task, ended.error);
 }
 
