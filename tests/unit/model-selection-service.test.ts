@@ -3,14 +3,16 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import {
-  ModelSelectionStateSchema, canonicalModelName, modelSelectionLines, orgSettingsKey,
+  ModelSelectionStateSchema, agentModelIdentity, canonicalModelName, legacyEngineModelKey, modelSelectionLines, orgSettingsKey, when,
   type Approvers, type AuditEvent, type ModelProviderAdapter, type AuditSink, type InvocationModelRoute, type ModelIdentifier, type OrgId, type Principal,
 } from "@agentx/contracts";
 import { createModelPrices, type CatalogPrices } from "../../packages/broker/src/core/cost/price-table.js";
 import { createModelSelection, type ModelSelectionSeams } from "../../packages/broker/src/core/model-selection/service.js";
 import { MODEL_USABILITY_KEY, createUsableModels, withoutUnusable } from "../../packages/broker/src/core/model-selection/usable-models.js";
 import { learnModelNotEnabled, modelsNotEnabled } from "../../packages/broker/src/core/model-selection/learn-not-enabled.js";
-import { readModelSelectionPolicy } from "../../packages/broker/src/core/model-selection/policy-store.js";
+import { migrateRecord } from "../../packages/broker/src/core/model-selection/migration.js";
+import type { ModelRatingsReader } from "../../packages/broker/src/core/model-selection/ratings.js";
+import { pinsToOverrides, policyWrite, readModelSelectionPolicy } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 
@@ -35,8 +37,12 @@ interface Options {
   fresh?: boolean;
   /** Plug-in providers (their own price tables). */
   providers?: ModelProviderAdapter[];
-  /** What a policy that does not say reads as. */
+  /** The host's rule for a check nobody pinned. */
   defaultReviewDefault?: "install-model" | "different-company";
+  /** What the models are rated for as checkers (absent: no rating data). */
+  ratings?: ModelRatingsReader;
+  /** The company is on its own key today (the migration starts it on `rovaraAi: "never"`); "unknown" when the host cannot say; "throws" for a seam that fails. */
+  onOwnKey?: boolean | "unknown" | "throws";
 }
 
 function world(options: Options = {}) {
@@ -51,11 +57,12 @@ function world(options: Options = {}) {
     async canServe(model) { return !state.down.has(key(model)) && (state.servable.some((other) => key(other) === key(model)) || (state.install !== undefined && key(state.install) === key(model))); },
     async installModel() { return state.install; },
     async route(model): Promise<InvocationModelRoute> { return { alias: key(model), api: "anthropic-messages", catalog: model.modelId }; },
+    ...(options.onOwnKey === undefined ? {} : { onOwnKey: async () => { if (options.onOwnKey === "throws") throw new Error("gateway down"); return options.onOwnKey as boolean | "unknown"; } }),
   };
   const usable = createUsableModels({ store, now: () => clock });
   const approvers: Approvers = options.approvers ?? { async requirement() { return { methods: ["local-session"], minApprovers: 1, selfApprovalAllowed: true }; }, async verify() { return { approved: false, reason: "unused" }; } };
   const selection = createModelSelection({
-    store, companyId: ORG, audit, approvers, usable, now: () => clock, capApplies: () => state.cap, ...(options.defaultReviewDefault === undefined ? {} : { defaultReviewDefault: options.defaultReviewDefault }),
+    store, companyId: ORG, audit, approvers, usable, now: () => clock, capApplies: () => state.cap, ...(options.defaultReviewDefault === undefined ? {} : { defaultReviewDefault: options.defaultReviewDefault }), ...(options.ratings === undefined ? {} : { ratings: options.ratings }),
     prices: createModelPrices({ providers: () => options.providers ?? [], catalog: (model) => (priced.has(key(model)) ? PRICE : undefined) }),
     seams,
   });
@@ -83,33 +90,40 @@ describe("the model each step uses: what a step runs on with nothing set", () =>
 });
 
 describe("the model each step uses: the owner's setting", () => {
-  it("a model set for the plan steps is used by both of its group, kept in the hosted layout, and the others keep the default", async () => {
+  it("a model set for the plan steps is used by both of its group and kept as pins in the company record; the others keep the default", async () => {
     const w = world();
     const done = await w.apply({ action: "set", stage: "plan", choice: { model: ref(GPT), thinkingLevel: "high" }, expectedRevision: 0 });
     expect(done).toEqual({ ok: true, revision: 1, lessSafe: [] });
     for (const name of ["understand", "plan"] as const) expect(await modelOf(w.stage(name))).toMatchObject({ model: GPT, thinkingLevel: "high", reason: "COMPANY_DEFAULT" });
     expect(await modelOf(w.stage("build"))).toMatchObject({ model: SONNET, thinkingLevel: null });
-    // The row is the hosted product's company policy row: its key, its attributes (and no more than one added).
+    // The row is the company record, version 2: its key, its rules and its pins (the person's, and the install defaults the migration kept).
     const item = await w.store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"));
     expect(item).toMatchObject({
-      pk: `ORG#${ORG}#SETTINGS`, sk: "MODEL_SELECTION_POLICY", entityType: "MODEL_SELECTION_POLICY", orgId: ORG, version: 1, revision: 1, rankingVersion: "g3-v1", updatedBy: "local-owner",
-      stepOverrides: { understand: { model: ref(GPT), thinkingLevel: "high", locked: false }, plan: { model: ref(GPT), thinkingLevel: "high", locked: false } },
+      pk: `ORG#${ORG}#SETTINGS`, sk: "MODEL_SELECTION_POLICY", entityType: "MODEL_SELECTION_POLICY", orgId: ORG, version: 2, revision: 1, rankingVersion: "g3-v1", updatedBy: "local-owner",
+      rules: { sources: "all", rovaraAi: "fallback", makersAllowed: "all", minimumTier: "small" },
+      pins: {
+        understand: { model: ref(GPT), thinkingLevel: "high", by: "local-owner" }, plan: { model: ref(GPT), thinkingLevel: "high", by: "local-owner" },
+        build: { model: ref(SONNET), by: "migration", keptFromBefore: true }, pull_request: { model: ref(SONNET), by: "migration", keptFromBefore: true },
+      },
     });
-    expect(Object.keys(item!).sort()).toEqual(["entityType", "orgId", "pk", "rankingVersion", "reviewDefault", "revision", "sk", "stepOverrides", "updatedAt", "updatedBy", "version"]);
-    expect(item!["reviewDefault"]).toBe("install-model");
-    expect(await readModelSelectionPolicy(w.store, ORG)).toMatchObject({ revision: 1, reviewDefault: "install-model" });
+    expect(Object.keys(item!).sort()).toEqual(["entityType", "orgId", "pins", "pk", "rankingVersion", "revision", "rules", "sk", "updatedAt", "updatedBy", "version"]);
+    expect(item!["reviewDefault"]).toBeUndefined();
+    expect(await readModelSelectionPolicy(w.store, ORG)).toMatchObject({ revision: 1, stored: "v2" });
     // Audited in the same transaction.
     expect(w.events.map((event) => event.action)).toEqual(["model.policy.changed"]);
   });
 
-  it("the code and security reviews share one setting, and clearing a step goes back to the default", async () => {
+  it("security review is its own job: a pin on it does not move code review, and the other way round; clearing a step goes back to the default", async () => {
     const w = world();
     expect((await w.apply({ action: "set", stage: "security_review", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok).toBe(true);
-    expect(await modelOf(w.stage("code_review"))).toMatchObject({ model: GPT });
     expect(await modelOf(w.stage("security_review"))).toMatchObject({ model: GPT });
-    expect((await w.apply({ action: "clear", stage: "code_review", expectedRevision: 1 })).ok).toBe(true);
     expect(await modelOf(w.stage("code_review"))).toMatchObject({ model: SONNET, sameModelAsChecked: true });
-    expect(await readModelSelectionPolicy(w.store, ORG)).toMatchObject({ revision: 2, stepOverrides: {} });
+    expect((await w.apply({ action: "set", stage: "code_review", choice: { model: ref(GEMINI) }, expectedRevision: 1 })).ok).toBe(true);
+    expect(await modelOf(w.stage("security_review"))).toMatchObject({ model: GPT });
+    expect((await w.apply({ action: "clear", stage: "code_review", expectedRevision: 2 })).ok).toBe(true);
+    expect(await modelOf(w.stage("code_review"))).toMatchObject({ model: SONNET, sameModelAsChecked: true });
+    expect(await modelOf(w.stage("security_review"))).toMatchObject({ model: GPT });
+    expect(Object.keys((await readModelSelectionPolicy(w.store, ORG)).stepOverrides).filter((stage) => stage.endsWith("review")).sort()).toEqual(["security_review"]);
   });
 
   it("a backup model is used when the first cannot be called, and the step says so", async () => {
@@ -136,16 +150,14 @@ describe("the model each step uses: the owner's setting", () => {
   });
 
   it("a checking step nobody set can be asked to use the strongest model of a different AI company", async () => {
-    const w = world();
-    expect((await w.apply({ action: "review-default", value: "different-company", expectedRevision: 0 })).ok).toBe(true);
+    const w = world({ defaultReviewDefault: "different-company" });
     const step = (await modelOf(w.stage("plan_check")))!;
     expect(step.reason).toBe("DEFAULT_DIFFERENT_COMPANY");
     expect(step.model.provider).not.toBe("anthropic");
     expect(step.sameModelAsChecked).toBe(false);
-    expect(await readModelSelectionPolicy(w.store, ORG)).toMatchObject({ reviewDefault: "different-company" });
+    expect(ModelSelectionStateSchema.parse(await w.selection.state()).reviewDefault).toBe("different-company");
     // With only one company's models the check still runs, on another model of that company (never refused), and a non-checking step is untouched.
-    const alone = world({ servable: [SONNET, OPUS, HAIKU] });
-    await alone.apply({ action: "review-default", value: "different-company", expectedRevision: 0 });
+    const alone = world({ servable: [SONNET, OPUS, HAIKU], defaultReviewDefault: "different-company" });
     const same = (await modelOf(alone.stage("plan_check")))!;
     expect(same.model.provider).toBe("anthropic");
     expect(await modelOf(alone.stage("build"))).toMatchObject({ model: SONNET, reason: "BUILTIN_DEFAULT" });
@@ -154,8 +166,7 @@ describe("the model each step uses: the owner's setting", () => {
 
 describe("the model each step uses: what a refused call teaches, and the price rule where a limit is held", () => {
   it("a model a call to which was refused is left out of a default choice for a while, then comes back", async () => {
-    const w = world();
-    await w.apply({ action: "review-default", value: "different-company", expectedRevision: 0 });
+    const w = world({ defaultReviewDefault: "different-company" });
     const first = (await modelOf(w.stage("plan_check")))!;
     expect(first.model.provider).not.toBe("anthropic");
     await w.usable.markUnusable(first.model);
@@ -166,8 +177,7 @@ describe("the model each step uses: what a refused call teaches, and the price r
   });
 
   it("a step's own earlier tries that the account refused leave their models out of its next choice; the last try may take the checked step's model; the one model of a laptop, once refused, leaves nothing", async () => {
-    const w = world();
-    await w.apply({ action: "review-default", value: "different-company", expectedRevision: 0 });
+    const w = world({ defaultReviewDefault: "different-company" });
     const first = (await modelOf(w.stage("plan_check")))!;
     const retried = await w.selection.choose({ stage: "plan_check", denied: [first.model] });
     expect(retried.ok).toBe(true);
@@ -180,7 +190,7 @@ describe("the model each step uses: what a refused call teaches, and the price r
     const lastModel = (last as { step: { model: ModelIdentifier; sameModelAsChecked: boolean } }).step;
     expect(others.some((model) => canonicalModelName(model) === canonicalModelName(lastModel.model))).toBe(false);
     // A model the owner set explicitly that already failed is not chosen again either: the step has no model.
-    expect((await w.apply({ action: "set", stage: "plan_check", choice: { model: ref(GPT) }, expectedRevision: 1 })).ok).toBe(true);
+    expect((await w.apply({ action: "set", stage: "plan_check", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok).toBe(true);
     expect((await w.selection.choose({ stage: "plan_check", denied: [GPT] })).ok).toBe(false);
     // On a laptop's default (the install's one model for every step) a refused model leaves nothing to try, and the words are never a model failure's.
     const laptop = world();
@@ -260,9 +270,10 @@ describe("the model each step uses: the owner's change", () => {
     expect([first.ok, second.ok].sort()).toEqual([false, true]);
     expect([first, second].find((result) => !result.ok)).toMatchObject({ code: "stale" });
     // Exactly one of the two settings is there (the other was not written over it).
-    const kept = Object.keys((await readModelSelectionPolicy(w.store, ORG)).stepOverrides);
-    expect(await readModelSelectionPolicy(w.store, ORG)).toMatchObject({ revision: 1 });
-    expect(kept.length === 2 ? kept.includes("plan") && kept.includes("understand") : kept[0] === "build").toBe(true);
+    const saved = await readModelSelectionPolicy(w.store, ORG);
+    expect(saved).toMatchObject({ revision: 1 });
+    const people = Object.entries(saved.pins).filter(([, pin]) => pin?.keptFromBefore !== true).map(([stage]) => stage).sort();
+    expect(people.join() === "plan,understand" || people.join() === "build").toBe(true);
   });
 
   it("a checking step cannot be set to the model of the step it checks", async () => {
@@ -274,16 +285,13 @@ describe("the model each step uses: the owner's change", () => {
     expect((await w.apply({ action: "set", stage: "code_review", choice: { model: ref(GPT) }, expectedRevision: 1 })).ok).toBe(true);
   });
 
-  it("a weaker model for a check that had none set, and giving up the different-company default, are said to be less safe", async () => {
+  it("a weaker model for a check that had none set is said to be less safe, and needs the approval rules", async () => {
     const w = world();
     const weaker = await w.apply({ action: "set", stage: "plan_check", choice: { model: ref(HAIKU) }, expectedRevision: 0 });
     expect(weaker).toMatchObject({ ok: true, lessSafe: ["Moves the company plan_check default to a weaker model"] });
-    const host = world({ defaultReviewDefault: "different-company" });
-    const given = await host.apply({ action: "review-default", value: "install-model", expectedRevision: 0 });
-    expect(given).toMatchObject({ ok: true, lessSafe: ["Stops checking steps nobody set from using a different AI company's model"] });
     // Rules that need another person stop it.
-    const strict = world({ defaultReviewDefault: "different-company", approvers: { async requirement() { return { methods: ["local-session"], minApprovers: 2, selfApprovalAllowed: false }; }, async verify() { return { approved: false, reason: "no" }; } } });
-    expect(await strict.apply({ action: "review-default", value: "install-model", expectedRevision: 0 })).toMatchObject({ ok: false, code: "second_person_required" });
+    const strict = world({ approvers: { async requirement() { return { methods: ["local-session"], minApprovers: 2, selfApprovalAllowed: false }; }, async verify() { return { approved: false, reason: "no" }; } } });
+    expect(await strict.apply({ action: "set", stage: "plan_check", choice: { model: ref(HAIKU) }, expectedRevision: 0 })).toMatchObject({ ok: false, code: "second_person_required" });
   });
 
   it("a less-safe change (a weaker model for a check) needs the approval rules to let the owner approve it, and says what is less safe", async () => {
@@ -304,14 +312,22 @@ describe("the model each step uses: the owner's change", () => {
     expect(await broken.apply({ action: "set", stage: "plan_check", choice: { model: ref(HAIKU) }, expectedRevision: 1 })).toMatchObject({ ok: false, code: "approval_unavailable" });
   });
 
-  it("binds a less-safe review-default change into the approval digest", async () => {
+  it("binds a less-safe change (more of Rovara's AI) into the approval digest", async () => {
     let captured: unknown;
-    const w = world({ defaultReviewDefault: "different-company", approvers: {
+    const w = world({ onOwnKey: true, approvers: {
       async requirement(request) { captured = request; return { methods: ["local-session"], minApprovers: 1, selfApprovalAllowed: true }; },
       async verify() { return { approved: false, reason: "unused" }; },
     } });
-    expect(await w.apply({ action: "review-default", value: "install-model", expectedRevision: 0 })).toMatchObject({ ok: true, lessSafe: [expect.stringContaining("Stops checking steps")] });
-    const digest = createHash("sha256").update(JSON.stringify(["model-selection", 0, {}, "install-model"])).digest("hex");
+    const draft = (revision: number, rovaraAi: "never" | "fallback") => ({ expectedRevision: revision, rules: { sources: "all", rovaraAi, makersAllowed: "all", minimumTier: "small" }, pins: { build: { model: ref(GPT) } } });
+    // The first write migrates an own-key company to "never"; a change back to "fallback" is the less-safe one.
+    expect(await w.selection.save(owner, draft(0, "never"), { fresh: true })).toMatchObject({ ok: true, lessSafe: [] });
+    const saved = await w.selection.save(owner, draft(1, "fallback"), { fresh: true });
+    expect(saved).toMatchObject({ ok: true, lessSafe: ["Lets a job your own key cannot do run on Rovara's AI"] });
+    const rules = { sources: "all", rovaraAi: "fallback", makersAllowed: "all", minimumTier: "small" };
+    // The draft is a merge: the pins the first write kept from before stay in the record the change is bound to.
+    const overrides = pinsToOverrides((await readModelSelectionPolicy(w.store, ORG)).pins);
+    expect(overrides.build).toEqual({ model: ref(GPT), locked: false });
+    const digest = createHash("sha256").update(JSON.stringify(["model-selection", 1, overrides, rules])).digest("hex");
     expect(captured).toMatchObject({ requestId: `model-selection:${digest.slice(0, 32)}`, artifactDigest: digest, companyId: ORG });
   });
 
@@ -327,5 +343,236 @@ describe("the model each step uses: the owner's change", () => {
     await expect(readModelSelectionPolicy(w.store, ORG)).rejects.toThrow("could not be read");
     expect(await w.stage("build")).toMatchObject({ ok: false, code: "MODEL_STALE" });
     expect(await w.apply({ action: "clear", stage: "build", expectedRevision: 0 })).toMatchObject({ ok: false, code: "settings_unreadable" });
+  });
+});
+
+const RULES = { sources: "all", rovaraAi: "fallback", makersAllowed: "all", minimumTier: "small" } as const;
+const draft = (expectedRevision: number, pins: Record<string, unknown>, rules: Record<string, unknown> = RULES) => ({ expectedRevision, rules, pins });
+/** Only GPT is rated "notes only" for checking jobs; every other model is "full". */
+const NOTES_ONLY_GPT: ModelRatingsReader = { ratingFor: (model) => (model.modelId === GPT.modelId ? "notes only" : "full") };
+const admin: Principal = { ...owner, roles: ["admin"] };
+
+describe("the company record: the migration of 2.4 (run on the first write, never again)", () => {
+  /** A company that saved a step in the hosted version 1 shape, by someone. */
+  const seedV1 = (w: ReturnType<typeof world>) => w.store.put({ item: {
+    ...orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"), entityType: "MODEL_SELECTION_POLICY", orgId: ORG, version: 1, revision: 4, rankingVersion: "g3-v1",
+    stepOverrides: { plan: { model: ref(GPT), locked: false } }, updatedAt: "2026-11-01T00:00:00.000Z", updatedBy: "p".repeat(64),
+  } });
+
+  it("a step a person saved becomes a pin by that person, and stays theirs through the first Save", async () => {
+    const w = world();
+    await seedV1(w);
+    const read = await readModelSelectionPolicy(w.store, ORG);
+    expect(read).toMatchObject({ stored: "v1", revision: 4, pins: { plan: { model: ref(GPT), by: "p".repeat(64), at: "2026-11-01T00:00:00.000Z" } } });
+    expect((await w.apply({ action: "set", stage: "build", choice: { model: ref(OPUS) }, expectedRevision: 4 })).ok).toBe(true);
+    const saved = await readModelSelectionPolicy(w.store, ORG);
+    expect(saved).toMatchObject({ stored: "v2", revision: 5, pins: { plan: { model: ref(GPT), by: "p".repeat(64) }, build: { model: ref(OPUS), by: "local-owner" } } });
+    expect(saved.pins.plan?.keptFromBefore).toBeUndefined();
+  });
+
+  it("a job on the install default becomes keptFromBefore on the model it runs today, written by the migration and not by a person", async () => {
+    const w = world();
+    expect((await w.apply({ action: "set", stage: "plan", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok).toBe(true);
+    const { pins } = await readModelSelectionPolicy(w.store, ORG);
+    for (const stage of ["build", "pull_request"] as const) expect(pins[stage]).toMatchObject({ model: ref(SONNET), by: "migration", keptFromBefore: true });
+    // The job runs on the same model as before, and a checking job nobody set is not pinned (it keeps being picked).
+    expect(await modelOf(w.stage("build"))).toMatchObject({ model: SONNET });
+    expect(pins.code_review).toBeUndefined();
+    expect(pins.security_review).toBeUndefined();
+  });
+
+  it("a company on its own key starts on rovaraAi never; any other starts on fallback", async () => {
+    const own = world({ onOwnKey: true });
+    expect((await own.apply({ action: "set", stage: "plan", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok).toBe(true);
+    expect((await readModelSelectionPolicy(own.store, ORG)).rules).toEqual({ ...RULES, rovaraAi: "never" });
+    const hosted = world({ onOwnKey: false });
+    expect((await hosted.apply({ action: "set", stage: "plan", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok).toBe(true);
+    expect((await hosted.store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY")))!["rules"]).toEqual(RULES);
+  });
+
+  it("running it twice changes nothing", async () => {
+    const w = world({ onOwnKey: true });
+    await seedV1(w);
+    const first = await w.selection.save(owner, draft(4, { plan: { model: ref(OPUS) } }, { ...RULES, rovaraAi: "never" }), { fresh: true });
+    expect(first).toMatchObject({ ok: true, revision: 5 });
+    const row = await w.store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"));
+    // The pure step: a record that is already version 2 comes back as it is.
+    const policy = await readModelSelectionPolicy(w.store, ORG);
+    expect(migrateRecord(policy, { installDefault: { build: SONNET }, onOwnKey: false }, "2026-12-06T00:00:00.000Z")).toEqual({ rules: policy.rules, pins: policy.pins, kept: [] });
+    // And a Save that asks for the record as it is writes nothing: the revision, the row and the audit trail stay.
+    const events = w.events.length;
+    expect(await w.selection.save(owner, draft(5, Object.fromEntries(Object.entries(policy.pins).map(([stage, pin]) => [stage, { model: pin.model }])), policy.rules), { fresh: true })).toMatchObject({ ok: true, revision: 5, changes: [] });
+    expect(await w.store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"))).toEqual(row);
+    expect(w.events).toHaveLength(events);
+  });
+});
+
+describe("the company record: Preview and Save", () => {
+  it("a stale Save is refused, and nothing is written", async () => {
+    const w = world();
+    expect(await w.selection.save(owner, draft(0, { plan: { model: ref(GPT) } }), { fresh: true })).toMatchObject({ ok: true, revision: 1 });
+    const before = await w.store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"));
+    const stale = await w.selection.save(owner, draft(0, { plan: { model: ref(OPUS) } }), { fresh: true });
+    expect(stale).toMatchObject({ ok: false, code: "stale" });
+    expect(await w.store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"))).toEqual(before);
+    expect(w.events).toHaveLength(1);
+  });
+
+  it("a pin on security review does not move code review (and Save says so in its effects)", async () => {
+    const w = world();
+    const saved = await w.selection.save(owner, draft(0, { security_review: { model: ref(GPT) } }), { fresh: true });
+    expect(saved).toMatchObject({ ok: true });
+    const pins = (await readModelSelectionPolicy(w.store, ORG)).pins;
+    expect(pins.security_review).toMatchObject({ model: ref(GPT), by: "local-owner" });
+    expect(pins.code_review).toBeUndefined();
+    const change = (saved as { changes: Array<{ what: string; effects: string[] }> }).changes.find((entry) => entry.what === "Security review");
+    expect(change?.effects).toContain("Code review is not changed.");
+    expect(await modelOf(w.stage("code_review"))).not.toMatchObject({ model: GPT });
+  });
+
+  it("an accept needs an owner, and records who and when; without rating data there is nothing to accept", async () => {
+    const w = world({ ratings: NOTES_ONLY_GPT });
+    const asked = draft(0, { code_review: { model: ref(GPT), accept: true } });
+    expect(await w.selection.save(admin, asked, { fresh: true })).toMatchObject({ ok: false, code: "accept_needs_owner" });
+    expect(await w.store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"))).toBeUndefined();
+    const done = await w.selection.save(owner, asked, { fresh: true });
+    expect(done).toMatchObject({ ok: true });
+    expect((await readModelSelectionPolicy(w.store, ORG)).pins.code_review).toMatchObject({ model: ref(GPT), accept: { by: "local-owner", wordsVersion: 1 } });
+    // A model rated for the job needs no accept, and an install with no rating data refuses to take one.
+    expect(await w.selection.save(owner, draft(1, { code_review: { model: ref(OPUS), accept: true } }), { fresh: true })).toMatchObject({ ok: false, code: "invalid" });
+    expect(await world().selection.save(owner, asked, { fresh: true })).toMatchObject({ ok: false, code: "invalid" });
+  });
+
+  it("a model below the bar with no accept is said to give notes only, and cannot block", async () => {
+    const w = world({ ratings: NOTES_ONLY_GPT });
+    const shown = await w.selection.preview(draft(0, { code_review: { model: ref(GPT) } }));
+    expect(shown).toMatchObject({ ok: true });
+    const effects = (shown as { preview: { changes: Array<{ what: string; effects: string[] }> } }).preview.changes.find((entry) => entry.what === "Code review")!.effects;
+    expect(effects.some((line) => line.includes("notes only and cannot block"))).toBe(true);
+  });
+
+  it("Preview and Save agree: the same revision, the same before and after, the same words", async () => {
+    const w = world({ ratings: NOTES_ONLY_GPT });
+    const asked = draft(0, { plan: { model: ref(OPUS), thinkingLevel: "high" }, code_review: { model: ref(GPT), accept: true } }, { ...RULES, minimumTier: "standard" });
+    const shown = await w.selection.preview(asked, owner);
+    // A reader with no say sees an accept refused, as a Save by a non-owner would.
+    expect(await w.selection.preview(asked)).toMatchObject({ ok: false, code: "accept_needs_owner" });
+    expect(shown).toMatchObject({ ok: true });
+    // Preview changes nothing.
+    expect(await w.store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"))).toBeUndefined();
+    expect(w.events).toHaveLength(0);
+    const saved = await w.selection.save(owner, asked, { fresh: true });
+    expect(saved).toMatchObject({ ok: true });
+    if (!shown.ok || !saved.ok) throw new Error("both succeed");
+    expect(saved.changes).toEqual(shown.preview.changes);
+    expect(saved.lessSafe).toEqual(shown.lessSafe);
+    expect(saved.revision).toBe(shown.preview.after.revision);
+    const record = await readModelSelectionPolicy(w.store, ORG);
+    expect(record.rules).toEqual(shown.preview.after.rules);
+    expect(JSON.parse(JSON.stringify(record.pins))).toMatchObject(JSON.parse(JSON.stringify(shown.preview.after.pins)));
+    // The audit event holds before and after, and the same words.
+    expect(w.events).toHaveLength(1);
+    expect(w.events[0]).toMatchObject({ action: "model.policy.changed" });
+  });
+
+  it("the audit event of a Save records the revision, what it was, what it became and every accept", async () => {
+    const w = world({ ratings: NOTES_ONLY_GPT });
+    await w.selection.save(owner, draft(0, { code_review: { model: ref(GPT), accept: true } }), { fresh: true });
+    const details = JSON.stringify(w.events[0]);
+    expect(details).toContain("before");
+    expect(details).toContain("after");
+    expect(details).toContain("accepts");
+  });
+});
+
+// ---- Final review (Opus): unknown own key, the merge, the read, nothing written by a read, one record from concurrent first Saves, the old row with no updatedAt ----
+describe("the company record: what the final review fixed", () => {
+  it("a company whose own key is NOT KNOWN (the host cannot say, or the seam fails) starts on rovaraAi never; only a company known to run on Rovara's AI starts on fallback", async () => {
+    for (const onOwnKey of ["unknown", "throws", true] as const) {
+      const w = world({ onOwnKey });
+      expect((await w.apply({ action: "set", stage: "plan", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok, String(onOwnKey)).toBe(true);
+      expect((await readModelSelectionPolicy(w.store, ORG)).rules.rovaraAi, String(onOwnKey)).toBe("never");
+    }
+    const known = world({ onOwnKey: false });
+    expect((await known.apply({ action: "set", stage: "plan", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok).toBe(true);
+    expect((await readModelSelectionPolicy(known.store, ORG)).rules.rovaraAi).toBe("fallback");
+    // The pure rule says the same, and "fallback" then needs the owner's explicit, less-safe change.
+    expect(migrateRecord({ stored: "none", rules: RULES, pins: {} }, { installDefault: {}, onOwnKey: "unknown" }, "2026-12-06T00:00:00.000Z").rules.rovaraAi).toBe("never");
+    const own = world({ onOwnKey: "unknown" });
+    expect((await own.selection.save(owner, { expectedRevision: 0, pins: { plan: { model: ref(GPT) } } }, { fresh: true })).ok).toBe(true);
+    const back = await own.selection.preview({ expectedRevision: 1, rules: RULES, pins: {} }, owner);
+    expect(back).toMatchObject({ ok: true, lessSafe: ["Lets a job your own key cannot do run on Rovara's AI"] });
+  });
+
+  it("a Save is a merge: a job the draft does not name keeps its pin (kept from before included), null is the explicit reset, and no rules keeps the rules", async () => {
+    const w = world({ onOwnKey: true });
+    // The first write: plan pinned by the person; build and pull_request kept from before; rules on never.
+    expect(await w.selection.save(owner, { expectedRevision: 0, pins: { plan: { model: ref(GPT) } } }, { fresh: true })).toMatchObject({ ok: true, revision: 1 });
+    const first = await readModelSelectionPolicy(w.store, ORG);
+    expect(first.pins.build).toMatchObject({ model: ref(SONNET), keptFromBefore: true, by: "migration" });
+    // A draft that names only code review: every other pin, and the rules, stay exactly as they were.
+    expect(await w.selection.save(owner, { expectedRevision: 1, pins: { code_review: { model: ref(OPUS) } } }, { fresh: true })).toMatchObject({ ok: true, revision: 2 });
+    const second = await readModelSelectionPolicy(w.store, ORG);
+    for (const stage of ["understand", "plan", "build", "pull_request"] as const) expect(second.pins[stage], stage).toEqual(first.pins[stage]);
+    expect(second.pins.code_review).toMatchObject({ model: ref(OPUS), by: owner.personId });
+    expect(second.rules).toEqual(first.rules);
+    // Only an explicit null clears a pin (here the kept one): Rovara picks that job again.
+    expect(await w.selection.save(owner, { expectedRevision: 2, pins: { build: null } }, { fresh: true })).toMatchObject({ ok: true, revision: 3 });
+    const third = await readModelSelectionPolicy(w.store, ORG);
+    expect(third.pins.build).toBeUndefined();
+    expect(third.pins.pull_request).toEqual(first.pins.pull_request);
+    // A draft that names nothing changes nothing and writes nothing.
+    const events = w.events.length;
+    expect(await w.selection.save(owner, { expectedRevision: 3, pins: {} }, { fresh: true })).toMatchObject({ ok: true, revision: 3, changes: [] });
+    expect(w.events).toHaveLength(events);
+  });
+
+  it("the record read and Preview never write: before the first Save they show what the migration would write, and the first write is the Save", async () => {
+    const w = world({ onOwnKey: true });
+    const read = await w.selection.record();
+    expect(read).toMatchObject({ ok: true, current: { revision: 0, migratesOnSave: true, rules: { rovaraAi: "never" }, pins: { build: { model: ref(SONNET), keptFromBefore: true } } } });
+    expect(await w.selection.preview({ expectedRevision: 0, pins: { plan: { model: ref(GPT) } } }, owner)).toMatchObject({ ok: true });
+    await w.selection.state();
+    expect(await w.store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"))).toBeUndefined();
+    expect(w.events).toEqual([]);
+    expect(await w.selection.save(owner, { expectedRevision: 0, pins: { plan: { model: ref(GPT) } } }, { fresh: true })).toMatchObject({ ok: true, revision: 1 });
+    const after = await w.selection.record();
+    expect(after).toMatchObject({ ok: true, current: { revision: 1, migratesOnSave: false, pins: { plan: { model: ref(GPT), by: owner.personId } } } });
+    expect(after.ok && after.current.pins).toEqual((await readModelSelectionPolicy(w.store, ORG)).pins);
+  });
+
+  it("two first Saves at once make ONE record: one is written, the other is refused as stale", async () => {
+    const w = world({ onOwnKey: true });
+    const [a, b] = await Promise.all([
+      w.selection.save(owner, { expectedRevision: 0, pins: { plan: { model: ref(GPT) } } }, { fresh: true }),
+      w.selection.save(owner, { expectedRevision: 0, pins: { plan: { model: ref(OPUS) } } }, { fresh: true }),
+    ]);
+    expect([a, b].filter((result) => result.ok)).toHaveLength(1);
+    expect([a, b].find((result) => !result.ok)).toMatchObject({ ok: false, code: "stale" });
+    // The one row is the winner's (its audit row rode in the same transaction; the loser's never committed).
+    const row = await readModelSelectionPolicy(w.store, ORG);
+    expect(row.revision).toBe(1);
+    expect(row.pins.plan?.model).toEqual(ref(a.ok ? GPT : OPUS));
+  });
+
+  it("the old engine-model row with no updatedAt is still folded and deleted by the first write (never a write refused forever); one changed since makes the write stale", async () => {
+    const legacy = (extra: Record<string, unknown>) => ({ ...legacyEngineModelKey(ORG), entityType: "COMPANY_ENGINE_MODEL", orgId: ORG, version: 1, model: "claude-haiku-5-5", ...extra });
+    const w = world();
+    await w.store.put({ item: legacy({}) });
+    expect((await readModelSelectionPolicy(w.store, ORG)).legacyEngine).toEqual({ model: "claude-haiku-5-5", at: new Date(0).toISOString() });
+    expect(await w.selection.save(owner, { expectedRevision: 0, pins: { code_review: { model: ref(OPUS) } } }, { fresh: true })).toMatchObject({ ok: true, revision: 1 });
+    expect(await w.store.get(legacyEngineModelKey(ORG))).toBeUndefined();
+    expect((await readModelSelectionPolicy(w.store, ORG)).pins.build).toMatchObject({ model: agentModelIdentity("claude-haiku-5-5"), via: "engine-model" });
+    // The condition itself: absent stamp is attribute_not_exists, a stamp is equality.
+    expect(policyWrite({ orgId: ORG, seenRevision: 0, rules: RULES, pins: {}, by: "x", at: "2026-12-06T00:00:00.000Z", legacyEngine: {} })[1]).toMatchObject({ kind: "delete", condition: when.notExists("updatedAt") });
+    expect(policyWrite({ orgId: ORG, seenRevision: 0, rules: RULES, pins: {}, by: "x", at: "2026-12-06T00:00:00.000Z", legacyEngine: { stamp: "2026-11-01T00:00:00.000Z" } })[1]).toMatchObject({ kind: "delete", condition: when.eq("updatedAt", "2026-11-01T00:00:00.000Z") });
+    // A row that gained an updatedAt after it was read is not the row that was read: the whole write is refused and nothing moves.
+    const raced = world();
+    await raced.store.put({ item: legacy({}) });
+    const store = raced.store;
+    const transact = store.transact.bind(store);
+    store.transact = async (items) => { await store.put({ item: legacy({ updatedAt: "2026-12-06T00:00:00.000Z" }) }); return transact(items); };
+    expect(await raced.selection.save(owner, { expectedRevision: 0, pins: { code_review: { model: ref(OPUS) } } }, { fresh: true })).toMatchObject({ ok: false, code: "stale" });
+    expect(await store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"))).toBeUndefined();
   });
 });

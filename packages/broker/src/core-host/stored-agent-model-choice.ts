@@ -5,13 +5,14 @@ import { z } from "zod";
 import { AGENT_MODEL_NAME, OfferedAgentModelsSchema, StageModelOverridesSchema, agentModelIdentity, agentModelName, canonicalModelName, when,
   type DocumentStore, type InvocationModelRoute, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { createModelSelection, type ModelSelectionService, type StepChoice } from "../core/model-selection/service.js";
-import { modelSelectionPolicyKey, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
-import { noLongerOfferedNote, tellOnce, withoutUnofferedModels } from "./unoffered-step-models.js";
+import { modelSelectionPolicyKey, policyViewRow, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
+import { noLongerOfferedNote, pinsWithoutUnofferedModels, tellOnce, withoutUnofferedModels } from "./unoffered-step-models.js";
 
 export const STORED_MODEL_CHOICE_UNAVAILABLE = "The company's validated model choice could not be read just now, so this step cannot run.";
 const VALIDATION_TTL_MS = 60_000;
+// `reviewDefault` is no longer a setting of the company (model system slice 3): a validation written before it still reads (it lives 60 seconds) and the value is ignored.
 const Choice = z.object({ revision: z.number().int().min(0), stepOverrides: StageModelOverridesSchema,
-  reviewDefault: z.enum(["install-model", "different-company"]), defaultModel: z.string().regex(AGENT_MODEL_NAME) }).strict();
+  reviewDefault: z.enum(["install-model", "different-company"]).optional(), defaultModel: z.string().regex(AGENT_MODEL_NAME) }).strict();
 const Validation = z.object({ choice: Choice, offered: OfferedAgentModelsSchema,
   validatedAt: z.number().int().nonnegative(), expiresAt: z.number().int().nonnegative() }).strict();
 const refused = () => ({ ok: false as const, code: "MODEL_STALE" as const, words: STORED_MODEL_CHOICE_UNAVAILABLE });
@@ -30,8 +31,10 @@ export async function publishAgentModelChoice(input: { store: Pick<DocumentStore
   const row = await input.store.get(key);
   if (row !== undefined && (row["orgId"] !== input.companyId || row["entityType"] !== "MODEL_SELECTION_POLICY" || row["revision"] !== policy.revision)) throw new Error(STORED_MODEL_CHOICE_UNAVAILABLE);
   const at = input.now();
-  const validation = Validation.parse({ choice: { ...policy, stepOverrides, defaultModel: input.defaultModel }, offered, validatedAt: at, expiresAt: at + VALIDATION_TTL_MS });
-  const item = JSON.parse(JSON.stringify({ ...(row ?? { ...key, entityType: "MODEL_SELECTION_POLICY", orgId: input.companyId, version: 1, rankingVersion: "g3-v1", ...policy }), agentModelValidation: validation })) as StoredDocument;
+  const validation = Validation.parse({ choice: { revision: policy.revision, stepOverrides, defaultModel: input.defaultModel }, offered, validatedAt: at, expiresAt: at + VALIDATION_TTL_MS });
+  // A company with no row yet gets a version 1 placeholder at revision 0 (never a version 2 one: the first Save writes version 2 and folds the old engine-model row into pins, which a version 2 placeholder would hide).
+  const placeholder = { ...key, entityType: "MODEL_SELECTION_POLICY", orgId: input.companyId, version: 1, revision: 0, rankingVersion: "g3-v1", stepOverrides: {} };
+  const item = JSON.parse(JSON.stringify({ ...(row ?? placeholder), agentModelValidation: validation })) as StoredDocument;
   const result = await input.store.transact([{ kind: "put", item, condition: row === undefined ? when.absent() : when.eq("revision", policy.revision) }]);
   if (!result.applied) throw new Error(STORED_MODEL_CHOICE_UNAVAILABLE);
 }
@@ -47,14 +50,14 @@ export function storedAgentModelChoice(input: { store: Pick<DocumentStore, "get"
       if (!parsed.success) return refused();
       const { choice, offered, validatedAt, expiresAt } = parsed.data;
       const now = input.now();
-      if (validatedAt > now || expiresAt <= now || expiresAt <= validatedAt || expiresAt - validatedAt > VALIDATION_TTL_MS || row["revision"] !== choice.revision
-        || row["reviewDefault"] !== choice.reviewDefault) return refused();
+      const policy = await readModelSelectionPolicy(input.store, input.companyId);
+      if (validatedAt > now || expiresAt <= now || expiresAt <= validatedAt || expiresAt - validatedAt > VALIDATION_TTL_MS || policy.revision !== choice.revision) return refused();
       const names = new Set(offered.models.map((model) => model.model));
-      // The validated choice holds the steps' settings without the models the sources no longer offered; the saved row must be exactly that plus those models.
-      const left = withoutUnofferedModels(row["stepOverrides"], names);
+      // The validated choice holds the steps' settings without the models the sources no longer offered; the saved record must be exactly that plus those models.
+      const left = withoutUnofferedModels(policy.stepOverrides, names);
       if (!isDeepStrictEqual(left.overrides, choice.stepOverrides)) return refused();
       if (!names.has(choice.defaultModel) || Object.values(choice.stepOverrides).some((setting) => [setting?.model, setting?.fallbackModel].some((model) => model !== undefined && !names.has(agentModelName(model) ?? "")))) return refused();
-      const viewed = { ...row, stepOverrides: left.overrides } as typeof row;
+      const viewed = policyViewRow(input.companyId, policy, pinsWithoutUnofferedModels(policy.pins, names).pins);
       const service = createModelSelection({ companyId: input.companyId, store: { get: async () => viewed, put: async () => { throw new Error("read only"); }, transact: async () => { throw new Error("read only"); } },
         audit: { stage: () => [], record: async () => undefined }, approvers: { requirement: async () => { throw new Error("read only"); }, verify: async () => { throw new Error("read only"); } },
         now: input.now, capApplies: () => false, prices: { find: () => undefined, findCap: () => undefined }, usable: { unusable: async () => new Set<string>(), markUnusable: async () => undefined },
@@ -101,8 +104,9 @@ export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentSt
     const { choice, offered, validatedAt, expiresAt } = parsed.data;
     const now = input.now();
     const names = new Set(offered.models.map((model) => model.model));
-    const left = withoutUnofferedModels(row["stepOverrides"], names);
-    if (row["revision"] !== choice.revision || !isDeepStrictEqual(left.overrides, choice.stepOverrides) || row["reviewDefault"] !== choice.reviewDefault
+    const policy = await readModelSelectionPolicy(input.store, input.companyId);
+    const left = withoutUnofferedModels(policy.stepOverrides, names);
+    if (policy.revision !== choice.revision || !isDeepStrictEqual(left.overrides, choice.stepOverrides)
       || !names.has(choice.defaultModel) || Object.values(choice.stepOverrides).some((setting) => [setting?.model, setting?.fallbackModel].some((model) => model !== undefined && !names.has(agentModelName(model) ?? "")))) return refused();
     if (expiresAt <= now && expiresAt > validatedAt && expiresAt - validatedAt <= VALIDATION_TTL_MS) {
       input.log({ component: "dispatcher", event: "core_engine.model_choice_expired" });

@@ -85,7 +85,7 @@ export async function routeCompanyLearningModel(ctx: CompanyLearningModelContext
   };
   // Only the Claude models Code can price are offered here: the learning route is the company's own Anthropic account, and the per-call cap is priced from the catalog.
   const readOffered = async (): Promise<OfferedEngineModelList> => {
-    try { const all = await offeredEngineModelList(ctx.wiring.offered, company); return { ids: all.ids.filter(isLearnableModel), names: all.names }; } catch { throw agentXError("RUNTIME_UNAVAILABLE", LEARNING_MODEL_LIST_UNAVAILABLE); }
+    try { const all = await offeredEngineModelList(ctx.wiring.offered, company); return { ids: all.ids.filter(isLearnableModel), names: all.names, onOwnKey: all.onOwnKey }; } catch { throw agentXError("RUNTIME_UNAVAILABLE", LEARNING_MODEL_LIST_UNAVAILABLE); }
   };
   const installModel = (): string | undefined => {
     try { return ctx.wiring.installModel(); } catch { return undefined; }

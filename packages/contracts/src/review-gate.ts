@@ -47,7 +47,7 @@ export function reviewGateLine(gate: ReviewGate, model: ModelIdentifier): string
   const name = prettyModelName(model.modelId).slice(0, 60);
   const word = JOB_WORDS[gate.job];
   const subject = gate.job === "plan_check" ? "Plan check" : gate.job === "code_review" ? "Code review" : "Security review";
-  // Every rating in the list is still unmeasured (GATE_RATINGS_STATUS), so a model the list holds as "notes only" is, in the customer's words, also "not yet rated": one sentence for both until ratings are measured.
+  // Every rating is still the unmeasured stop-gap (source "stop-gap"), so a model the list holds as "notes only" is, in the customer's words, also "not yet rated": one sentence for both until ratings are measured.
   return `${subject} by ${name} (not yet rated for ${word}): ${gate.job === "plan_check" ? "points" : "findings"} shown as notes, not blocking. To make it block, choose a model rated for this job.`;
 }
 
