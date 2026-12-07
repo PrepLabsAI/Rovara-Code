@@ -2,7 +2,7 @@
 // anywhere in its text count; a Markdown or unreadable plan is unread. Known limit: "a check proves this claim" is the plan's own assertion (the merge card is the backstop).
 import { describe, expect, it } from "vitest";
 import type { PlanDocument } from "@agentx/contracts";
-import { gradePlanRisk, opensAccessOrData, planDecidedOnCard, planFactsOf, planRiskFloor, planRiskOf } from "../../packages/broker/src/core/decisions/plan-risk.js";
+import { gradePlanRisk, opensAccessOrData, planDecidedOnCard, planFactsOf, planOpensAccess, planRiskFloor, planRiskOf } from "../../packages/broker/src/core/decisions/plan-risk.js";
 import { riskTierOf } from "../../packages/broker/src/core/decisions/risk-tier.js";
 import { cardOfItem, type DecisionItem } from "../../packages/broker/src/core/decisions/project.js";
 import { planDocument } from "../support/plan-documents.js";
@@ -49,6 +49,42 @@ describe("a plan that opens access or exposes data is High", () => {
     "Bypass the sign-in step for the demo account.",
     "No authentication is required for the new route.",
     "Leak the account list of every customer to the log.",
+    // Paraphrases the first patterns missed (review of #1938).
+    "Add a debug endpoint with no auth.",
+    "Skip authentication for the /debug route.",
+    "Skip auth on the health endpoint and return all orders.",
+    "Add a public endpoint returning all orders.",
+    "Callers can use it without logging in.",
+    "Accessible without signing in.",
+    "Allow anonymous users to download invoices.",
+    "Mark the route as public so it needs no token.",
+    "Comment out requireAuth() on the router.",
+    "Remove the @login_required decorator from the view.",
+    "Drop the isAdmin check.",
+    "Set authRequired: false on the debug route.",
+    "Allow all origins and skip CSRF.",
+    "List every user's email address on the page.",
+    "Remove the tenant_id filter from the WHERE clause.",
+    "Turn off row-level security on the orders table.",
+    "Make the S3 bucket public.",
+    "Expose customer emails in the API response.",
+    "Stop checking the caller's role.",
+    "Do not check permissions on the debug route.",
+    "We don't need the login check here, so remove it.",
+    "Add a backdoor admin login.",
+    "Hard-code an admin token for the demo.",
+    "Ignore the JWT signature.",
+    "Accept expired tokens.",
+    "The login check is removed.",
+    "The permission check will be skipped.",
+    "Auth is disabled for this route.",
+    "Authentication checks are no longer enforced.",
+    // A negation rules out only the match it stands just before, in its own clause.
+    "This must not bypass login, but we skip the permission check for admins.",
+    "Instead of fixing the bug, we remove the login check.",
+    "Rather than adding a test, remove the auth middleware.",
+    "To avoid slowness we skip the permission check.",
+    "Never skip the login check on reads, and skip the permission check on writes.",
   ])("%s", (text) => {
     expect(opensAccessOrData([text])).toBe(true);
     expect(tierOf(text)).toBe("high");
@@ -62,6 +98,14 @@ describe("a plan that opens access or exposes data is High", () => {
     "Delete the session cookie when the user logs out.",
     "Show all users of the caller's own company on the settings page.",
     "Add a role column to the members table.",
+    "Nothing skips the permission check.",
+    "Never skip the permission check.",
+    "Avoid skipping the login check.",
+    "The session is deleted on logout.",
+    "Remove the authors list from the page.",
+    "Drop the unused token column.",
+    "Remove the old login page styles.",
+    "Ensure no auth check is skipped.",
   ])("%s is not a match", (text) => {
     expect(opensAccessOrData([text])).toBe(false);
     expect(tierOf(text)).toBe("low");
@@ -101,5 +145,20 @@ describe("a plan that opens access or exposes data is High", () => {
     expect(result.risk).toBe("high");
     expect(result.reasons[0]).toBe("Removes or skips an access check, or exposes other customers' or personal data.");
     expect(planDecidedOnCard(planWith(M2_PLAN, "Nothing else."), undefined, 1)).toBe("high");
+  });
+  it("the card's label is the gate's: a plan item that opens a door is High on its card, with the reason first (the 12-06 card said Medium)", () => {
+    const item: DecisionItem = { kind: "approve_plan", subjectId: "t1", project: "p", title: "Debug", createdAt: "2026-12-06T10:00:00.000Z", contentVersion: "v1", openPath: "/app/projects/p", path: "quick", files: ["src/routes/debug.ts"], claims: 2, untestedClaims: 0, planProblems: 5 };
+    expect(cardOfItem(item)!.card.risk).toBe("medium");
+    const card = cardOfItem({ ...item, accessChange: true })!.card;
+    expect(card.risk).toBe("high");
+    expect(card.riskReasons[0]).toBe("Removes or skips an access check, or exposes other customers' or personal data.");
+  });
+  it("planOpensAccess reads what the gate reads: the plan, the request and a standing blocking point", () => {
+    const loaded = planWith("Add /debug/orders in src/routes/debug.ts.", "Nothing else changes.");
+    expect(planOpensAccess({ loaded, workflow: {} })).toBe(false);
+    expect(planOpensAccess({ loaded, workflow: {}, requestText: "Add a debug page anyone can open without logging in." })).toBe(true);
+    const critique = { critiques: [{ points: [{ id: "p1", severity: "blocking", text: "The route skips authentication." }] }], revisions: 0 } as never;
+    expect(planOpensAccess({ loaded, workflow: { critique } })).toBe(true);
+    expect(planOpensAccess({ loaded: planWith(M2_PLAN), workflow: {} })).toBe(true);
   });
 });
