@@ -53,11 +53,12 @@ const unavailable = (): LinearWebhookAnswer => ({ status: 503, body: errorBody({
 
 const Id = z.string().regex(/^[A-Za-z0-9-]{1,100}$/);
 const Envelope = z.object({ type: z.string().max(64), action: z.string().max(64), organizationId: Id, webhookTimestamp: z.number().int().positive() }).passthrough();
-const IssueTeam = z.object({ data: z.object({ teamId: Id.optional(), team: z.object({ id: Id.optional() }).passthrough().optional() }).passthrough() }).passthrough();
+// Linear's webhook schema declares `IssueWebhookPayload.team` and `AgentSessionWebhookPayload.issue` nullable, and sends them as an explicit JSON null: `.nullish()` so a null reads as absent.
+const IssueTeam = z.object({ data: z.object({ teamId: Id.nullish(), team: z.object({ id: Id.nullish() }).passthrough().nullish() }).passthrough() }).passthrough();
 /** An AgentSessionEvent names its issue inside `agentSession` (Linear's `AgentSessionEventWebhookPayload`), not under `data`. */
-const SessionTeam = z.object({ agentSession: z.object({ issue: z.object({ teamId: Id.optional(), team: z.object({ id: Id.optional() }).passthrough().optional() }).passthrough().optional() }).passthrough() }).passthrough();
-const SessionClient = z.object({ oauthClientId: z.string().max(128).optional() }).passthrough();
-const Revoked = z.object({ oauthClientId: z.string().max(128).optional() }).passthrough();
+const SessionTeam = z.object({ agentSession: z.object({ issue: z.object({ teamId: Id.nullish(), team: z.object({ id: Id.nullish() }).passthrough().nullish() }).passthrough().nullish() }).passthrough() }).passthrough();
+const SessionClient = z.object({ oauthClientId: z.string().max(128).nullish() }).passthrough();
+const Revoked = z.object({ oauthClientId: z.string().max(128).nullish() }).passthrough();
 
 /** An issue created or updated, or an agent session started or prompted: the only events that ring the doorbell. */
 const isBell = (type: string, action: string): type is LinearProjectEvent["type"] =>
@@ -66,10 +67,10 @@ const isBell = (type: string, action: string): type is LinearProjectEvent["type"
 function teamOf(body: unknown, type: LinearProjectEvent["type"]): string | undefined {
   if (type === "AgentSessionEvent") {
     const session = SessionTeam.safeParse(body);
-    return session.success ? session.data.agentSession.issue?.teamId ?? session.data.agentSession.issue?.team?.id : undefined;
+    return session.success ? session.data.agentSession.issue?.teamId ?? session.data.agentSession.issue?.team?.id ?? undefined : undefined;
   }
   const parsed = IssueTeam.safeParse(body);
-  return parsed.success ? parsed.data.data.teamId ?? parsed.data.data.team?.id : undefined;
+  return parsed.success ? parsed.data.data.teamId ?? parsed.data.data.team?.id ?? undefined : undefined;
 }
 
 /** A webhook type or action is logged only when it has the shape of a name (the body is signed, but nothing else from it should reach a log). */
@@ -87,7 +88,7 @@ function ringingType(wiring: LinearWebhookWiring, input: { companyId: string; ty
     return undefined;
   }
   const client = type === "AgentSessionEvent" ? SessionClient.safeParse(input.body) : undefined;
-  if (client?.success === true && client.data.oauthClientId !== undefined && client.data.oauthClientId !== input.clientId) {
+  if (client?.success === true && client.data.oauthClientId != null && client.data.oauthClientId !== input.clientId) {
     wiring.log({ companyId, event: "linear.webhook_ignored", type, action, reason: "other_app" });
     return undefined;
   }
@@ -137,7 +138,7 @@ export async function handleLinearAppWebhook(wiring: LinearWebhookWiring, input:
     if (type === "OAuthApp" && action === "revoked") {
       const revoked = Revoked.safeParse(parsedBody);
       // A revoke naming another app's client is not this app's.
-      if (revoked.success && revoked.data.oauthClientId !== undefined && revoked.data.oauthClientId !== app.clientId) return OK;
+      if (revoked.success && revoked.data.oauthClientId != null && revoked.data.oauthClientId !== app.clientId) return OK;
       await wiring.connections.markRevoked(envelope.data.organizationId);
       return OK;
     }

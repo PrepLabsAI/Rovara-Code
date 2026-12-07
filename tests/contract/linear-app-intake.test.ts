@@ -835,6 +835,66 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(said(w)).toEqual([["response", AGENT_FOLLOW_UPS]]);
   });
 
+  /** The AgentSessionEvent as Linear really sends it: every field its webhook schema declares nullable that is empty arrives as an explicit JSON null (`agentActivity`, `agentSession.issueId`, `.summary`, `.sourceMetadata`, `.commentId`, `.comment`, `.endedAt`, `.url`, `guidance`, `previousComments`). */
+  const realCreated = (issueId: string) => ({
+    type: "AgentSessionEvent", action: "created", organizationId: WORKSPACE_A.id, webhookTimestamp: T, webhookId: "wh-null-1", appUserId: ROVARA, oauthClientId: LINEAR_APP.clientId, createdAt: iso(0),
+    agentActivity: null, guidance: null, previousComments: null, promptContext: "<issue>x</issue>",
+    agentSession: {
+      id: SESSION, appUserId: ROVARA, organizationId: WORKSPACE_A.id, status: "pending", type: "commentThread", createdAt: iso(0), updatedAt: iso(0), archivedAt: null, endedAt: null, startedAt: null, url: null,
+      summary: null, sourceMetadata: null, commentId: null, comment: null, sourceCommentId: null, creatorId: "user-maya", creator: { id: "user-maya", name: "Maya" },
+      issueId: null, issue: { id: issueId, identifier: "ENG-60", teamId: "team-a-eng", team: { id: "team-a-eng", key: "ENG", name: "Engineering" }, title: "t", url: "https://linear.app/x", description: null },
+    },
+  });
+
+  it("S-10 created with Linear's explicit nulls (agentActivity, issueId, summary, sourceMetadata, commentId...) is not dropped: acknowledged, rung, and a started task said", async () => {
+    const w = await world();
+    const id = w.issue("ENG-60", { delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000)] });
+    expect(await w.appHook(realCreated(id))).toEqual(OK);
+    expect(skipped(w)).toEqual([]);
+    expect(w.intake.started).toHaveLength(1);
+    expect(said(w)).toEqual([["thought", AGENT_LOOKING], ["response", STARTED_SAID]]);
+  });
+
+  it("S-10b created whose `issue.team` is null (its `teamId` still names the team) is routed and rung like any other; an `issue` that is null cannot be routed by team and is ignored by name, not parsed into a failure", async () => {
+    const w = await world();
+    const id = w.issue("ENG-61", { delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000)] });
+    const body = realCreated(id);
+    body.agentSession.issue = { ...body.agentSession.issue, team: null } as never;
+    expect(await w.appHook(body)).toEqual(OK);
+    expect(w.intake.started).toHaveLength(1);
+    const noIssue = { ...realCreated(id), webhookId: "wh-null-2", agentSession: { ...realCreated(id).agentSession, issue: null } };
+    expect(await w.appHook(noIssue)).toEqual(OK);
+    expect(w.logs).toContainEqual({ companyId: A, event: "linear.webhook_ignored", type: "AgentSessionEvent", action: "created", reason: "no_team" });
+    expect(w.intake.started).toHaveLength(1);
+  });
+
+  it("S-10b2 an Issue event whose `team` is null (Linear declares it nullable) is routed by its `teamId`", async () => {
+    const w = await world();
+    const id = w.issue("ENG-62", { delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000)] });
+    expect(await w.ring(id, { data: { id, teamId: "team-a-eng", team: null } })).toEqual(OK);
+    expect(w.intake.started).toHaveLength(1);
+  });
+
+  it("S-10c prompted with `agentActivity.signal: null` (a plain message) reaches the prompt delivery: read back, delivered, and taken in a thought", async () => {
+    const w = await world();
+    recorded(w, ID1, { author: "user-maya", body: "Also cover the 404 case." });
+    const body = { ...realCreated("issue-none"), action: "prompted", webhookId: "wh-null-p", agentActivity: { id: ID1, agentSessionId: SESSION, content: { type: "prompt", body: "x" }, signal: null, signalMetadata: null, sourceCommentId: null, archivedAt: null, user: { id: "user-maya" } } };
+    expect(await w.appHook(body)).toEqual(OK);
+    expect(skipped(w)).toEqual([]);
+    expect(w.intake.prompts.map((entry) => [entry.input.activityId, entry.input.stop])).toEqual([[ID1, false]]);
+    expect(said(w)).toEqual([["thought", AGENT_PROMPT_HAVE]]);
+  });
+
+  it("S-10d a body that does not name a session is skipped as no_session and the log names the PLACES that failed (paths and codes), never a value from the body", async () => {
+    const w = await world();
+    const body = { ...realCreated("issue-none"), webhookId: "wh-null-3", agentSession: { id: "has spaces SECRET-VALUE", issue: { teamId: "team-a-eng" } } };
+    expect(await w.appHook(body)).toEqual(OK);
+    const line = w.logs.find((entry) => entry.event === "linear.intake_skipped");
+    expect(line).toMatchObject({ reason: "no_session", paths: ["agentSession.id:invalid_format", "agentSession.issue.id:invalid_type"] });
+    expect(JSON.stringify(w.logs)).not.toContain("SECRET-VALUE");
+    expect(w.intake.started).toEqual([]);
+  });
+
   it("S-9 an agent event for another app's OAuth client is not Rovara's: ignored, by name", async () => {
     const w = await world();
     const id = w.issue("ENG-46", { delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000)] });
