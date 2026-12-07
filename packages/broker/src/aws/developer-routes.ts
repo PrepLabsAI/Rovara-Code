@@ -43,7 +43,7 @@ import type { KnowledgeSwitchApi } from "../core-host/knowledge-switch-api.js";
 import { isCompanyMemberPath, routeCompanyMembers, type CompanyMemberActions, type CompanyMemberRouteContext } from "./company-member-routes.js";
 import { isSlackInstallPath, routeSlackInstall, type SlackInstallWiring } from "./slack-company-install.js";
 import { isSlackChannelLinkPath, isSlackProjectBindingPath, routeSlackChannelLink, routeSlackProjectBinding, type SlackChannelWiring } from "./slack-channel-link.js";
-import { isCompanyEngineModelPath, routeCompanyEngineModel, type CompanyEngineModelWiring } from "./company-engine-model-routes.js"; import { isCompanyLearningModelPath, routeCompanyLearningModel, type CompanyLearningModelWiring } from "./company-learning-model-routes.js"; import { isCompanyEgressPath, routeCompanyEgress, type CompanyEgressWiring } from "./company-egress-routes.js"; import { companyRecordName, isCompanyDetailsPath, routeCompanyDetails, type CompanyRename } from "./company-details-routes.js";
+import { isCompanyEngineModelPath, routeCompanyEngineModel, type CompanyEngineModelWiring } from "./company-engine-model-routes.js"; import { isCompanyTestModelPath, routeCompanyTestModel, type CompanyTestModelWiring } from "./company-test-model-routes.js"; import { isCompanyLearningModelPath, routeCompanyLearningModel, type CompanyLearningModelWiring } from "./company-learning-model-routes.js"; import { isCompanyEgressPath, routeCompanyEgress, type CompanyEgressWiring } from "./company-egress-routes.js"; import { companyRecordName, isCompanyDetailsPath, routeCompanyDetails, type CompanyRename } from "./company-details-routes.js";
 import { AgentXNameSchema, AgentXError, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, type OrgRole, scopesOf, AGENTX_CLI_CLIENT_ID, PEOPLE_CHANGE_CLIENTS_MESSAGE, CreateClientProjectRequestSchema, CreateClientProjectsRequestSchema, BulkCreateClientProjectsRequestSchema, RepositoryChoicesQuerySchema, type CreateClientProjectsRequest, type BulkCreateClientProjectsRequest, type BulkCreateClientProjectsResponse, type ClientRepositoryChoicesResponse, type CreateClientProjectRequest, type ClientRepositoriesResponse, type ClientProjectMemberChangeResponse, type ClientProjectMembersResponse, type ClientProjectResponse, type ClientScope, CHANNEL_MEMBERS_MAX_CHANNELS, DEVELOPER_TOKEN_AUDIENCE, DEVELOPER_WORKSPACES_PER_PROJECT, WORKSPACE_PROJECT_INDEX, WorkspaceInstanceSchema, agentXError, developerTaskPolicy, workspaceProjectIndexValue, workspaceRecordFields, type OrgId, type ChannelByNameRequest, type ChannelByNameResponse, type ChannelInfoRequest, type ChannelInfoResponse, type ChannelMembersRequest, type ChannelMembersResponse, type DeveloperProjectsResponse, type DeveloperSignInMethod, type DeveloperTaskPolicy, type DeveloperWorkspace, type DeveloperWorkspacesResponse, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, SetMyNameBodySchema, type SetDisplayNameRequest, type SetDisplayNameResponse, type SetMyNameResponse, type SlackAuthCheckResponse, type SlackChannelBinding, type SlackUserByEmailRequest, type SlackUserByEmailResponse, type TaskPersonProofRequest, type TaskPersonProofResponse, type TaskChannelPeopleRequest, type TaskChannelPeopleResponse, type TaskPeopleDisplayReadRequest, type TaskPeopleDisplayReadResponse, SLACK_CHANNEL, channelBindingSortPrefix, ActorRefSchema, COMPANY_AUDIT_RECORDS_PATH, COMPANY_EVENTS_PATH, AccessCheckRequestSchema, AccessCheckResponseSchema, SignInClientIdSchema, SignInClientRecordSchema, signInClientKey, type AccessCheckResponse, type SignInClientRecord } from "@agentx/contracts";
 import { CHANNEL_LINK_PAGE, createChannelLinkWeb } from "./channel-link-web.js";
 import { safeResponse, type WebResponse } from "./web-session.js";
@@ -176,7 +176,7 @@ export interface DeveloperApiConfiguration {
   /** L2-4: the company's hosted intake (the first team pick seeds the ticket updates); its waiting-ticket routes are the core's (core-host/intake-routes.ts). Set only where a core is wired and Linear is wired. */
   coreIntake?: HostedIntake;
   /** Guided onboarding PR 14 (DEC 254n item 1): the company engine model route (company-engine-model-routes.ts). Absent (no model gateway, or no company layer): the route is unknown. */
-  companyEngineModel?: CompanyEngineModelWiring; companyLearningModel?: CompanyLearningModelWiring; companyEgress?: CompanyEgressWiring; /** #1613 (company-details-routes.ts): the company rename, through the sign-in Lambda. */ companyRename?: CompanyRename; // L4-EGR (company-egress-routes.ts): Rovara's outbound addresses; absent (or no company layer): the route is unknown. Kept on this line so the forwarding sites below do not move.
+  companyEngineModel?: CompanyEngineModelWiring; /** "Test this model" (company-test-model-routes.ts); absent: the route is unknown. */ companyTestModel?: CompanyTestModelWiring; companyLearningModel?: CompanyLearningModelWiring; companyEgress?: CompanyEgressWiring; /** #1613 (company-details-routes.ts): the company rename, through the sign-in Lambda. */ companyRename?: CompanyRename; // L4-EGR (company-egress-routes.ts): Rovara's outbound addresses; absent (or no company layer): the route is unknown. Kept on this line so the forwarding sites below do not move.
   /*
    * DEC 254zzz81: spec 065's `clientRoutes` switch was here. It is gone: the `/v1/dev/client/*` routes are always on, and each one checks the client's token, its route scope and the
    * person's live company and role (routeClientRequest). Five lines, as the switch's were, so the line-keyed company inventory sites below do not move.
@@ -2729,6 +2729,18 @@ async function companyEngineModelRoute(deps: DeveloperRouteDependencies, request
   return routeCompanyEngineModel({ documentClient: deps.documentClient, tableName: deps.tableName, signInTableName: deps.developer.signInTableName, now: deps.now, wiring }, caller, companyId, request);
 }
 
+/** "Test this model" (model system slice 6): unknown without the company layer or the wiring; full access only (the route table's row), checked while authenticating, before any membership is read. */
+async function companyTestModelRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+  const wiring = deps.developer.companyTestModel;
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
+  const route = devRouteOf(request.method, url.pathname);
+  if (route === undefined) throw routeNotServed("not found");
+  const caller = await authenticateCaller(deps, request.headers.authorization, route);
+  const companyId = await resolveCompany(deps.companies, caller.developerId);
+  if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
+  return routeCompanyTestModel({ documentClient: deps.documentClient, tableName: deps.tableName, signInTableName: deps.developer.signInTableName, now: deps.now, wiring }, caller, companyId, request);
+}
+
 const MACHINE_SIZE_ON_THE_PAGE = "Changing the machine size needs the Rovara web page";
 const MACHINE_SIZE_ROLE_REQUIRED = "Only a company owner or admin, or this project's administrator, may choose a machine size";
 export function requireMachineSizePage(caller: DeveloperCaller): void {
@@ -2962,6 +2974,7 @@ function routeReviewRequest(deps: DeveloperRouteDependencies, request: AdaptedHt
 /** The company's own settings and details: its engine and learning models, #1613's details and rename, and Rovara's outbound addresses. */
 function routeCompanyOwnPath(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
   if (isCompanyEngineModelPath(url.pathname)) return companyEngineModelRoute(deps, request, url);
+  if (isCompanyTestModelPath(url.pathname)) return companyTestModelRoute(deps, request, url);
   if (isCompanyLearningModelPath(url.pathname)) return companyLearningModelRoute(deps, request, url);
   if (isCompanyDetailsPath(url.pathname)) return companyDetailsRoute(deps, request, url);
   if (isCompanyEgressPath(url.pathname)) return companyEgressRoute(deps, request, url);

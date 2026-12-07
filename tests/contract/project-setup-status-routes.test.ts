@@ -606,9 +606,12 @@ describe("what did not change", () => {
     // Model system slice 3 (rule D): the company record's read, Preview and Save rows (core host's, forwarded) are additive, full access only; removing exactly those rows gives back the pins below.
     const modelPolicyRows = ["GET /v1/dev/company/model-policy full", "GET /v1/dev/company/model-policy/preview full", "PUT /v1/dev/company/model-policy full"];
     expect(rows.filter((row) => modelPolicyRows.includes(row))).toEqual(modelPolicyRows);
-    const withPreview = rows.filter((row) => !modelPolicyRows.includes(row) && !slackLinkRows.includes(row) && !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && !environmentRows.includes(row) && !secretsRows.includes(row) && !addressRows.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
+    // Model system slice 6 (rule D): the one "Test this model" row is additive, full access only; removing exactly it gives back the pins below.
+    const testModelRow = "POST /v1/dev/company/test-model full";
+    expect(rows.filter((row) => row === testModelRow)).toEqual([testModelRow]);
+    const withPreview = rows.filter((row) => row !== testModelRow && !modelPolicyRows.includes(row) && !slackLinkRows.includes(row) && !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && !environmentRows.includes(row) && !secretsRows.includes(row) && !addressRows.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
     const existing = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(existing).toHaveLength(DEV_ROUTES.length - 54);
+    expect(existing).toHaveLength(DEV_ROUTES.length - 55);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(rows.filter((row) => movedIntake.includes(row))).toEqual([]);

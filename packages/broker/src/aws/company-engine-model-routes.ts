@@ -19,11 +19,10 @@ import { change, companyEventStep } from "../events/company-events.js";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import type { z } from "zod";
 import { routeNotServed, CompanyEngineModelBodySchema, agentModelIdentity, agentModelName, agentXError, companyLog, legacyEngineModelKey, OrgIdSchema, type CompanyEngineModelView, type ModelPins, type OrgId } from "@agentx/contracts";
-import { retiredModelWords } from "@preplabsai/rovara-gateway-client/retired-models";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
-import { displayNamesOf, engineModelOf, engineModelPins, offeredEngineModelList, type EngineModelOfferedReader, type OfferedEngineModelList } from "../core-host/company-engine-model.js";
+import { displayNamesOf, engineModelOf, engineModelPins, offeredEngineModelList, retiredWordsFor, type EngineModelOfferedReader, type OfferedEngineModelList } from "../core-host/company-engine-model.js";
 import { installDefaultJobs, migrateRecord } from "../core/model-selection/migration.js";
 import { policyRow, readModelSelectionPolicy, type ModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { roleMay } from "../developer/role-may.js";
@@ -82,7 +81,7 @@ const viewOf = (own: string | undefined, install: string | undefined, list: Offe
   const model = own ?? (replaced ? offered[0]! : install) ?? null;
   const preselect = model !== null && offered.includes(model) ? model : offered[0]!;
   // A saved model its maker has retired and the gateway no longer offers: say what happened and what to switch to (never a bare "not offered").
-  const note = own !== undefined && !offered.includes(own) ? retiredModelWords(own, Date.now()) : undefined;
+  const note = own !== undefined && !offered.includes(own) ? retiredWordsFor(list, own) : undefined;
   return { model, source: own === undefined ? "install" : "company", ...(replaced ? { defaultNotOffered: install } : {}), ...(note === undefined ? {} : { modelNote: note }), offered, preselect, displayNames: displayNamesOf([model, replaced ? install : undefined, ...offered, preselect], list.names) };
 };
 

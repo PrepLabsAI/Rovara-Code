@@ -16,21 +16,26 @@
 // RETIRING: a provider's own lifecycle word for a model it still serves but is phasing out (Bedrock's LEGACY). Such a model goes through the same gates and stays offered while the provider
 // lists it, but it is never a new default: the live view places it after every other model (model-catalog-view.ts) and the first name of a list is what a default falls back to.
 //
-// One record list per provider (`rovara` is Rovara's own Bedrock account, `openai` and `anthropic` are the providers' lists read with Rovara's own discovery key). OpenRouter keeps
-// its own live list (openrouter-catalog.ts); it is not repeated here.
+// LIFECYCLE DATES are data, never typed lists: a provider's own list gives them where it has them (Bedrock `modelLifecycle` legacy and end-of-life times, OpenRouter's `expiration_date`),
+// else an operator enters one dated retirement from the vendor's page (`retirement`, one audited row). A model whose list stops showing it for two runs in a row is treated as retiring now.
+// `retirementOf` reads them all as one fact; a model past its date is `retired` and never offered.
+//
+// One record list per provider (`rovara` is Rovara's own Bedrock account, `openai` and `anthropic` are the providers' lists read with Rovara's own discovery key, `openrouter` holds only the
+// OpenRouter models Rovara has decided to try: one in use, or the same model as one another source offers; OpenRouter keeps its full live list as its own item, openrouter-catalog.ts).
+// A provider with no Rovara key is skipped and reported as such (model-catalog-daily.ts); its catalog stays as the last run left it.
 import { record, whole } from "./model-gateway-token.js";
 import { MODEL_DISPLAY_NAME_MAX, gatewayDisplayName } from "./model-display-name.js";
 
-export const CATALOG_SOURCES = ["rovara", "openai", "anthropic"] as const;
+export const CATALOG_SOURCES = ["rovara", "openai", "anthropic", "openrouter"] as const;
 export type CatalogSource = typeof CATALOG_SOURCES[number];
 export const isCatalogSource = (value: unknown): value is CatalogSource => (CATALOG_SOURCES as readonly unknown[]).includes(value);
-/** The sources an operator may hide a model on: the catalog's three and OpenRouter's live list. */
-export const HIDE_SOURCES = [...CATALOG_SOURCES, "openrouter"] as const;
+/** The sources an operator may hide a model on: every catalog source (OpenRouter's whole live list is hideable by id too). */
+export const HIDE_SOURCES = CATALOG_SOURCES;
 export type HideSource = typeof HIDE_SOURCES[number];
 export const isHideSource = (value: unknown): value is HideSource => (HIDE_SOURCES as readonly unknown[]).includes(value);
 
 export const CATALOG_STATES = ["discovered", "priced", "tool_verified", "offered"] as const;
-export type CatalogState = typeof CATALOG_STATES[number] | "hidden" | "failed";
+export type CatalogState = typeof CATALOG_STATES[number] | "hidden" | "failed" | "retired";
 
 /** The most models one provider's catalog holds (Bedrock lists a few hundred; OpenAI about a hundred and fifty after the family filter). */
 export const CATALOG_MODELS_MAX = 1024;
@@ -61,30 +66,33 @@ export interface CatalogModel {
   retiring?: true;
   /** The provider's own word for who makes the model (Bedrock `providerName`; the key providers' own name), as its list gives it. Absent: the list gave none. */
   maker?: string;
-  /** When the provider says the model turns legacy (`legacyTime`) and when it ends (`endOfLifeTime`), in ms. Absent: the list gave none. */
-  legacyAt?: number; endOfLifeAt?: number;
+  /** The day (ms, UTC) the provider moved the model to legacy, when its list says so (Bedrock `legacyTime`). */
+  legacyAt?: number;
+  /** The first moment (ms, UTC) the provider no longer serves the model, when its list says so (Bedrock `endOfLifeTime`, OpenRouter `expiration_date`). */
+  endOfLifeAt?: number;
+  /** A dated retirement an operator entered from the vendor's own page, for a provider whose list gives no date. The provider's own date wins when both exist. */
+  retirement?: OperatorRetirement;
+  /** In how many runs in a row a successful list did not show the model (absent: it is listed). Two or more: treated as retiring now. */
+  goneRuns?: number;
   discoveredAt: number; seenAt: number;
   /** Set when the latest list no longer shows the model. A discovered model that is gone is no longer offered; a seed stays. */
   goneAt?: number;
   price?: CatalogPrice | undefined;
   probe?: CatalogProbe | undefined;
 }
+/** An operator's dated retirement: the day, the provider's own named replacement and the page it came from (an address, for the audit), with who entered it. */
+export interface OperatorRetirement { on: number; replacement?: string; page: string; actor: string; at: number }
 export interface CatalogSnapshot { version: number; source: CatalogSource; savedAt: number; models: CatalogModel[] }
 
 /** The provider's model as discovery reports it, before any state. */
 export interface DiscoveredModel {
   name: string; id: string; version: string; /** The provider lists it as retiring (Bedrock LEGACY). */ retiring?: true; /** The provider's own name for it, already checked (see `discoveredDisplayName`); absent: the id is prettified. */ displayName?: string;
-  /** The provider's own maker word, and its lifecycle dates (ms), when the list gives them. */
+  /** The provider's own maker word, and its lifecycle dates (ms, UTC), when the list gives them. */
   maker?: string; legacyAt?: number; endOfLifeAt?: number;
 }
 
 /** The maker word as a list gives it, or undefined when it is not a usable one (empty, control characters, too long). */
 export const makerOf = (value: unknown): string | undefined => (typeof value === "string" && text(value.trim(), 64) ? value.trim() : undefined);
-/** A lifecycle time as a list gives it (an ISO date string or a number of milliseconds), in ms; undefined when it is neither. */
-export function lifecycleTime(value: unknown): number | undefined {
-  const ms = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : Number.NaN;
-  return Number.isSafeInteger(ms) && ms > 0 ? ms : undefined;
-}
 
 /** The display name stored for a discovered model: the provider's own name when it is a usable one, else the prettified id. */
 export const discoveredDisplayName = (id: string, providerName: unknown): string => gatewayDisplayName(id, typeof providerName === "string" ? providerName : undefined);
@@ -97,19 +105,26 @@ export function validCatalogPrice(value: unknown): value is CatalogPrice {
   const p = record(value);
   return p !== undefined && micros(p.inputMicrosPerMTok) && micros(p.outputMicrosPerMTok) && (p.origin === "litellm" || p.origin === "aws" || p.origin === "override") && whole(p.fetchedAt) && whole(p.pricedAt);
 }
+const URL_TEXT = /^https:\/\/[A-Za-z0-9.-]{1,200}\/[\u0021-\u007e]{0,300}$/u;
+export function validOperatorRetirement(value: unknown): value is OperatorRetirement {
+  const r = record(value);
+  return r !== undefined && whole(r.on) && (r.replacement === undefined || (typeof r.replacement === "string" && NAME.test(r.replacement))) && typeof r.page === "string" && URL_TEXT.test(r.page) && typeof r.actor === "string" && r.actor.length >= 1 && r.actor.length <= 300 && whole(r.at);
+}
 export function validCatalogProbe(value: unknown): value is CatalogProbe {
   const p = record(value);
   return p !== undefined && text(p.version, 256) && whole(p.at) && typeof p.passed === "boolean" && (p.by === "auto" || p.by === "operator" || p.by === "manual")
     && (p.reason === undefined || (PROBE_REASONS as readonly unknown[]).includes(p.reason)) && whole(p.inputTokens) && whole(p.outputTokens) && whole(p.costMicros)
     && (p.reasoning === "none" || p.reasoning === "text" || p.reasoning === "redacted");
 }
-/** The optional maker and lifecycle dates of a catalog record. */
-const validLifecycleFacts = (m: Record<string, unknown>): boolean => (m.maker === undefined || text(m.maker, 64)) && (m.legacyAt === undefined || whole(m.legacyAt)) && (m.endOfLifeAt === undefined || whole(m.endOfLifeAt));
+/** The optional lifecycle fields of a model (all absent for one the provider says nothing about), and its maker word. */
+function validLifecycle(m: Record<string, unknown>): boolean {
+  return (m.maker === undefined || text(m.maker, 64)) && (m.retiring === undefined || m.retiring === true) && (m.legacyAt === undefined || whole(m.legacyAt)) && (m.endOfLifeAt === undefined || whole(m.endOfLifeAt))
+    && (m.retirement === undefined || validOperatorRetirement(m.retirement)) && (m.goneRuns === undefined || whole(m.goneRuns)) && (m.goneAt === undefined || whole(m.goneAt));
+}
 export function validCatalogModel(value: unknown): value is CatalogModel {
   const m = record(value);
-  return m !== undefined && typeof m.name === "string" && NAME.test(m.name) && text(m.id, 256) && text(m.version, 256) && (m.displayName === undefined || text(m.displayName, MODEL_DISPLAY_NAME_MAX)) && (m.origin === "seed" || m.origin === "discovered") && (m.retiring === undefined || m.retiring === true)
-    && validLifecycleFacts(m)
-    && whole(m.discoveredAt) && whole(m.seenAt) && (m.goneAt === undefined || whole(m.goneAt)) && (m.price === undefined || validCatalogPrice(m.price)) && (m.probe === undefined || validCatalogProbe(m.probe));
+  return m !== undefined && typeof m.name === "string" && NAME.test(m.name) && text(m.id, 256) && text(m.version, 256) && (m.displayName === undefined || text(m.displayName, MODEL_DISPLAY_NAME_MAX)) && (m.origin === "seed" || m.origin === "discovered")
+    && validLifecycle(m) && whole(m.discoveredAt) && whole(m.seenAt) && (m.price === undefined || validCatalogPrice(m.price)) && (m.probe === undefined || validCatalogProbe(m.probe));
 }
 export function validCatalogSnapshot(value: unknown): value is CatalogSnapshot {
   const s = record(value);
@@ -123,13 +138,48 @@ export const toolVerified = (model: CatalogModel): boolean => model.probe?.passe
 /** Whether the model's probe for its current version ran and did not pass. */
 export const probeFailed = (model: CatalogModel): boolean => model.probe !== undefined && !model.probe.passed && model.probe.version === model.version;
 
+/** A model a successful list stopped showing this many runs in a row is treated as retiring now. */
+export const VANISHED_RUNS = 2;
+const DAY_MS = 86_400_000;
+/** One retirement as a fact: the first moment the provider no longer serves the model (`on`, ms UTC; absent for a model that is retiring with no date), where it came from, and the replacement a provider or operator named. */
+export interface Retirement { on?: number; source: "provider" | "operator" | "vanished" | "legacy"; replacement?: string }
 /**
- * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). No price: never offered; a probe that failed for the current
+ * Whether and when the model is retiring, from data only: the provider's own end-of-life date first, then an operator's dated row from the vendor's page, then the provider's legacy word (no date), then a
+ * list that stopped showing it for VANISHED_RUNS runs (treated as retiring now). Undefined: not retiring.
+ */
+export function retirementOf(model: CatalogModel): Retirement | undefined {
+  if (model.endOfLifeAt !== undefined) return { on: model.endOfLifeAt, source: "provider", ...(model.retirement?.replacement === undefined ? {} : { replacement: model.retirement.replacement }) };
+  if (model.retirement !== undefined) return { on: model.retirement.on, source: "operator", ...(model.retirement.replacement === undefined ? {} : { replacement: model.retirement.replacement }) };
+  if (model.retiring === true) return { source: "legacy" };
+  if (model.goneAt !== undefined && (model.goneRuns ?? 0) >= VANISHED_RUNS) return { source: "vanished" };
+  return undefined;
+}
+/** Whether the model is retiring in any way (dated or not): offered while the provider serves it, but never a new default. */
+export const isRetiring = (model: CatalogModel): boolean => retirementOf(model) !== undefined;
+/** Whether the provider no longer serves the model at `now` (its dated retirement has passed). */
+export function shutDown(model: CatalogModel, now: number): boolean { const on = retirementOf(model)?.on; return on !== undefined && now >= on; }
+/** The models with the operator's dated retirements applied (`<source>/<name>` keys): an entry sets `retirement`, no entry takes a stale one off. The provider's own dates are never touched. */
+export function withRetirements(source: CatalogSource, models: readonly CatalogModel[], entries: Readonly<Record<string, OperatorRetirement>>): CatalogModel[] {
+  return models.map((m) => {
+    const entry = entries[`${source}/${m.name}`];
+    if (entry === undefined) { if (m.retirement === undefined) return m; const { retirement: _gone, ...rest } = m; return rest; } // eslint-disable-line @typescript-eslint/no-unused-vars -- dropped on purpose
+    return { ...m, retirement: entry };
+  });
+}
+/** `YYYY-MM-DD` of a retirement moment (UTC). */
+export const retirementDay = (on: number): string => new Date(on).toISOString().slice(0, 10);
+/** Days from `now` to the retirement, rounded up (0 on and after the day). */
+export const daysUntil = (on: number, now: number): number => Math.max(0, Math.ceil((on - now) / DAY_MS));
+
+/**
+ * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). A model past its dated retirement (`now` given) is `retired` and never
+ * offered, whatever else holds. No price: never offered; a probe that failed for the current
  * version: never offered. A discovered model is offered only with a passed probe for its current version while still listed. A seed is offered while it waits for its check (no probe yet for its
  * current version, a throttled provider, the day's cap): a company's saved step model never stops working because a check has not run yet (catalogCheck says it is waiting).
  */
-export function modelState(model: CatalogModel, hidden: boolean | undefined): CatalogState {
+export function modelState(model: CatalogModel, hidden: boolean | undefined, now?: number): CatalogState {
   if (hidden === true) return "hidden";
+  if (now !== undefined && shutDown(model, now)) return "retired";
   if (probeFailed(model)) return "failed";
   if (model.price === undefined) return "discovered";
   if (model.origin === "seed") return "offered";
@@ -142,7 +192,7 @@ export function catalogCheck(model: CatalogModel): CatalogCheck {
   if (probeFailed(model)) return { check: "failed", reason: model.probe?.reason ?? "unknown" };
   return toolVerified(model) ? { check: "passed" } : { check: "waiting" };
 }
-export const modelOffered = (model: CatalogModel, hidden: boolean | undefined): boolean => modelState(model, hidden) === "offered";
+export const modelOffered = (model: CatalogModel, hidden: boolean | undefined, now?: number): boolean => modelState(model, hidden, now) === "offered";
 
 /** One listed model merged over what the catalog already held (price and probe kept, a seed stays a seed, never gone while listed). */
 function mergeFound(old: CatalogModel | undefined, f: DiscoveredModel, seeds: ReadonlyMap<string, string>, now: number): CatalogModel {
@@ -151,6 +201,9 @@ function mergeFound(old: CatalogModel | undefined, f: DiscoveredModel, seeds: Re
   delete rest.goneAt;
   // The latest list's word on retiring wins: a model the provider stops calling legacy (or never did) is not retiring.
   if (f.retiring === true) rest.retiring = true; else delete rest.retiring;
+  if (f.legacyAt !== undefined) rest.legacyAt = f.legacyAt; else delete rest.legacyAt;
+  if (f.endOfLifeAt !== undefined) rest.endOfLifeAt = f.endOfLifeAt; else delete rest.endOfLifeAt;
+  delete rest.goneRuns;
   // The latest list's name wins (a provider may fix a name); a list that gives none keeps the one held.
   if (f.displayName !== undefined) rest.displayName = f.displayName;
   // The maker and the lifecycle dates follow the latest list the same way (a date the list stops giving is dropped: it was the provider's to withdraw).
@@ -167,7 +220,8 @@ export function mergeDiscovery(previous: CatalogSnapshot | undefined, source: Ca
   const prior = new Map((previous?.models ?? []).map((m) => [m.name, m]));
   const out = new Map<string, CatalogModel>();
   for (const f of found) out.set(f.name, mergeFound(prior.get(f.name), f, seeds, now));
-  for (const [name, old] of prior) if (!out.has(name)) out.set(name, { ...old, ...(old.goneAt === undefined ? { goneAt: now } : {}) });
+  // A model the successful list does not show: marked gone (once) and counted, so a list that stops showing it for VANISHED_RUNS runs reads as retiring now.
+  for (const [name, old] of prior) if (!out.has(name)) out.set(name, { ...old, ...(old.goneAt === undefined ? { goneAt: now } : {}), goneRuns: (old.goneRuns ?? 0) + 1 });
   for (const [name, id] of seeds) if (!out.has(name)) out.set(name, { name, id, version: id, origin: "seed", discoveredAt: now, seenAt: now, goneAt: now });
   return { version: (previous?.version ?? 0) + 1, source, savedAt: now, models: [...out.values()].slice(0, CATALOG_MODELS_MAX) };
 }

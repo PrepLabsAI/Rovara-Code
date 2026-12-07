@@ -6,17 +6,18 @@ import { parseRovaraAiModels, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING
 import { GATEWAY_ENV } from "./deploy.js";
 import type { Dynamo } from "./dynamo.js";
 import { DynamoPriceSnapshotStore } from "./dynamo-prices.js";
+import { DynamoOpenRouterCatalogStore, OpenRouterCatalogSource } from "./openrouter-catalog.js";
 import { CATALOG_SOURCES, isCatalogSource } from "./gateway-model-catalog.js";
 import { runCatalogJob, type CatalogJobConfig, type CatalogJobPorts } from "./model-catalog-job.js";
 import { jsonFetcher } from "./model-catalog-ports.js";
 import { CatalogLive } from "./model-catalog-view.js";
 import { ratingReader } from "./model-rating-store.js";
-import { DynamoCatalogOperatorStore, DynamoCatalogRequests, DynamoCatalogStore, DynamoProbeSpend } from "./model-catalog-store.js";
+import { DynamoCatalogOperatorStore, DynamoCatalogRequests, DynamoCatalogRetirements, DynamoCatalogStore, DynamoModelUse, DynamoProbeSpend } from "./model-catalog-store.js";
 import { SnapshotPriceSource } from "./price-index.js";
 import { secretReader, SECRET_ARN } from "./secrets.js";
 
 /** The catalog job's settings from the price job's environment; absent GATEWAY_CATALOG_SOURCES: no catalog work. */
-export interface CatalogJobSettings extends CatalogJobConfig { keySecrets: Partial<Record<"openai" | "anthropic", string>> }
+export interface CatalogJobSettings extends CatalogJobConfig { keySecrets: Partial<Record<"openai" | "anthropic" | "openrouter", string>> }
 type EnvReader = Readonly<Record<string, string | undefined>>;
 type Fail = (variable: string) => never;
 
@@ -36,10 +37,10 @@ export function readCatalogJobConfig(env: EnvReader, region: string, fail: Fail)
   return { sources, region, rovaraSeeds, ...(cap === undefined ? {} : { dailyCapMicros: Number(cap) }), keySecrets };
 }
 
-/** One named secret per key provider (never a wildcard, never the key itself). */
+/** One named secret per key provider (never a wildcard, never the key itself). Every one is optional: a provider without one is skipped (OpenAI, Anthropic) or listed but not probed (OpenRouter). */
 function readKeySecrets(env: EnvReader, fail: Fail): CatalogJobSettings["keySecrets"] {
   const keySecrets: CatalogJobSettings["keySecrets"] = {};
-  for (const [provider, name] of [["openai", GATEWAY_ENV.catalogOpenAiKeySecret], ["anthropic", GATEWAY_ENV.catalogAnthropicKeySecret]] as const) {
+  for (const [provider, name] of [["openai", GATEWAY_ENV.catalogOpenAiKeySecret], ["anthropic", GATEWAY_ENV.catalogAnthropicKeySecret], ["openrouter", GATEWAY_ENV.catalogOpenRouterKeySecret]] as const) {
     const arn = env[name];
     if (arn === undefined) continue;
     if (!SECRET_ARN.test(arn)) return fail(name);
@@ -92,15 +93,21 @@ export async function runCatalogAfterPrices(settings: CatalogJobSettings, deps: 
   try {
     const now = deps.now ?? Date.now;
     const credentials = deps.credentials ?? credentialsFromEnvironment(deps.env ?? process.env);
-    const prices = new SnapshotPriceSource(new DynamoPriceSnapshotStore(deps.db, deps.table), deps.now === undefined ? {} : { now: deps.now });
+    // OpenRouter's public list is the price job's own item (no key, no second fetch): the catalog reads it, and prices an OpenRouter model from it.
+    const openRouterList = new OpenRouterCatalogSource(new DynamoOpenRouterCatalogStore(deps.db, deps.table), { now });
+    const prices = new SnapshotPriceSource(new DynamoPriceSnapshotStore(deps.db, deps.table), { ...(deps.now === undefined ? {} : { now: deps.now }), openRouter: openRouterList });
     await prices.reload();
+    await openRouterList.reload();
     const key = (arn: string | undefined) => arn === undefined ? undefined : (() => { const reader = secretReader({ region: settings.region, credentials, arn, now }); return async () => (await reader.get()).value; })();
     const stores = Object.fromEntries(CATALOG_SOURCES.map((s) => [s, new DynamoCatalogStore(deps.db, deps.table, s)])) as unknown as CatalogJobPorts["stores"];
-    const openai = key(settings.keySecrets.openai); const anthropic = key(settings.keySecrets.anthropic);
+    const openai = key(settings.keySecrets.openai); const anthropic = key(settings.keySecrets.anthropic); const openrouter = key(settings.keySecrets.openrouter);
+    const use = new DynamoModelUse(deps.db, deps.table, now);
     await runCatalogJob(settings, {
       stores, requests: new DynamoCatalogRequests(deps.db, deps.table, now), spend: new DynamoProbeSpend(deps.db, deps.table, now), prices,
       http: deps.http ?? jsonFetcher(deps.fetch ?? fetch), credentials, now, log: deps.log,
-      keys: { ...(openai === undefined ? {} : { openai }), ...(anthropic === undefined ? {} : { anthropic }) },
+      keys: { ...(openai === undefined ? {} : { openai }), ...(anthropic === undefined ? {} : { anthropic }), ...(openrouter === undefined ? {} : { openrouter }) },
+      openRouterList: async () => { const entries = openRouterList.entries(); return entries.length === 0 ? undefined : entries; },
+      openRouterInUse: () => use.recent("openrouter", 30), retirements: () => new DynamoCatalogRetirements(deps.db, deps.table).all(),
     });
   } catch { deps.log({ event: "catalog_run_failed" }); }
 }
@@ -108,5 +115,5 @@ export async function runCatalogAfterPrices(settings: CatalogJobSettings, deps: 
 /** The serving gateway's live catalog view over the prices table (reads only). */
 export function buildCatalogLive(db: Dynamo, table: string, now: () => number): CatalogLive {
   const catalog = Object.fromEntries(CATALOG_SOURCES.map((s) => [s, new DynamoCatalogStore(db, table, s)])) as unknown as ConstructorParameters<typeof CatalogLive>[0]["catalog"];
-  return new CatalogLive({ catalog, overlay: new DynamoCatalogOperatorStore(db, table, now), ratings: ratingReader(db, table, now) });
+  return new CatalogLive({ catalog, overlay: new DynamoCatalogOperatorStore(db, table, now), retirements: new DynamoCatalogRetirements(db, table), ratings: ratingReader(db, table, now) }, now);
 }

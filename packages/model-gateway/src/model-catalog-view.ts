@@ -4,12 +4,12 @@
 //
 //   Rovara AI      seeds (the allow-list env, as before) + the catalog's offered models; the deploy's disabled list (as before) changed by the operator's hide and unhide; a seed the catalog knows and
 //                  has not offered (no exact price, or a probe that FAILED for its current version) is held back. A seed still waiting for its check stays offered and usable.
-//   OpenAI key     seeds (OPENAI_KEY_AGENT_MODELS, and the retiring models until their date: openAiKeySeeds) + the catalog's offered models, minus hidden and minus a seed the catalog holds back.
+//   OpenAI key     seeds (OPENAI_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden and minus a seed the catalog holds back.
 //   Anthropic key  seeds (ANTHROPIC_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden and minus a seed the catalog holds back.
-//   A retiring model (the provider's LEGACY), seed or discovered, is offered but listed after every model that is not retiring, so it is never the first name a default falls back to.
+//   A retiring model (a provider's LEGACY word, a dated end of life from its list or an operator's row, or a model its list stopped showing for two runs), seed or discovered, is offered but listed after every model that is not retiring, so it is never the first name a default falls back to. A model past its date is retired: not offered, and the gateway names the date and the replacement (`retiredAt`).
 //   OpenRouter     its own live list, minus hidden.
-import { catalogCheck, modelOffered, modelState, type CatalogModel, type CatalogSnapshot, type CatalogSource, type HideSource, type ProbeReason } from "./gateway-model-catalog.js";
-import { overlayKey, type CatalogOverlay } from "./model-catalog-store.js";
+import { catalogCheck, withRetirements, isRetiring, modelOffered, modelState, retirementDay, retirementOf, shutDown, type CatalogModel, type CatalogSnapshot, type CatalogSource, type HideSource, type ProbeReason } from "./gateway-model-catalog.js";
+import { overlayKey, type CatalogOverlay, type OperatorRetirements } from "./model-catalog-store.js";
 import { mergedRatings, ratingNameOf, strengthPositions, type ModelRatings } from "./model-rating-view.js";
 import type { RatingItem } from "./model-rating-store.js";
 import type { OpenRouterRows } from "./openrouter-policy.js";
@@ -20,6 +20,8 @@ export interface CatalogReaders {
   overlay: { overlay(): Promise<CatalogOverlay> };
   /** The stored ratings (model-rating-store.ts). Absent: the seed's stop-gap rows alone. */
   ratings?: { readAll(): Promise<RatingItem[]> };
+  /** The operator's dated retirements, read with the catalogs so a `retire` reaches every task within the refresh and not at the next daily run. Absent: only the dates the catalogs hold. */
+  retirements?: { all(): Promise<OperatorRetirements> };
 }
 /** How often the view reads the table again (a hide reaches every task within this and one request). */
 export const CATALOG_VIEW_REFRESH_MS = 30_000;
@@ -53,6 +55,8 @@ class LiveSet implements ReadonlySet<string> {
 
 export type KeyCatalogSource = "openai" | "anthropic";
 export class CatalogLive {
+  #loaded: Partial<Record<CatalogSource, CatalogSnapshot>> = {};
+  #retirements: OperatorRetirements = {};
   #snapshots: Partial<Record<CatalogSource, CatalogSnapshot>> = {};
   #overlay: CatalogOverlay = { version: 0, entries: {} };
   #ratings: ReadonlyMap<string, ModelRatings> = mergedRatings([]);
@@ -60,14 +64,14 @@ export class CatalogLive {
   #maps: Array<{ seed: ReadonlyMap<string, string>; map: LiveMap }> = [];
   #sets: Array<{ seed: ReadonlySet<string>; set: LiveSet }> = [];
   #timer: { unref?(): void } | undefined;
-  constructor(private readonly readers: CatalogReaders) {}
+  constructor(private readonly readers: CatalogReaders, private readonly now: () => number = Date.now) {}
 
   /** The operator's decision for a model: true hidden, false explicitly shown, undefined none. */
   hidden(source: HideSource, name: string): boolean | undefined { return this.#overlay.entries[overlayKey(source, name)]?.hidden; }
   /** The catalog's models of one source that are offered now (seeds are not repeated here: they come from the constants). */
   #live(source: CatalogSource): CatalogModel[] {
-    const offered = (this.#snapshots[source]?.models ?? []).filter((m) => m.origin === "discovered" && modelOffered(m, this.hidden(source, m.name)));
-    return [...offered.filter((m) => m.retiring !== true), ...offered.filter((m) => m.retiring === true)];
+    const offered = (this.#snapshots[source]?.models ?? []).filter((m) => m.origin === "discovered" && modelOffered(m, this.hidden(source, m.name), this.now()));
+    return [...offered.filter((m) => !isRetiring(m)), ...offered.filter(isRetiring)];
   }
   /** Whether any catalog has been read: a gateway whose table holds none (the catalog is not switched on for it) names no model, so its offered list stays exactly as an older reader takes it. */
   loaded(): boolean { return Object.keys(this.#snapshots).length > 0; }
@@ -78,8 +82,31 @@ export class CatalogLive {
 
   /** The catalog's record of a model, or undefined (no catalog read, or a name it does not know). */
   #record(source: CatalogSource, name: string): CatalogModel | undefined { return this.#snapshots[source]?.models.find((m) => m.name === name); }
-  /** Whether the provider lists this model as retiring now (a seed included). */
-  #retiring(source: CatalogSource, name: string): boolean { return this.#record(source, name)?.retiring === true; }
+  /** Whether the model is retiring now, by any fact the catalog holds (a seed included). */
+  #retiring(source: CatalogSource, name: string): boolean { const found = this.#record(source, name); return found !== undefined && isRetiring(found); }
+  /**
+   * The retirement of a model as the wire and the notices read it: the day (`YYYY-MM-DD`, UTC) and the replacement a provider or an operator named; undefined when the model is not retiring or the catalog holds no
+   * date for it (a legacy word, or a list that stopped showing it, carries none).
+   */
+  retirement(source: CatalogSource, name: string): { on: string; replacement?: string } | undefined {
+    const found = this.#record(source, name);
+    const r = found === undefined ? undefined : retirementOf(found);
+    return r?.on === undefined ? undefined : { on: retirementDay(r.on), ...(r.replacement === undefined ? {} : { replacement: r.replacement }) };
+  }
+  /** The model's dated retirement when it has already passed at `nowMs`: the day and the replacement named (what a refused call and a saved choice are told). Undefined: not shut down, or no date. */
+  retiredAt(source: CatalogSource, name: string, nowMs: number): { on: string; replacement?: string } | undefined {
+    const found = this.#record(source, name);
+    return found !== undefined && shutDown(found, nowMs) ? this.retirement(source, name) : undefined;
+  }
+  /** The models of a source that were shut down within `withinDays` of `nowMs`, for the wire: what a company whose saved choice was one of them is told. Newest first, at most `max`. */
+  retiredRecently(source: CatalogSource, nowMs: number, withinDays: number, max: number): Array<{ model: string; on: string; replacement?: string }> {
+    const out: Array<{ model: string; on: string; replacement?: string; at: number }> = [];
+    for (const m of this.#snapshots[source]?.models ?? []) {
+      const r = retirementOf(m);
+      if (r?.on !== undefined && nowMs >= r.on && nowMs - r.on <= withinDays * 86_400_000) out.push({ model: m.name, on: retirementDay(r.on), at: r.on, ...(r.replacement === undefined ? {} : { replacement: r.replacement }) });
+    }
+    return out.sort((a, b) => b.at - a.at).slice(0, max).map(({ at: _at, ...row }) => row); // eslint-disable-line @typescript-eslint/no-unused-vars -- `at` only orders the rows
+  }
   /**
    * Rovara AI's allow-list: the seeds, then each offered catalog model not already listed (by name, or by id: one model is one name); every retiring one after all that are not, so a default
    * that falls back to the first name never lands on a retiring model. With no catalog read nothing is retiring and the order is exactly the seeds' then the catalog's.
@@ -101,7 +128,7 @@ export class CatalogLive {
   /** Whether the catalog holds a seed of the source back: it knows the seed and it is not offered (no exact price, or no passed probe). No record (a gateway that never read the catalog, a seed newer than its last run) is not held back: the constants stand until a run prices and probes it. The operator's hide is read separately. */
   #seedHeld(source: CatalogSource, name: string): boolean {
     const found = this.#record(source, name);
-    return found !== undefined && found.origin === "seed" && modelState(found, undefined) !== "offered";
+    return found !== undefined && found.origin === "seed" && modelState(found, undefined, this.now()) !== "offered";
   }
   /**
    * The model whose probe FAILED for its current version, with the probe's fixed reason word, or undefined (passed, waiting, unknown to the catalog, or no catalog read). The agent route refuses a call on
@@ -128,7 +155,7 @@ export class CatalogLive {
     const check = catalogCheck(found);
     if (check.check === "failed") return { state: "failed_check", reason: check.reason };
     if (check.check === "passed") return { state: "ok" };
-    return modelState(found, undefined) === "offered" ? { state: "waiting_for_check" } : undefined;
+    return modelState(found, undefined, this.now()) === "offered" ? { state: "waiting_for_check" } : undefined;
   }
   /** The catalog's record of a model: its maker and lifecycle dates (and the rest of what discovery found). */
   modelRecord(source: CatalogSource, name: string): CatalogModel | undefined { return this.#record(source, name); }
@@ -153,7 +180,7 @@ export class CatalogLive {
   #disabledSet(seed: ReadonlySet<string>): ReadonlySet<string> {
     const out = new Set([...seed].filter((name) => this.hidden("rovara", name) !== false));
     for (const [key, entry] of Object.entries(this.#overlay.entries)) if (entry.hidden && key.startsWith("rovara/")) out.add(key.slice("rovara/".length));
-    for (const m of this.#snapshots.rovara?.models ?? []) if (m.origin === "seed" && modelState(m, undefined) !== "offered") out.add(m.name);
+    for (const m of this.#snapshots.rovara?.models ?? []) if (m.origin === "seed" && modelState(m, undefined, this.now()) !== "offered") out.add(m.name);
     return out;
   }
   disabled(seed: ReadonlySet<string>): ReadonlySet<string> {
@@ -191,23 +218,30 @@ export class CatalogLive {
     for (const source of Object.keys(this.readers.catalog) as CatalogSource[]) {
       try {
         const loaded = await this.readers.catalog[source].load();
-        const kept = this.#snapshots[source];
-        if (loaded !== undefined && (kept === undefined || loaded.version >= kept.version)) this.#snapshots[source] = loaded;
+        const kept = this.#loaded[source];
+        if (loaded !== undefined && (kept === undefined || loaded.version >= kept.version)) this.#loaded[source] = loaded;
       } catch { /* The last good catalog keeps serving. */ }
     }
     try {
       const overlay = await this.readers.overlay.overlay();
       if (overlay.version >= this.#overlay.version) this.#overlay = overlay;
     } catch { /* The last good overlay keeps serving. */ }
-    if (this.readers.ratings !== undefined) {
-      try {
-        const merged = mergedRatings(await this.readers.ratings.readAll());
-        this.#ratings = merged;
-        this.#positions = strengthPositions(merged);
-      } catch { /* The last good ratings keep serving. */ }
-    }
+    try { if (this.readers.retirements !== undefined) this.#retirements = await this.readers.retirements.all(); } catch { /* The last good dates keep serving. */ }
+    // The catalogs as read, with the operator's dated retirements applied (so a `retire` is seen within this refresh, not at the next daily run).
+    for (const [source, loaded] of Object.entries(this.#loaded) as Array<[CatalogSource, CatalogSnapshot]>) this.#snapshots[source] = { ...loaded, models: withRetirements(source, loaded.models, this.#retirements) };
+    await this.#reloadRatings();
     for (const { seed, map } of this.#maps) map.replace(this.#rovaraMap(seed));
     for (const { seed, set } of this.#sets) set.replace(this.#disabledSet(seed));
+  }
+
+  /** Reads the stored ratings again (the seed's rows under them) and the strength order over them. A read that fails keeps the last good ones. */
+  async #reloadRatings(): Promise<void> {
+    if (this.readers.ratings === undefined) return;
+    try {
+      const merged = mergedRatings(await this.readers.ratings.readAll());
+      this.#ratings = merged;
+      this.#positions = strengthPositions(merged);
+    } catch { /* The last good ratings keep serving. */ }
   }
 
   /** Refreshes on a timer until stopped (the timer never keeps the process alive). */

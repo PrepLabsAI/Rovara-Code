@@ -46,6 +46,14 @@ export const OfferedModelPriceSchema = z.object({ inputUsdPerMillion: UsdPerMill
 /** The model's own limits, from the live OpenRouter list: its context window and its longest answer, in tokens. Code prefers them to its built-in guesses for a model it does not know. */
 export const OfferedModelLimitsSchema = z.object({ contextWindow: z.number().int().min(1).max(10_000_000), maxOutputTokens: z.number().int().min(1).max(10_000_000) }).strict();
 /**
+ * A model's retirement, as data from its provider (a list's lifecycle dates, or one dated entry an operator made from the vendor's own page): the first day the provider no longer serves it (`YYYY-MM-DD`, UTC)
+ * and the replacement the provider named, a model name. On an offered model it is a warning (the model still works until the day); in `retired` it is a model already shut down.
+ */
+export const ModelRetirementDaySchema = z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u);
+export const OfferedModelRetirementSchema = z.object({ on: ModelRetirementDaySchema, replacement: z.string().regex(AGENT_MODEL_NAME).optional() }).strict();
+export const RetiredAgentModelSchema = z.object({ model: z.string().regex(AGENT_MODEL_NAME), on: ModelRetirementDaySchema, replacement: z.string().regex(AGENT_MODEL_NAME).optional() }).strict();
+export type RetiredAgentModel = z.infer<typeof RetiredAgentModelSchema>;
+/**
  * Optional facts about a live OpenRouter model (all additive; a gateway that sends none answers exactly as before): `priceKnown: false` in place of `price` (OpenRouter lists no price, as for a router),
  * `free` (a `:free` model: rate-limited, and the provider may keep prompts), `tested` (one of the models Rovara proved by hand), `limits`.
  */
@@ -60,6 +68,8 @@ export const OfferedAgentModelSchema = z.object({
    * this sends none and answers as before; the Cloud web reads only `model` and `price`.
    */
   maker: z.string().min(1).max(64).optional(), strengthOrder: z.number().int().min(1).max(10_000).optional(), ratings: OfferedRatingsSchema.optional(), lifecycle: OfferedLifecycleSchema.optional(), status: OfferedStatusSchema.optional(),
+  /** The provider will stop serving this model on this day (it is offered until then, never as a default). Absent: no date is known. */
+  retiring: OfferedModelRetirementSchema.optional(),
 }).strict().superRefine((entry, context) => {
   if (entry.model.includes("/") ? entry.identity === undefined || entry.identity.modelId !== entry.model : entry.identity !== undefined) context.addIssue({ code: "custom", path: ["identity"], message: "a routed model requires its exact connected identity" });
   if (entry.priceKnown === false && entry.price !== undefined) context.addIssue({ code: "custom", path: ["priceKnown"], message: "a model has a price or an unknown price, not both" });
@@ -70,6 +80,8 @@ export type OfferedAgentModel = z.infer<typeof OfferedAgentModelSchema>;
 export const OfferedAgentModelsSchema = z.object({
   version: z.literal(1),
   models: z.array(OfferedAgentModelSchema).min(1).max(OFFERED_AGENT_MODELS_MAX),
+  /** Models of the sources this company can use that their provider shut down lately, newest first, so a company still set to one is told what happened and what to switch to. Absent: none. */
+  retired: z.array(RetiredAgentModelSchema).max(32).optional(),
   /** Gateway attestation from this company's connected providers and existing company budget. Absent: no hosted reviewer authority. */
   reviewerAccess: z.object({
     companyId: OrgIdSchema,

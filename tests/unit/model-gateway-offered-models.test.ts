@@ -13,11 +13,10 @@ import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { StaticInstallRegistry } from "../../packages/model-gateway/src/installs.js";
 import {
-  AGENT_MODELS_DISABLED_DEFAULT, ANTHROPIC_KEY_AGENT_MODELS, answerOfferedModels, createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_MAX, OFFERED_MODELS_PER_MINUTE,
-  OFFERED_SWITCHED_OFF, OPENAI_KEY_AGENT_MODELS, OPENAI_KEY_RETIRING_MODELS, openAiKeySeeds, offeredModelsFor, parseDisabledAgentModels, SERVICE_TOKEN_AUDIENCE, SERVICE_TOKEN_KIND, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE, type OfferedModelsHandlerOptions,
+  ANTHROPIC_KEY_AGENT_MODELS, answerOfferedModels, createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_MAX, OFFERED_MODELS_PER_MINUTE,
+  OFFERED_SWITCHED_OFF, OPENAI_KEY_AGENT_MODELS, offeredModelsFor, parseDisabledAgentModels, SERVICE_TOKEN_AUDIENCE, SERVICE_TOKEN_KIND, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE, type OfferedModelsHandlerOptions,
 } from "../../packages/model-gateway/src/offered-models.js";
-import { OFFERED_BODY_MAX_BYTES } from "../../packages/model-gateway/src/offered-models.js";
-import { OPENROUTER_TESTED_MODELS } from "../../packages/model-gateway/src/openrouter-policy.js";
+import { OFFERED_BODY_MAX_BYTES, OFFERED_FACTS_HEADER, OFFERED_FACTS_HEADER_VALUE, openAiKeySeeds } from "../../packages/model-gateway/src/offered-models.js";
 import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OfferedAgentModelsSchema as CodeListSchema } from "../../packages/contracts/src/agent-model-choice.js";
 import { noRows, openRouterRows, type ApiModel } from "./model-gateway-openrouter-rows.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
@@ -55,15 +54,18 @@ class Choices implements AgentAiSourceReader {
   fail = false;
   async sourceFor(cid: string): Promise<AgentAiSource | undefined> { this.asked.push(cid); if (this.fail) throw new Error("store down"); return this.saved.get(cid); }
 }
+// The three Claude models this account had not enabled on Bedrock: an operator's hold now (GATEWAY_AGENT_MODELS_DISABLED), not a typed default in the code.
+const HELD = Object.freeze(["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]);
 function options(overrides: Partial<OfferedModelsHandlerOptions> = {}, rovaraOff = false) {
   const choices = new Choices();
   choices.saved.set(cidA, "rovara"); choices.saved.set(cidB, "anthropic_key");
-  const opts: OfferedModelsHandlerOptions = { verify: verify(), sources: choices, ...(rovaraOff ? {} : { rovara: { models: RESOLVED } }), disabled: new Set(AGENT_MODELS_DISABLED_DEFAULT), now: () => now, ...overrides };
+  const opts: OfferedModelsHandlerOptions = { verify: verify(), sources: choices, ...(rovaraOff ? {} : { rovara: { models: RESOLVED } }), disabled: new Set(HELD), now: () => now, ...overrides };
   return { opts, choices };
 }
 const pathOf = (cid: string) => `/v1/service/companies/${cid}/offered-models`;
+// A reader of this release asks for the full rows (OFFERED_FACTS_HEADER); an older broker's answer is held in model-facts-1206.test.ts.
 const get = (opts: OfferedModelsHandlerOptions, cid: string, token: string | undefined, extra: Record<string, string> = {}, method = "GET", url = pathOf(cid)) =>
-  answerOfferedModels(opts, { method, url, headers: { ...(token === undefined ? {} : { authorization: `Bearer ${token}` }), ...extra } });
+  answerOfferedModels(opts, { method, url, headers: { ...(token === undefined ? {} : { authorization: `Bearer ${token}` }), [OFFERED_FACTS_HEADER]: OFFERED_FACTS_HEADER_VALUE, ...extra } });
 const names = (body: unknown) => (body as { models: Array<{ model: string }> }).models.map((m) => m.model);
 
 describe("the list one company is offered", () => {
@@ -73,7 +75,7 @@ describe("the list one company is offered", () => {
     expect(answer.status).toBe(200);
     expect(names(answer.body)).toEqual([...CLAUDE_OFFERED, ...BEDROCK_17]);
     expect(names(answer.body)).toHaveLength(20);
-    for (const off of AGENT_MODELS_DISABLED_DEFAULT) expect(names(answer.body)).not.toContain(off);
+    for (const off of HELD) expect(names(answer.body)).not.toContain(off);
     expect(names(answer.body)).not.toContain("claude-haiku-4-5-20251001");
     // Every name is exactly an id the gateway's allow-list calls.
     for (const name of names(answer.body)) expect(RESOLVED.has(name)).toBe(true);
@@ -94,7 +96,7 @@ describe("the list one company is offered", () => {
     expect([...ANTHROPIC_KEY_AGENT_MODELS]).toEqual(claude);
   });
   it("the answer is byte for byte Code's OfferedAgentModels (strict, 1 to 64, unique, name pattern)", async () => {
-    for (const [cid, disabled] of [[cidA, AGENT_MODELS_DISABLED_DEFAULT], [cidA, []], [cidB, []]] as const) {
+    for (const [cid, disabled] of [[cidA, HELD], [cidA, []], [cidB, []]] as const) {
       const { opts } = options({ disabled: new Set(disabled) });
       const answer = await get(opts, cid, mintService({ cid }));
       const text = JSON.stringify(answer.body);
@@ -280,7 +282,7 @@ describe("the HTTP handler", () => {
 
 describe("gateway settings GATEWAY_AGENT_MODELS_DISABLED", () => {
   it("absent: the three Marketplace-gated Claude models; set: exactly that list (empty: none); malformed refused by name", () => {
-    expect([...parseDisabledAgentModels(undefined)]).toEqual(["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]);
+    expect([...parseDisabledAgentModels(undefined)]).toEqual([]);
     expect([...parseDisabledAgentModels("")]).toEqual([]);
     expect([...parseDisabledAgentModels("claude-opus-5-5, zai.glm-5")]).toEqual(["claude-opus-5-5", "zai.glm-5"]);
     for (const bad of ["a b", "claude-opus-5-5,claude-opus-5-5", "../x", ",", Array.from({ length: 65 }, (_, i) => `m${i}`).join(",")]) expect(() => parseDisabledAgentModels(bad)).toThrow();
@@ -317,7 +319,7 @@ describe("gateway process: two companies, one server", () => {
     for (const [cid, source] of [[cidA, "rovara"], [cidB, "anthropic_key"]] as const) {
       await db.put(TABLES.companies, { pk: `COMPANY#${cid}`, sk: "AGENT_AI", companyId: cid, source, version: 1 });
     }
-    const env = { ...ENV, ...(rovaraAi ? { [GATEWAY_ENV.rovaraAiModels]: `${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}` } : {}), ...extraEnv };
+    const env = { ...ENV, [GATEWAY_ENV.agentModelsDisabled]: HELD.join(","), ...(rovaraAi ? { [GATEWAY_ENV.rovaraAiModels]: `${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}` } : {}), ...extraEnv };
     const gateway = await startServe({ ...(readGatewayConfig(env) as ServeConfig), port: 0 }, {
       db, fetch: async () => new Response(JSON.stringify({ keys: [jwk] }), { status: 200 }), now: () => now, listen: false, log: () => undefined,
       keys: { keyFor: async () => "never" }, agentKeys: { connected: async () => keyConnected, keyFor: async () => "k" },
@@ -371,23 +373,13 @@ describe("gateway process: two companies, one server", () => {
   it("an OpenAI-key company is never offered a model the gateway cannot reach (gpt-5-codex is gone), and the first name is the source's default", () => {
     expect([...OPENAI_KEY_AGENT_MODELS]).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
     expect(OPENAI_KEY_AGENT_MODELS).not.toContain("gpt-5-codex");
-    // After the retiring models' date the list is exactly the seeds; the default (first) is gpt-6.2-sol at any time.
-    expect(openAiKeySeeds(Date.parse("2026-12-11T00:00:00Z"))).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
-    expect(openAiKeySeeds(Date.parse("2026-12-06T12:00:00Z"))[0]).toBe("gpt-6.2-sol");
-  });
-  it("gpt-5 and gpt-5-mini are offered after the seeds, never as the default, only until OpenAI shuts them down (2026-12-11), so a company set to one keeps working until then", () => {
-    expect([...OPENAI_KEY_RETIRING_MODELS]).toEqual(["gpt-5", "gpt-5-mini"]);
+    // Where a live catalog has been read, a retiring model is the catalog's data and the seeds are exactly the two current models at any time.
+    const now1 = offeredModelsFor("openai_key", undefined, new Set(), { catalog: { keyModelNames: (_source, seeds) => [...seeds], loaded: () => true } });
+    expect(now1.ok && now1.models).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    // Production reads no catalog: OpenAI's two retiring models stay offered (after the current ones) until OpenAI's 2026-12-11 shutdown, as before; from that day they are gone.
     expect(openAiKeySeeds(Date.parse("2026-12-10T23:59:59Z"))).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-5", "gpt-5-mini"]);
     expect(openAiKeySeeds(Date.parse("2026-12-11T00:00:00Z"))).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      vi.setSystemTime(Date.parse("2026-12-06T12:00:00Z"));
-      const before = offeredModelsFor("openai_key", undefined, new Set());
-      expect(before.ok && before.models).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-5", "gpt-5-mini"]);
-      vi.setSystemTime(Date.parse("2026-12-12T12:00:00Z"));
-      const after = offeredModelsFor("openai_key", undefined, new Set());
-      expect(after.ok && after.models).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
-    } finally { vi.useRealTimers(); }
+    expect(openAiKeySeeds(Date.parse("2026-12-10T00:00:00Z"), { loaded: () => true })).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
   });
   it("R-1: deployed no-choice companies keep connected own keys; unconnected companies get Rovara models", async () => {
     const cidC = `org_${"c".repeat(20)}`;
@@ -563,10 +555,12 @@ describe("OpenRouter's live list is what an OpenRouter-key company is offered (O
   it("a model with no price says so instead of a price, a free one says it is free, a tested one says it is tested: only when the gateway admits those classes", async () => {
     const models: ApiModel[] = [priced("openai/gpt-5.4-mini"), { id: "vendor/model:free", prompt: "0", completion: "0" }, { id: "openrouter/auto", prompt: "-1", completion: "-1" }];
     expect(rowsOf(await ask(models)).map((r) => r.model)).toEqual(["openai/gpt-5.4-mini"]);
-    const rows = rowsOf(await ask(models, true));
+    // "Tested" is the live catalog's own check (Rovara's probe of the model with its own key), never a typed list.
+    const catalog = { keyModelNames: () => [], checkPassed: (source: string, model: string) => source === "openrouter" && model === "openai/gpt-5.4-mini" };
+    const rows = rowsOf(await ask(models, true, { catalog }));
+    expect(rowsOf(await ask(models, true)).find((r) => r.model === "openai/gpt-5.4-mini")).not.toHaveProperty("tested");
     const by = (id: string) => rows.find((r) => r.model === id)!;
     expect(by("openai/gpt-5.4-mini")).toMatchObject({ tested: true, price: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 } });
-    expect(OPENROUTER_TESTED_MODELS.has("openai/gpt-5.4-mini")).toBe(true);
     expect(by("vendor/model:free")).toMatchObject({ free: true, price: { inputUsdPerMillion: 0, outputUsdPerMillion: 0 } });
     expect(by("vendor/model:free")).not.toHaveProperty("tested");
     expect(by("openrouter/auto")).toMatchObject({ priceKnown: false });

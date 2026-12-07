@@ -12,6 +12,8 @@ import { createTaskFactsSource } from "../core-host/app/facts.js";
 import { createCostLedger, costUsdOf } from "../core/cost/ledger.js";
 import { createSessionService } from "../services/sessions.js";
 import { createNoticeService, type NoticeServiceOptions } from "../services/notices.js";
+import { sweepModelRetirement } from "../core/notify/model-retirement-notice.js";
+import { offeredEngineModelList, readCompanyEngineModel, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
 import { taskPeopleRecipients } from "./task-people-recipients.js";
 import { createMergeTrackingService, createMilestoneService } from "../services/merge-tracking.js";
 import { rovaraCheckSource } from "../services/rovara-check.js";
@@ -106,6 +108,11 @@ export interface BrokerCoreServicesOptions {
   summary?: Pick<SummaryDependencies, "facts" | "cost">;
   /** `adminNotice` (L4-AK1H): whether a person may be told an admin notice now (an owner or admin of the company, read at delivery). Absent: no one is, and a queued admin notice is dropped (fail closed). */
   notification?: Pick<AttentionDeliveryDependencies, "companyOf" | "access" | "address" | "link" | "thread" | "emailLinks" | "upkeep" | "adminNotice" | "planCarded" | "setupPausedTold" | "doneToldInThread"> & Pick<NoticeServiceOptions, "remember"> & { registry?: AttentionDeliveryDependencies["registry"] | undefined };
+  /**
+   * Model retirement notices: each notify-deliver pass also checks the model the company's agents are pinned to against the gateway's offered answer (`offered`, the provider's own dates) and queues the 30-day,
+   * 7-day and on-the-day admin notices (core/notify/model-retirement-notice.ts), each once. `admins` is the company's owners and admins now. Absent: none is told (a host with no gateway list).
+   */
+  modelRetirement?: { offered: EngineModelOfferedReader; admins(companyId: OrgId): Promise<readonly string[]> };
   /** HW5: write the chat thread's moments (the plan waits for review, the task was closed) when a session that follows a thread changes, on the company's milestones. Needs `flow.deps.milestones` (lessons built); else none. */
   threadMoments?: boolean;
   /** R1 + L1 6.2: write a ticket's own moments (the plan waits for review, the task was closed) for a session bound to a tracker ticket, on the company's milestones, so the ticket write-back hears them. Needs `flow.deps.milestones`. */
@@ -213,6 +220,9 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       const notices = noticesFor(store);
       // A deployed chat needs its tenant/company mapping. Do not consume the queue using the laptop's one-company default.
       if ((options.notification?.registry ?? registry).names("channel").length > 0 && options.notification?.companyOf === undefined) throw new Error("the notification company mapping is unavailable");
+      // A model the company's agents are set to is being retired: told once per moment (never a reason for the delivery to fail).
+      const retirement = options.modelRetirement;
+      if (retirement !== undefined) await sweepModelRetirement({ store, pinned: (company) => readCompanyEngineModel(store, company), list: (company) => offeredEngineModelList(retirement.offered, company), adminsOf: (company) => retirement.admins(company), queueAdmin: (notice) => notices.queueAdmin(notice), now, log: (entry) => options.log?.({ ...entry, companyId }) }, companyId);
       const report = await notices.deliver({ deadlineMs, companyId, scan: notifyScan, maxItems: 100 });
       return report === undefined ? { skipped: "no_notification_transport" } : { ...report };
     }),

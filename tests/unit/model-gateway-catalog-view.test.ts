@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CatalogLive } from "../../packages/model-gateway/src/model-catalog-view.js";
-import { offeredDisplayName, offeredFacts, offeredModelsFor, ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds, OFFERED_MODELS_MAX } from "../../packages/model-gateway/src/offered-models.js";
+import { offeredDisplayName, offeredFacts, offeredModelsFor, ANTHROPIC_KEY_AGENT_MODELS, OPENAI_KEY_AGENT_MODELS, OFFERED_MODELS_MAX } from "../../packages/model-gateway/src/offered-models.js";
 import type { CatalogModel, CatalogSnapshot, CatalogSource } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 import type { CatalogOverlay } from "../../packages/model-gateway/src/model-catalog-store.js";
 
 const T = 1_800_000_000_000;
-// The clock is after OpenAI's 2026-12-11 shutdown of gpt-5, so the seeds are the two current models (openAiKeySeeds adds the retiring ones before that date; offered-models tests).
+// The clock is after OpenAI's 2026-12-11 shutdown of gpt-5, so the seeds are the two current models (there is no typed list of retiring models: a retiring model is data on the catalog).
 beforeAll(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(T); });
 afterAll(() => { vi.useRealTimers(); });
 const price = { inputMicrosPerMTok: 1_100_000, outputMicrosPerMTok: 3_300_000, origin: "litellm" as const, fetchedAt: T, pricedAt: T };
@@ -28,9 +28,9 @@ describe("a gateway that never read a catalog serves exactly what it always serv
     const models = view.rovaraModels(SEED);
     expect([...models.keys()]).toEqual([...SEED.keys()]);
     expect(offeredModelsFor("rovara", { models }, view.disabled(new Set()), { catalog: view })).toEqual({ ok: true, models: ["claude-opus-5-5", "us.amazon.ergo-1.0"] });
-    expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: [...openAiKeySeeds()] });
+    expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: [...OPENAI_KEY_AGENT_MODELS] });
     expect(offeredModelsFor("anthropic_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: [...ANTHROPIC_KEY_AGENT_MODELS] });
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-6.2-sol")).toBe(true);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-6.2-sol")).toBe(true);
   });
   it("without a view at all the answer equals the pre-catalog answer", () => {
     expect(offeredModelsFor("anthropic_key", undefined, new Set())).toEqual({ ok: true, models: [...ANTHROPIC_KEY_AGENT_MODELS] });
@@ -54,10 +54,10 @@ describe("offered catalog models join the lists; the others do not", () => {
     const { view } = live({ openai: snap("openai", [verified("gpt-9")]), anthropic: snap("anthropic", [verified("claude-new-9"), verified("claude-x", "claude-x", { probe: undefined })]) });
     await view.reload();
     expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-9"] });
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-9")).toBe(true);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-9")).toBe(true);
     expect(view.keyModelServed("anthropic", ANTHROPIC_KEY_AGENT_MODELS, "claude-new-9")).toBe(true);
     expect(view.keyModelServed("anthropic", ANTHROPIC_KEY_AGENT_MODELS, "claude-x")).toBe(false);
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-unknown")).toBe(false);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-unknown")).toBe(false);
   });
 });
 
@@ -74,8 +74,8 @@ describe("the operator's hide and unhide", () => {
     expect(view.rovaraHidden("us.amazon.ergo-1.0")).toBe(true);
     expect(disabled.has("us.amazon.ergo-1.0")).toBe(true);
     expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-6.1-terra"] });
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-6.2-sol")).toBe(false);
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-9")).toBe(false);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-6.2-sol")).toBe(false);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-9")).toBe(false);
     state.overlay = { version: 3, entries: {} };
     await view.reload();
     expect(list()).toEqual({ ok: true, models: ["claude-opus-5-5", "us.amazon.ergo-1.0", "qwen.new-v1:0"] });
@@ -126,8 +126,8 @@ describe("a seed with no exact price is held back, and no unhide brings it back 
     const { view } = live({ openai: snap("openai", [seedRecord("gpt-6.2-sol", "gpt-6.2-sol", { price: undefined }), seedRecord("gpt-6.1-terra", "gpt-6.1-terra")]) });
     await view.reload();
     expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-6.1-terra"] });
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-6.2-sol")).toBe(false);
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-6.1-terra")).toBe(true);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-6.2-sol")).toBe(false);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-6.1-terra")).toBe(true);
     expect(view.keyModelServed("anthropic", ANTHROPIC_KEY_AGENT_MODELS, ANTHROPIC_KEY_AGENT_MODELS[0]!)).toBe(true);
   });
   it("a discovery that failed (an older or unreadable catalog) leaves the offered list exactly as it was", async () => {
@@ -150,12 +150,12 @@ describe("a failing or older read never makes things worse", () => {
     await view.reload();
     state.fail = true;
     await view.reload();
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-9")).toBe(true);
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-6.2-sol")).toBe(false);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-9")).toBe(true);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-6.2-sol")).toBe(false);
     state.fail = false; state.snaps = { openai: snap("openai", [], 4) }; state.overlay = { version: 2, entries: {} };
     await view.reload();
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-9")).toBe(true);
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-6.2-sol")).toBe(false);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-9")).toBe(true);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-6.2-sol")).toBe(false);
   });
   it("refreshes on its timer and stops", async () => {
     const { view } = live({});
@@ -221,7 +221,7 @@ describe("a never-probed seed stays usable; only a failed probe holds a seed bac
     const { view } = live({ openai: snap("openai", [seed("gpt-6.2-sol", "gpt-6.2-sol"), seed("gpt-6.1-terra", "gpt-6.1-terra", { probe: probe("gpt-6.1-terra", true) })]), anthropic: snap("anthropic", [seed(ANTHROPIC_KEY_AGENT_MODELS[0]!, ANTHROPIC_KEY_AGENT_MODELS[0]!, { probe: probe(ANTHROPIC_KEY_AGENT_MODELS[0]!, false) })]) });
     await view.reload();
     expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-6.2-sol", "gpt-6.1-terra"] });
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-6.2-sol")).toBe(true);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-6.2-sol")).toBe(true);
     expect(view.keyModelServed("anthropic", ANTHROPIC_KEY_AGENT_MODELS, ANTHROPIC_KEY_AGENT_MODELS[0]!)).toBe(false);
   });
   it("the offered list's display name is only the name: a waiting model says so in its status, not in its name (and a gateway with no catalog says nothing)", async () => {
@@ -243,7 +243,7 @@ describe("a retiring (legacy) model is offered but never a new default", () => {
     expect([...models.keys()]).toEqual([...SEED.keys(), "qwen.new-v1:0", "zai.glm-9", "mistral.old-v1:0"]);
     expect(models.get("mistral.old-v1:0")).toBe("mistral.old-v1:0");
     expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-9", "gpt-0"] });
-    expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-0")).toBe(true);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-0")).toBe(true);
   });
   it("a retiring SEED moves after every model that is not retiring, on Rovara AI and an own-key source; with no catalog read the order is the seeds' own", async () => {
     const legacy = (name: string, id: string): CatalogModel => ({ name, id, version: id, origin: "seed", discoveredAt: T, seenAt: T, price, retiring: true });

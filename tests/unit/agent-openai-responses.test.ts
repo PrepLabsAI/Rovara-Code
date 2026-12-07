@@ -601,24 +601,31 @@ describe("GPT-6 on the company's own OpenAI key", () => {
   });
   it("an older model on the same key still goes to Chat Completions (gpt-5 until it shuts down)", async () => {
     const r = route({ chat: [200, chatAnswer()] });
+    withShutdowns(r.deps); r.deps.now = () => Date.parse("2026-12-05T12:00:00Z");
     expect((await call(r.deps, anthropicBody("gpt-5"), gpt6Token())).status).toBe(200);
     expect(r.seen.map((s) => s.options.path)).toEqual(["/v1/chat/completions"]);
   });
 });
 
+// Retirement is data (the live catalog's dated rows), never a typed table: a stand-in for the catalog view holding OpenAI's 2026-12-11 shutdowns as the operator's `retire` entries would.
+const OPENAI_SHUTDOWNS: Readonly<Record<string, { on: string; replacement: string }>> = { "gpt-5": { on: "2026-12-11", replacement: "gpt-6.2-sol" }, "gpt-5-mini": { on: "2026-12-11", replacement: "gpt-6.1-terra" } };
+const withShutdowns = <D extends { catalog?: unknown }>(deps: D): D => {
+  deps.catalog = {
+    keyModelServed: (_source: string, seeds: readonly string[], model: string) => seeds.includes(model) || Object.hasOwn(OPENAI_SHUTDOWNS, model),
+    retiredAt: (_source: string, model: string, nowMs: number) => { const row = Object.hasOwn(OPENAI_SHUTDOWNS, model) ? OPENAI_SHUTDOWNS[model] : undefined; return row !== undefined && nowMs >= Date.parse(`${row.on}T00:00:00Z`) ? row : undefined; },
+  };
+  return deps;
+};
 describe("a retired OpenAI model gets a clear refusal with the replacement OpenAI names, never a silent failure", () => {
   const DEC_5 = Date.parse("2026-12-05T12:00:00Z"); const DEC_11 = Date.parse("2026-12-11T00:00:00Z");
-  it("the words name the maker's shutdown date and the replacement (before the date: will be; after: was)", () => {
-    expect(retiredModelRefusal("gpt-5", DEC_5)).toEqual({ ok: false, status: 403, code: "no_ai_key", message: "gpt-5 will be shut down by its maker on 11 December 2026. Switch to gpt-6.2-sol in Company settings, AI and spending." });
-    expect(retiredModelRefusal("gpt-5-mini", DEC_11, 404)).toEqual({ ok: false, status: 404, code: "not_found_error", message: "gpt-5-mini was shut down by its maker on 11 December 2026. Switch to gpt-6.1-terra in Company settings, AI and spending." });
-    expect(retiredModelRefusal("gpt-5-nano", DEC_11)!.message).toContain("gpt-6-luna");
-    for (const model of ["o3", "gpt-5-pro", "o3-pro"]) expect(retiredModelRefusal(model, DEC_11)!.message, model).toContain("Switch to gpt-6.2-sol");
-    for (const model of [SOL, TERRA, "gpt-5-codex", "gpt-4.1", "toString", "__proto__"]) expect(retiredModelRefusal(model, DEC_11), model).toBeUndefined();
+  it("the words name the maker's shutdown date and the replacement the data carries (before the date: will be; after: was)", () => {
+    expect(retiredModelRefusal({ model: "gpt-5", on: "2026-12-11", replacement: "gpt-6.2-sol" }, DEC_5)).toEqual({ ok: false, status: 403, code: "no_ai_key", message: "gpt-5 will be shut down by its maker on 11 December 2026. Switch to gpt-6.2-sol in Company settings, AI and spending." });
+    expect(retiredModelRefusal({ model: "gpt-5-mini", on: "2026-12-11", replacement: "gpt-6.1-terra" }, DEC_11, 404)).toEqual({ ok: false, status: 404, code: "not_found_error", message: "gpt-5-mini was shut down by its maker on 11 December 2026. Switch to gpt-6.1-terra in Company settings, AI and spending." });
   });
   it("OpenAI's 404 for a model it has switched off is the free retired refusal with the replacement, not the generic one; the answer's own words are never echoed", async () => {
     // The fixture's clock is in January 2027, after the shutdown.
     for (const [model, replacement] of [["gpt-5", "gpt-6.2-sol"], ["gpt-5-mini", "gpt-6.1-terra"]] as const) {
-      const r = route({ chat: [404, [Buffer.from("PROVIDER-CANARY model does not exist")]] });
+      const r = route({ chat: [404, [Buffer.from("PROVIDER-CANARY model does not exist")]] }); withShutdowns(r.deps);
       const sink = await call(r.deps, anthropicBody(model), gpt6Token());
       expect(sink.status).toBe(404);
       expect(errorOf(sink)).toEqual({ type: "not_found_error", message: `${model} was shut down by its maker on 11 December 2026. Switch to ${replacement} in Company settings, AI and spending.` });
@@ -630,7 +637,7 @@ describe("a retired OpenAI model gets a clear refusal with the replacement OpenA
   });
   it("whatever refusal status OpenAI uses for a shut-down model (400, 403, 410 as well as 404), the answer is the retired words, free, and a 403 never marks the key refused", async () => {
     for (const status of [400, 403, 410]) {
-      const r = route({ chat: [status, [Buffer.from("PROVIDER-CANARY")]] });
+      const r = route({ chat: [status, [Buffer.from("PROVIDER-CANARY")]] }); withShutdowns(r.deps);
       const sink = await call(r.deps, anthropicBody("gpt-5"), gpt6Token());
       expect(sink.status, String(status)).toBe(404);
       expect(errorOf(sink).message, String(status)).toContain("Switch to gpt-6.2-sol");
@@ -643,7 +650,7 @@ describe("a retired OpenAI model gets a clear refusal with the replacement OpenA
   });
   it("a genuine bad key still marks the key refused: 401 or 403 before the shutdown date, and 401 after it; only a 403 after the date is read as the model being gone", async () => {
     const run = async (status: number, nowMs?: number) => {
-      const r = route({ chat: [status, [Buffer.from("{}")]] });
+      const r = route({ chat: [status, [Buffer.from("{}")]] }); withShutdowns(r.deps);
       if (nowMs !== undefined) r.deps.now = () => nowMs;
       const sink = await call(r.deps, anthropicBody("gpt-5"), gpt6Token());
       await new Promise((resolve) => setImmediate(resolve));
@@ -663,7 +670,7 @@ describe("a retired OpenAI model gets a clear refusal with the replacement OpenA
     expect(after403.refused).toEqual([]);
   });
   it("with a saved fallback, a shut-down model is refused at admission with the replacement before any hold or send", async () => {
-    const r = route({ chat: [200, chatAnswer()] });
+    const r = route({ chat: [200, chatAnswer()] }); withShutdowns(r.deps);
     r.deps.agentAi!.sources = { sourceFor: async (): Promise<AgentAiSource> => "openai_key", orderFor: async () => ({ source: "openai_key", fallback: ["anthropic_key"] }) };
     const sink = await call(r.deps, anthropicBody("gpt-5"), gpt6Token());
     expect(sink.status).toBe(403);

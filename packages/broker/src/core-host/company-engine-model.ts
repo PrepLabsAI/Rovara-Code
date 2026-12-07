@@ -14,9 +14,9 @@
 //                (ENGINE_MODEL_UNCHECKED, never a guess); a company on the install's model whose list cannot be read starts as before (the signed price read next is the gateway's own readiness check).
 //
 // A record that is there but is not exactly this company's is unreadable: the route and the start fail closed (never the install default in its place).
-import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, OfferedAgentModelsSchema, modelDisplayName, OrgIdSchema, agentXError, agentModelIdentity, agentModelName, isCoreAgentModelId,
+import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, OfferedAgentModelsSchema, type RetiredAgentModel, modelDisplayName, OrgIdSchema, agentXError, agentModelIdentity, agentModelName, isCoreAgentModelId,
   type AgentXError, type DocumentStore, type InvocationModelRoute, type ModelPins, type OrgId, type OrgKey, type StageId, type StoredDocument } from "@agentx/contracts";
-import { retiredModelWords } from "@preplabsai/rovara-gateway-client/retired-models";
+import { retiredModelWords, retiredRowOf } from "@preplabsai/rovara-gateway-client/retired-models";
 import { DEFAULT_PIN_SOURCE, ENGINE_STAGES, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { gatewayRouteOf, onOwnKeyOf } from "./gateway-model-selection.js";
 import { readGatewayModelAccess } from "./gateway-model-access.js";
@@ -112,7 +112,7 @@ export function companyEngineModelRoute(input: {
 export type EngineModelOfferedReader = (companyId: OrgId) => Promise<unknown>;
 
 /** The gateway's offered model ids for the company (the models the engine model may be), in the gateway's order, with the name people read for each (the gateway's own, else Code's prettified id). */
-export interface OfferedEngineModelList { ids: string[]; names: ReadonlyMap<string, string>; /** The company is on its own key today: the gateway says every model it may use for a review is served by a key of its own (and says at least one); "unknown" when it says none (`onOwnKeyOf`). */ onOwnKey: boolean | "unknown" }
+export interface OfferedEngineModelList { ids: string[]; names: ReadonlyMap<string, string>; /** The company is on its own key today: the gateway says every model it may use for a review is served by a key of its own (and says at least one); "unknown" when it says none (`onOwnKeyOf`). */ onOwnKey: boolean | "unknown"; /** Shut-down models the gateway reported (data from the providers), for the words about a saved model that is gone. */ retired?: readonly RetiredAgentModel[]; /** The still-offered models that have a retirement day. */ retiring?: readonly { model: string; on: string; replacement?: string | undefined }[] }
 /** Throws (no cause) when the list cannot be read or is not the contract. */
 export async function offeredEngineModelList(reader: EngineModelOfferedReader, companyId: OrgId): Promise<OfferedEngineModelList> {
   let answer: unknown;
@@ -121,11 +121,17 @@ export async function offeredEngineModelList(reader: EngineModelOfferedReader, c
   if (!parsed.success) throw new Error("offered");
   // A vendor/model:variant name (OpenRouter's `:free`) is not offered here: the stack's own model pattern (CORE_AGENT_MODEL_PATTERN) has no ":" for such names, so a company could pick it and be refused.
   const kept = parsed.data.models.filter((entry) => !(entry.model.includes("/") && entry.model.includes(":")));
-  return { ids: kept.map((entry) => entry.model), names: new Map(kept.map((entry) => [entry.model, modelDisplayName(entry.model, entry.displayName)])), onOwnKey: onOwnKeyOf(parsed.data) };
+  const retiring = kept.flatMap((entry) => entry.retiring === undefined ? [] : [{ model: entry.model, ...entry.retiring }]);
+  return { ids: kept.map((entry) => entry.model), names: new Map(kept.map((entry) => [entry.model, modelDisplayName(entry.model, entry.displayName)])), onOwnKey: onOwnKeyOf(parsed.data), ...(parsed.data.retired === undefined ? {} : { retired: parsed.data.retired }), ...(retiring.length === 0 ? {} : { retiring }) };
 }
 /** The gateway's offered model ids for the company, in the gateway's order. */
 export async function offeredEngineModels(reader: EngineModelOfferedReader, companyId: OrgId): Promise<string[]> {
   return (await offeredEngineModelList(reader, companyId)).ids;
+}
+/** The words for a saved model the gateway reported as shut down (undefined: it did not, so the fixed not-offered words stay). */
+export function retiredWordsFor(list: Pick<OfferedEngineModelList, "retired">, model: string, nowMs: number = Date.now()): string | undefined {
+  const row = retiredRowOf(list.retired, model);
+  return row === undefined ? undefined : retiredModelWords(row, nowMs);
 }
 /** The name people read for each id a view names (an id the list has no name for, such as an install default no source offers, is prettified): `displayNames` of the company model views. */
 export function displayNamesOf(ids: readonly (string | null | undefined)[], names: ReadonlyMap<string, string>): Record<string, string> {
@@ -148,10 +154,10 @@ export function companyEngineModelStartCheck(input: { store: EngineModelRowReade
     const model = own ?? (await input.effective?.route().catch(() => undefined))?.alias;
     if (model === undefined) return unchecked;
     if (input.offered === undefined) return unchecked;
-    let offered: string[];
-    try { offered = await offeredEngineModels(input.offered, input.companyId); } catch { return unchecked; }
+    let list: OfferedEngineModelList;
+    try { list = await offeredEngineModelList(input.offered, input.companyId); } catch { return unchecked; }
     // A model its maker has retired says so and names the replacement; any other model that is not offered keeps the fixed words.
-    return offered.includes(model) ? undefined : agentXError("MODEL_NOT_ALLOWED", retiredModelWords(model, Date.now()) ?? ENGINE_MODEL_NOT_OFFERED);
+    return list.ids.includes(model) ? undefined : agentXError("MODEL_NOT_ALLOWED", retiredWordsFor(list, model) ?? ENGINE_MODEL_NOT_OFFERED);
   };
 }
 
