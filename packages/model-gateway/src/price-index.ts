@@ -10,12 +10,16 @@ import { dearestMediaRates, type MediaRates } from "./media-price.js";
 import { priceBook, lookupPrice, resolved } from "./price-sanity.js";
 /**
  * Bedrock ids whose geographic inference profiles are priced DIFFERENTLY while the price identity folds them to one name (Amazon Ergo 1.0: US cross-Region
- * $1.10 / $3.30 a million, Global $1.00 / $3.00). Money is never guessed for these: an id here is priced only while the current snapshot holds a row named
+ * $1.10 / $3.30 a million, Global $1.00 / $3.00; and OpenAI's GPT-6.1 Terra, GPT-6.2 Sol and GPT-6 Luna, whose US profile is 10% dearer than Global). Money is never guessed for these: an id here is priced only while the current snapshot holds a row named
  * exactly that id AND the pooled price equals that row (so no other profile's row priced it). Otherwise it has no price at all: priceFor, quoteBasis and
  * correctionFor give undefined and effectiveFor an operator-review estimate, so Rovara's AI refuses the call (no signed run price / price_estimated) and the
  * list shows no price. Never the other profile's price, in either direction.
  */
-export const PROFILE_PRICED_BEDROCK_IDS: ReadonlySet<string> = new Set(["us.amazon.ergo-1.0", "global.amazon.ergo-1.0"]);
+export const PROFILE_PRICED_BEDROCK_IDS: ReadonlySet<string> = new Set([
+  "us.amazon.ergo-1.0", "global.amazon.ergo-1.0",
+  // OpenAI's GPT-6 models on Bedrock: the US profile costs 10% more than the Global one (AWS Marketplace offers, 2026-12-07: GPT 6.1 Terra $1.10 / $5.50 US and $1.00 / $5.00 Global; GPT 6.2 Sol $2.20 / $11.00 and $2.00 / $10.00; GPT 6 Luna $0.11 / $0.55 and $0.10 / $0.50).
+  "us.openai.gpt-6.1-terra", "global.openai.gpt-6.1-terra", "us.openai.gpt-6.2-sol", "global.openai.gpt-6.2-sol", "us.openai.gpt-6-luna", "global.openai.gpt-6-luna",
+]);
 const PROFILE_UNPRICED: ResolvedPrice = Object.freeze({ inputMicrosPerMTok: Number.MAX_SAFE_INTEGER, outputMicrosPerMTok: Number.MAX_SAFE_INTEGER, estimated: true, operatorReview: true });
 export interface SourceHealth { fetchedAt?: number; ageMs?: number; count: number; stale: boolean; lastFailure?: string }
 export class SnapshotPriceSource implements PriceSource {
