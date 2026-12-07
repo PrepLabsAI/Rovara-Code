@@ -13,7 +13,7 @@ import { createDependencyMirror, DEPENDENCY_REFUSAL, excludeMirrored, finishMirr
 import { coverageSpecsOf } from "./verification/cobertura-lcov-coverage.js";
 import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import { currentWorkspaceSafety } from "./workspace-safety.js";
-import { openDirectory, type HeldDirectory } from "./candidate-fs.js";
+import { openDirectory, removeTreeIn, type HeldDirectory } from "./candidate-fs.js";
 import { CheckNotRunError, type CheckPlan, type CheckRunners } from "./verification/checks.js";
 import { gitOriginalCode, isUnconfirmedStop, type OriginalCodeRepository } from "./verification/original-code.js";
 import { readContainedReport } from "./verification/report-file.js";
@@ -236,7 +236,7 @@ export function withMultiRepoChecks(input: MultiRepoChecks, base: CheckRunners, 
       } finally {
         // runChecks joins every aborted command. If it could not confirm a stop, workspace quarantine owns recovery; never race a late writer.
         if (root !== undefined && !unconfirmed && currentWorkspaceSafety()?.unsafe !== true) {
-          await rm(root, { recursive: true, force: true });
+          await removeTreeIn(workspace, basename(root));
           activeRoots.delete(root);
         }
         await workspace.close();
