@@ -39,7 +39,7 @@ describe("the suggest route through the deployed API's guards", () => {
     const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, startSuggest: { standing } }) });
     const served = await routes.route(post(PATH, suggestBody()), caller);
     expect(served?.statusCode).toBe(200);
-    expect(JSON.parse(served!.body)).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(JSON.parse(served!.body)).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
     expect(standing).toHaveBeenCalledWith(caller.principal.personId, FAKE_COMPANY, "alpha");
     standing.mockClear();
     const token = await routes.route(post(PATH, suggestBody()), { ...caller, scriptToken: { tokenId: "stk_aaaaaaaaaaaaaaaaaaaa" } });

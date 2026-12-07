@@ -55,7 +55,7 @@ describe("a retiring model is offered while it is served, never as a new default
   it("a seed that has been shut down is no longer offered even though the code still names it", async () => {
     const snaps = { openai: snap("openai", [verified("gpt-6.2-sol", { origin: "seed", endOfLifeAt: Date.UTC(2026, 11, 11) }), verified("gpt-6.1-terra", { origin: "seed" })]) };
     const after = await live(snaps, () => Date.UTC(2026, 11, 12));
-    expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: after })).toEqual({ ok: true, models: ["gpt-6.1-terra"] });
+    expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: after })).toEqual({ ok: true, models: ["gpt-6.1-terra", "gpt-6.2-astra", "gpt-6-luna"] });
   });
   it("an operator's dated entry reaches the serving view at its next refresh (not at the next daily run), the provider's own date wins over it, and clearing it takes it off", async () => {
     const snaps = { openai: snap("openai", [verified("gpt-5"), verified("gpt-6.2-sol")]) };

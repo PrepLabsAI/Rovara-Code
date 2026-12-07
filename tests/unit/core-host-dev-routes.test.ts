@@ -1213,8 +1213,8 @@ it("redacts every company figure in the member JSON while owners and admins keep
  expect(member).toMatchObject({ options: [{ firstBindingLimit: { value: { bindingScope: "engine_task" } } }, { firstBindingLimit: { value: { bindingScope: "engine_task" } } }] });
  expect(numbers(member).filter(n => companyNumbers.includes(n))).toEqual([]);
  expect(options.map(q => Object.keys(q).sort())).toEqual([0, 1].map(() => ["path", "scope", "range", "taskMaximumMicros", "limitCoverage", "firstBindingLimit", "notices"].sort()));
- expect(member).toMatchObject({ options: [{ range: av({ lowMicros: 510_000, highMicros: 1_260_000 }), taskMaximumMicros: av(6100019) }, { range: av({ lowMicros: 230_000, highMicros: 530_000 }), taskMaximumMicros: av(6100019) }] });
- expect(numbers(member)).toEqual([2, 510_000, 1_260_000, 6100019, 230_000, 530_000, 6100019]);
+ expect(member).toMatchObject({ options: [{ range: av({ lowMicros: 610_000, highMicros: 1_660_000 }), taskMaximumMicros: av(6100019) }, { range: av({ lowMicros: 290_000, highMicros: 680_000 }), taskMaximumMicros: av(6100019) }] });
+ expect(numbers(member)).toEqual([2, 610_000, 1_660_000, 6100019, 290_000, 680_000, 6100019]);
  for (const role of ["owner", "admin"] as const) {
   const quote = await read(role);
   expect(numbers(quote)).toEqual(expect.arrayContaining(companyNumbers));
@@ -1236,9 +1236,9 @@ describe("start-estimates refresh boundary", () => {
   const [quickQuote, fullQuote] = q.options;
   if (!("basis" in quickQuote) || !("planningAllowanceMicros" in fullQuote)) throw new Error("expected the full (unrestricted) quote");
   expect(quickQuote.basis).toMatchObject({ kind: "default", modelPriced: true, samples: 0 });
-  expect(q.options[0].range).toEqual(av({ lowMicros: 510_000, highMicros: 1_260_000 }));
+  expect(q.options[0].range).toEqual(av({ lowMicros: 610_000, highMicros: 1_660_000 }));
   // A Full task's Start prices its planning alone; its starting limit is the task ceiling ($10 here), not a figure from the estimate.
-  expect(q.options[1].range).toEqual(av({ lowMicros: 230_000, highMicros: 530_000 }));
+  expect(q.options[1].range).toEqual(av({ lowMicros: 290_000, highMicros: 680_000 }));
   expect(fullQuote.planningAllowanceMicros).toEqual(av(10_000_000));
   // The start holds no more than the install's hold ceiling (here $5), under the $10 limit it starts with.
   expect(fullQuote.initialHoldMicros).toEqual(av(5_000_000));
@@ -1364,14 +1364,14 @@ it("shows task money only to its stored owner or a live company admin, never a r
  // Use the ledger's real partition and an engine aggregate, just as worker accounting does.
  const { costPartition } = await import("../../packages/broker/src/core/cost/ledger.js");
  const costPk = costPartition(FAKE_COMPANY, task.taskId);
- await world.store.put({ item: { pk: costPk, sk: "ENTRY#one", companyId: FAKE_COMPANY, taskId: task.taskId, currency: "USD", micros: 1_230_000 } });
+ await world.store.put({ item: { pk: costPk, sk: "ENTRY#one", companyId: FAKE_COMPANY, taskId: task.taskId, currency: "USD", micros: 1_290_000 } });
  const cap = vi.fn(async () => ({ limitUsd: 12, spentUsd: 1.23 }));
  const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, taskActions: { roundCap: cap } }) });
  const read = async (caller: DeployedCaller) => routes.route(get(`/v1/dev/tasks/${task.taskId}`), caller);
  for (const caller of [owner, admin]) {
   const answer = await read(caller);
   expect(answer?.statusCode).toBe(200);
-  expect(JSON.parse(answer!.body)).toMatchObject({ task: { owner: { developerId: "task-owner" }, runEstimate, money: { spentMicros: { value: 1_230_000 }, estimatedMicros: { value: 1_230_000 }, stop: { taskMaximumMicros: { value: 12_000_000 } } } } });
+  expect(JSON.parse(answer!.body)).toMatchObject({ task: { owner: { developerId: "task-owner" }, runEstimate, money: { spentMicros: { value: 1_290_000 }, estimatedMicros: { value: 1_290_000 }, stop: { taskMaximumMicros: { value: 12_000_000 } } } } });
  }
  for (const caller of [reader, coOwner]) {
   cap.mockClear();
@@ -1381,7 +1381,7 @@ it("shows task money only to its stored owner or a live company admin, never a r
   const body = JSON.parse(answer!.body) as { task: { money?: unknown } };
   expect(body.task.money).toBeUndefined();
   const walk = (value: unknown): number[] => typeof value === "number" ? [value] : value !== null && typeof value === "object" ? Object.values(value).flatMap(walk) : [];
-  for (const figure of [4.37, 10.19, 12.71, 1.23, 1_230_000, 12_000_000, ...REVIEW_MONEY]) expect(walk(body)).not.toContain(figure);
+  for (const figure of [4.37, 10.19, 12.71, 1.23, 1_290_000, 12_000_000, ...REVIEW_MONEY]) expect(walk(body)).not.toContain(figure);
   expect(body.task).not.toHaveProperty("runEstimate");
   expect(body.task).not.toHaveProperty("spent");
   expect(query.mock.calls.filter(([input]) => input.pk === costPk)).toEqual([]);

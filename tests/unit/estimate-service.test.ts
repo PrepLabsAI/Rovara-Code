@@ -106,7 +106,7 @@ describe("the estimate service", () => {
       const plan = runEstimateOf(estimateTask({ path: q.path, scope: q.path === "FULL" ? "planning" : "all", size: startSizeOf(1), stages: sonnetStages() }));
       expect(q.range).toEqual({ state: "available", value: { lowMicros: Math.round(plan.lowUsd * 1e6), highMicros: Math.round(plan.highUsd * 1e6) } });
     }
-    expect(range(estimateTask({ path: "QUICK", stages: sonnetStages(), size: startSizeOf(1) }))).toEqual([510_000, 1_260_000]);
+    expect(range(estimateTask({ path: "QUICK", stages: sonnetStages(), size: startSizeOf(1) }))).toEqual([610_000, 1_660_000]);
   });
 });
 

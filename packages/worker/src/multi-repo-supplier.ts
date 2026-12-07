@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { deriveRepositoryEdges, type RepositoryEdges } from "./multi-repo-edges.js";
 import { forwardWorkspaceReports, MultiRepoUnavailableError, withMultiRepoChecks, type MultiRepoChecks } from "./multi-repo-checks.js";
-import type { MultiRepoFallbackNote } from "@agentx/contracts";
+import { MULTI_REPO_NOT_TOGETHER_NOTE, type MultiRepoFallbackNote } from "@agentx/contracts";
 import type { CheckPlan, CheckRound, CheckRunners } from "./verification/checks.js";
 import { gitOriginalCode } from "./verification/original-code.js";
 
@@ -68,7 +68,7 @@ export function createRepositoryCheckSupplier(input: {
       // Nightly remains single-repository; multi-repository nightly belongs to MR2b.
       if (input.nightly === true || input.repositories.length < 2) return base;
       if (!checkRootRunner(base.kind)) {
-        notes = ["tested separately: multi-repository checks run only on the local runner for now"];
+        notes = [MULTI_REPO_NOT_TOGETHER_NOTE];
         return base;
       }
       let selected: CheckRunners | undefined;

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AwsJsonClient, type CredentialSource, type WireTransport } from "./aws.js";
+import { AwsError, AwsJsonClient, type CredentialSource, type WireTransport } from "./aws.js";
 import type { CompanyKeyProvider, LearningKeySource } from "./learning-route.js";
 import type { ProviderKeys } from "./provider.js";
 
@@ -11,7 +11,12 @@ import type { ProviderKeys } from "./provider.js";
 export const PROVIDER_KEY_CACHE_MS = 5 * 60_000;
 export const SECRET_ARN = /^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:\d{12}:secret:[A-Za-z0-9/_+=.@-]{1,512}$/u;
 
+/** A secret by its name (no colon, so never an ARN): Secrets Manager takes either as the SecretId. Used by the catalog job's own discovery keys, which live at fixed names in the environment's prefix. */
+export const SECRET_NAME = /^[A-Za-z0-9/_+=.@-]{1,512}$/u;
+
 export class ProviderKeyUnavailable extends Error { constructor() { super("provider key unavailable"); this.name = "ProviderKeyUnavailable"; } }
+/** The secret does not exist (Secrets Manager answered ResourceNotFoundException): there is no such key, which is not the same as a key that could not be read. */
+export class ProviderKeyAbsent extends ProviderKeyUnavailable { constructor() { super(); this.name = "ProviderKeyAbsent"; } }
 
 export interface SecretsOptions { region: string; credentials: CredentialSource; secretArns: { anthropic: string }; transport?: WireTransport; endpoint?: string; now?: () => number; cacheMs?: number }
 
@@ -26,8 +31,8 @@ export interface StandaloneSecretsOptions {
   cacheMs?: number;
 }
 
-export function secretReader(options: { region: string; credentials: CredentialSource; arn: string; transport?: WireTransport; endpoint?: string; now?: () => number; cacheMs?: number }) {
-  if (!SECRET_ARN.test(options.arn)) throw new Error("invalid provider key secret");
+export function secretReader(options: { region: string; credentials: CredentialSource; arn: string; /** Take `arn` as a secret NAME as well (only the catalog job's own discovery keys, whose names the stack fixes and the settings check names). */ allowName?: boolean; transport?: WireTransport; endpoint?: string; now?: () => number; cacheMs?: number }) {
+  if (!SECRET_ARN.test(options.arn) && !(options.allowName === true && SECRET_NAME.test(options.arn))) throw new Error("invalid provider key secret");
   const client = new AwsJsonClient({
     region: options.region, service: "secretsmanager", targetPrefix: "secretsmanager", contentType: "application/x-amz-json-1.1",
     credentials: options.credentials,
@@ -47,7 +52,7 @@ export function secretReader(options: { region: string; credentials: CredentialS
       const versionId = typeof answer.VersionId === "string" && answer.VersionId.length > 0 && answer.VersionId.length <= 128 ? answer.VersionId : "v1";
       cached = { value, versionId, readAt: now() };
       return { value, versionId };
-    } catch { throw new ProviderKeyUnavailable(); }
+    } catch (error) { throw error instanceof AwsError && error.code === "ResourceNotFoundException" ? new ProviderKeyAbsent() : new ProviderKeyUnavailable(); }
     finally { pending = undefined; }
   };
   const get = async (signal?: AbortSignal): Promise<{ value: string; versionId: string }> => {
