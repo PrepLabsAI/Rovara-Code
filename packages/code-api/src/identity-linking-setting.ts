@@ -4,9 +4,6 @@
 // This package imports nothing of Code's: the words below are the ones Code and Cloud's People page both say.
 import { z } from "zod";
 
-/** The row's entity type. */
-export const IDENTITY_LINKING_SETTING_ENTITY = "IDENTITY_LINKING_SETTING";
-
 /** What a company has until its owners or admins change it: people are recognised by their confirmed work email. */
 export const DEFAULT_AUTO_LINK_BY_EMAIL = true;
 

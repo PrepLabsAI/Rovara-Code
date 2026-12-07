@@ -1,4 +1,4 @@
-490 record kinds: 159 company-scoped, 21 install-wide, 310 needs-company. 268 routes: 123 company-scoped, 8 install-wide, 137 needs-company.
+491 record kinds: 160 company-scoped, 21 install-wide, 310 needs-company. 268 routes: 123 company-scoped, 8 install-wide, 137 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 

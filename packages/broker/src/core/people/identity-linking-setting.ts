@@ -12,8 +12,10 @@ import {
   agentXError, change, identityLinkingSettingKey, when,
   type AuditSink, type DocumentStore, type OrgId, type TransactItem,
 } from "@agentx/contracts";
-import { DEFAULT_AUTO_LINK_BY_EMAIL, IDENTITY_LINKING_SETTING_ENTITY, IDENTITY_LINKING_SETTING_WORDS, type IdentityLinkingSettingSaveRequest } from "@preplabsai/rovara-code-api";
+import { DEFAULT_AUTO_LINK_BY_EMAIL, IDENTITY_LINKING_SETTING_WORDS, type IdentityLinkingSettingSaveRequest } from "@preplabsai/rovara-code-api";
 
+/** The row's entity type (a literal here, where the company inventory scan reads it). */
+export const IDENTITY_LINKING_SETTING_ENTITY = "IDENTITY_LINKING_SETTING";
 export const IDENTITY_LINKING_SETTING_UNREADABLE = "the company's identity linking setting could not be read";
 
 /** The setting as stored: the default (on) at revision 0 while there is no row. `requestId` is the one the stored row last applied. */

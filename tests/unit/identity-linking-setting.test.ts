@@ -187,7 +187,7 @@ describe("two companies, and a row that does not read", () => {
     const key = identityLinkingSettingKey(COMPANY_A);
     const row = (await w.store.get(key))!;
     for (const damaged of [{ autoLinkByEmail: "off" }, { revision: 0 }, { revision: 1.5 }, { orgId: COMPANY_B }, { entityType: "OTHER" }, { autoLinkByEmail: null }]) {
-      await w.store.put({ item: { ...row, ...damaged } as never });
+      await w.store.put({ item: { ...row, ...damaged } });
       await expect(readIdentityLinkingSetting(w.store, COMPANY_A), JSON.stringify(damaged)).rejects.toThrow();
       const read = await w.call("GET");
       expect([read.status, code(read)], JSON.stringify(damaged)).toEqual([503, "RUNTIME_UNAVAILABLE"]);
