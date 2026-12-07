@@ -19,8 +19,8 @@ import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 const ORG = TEST_COMPANY as OrgId;
 const owner: Principal = testOwnerPrincipal({ companyId: ORG });
 const m = (provider: string, modelId: string): ModelIdentifier => ({ provider, modelId });
-const SONNET = m("anthropic", "claude-sonnet-4-5");
-const OPUS = m("anthropic", "claude-opus-4-5");
+const SONNET = m("anthropic", "claude-sonnet-4-6");
+const OPUS = m("anthropic", "claude-opus-4-6");
 const HAIKU = m("anthropic", "claude-haiku-4-5");
 const GPT = m("openai", "gpt-5");
 const GEMINI = m("openrouter", "google/gemini-2.5-pro");
@@ -86,7 +86,7 @@ describe("the model each step uses: what a step runs on with nothing set", () =>
     expect(state).toMatchObject({ revision: 0, reviewDefault: "install-model", runLimit: { enforced: false }, install: SONNET });
     expect(state.models.length).toBeGreaterThan(0);
     const lines = modelSelectionLines(state);
-    expect(lines[0]).toBe("understand: anthropic:claude-sonnet-4-5 (default; $3.00 in, $15.00 out per million tokens)");
+    expect(lines[0]).toBe("understand: anthropic:claude-sonnet-4-6 (default; $3.00 in, $15.00 out per million tokens)");
     expect(lines.some((line) => line.startsWith("plan check:") && line.includes("the same model as the step it checks"))).toBe(true);
     expect(lines.at(-1)).toContain("No run limit is held");
   });
@@ -136,7 +136,7 @@ describe("the model each step uses: the owner's setting", () => {
     w.state.down.add(w.key(GPT));
     const step = (await modelOf(w.stage("build")))!;
     expect(step.model).toEqual(OPUS);
-    expect(step.fallback).toMatchObject({ stage: "build", used: "anthropic/claude-opus-4-5", wanted: "openai/gpt-5", reasonCode: "CONFIGURED_FALLBACK" });
+    expect(step.fallback).toMatchObject({ stage: "build", used: "anthropic/claude-opus-4-6", wanted: "openai/gpt-5", reasonCode: "CONFIGURED_FALLBACK" });
     // With neither callable the owner's choice is not quietly replaced by another model: the step has none, and says why.
     w.state.down.add(w.key(OPUS));
     expect(await w.stage("build")).toMatchObject({ ok: false, code: "MODEL_NOT_VERIFIED" });
@@ -216,7 +216,7 @@ describe("the model each step uses: what a refused call teaches, and the price r
     expect([...(await w.usable.unusable())]).toEqual([canonicalModelName(GPT)]);
     // The record is one row under the hosted layout's key, and a mark from the future never counts.
     expect(Object.keys((await w.store.get(MODEL_USABILITY_KEY))!).filter((name) => name.startsWith("failed#"))).toEqual([`failed#${canonicalModelName(GPT)}`]);
-    await w.store.update({ key: MODEL_USABILITY_KEY, ops: [{ op: "set", path: ["failed#claude-opus-4-5"], value: 10_000_000_000_000 }] });
+    await w.store.update({ key: MODEL_USABILITY_KEY, ops: [{ op: "set", path: ["failed#claude-opus-4-6"], value: 10_000_000_000_000 }] });
     expect([...(await w.usable.unusable())]).toEqual([canonicalModelName(GPT)]);
     expect(withoutUnusable([GPT, SONNET], new Set([canonicalModelName(GPT)]))).toEqual([SONNET]);
     // Never narrowed to nothing.
