@@ -33,16 +33,16 @@ const UNIT_FIRST_FOLDERS = [
   "tests/unit/knowledge-wiring",
 ] as const;
 
-const UNIT_SECOND_FOLDERS = [
-  "tests/unit/lessons",
-  "tests/unit/lessons-by-area",
-  "tests/unit/support",
-  "tests/unit/task-log",
-] as const;
+const UNIT_L_O_FOLDERS = ["tests/unit/lessons"] as const;
+
+const UNIT_P_S_FOLDERS = ["tests/unit/lessons-by-area", "tests/unit/support", "tests/unit/task-log"] as const;
 
 export const SHARD_GROUPS: readonly { name: string; paths: readonly string[] }[] = [
   { name: "unit-a-k", paths: [...letterGlobs("tests/unit", "abcdefghijk"), ...UNIT_FIRST_FOLDERS] },
-  { name: "unit-l-z", paths: [...letterGlobs("tests/unit", "lmnopqrstuvwxyz"), ...UNIT_SECOND_FOLDERS] },
+  // The old single unit-l-z shard (~1170 files) was killed by SIGABRT at the default 4096 MB heap, so it is split in three (~350-450 files each).
+  { name: "unit-l-o", paths: [...letterGlobs("tests/unit", "lmno"), ...UNIT_L_O_FOLDERS] },
+  { name: "unit-p-s", paths: [...letterGlobs("tests/unit", "pqrs"), ...UNIT_P_S_FOLDERS] },
+  { name: "unit-t-z", paths: letterGlobs("tests/unit", "tuvwxyz") },
   { name: "contract-a-m", paths: letterGlobs("tests/contract", "abcdefghijklm") },
   { name: "contract-n-z", paths: letterGlobs("tests/contract", "nopqrstuvwxyz") },
 ];
