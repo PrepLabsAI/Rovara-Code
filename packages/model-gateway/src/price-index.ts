@@ -1,6 +1,6 @@
 import { openRouterAdmitted, openRouterPolicyOf, openRouterRates, type OpenRouterRows } from "./openrouter-policy.js";
 import { createHash } from "node:crypto";
-import { copyRates, RATE_KEYS } from "./price-tiers.js";
+import { completePrice, copyRates, knownLongRates, maxPrice, RATE_KEYS } from "./price-tiers.js";
 import { STALE_ALARM_MS } from "./price-constants.js";
 import { type Price, type PriceKind, type PriceOrigin, type PriceSource, type ResolvedPrice } from "./price.js";
 import { PRICE_OVERRIDES, validOverrides } from "./price-overrides.js";
@@ -10,10 +10,12 @@ import { dearestMediaRates, type MediaRates } from "./media-price.js";
 import { priceBook, lookupPrice, resolved } from "./price-sanity.js";
 /**
  * Bedrock ids whose geographic inference profiles are priced DIFFERENTLY while the price identity folds them to one name (Amazon Ergo 1.0: US cross-Region
- * $1.10 / $3.30 a million, Global $1.00 / $3.00; and OpenAI's GPT-6.1 Terra, GPT-6.2 Sol and GPT-6 Luna, whose US profile is 10% dearer than Global). Money is never guessed for these: an id here is priced only while the current snapshot holds a row named
- * exactly that id AND the pooled price equals that row (so no other profile's row priced it). Otherwise it has no price at all: priceFor, quoteBasis and
- * correctionFor give undefined and effectiveFor an operator-review estimate, so Rovara's AI refuses the call (no signed run price / price_estimated) and the
- * list shows no price. Never the other profile's price, in either direction.
+ * $1.10 / $3.30 a million, Global $1.00 / $3.00; and OpenAI's GPT-6.1 Terra, GPT-6.2 Sol and GPT-6 Luna, whose US profile is 10% dearer than Global).
+ * Money is never guessed for these: an id here is priced only while the current snapshot holds a row named exactly that id AND the pooled price equals that
+ * row (so no other profile's row priced it). Otherwise it has no price at all: priceFor, quoteBasis and correctionFor give undefined and effectiveFor an
+ * operator-review estimate, so Rovara's AI refuses the call (no signed run price / price_estimated) and the list shows no price. Never the other profile's
+ * price, in either direction. A reviewed, unexpired override row for the exact id (price-overrides.ts) is a FLOOR on top of that: the price is the dearer of
+ * the feed's row and the floor on every rate, so a feed row cheaper than the reviewed rate (a stale or Global-priced row) can never bill below it.
  */
 export const PROFILE_PRICED_BEDROCK_IDS: ReadonlySet<string> = new Set([
   "us.amazon.ergo-1.0", "global.amazon.ergo-1.0",
@@ -28,6 +30,8 @@ export class SnapshotPriceSource implements PriceSource {
   #failures: { litellm?: string; aws?: string } = {};
   #redundant = 0;
   #expiresAt = Infinity;
+  /** Reviewed price floors for PROFILE_PRICED_BEDROCK_IDS (exact, lower-cased id): the dearer of the feed row and this holds. */
+  #floors = new Map<string, Price>();
   #limits = new Map<string, number>();
   #media = new Map<string, MediaRates[]>();
   #snapshotHash: string | undefined;
@@ -40,7 +44,14 @@ export class SnapshotPriceSource implements PriceSource {
     const pooled = this.#book.index.get(identityKey(provider, model));
     const rows = [this.#snapshot?.sources.litellm, this.#snapshot?.sources.aws].flatMap((s) => s?.entries ?? []).filter((e) => e.provider === "bedrock" && e.model.trim().toLowerCase() === id);
     if (pooled === undefined || rows.length === 0) return true;
-    return !rows.every((row) => RATE_KEYS.every((k) => row[k] === undefined || row[k] === pooled[k]));
+    // Every rate of the row, and every long-context band the row states, is exactly the pooled price's: a dearer band from another profile's row means the row alone did not price it.
+    return !rows.every((row) => RATE_KEYS.every((k) => row[k] === undefined || row[k] === pooled[k])
+      && (row.longContext ?? []).every((tier) => { const pooledTier = knownLongRates(pooled, tier.aboveTokens); return RATE_KEYS.every((k) => tier[k] === undefined || tier[k] === pooledTier[k]); }));
+  }
+  /** `price` raised to the id's reviewed floor on every rate (PROFILE_PRICED_BEDROCK_IDS); unchanged when the id has none. Only called once the id has passed #profileUnpriced. */
+  #floored<T extends Price>(provider: string, model: string, price: T): T {
+    const floor = provider === "bedrock" ? this.#floors.get(model.trim().toLowerCase()) : undefined;
+    return floor === undefined ? price : { ...price, ...maxPrice(price, floor) };
   }
   async reload(): Promise<void> {
     let snapshot: PriceSnapshot | undefined;
@@ -50,7 +61,18 @@ export class SnapshotPriceSource implements PriceSource {
     this.#build(snapshot);
   }
   #build(snapshot: PriceSnapshot | undefined): void {
-    const overrides = validOverrides(this.options.overrides ?? PRICE_OVERRIDES, this.#now()).map((e) => ({ ...e, origin: { source: "override" as const, fetchedAt: e.verifiedAt } }));
+    const valid = validOverrides(this.options.overrides ?? PRICE_OVERRIDES, this.#now());
+    // A profile-priced id's override is a floor on its feed row, never a price of its own and never part of the book (its provider maxima and redundant count stay as they were).
+    const floors = new Map<string, Price>(); let floorExpiresAt = Infinity;
+    const gaps = valid.filter((e) => {
+      const id = e.model.trim().toLowerCase();
+      if (e.provider !== "bedrock" || !PROFILE_PRICED_BEDROCK_IDS.has(id)) return true;
+      const old = floors.get(id); const price = completePrice({ ...copyRates(e), ...(e.longContext === undefined ? {} : { longContext: e.longContext }) } as Price);
+      floors.set(id, old === undefined ? price : maxPrice(old, price)); floorExpiresAt = Math.min(floorExpiresAt, e.expiresAt);
+      return false;
+    });
+    this.#floors = floors;
+    const overrides = gaps.map((e) => ({ ...e, origin: { source: "override" as const, fetchedAt: e.verifiedAt } }));
     this.#book = priceBook(snapshot, overrides); this.#snapshot = snapshot;
     this.#snapshotHash = snapshot === undefined ? undefined : createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
     // Several rows can name one identity (dated and undated IDs): the smallest ceiling holds for all of them.
@@ -60,7 +82,7 @@ export class SnapshotPriceSource implements PriceSource {
     const media = new Map<string, MediaRates[]>();
     for (const { provider, model, ...rates } of snapshot?.sources.litellm?.media ?? []) { const key = identityKey(provider, model); media.set(key, [...(media.get(key) ?? []), rates]); }
     this.#media = media;
-    this.#redundant = this.#book.redundantOverrides; this.#expiresAt = this.#book.expiresAt;
+    this.#redundant = this.#book.redundantOverrides; this.#expiresAt = Math.min(this.#book.expiresAt, floorExpiresAt);
   }
   /** Identity of exactly the in-memory snapshot used for admission, never a second store read. */
   quoteBasis(provider: string, model: string): { version: number; hash: string; fetchedAt: number; model: string } | undefined {
@@ -83,14 +105,14 @@ export class SnapshotPriceSource implements PriceSource {
       return { inputMicrosPerMTok: 1, outputMicrosPerMTok: 1, estimated: true, operatorReview: true };
     }
     if (this.#profileUnpriced(provider, model)) return { ...PROFILE_UNPRICED, priceVersion: this.#snapshot?.version ?? 0 };
-    return { ...lookupPrice(this.#book, provider, model, kind), priceVersion: this.#snapshot?.version ?? 0 };
+    return { ...this.#floored(provider, model, lookupPrice(this.#book, provider, model, kind)), priceVersion: this.#snapshot?.version ?? 0 };
   }
   priceFor(provider: string, model: string): (Price & { origin: PriceOrigin }) | undefined {
     if (provider === "openrouter") { const p = openRouterPolicyOf(this.options.openRouter, model); const at = this.options.openRouter?.fetchedAt(); return p === undefined || p.class !== "priced" || at === undefined ? undefined : { ...openRouterRates(p), origin: { source: "override", fetchedAt: at } }; }
     if (this.#now() >= this.#expiresAt) this.#build(this.#snapshot);
     const p = this.#book.index.get(identityKey(provider, model));
     if (p === undefined || p.estimated || this.#profileUnpriced(provider, model)) return undefined;
-    const rates = resolved(p);
+    const rates = this.#floored(provider, model, resolved(p));
     return { ...copyRates(rates) as Price, ...(rates.longContext === undefined ? {} : { longContext: rates.longContext }), ...(rates.operatorReview ? { operatorReview: true } : {}), origin: { ...p.origin } };
   }
   correctionFor(provider: string, model: string): (ResolvedPrice & { origin: PriceOrigin; priceVersion: number }) | undefined {
@@ -99,7 +121,7 @@ export class SnapshotPriceSource implements PriceSource {
     if (this.#now() >= this.#expiresAt) this.#build(this.#snapshot);
     const p = this.#book.index.get(identityKey(provider, model));
     if (p === undefined || this.#profileUnpriced(provider, model)) return undefined;
-    return { ...resolved(p), origin: { ...p.origin }, priceVersion: this.#snapshot?.version ?? 0 };
+    return { ...this.#floored(provider, model, resolved(p)), origin: { ...p.origin }, priceVersion: this.#snapshot?.version ?? 0 };
   }
   /**
    * The model's own most output tokens per call (ModelLimitsSource), from its source row, by the same identity a price is

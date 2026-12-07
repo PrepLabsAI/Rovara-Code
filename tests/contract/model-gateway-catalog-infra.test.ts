@@ -189,28 +189,31 @@ describe("the release pipeline turns the catalog on for beta only", () => {
     expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("catalog");
     expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("on");
   });
-  const PROD_HELD = "claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2,us.openai.gpt-6.1-terra,us.openai.gpt-6.2-sol,us.openai.gpt-6-luna";
-  it("beta holds back Claude Fable 5.2 alone; production holds back the three Marketplace-gated Claude models and the three GPT-6 Bedrock models, written out (no typed default in the gateway)", () => {
-    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED).toEqual({ beta: "claude-fable-5-2", production: PROD_HELD });
-    expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY]).toBe("claude-fable-5-2");
+  const GPT_HELD = "us.openai.gpt-6.1-terra,us.openai.gpt-6.2-sol,us.openai.gpt-6-luna";
+  const BETA_HELD = `claude-fable-5-2,${GPT_HELD}`;
+  const PROD_HELD = `claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2,${GPT_HELD}`;
+  it("beta holds back Claude Fable 5.2 and the three GPT-6 Bedrock models; production holds back the three Marketplace-gated Claude models and the same three GPT-6 models, written out (no typed default in the gateway)", () => {
+    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED).toEqual({ beta: BETA_HELD, production: PROD_HELD });
+    expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY]).toBe(BETA_HELD);
     expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY]).toBe(PROD_HELD);
-    expect(taskEnv(pipelineSynth("beta"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBe("claude-fable-5-2");
+    expect(taskEnv(pipelineSynth("beta"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBe(BETA_HELD);
     expect(taskEnv(pipelineSynth("production"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBe(PROD_HELD);
   });
-  // Owner go 2026-12-07 (beta only): Rovara's AI offers OpenAI's GPT 6.1 Terra, GPT 6.2 Sol and GPT 6 Luna from Rovara's own Bedrock account, on their `us.` profiles, and keeps Claude Opus, Sonnet and Haiku 5.5,
-  // Amazon Ergo 1.0 and Kimi K3.1; Claude Fable 5.2 stays off (it needs an account-wide data-retention opt-in that is not approved). Each one still has to pass its probe where the catalog runs.
-  it("beta's built-in list offers the three GPT-6 models on `us.` profiles beside Claude 5.5, Ergo and Kimi K3.1, and never Fable 5.2; production offers none of the three", () => {
-    const beta = taskEnv(pipelineSynth("beta"), "ServeTask");
-    const offeredBeta = offeredModelsFor("rovara", { models: parseRovaraAiModels(String(beta[GATEWAY_ENV.rovaraAiModels]), "us-east-1") }, parseDisabledAgentModels(String(beta[GATEWAY_ENV.agentModelsDisabled])));
-    expect(offeredBeta.ok).toBe(true);
-    const names = offeredBeta.ok ? offeredBeta.models : [];
-    for (const name of ["us.openai.gpt-6.1-terra", "us.openai.gpt-6.2-sol", "us.openai.gpt-6-luna", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "us.amazon.ergo-1.0", "us.moonshotai.kimi-k3.1"]) expect(names).toContain(name);
-    expect(names).not.toContain("claude-fable-5-2");
-    // `us.` profiles only: no `global.` id (it can route anywhere in the world) and no bare model id (these models have no on-demand route).
-    expect(names.filter((n) => n.includes("gpt-6") && !n.startsWith("us.openai."))).toEqual([]);
-    const prod = taskEnv(pipelineSynth("production"), "ServeTask");
-    const offeredProd = offeredModelsFor("rovara", { models: parseRovaraAiModels(String(prod[GATEWAY_ENV.rovaraAiModels]), "us-east-1") }, parseDisabledAgentModels(String(prod[GATEWAY_ENV.agentModelsDisabled])));
-    expect(offeredProd.ok && offeredProd.models.filter((n) => n.includes("gpt-6"))).toEqual([]);
+  // GPT 6.1 Terra, GPT 6.2 Sol and GPT 6 Luna are listed only after a real two-turn tool call on Converse passes, and AWS refuses them on beta today: BOTH environments hold all three. Their seed entries stay in the
+  // built-in list, so turning them on is one line (taking the three ids out of beta's value in scripts/model-gateway-release/context.ts) once that call passes on beta.
+  it("both environments hold all three GPT-6 models back while their seed entries stay in the built-in list; beta still offers Claude Opus, Sonnet and Haiku 5.5, Ergo and Kimi K3.1, and never Fable 5.2", () => {
+    const GPT = GPT_HELD.split(",");
+    for (const env of ["beta", "production"] as const) {
+      const task = taskEnv(pipelineSynth(env), "ServeTask");
+      const models = parseRovaraAiModels(String(task[GATEWAY_ENV.rovaraAiModels]), "us-east-1");
+      for (const id of GPT) expect(models.get(id), `${env} seed ${id}`).toBe(id);
+      const offered = offeredModelsFor("rovara", { models }, parseDisabledAgentModels(String(task[GATEWAY_ENV.agentModelsDisabled])));
+      expect(offered.ok).toBe(true);
+      const names = offered.ok ? offered.models : [];
+      for (const id of GPT) expect(names, `${env} offers ${id}`).not.toContain(id);
+      expect(names).not.toContain("claude-fable-5-2");
+      if (env === "beta") for (const name of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "us.amazon.ergo-1.0", "us.moonshotai.kimi-k3.1"]) expect(names).toContain(name);
+    }
   });
   // PROD MUST NOT CHANGE: what production's gateway offers a company on Rovara's AI, from the settings the release pipeline gives it (the built-in lists, no catalog), is today's list: same names, same order.
   // (Prices come from the price snapshot, not from this code; the order and the names are what the lists and the hold decide.)
