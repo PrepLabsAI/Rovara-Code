@@ -8,7 +8,7 @@
 import { OrgIdSchema } from "@agentx/contracts";
 import type { TokenSigner } from "../developer/tokens.js";
 import { readGatewayUrl } from "./gateway-model-access.js";
-import { boundedText, signServiceToken } from "./offered-models-http.js";
+import { adminOfferedModelsFromEnvironment, boundedText, signServiceToken } from "./offered-models-http.js";
 
 /** The gateway's audience for the test route (model-gateway test-model-route.ts TEST_MODEL_AUDIENCE; a contract test holds the two equal). */
 export const TEST_MODEL_AUDIENCE = "rovara-model-gateway-test-model";
@@ -61,4 +61,14 @@ export function gatewayTestModelFromEnvironment(env: NodeJS.ProcessEnv, taskToke
     if (tokens === undefined || typeof tokens.issuer !== "string" || tokens.issuer === "") throw failed();
     return await gatewayTestModel({ gatewayUrl, issuer: tokens.issuer, signer: tokens.signer, ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) })(companyId, ask);
   };
+}
+
+/**
+ * The company model routes' two gateway calls (its live offered list, and "Test this model") from one read of the install's settings: both are set only where the gateway's origin is, and both sign with the same
+ * task-token signer.
+ */
+export function companyModelGatewaysFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: () => { signer: TokenSigner; issuer: string } | undefined, fetchImpl?: typeof fetch): {
+  offered: ReturnType<typeof adminOfferedModelsFromEnvironment>; testModel: GatewayTestModel | undefined;
+} {
+  return { offered: adminOfferedModelsFromEnvironment(env, taskTokens, fetchImpl), testModel: gatewayTestModelFromEnvironment(env, taskTokens, fetchImpl) };
 }

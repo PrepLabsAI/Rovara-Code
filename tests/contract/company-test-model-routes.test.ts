@@ -8,7 +8,8 @@ import { eventsOf } from "../support/staged-events.js";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { TEST_MODEL_ADMIN_ONLY, TEST_MODEL_BODY_INVALID, TEST_MODEL_CONFIRM_MS, TEST_MODEL_UNAVAILABLE } from "../../packages/broker/src/aws/company-test-model-routes.js";
-import { TEST_MODEL_AUDIENCE, gatewayTestModel, type TestModelAsk } from "../../packages/broker/src/core-host/test-model-http.js";
+import { TEST_MODEL_AUDIENCE, companyModelGatewaysFromEnvironment, gatewayTestModel, type TestModelAsk } from "../../packages/broker/src/core-host/test-model-http.js";
+import { CORE_MODEL_GATEWAY_URL_VARIABLE } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { TEST_MODEL_AUDIENCE as GATEWAY_TEST_MODEL_AUDIENCE, TEST_MODEL_TOKEN_KIND } from "../../packages/model-gateway/src/test-model-route.js";
 import { SERVICE_TOKEN_KIND } from "../../packages/model-gateway/src/offered-models.js";
@@ -225,5 +226,13 @@ describe("the broker's call to the gateway", () => {
     await expect(call(A, { provider: "openai", model: "m" })).rejects.toThrow("the model test could not be run just now");
     const slow = gatewayTestModel({ gatewayUrl: "https://gateway.example", issuer: "https://api.example/v1/auth", signer, fetch: async () => await new Promise<Response>(() => undefined), timeoutMs: 50 });
     await expect(slow(A, { provider: "openai", model: "m" })).rejects.toThrow("the model test could not be run just now");
+  });
+  it("the offered list and the test call come from one read of the install's settings: both absent without the gateway's origin, both present with it, and neither signs until it is called", () => {
+    const taskTokens = vi.fn(() => ({ signer, issuer: "https://api.example/v1/auth" }));
+    expect(companyModelGatewaysFromEnvironment({}, taskTokens)).toEqual({ offered: undefined, testModel: undefined });
+    const both = companyModelGatewaysFromEnvironment({ [CORE_MODEL_GATEWAY_URL_VARIABLE]: "https://gateway.example" }, taskTokens);
+    expect(typeof both.offered).toBe("function");
+    expect(typeof both.testModel).toBe("function");
+    expect(taskTokens).not.toHaveBeenCalled();
   });
 });
