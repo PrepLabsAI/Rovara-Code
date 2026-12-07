@@ -31,6 +31,17 @@ export function requestCompat(provider: KeyedModelProvider, compat: unknown) {
   return { ...(compat as OpenAIResponsesCompat | undefined), supportsMidConvoSystemMessages: false };
 }
 
+/**
+ * The request an Anthropic-format model gets when it is sent to Rovara's model gateway (every payer: Rovara's AI, a company's own Bedrock, its own Anthropic key or an endpoint),
+ * not to api.anthropic.com. It is requestCompat("anthropic") plus no managed effort (CLAUDE-BETA-1207): Pi 1.5.2 marks the Claude 5.5 and Fable models `supportsMidConvoEffort`, and for those it
+ * sends the betas `mid-conversation-output-config-2026-07-01` and `thinking-binding-controls-2026-08-01`, role:"system" output_config messages in `messages`, and `thinking.block_binding`.
+ * The gateway's guard (model-gateway guard.ts ALLOWED_BETAS) refuses any other beta with 400 invalid_request, and Bedrock does not take those betas, so the whole call was refused.
+ * With the flag off Pi sends the ordinary form: adaptive thinking with `output_config.effort` set to the step's level. A direct Anthropic key (requestCompat alone) is not behind that guard and is unchanged.
+ */
+export function gatewayAnthropicCompat(compat: unknown) {
+  return { ...requestCompat("anthropic", compat), supportsMidConvoEffort: false };
+}
+
 
 /**
  * The canonical names (contracts `canonicalModelName`) of the six reasoning models that need their earlier reasoning sent back on the next turn of a tool loop:
