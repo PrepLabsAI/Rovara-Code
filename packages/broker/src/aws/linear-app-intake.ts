@@ -171,11 +171,18 @@ async function ring(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: Team
 }
 
 const Named = z.string().regex(/^[A-Za-z0-9-]{1,100}$/);
-/** What an AgentSessionEvent names: the session, its issue, and (for a follow-up) the prompt's id and signal. Names only: nothing here says who did what. */
+/**
+ * What an AgentSessionEvent names: the session, its issue, and (for a follow-up) the prompt's id and signal. Names only: nothing here says who did what. Linear sends the fields its webhook schema declares nullable
+ * (`agentActivity`, `agentSession.issueId`, `agentSession.issue`, `agentActivity.signal`) as an explicit JSON null, so these accept null as well as absent (`.nullish()`), and the readers below treat the two alike.
+ */
 const SessionRef = z.object({
-  agentSession: z.object({ id: Named, issueId: Named.optional(), issue: z.object({ id: Named }).passthrough().optional() }).passthrough(),
-  agentActivity: z.object({ id: Named.optional(), signal: z.string().max(32).optional() }).passthrough().optional(),
+  agentSession: z.object({ id: Named, issueId: Named.nullish(), issue: z.object({ id: Named }).passthrough().nullish() }).passthrough(),
+  agentActivity: z.object({ id: Named.nullish(), signal: z.string().max(32).nullish() }).passthrough().nullish(),
 }).passthrough();
+/** The places a body did not fit its shape, as paths only (never a value: a body is a person's words), for the log of a skipped delivery. */
+export function issuePathsOf(error: z.ZodError): string[] {
+  return [...new Set(error.issues.map((issue) => `${issue.path.join(".") || "(root)"}:${issue.code}`))].slice(0, 10);
+}
 const ACTIVITY_TIMEOUT_MS = 5_000;
 
 /** A UUID (version 4 in shape) made from names, so the same activity again has the same id and Linear takes it once. */
@@ -290,9 +297,9 @@ async function deliverPrompted(wiring: LinearAppIntakeWiring, ids: Ids, heard: {
  */
 async function deliverSession(wiring: LinearAppIntakeWiring, ids: Ids, event: LinearProjectEvent, heard: { pick: TeamPick; connectedWorkspace: string }): Promise<void> {
   const named = SessionRef.safeParse(event.body);
-  if (!named.success) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_session" }); return; }
+  if (!named.success) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_session", paths: issuePathsOf(named.error) }); return; }
   const sessionId = named.data.agentSession.id;
-  if (event.action === "prompted") { await deliverPrompted(wiring, ids, heard, named.data.agentActivity?.id, sessionId); return; }
+  if (event.action === "prompted") { await deliverPrompted(wiring, ids, heard, named.data.agentActivity?.id ?? undefined, sessionId); return; }
   // The acknowledgement goes first, before any read of the issue (a read may take longer than Linear's window).
   await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "looking"), type: "thought", body: AGENT_LOOKING });
   const issueId = named.data.agentSession.issueId ?? named.data.agentSession.issue?.id;
@@ -317,7 +324,7 @@ export function linearAppIntakeDeliver(wiring: LinearAppIntakeWiring): (event: L
     if (heard === undefined) return;
     if (sessionEvent) { await deliverSession(wiring, ids, event, heard); return; }
     const named = IssueRef.safeParse(event.body);
-    if (!named.success) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_issue" }); return; }
+    if (!named.success) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_issue", paths: issuePathsOf(named.error) }); return; }
     await ring(wiring, ids, heard, named.data.data.id);
   };
 }

@@ -52,7 +52,7 @@ describe("channel adapters infrastructure", () => {
     expect(legacy.Parameters.SlackViaChannel).toMatchObject({ Type: "String", Default: "disabled", AllowedValues: ["enabled", "disabled"] });
     const variables = (prefix: string) => (functionNamed(legacy, prefix)![1].Properties.Environment as { Variables: Record<string, unknown> }).Variables;
     // The channel API's Slack router posts through the adapter while SlackViaChannel is on, as each message's own team.
-    expect(variables("ChannelApiIngress")).toMatchObject({ CHANNEL_ADAPTERS: { Ref: "ChannelAdapters" }, BUILT_IN_ADAPTER: { Ref: "SlackViaChannel" }, SHARED_TASKS: "disabled",
+    expect(variables("ChannelApiIngress")).toMatchObject({ CHANNEL_ADAPTERS: { Ref: "ChannelAdapters" }, BUILT_IN_ADAPTER: { Ref: "SlackViaChannel" }, SHARED_TASKS: "enabled",
       BUILT_IN_ADAPTER_SECRET_NAME: "agentx/production/channel-adapter/slack", SLACK_VIA_CHANNEL: { Ref: "SlackViaChannel" }, SLACK_ADAPTER_TEAM_ID: { Ref: "SlackTeamId" } });
     const broker = ofType(legacy, "AWS::Lambda::Function").find(([id]) => withoutHash(id).startsWith("Broker"))![1];
     // #1149: the legacy broker's settings are packed and the prefix derived (unpackedBrokerVariables reads them as the broker does).
@@ -63,8 +63,8 @@ describe("channel adapters infrastructure", () => {
     const secretWrites = statementsOf(legacy, brokerRole).filter((statement) => JSON.stringify(statement.Action).includes("secretsmanager:CreateSecret"));
     expect(secretWrites).toHaveLength(1);
     expect(JSON.stringify(secretWrites[0]!.Resource)).toContain("agentx/production/channel-adapter/*");
-    // No shared tasks in the legacy deployment, so nothing reads them.
-    expect(JSON.stringify(statementsOf(legacy, roleOf(legacy, "ChannelApiIngress")))).not.toContain("SHARED_TASK#");
+    // Shared tasks are on in the legacy deployment too (its Slack ingress already has them), so the router reads task threads by key.
+    expect(JSON.stringify(statementsOf(legacy, roleOf(legacy, "ChannelApiIngress")))).toContain("SHARED_TASK#");
     // The event sender never takes more than two of the account's concurrent Lambdas.
     const mapping = ofType(legacy, "AWS::Lambda::EventSourceMapping").map(([, entry]) => entry.Properties).find((entry) => JSON.stringify(entry.FunctionName).includes("ChannelApiEventSender"));
     expect(mapping).toMatchObject({ ScalingConfig: { MaximumConcurrency: 2 } });

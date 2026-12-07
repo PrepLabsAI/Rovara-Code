@@ -1,4 +1,5 @@
 // tests/integration/slack-details-button.test.ts
+import { GENERIC_FAILURE_TEXT } from "../../packages/slack-service/src/error-fields.js";
 import { describe, expect, it, vi } from "vitest";
 import { DETAILS_ACTION, splitSlackMessage, type SlackRequestMessage, type SlackThreadWorkspaceResult } from "../../packages/contracts/src/index.js";
 import { argumentsHash } from "../../packages/orchestrator/src/action-gate.js";
@@ -127,7 +128,7 @@ describe("the Details button on replies (spec 014 FR-024)", () => {
   it("adds the button to a failed turn's reply after a tool call, so the member can see what went wrong", async () => {
     const { dependencies, posts } = harness(turnWithCall(new Error("model down")));
     await processSlackRequest(message, dependencies, { finalAttempt: false });
-    expect(posts.at(-1)?.text).toBe("Rovara could not complete the request: model down");
+    expect(posts.at(-1)?.text).toBe(`Rovara could not complete the request: ${GENERIC_FAILURE_TEXT}`);
     expect(button(posts.at(-1))?.value).toBe(value);
   });
 
@@ -163,7 +164,7 @@ describe("the Details button on replies (spec 014 FR-024)", () => {
       postWithBlocks: async () => { throw new TypeError("fetch failed"); },
     });
     await processSlackRequest(message, dependencies, { finalAttempt: true, queuedBehind: 0 });
-    expect(posts.map((post) => post.text)).toEqual(["Rovara could not process this request: fetch failed"]);
+    expect(posts.map((post) => post.text)).toEqual([`Rovara could not process this request: ${GENERIC_FAILURE_TEXT}`]);
   });
 });
 

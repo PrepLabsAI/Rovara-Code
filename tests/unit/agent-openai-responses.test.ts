@@ -317,7 +317,7 @@ describe("which models use which API", () => {
       sources: { sourceFor: async (): Promise<AgentAiSource> => "openai_key" }, disabled: new Set(), switchedOn: new Set(["openai"]), chat: { openai: true },
     }, { method: "GET", url: `/v1/service/companies/${cidA}/offered-models`, headers: { authorization: "Bearer t" } });
     expect(out).toMatchObject({ status: 200, body: { models: openAiKeySeeds().map((model) => ({ model })) } });
-    expect(OPENAI_KEY_AGENT_MODELS.map((model) => usesResponsesApi(model))).toEqual([true, true]);
+    expect(OPENAI_KEY_AGENT_MODELS.map((model) => usesResponsesApi(model))).toEqual([true, true, true, true]);
   });
 });
 
