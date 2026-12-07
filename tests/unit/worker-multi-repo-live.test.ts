@@ -5,7 +5,7 @@ import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EvidenceRawSchema, MULTI_REPO_FALLBACK_NOTES } from "@agentx/contracts";
+import { EvidenceRawSchema, MULTI_REPO_FALLBACK_NOTES, RepositoryEdgesSchema } from "@agentx/contracts";
 import { isolatedGitEnvironment } from "../../packages/worker/src/git.js";
 import * as isolatedCopies from "../../packages/worker/src/isolated-git.js";
 import * as partCopies from "../../packages/worker/src/parallel-parts-git.js";
@@ -505,5 +505,21 @@ describe("MR1-LIVE through run-task (production switch)", () => {
     expect(progress).toContain(COMMIT);
     expect(await readFile(join(w.root, "app/NOTES.md"), "utf8")).toBe("app change kept\n");
     expect(await checkRoots(w.root)).toEqual([]);
+  });
+});
+
+describe("MR1-LIVE: a hosted runner says plainly that the repositories were checked on their own", () => {
+  it("a task with several repositories on a runner that is not the local one gets the plain sentence, not words about a 'local runner' (G1206-287)", async () => {
+    const w = await nodeWorkspace();
+    const base = createCheckRunners({ rootPath: w.root, local: true });
+    const hosted = { ...base, kind: "devcontainer" as const };
+    const supplier = createRepositoryCheckSupplier({ live: true, rootPath: w.root, repositories: w.repositories });
+    expect(supplier.scope(hosted)).toBe(hosted);
+    expect(supplier.notes()).toEqual(["Each repository's checks ran on their own. Changes that depend on each other across repositories were not tested together."]);
+    expect(supplier.notes()[0]).not.toMatch(/local runner|tested separately/u);
+    // The note is one the evidence record accepts (the old wording still parses too, for packs written before this change).
+    const record = (note: string) => RepositoryEdgesSchema.safeParse({ edges: [], notes: [note] }).success;
+    expect(record(supplier.notes()[0]!)).toBe(true);
+    expect(record("tested separately: multi-repository checks run only on the local runner for now")).toBe(true);
   });
 });

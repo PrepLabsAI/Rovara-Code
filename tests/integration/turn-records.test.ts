@@ -155,11 +155,12 @@ describe("turn record failures and pass-through", () => {
     for (const line of logs) expect(line).not.toContain("handler_failed");
   });
 
-  it("redacts a credential in failure text before it reaches the record", async () => {
+  it("keeps a failed turn's own text, credential or not, out of the record: the reply is a fixed sentence", async () => {
     const { dependencies, stored } = harness({ runTurn: async () => { throw new Error(`upstream rejected ${token}`); } });
     await processSlackRequest(message, dependencies, { finalAttempt: false });
     expect(stored()[0]).toMatchObject({ disposition: "failed", error: { name: "Error" } });
-    expect(String(stored()[0]?.responseText)).toContain("upstream rejected");
+    expect(String(stored()[0]?.responseText)).toContain("Rovara could not complete the request");
+    expect(String(stored()[0]?.responseText)).not.toContain("upstream rejected");
     expect(String(stored()[0]?.responseText)).not.toContain(token);
   });
 
