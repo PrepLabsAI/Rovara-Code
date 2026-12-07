@@ -1,7 +1,7 @@
 // Why a task is Blocked ("Needs a person"), in plain words, for the task read's `blocked` member (G1205-215, G1205-220): the failed check's name and the last lines of its output (secrets removed), a missing project secret as its own
 // reason, and the next action. Pure: the route reads the evidence pack and the output tail and hands them in. Nothing here is stored, and the stored block reason is unchanged (other readers compare it).
 import {
-  BLOCKED_FINDINGS_MAX, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, redactText, reviewCleared, rovaraWords,
+  BLOCKED_FINDINGS_MAX, KEEP_GOING_UNREADABLE, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, redactText, reviewCleared, rovaraWords,
   spentOfLimitWords, storedPlanUnreadableCategory, withoutRestatedFindings, workflowCheckResultBroken, workflowSelectedChecks, workflowStopOf, legacyWorkflowStopOf, type EvidencePack, type KeepGoingAnswerer, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { autoFixAskReasonSentence, type AutoFixAsk } from "../../developer/autofix-messages.js";
@@ -179,6 +179,8 @@ function pausedAtLimitWhy(workflow: WorkflowSnapshot, taskId: string | undefined
   const stop = workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow) ?? readStop(workflow.stop);
   const figure = stop === undefined || !showMoney ? undefined : spentOfLimitWords(stop.spentMicros, stop.limitMicros);
   const reason = `Paused at its limit${figure === undefined ? "" : ` (${figure})`}. The task has not failed: nothing was lost.`;
+  // The limit or the company's maximum could not be read: neither "at the company's limit" nor "Keep going", only a second look (Check again) or a close.
+  if (keepGoing === "unknown") return { kind: "paused_at_limit", reason, next: KEEP_GOING_UNREADABLE, actions: ["check_again", "task.close"], primary: "check_again" };
   if (keepGoing === "no_room") return { kind: "paused_at_limit", reason, next: "This task is at the company's limit for one task. Close it, or start a new task.", actions: ["task.close"], primary: "task.close" };
   return {
     kind: "paused_at_limit", reason, next: "Choose Keep going to add more and continue, or close the task.", actions: ["keep_going"], primary: "keep_going",
@@ -188,8 +190,8 @@ function pausedAtLimitWhy(workflow: WorkflowSnapshot, taskId: string | undefined
 
 /** What the store and the task record add to the workflow, for the words of a stop. */
 export interface PlanUnreadableFacts { workflowRevision: number; category?: string | undefined; errors?: readonly string[] | undefined; autoRetried?: boolean | undefined }
-/** Whether a paused task can be answered: "no_room" when the company's maximum leaves nothing to add; else who answers. */
-export type KeepGoingFacts = "no_room" | { answerer: KeepGoingAnswerer };
+/** Whether a paused task can be answered: "no_room" when the company's maximum leaves nothing to add; "unknown" when its limit or the maximum could not be read just now; else who answers. */
+export type KeepGoingFacts = "no_room" | "unknown" | { answerer: KeepGoingAnswerer };
 
 /**
  * The stop record of a blocked task, or undefined when the task is not blocked (or waits for money other than its own limit, which has its own words). `tail` is the failed check's output as the store holds it; `setupTail` the end of

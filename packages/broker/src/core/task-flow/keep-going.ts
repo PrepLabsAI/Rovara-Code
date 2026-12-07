@@ -39,24 +39,37 @@ async function coveringSpend(flow: Pick<TaskFlowDeps, "taskSpendUsd">, task: Tas
   return Math.max(0, Math.ceil(spentUsd * 1_000_000) + stepMicros - limitMicros);
 }
 
+/** What the room under the company's per-task maximum says: an amount to add, no room at all, or that the limit or the maximum could not be read (never read as "no room", and never as "no maximum"). */
+export type KeepGoingRoom = { kind: "room"; more: KeepGoing } | { kind: "no_room"; limitMicros: number; companyMaxMicros?: number } | { kind: "unknown"; unread: "limit" | "maximum" };
+
 /**
- * What one answer to "Keep going" adds and who must give it. Undefined when the task's limit is not known, or the most a limit may be (the install's safety net, the hard maximum) leaves no room: that limit is the task's real cap and
- * no card can raise it. An unreadable maximum leaves the hard maximum alone; the spend checks still hold the task to its real cap.
+ * What one answer to "Keep going" adds and who gives it, or why nothing can be added: `room`; `no_room` when the company's maximum (or the install's hard maximum) leaves nothing to add, so that limit is the task's real cap and
+ * no card can raise it; `unknown` when the task's limit cannot be read, or the maximum cannot be (the install has a maximum to read and it did not answer: nothing is offered then, never the hard maximum alone). An install with
+ * no maximum to read at all (`taskMaximumUsd` absent) is held to the hard maximum.
  */
-export async function keepGoingOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">, task: TaskRecord): Promise<KeepGoing | undefined> {
+export async function keepGoingRoomOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">, task: TaskRecord): Promise<KeepGoingRoom> {
   const limitMicros = await limitMicrosOf(flow, task);
-  if (limitMicros === undefined) return undefined;
+  if (limitMicros === undefined) return { kind: "unknown", unread: "limit" };
   const added = task.keepGoingAddedMicros ?? 0;
-  const maximumUsd = await flow.taskMaximumUsd?.(task).catch(() => undefined);
-  const maximum = maximumUsd !== undefined && Number.isFinite(maximumUsd) && maximumUsd >= 0 ? Math.round(maximumUsd * 1_000_000) : Infinity;
+  let maximum = Infinity;
+  if (flow.taskMaximumUsd !== undefined) {
+    const maximumUsd = await flow.taskMaximumUsd(task).catch(() => undefined);
+    if (maximumUsd === undefined || !Number.isFinite(maximumUsd) || maximumUsd < 0) return { kind: "unknown", unread: "maximum" };
+    maximum = Math.round(maximumUsd * 1_000_000);
+  }
+  const companyMaxMicros = Number.isFinite(maximum) ? maximum : undefined;
   const room = Math.floor(Math.min(MAX_RUN_LIMIT_USD * 1_000_000, maximum) - limitMicros);
   const wanted = Math.round(keepGoingMoreUsd((limitMicros - added) / 1_000_000) * 1_000_000);
   const moreMicros = Math.min(Math.max(wanted, await coveringSpend(flow, task, limitMicros, wanted)), room);
-  if (!Number.isSafeInteger(moreMicros) || moreMicros <= 0) return undefined;
-  return {
-    moreMicros, limitMicros, ...(Number.isFinite(maximum) ? { companyMaxMicros: maximum } : {}),
-    answerer: "task_owner",
-  };
+  if (!Number.isSafeInteger(moreMicros)) return { kind: "unknown", unread: "limit" };
+  if (moreMicros <= 0) return { kind: "no_room", limitMicros, ...(companyMaxMicros === undefined ? {} : { companyMaxMicros }) };
+  return { kind: "room", more: { moreMicros, limitMicros, ...(companyMaxMicros === undefined ? {} : { companyMaxMicros }), answerer: "task_owner" } };
+}
+
+/** The amount one answer adds, or undefined when nothing can be added (no room, or a limit or maximum that could not be read: `keepGoingRoomOf` says which). */
+export async function keepGoingOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">, task: TaskRecord): Promise<KeepGoing | undefined> {
+  const room = await keepGoingRoomOf(flow, task);
+  return room.kind === "room" ? room.more : undefined;
 }
 
 /**
@@ -65,8 +78,8 @@ export async function keepGoingOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "t
  */
 export async function keepGoingStopOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">, task: TaskRecord, stop: Stop | undefined): Promise<Stop | undefined> {
   if (stop === undefined || !OWN_LIMIT_STOPS.has(stop.limit)) return undefined;
-  // No room under the company's per-task maximum (D4: nobody goes past it): the stop stays the task's own limit stop ("Close it, or start a new task."), still a pause, and the card says so and offers only Close.
-  if ((await keepGoingOf(flow, task)) === undefined) return readStop(stop);
+  // No room under the company's per-task maximum (D4: nobody goes past it), or a limit that cannot be read: the stop stays the task's own limit stop ("Close it, or start a new task."), still a pause; the card and the task read say which.
+  if ((await keepGoingRoomOf(flow, task)).kind !== "room") return readStop(stop);
   return readStop({ limit: "keep_going", ...(stop.overMicros === undefined ? {} : { overMicros: stop.overMicros }), ...(stop.spentMicros === undefined || stop.limitMicros === undefined ? {} : { spentMicros: stop.spentMicros, limitMicros: stop.limitMicros }) });
 }
 

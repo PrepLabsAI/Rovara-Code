@@ -1,8 +1,8 @@
 // The approval of the card "Keep going?" (see `keep-going.ts`), kept apart from it because running the stopped step again is the Retry, which reads the stage machine.
-import { agentXError, when, type KeepGoingAuditFacts } from "@agentx/contracts";
+import { KEEP_GOING_UNREADABLE, agentXError, when, type KeepGoingAuditFacts } from "@agentx/contracts";
 import { stageAudit } from "./admission.js";
 import type { TaskFlowDeps } from "./deps.js";
-import { keepGoingOf, keepGoingOps, waitsForKeepGoing } from "./keep-going.js";
+import { keepGoingOps, keepGoingRoomOf, waitsForKeepGoing } from "./keep-going.js";
 import { readTask } from "./reads.js";
 import { retryBlockedStep } from "./retry.js";
 import { taskKey } from "./keys.js";
@@ -10,8 +10,9 @@ import { taskKey } from "./keys.js";
 /** The audit action of one answer: who allowed how much, under which rule and with which standing (`KeepGoingAuditFacts`). */
 export const KEEP_GOING_AUDIT_ACTION = "task.limit_lifted";
 /**
- * Adds one answer's amount to the task's limit and runs the stopped step again. Throws a refusal in words when the task no longer waits on the card or the maximum leaves no room. `answeredAs` says, for the rule the amount needs
- * The caller has checked that the person who pressed owns the task (D4: the task's owner answers, up to the company's per-task maximum; nobody goes past it). The answer is audited with who gave it.
+ * Adds one answer's amount to the task's limit and runs the stopped step again. Throws a refusal in words when the task no longer waits on the card, the company's maximum leaves no room, or the limit or the maximum cannot be read
+ * just now (nothing is added then, never an amount held only to the install's hard maximum). The caller has checked that the person who pressed owns the task (D4: the task's owner answers, up to the company's per-task maximum;
+ * nobody goes past it). The answer is audited with who gave it.
  */
 export async function allowKeepGoing(deps: TaskFlowDeps, taskId: string, by: { personId: string }): Promise<void> {
   const task = await readTask(deps, taskId);
@@ -19,7 +20,9 @@ export async function allowKeepGoing(deps: TaskFlowDeps, taskId: string, by: { p
   const revision = task.workflow.revision;
   // Once per stop: pressing the card again for the same stop never adds a second amount, however many times it is pressed.
   if (task.keepGoingRevision !== revision) {
-    const more = await keepGoingOf(deps, task);
+    const room = await keepGoingRoomOf(deps, task);
+    if (room.kind === "unknown") throw agentXError("CONFIG_INVALID", KEEP_GOING_UNREADABLE, { writes: "none" });
+    const more = room.kind === "room" ? room.more : undefined;
     if (more === undefined) throw agentXError("BUDGET_EXCEEDED", "This task is already at the most it may be allowed. Close it, or start a new task.", { reason: "over_limit", writes: "none" });
     const at = (deps.now?.() ?? new Date()).toISOString();
     const raised = await deps.store.transact([

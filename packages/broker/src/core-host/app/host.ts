@@ -1,5 +1,5 @@
 // Lane L9-wire: the task flow's side of a session's stop, retry and message (L6b's `SessionControlHost`). Each runs only after the sessions module checked who is asking.
-import { INDEX_EXPIRY_ATTRIBUTE, RUN_MESSAGE_WORDS, agentXError, change, when, type TransactItem } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, RUN_MESSAGE_WORDS, change, when, type TransactItem } from "@agentx/contracts";
 import type { SessionMembers } from "../../core/sessions/access.js";
 import { createSessionControl, type MessagePlan, type MessageToDeliver, type SessionControlHost } from "../../core/sessions/control.js";
 import { sendLiveSteer } from "../../core/sessions/live-steer.js";
@@ -11,8 +11,7 @@ import { prepareTaskCloseAcceptance } from "../../core/task-flow/close-acceptanc
 import { closeTask } from "../../core/task-flow/close.js";
 import { readTask } from "../../core/task-flow/reads.js";
 import { retryActivityLine, retryBlockedStep } from "../../core/task-flow/retry.js";
-import { pausedAtLimit } from "../../core/task-flow/keep-going.js";
-import { PAUSED_AT_LIMIT_REFUSAL } from "../../core/task-flow/owner-round.js";
+import { refuseRetryWhilePausedAtLimit } from "../../core/task-flow/owner-round.js";
 import { readWorkspace } from "../../core/task-flow/stage-machine.js";
 import type { LiveSteerResult } from "../../core/sessions/live-steer.js";
 
@@ -37,7 +36,7 @@ export function createSessionControlHost(deps: TaskFlowDeps, options: { expected
     async retryWorkflow(taskId, _requestId, by, name) {
       const workflow = (await readTask(deps, taskId))?.workflow;
       // A task paused at its limit is not retried (nothing to run again until Keep going): the same words the task page gives.
-      if (workflow !== undefined && pausedAtLimit(workflow)) throw agentXError("CONFIG_INVALID", PAUSED_AT_LIMIT_REFUSAL);
+      refuseRetryWhilePausedAtLimit(workflow);
       // The same activity line a Retry from the task page writes: who asked, and which step.
       await retryBlockedStep(deps, taskId, options.expectedRevision, undefined, by, workflow === undefined ? undefined : retryActivityLine(name, workflow.stage));
     },

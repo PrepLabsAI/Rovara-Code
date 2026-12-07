@@ -537,6 +537,37 @@ describe("the deployed decision cards: People co-owners (web task channel C6)", 
     await bounded.sources.list(cardCaller(PA, ORG));
     expect(reads.mock.calls.length).toBeLessThanOrEqual(1 + INVOLVED_TASKS_MAX + 5);
   });
+  it("Keep going on a task paused at its limit: a People co-owner approves it like the task's owner (never past the company's maximum); a commenter, a viewer and a company admin who is not on the list neither approve nor close", async () => {
+    const involved: string[] = [];
+    const base = await hexSetup({ people: true, involved: async () => involved });
+    const t = { ...base, taskId: await base.waitingTask(PA, ORG, { notWaiting: true }) };
+    await t.seedPeople(t.taskId, [[PA, "owner"], [PB, "owner"], [PC, "commenter"], [PD, "viewer"]]);
+    involved.push(t.taskId);
+    t.memberships.set(PE, { companyId: ORG, role: "admin" });
+    const listFor = (personId: string) => t.deps.sources.list(cardCaller(personId));
+    const row = (await t.world.store.get(taskKey(t.taskId)))!;
+    const stop = { limit: "keep_going" as const };
+    const workflow = blockWorkflow(row["workflow"], stopWords(stop), "2026-11-15T10:00:00.000Z", { stop });
+    await t.world.store.put({ item: { ...row, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue, taskLimitMicros: 10_000_000 } });
+    const drawn = async (personId: string) => (await listFor(personId)).find((entry) => entry.taskId === t.taskId && entry.kind === "approve_spend");
+    // The owner and the co-owner are shown the card; the commenter, the viewer and the admin who is not on the list are not.
+    const item = (await drawn(PA))!;
+    expect(item).toMatchObject({ kind: "approve_spend", keepGoing: { moreUsd: 5, answerer: "task_owner" } });
+    for (const personId of [PC, PD, PE]) expect(await drawn(personId)).toBeUndefined();
+    const card = projectDecisionCards([item]).cards[0]!;
+    for (const personId of [PC, PD, PE]) {
+      expect(await t.deps.performer.approve(cardCaller(personId), { card, item, requestId: randomUUID() })).toMatchObject({ kind: "refused" });
+      expect(await t.deps.performer.reject(cardCaller(personId), { card, item, requestId: randomUUID(), reason: "not_needed" } as never)).toMatchObject({ kind: "refused" });
+    }
+    expect(((await t.world.store.get(taskKey(t.taskId)))!)["taskLimitMicros"]).toBe(10_000_000);
+    expect(((await t.world.store.get(taskKey(t.taskId)))!)["closedAt"]).toBeUndefined();
+    // The co-owner approves: the limit rises by the card's amount, as it does for the owner.
+    const coOwnersItem = (await drawn(PB))!;
+    expect(coOwnersItem).toMatchObject({ keepGoing: { moreUsd: 5 } });
+    const outcome = await t.deps.performer.approve(cardCaller(PB), { card: projectDecisionCards([coOwnersItem]).cards[0]!, item: coOwnersItem, requestId: randomUUID() });
+    expect(outcome).toMatchObject({ kind: "done" });
+    expect(((await t.world.store.get(taskKey(t.taskId)))!)["taskLimitMicros"]).toBe(15_000_000);
+  });
 });
 
 describe("a core task's read by the People list's commenters and viewers (web task channel C6)", () => {

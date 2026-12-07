@@ -14,7 +14,8 @@ import { readProofHold } from "../../core/merge/proof-hold.js";
 import { CHANGED_OUTSIDE_NOTE } from "../../core/build-step/head-check.js";
 import { pullRequestRecordOf } from "../../core/build-step/records.js";
 import { AutoFixAskSchema, autoFixAskReasonSentence, autoFixCodeSentence } from "../../developer/autofix-messages.js";
-import { blockedWhyOf } from "../../core/task-view/blocked-why.js";
+import { blockedWhyOf, type KeepGoingFacts } from "../../core/task-view/blocked-why.js";
+import { keepGoingFactsOf } from "../keep-going-card.js";
 import { TASK_STATUS_NEXT_MAX, TASK_STATUS_REASON_MAX } from "@preplabsai/rovara-code-api";
 import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
@@ -71,8 +72,8 @@ function activeMergeStep(workflow: WorkflowSnapshot, items: readonly MergeTracki
  * What the "Needs you" status says about a blocked task. The words come from the one stop record (`blocked-why.ts`), so the page, Slack and the sessions never say different things about why a task stopped; a task with no record
  * keeps the words it had.
  */
-function blockedDisplay(task: TaskRecord, workflow: WorkflowSnapshot, current: NonNullable<Parameters<typeof blockedWhyOf>[0]["autofixAsk"]> | undefined): TaskStatus {
-  const why = blockedWhyOf({ workflow, taskId: task.taskId, ...(task.planUnreadable === undefined ? {} : { planUnreadable: task.planUnreadable }), ...(current === undefined ? {} : { autofixAsk: current }) });
+function blockedDisplay(task: TaskRecord, workflow: WorkflowSnapshot, current: NonNullable<Parameters<typeof blockedWhyOf>[0]["autofixAsk"]> | undefined, keepGoing: KeepGoingFacts | undefined): TaskStatus {
+  const why = blockedWhyOf({ workflow, taskId: task.taskId, ...(keepGoing === undefined ? {} : { keepGoing }), ...(task.planUnreadable === undefined ? {} : { planUnreadable: task.planUnreadable }), ...(current === undefined ? {} : { autofixAsk: current }) });
   if (why !== undefined) return { state: "needs_you", reason: cut(why.reason, TASK_STATUS_REASON_MAX), next: cut(why.next, TASK_STATUS_NEXT_MAX) };
   return {
     state: "needs_you",
@@ -82,7 +83,7 @@ function blockedDisplay(task: TaskRecord, workflow: WorkflowSnapshot, current: N
 }
 
 /** What the owner sees and answers, and the words the sessions use, for one task. */
-export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId" | "mergeOrderLines" | "ciWaitLines">, task: TaskRecord, options: { ciMode?: ProjectCiMode } = {}): Promise<TaskAttention> {
+export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId" | "mergeOrderLines" | "ciWaitLines"> & Partial<Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">>, task: TaskRecord, options: { ciMode?: ProjectCiMode } = {}): Promise<TaskAttention> {
   const workflow = task.workflow;
   if (workflow === undefined) return { view: {} };
   const view: AttentionView = {};
@@ -98,7 +99,7 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
       ...(current === undefined ? [] : [`Why I'm asking you: ${autoFixAskReasonSentence(current.reason, current.capUsd)}`, ...current.codes.slice(0, 5).map((code) => autoFixCodeSentence(code))]),
     ];
     if (lines.length > 0) view.ask = { lines, retry: retryableBlock(workflow) };
-    display = blockedDisplay(task, workflow, current);
+    display = blockedDisplay(task, workflow, current, await keepGoingFactsOf(deps, task));
   }
 
   // ---- questions

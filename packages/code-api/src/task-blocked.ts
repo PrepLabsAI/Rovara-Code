@@ -5,9 +5,10 @@ import { z } from "zod";
 /**
  * The next moves `blocked.actions` names today: `step.retry` is "Retry this step", `plan.change` is "Change the plan", `secret.add` is "Add the project secret", `task.close` closes the task. A task held back by a review
  * (code 1.39) names `findings.accept` ("Accept these findings": `POST /v1/app/tasks/{taskId}/review-findings`: the task's owner or a co-owner on its People list, on the web page), `task.send_back` ("Send back with a note":
- * `POST /v1/dev/tasks/{taskId}/workflow/send-back`) and `task.close` ("Close the task": `POST /v1/dev/tasks/{taskId}/close`).
+ * `POST /v1/dev/tasks/{taskId}/workflow/send-back`) and `task.close` ("Close the task": `POST /v1/dev/tasks/{taskId}/close`). Code 1.40 adds `keep_going` (answer the decision "Keep going?") and `check_again` (read the task again: Rovara could not
+ * read a paused task's limit just now; a client re-reads `GET /v1/dev/tasks/{taskId}`, no write).
  */
-export const BLOCKED_ACTION_IDS = ["step.retry", "plan.change", "secret.add", "task.close", "findings.accept", "task.send_back", "keep_going"] as const;
+export const BLOCKED_ACTION_IDS = ["step.retry", "plan.change", "secret.add", "task.close", "findings.accept", "task.send_back", "keep_going", "check_again"] as const;
 
 /**
  * What kind of stop it is (Code API 1.40): `plan_format` (the plan could not be read), `checks_failed`, `check_disputed` (a check Rovara doubts; reserved), `review_block` (a review found problems), `paused_at_limit` (the task reached its limit: it is

@@ -2,7 +2,7 @@
 // and a read that fails leaves the words the workflow alone gives (never an error for a task read).
 import type { ObjectStorage } from "@agentx/contracts";
 import { AutoFixAskSchema } from "../developer/autofix-messages.js";
-import { keepGoingOf, waitsForKeepGoing } from "../core/task-flow/keep-going.js";
+import { waitsForKeepGoing } from "../core/task-flow/keep-going.js";
 import { evidenceArtifactKey } from "../core/proof/evidence-artifacts.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { setupFailureOf } from "../core/prepare/outcome.js";
@@ -10,6 +10,7 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import { blockedWhyOf, outputRefOf, type BlockedWhy } from "../core/task-view/blocked-why.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
+import { keepGoingFactsOf } from "./keep-going-card.js";
 
 /** The most bytes of one output tail read (the pack keeps a bounded tail already). */
 const TAIL_READ_BYTES = 64 * 1024;
@@ -29,8 +30,7 @@ export async function hostedBlockedWhy(flow: Pick<TaskFlowDeps, "store" | "compa
   if (workflow === undefined || workflow.state !== "BLOCKED" || task.closedAt !== undefined) return undefined;
   // A task paused at its limit is answered by "Keep going": who answers, or that nothing more may be added, is what the card would say, read the same way.
   if (waitsForKeepGoing(task)) {
-    const more = await keepGoingOf(flow, task).catch(() => undefined);
-    return blockedWhyOf({ workflow, taskId: task.taskId, keepGoing: more === undefined ? "no_room" : { answerer: more.answerer }, showMoney });
+    return blockedWhyOf({ workflow, taskId: task.taskId, keepGoing: await keepGoingFactsOf(flow, task), showMoney });
   }
   const setupTail = setupFailureOf(task)?.outputTail;
   let tail: string | undefined;

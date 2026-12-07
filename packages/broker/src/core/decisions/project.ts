@@ -8,7 +8,7 @@
 //   - a Full-path requirements and design pair is ONE card with two tabs that still records two approvals (owner Q1).
 // Anything an item says in words (a title, a question, a path) is flattened to plain text and cut; fixed words come from this file.
 import {
-  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, keepGoingQuestion, KEEP_GOING_NO_ROOM, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanFeatureSchema, decisionFriction, canonicalJson,
+  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, keepGoingQuestion, KEEP_GOING_NO_ROOM, KEEP_GOING_UNREADABLE, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanFeatureSchema, decisionFriction, canonicalJson,
   isValidTestId, type CardAction, type PlanCheckPoint, type PlanFeature, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
 } from "@agentx/contracts";
 import { SESSION_ASK_WORDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
@@ -126,7 +126,7 @@ export type DecisionItem =
      * `subjectId` and `taskId` are the task's; the card is bound to the workflow revision the task is blocked at. `noRoom` is present when the company's per-task maximum leaves nothing to add (D4: the task's owner answers up to it, nobody past it): the card then offers only Close.
      * Members' cards carry no figure (`revealMoney`). Absent: the ordinary spend request. The shape is the one the Ask card takes over: a stop, an amount, who answers.
      */
-    keepGoing?: { moreUsd: number; /** The limit the task is held to now (the figures the card says come from these fields, never from its words). */ limitUsd?: number | undefined; /** Who answers: the task's owner. */ answerer?: "task_owner" | undefined; /** The most a task's limit may be (the company's maximum per task). */ companyMaxUsd?: number | undefined; /** The company's maximum leaves nothing to add: only Close is offered. */ noRoom?: boolean | undefined } | undefined;
+    keepGoing?: { moreUsd: number; /** The limit the task is held to now (the figures the card says come from these fields, never from its words). */ limitUsd?: number | undefined; /** Who answers: the task's owner. */ answerer?: "task_owner" | undefined; /** The most a task's limit may be (the company's maximum per task). */ companyMaxUsd?: number | undefined; /** The company's maximum leaves nothing to add: only Close is offered. */ noRoom?: boolean | undefined; /** The task's limit or the company's maximum could not be read just now: nothing can be added (never read as no room); only Close is offered. */ unreadable?: boolean | undefined } | undefined;
   })
   | (ItemBase & { kind: "approve_test_env"; risk: DecisionRisk; riskReasons: readonly string[]; tier: string; /** The revision of the approved environment the person looked at (0: none yet): the approval is bound to it. */ expectedRevision: number })
   | (ItemBase & { kind: "confirm_env_change"; what: "accounts" | "selection" | "environment" })
@@ -259,6 +259,12 @@ function approvePlanWhy(item: Extract<DecisionItem, { kind: "approve_plan" }>): 
  * warning to look at), and every figure the page draws comes from the card's `keepGoing` fields, never from these words. A member's copy carries no figure.
  */
 function keepGoingWords(asked: NonNullable<Extract<DecisionItem, { kind: "approve_spend" }>["keepGoing"]>, shown: boolean): ReturnType<typeof wordsOf> {
+  if (asked.unreadable === true) return {
+    question: KEEP_GOING_UNREADABLE,
+    next: "Open the task to check again, or close it to end it.",
+    evidence: [chip("cost", "Task limit", "Not readable just now", "unknown")],
+    why: "The task is paused. Rovara could not read its limit just now, so nothing can be added until it can.",
+  };
   if (asked.noRoom === true) return {
     question: KEEP_GOING_NO_ROOM,
     next: "Nothing more can be added to this task. Close the task to end it, or start a new task.",
@@ -472,7 +478,7 @@ function spendActions(item: DecisionItem, { base, open, risk, changes }: { base:
   if (item.keepGoing === undefined || risk === "high") return undefined;
   const close: CardAction = { kind: "reject", label: DECISION_LABELS.closeTask, href: `${base}/reject`, method: "POST" };
   // At the company's maximum for one task there is nothing to add (D4: nobody goes past it, an admin included): only Close.
-  if (item.keepGoing.noRoom === true) return { actions: [close, open], recommended: "open" };
+  if (item.keepGoing.noRoom === true || item.keepGoing.unreadable === true) return { actions: [close, open], recommended: "open" };
   return { actions: [{ kind: "approve", label: DECISION_LABELS.keepGoing, href: `${base}/approve`, method: "POST" }, close, open], recommended: "approve" };
 }
 
@@ -538,7 +544,7 @@ function keepGoingCardMember(item: DecisionItem, closed: boolean): { keepGoing?:
   const asked = item.keepGoing;
   if (!Number.isFinite(asked.moreUsd) || asked.moreUsd < 0) return {};
   const finite = (value: number | undefined): value is number => value !== undefined && Number.isFinite(value) && value >= 0;
-  return { keepGoing: { moreUsd: asked.moreUsd, answerer: "task_owner" as const, ...(asked.noRoom === true ? { noRoom: true as const } : {}), ...(finite(asked.limitUsd) ? { limitUsd: asked.limitUsd } : {}), ...(finite(asked.companyMaxUsd) ? { companyMaxUsd: asked.companyMaxUsd } : {}) } };
+  return { keepGoing: { moreUsd: asked.moreUsd, answerer: "task_owner" as const, ...(asked.noRoom === true ? { noRoom: true as const } : {}), ...(asked.unreadable === true ? { unreadable: true as const } : {}), ...(finite(asked.limitUsd) ? { limitUsd: asked.limitUsd } : {}), ...(finite(asked.companyMaxUsd) ? { companyMaxUsd: asked.companyMaxUsd } : {}) } };
 }
 
 /** The card for one item, or undefined when the item cannot become a safe one. */

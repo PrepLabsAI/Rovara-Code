@@ -126,7 +126,11 @@ export const ownerWords = (text: string): string => redactText(text).trim();
 export const waitingForSpend = (workflow: Pick<WorkflowSnapshot, "state" | "blockReason" | "stop">): boolean =>
   workflow.state === "BLOCKED" && (workflow.blockReason === WORKFLOW_BLOCK_REASONS.budgetPaused || isRunLimitBlockReason(workflow.blockReason) || pausedAtLimit(workflow));
 /** What a Retry (or any other move) on a task paused at its limit is told: it is not failed, and the one thing that moves it on. */
-export const PAUSED_AT_LIMIT_REFUSAL = "This task is paused at its limit, so there is nothing to retry. Choose Keep going to add more, or close the task.";
+export const PAUSED_AT_LIMIT_REFUSAL = "This task is paused at its limit, so there is nothing to retry. Choose Keep going to add more (when the company's limit for one task leaves room), or close the task.";
+/** A Retry from a session on a task paused at its limit: refused in the same words as the task page, before anything is written. (`allowKeepGoing` retries the paused step itself, so the guard is at the callers, not in `retryBlockedStep`.) */
+export function refuseRetryWhilePausedAtLimit(workflow: Pick<WorkflowSnapshot, "state" | "blockReason" | "stop"> | undefined): void {
+  if (workflow !== undefined && pausedAtLimit(workflow)) throw agentXError("CONFIG_INVALID", PAUSED_AT_LIMIT_REFUSAL, { writes: "none" });
+}
 /** The refusal for a task that waits for spend: the paused-at-limit sentence, or the general one. */
 export const waitingForSpendWords = (workflow: Pick<WorkflowSnapshot, "state" | "blockReason" | "stop">): string => (pausedAtLimit(workflow) ? PAUSED_AT_LIMIT_REFUSAL : WAITING_FOR_SPEND);
 
