@@ -62,7 +62,7 @@ describe("answer first", () => {
 describe("everything else goes the way it always did", () => {
   it.each([
     [{ kind: "small_change", outcome: "ok" }, "offer:small_change"], [{ kind: "large_change", outcome: "ok" }, "offer:large_change"],
-    [{ kind: "unclear", outcome: "unavailable" }, "offer:unclear"], [{ kind: "unclear", outcome: "invalid" }, "offer:unclear"], [{ kind: "unclear", outcome: "timeout" }, "offer:unclear"],
+    [{ kind: "unclear", outcome: "unavailable" }, "offer:unchecked"], [{ kind: "unclear", outcome: "invalid" }, "offer:unchecked"], [{ kind: "unclear", outcome: "timeout" }, "offer:unchecked"],
   ] as const)("%j never reaches the door", async (route, expected) => {
     const w = setup(route, async () => "handled");
     await w.run("fix the typo in README");
@@ -72,7 +72,7 @@ describe("everything else goes the way it always did", () => {
   it("no classifier at all gets the card, and small talk its fixed reply, without the door", async () => {
     const down = setup(undefined, async () => "handled");
     await down.run("something unclear");
-    expect(down.calls).toEqual(["offer:unclear", "finish", "answered"]);
+    expect(down.calls).toEqual(["offer:unchecked", "finish", "answered"]);
     const hello = setup({ kind: "question", outcome: "ok" }, async () => "handled");
     await hello.run("hello");
     expect(hello.calls[0]).toMatch(/^notify:/u);

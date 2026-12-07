@@ -13,8 +13,12 @@ export const WORKFLOW_PATH_ANSWER_ACTION = "agentx_workflow_path_answer";
 
 export const REQUEST_ROUTE_KINDS = ["question", "small_change", "large_change", "unclear"] as const;
 export type RequestRouteKind = (typeof REQUEST_ROUTE_KINDS)[number];
-/** What a routed request's card suggests: a path, or (unclear) none. */
-export type RequestSuggestion = Exclude<RequestRouteKind, "question">;
+/**
+ * What a routed request's card suggests: a path, or none. `unclear`: the classifier read the request and could not tell what it needs (Just answer is suggested, as its words say). `unchecked`: the classifier
+ * could not run (INTAKE-WORDING-1207), so the card says so and suggests nothing. Saved with the waiting choice, so the card reads the same when it is rebuilt.
+ */
+export const REQUEST_SUGGESTIONS = ["small_change", "large_change", "unclear", "unchecked"] as const;
+export type RequestSuggestion = (typeof REQUEST_SUGGESTIONS)[number];
 /** How one classification went: the model answered usably, answered something else, ran out of time, or could not be asked. */
 export type RequestRouteOutcome = "ok" | "invalid" | "timeout" | "unavailable";
 
@@ -186,12 +190,14 @@ const FULL_LINE = "*Full*: I write requirements, then a design, then a coding pl
 
 /**
  * What a routed request's card says above its buttons; kept when the card is answered. Each suggestion carries its
- * fixed one-line reason (never the model's own words, which come from untrusted text), and the card that cannot tell
- * recommends Just answer, the choice that changes nothing.
+ * fixed one-line reason (never the model's own words, which come from untrusted text). The card that read the request
+ * and could not tell recommends Just answer, the choice that changes nothing; the card whose check could not run says
+ * so and recommends nothing.
  */
 export function suggestionCardText(suggestion: RequestSuggestion): string {
   if (suggestion === "small_change") return "This looks like a small, clear change, so I'll do it as a quick change: plan → code → checks → draft PR.\nYou approve the plan before any code changes.";
   if (suggestion === "large_change") return "This looks like a bigger change (a feature, several parts, or decisions to make first), so I suggest Full: requirements → design → coding plan.\nYou approve each one before any code changes.";
+  if (suggestion === "unchecked") return `I couldn't check this request just now. Choose how to handle it.\n• *Just answer*: I reply here and change no code.\n• ${QUICK_LINE}\n• ${FULL_LINE}`;
   return `How should I handle this? I couldn't tell whether you want an answer or a code change. I suggest *Just answer*: it changes no code, and you can ask for a change after.\n• *Just answer*: I reply here and change no code.\n• ${QUICK_LINE}\n• ${FULL_LINE}`;
 }
 
@@ -200,12 +206,13 @@ function button(actionId: string, label: string, value: string, primary = false)
 }
 
 /**
- * A routed request's card: Quick or Full suggested (Start, the other path, Just answer), or with no suggestion the three
- * choices with Just answer recommended. Every button names this one saved request; only its requester can use them.
+ * A routed request's card: Quick or Full suggested (Start, the other path, Just answer); the three choices with Just
+ * answer recommended when the classifier read the request and could not tell; or the three choices with none marked
+ * when the classifier could not run. Every button names this one saved request; only its requester can use them.
  */
 export function suggestionCardMessage(input: { choiceId: string; requesterId: string; suggestion: RequestSuggestion }): { text: string; blocks: Array<Record<string, unknown>> } {
   const value = JSON.stringify({ choiceId: input.choiceId });
-  const hint = input.suggestion === "unclear"
+  const hint = input.suggestion === "unclear" || input.suggestion === "unchecked"
     ? "Pick a button, or reply `answer`, `quick` or `full`."
     : input.suggestion === "small_change"
       ? "Press Start, reply `full` if you want requirements and design first, or `answer` if you only wanted an answer."
@@ -216,7 +223,7 @@ export function suggestionCardMessage(input: { choiceId: string; requesterId: st
     ? [button(WORKFLOW_PATH_QUICK_ACTION, "Start", value, true), button(WORKFLOW_PATH_FULL_ACTION, "Use Full instead", value), answer]
     : input.suggestion === "large_change"
       ? [button(WORKFLOW_PATH_FULL_ACTION, "Start", value, true), button(WORKFLOW_PATH_QUICK_ACTION, "Use Quick instead", value), answer]
-      : [button(WORKFLOW_PATH_ANSWER_ACTION, "Just answer", value, true), button(WORKFLOW_PATH_QUICK_ACTION, "Quick", value), button(WORKFLOW_PATH_FULL_ACTION, "Full", value)];
+      : [button(WORKFLOW_PATH_ANSWER_ACTION, "Just answer", value, input.suggestion === "unclear"), button(WORKFLOW_PATH_QUICK_ACTION, "Quick", value), button(WORKFLOW_PATH_FULL_ACTION, "Full", value)];
   return {
     text,
     blocks: [
@@ -233,7 +240,7 @@ export function suggestionCardMessage(input: { choiceId: string; requesterId: st
  */
 export function routeChoiceLabel(suggestion: RequestSuggestion, chosen: "QUICK" | "FULL" | "ANSWER"): "suggestion_accepted" | "switched_path" | "picked_path" | "just_answer" {
   if (chosen === "ANSWER") return "just_answer";
-  if (suggestion === "unclear") return "picked_path";
+  if (suggestion === "unclear" || suggestion === "unchecked") return "picked_path";
   return (suggestion === "small_change") === (chosen === "QUICK") ? "suggestion_accepted" : "switched_path";
 }
 
