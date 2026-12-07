@@ -2,7 +2,7 @@
 // intake does, for one person who has a role on the project. It starts nothing, stores nothing and returns only the kind, how the classifier went and the path the box should preselect. The model's reason is never
 // returned and the person's text is never logged or echoed. Without a classifier (`route` absent) the answer is `unavailable`, and asking costs nothing.
 import {
-  START_HINTS_PER_PERSON_PER_HOUR, START_SUGGESTS_PER_PERSON_PER_HOUR, START_SUGGEST_TIMEOUT_MS, START_SUGGEST_WORDS, StartSuggestRequestSchema, agentXError, namesAChange, pickOfKind, smallTalkOf,
+  START_HINTS_PER_PERSON_PER_HOUR, START_SUGGESTS_PER_PERSON_PER_HOUR, START_SUGGEST_TIMEOUT_MS, START_SUGGEST_WORDS, StartSuggestRequestSchema, agentXError, obviousSmallChange, pickOfKind, smallTalkOf,
   type RequestRouteKind, type RequestRouteOutcome, type StartSuggestResponse,
 } from "@agentx/contracts";
 
@@ -47,9 +47,13 @@ export function createStartSuggestLimiter(now: () => number, limit: number): (pe
 /** Takes one place for the person (true: there was room). Hosted: a stored counter (async; a fault throws and is no place); the laptop: the in-process one above. */
 export type StartSuggestLimiter = (personId: string) => boolean | Promise<boolean>;
 
-/** What a suggestion says when nothing could be worked out (no classifier, a refusal, a failure or a timeout): Quick for words that name a change, never "Just answer" for them. For any other words `pick` stays `answer` as the old stand-in; the page reads `classifier` (not `pick`) then and leaves the choice to the person. */
-function withoutClassifier(text: string, classifier: "unavailable" | "failed"): StartSuggestResponse {
-  return namesAChange(text) ? { kind: "unknown", classifier, pick: "quick" } : { kind: "unknown", classifier, pick: "answer" };
+/**
+ * What a suggestion says when nothing could be worked out (no classifier, a refusal, a failure or a timeout): `unknown`, how it went (`classifier`), and the stand-in pick `answer`. The stand-in is never read: the page
+ * reads `classifier`, tells the person the check could not run, and leaves the choice to them (a change it can see in their words is offered as the change, never "Just answer"). The website's strict reader refuses an
+ * `unknown` with any other pick (`StartSuggestResponseSchema`), so a fallback never guesses one here: a plain edit is settled earlier, by `obviousSmallChange`, before any model is asked.
+ */
+function withoutClassifier(classifier: "unavailable" | "failed"): StartSuggestResponse {
+  return { kind: "unknown", classifier, pick: "answer" };
 }
 
 export function createStartSuggest(deps: StartSuggestDependencies, limiter?: StartSuggestLimiter, hintLimiter?: StartSuggestLimiter): StartSuggest {
@@ -68,26 +72,31 @@ export function createStartSuggest(deps: StartSuggestDependencies, limiter?: Sta
       // Smart intake: small talk is a fixed reply, with no model call.
       const talk = smallTalkOf(text);
       if (talk !== undefined) return { kind: "small_talk", classifier: "ok", pick: "answer", smallTalk: talk };
-      if (deps.route === undefined) return withoutClassifier(text, "unavailable");
+      // Smart intake: a plainly small edit ("Add one line to the end of README.md") is Quick at once, with no model: it needs no classifier, so it holds when the classifier cannot be reached.
+      if (obviousSmallChange(text)) {
+        deps.log?.({ event: "start_suggest.classified", kind: "small_change", outcome: "rule" });
+        return { kind: "small_change", classifier: "ok", pick: "quick" };
+      }
+      if (deps.route === undefined) return withoutClassifier("unavailable");
       // A counter that cannot be written is no place (fail closed): nothing is asked, and the suggestion says the classifier is unavailable.
       let placed: boolean;
       try { placed = parsed.data.hint === true ? await takeHint(personId) : await take(personId); } catch {
         deps.log?.({ event: "start_suggest.classified", kind: "unknown", outcome: "unavailable" });
-        return withoutClassifier(text, "unavailable");
+        return withoutClassifier("unavailable");
       }
-      if (!placed && parsed.data.hint === true) return withoutClassifier(text, "unavailable");
+      if (!placed && parsed.data.hint === true) return withoutClassifier("unavailable");
       if (!placed) throw agentXError("TOO_MANY_REQUESTS", START_SUGGEST_WORDS.rate);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? START_SUGGEST_TIMEOUT_MS);
       try {
         const route = await deps.route(text, controller.signal);
         deps.log?.({ event: "start_suggest.classified", kind: route.kind, outcome: route.outcome });
-        if (route.outcome === "unavailable") return withoutClassifier(text, "unavailable");
-        if (route.outcome !== "ok") return withoutClassifier(text, "failed");
+        if (route.outcome === "unavailable") return withoutClassifier("unavailable");
+        if (route.outcome !== "ok") return withoutClassifier("failed");
         return { kind: route.kind, classifier: "ok", pick: pickOfKind(route.kind) };
       } catch {
         deps.log?.({ event: "start_suggest.classified", kind: "unknown", outcome: "invalid" });
-        return withoutClassifier(text, "failed");
+        return withoutClassifier("failed");
       } finally { clearTimeout(timer); }
     },
   };

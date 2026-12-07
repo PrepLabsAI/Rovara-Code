@@ -151,3 +151,16 @@ Whatever happens, the thread hears something and the request is done, so SQS nev
 error code (`message.retry_scheduled`, `answer.failed`), never its message.
 
 Channel adapters and Slack through the channel API keep the chat agent's path until they are rebuilt on the company's services.
+
+## The web start box's suggestion (`POST /v1/app/projects/{project}/code/suggest`)
+
+The same first look as Slack, in this order: small talk (a fixed reply), then a rule for the plainest edits (`obviousSmallChange`: short, begins with a small edit verb, names one or two files, asks no question, says
+nothing broad), then the classifier model. A plain edit such as "Add one line to the end of README.md" is `small_change` with pick `quick` without any model call, so it holds while the classifier is down.
+
+When the classifier cannot be used the answer is `unknown`, `classifier` says how it went (`unavailable`: nothing asked; `failed`: asked and unusable), and `pick` is the stand-in `answer`. The website's strict reader refuses an
+`unknown` with any other pick or an `ok` unknown, so `StartSuggestResponseSchema` enforces the same shape on Code's side; the page reads `classifier`, not `pick`, then (it says the check could not run, and offers the change as
+the change when the words name one).
+
+The answer service's overview (what the model sees before its first lookup) reads each repository's top-level manifests, build files and README, a package.json's `scripts` block even when it lies past the first lines,
+and gives each repository its own share of the 14,000-byte frame. A model reply that cannot be read is told what was wrong (field names only) and may try twice more; after the third the answer says it could not put an
+answer together, never "I don't know".

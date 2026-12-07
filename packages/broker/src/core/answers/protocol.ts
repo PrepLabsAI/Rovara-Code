@@ -36,9 +36,10 @@ export type ToolCall = z.infer<typeof ToolCallSchema>;
 
 export const FinalSchema = z.object({
   sentences: z.array(SentenceSchema).max(ANSWER_LIMITS.sentences),
-  not_confirmed: z.array(text(300)).max(3).default([]),
+  // The model's own housekeeping fields are cut to size rather than refused (INTAKE-ANSWER-1207: a whole answer was thrown away for a fourth "not confirmed" line): at most three lines of 300 characters, a title of 200.
+  not_confirmed: z.array(z.string()).default([]).transform((items) => items.map((item) => item.trim()).filter((item) => item !== "").slice(0, 3).map((item) => Array.from(item).slice(0, 300).join(""))),
   points_at_change: z.boolean().default(false),
-  title: text(200).optional(),
+  title: z.preprocess((value) => (typeof value === "string" ? Array.from(value.trim()).slice(0, 200).join("") || undefined : value), text(200).optional()),
   wiki_wrong: z.array(z.object({ page: text(120), claim: text(64) })).max(ANSWER_LIMITS.flagsPerAnswer).default([]),
 });
 export type FinalAnswer = z.infer<typeof FinalSchema>;
@@ -48,7 +49,14 @@ export type ParsedTurn =
   /** A lookup of something that is not one of the three: refused, never run. */
   | { kind: "other_tool" }
   | { kind: "final"; final: FinalAnswer }
-  | { kind: "bad" };
+  /** Not usable: why (fixed names, never the model's words) and which fields of its JSON were wrong (our own schema's field names). */
+  | { kind: "bad"; reason: BadReplyReason; fields: readonly string[] };
+
+export type BadReplyReason = "not_json" | "not_an_object" | "unknown_action" | "bad_lookup" | "bad_answer";
+
+const bad = (reason: BadReplyReason, fields: readonly string[] = []): ParsedTurn => ({ kind: "bad", reason, fields });
+/** The field names a schema refusal points at: our own keys and array positions only, never any value the model wrote. */
+const fieldsOf = (error: z.ZodError): string[] => [...new Set(error.issues.map((issue) => issue.path.map((part) => String(part)).join(".") || "(whole reply)"))].slice(0, 4);
 
 /** The JSON object of a reply: the whole reply, or the whole reply inside a code fence. Nothing else is read (prose around JSON is not trusted to be the model's own). */
 function jsonOf(reply: string): unknown {
@@ -59,16 +67,32 @@ function jsonOf(reply: string): unknown {
 
 export function parseTurn(reply: string): ParsedTurn {
   const value = jsonOf(reply);
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return { kind: "bad" };
+  if (value === undefined) return bad("not_json");
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return bad("not_an_object");
   const action = (value as { action?: unknown }).action;
   if (action === "tool") {
     const call = ToolCallSchema.safeParse(value);
     if (call.success) return { kind: "tool", call: call.data };
-    return typeof (value as { tool?: unknown }).tool === "string" && !["wiki_search", "wiki_read", "code_read"].includes((value as { tool: string }).tool) ? { kind: "other_tool" } : { kind: "bad" };
+    return typeof (value as { tool?: unknown }).tool === "string" && !["wiki_search", "wiki_read", "code_read"].includes((value as { tool: string }).tool) ? { kind: "other_tool" } : bad("bad_lookup", fieldsOf(call.error));
   }
   if (action === "answer") {
     const final = FinalSchema.safeParse(value);
-    return final.success ? { kind: "final", final: final.data } : { kind: "bad" };
+    return final.success ? { kind: "final", final: final.data } : bad("bad_answer", fieldsOf(final.error));
   }
-  return { kind: "bad" };
+  return bad("unknown_action");
+}
+
+/**
+ * What the model is told when its reply could not be used: fixed words naming what was wrong, so the one correction it gets is a real one. `cutOff`: the reply used the whole of its output allowance, so it most
+ * likely ended mid-sentence (a model that thinks before it writes spends the allowance on the thinking).
+ */
+export function badReplyHint(turn: Extract<ParsedTurn, { kind: "bad" }>, cutOff: boolean): string {
+  if (cutOff) return "Your reply was cut off before it ended. Reply again with exactly one JSON object: no other words, at most 3 short sentences, one citation each, and no long quotes.";
+  switch (turn.reason) {
+    case "not_json": return "Your reply was not a single JSON object. Reply with exactly one JSON object and no other words before or after it.";
+    case "not_an_object": return "Your reply was not a JSON object. Reply with exactly one JSON object.";
+    case "unknown_action": return 'Your JSON object needs "action" set to "tool" or "answer". Reply with exactly one JSON object.';
+    case "bad_lookup": return `Your lookup had a problem in: ${turn.fields.join(", ") || "its fields"}. Reply with exactly one JSON object using the lookup shapes described.`;
+    case "bad_answer": return `Your final answer had a problem in: ${turn.fields.join(", ") || "its fields"}. Reply with exactly one JSON object using the final-answer shape described.`;
+  }
 }
