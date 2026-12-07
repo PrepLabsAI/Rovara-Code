@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { AGENTX_PROTOCOL_VERSION, type WorkerInvocation } from "@agentx/contracts";
 import { CallbackCapabilities } from "../../packages/broker/src/callbacks.js";
+import { DISPATCH_ATTEMPTS_MAX } from "../../packages/broker/src/core/task-flow/dispatch.js";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { change, type JsonValue } from "@agentx/contracts";
 import { commitWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
@@ -215,7 +216,7 @@ describe("dispatching to a worker machine", () => {
     const slow = createHarness({ machines: { startingChecks: 1_000 } });
     await slow.registerProject();
     const started = await slow.flow.start(slow.owner, { requestId: newRequestId(), project: "payments", instructions: "x" });
-    await drain(slow, 30);
+    await drain(slow, DISPATCH_ATTEMPTS_MAX + 10);
     expect((await slow.flow.get(slow.owner, started.task.taskId)).operations[0]).toMatchObject({ kind: "prepare", status: "FAILED" });
 
     const refusing = createHarness({

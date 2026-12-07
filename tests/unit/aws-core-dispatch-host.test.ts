@@ -1,4 +1,4 @@
-import { agentModelIdentity, TestEnvironmentBodySchema, testEnvDigest } from "@agentx/contracts";
+import { CORE_DISPATCH_MAX_RECEIVES, agentModelIdentity, TestEnvironmentBodySchema, testEnvDigest } from "@agentx/contracts";
 import { documentOf } from "../../packages/broker/src/core/test-env/deps.js";
 import { documentSavedEnvStore } from "../../packages/broker/src/core/test-env/saved-env-store.js";
 import { testEnvLatestKey, testEnvRevisionKey } from "../../packages/broker/src/core/test-env/environment.js";
@@ -636,7 +636,7 @@ describe("a core dispatch under the dispatcher's own SQS grants (B18)", () => {
   it("hands each operation to its company's machine, with no denied SQS call, and the flow's outbox on the dispatcher never relays", async () => {
     const fake = new FakeSqs();
     fake.createQueue(DEAD_URL);
-    fake.createQueue(CORE_URL, { visibilityTimeout: 120, maxReceiveCount: 21, deadLetterUrl: DEAD_URL });
+    fake.createQueue(CORE_URL, { visibilityTimeout: 120, maxReceiveCount: CORE_DISPATCH_MAX_RECEIVES, deadLetterUrl: DEAD_URL });
     const registryFence = new SqsIamFence(grants, fake);
     const visibilityFence = new SqsIamFence(grants);
     const registryQueues = createSqsQueueServiceFromSettings({ region: "us-west-2", queues: { "task-dispatch": { url: CORE_URL, deadLetterUrl: DEAD_URL } } }, registryFence.sender);

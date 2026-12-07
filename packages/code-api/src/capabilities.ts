@@ -93,6 +93,8 @@ const ROWS = {
   "company.agent_model": { company: OWNER_ADMIN, words: "Choose the company's agent model" },
   // What Rovara may do on its own (the guardrails' maximum autonomy): a live company owner or admin changes it. Reading it is any live member's (the route checks the three company roles; no row holds a plain member).
   "company.guardrails.set": { company: OWNER_ADMIN, words: "Change what Rovara may do on its own" },
+  // The company's "Recognise people by their work email" switch (identity linking design 1207, section 8): a live company owner or admin sees and changes it; a plain member does neither.
+  "company.identity_linking": { company: OWNER_ADMIN, words: "See and change whether people are recognised by their work email" },
   "company.agent_directory": { company: OWNER_ADMIN, words: "Manage the company's agent directory" },
   "company.sources": { company: OWNER_ADMIN, words: "Add or approve context sources and MCP servers" },
   "company.registry": { company: OWNER_ADMIN, words: "Manage the company's private package registries" },

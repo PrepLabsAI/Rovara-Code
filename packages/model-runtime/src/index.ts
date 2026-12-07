@@ -4,7 +4,7 @@ import { openRouterRouting, readProviderKey, requireKeyedModel } from "./config.
 import { ROUTE_PROVIDER, bedrockClaudeModelIds, catalogModel, catalogModelByName, proxyGeographyOfModelId } from "./catalog.js";
 import { gatewayModelCost } from "./gateway-cost.js";
 export { ROUTE_PROVIDER };
-import { TRANSPORTS, carriesUnsignedReasoning, requestCompat } from "./transport.js";
+import { TRANSPORTS, carriesUnsignedReasoning, gatewayAnthropicCompat, requestCompat } from "./transport.js";
 import { TOOL_DECLARATIONS_MISSING_WORDS, toolBlocksWithoutTools } from "./tool-history.js";
 import { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedMarker, budgetFiguresOfProxyBody, budgetOverOfProxyBody, budgetScopeOfProxyBody, modelNotAllowedMarker, type ModelBudgetScope, type TaskFiguresRead } from "./budget.js";
 export { CallLimitGuard, type TaskCallLimit, type TaskCallLimitReader } from "./call-limit.js";
@@ -290,7 +290,7 @@ async function createProxiedModelRuntime(selected: ModelIdentifier & { thinkingL
   runtime.registerProvider(selected.provider, {
     baseUrl: proxy.baseUrl, api,
     models: runtime.getModels(selected.provider).filter((entry) => served.has(entry.id))
-      .map((entry) => ({ ...entry, api, baseUrl: proxy.baseUrl, compat: requestCompat("anthropic", undefined) })),
+      .map((entry) => ({ ...entry, api, baseUrl: proxy.baseUrl, compat: gatewayAnthropicCompat(undefined) })),
     streamSimple: (entry, context, streamOptions) => safeProviderStream("anthropic", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy), undefined, guard),
   });
   try { await runtime.setRuntimeApiKey(selected.provider, initialKey); }
@@ -371,7 +371,7 @@ async function createRoutedModelRuntime(selected: ModelIdentifier & { thinkingLe
       maxTokens: route.api === "anthropic-messages" && !isClaudeFamilyCatalog(route.catalog) ? Math.min(base.maxTokens, GATEWAY_CONVERSE_MAX_OUTPUT_TOKENS) : base.maxTokens,
       ...(catalog?.thinkingLevelMap === undefined ? {} : { thinkingLevelMap: catalog.thinkingLevelMap }),
       ...(catalog?.promptCache === undefined ? {} : { promptCache: catalog.promptCache }),
-      compat: routeCompat(route.api, catalog?.api === route.api ? catalog.compat : undefined, route.catalog, isGatewayChatModel(route)),
+      compat: routeCompat(route.api, catalog?.api === route.api ? catalog.compat : undefined, route.catalog),
     }],
     streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, pinnedToSource: () => isPinnedToQuotedSource(proxy) }, guard),
   });
@@ -382,11 +382,12 @@ async function createRoutedModelRuntime(selected: ModelIdentifier & { thinkingLe
 
 /**
  * The request a routed model gets: the shared rules of requestCompat, and no session-affinity header for a company's endpoint. A routed Anthropic-format model that
- * needs its earlier reasoning sent back (carriesUnsignedReasoning) also keeps its unsigned thinking blocks as thinking blocks. A gateway chat model (isGatewayChatModel) is told not to manage effort per turn.
+ * needs its earlier reasoning sent back (carriesUnsignedReasoning) also keeps its unsigned thinking blocks as thinking blocks. An Anthropic-format route is told not to manage effort per turn (gatewayAnthropicCompat).
  */
-function routeCompat(api: InvocationModelRoute["api"], compat: unknown, catalogName: string, gatewayChat: boolean) {
-  // A gateway chat model never thinks, but a catalog row that manages effort per turn (an Anthropic model listed under OpenRouter) makes Pi send `thinking: adaptive` even with reasoning off.
-  if (api === "anthropic-messages") return { ...requestCompat("anthropic", compat), ...(carriesUnsignedReasoning(catalogName) ? { allowEmptySignature: true } : {}), ...(gatewayChat ? { supportsMidConvoEffort: false } : {}) };
+function routeCompat(api: InvocationModelRoute["api"], compat: unknown, catalogName: string) {
+  // Every anthropic-messages route goes through the gateway, whose guard refuses Pi's managed-effort betas (CLAUDE-BETA-1207), so managed effort is off for all of them. That also covers a gateway chat model
+  // (an Anthropic model listed under OpenRouter, which never thinks): a catalog row that manages effort per turn made Pi send `thinking: adaptive` even with reasoning off.
+  if (api === "anthropic-messages") return { ...gatewayAnthropicCompat(compat), ...(carriesUnsignedReasoning(catalogName) ? { allowEmptySignature: true } : {}) };
   if (api === "openai-responses") return requestCompat("openai", compat);
   return { ...(compat as OpenAICompletionsCompat | undefined), sendSessionAffinityHeaders: false, supportsMidConvoSystemMessages: false };
 }

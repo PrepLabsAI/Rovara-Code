@@ -722,7 +722,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     displayNameOf: (model: string, source: AgentAiSource | undefined) => offeredDisplayName(catalogLive, openRouterCatalog, model, source),
     // The facts of each model (maker, strength order, ratings with their source, lifecycle, the check's result), from the catalog's records and the ratings (model-rating-view.ts); sent only where the catalog is on, as the names are.
     factsOf: (model: string, source: AgentAiSource | undefined) => offeredFacts(catalogLive, model, source),
-    priceOf: (model: string, source: AgentAiSource | undefined) => offeredModelPrice(prices, model, source, rovaraModels), ...(config.offeredPrices === true ? {} : { pricesOnlyToFactsReaders: true }),
+    priceOf: (model: string, source: AgentAiSource | undefined, byoModels?: ReadonlyMap<string, string>) => offeredModelPrice(prices, model, source, rovaraModels, byoModels), ...(config.offeredPrices === true ? {} : { pricesOnlyToFactsReaders: true }),
     // DEC 254zzz41: what reviews may use, from the company's real connections and the room left in its one company cap (the agent meter's company row).
     reviewer: { keys: companyKeys, companyLimitMicros: (iss: string, cid: string) => companyRoomMicros(caps, meter, iss, cid) },
     // The endpoint's registered model names, from the company's sealed endpoint account (this company only).

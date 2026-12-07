@@ -8,6 +8,7 @@ import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
 import { createStandingInstructions, STANDING_BLOCK_TOO_LONG } from "../../packages/broker/src/core/instructions/step-block.js";
 import { COULD_NOT_READ_RULES, createPlaybookService } from "../../packages/broker/src/core/playbook/service.js";
 import { createCodeHostPlaybookSource } from "../../packages/broker/src/core/playbook/source.js";
+import { DISPATCH_ATTEMPTS_MAX } from "../../packages/broker/src/core/task-flow/dispatch.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { COMPANY, createHarness, definition, newRequestId, type Harness } from "../support/task-flow-harness.js";
@@ -110,7 +111,7 @@ describe("the rules are read first, and the true cause is said", () => {
     const { h, host } = await setup({ file: FILE });
     host.baseBranchHead = () => Promise.reject(agentXError("RUNTIME_UNAVAILABLE", "down"));
     const { workspace, machineId } = await startedAndPrepared(h, { unpinned: true });
-    await drain(h, 60);
+    await drain(h, DISPATCH_ATTEMPTS_MAX + 10);
     const last = (await operationsOf(h, workspace.id)).at(-1)!;
     expect(last).toMatchObject({ kind: "task", status: "FAILED" });
     expect(last.error).toContain(COULD_NOT_READ_RULES);
