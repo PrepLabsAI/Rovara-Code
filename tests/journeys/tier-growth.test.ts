@@ -20,6 +20,7 @@ import { JOURNEY_COMPANY } from "../support/core-browser-journey.js";
 import { createJourneyWorld, MAYA, type JourneyWorld } from "./harness/hosted-core.js";
 import { criticAnswer, decide, fixUntilPush, landPush, reviewRound } from "./harness/feedback.js";
 import { clean, planUntilCard, startTask } from "./harness/task.js";
+import { rateQuoteBody } from "../support/hosted-rate-quote.js";
 
 let world: JourneyWorld | undefined;
 afterEach(async () => { vi.unstubAllGlobals(); vi.restoreAllMocks(); await world?.close(); world = undefined; });
@@ -61,6 +62,8 @@ function installReviewer(w: JourneyWorld): Reviewer {
     if (url.origin !== GATEWAY) return real(input, init);
     if (url.pathname === `/v1/service/companies/${JOURNEY_COMPANY}/rate-quote`) {
       const model = url.searchParams.get("model") ?? "";
+      // The rate quote the next-call bound reads (the spending check before each call): a price for the model, so the bound is known (an unknown bound stops the run as unknown spend).
+      if (url.searchParams.get("runPrice") !== "1") return Response.json(rateQuoteBody(model));
       const dear = reviewer.spend ? {} : { inputUsdPerMillion: 1_000_000, outputUsdPerMillion: 1_000_000, cacheWriteUsdPerMillion: 1_000_000 };
       return Response.json({ runPrice: { ...runPriceFor(model, w.harness.world.clock.now), companyId: JOURNEY_COMPANY, catalogModel: model, ...dear } });
     }
