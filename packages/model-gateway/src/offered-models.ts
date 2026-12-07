@@ -337,7 +337,7 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   // DEC 254zzz84(4): with a saved fallback, every usable source of the company's order in turn (the agent route admits the first that serves the call's model),
   // its models in order, each once. Without one, the first choice alone, exactly as before. A read that fails anywhere is the fixed 503 (never a partial list).
   const order: Array<AgentAiSource | undefined> = [resolved.source, ...(resolved.fallback ?? [])];
-  const served: Array<{ source: AgentAiSource | undefined; models: string[]; byoModels?: ReadonlyMap<string, string> }> = [];
+  const served: Array<{ source: AgentAiSource | undefined; models: string[]; byoModels: ReadonlyMap<string, string> | undefined }> = [];
   let first: OfferedModelsOutcome | undefined;
   try {
     for (const source of order) {
@@ -345,7 +345,7 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
       if (order.length > 1 && !(await ownKeyConnected(options, source, claims.iss, claims.cid))) { first ??= OFFERED_KEY_NOT_CONNECTED; continue; }
       const outcome = await offeredForSource(options, source, claims.iss, claims.cid);
       first ??= outcome;
-      if (outcome.ok) served.push({ source, models: outcome.models, ...(outcome.byoModels === undefined ? {} : { byoModels: outcome.byoModels }) });
+      if (outcome.ok) served.push({ source, models: outcome.models, byoModels: outcome.byoModels });
     }
   } catch { return ANSWERS.unavailable; }
   if (order.length === 1 || served.length === 0) {
