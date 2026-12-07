@@ -5,7 +5,7 @@ import { OrgIdSchema, type ModelRules, type ModelSetup } from "@agentx/contracts
 import { DEFAULT_MODEL_RULES } from "../../packages/contracts/src/app-model-selection.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { policyRow } from "../../packages/broker/src/core/model-selection/policy-store.js";
-import { SOURCE_PIN_NOT_READY, SOURCE_PIN_UNCONFIRMED, SOURCE_PIN_YES_KEPT_MS, hostedSourcePin, lateSourcePin, withSourcePin } from "../../packages/broker/src/core-host/gateway-source-pin.js";
+import { SOURCE_PIN_NOT_CONFIRMED, SOURCE_PIN_NOT_READY, SOURCE_PIN_UNCONFIRMED, SOURCE_PIN_YES_KEPT_MS, hostedSourcePin, lateSourcePin, withSourcePin } from "../../packages/broker/src/core-host/gateway-source-pin.js";
 import { createGatewaySourcePinProbe, type HealthGet } from "../../packages/broker/src/core-host/gateway-capabilities.js";
 import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, coreModelGatewayWiring } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { mintTaskToken, type TaskTokenDescription } from "../../packages/broker/src/core/model-gateway/token.js";
@@ -167,19 +167,19 @@ describe("every Code-side reader of the gateway signs a pinned company's list", 
   });
 });
 
-describe("the capability gate fails CLOSED for a pinned company once a yes has been seen", () => {
+describe("the capability gate fails CLOSED for a pinned company, before and after a yes", () => {
   const yes = { status: 200, body: JSON.stringify({ ok: true, sourcePin: true }) };
-  it("before any yes has ever been seen: the legacy behaviour (no claim), logged as source_pin_not_signed (one slow health answer among the six makes the probe no)", async () => {
+  it("before any yes has ever been seen (a fresh process whose probe met one slow health answer among the six): REFUSED with a clear reason, never sent unpinned; signing starts at the first yes", async () => {
     let t = 1_000_000;
     let asks = 0;
     const get: HealthGet = async () => { asks++; return asks === 4 ? undefined : yes; };
     const supported = createGatewaySourcePinProbe({ gatewayUrl: GATEWAY, get, now: () => t });
     const logs: Array<Record<string, unknown>> = [];
     const read = hostedSourcePin({ store: async () => pinnedStore(PIN), supported, log: (entry) => logs.push(entry), now: () => t });
-    expect(await read(COMPANY)).toBeUndefined();
-    expect(logs).toEqual([{ event: "source_pin_not_signed", companyId: COMPANY, reason: "gateway_not_ready" }]);
+    await expect(read(COMPANY)).rejects.toThrow(SOURCE_PIN_NOT_CONFIRMED);
+    expect(logs).toEqual([{ event: "source_pin_refused", companyId: COMPANY, reason: "gateway_not_confirmed" }]);
     t += 9_000;
-    expect(await read(COMPANY)).toBeUndefined();
+    await expect(read(COMPANY)).rejects.toThrow(SOURCE_PIN_NOT_CONFIRMED);
     t += 2_000;
     expect(await read(COMPANY)).toEqual(PIN);
   });
@@ -199,7 +199,7 @@ describe("the capability gate fails CLOSED for a pinned company once a yes has b
       t += 70_000; // the probe's remembered yes (a minute) has run out: the probe now says no
       expect(await read(COMPANY)).toEqual(PIN);
     }
-    expect(logs.filter((l) => l.event === "source_pin_not_signed")).toEqual([]);
+    expect(logs.filter((l) => l.event === "source_pin_refused")).toEqual([]);
     expect(logs).toContainEqual({ event: "source_pin_gateway_unconfirmed", companyId: COMPANY, reason: "last_yes_kept" });
     t += SOURCE_PIN_YES_KEPT_MS;
     await expect(read(COMPANY)).rejects.toThrow(SOURCE_PIN_UNCONFIRMED);

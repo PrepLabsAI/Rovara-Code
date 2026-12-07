@@ -18,8 +18,8 @@ export interface TaskTokenDescriber {
 }
 /**
  * SOURCE-PIN: the AI sources the company's "Use AI from" choice allows, signed into the token as `srcs` so the gateway never serves a call from another source. Undefined: the legacy behaviour (no saved setup, or "everything"; nothing is signed).
- * A throw is a refused token (a pin that cannot be read is never read as "no pin"). The reader answers undefined too where the live gateway cannot carry the claim yet (`gateway-capabilities.ts`): an older gateway refuses a token with a claim it
- * does not know, so the claim is signed only where every gateway task says it is understood (rollout order: the gateway first, then Code).
+ * A throw is a refused token (a pin that cannot be read is never read as "no pin"). A pinned company's reader also throws where the live gateway is not confirmed to carry the claim (`gateway-capabilities.ts`, `gateway-source-pin.ts`): an older
+ * gateway refuses a token with a claim it does not know, and a pinned call is never sent without it (rollout order: the gateway first, then Code).
  */
 export type SourcePinReader = (companyId: string) => Promise<readonly string[] | undefined>;
 export interface TaskTokenDeps { signer: TaskTokenSigner; issuer: string; describer: TaskTokenDescriber; now?: () => number; runPrice?: (model: string) => Promise<RunPrice | undefined>; sourcePin?: SourcePinReader | undefined }

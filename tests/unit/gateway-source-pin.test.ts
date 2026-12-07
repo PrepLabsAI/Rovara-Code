@@ -4,7 +4,7 @@ import { OrgIdSchema, parseTaskTokenClaims, type ModelSetup, type ModelRules } f
 import { DEFAULT_MODEL_RULES } from "../../packages/contracts/src/app-model-selection.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { policyRow } from "../../packages/broker/src/core/model-selection/policy-store.js";
-import { hostedSourcePin } from "../../packages/broker/src/core-host/gateway-source-pin.js";
+import { hostedSourcePin, SOURCE_PIN_NOT_CONFIRMED } from "../../packages/broker/src/core-host/gateway-source-pin.js";
 import { createGatewaySourcePinProbe, createGatewayTaskLimitProbe, type HealthGet } from "../../packages/broker/src/core-host/gateway-capabilities.js";
 import { mintTaskToken, type TaskTokenDescription } from "../../packages/broker/src/core/model-gateway/token.js";
 import { signServiceToken, offeredModelsReaderFromEnvironment, OFFERED_MODELS_AUDIENCE } from "../../packages/broker/src/core-host/offered-models-http.js";
@@ -44,13 +44,15 @@ describe("hostedSourcePin: what the company's policy row says it allows", () => 
     expect(await hostedSourcePin({ store: async () => storeWith([], true), supported: ready })(COMPANY)).toEqual([]);
     expect(await hostedSourcePin({ store: async () => storeWith(["gemini"], true), supported: ready })(COMPANY)).toEqual([]);
   });
-  it("a gateway that cannot read the claim yet: no claim is signed, and the gap is logged", async () => {
+  it("a gateway not confirmed to read the claim: a pinned company's read is refused (never 'no pin'), and logged; a company with no pin is unaffected", async () => {
     const log: Array<Record<string, unknown>> = [];
     const read = hostedSourcePin({ store: async () => storeWith(["anthropic_key"], true), supported: async () => false, log: (entry) => { log.push(entry); } });
-    expect(await read(COMPANY)).toBeUndefined();
-    expect(log).toEqual([{ event: "source_pin_not_signed", companyId: COMPANY, reason: "gateway_not_ready" }]);
-    // The probe itself throwing is a no, not an unpinned-by-accident pass: it is the same gap, logged.
-    expect(await hostedSourcePin({ store: async () => storeWith(["anthropic_key"], true), supported: async () => { throw new Error("down"); } })(COMPANY)).toBeUndefined();
+    await expect(read(COMPANY)).rejects.toThrow(SOURCE_PIN_NOT_CONFIRMED);
+    expect(log).toEqual([{ event: "source_pin_refused", companyId: COMPANY, reason: "gateway_not_confirmed" }]);
+    // The probe itself throwing is a no: refused the same way.
+    await expect(hostedSourcePin({ store: async () => storeWith(["anthropic_key"], true), supported: async () => { throw new Error("down"); } })(COMPANY)).rejects.toThrow(SOURCE_PIN_NOT_CONFIRMED);
+    expect(await hostedSourcePin({ store: async () => storeWith("all", true), supported: async () => false })(COMPANY)).toBeUndefined();
+    expect(await hostedSourcePin({ store: async () => storeWith(["anthropic_key"], false), supported: async () => false })(COMPANY)).toBeUndefined();
   });
   it("a policy row that cannot be read is no answer: the read throws, it is never 'no pin'", async () => {
     const broken = { get: async () => { throw new Error("store down"); } };

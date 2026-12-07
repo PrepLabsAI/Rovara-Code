@@ -23,7 +23,7 @@ import type { CatalogEndpointModel } from "./endpoint-source.js";
 //            LEARNING_PAUSE_HEADER header (one of LEARNING_PAUSE_REASONS). Faults (an unreadable switch or budget) are 503/502,
 //            never a pause.
 import type { ChargeReceiptV1 } from "./charge-receipt.js";
-import { pinnedOrder, allowedSourcesOf, providerAllowedByPin } from "./source-pin.js";
+import { pinnedOrder, allowedSourcesOf, providerAllowedByPin, ownPathServing } from "./source-pin.js";
 import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSourceReader, type RovaraAi } from "./agent-ai.js";
 import { validCaps, type Caps, type CapsScope, type CapsSource } from "./caps.js";
 import { guardRequest, type GuardFailure, type ModelLimitsSource } from "./guard.js";
@@ -196,7 +196,8 @@ async function sourceServing(rovaraDefault: RovaraDefaultOptions | undefined, ke
   // SOURCE-PIN: Gemini and Vertex are no choice of "Use AI from" and the OpenAI key serves only a list that names it, whatever the purpose: a pinned company's call is refused, never sent on a source it left out.
   if (!providerAllowedByPin(provider, allowedSourcesOf(claims))) return "pause";
   const checked = provider === "anthropic" || (provider === "openai" && purpose === "learning");
-  if (!checked || rovaraDefault === undefined) return "own";
+  // SOURCE-PIN: with no saved order to read (no Rovara's AI here), the Anthropic path is the company's own Anthropic key: a pinned call may use it only when its list names it.
+  if (!checked || rovaraDefault === undefined) return ownPathServing(provider, allowedSourcesOf(claims));
   const resolved = await resolveAgentSource({ sources: rovaraDefault.sources, keys }, claims.iss, claims.cid, signal);
   // SOURCE-PIN: a token that carries the company's allowed sources is served by the first of THEM (the saved order cut down to them), so a source the "Use AI from" choice left out (Rovara's AI included) never serves it.
   const first = claims.srcs === undefined ? resolved.source : pinnedOrder(resolved, allowedSourcesOf(claims))[0];

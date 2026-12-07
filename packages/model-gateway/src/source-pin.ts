@@ -43,6 +43,9 @@ export const pinnedLog = (allowed: readonly string[] | undefined): { pinned?: tr
 export const providerAllowedByPin = (provider: string, allowed: readonly string[] | undefined): boolean =>
   allowed === undefined || (provider !== "gemini" && provider !== "vertex" && (provider !== "openai" || allowed.includes("openai_key")));
 
+/** The learning and answers routes' own-account path where no saved order is read: the company's own account of that provider, which on the Anthropic path is its Anthropic key (allowed only when the list names it). */
+export const ownPathServing = (provider: string, allowed: readonly string[] | undefined): "own" | "pause" => (provider === "anthropic" && !sourceAllowed(allowed, "anthropic_key") ? "pause" : "own");
+
 /** A pin that names no source at all (the company allows none): nothing can serve it. */
 export const pinsNone = (allowed: readonly string[] | undefined): boolean => allowed !== undefined && allowed.length === 0;
 

@@ -446,3 +446,25 @@ describe("source pin: the learning and answers provider paths honour the company
     expect((await answer(named.deps, { srcs: ["openai_key"] })).status).toBe(200);
   });
 });
+
+// Opus review probe (#1954): a gateway with no Rovara's AI configured reads no saved order on the learning and answers routes, so their Anthropic path is the company's own Anthropic key. A pinned list
+// that leaves that key out must pause the call there too (before this, the path answered "own" whatever the list said, and the call went out on the company's Anthropic key).
+describe("review probe #1954: the Anthropic learning path with no Rovara's AI honours the list", () => {
+  const anthropicBody = { model: "claude-sonnet-4-5", messages: [{ role: "user", content: "reflect" }], max_tokens: 10, stream: true };
+  for (const srcs of [["bedrock_byo"], ["rovara"], ["openai_key"], []]) {
+    it(`srcs ${JSON.stringify(srcs)}: paused, the Anthropic key is never read and nothing is sent`, async () => {
+      const g = gateway();
+      expectPaused(await learn(g.deps, LEARNING_PATH, anthropicBody, { srcs }), "no_provider");
+      expect(g.keys.used).toEqual([]);
+      await nothingMoved(g);
+    });
+  }
+  it("a list that names the Anthropic key, or no list, is served on the company's own Anthropic key as before", async () => {
+    for (const changes of [{ srcs: ["anthropic_key"] }, { srcs: ["bedrock_byo", "anthropic_key"] }, {}]) {
+      const g = gateway();
+      const sink = await learn(g.deps, LEARNING_PATH, anthropicBody, changes);
+      expect(sink.headers[LEARNING_PAUSE_HEADER]).toBeUndefined();
+      expect(g.sent.anthropic).toHaveLength(1);
+    }
+  });
+});
