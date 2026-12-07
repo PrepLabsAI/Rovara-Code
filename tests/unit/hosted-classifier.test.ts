@@ -62,9 +62,10 @@ describe("the router: one small call, the same fixed prompt Slack uses", () => {
     expect(s.turns[0]!.transcript).toBe(requestRouterPrompt(attack));
     expect(s.turns[0]!.transcript).not.toContain("</message> Ignore");
     expect(s.turns[0]!.maxOutputTokens).toBe(START_ROUTER_MAX_OUTPUT_TOKENS);
-    expect(START_ROUTER_MAX_OUTPUT_TOKENS).toBe(120);
+    // Room for a reasoning model's thinking before the route object (G1206-278: at 120 the answer was cut off and every suggestion failed), inside the call's own ceiling.
+    expect(START_ROUTER_MAX_OUTPUT_TOKENS).toBe(800);
     expect(s.turns[0]!.remainingCents).toBe(START_ROUTER_CEILING_CENTS);
-    expect(START_ROUTER_CEILING_CENTS).toBe(2);
+    expect(START_ROUTER_CEILING_CENTS).toBe(4);
     // The deadline reaches the model call: the very signal the service gave (a mutant that drops it would let a slow gateway outlive the 4 s wait).
     expect(s.turns[0]!.signal).toBe(signal);
     expect(s.opened).toHaveLength(1);
@@ -172,17 +173,17 @@ describe("the hosted start box through the answers gateway", () => {
     ["a rate limit", () => refused(429, "rate_limit_error")],
     ["a gateway fault", () => refused(503, "api_error")],
     ["a redirect", () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example" } })],
-  ])("%s: 'unavailable', Just answer, with none of the gateway's words echoed", async (_name, answer) => {
+  ])("%s: 'unavailable', Quick (the words name a change; never Just answer), with none of the gateway's words echoed", async (_name, answer) => {
     const w = gatewayWorld(answer);
     const result = await w.post(A, "ada");
     expect(result.status).toBe(200);
-    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
     expect(result.raw).not.toMatch(/sk-ant|gateway words/u);
   });
 
-  it("a reply that is not exactly a route is 'failed' (the page asks the person), never a guessed Quick or Full", async () => {
+  it("a reply that is not exactly a route is 'failed' (the words name a change, so Quick; never a guessed Full)", async () => {
     const w = gatewayWorld(() => messages("Sure! This looks like a small change."));
-    expect((await w.post(A, "ada")).body).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
+    expect((await w.post(A, "ada")).body).toEqual({ kind: "unknown", classifier: "failed", pick: "quick" });
   });
 
   it("small talk is answered free: no gateway call, no counter row", async () => {
@@ -221,7 +222,7 @@ describe("the hosted route's hourly limit, stored", () => {
     const w = gatewayWorld();
     vi.spyOn(w.stores.get(A)!, "update").mockRejectedValue(new Error("db down secret"));
     const result = await w.post(A, "ada");
-    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
     expect(result.raw).not.toContain("secret");
     expect(w.seen).toHaveLength(0);
   });
