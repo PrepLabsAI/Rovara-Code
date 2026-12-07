@@ -14,6 +14,7 @@ import {
   type ApprovalRequest, type Approvers, type AuditSink, type InvocationModelRoute, type ModelChoiceView, type ModelFallback, type ModelIdentifier, type ModelPin, type ModelPinInput, type ModelPins, type ModelPolicyChange,
   type ModelPolicyCurrent, type ModelPolicyPreview, type ModelRules, type ModelSelectionState, type ModelStepView, type OrgId, type Principal, type StageId, type StageModelChoice, type StageModelRefusalCode, type DocumentStore, type ThinkingLevel,
 } from "@agentx/contracts";
+import { USE_AI_FROM_INVALID, sourcesSaveable } from "@agentx/contracts";
 import { usdPerMillion, type ModelPrices } from "../cost/price-table.js";
 import { stagedAudit } from "../second-review/mode.js";
 import { classifyStageChoiceChange } from "./classify.js";
@@ -516,6 +517,8 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     const pins = mergedPins(drafted, base, owner, at);
     if ("ok" in pins) return pins;
     const rulesNext = drafted.rules ?? base.rules;
+    // The "Use AI from" list a Save writes is one the choice can hold (known sources, each once, in order); a list that did not change is let through.
+    if (!sourcesSaveable(rulesNext.sources, base.rules.sources)) return refuse("invalid", USE_AI_FROM_INVALID);
     const setupNext = await setupFrom(drafted.setup, base.setup, rulesNext, ctx, owner, at);
     if (setupNext !== undefined && "ok" in setupNext) return setupNext;
     const next: RecordView = { rules: rulesNext, pins, ...(setupNext === undefined ? {} : { setup: setupNext }) };
