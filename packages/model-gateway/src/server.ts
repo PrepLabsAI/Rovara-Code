@@ -75,7 +75,7 @@ const PAYER = /^[a-z0-9_]{1,32}$/u;
 export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
-  catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed" | "retiredAt">>;
+  catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed" | "retiredAt" | "loaded">>;
   /** Notes which OpenRouter models companies use (model-catalog-store.ts DynamoModelUse): one of the two ways a model joins OpenRouter's catalog. Absent: not noted. */
   modelUse?: { note(source: "openrouter", name: string): Promise<boolean> };
   /** DEC 328: production always supplies the live install setting. Own sources never read it. */
@@ -510,7 +510,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       // A model OpenAI has switched off (not before its date): refused with the replacement, so the next saved source may take the call and the person is told what to switch to.
       const nowMs = clockOf(deps);
       // A saved model whose check failed: refused with the model and the reason named, and a model that passed suggested.
-      const openAiSeeds = openAiKeySeeds(nowMs);
+      const openAiSeeds = openAiKeySeeds(nowMs, deps.catalog);
       const chatRefused = retiredCallRefusal(deps.catalog, provider, checkModel, claims.mdl, nowMs) ?? checkFailedRefusal(deps, CHAT_CATALOG[provider], claims.mdl, openAiSeeds, (m) => keyModelServed(deps, "openai", openAiSeeds, m));
       if (chatRefused !== undefined) return soft(chatRefused);
       if (!serves(checkModel, claims, (m) => provider === "openai" ? keyModelServed(deps, "openai", openAiSeeds, m) : openRouterAdmittedPolicy(deps.openRouter, m) !== undefined)) return soft(AGENT_MODEL_NOT_SERVED);

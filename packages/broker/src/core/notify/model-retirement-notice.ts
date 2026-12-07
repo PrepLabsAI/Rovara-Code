@@ -1,9 +1,9 @@
 // Model retirement notices: a company's admins are told, in time, that a model its agents use will stop being served (the chat and email path every admin notice takes, `queueAdminNotice`).
 // The dates are data from the model's provider (the gateway's offered answer: `retiring` on a model still offered, `retired` on one already shut down); nothing here knows a model or a date by itself.
 // A company is told at three moments for each model: 30 days before, 7 days before, and on the day (and, if the first sight is late, once for the nearest moment passed). Each moment is told ONCE: a marker row
-// (`MODEL_RETIRING_TOLD#<model>#<stage>#<day>`, written while absent) stops a second sweep, a second worker or a delivered-and-deleted pending row from telling it again. The pending row's words are fixed
+// (`ORG#<company>#MODEL_RETIRING_TOLD` / `<model>#<stage>#<day>`, written while absent) stops a second sweep, a second worker or a delivered-and-deleted pending row from telling it again. The pending row's words are fixed
 // (no model name, no text from anywhere): the company's settings page, which reads the same data, says which model and what to switch to.
-import { OrgIdSchema, when, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { OrgIdSchema, companyScoped, when, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { daysUntilRetirement, retirementDayMs } from "@preplabsai/rovara-gateway-client/retired-models";
 import type { AdminNoticeKind } from "./attention.js";
 
@@ -29,7 +29,7 @@ export function retirementNoticeStage(day: string, nowMs: number): RetirementNot
 export const RETIREMENT_NOTICE_LATE_DAYS = 14;
 
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
-const markerKey = (companyId: OrgId, model: string, stage: RetirementNoticeStage, day: string) => ({ pk: `MODEL_RETIRING_TOLD#${companyId}`, sk: `${model}#${stage}#${day}` });
+const markerKey = (companyId: OrgId, model: string, stage: RetirementNoticeStage, day: string) => ({ pk: companyScoped(companyId, "MODEL_RETIRING_TOLD"), sk: `${model}#${stage}#${day}` });
 /** A short, fixed-shape id for the pending row (the queue's id pattern allows 64 letters, digits, `_` and `-`). */
 const noticeIdOf = (model: string, stage: RetirementNoticeStage, day: string): string => {
   let hash = 0;

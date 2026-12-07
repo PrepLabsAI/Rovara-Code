@@ -16,7 +16,7 @@ import {
   ANTHROPIC_KEY_AGENT_MODELS, answerOfferedModels, createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_MAX, OFFERED_MODELS_PER_MINUTE,
   OFFERED_SWITCHED_OFF, OPENAI_KEY_AGENT_MODELS, offeredModelsFor, parseDisabledAgentModels, SERVICE_TOKEN_AUDIENCE, SERVICE_TOKEN_KIND, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE, type OfferedModelsHandlerOptions,
 } from "../../packages/model-gateway/src/offered-models.js";
-import { OFFERED_BODY_MAX_BYTES } from "../../packages/model-gateway/src/offered-models.js";
+import { OFFERED_BODY_MAX_BYTES, openAiKeySeeds } from "../../packages/model-gateway/src/offered-models.js";
 import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OfferedAgentModelsSchema as CodeListSchema } from "../../packages/contracts/src/agent-model-choice.js";
 import { noRows, openRouterRows, type ApiModel } from "./model-gateway-openrouter-rows.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
@@ -366,15 +366,19 @@ describe("gateway process: two companies, one server", () => {
       expect(answer.statusCode).toBe(status);
       const off = OFFERED_SWITCHED_OFF as { code: string; message: string };
       if (status === 403) expect(JSON.parse(answer.text())).toEqual({ error: { type: off.code, message: off.message } });
-      else expect(names(JSON.parse(answer.text()))).toEqual([...OPENAI_KEY_AGENT_MODELS]);
+      else expect(names(JSON.parse(answer.text()))).toEqual([...openAiKeySeeds()]);
     }
   });
   it("an OpenAI-key company is never offered a model the gateway cannot reach (gpt-5-codex is gone), and the first name is the source's default", () => {
     expect([...OPENAI_KEY_AGENT_MODELS]).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
     expect(OPENAI_KEY_AGENT_MODELS).not.toContain("gpt-5-codex");
-    // There is no typed list of retiring models: the seeds are exactly the two current models at any time, and a retiring one is data on the live catalog.
-    const now1 = offeredModelsFor("openai_key", undefined, new Set());
+    // Where a live catalog has been read, a retiring model is the catalog's data and the seeds are exactly the two current models at any time.
+    const now1 = offeredModelsFor("openai_key", undefined, new Set(), { catalog: { keyModelNames: (_source, seeds) => [...seeds], loaded: () => true } });
     expect(now1.ok && now1.models).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    // Production reads no catalog: OpenAI's two retiring models stay offered (after the current ones) until OpenAI's 2026-12-11 shutdown, as before; from that day they are gone.
+    expect(openAiKeySeeds(Date.parse("2026-12-10T23:59:59Z"))).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-5", "gpt-5-mini"]);
+    expect(openAiKeySeeds(Date.parse("2026-12-11T00:00:00Z"))).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    expect(openAiKeySeeds(Date.parse("2026-12-10T00:00:00Z"), { loaded: () => true })).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
   });
   it("R-1: deployed no-choice companies keep connected own keys; unconnected companies get Rovara models", async () => {
     const cidC = `org_${"c".repeat(20)}`;

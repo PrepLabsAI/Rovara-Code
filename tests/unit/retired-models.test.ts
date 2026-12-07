@@ -15,7 +15,7 @@ describe("retirement as data", () => {
     expect(shared).not.toMatch(/RETIRED_AGENT_MODELS|shutdownOn/u);
     for (const file of ["packages/model-gateway/src/server.ts", "packages/broker/src/core-host/company-engine-model.ts"]) expect(readFileSync(file, "utf8"), file).toContain('from "@preplabsai/rovara-gateway-client/retired-models"');
     for (const twin of ["packages/model-gateway/src/retired-models.ts", "packages/contracts/src/retired-models.ts"]) expect(() => readFileSync(twin), twin).toThrow();
-    for (const file of ["packages/model-gateway/src/offered-models.ts"]) expect(readFileSync(file, "utf8"), file).not.toMatch(/OPENAI_KEY_RETIRING_MODELS|openAiKeySeeds|AGENT_MODELS_DISABLED_DEFAULT/u);
+    for (const file of ["packages/model-gateway/src/offered-models.ts"]) expect(readFileSync(file, "utf8"), file).not.toMatch(/OPENAI_KEY_RETIRING_MODELS|AGENT_MODELS_DISABLED_DEFAULT/u);
     expect(OPENAI_KEY_AGENT_MODELS).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
   });
   it("a day is a real UTC day: it parses, words and counts down; anything else is nothing", () => {

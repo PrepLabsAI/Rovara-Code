@@ -34,7 +34,7 @@ import { CHECK_WAITING_LABEL, type CatalogSource } from "./gateway-model-catalog
 import { gatewayDisplayName, MODEL_DISPLAY_NAME_MAX } from "./model-display-name.js";
 
 /** What the offered answer reads of the live catalog: the own-key sources' names, a model's passed check (the "tested" mark) and its retirement (the wire's `retiring` and `retired`). */
-export type OfferedCatalog = Pick<CatalogLive, "keyModelNames"> & Partial<Pick<CatalogLive, "checkPassed" | "retirement" | "retiredRecently">>;
+export type OfferedCatalog = Pick<CatalogLive, "keyModelNames"> & Partial<Pick<CatalogLive, "checkPassed" | "retirement" | "retiredRecently" | "loaded">>;
 export const SERVICE_TOKEN_TYPE = "rovara-service+jwt";
 export const SERVICE_TOKEN_AUDIENCE = "rovara-model-gateway-offered-models";
 export const SERVICE_TOKEN_SECONDS = 60;
@@ -109,8 +109,12 @@ export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-6.
  * (https://developers.openai.com/api/docs/deprecations, checked 2026-12-06); where the catalog runs, the same day reaches people as data (an operator's `retire` row).
  */
 const OPENAI_KEY_SERVED_UNTIL: ReadonlyArray<{ model: string; on: string }> = Object.freeze([{ model: "gpt-5", on: "2026-12-11" }, { model: "gpt-5-mini", on: "2026-12-11" }]);
-/** The own-OpenAI-key seeds at `nowMs`: the current models, then the ones OpenAI still serves until its shutdown day. */
-export function openAiKeySeeds(nowMs: number = Date.now()): readonly string[] {
+/**
+ * The own-OpenAI-key seeds at `nowMs`. Where a live catalog has been read (beta: the catalog job runs), retirement is the catalog's data and the seeds are the current models alone. Where none has (production: no
+ * catalog), the current models, then the ones OpenAI still serves until its shutdown day, as before.
+ */
+export function openAiKeySeeds(nowMs: number = Date.now(), catalog?: { loaded?(): boolean }): readonly string[] {
+  if (catalog?.loaded?.() === true) return OPENAI_KEY_AGENT_MODELS;
   const live = OPENAI_KEY_SERVED_UNTIL.filter((row) => !modelShutDown(row, nowMs)).map((row) => row.model);
   return live.length === 0 ? OPENAI_KEY_AGENT_MODELS : [...OPENAI_KEY_AGENT_MODELS, ...live];
 }
@@ -290,8 +294,8 @@ function rovaraNames(models: ReadonlyMap<string, string>, disabled: ReadonlySet<
   return names;
 }
 /** An own-key source's names: its seeds, and with the live catalog the models it offers beyond them (minus the operator's hides). */
-function keyNames(source: "openai" | "anthropic", catalog: Pick<CatalogLive, "keyModelNames"> | undefined): string[] {
-  const seeds = source === "openai" ? openAiKeySeeds() : ANTHROPIC_KEY_AGENT_MODELS;
+function keyNames(source: "openai" | "anthropic", catalog: (Pick<CatalogLive, "keyModelNames"> & { loaded?(): boolean }) | undefined): string[] {
+  const seeds = source === "openai" ? openAiKeySeeds(Date.now(), catalog) : ANTHROPIC_KEY_AGENT_MODELS;
   return catalog === undefined ? [...seeds] : catalog.keyModelNames(source, seeds);
 }
 /** The live-catalog options of the handler, as `offeredModelsFor` takes them. */

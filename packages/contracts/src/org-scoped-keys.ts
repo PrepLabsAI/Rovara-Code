@@ -100,11 +100,6 @@ export function orgSettingsKey(orgId: OrgId, name: OrgSettingName): OrgKey {
   return { pk: orgScoped(orgId, "SETTINGS"), sk: name };
 }
 
-/** "Test this model" (broker aws/company-test-model-routes.ts): the one cost preview a person may confirm next. One row per person (a new preview replaces it; its confirm deletes it). */
-export function orgModelTestConfirmKey(orgId: OrgId, personId: string): OrgKey {
-  return { pk: orgScoped(orgId, "MODEL_TEST_CONFIRM"), sk: `PERSON#${personId}` };
-}
-
 /**
  * The company's old engine-model row, `ORG#<org>#SETTINGS` / `ENGINE_MODEL`. DEPRECATED (model system slice 3): nothing writes it any more. The company record (`MODEL_SELECTION_POLICY`, version 2) holds the same choice as pins;
  * the one reader is that record's migration, which folds a row still there into pins and deletes it in the same write. Delete this key with the migration once every company has been written at version 2.
@@ -1037,4 +1032,9 @@ export function projectBrowserEvidenceRecipeKey(orgId: OrgId, name: string): Org
  */
 export function orgProjectNameClaimKey(orgId: OrgId, name: string): OrgKey {
   return { pk: orgScoped(orgId, "PROJECT_NAME"), sk: `NAME#${name}` };
+}
+
+/** "Test this model" (broker aws/company-test-model-routes.ts): the one cost preview a person may confirm next. One row per person (a new preview replaces it; its confirm deletes it). */
+export function orgModelTestConfirmKey(orgId: OrgId, personId: string): OrgKey {
+  return { pk: orgScoped(orgId, "MODEL_TEST_CONFIRM"), sk: `PERSON#${personId}` };
 }
