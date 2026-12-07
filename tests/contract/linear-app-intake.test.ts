@@ -785,6 +785,38 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(w.intake.started).toEqual([]);
   });
 
+  it("P-9 the session fallback keeps the freshness rules: a session older than the team pick is skipped, and a creator linked AFTER the session waits as `unlinked`", async () => {
+    const w = await world();
+    const old = w.issue("ENG-83", { delegateId: ROVARA, history: [noActor("d1", -2 * HOUR)] });
+    mentioned(w, old, { creator: "user-maya", offsetMs: -2 * HOUR });
+    await w.appHook(sessionBody(old));
+    expect(said(w)).toEqual([["thought", AGENT_LOOKING], ["response", AGENT_SKIP_BEFORE_PICK]]);
+    expect(skipped(w)).toEqual(["act_before_pick"]);
+    w.intake.links.set(`${A}:${WORKSPACE_A.id}:user-maya`, { member: MEMBER_A, linkedAt: T + HOUR });
+    const late = w.issue("ENG-84", { delegateId: ROVARA, history: [noActor("d1", 60_000)] });
+    const second = "5e5e5e5e-0000-4000-8000-000000000210";
+    mentioned(w, late, { creator: "user-maya", session: second });
+    await w.appHook({ ...sessionBody(late), webhookId: "wh-10", agentSession: { ...sessionBody(late).agentSession, id: second } });
+    expect(w.intake.started).toEqual([]);
+    expect((await items(w)).map((entry) => [entry["id"], entry["reason"]])).toEqual([["ENG-84", "unlinked"]]);
+  });
+
+  it("P-10 one actorless delegation starts one task: the Issue webhook (no session) proves nothing, the session starts it, and a second session on the same issue starts no second task", async () => {
+    const w = await world();
+    const id = w.issue("ENG-85", { delegateId: ROVARA, history: [noActor("d1", 60_000)] });
+    // The Issue event for the same delegation: no session to read back, so history alone decides, and it names nobody.
+    await w.ring(id);
+    expect(w.intake.started).toEqual([]);
+    expect(w.logs.filter((entry) => entry.event === "linear.intake_skipped")).toEqual([expect.objectContaining({ reason: "act_unproven", why: "actor_not_recorded" })]);
+    mentioned(w, id, { creator: "user-maya" });
+    await w.appHook(sessionBody(id));
+    const second = "5e5e5e5e-0000-4000-8000-000000000211";
+    mentioned(w, id, { creator: "user-maya", session: second, offsetMs: 6 * 60_000 });
+    await w.appHook({ ...sessionBody(id), webhookId: "wh-11", agentSession: { ...sessionBody(id).agentSession, id: second } });
+    expect(w.intake.started).toHaveLength(1);
+    expect(w.linear.agentActivities.filter((entry) => entry.sessionId === second).map((entry) => entry.body)).toEqual([AGENT_LOOKING, `${AGENT_ALREADY} ${AGENT_OPEN_TASK} ${TASK_LINK}`]);
+  });
+
   it("P-8 a project with no team picked tells a new session so (the activity is taken once)", async () => {
     const w = await world();
     const event = (organizationId: string) => ({ companyId: A, project: "ghost", teamId: "team-a-eng", type: "AgentSessionEvent" as const, action: "created", organizationId, body: sessionBody("issue-ENG-82") });
