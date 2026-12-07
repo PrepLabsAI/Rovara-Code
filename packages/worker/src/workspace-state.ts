@@ -1,15 +1,15 @@
 import { chmod, lstat, mkdir, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { agentXError } from "@agentx/contracts";
-import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY } from "./devcontainer-policy.js";
+import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY, WORKER_STATE_DIRECTORIES } from "./devcontainer-policy.js";
 
 /**
  * What the worker keeps on the workspace volume that is not the project's (ruling R56): its manifest, conversation index,
  * operation journal and check history (`.agentx`) and Pi's saved transcripts (`agent-sessions`). The worker reads these
  * as its own state. Task code runs as the same user in a container that mounts the workspace, so each task container
- * hides them behind an empty mount, or code could forge what the worker then trusts.
+ * hides them behind an empty mount, or code could forge what the worker then trusts. (Defined with the other worker folders in devcontainer-policy.ts.)
  */
-export const WORKER_STATE_DIRECTORIES = [".agentx", "agent-sessions"] as const;
+export { WORKER_STATE_DIRECTORIES };
 
 /**
  * The folders of the workspace volume a task container must not see, as absolute paths: the worker's state (each made a
