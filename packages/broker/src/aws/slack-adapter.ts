@@ -75,9 +75,11 @@ export interface SlackChannelForwarderDependencies {
 
 /**
  * Hands one Slack request to the channel API, which checks and queues it as it does any adapter's. Throws unless the
- * API accepted it or already had it, so the ingress undoes its records and Slack retries.
+ * API accepted it or already had it, so the ingress undoes its records and Slack retries. A press the core handled
+ * (`{ status: "handled" }`) is taken: it already ran, so a throw would only run it a second time. A press the core
+ * refused in plain words (a 200 with `{ error }`) is taken too, and the words come back for the presser to be told.
  */
-export function createSlackChannelForwarder(deps: SlackChannelForwarderDependencies): (message: SlackRequestMessage | InboundMessage | ChannelAction) => Promise<void> {
+export function createSlackChannelForwarder(deps: SlackChannelForwarderDependencies): (message: SlackRequestMessage | InboundMessage | ChannelAction) => Promise<string | undefined> {
   const fetchFn = deps.fetch ?? fetch;
   const now = deps.now ?? Date.now;
   const messagesUrl = new URL(`/v1/channels/${SLACK_CHANNEL}/messages`, deps.channelApiUrl);
@@ -91,17 +93,26 @@ export function createSlackChannelForwarder(deps: SlackChannelForwarderDependenc
     // A new ID for each attempt: the channel API drops a repeat by the Slack event ID, for a day.
     const headers = { "content-type": "application/json", ...webhookHeaders({ secret, id: `msg_${randomUUID()}`, timestamp: Math.floor(now() / 1_000), body }) };
     const response = await fetchFn(url, { method: "POST", headers, body, redirect: "error", signal: AbortSignal.timeout(FORWARD_TIMEOUT_MILLISECONDS) });
-    let answer: { status?: unknown; ok?: unknown };
-    try {
-      answer = (await response.json()) as { status?: unknown; ok?: unknown };
-    } catch {
-      answer = {};
-    }
-    // Queued, a repeat, or (Phase 7c2) handled by the channel API's Slack router, which answers as Slack's ingress does.
-    const taken = (response.status === 202 && answer.status === "accepted") || (response.status === 200 && answer.status === "duplicate")
-      || (response.status === 200 && answer.ok === true);
-    if (!taken) throw new Error(`the channel API did not take the request: HTTP ${response.status}`);
+    const answer = ((await response.json().catch(() => undefined)) ?? {}) as ForwardAnswer;
+    // A press answers with the core's answer to it (ChannelActionAnswer), not with the queue's.
+    const pressed = action && response.status === 200 ? pressOutcome(answer) : undefined;
+    if (pressed !== undefined) return pressed.refusal;
+    if (!forwardTaken(response.status, answer)) throw new Error(`the channel API did not take the request: HTTP ${response.status}`);
+    return undefined;
   };
+}
+
+type ForwardAnswer = { status?: unknown; ok?: unknown; error?: unknown };
+
+/** Queued, a repeat, or (Phase 7c2) handled by the channel API's Slack router, which answers as Slack's ingress does. */
+function forwardTaken(status: number, answer: ForwardAnswer): boolean {
+  return (status === 202 && answer.status === "accepted") || (status === 200 && (answer.status === "duplicate" || answer.ok === true));
+}
+
+/** A press the core answered: handled, or refused in plain words (the words come back for the presser). Undefined: not an answer to a press. */
+function pressOutcome(answer: ForwardAnswer): { refusal?: string } | undefined {
+  if (answer.status === "handled") return {};
+  return typeof answer.error === "string" && answer.error !== "" ? { refusal: answer.error } : undefined;
 }
 
 export interface SlackChannelEventsDependencies {
@@ -594,7 +605,7 @@ export function slackChannelActionClientFromEnvironment(secretsManager: Pick<Sec
  * The forwarder when the deployment routes Slack through the channel API (`SlackViaChannel`), otherwise undefined and
  * Slack requests go on the Slack request queue as before.
  */
-export function slackChannelForwarderFromEnvironment(secretsManager: Pick<SecretsManagerClient, "send">): ((message: SlackRequestMessage | InboundMessage | ChannelAction) => Promise<void>) | undefined {
+export function slackChannelForwarderFromEnvironment(secretsManager: Pick<SecretsManagerClient, "send">): ((message: SlackRequestMessage | InboundMessage | ChannelAction) => Promise<string | undefined>) | undefined {
   const channelApiUrl = process.env.CHANNEL_API_URL;
   const secretName = process.env.SLACK_ADAPTER_SECRET_NAME;
   if (process.env.SLACK_VIA_CHANNEL !== "enabled" || !channelApiUrl || !secretName) return undefined;
