@@ -1,7 +1,7 @@
 // The web start box's path suggestion (lead 4 J3; DEC 173): the service and the hosted route. Any project role asks; anyone else, a missing project, another
 // company's and a malformed name read the same; the role is read before the body; small talk never reaches the model; the model's reason is never returned; refusals are fixed words with no echo.
 import { describe, expect, it } from "vitest";
-import { START_SUGGEST_WORDS, StartSuggestResponseSchema, pickOfKind, type OrgId, type RequestRouteKind, type RequestRouteOutcome } from "@agentx/contracts";
+import { START_HINTS_PER_PERSON_PER_HOUR, START_SUGGEST_WORDS, StartSuggestResponseSchema, pickOfKind, type OrgId, type RequestRouteKind, type RequestRouteOutcome } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createStartSuggest, type StartRouter } from "../../packages/broker/src/core/answers/start-suggest.js";
 import { routeHostedStartSuggest, type HostedStartSuggestWiring } from "../../packages/broker/src/core-host/start-suggest-routes.js";
@@ -76,7 +76,7 @@ describe("the suggest service", () => {
     }
   });
 
-  it("a typing hint takes no place from the person's allowance, has its own roomier one, and is never refused over it", async () => {
+  it("a typing hint takes no place from the person's allowance, has its own, and is never refused over it", async () => {
     const r = router("question");
     const service = make(r.route, true, { limit: 1, hintLimit: 3 });
     for (let n = 0; n < 3; n++) expect((await ask(service, body(QUESTION, { hint: true }))).classifier).toBe("ok");
@@ -86,6 +86,18 @@ describe("the suggest service", () => {
     // The press of Start still has its one place.
     expect((await ask(service, body(QUESTION))).classifier).toBe("ok");
     await expect(ask(service, body(QUESTION))).rejects.toThrow(START_SUGGEST_WORDS.rate);
+  });
+
+  it("a person gets 60 typing hints an hour by default, then they read as unavailable, and an hour later they start afresh", async () => {
+    expect(START_HINTS_PER_PERSON_PER_HOUR).toBe(60);
+    let now = T0;
+    const r = router("question");
+    const service = make(r.route, true, { now: () => now });
+    for (let n = 0; n < 60; n++) expect((await ask(service, body(QUESTION, { hint: true }))).classifier).toBe("ok");
+    expect(await ask(service, body(QUESTION, { hint: true }))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(r.calls).toHaveLength(60);
+    now += 3_600_000;
+    expect((await ask(service, body(QUESTION, { hint: true }))).classifier).toBe("ok");
   });
 
   it("waits for the classifier no longer than its deadline, and tells it to stop", async () => {
