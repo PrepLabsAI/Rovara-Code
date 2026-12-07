@@ -8,6 +8,7 @@ import {
   TURN_DETAILS_ACTION_ID,
   channelEventId,
   slackThreadOf,
+  slackThreadSubject,
   type ChannelEvent,
   type ChannelQueueItem,
   type ConversationRef,
@@ -34,8 +35,21 @@ export interface SlackChannelDependencies {
    * it used finds a project by name alone and is refused), so the answer service does, as on the Slack queue (slack-queue.ts); the thread always hears something. Absent: such a request runs as any other.
    */
   answerRequest?: (input: { message: SlackRequestMessage; context: RequestContext }) => Promise<void>;
+  /**
+   * The Slack adapter's commands are not configured (SLACK_ADAPTER_COMMANDS_URL is unset), so no answer service can post and the retired chat agent's turn is sure to be refused. Present: a request logs one
+   * configuration error, gets one fixed line in its thread and is done; no model turn runs. Absent: requests run as any other.
+   */
+  adapterMissing?: { finish(subject: string): Promise<void> };
   log?: ServiceLog;
   now?: () => number;
+}
+
+/** What a thread is told when Slack's adapter is not configured. Fixed; it names nothing about the deployment. */
+export const SLACK_ADAPTER_MISSING_WORDS = "Rovara can't answer here yet. An admin needs to finish the Slack setup.";
+
+/** `adapterMissing` for a service with no Slack adapter commands; nothing for one that has them. */
+export function adapterMissingWhen(adapter: unknown, finish: (subject: string) => Promise<void>): Pick<SlackChannelDependencies, "adapterMissing"> {
+  return adapter === undefined ? { adapterMissing: { finish } } : {};
 }
 
 /** The channel consumer's surface for channel `slack`. */
@@ -100,6 +114,12 @@ function conversation(deps: SlackChannelDependencies, now: () => number): (item:
       ...(context.onHeartbeat === undefined ? {} : { onHeartbeat: context.onHeartbeat }),
       ...(answer === undefined ? {} : { answer }),
     });
+    if (deps.adapterMissing !== undefined) {
+      deps.log?.("channel.adapter_unconfigured", { eventId: message.eventId, setting: "SLACK_ADAPTER_COMMANDS_URL", error: "Slack adapter commands are not configured; no request in Slack can be answered" });
+      await say({ text: SLACK_ADAPTER_MISSING_WORDS });
+      await deps.adapterMissing.finish(slackThreadSubject(message.thread)).catch((error: unknown) => deps.log?.("route.finish_failed", { eventId: message.eventId, errorName: error instanceof Error ? error.name : "unknown" }));
+      return;
+    }
     if (item.kind === "message" && item.routing !== undefined && deps.routed !== undefined) {
       await deps.routed({ message, routing: item.routing, context, answer: run });
       return;

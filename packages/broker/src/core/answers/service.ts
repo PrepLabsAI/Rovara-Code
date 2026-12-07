@@ -19,7 +19,7 @@ import {
 } from "@agentx/contracts";
 import { checkCitations, type CitationRef } from "../citations/citation-check.js";
 import { frameUntrusted, plainLine, storedWords } from "./frame.js";
-import { ANSWER_SYSTEM_RULES, badReplyHint, parseTurn, type FinalAnswer } from "./protocol.js";
+import { ANSWER_SYSTEM_RULES, badReplyHint, parseTurn, type FinalAnswer, type ParsedTurn } from "./protocol.js";
 import { AnswerModelRefused, type AnswerAccess, type AnswerCodeSource, type AnswerModel, type AnswerModelSession } from "./ports.js";
 import { codeWasUnreadable, repositoryOverviewWithin } from "./overview.js";
 import { createAnswerRate } from "./rate.js";
@@ -101,10 +101,20 @@ function checkedWords(outcome: AnswerOutcome, checked: AnswerCheck | undefined) 
   return { sources, usedSources, text };
 }
 
-/** The one line of a "not found" answer: out of room, the code could not be read (never "I don't know": the code was not looked at), or the plain "I don't know". */
 /** Replies the model may get wrong in one answer before it is given up: each one after the first is told what was wrong. */
 const BAD_REPLIES_ALLOWED = 3;
 
+/** A reply that used its whole output allowance most likely ended mid-sentence. */
+function replyWasCutOff(tokens: { input: number; output: number } | undefined): boolean {
+  return tokens !== undefined && tokens.output >= ANSWER_LIMITS.outputTokens - 8;
+}
+
+/** What the log keeps of a reply that was given up on: only counts and fixed names, never the reply. */
+function givenUpDetail(turn: Extract<ParsedTurn, { kind: "bad" }>, cutOff: boolean, tokens: { input: number; output: number } | undefined): Record<string, string | number | boolean> {
+  return { reason: turn.reason, fields: turn.fields.join(","), cutOff, ...(tokens === undefined ? {} : { outputTokens: tokens.output }) };
+}
+
+/** The one line of a "not found" answer: out of room, the model gave no usable reply, the code could not be read (never "I don't know": the code was not looked at), or the plain "I don't know". */
 const notFoundWords = (ranOut: boolean, unreadable: boolean, unusable: boolean): string => (ranOut ? ANSWER_WORDS.ranOut : unusable ? ANSWER_WORDS.couldNotWrite : unreadable ? ANSWER_WORDS.codeUnreadable : ANSWER_WORDS.notFound);
 
 function honestyWords(outcome: AnswerOutcome, flagged: number, ranOut: boolean, unreadable: boolean, unusable: boolean): string | undefined {
@@ -332,7 +342,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       let ranOut = false;
       let bad = 0;
       // The model gave up without a usable reply: the answer then says so, never "I don't know" (the code was not looked at to a conclusion).
-      let unusable = false;
+      let unusable = false; // set only when the loop breaks on the last bad reply, so `final` is still undefined then
       for (let turn = 0; ; turn += 1) {
         if (session === undefined || !hasQuestionRoom(budget, ceilingCents, deps.now())) { ranOut = true; break; }
         const transcript = transcriptOf({ question: request.question, context: request.context, taskFrame, briefing, overview: overview.text, thread, exchanges, exhausted: toolbox.exhausted });
@@ -365,9 +375,8 @@ export function createAnswerService(deps: AnswerServiceDeps) {
         if (parsedTurn.kind === "final") { final = parsedTurn.final; break; }
         if (parsedTurn.kind === "bad") {
           bad += 1;
-          // A reply that used its whole allowance most likely ended mid-sentence. Only counts and fixed names are logged, never the reply.
-          const cutOff = reply.tokens !== undefined && reply.tokens.output >= ANSWER_LIMITS.outputTokens - 8;
-          if (bad >= BAD_REPLIES_ALLOWED) { unusable = true; failed("model_output_invalid", { reason: parsedTurn.reason, fields: parsedTurn.fields.join(","), cutOff, ...(reply.tokens === undefined ? {} : { outputTokens: reply.tokens.output }) }); break; }
+          const cutOff = replyWasCutOff(reply.tokens);
+          if (bad >= BAD_REPLIES_ALLOWED) { unusable = true; failed("model_output_invalid", givenUpDetail(parsedTurn, cutOff, reply.tokens)); break; }
           exchanges.push({ call: "(your reply)", result: badReplyHint(parsedTurn, cutOff) });
           continue;
         }
@@ -398,7 +407,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
 
       const { sources, usedSources, text } = checkedWords(outcome, checked);
       const flagged = final !== undefined ? await flagOutdated({ project, answerId, final, droppedPlaces: checked?.droppedPlaces ?? [], seen: toolbox.claimsSeen, heads, code }) : 0;
-      const honesty = honestyWords(outcome, flagged, ranOut && final === undefined, codeWasUnreadable({ heads, overview, lookupsAnswered: toolbox.codeAnswered }), unusable && final === undefined);
+      const honesty = honestyWords(outcome, flagged, ranOut && final === undefined, codeWasUnreadable({ heads, overview, lookupsAnswered: toolbox.codeAnswered }), unusable);
       const unconfirmed = unconfirmedWords(outcome, final);
       const wikiPages = [...toolbox.pagesRead.entries()].slice(0, 20).map(([pageId, title]) => ({ pageId, title: plainLine(title, 120) || pageId }));
       const wantsTask = outcome === "partly" || outcome === "not_found" || final?.points_at_change === true;

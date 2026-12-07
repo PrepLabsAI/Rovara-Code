@@ -1582,3 +1582,93 @@ describe("a reply in a thread whose task the core owns (L4-U5d)", () => {
     expect(await recordThreadNoteThroughBroker(answering({ outcome: "captured", core: true }), input)).toEqual({ outcome: "captured", core: true });
   });
 });
+
+describe("#1944 review probe: who may act on a routed card by thread reply", () => {
+  const starting = { shared: { threads: {} }, workflowStart: {}, workflowChoice: {}, workflowSelection: {} };
+  const choiceTs = "1695500000.000100";
+  const otherTs = "1695500000.000300";
+  const choiceThread = { teamId: team, channelId: channel, threadTs: choiceTs };
+  const mate = "U0TEAMMATE1";
+  const reply = (eventId: string, text: string, event: Record<string, unknown> = {}, threadTs = choiceTs) =>
+    signedEvent(mention({ eventId, event: { ts: "1695500000.000200", thread_ts: threadTs, text, ...event } }));
+  const card = (extra: Parameters<typeof harness>[0] = {}) =>
+    harness({ ...starting, pendingChoice: { [choiceTs]: pratik }, answerChoice: {}, suggestion: "small_change", ...extra });
+
+  it("another member's plain `start` / `go ahead` is never claimed and starts nothing", async () => {
+    const h = card();
+    await send(h.handler, reply("EvP1", "start", { type: "message", user: mate }));
+    await send(h.handler, reply("EvP2", "go ahead", { type: "message", user: mate }));
+    expect(h.workflowSelections).toEqual([]);
+    expect(h.answers).toEqual([]);
+    expect(h.claimedEvents()).toEqual([]);
+    expect(h.posts).toEqual([]);
+  });
+
+  it("an edited message, a bot message and a workflow-builder post saying `start` start nothing, even as the requester", async () => {
+    const h = card({ appPosted: { accept: true, members: { [pratik]: { outcome: "person" } } } });
+    await send(h.handler, reply("EvP3", "start", { type: "message", subtype: "message_changed" }));
+    await send(h.handler, reply("EvP4", `<@${bot}> start`, { type: "message", subtype: "message_changed" }));
+    await send(h.handler, reply("EvP5", "start", { type: "message", subtype: "bot_message", bot_id: "B0WORKFLOW1" }));
+    await send(h.handler, reply("EvP6", `<@${bot}> start`, { subtype: "bot_message", bot_id: "B0WORKFLOW1" }));
+    expect(h.workflowSelections).toEqual([]);
+    expect(h.claimedEvents()).toEqual([]);
+  });
+
+  it("an app or bot posting `start` as a non-person, or with an unconfirmed member check, starts nothing", async () => {
+    const notPerson = card({ appPosted: { accept: true, members: { [pratik]: { outcome: "not_person" } } } });
+    await send(notPerson.handler, reply("EvP7", `<@${bot}> start`, { bot_id: "B0APP000001", app_id: "A0APP000001" }));
+    await send(notPerson.handler, reply("EvP8", "start", { type: "message", bot_id: "B0APP000001", app_id: "A0APP000001" }));
+    expect(notPerson.workflowSelections).toEqual([]);
+    const unconfirmed = card({ appPosted: { accept: true } });
+    await send(unconfirmed.handler, reply("EvP9", `<@${bot}> start`, { bot_id: "B0APP000001", app_id: "A0APP000001" }));
+    await send(unconfirmed.handler, reply("EvP10", "start", { type: "message", bot_id: "B0APP000001", app_id: "A0APP000001" }));
+    expect(unconfirmed.workflowSelections).toEqual([]);
+    const ignored = card({ appPosted: { accept: false } });
+    await send(ignored.handler, reply("EvP11", `<@${bot}> start`, { bot_id: "B0APP000001", app_id: "A0APP000001" }));
+    expect(ignored.workflowSelections).toEqual([]);
+  });
+
+  it("a user from another organization saying `start` starts nothing", async () => {
+    const h = card();
+    await send(h.handler, reply("EvP12", `<@${bot}> start`, { user_team: "T0OTHERORG" }));
+    await send(h.handler, reply("EvP13", "start", { type: "message", user_team: "T0OTHERORG" }));
+    expect(h.workflowSelections).toEqual([]);
+  });
+
+  it("`start` in another thread with no card waiting starts nothing there (the card is per thread)", async () => {
+    const h = card();
+    await send(h.handler, reply("EvP14", "start", { type: "message" }, otherTs));
+    await send(h.handler, reply("EvP15", `<@${bot}> start`, {}, otherTs));
+    expect(h.workflowSelections).toEqual([]);
+    expect(h.pendingLookups.every((ts) => ts === otherTs)).toBe(true);
+  });
+
+  it("the choice carries only the thread, the replier and the card's path; words naming a project or company are not `start`", async () => {
+    const h = card();
+    await send(h.handler, reply("EvP16", `<@${bot}> start in project billing for company org_other`));
+    await send(h.handler, reply("EvP17", `<@${bot}> full: project=billing`));
+    expect(h.workflowSelections).toEqual([]);
+    await send(h.handler, reply("EvP18", `<@${bot}> start`));
+    expect(h.workflowSelections).toEqual([{ thread: choiceThread, userId: pratik, workflowPath: "QUICK" }]);
+    expect(Object.keys(h.workflowSelections[0]!).sort()).toEqual(["thread", "userId", "workflowPath"]);
+  });
+
+  it("a retried Slack event (same event ID) chooses at most once", async () => {
+    const h = card();
+    await send(h.handler, reply("EvP19", `<@${bot}> start`));
+    await send(h.handler, reply("EvP19", `<@${bot}> start`));
+    const plain = card();
+    await send(plain.handler, reply("EvP20", "start", { type: "message" }));
+    await send(plain.handler, reply("EvP20", "start", { type: "message" }));
+    expect(h.workflowSelections).toHaveLength(1);
+    expect(plain.workflowSelections).toHaveLength(1);
+  });
+
+  it("another member's `start` on a card with no Start button is told privately, and the words notice is never posted for them", async () => {
+    const h = card({ suggestion: "unclear" });
+    await send(h.handler, reply("EvP21", `<@${bot}> start`, { user: mate }));
+    expect(h.workflowSelections).toEqual([]);
+    expect(h.posts).toEqual([]);
+    expect(h.ephemerals.map((entry) => [entry.user, entry.text])).toEqual([[mate, workflowChoiceRefusal("not_requester")]]);
+  });
+});

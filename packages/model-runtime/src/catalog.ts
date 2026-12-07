@@ -71,11 +71,17 @@ export function catalogModelByName(name: string): { identity: ModelIdentifier; m
  */
 export const GATEWAY_OFFERED_EXTRA_PRICES: Readonly<Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>> = Object.freeze({
   "us.amazon.ergo-1.0": Object.freeze({ input: 1.1, output: 3.3, cacheRead: 0.033, cacheWrite: 1.375 }),
+  // OpenAI's GPT-6 models on Bedrock, US profile: the US rate is 10% above the Global one (AWS Marketplace offers read 2026-12-07, standard tier, per million tokens, cache write 30 minutes).
+  "us.openai.gpt-6.1-terra": Object.freeze({ input: 1.1, output: 5.5, cacheRead: 0.055, cacheWrite: 1.375 }),
+  "us.openai.gpt-6.2-sol": Object.freeze({ input: 2.2, output: 11, cacheRead: 0.11, cacheWrite: 2.75 }),
+  "us.openai.gpt-6-luna": Object.freeze({ input: 0.11, output: 0.55, cacheRead: 0.011, cacheWrite: 0.1375 }),
 });
 const EXTRA_PRICE_PROVIDERS: ReadonlySet<string> = new Set(["amazon-bedrock", ROUTE_PROVIDER]);
 
 /** List prices in USD per million tokens, as the catalog records them; undefined for a model it does not know. */
 export function listPricesPerMillion(model: ModelIdentifier): { input: number; output: number; cacheRead: number; cacheWrite: number } | undefined {
+  // An exact id with a gateway row is priced from that row first: a `us.` profile can cost more than the catalog's price for the same model (OpenAI's GPT-6 models are 10% dearer on the US profile).
+  if (EXTRA_PRICE_PROVIDERS.has(model.provider) && Object.hasOwn(GATEWAY_OFFERED_EXTRA_PRICES, model.modelId)) return { ...GATEWAY_OFFERED_EXTRA_PRICES[model.modelId]! };
   // A Bedrock inference profile is billed at its model's prices.
   const known = catalogModel(model)
     ?? (model.provider === "amazon-bedrock" ? catalogModel({ provider: model.provider, modelId: model.modelId.replace(INFERENCE_PROFILE, "") }) : undefined);

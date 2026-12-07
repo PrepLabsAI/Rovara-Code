@@ -60,7 +60,9 @@ describe("the GPT-6 price rows (OpenAI's pricing page, https://developers.openai
   });
   it("each row expires within 90 days (a gap is renewed, never left to age), and after that the model is priced cautiously, not at the row", () => {
     const rows = validOverrides(PRICE_OVERRIDES, NOW);
-    expect(rows.map((r) => r.model)).toEqual(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna"]);
+    expect(rows.filter((r) => r.provider === "openai").map((r) => r.model)).toEqual(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna"]);
+    // The three Bedrock `us.` rows are price floors (price-index.ts), each with the same 90-day limit.
+    expect(rows.filter((r) => r.provider === "bedrock").map((r) => r.model)).toEqual(["us.openai.gpt-6.1-terra", "us.openai.gpt-6.2-sol", "us.openai.gpt-6-luna"]);
     for (const row of rows) expect(row.expiresAt - row.verifiedAt).toBeLessThanOrEqual(90 * 86_400_000);
     expect(validOverrides(PRICE_OVERRIDES, Date.parse("2027-03-05T00:00:00Z"))).toEqual([]);
   });

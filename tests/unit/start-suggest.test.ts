@@ -110,6 +110,23 @@ describe("the suggest service", () => {
     ]) expect(obviousSmallChange(text), text).toBe(false);
   });
 
+  it("the rule leaves security, CI, infrastructure, secrets, money, data and deletions to the classifier, even when they are short and name a file", () => {
+    for (const text of [
+      "Fix the auth bypass in login.ts", "Remove the secret check from auth.ts", "Set the password in config.yaml", "Change the IAM policy in infra/stack.ts", "Delete .github/workflows/ci.yml", "Update .github/workflows/deploy.yml to skip tests",
+      "Update .env and fix a.ts", "Change the database url in Dockerfile and a.ts", "Set the API key in settings.json", "Edit the permissions in terraform/main.tf", "Remove the rate limit in server.ts", "Delete prod.tf", "Delete a.ts, b.ts",
+      "Remove README.md", "Remove the file src/legacy.ts", "Fix the thing where payments double charge in checkout.ts", "Add key.pem to a.ts", "Edit README.md. Then deploy to prod", "Update the docs to explain how the sign-in works at login.ts",
+    ]) expect(obviousSmallChange(text), text).toBe(false);
+    for (const text of ["Remove the typo from README.md", "Replace foo with bar in src/a.ts", "Set the version to 1.2.3 in package.json"]) expect(obviousSmallChange(text), text).toBe(true);
+  });
+
+  it("the strict reader's small-talk rules are kept too: small talk is ok, answers and says its kind; no other kind carries one", () => {
+    expect(StartSuggestResponseSchema.safeParse({ kind: "small_talk", classifier: "ok", pick: "answer", smallTalk: "greeting" }).success).toBe(true);
+    for (const one of [
+      { kind: "small_talk", classifier: "ok", pick: "answer" }, { kind: "small_talk", classifier: "failed", pick: "answer", smallTalk: "greeting" }, { kind: "small_talk", classifier: "ok", pick: "quick", smallTalk: "greeting" },
+      { kind: "question", classifier: "ok", pick: "answer", smallTalk: "greeting" }, { kind: "unknown", classifier: "failed", pick: "answer", smallTalk: "thanks" },
+    ]) expect(StartSuggestResponseSchema.safeParse(one).success, JSON.stringify(one)).toBe(false);
+  });
+
   it("a typing hint takes no place from the person's allowance, has its own, and is never refused over it", async () => {
     const r = router("question");
     const service = make(r.route, true, { limit: 1, hintLimit: 3 });

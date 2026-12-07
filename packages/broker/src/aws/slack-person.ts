@@ -28,6 +28,8 @@ export interface SlackPersonDependencies {
   companies?: CompanyMembershipReader | undefined;
   store: DocumentStore;
   now?: () => number;
+  /** "throw": a failed read (a throttle, a dropped socket) is thrown as it is, not taken for "not linked", so a caller that can retry does. A real refusal (SlackWorkspaceRefused) is never thrown away either way. */
+  readErrors?: "throw";
 }
 
 /** `userTeamId`: the person's own Slack workspace, where the caller has it (an event's `user_team`, a press's `user.team_id`); one that is not `teamId` makes the account an outsider before anything is read. */
@@ -75,8 +77,13 @@ export function createSlackPersonResolver(deps: SlackPersonDependencies): (input
         return { kind: "linked", companyId: company, personId: link, via: "link" };
       }
       return nativeCompany === company ? { kind: "linked", companyId: company, personId: native, via: "signin" } : unlinked;
-    } catch { return unlinked; }
+    } catch (error) { rethrowUnreadable(deps, error); return unlinked; }
   };
+}
+
+/** When the caller asked for read errors to be thrown, a read that failed is: anything but a refusal the code itself made. */
+function rethrowUnreadable(deps: Pick<SlackPersonDependencies, "readErrors">, error: unknown): void {
+  if (deps.readErrors === "throw" && !(error instanceof SlackWorkspaceRefused)) throw error as Error;
 }
 
 /** Core code paths are fixed: one put for issue, one get for preview, or the link's reads (the account, the person's links) and one transaction for redemption. They share one response-byte and
@@ -192,16 +199,16 @@ export const slackRequestWorkspace = new AsyncLocalStorage<{ teamId: string; com
 /** No caller identity is cached: queued work re-resolves links and membership on execution. */
 export async function slackCompanyPerson(deps: SlackCompanyDependencies, teamId: string, userId: string, userTeamId?: string): Promise<SlackPerson> {
   if (deps.workspaces === undefined) throw new SlackWorkspaceRefused();
-  return createSlackPersonResolver({ workspaces: deps.workspaces, store: deps.workspaces.store, companies: deps.companies, ...(deps.now === undefined ? {} : { now: deps.now }) })({ teamId, userId, ...(userTeamId === undefined ? {} : { userTeamId }) });
+  return createSlackPersonResolver({ workspaces: deps.workspaces, store: deps.workspaces.store, companies: deps.companies, readErrors: "throw", ...(deps.now === undefined ? {} : { now: deps.now }) })({ teamId, userId, ...(userTeamId === undefined ? {} : { userTeamId }) });
 }
 
 /** #1650: whether the team's company holds this project. With no Slack company wiring there is no company, so no project is anyone's. */
-export async function slackCompanyProject(deps: SlackCompanyDependencies, teamId: string, name: string): Promise<boolean> {
+export async function slackCompanyProject(deps: SlackCompanyDependencies, teamId: string, name: string, options: { readErrors?: "throw" } = {}): Promise<boolean> {
   if (deps.workspaces === undefined) return false;
   try {
     const company = await deps.workspaces.requireCompany(teamId);
     return OrgIdSchema.safeParse(company).success && recordInCompany(await deps.workspaces.getProject(name, company), company);
-  } catch { return false; }
+  } catch (error) { rethrowUnreadable(options, error); return false; }
 }
 
 /**
