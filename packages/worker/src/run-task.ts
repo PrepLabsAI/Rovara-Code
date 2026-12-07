@@ -60,6 +60,7 @@ import { createKnowledgePropose } from "./knowledge-propose-tool.js";
 import { rovaraSkillFiles } from "./knowledge/skills.js";
 import { WIKI_READ_REPORT_FIELD, prepareWikiForStep } from "./wiki-agent.js";
 import { placeEvalFiles } from "./eval-files.js";
+import { claimInstallFiles, installLeftOutPrompt, setupFilesKeptOf } from "./install-baseline-record.js";
 import { discardCheckReports, hideCheckReports, holdTrackedReports, restoreTrackedReports, trackedReportRestoredLine } from "./verification/check-report-paths.js";
 import { runAgentStep, type AgentStepResult, type RunAgentStepInput } from "./agent-run/run-agent-step.js";
 import {
@@ -1043,7 +1044,10 @@ async function runTask(
     const knowledgeBlock = knowledgeStep === undefined ? "" : knowledgeStep.arm(learned.context);
     if (knowledgeStep !== undefined) await emit("progress", { [KNOWLEDGE_USE_REPORT_FIELD]: knowledgeStep.useReport() }).catch(() => undefined);
     const memorySection = [knowledgeBlock === "" ? learned.section : knowledgeBlock, wiki?.block ?? ""].filter((part) => part !== "").join("\n\n");
+    // The files the install and setup steps left in the repositories, and that are not part of the change: the agent is told which, and how to say one is (install-baseline-record.ts).
+    const leftOutNote = await installLeftOutPrompt(canonicalRoot, payloadMode ?? "");
     const taskPrompt = withLearnedBlock(ownerRedirectPrompt(invocation.payload.prompt, invocation.payload.ownerRedirect, payloadMode === "IMPLEMENT" ? "IMPLEMENT" : undefined, dependencies.cancellationController, invocation.operationId), memorySection)
+      + leftOutNote
       + (answerSpec === undefined ? "" : `\n\n${answerToolInstruction(answerSpec.name)}`)
       + absentAnswerToolNote({ hasAnswerTool: answerSpec !== undefined, planning, reopened: registered !== undefined });
     let outcome: TaskUsageOutcome = "FAILED";
@@ -1584,7 +1588,7 @@ async function runTask(
       taskResult = await finishImplement({
         readReportedChecksCandidate: () => reportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks,
         verificationStop, conversationId, registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies,
-        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText),
+        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText), setupFilesKept: setupFilesKeptOf(finalText),
       });
       outcome = "SUCCEEDED";
       }
@@ -2371,6 +2375,8 @@ interface FinishImplementContext extends FinishContext {
   mutationResult: (candidate: readonly CandidateRepository[] | undefined) => { mutationCheck?: MutationCheckReport };
   /** Plan-checked test changes: why the coder said each existing test change follows from the request (`Test change reason: <test> :: <why>` lines of its final message). Untrusted; the broker reads them again. */
   testChangeReasons: readonly StatedTestChangeReason[];
+  /** The files setup left that the coder said are part of its task (`Setup file kept:` lines). */
+  setupFilesKept: readonly string[];
 }
 
 /**
@@ -2381,10 +2387,12 @@ interface FinishImplementContext extends FinishContext {
 async function finishImplement(stage: FinishImplementContext): Promise<TaskInvocationResult> {
   const {
     readReportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks, verificationStop, conversationId,
-    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons,
+    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons, setupFilesKept,
   } = stage;
   // Only this ending's value: runTask's error path builds its own (UNKNOWN) one.
   let workflowDependenciesResult: WorkflowDependencyResult | undefined;
+  // A file setup left that the coder says is part of its task is part of the change from here on, in every snapshot (install-baseline.ts).
+  await claimInstallFiles(canonicalRoot, setupFilesKept);
   const { changed: dirty } = await publishWorkspaceDiff(dependencies.rootPath, artifactSink);
   await publishEvidence();
   await publishChecks();
@@ -2780,7 +2788,7 @@ function candidateInputs(
       ?? (/^[a-f0-9]{40}$/.test(repository.resolvedCommit ?? "") ? repository.resolvedCommit : undefined);
     const directory = resolve(root, repository.path);
     return {
-      repositoryId: repository.name, directory,
+      repositoryId: repository.name, directory, installBaselineRoot: root,
       ...(baseCommitSha === undefined ? {} : { baseCommitSha }),
       ...(helpers?.sweep === undefined ? {} : { sweep: () => helpers.sweep!(directory) }),
       ...(helpers?.repair === undefined ? {} : { repair: helpers.repair(directory) }),

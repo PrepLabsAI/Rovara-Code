@@ -350,7 +350,7 @@ export async function maintainPullRequest(options: {
     if (!(await isAncestor(repositoryPath, remoteHead, currentHead))) {
       throw agentXError("STALE_FENCE", "workspace history is not a fast-forward of the pull request head");
     }
-    const status = await statusWithoutInstallOnly(repositoryPath, await git(repositoryPath, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]));
+    const status = await statusWithoutInstallOnly(repositoryPath, rootPath, await git(repositoryPath, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]));
     if (currentHead === remoteHead && !status.trim() && mergeBase === undefined) {
       throw agentXError("CONFIG_INVALID", "repository has no new changes to append");
     }
@@ -392,7 +392,7 @@ export async function maintainPullRequest(options: {
       workspaceTree = (await git(repositoryPath, ["write-tree"])).trim();
     } else {
       // In a temporary index, as the reviewed tree was computed, so the real index is untouched.
-      workspaceTree = await temporaryIndexTree({ directory: repositoryPath }, invocation.payload.workflowBaseCommit);
+      workspaceTree = await temporaryIndexTree({ directory: repositoryPath }, invocation.payload.workflowBaseCommit, rootPath);
       if (workspaceTree !== reviewedTree) throw agentXError("CONFIG_INVALID", WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE);
     }
     const publishedTree = (await git(repositoryPath, ["rev-parse", `${remoteHead}^{tree}`])).trim();
@@ -446,7 +446,7 @@ export async function maintainPullRequest(options: {
     });
   }
 
-  const status = await statusWithoutInstallOnly(repositoryPath, await git(repositoryPath, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]));
+  const status = await statusWithoutInstallOnly(repositoryPath, rootPath, await git(repositoryPath, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]));
   if (status.trim() && invocation.payload.workflowSync === undefined) throw agentXError("CONFIG_INVALID", "sync requires a clean repository");
   // A workflow task's merge starts only while the task waits for the merge, when nothing of Rovara's is in flight: whatever an abandoned conflict round left (markers, half a resolution, files) goes, so the
   // merge starts from the recorded head and is not refused for it every time.

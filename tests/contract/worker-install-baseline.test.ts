@@ -2,7 +2,7 @@
 // Rovara's own work, not the task's change: it must not be committed, published or given a pull request of its own. A file the agent changes after the install (a new dependency edits the lockfile) is still the task's.
 // Real Git, repositories laid out as preparation makes them (repo/<name>, checked out at the base commit), the install simulated by writing the files it writes and recording the baseline the preparation records.
 import { execFile as execFileCallback } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -10,7 +10,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { repositoriesNeedingPullRequest, type ProjectDefinition } from "@agentx/contracts";
 import { commitCandidateWorktree, readCandidateRepositories, candidateUnchangedSinceBase } from "../../packages/worker/src/verification/candidate.js";
 import { INSTALL_BASELINE_FILE } from "../../packages/worker/src/install-baseline.js";
-import { installOnlyPathsOf, recordInstallBaseline, statusWithoutInstallOnly } from "../../packages/worker/src/install-baseline-record.js";
+import { captureChangedFiles, claimInstallFiles, installLeftOutPrompt, installOnlyPathsOf, leftOutOutcomeOf, recordInstallBaseline, setupFilesKeptOf, statusWithoutInstallOnly } from "../../packages/worker/src/install-baseline-record.js";
+import { setupOutcomePullRequestLine } from "@agentx/contracts";
 import { publishWorkspaceDiff } from "../../packages/worker/src/artifacts.js";
 import { prepareWorkspace, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
 
@@ -34,6 +35,8 @@ async function repository(root: string, name: string, files: Record<string, stri
   await git(directory, "commit", "--quiet", "-m", "baseline");
   return { repositoryId: name, directory, baseCommitSha: await git(directory, "rev-parse", "HEAD") };
 }
+/** The inputs the worker gives the candidate: each repository with the workspace root its install record is read from. */
+const inputs = <T extends { repositoryId: string }>(root: string, repositories: T[]) => repositories.map((repository) => ({ ...repository, installBaselineRoot: root }));
 /** The files the pull request of a repository would change: the base against the candidate commit. */
 const published = async (directory: string, base: string): Promise<string[]> => (await git(directory, "diff", "--name-only", base, "HEAD")).split("\n").filter(Boolean);
 /** What the preparation does when its steps have ended. */
@@ -53,7 +56,7 @@ describe("what the install left is not the task's change", () => {
     await preparationEnds(root, [orders, laptop]);
     await writeFile(join(orders.directory, "src/index.js"), "module.exports = 2;\n");
 
-    const committed = await commitCandidateWorktree([orders, laptop]);
+    const committed = await commitCandidateWorktree(inputs(root, [orders, laptop]));
     expect(await published(orders.directory, orders.baseCommitSha)).toEqual(["src/index.js"]);
     expect(await published(laptop.directory, laptop.baseCommitSha)).toEqual([]);
     // The broker's rule for which repositories get a pull request: only the one the agent changed.
@@ -61,8 +64,8 @@ describe("what the install left is not the task's change", () => {
     expect(needing.map((entry) => entry.repositoryId)).toEqual(["orders"]);
     // The lockfile is still on disk for the agent and its checks; the work tree matches the candidate, so a checked publication is not refused as "changed".
     expect(await readFile(join(laptop.directory, "package-lock.json"), "utf8")).toBe(LOCK_V3);
-    expect((await readCandidateRepositories([orders, laptop])).map((entry) => entry.treeSha)).toEqual(committed.map((entry) => entry.treeSha));
-    expect(await candidateUnchangedSinceBase([laptop], committed.filter((entry) => entry.repositoryId === "laptop"))).toBe(true);
+    expect((await readCandidateRepositories(inputs(root, [orders, laptop]))).map((entry) => entry.treeSha)).toEqual(committed.map((entry) => entry.treeSha));
+    expect(await candidateUnchangedSinceBase(inputs(root, [laptop]), committed.filter((entry) => entry.repositoryId === "laptop"))).toBe(true);
   });
 
   it("a repository the install only touched is unchanged for the whole task, so a task that changed nothing else has nothing to publish", async () => {
@@ -70,9 +73,9 @@ describe("what the install left is not the task's change", () => {
     const laptop = await repository(root, "laptop", { "package.json": "{\"name\":\"laptop\"}\n" });
     await writeFile(join(laptop.directory, "package-lock.json"), LOCK_V3);
     await preparationEnds(root, [laptop]);
-    const committed = await commitCandidateWorktree([laptop]);
+    const committed = await commitCandidateWorktree(inputs(root, [laptop]));
     expect(committed[0]!.commitSha).toBe(laptop.baseCommitSha);
-    expect(await candidateUnchangedSinceBase([laptop], committed)).toBe(true);
+    expect(await candidateUnchangedSinceBase(inputs(root, [laptop]), committed)).toBe(true);
   });
 
   it("a tracked lockfile the install rewrote (an older format brought up to date) is not a change either", async () => {
@@ -81,31 +84,32 @@ describe("what the install left is not the task's change", () => {
     await writeFile(join(repo.directory, "package-lock.json"), LOCK_V3);
     await preparationEnds(root, [repo]);
     await writeFile(join(repo.directory, "src/index.js"), "module.exports = 2;\n");
-    await commitCandidateWorktree([repo]);
+    await commitCandidateWorktree(inputs(root, [repo]));
     expect(await published(repo.directory, repo.baseCommitSha)).toEqual(["src/index.js"]);
   });
 
   it("a lockfile the agent changes after the install (a new dependency) is kept, in full", async () => {
     const root = await workspace();
-    const repo = await repository(root, "orders", { "package.json": "{\"name\":\"orders\"}\n", "src/index.js": "module.exports = 1;\n" });
+    // The repository has its own (older) lockfile, which the install rewrote.
+    const repo = await repository(root, "orders", { "package.json": "{\"name\":\"orders\"}\n", "src/index.js": "module.exports = 1;\n", "package-lock.json": "{\"lockfileVersion\":2}\n" });
     await writeFile(join(repo.directory, "package-lock.json"), LOCK_V3);
     await preparationEnds(root, [repo]);
     await writeFile(join(repo.directory, "package.json"), "{\"name\":\"orders\",\"dependencies\":{\"left-pad\":\"1.3.0\"}}\n");
     await writeFile(join(repo.directory, "package-lock.json"), LOCK_WITH_DEPENDENCY);
-    await commitCandidateWorktree([repo]);
+    await commitCandidateWorktree(inputs(root, [repo]));
     expect(await published(repo.directory, repo.baseCommitSha)).toEqual(["package-lock.json", "package.json"]);
     expect(await git(repo.directory, "show", "HEAD:package-lock.json")).toBe(LOCK_WITH_DEPENDENCY.trim());
   });
 
   it("an install lockfile the agent changes and then changes back to what the install left is the install's again", async () => {
     const root = await workspace();
-    const repo = await repository(root, "orders", { "package.json": "{\"name\":\"orders\"}\n" });
+    const repo = await repository(root, "orders", { "package.json": "{\"name\":\"orders\"}\n", "package-lock.json": "{\"lockfileVersion\":2}\n" });
     await writeFile(join(repo.directory, "package-lock.json"), LOCK_V3);
     await preparationEnds(root, [repo]);
     await writeFile(join(repo.directory, "package-lock.json"), LOCK_WITH_DEPENDENCY);
-    expect((await readCandidateRepositories([repo]))[0]!.treeSha).not.toBe(await git(repo.directory, "rev-parse", `${repo.baseCommitSha}^{tree}`));
+    expect((await readCandidateRepositories(inputs(root, [repo])))[0]!.treeSha).not.toBe(await git(repo.directory, "rev-parse", `${repo.baseCommitSha}^{tree}`));
     await writeFile(join(repo.directory, "package-lock.json"), LOCK_V3);
-    expect((await readCandidateRepositories([repo]))[0]!.treeSha).toBe(await git(repo.directory, "rev-parse", `${repo.baseCommitSha}^{tree}`));
+    expect((await readCandidateRepositories(inputs(root, [repo])))[0]!.treeSha).toBe(await git(repo.directory, "rev-parse", `${repo.baseCommitSha}^{tree}`));
   });
 
   it("an agent that commits the install's lockfile with its own change does not ship it", async () => {
@@ -117,7 +121,7 @@ describe("what the install left is not the task's change", () => {
     await git(repo.directory, "add", "-A");
     await git(repo.directory, "commit", "--quiet", "-m", "agent change");
     expect(await published(repo.directory, repo.baseCommitSha)).toContain("package-lock.json");
-    await commitCandidateWorktree([repo]);
+    await commitCandidateWorktree(inputs(root, [repo]));
     expect(await published(repo.directory, repo.baseCommitSha)).toEqual(["src/index.js"]);
   });
 
@@ -125,7 +129,7 @@ describe("what the install left is not the task's change", () => {
     const root = await workspace();
     const repo = await repository(root, "orders", { "package.json": "{\"name\":\"orders\"}\n" });
     await writeFile(join(repo.directory, "package-lock.json"), LOCK_V3);
-    await commitCandidateWorktree([repo]);
+    await commitCandidateWorktree(inputs(root, [repo]));
     expect(await published(repo.directory, repo.baseCommitSha)).toEqual(["package-lock.json"]);
   });
 
@@ -136,11 +140,11 @@ describe("what the install left is not the task's change", () => {
     await writeFile(join(repo.directory, "node_modules/left-pad/index.js"), "x\n");
     await writeFile(join(repo.directory, "package-lock.json"), LOCK_V3);
     await preparationEnds(root, [repo]);
-    const record = JSON.parse(await readFile(join(root, INSTALL_BASELINE_FILE), "utf8")) as { repositories: Record<string, Record<string, string>> };
-    expect(Object.keys(record.repositories["repo/orders"]!)).toEqual(["package-lock.json"]);
-    expect(await installOnlyPathsOf(repo.directory)).toEqual(["package-lock.json"]);
+    const record = JSON.parse(await readFile(join(root, INSTALL_BASELINE_FILE), "utf8")) as { repositories: Record<string, { files: Record<string, string> }> };
+    expect(Object.keys(record.repositories["repo/orders"]!.files)).toEqual(["package-lock.json"]);
+    expect(await installOnlyPathsOf(repo.directory, root)).toEqual(["package-lock.json"]);
     await writeFile(join(root, INSTALL_BASELINE_FILE), "{not json");
-    expect(await installOnlyPathsOf(repo.directory)).toEqual([]);
+    expect(await installOnlyPathsOf(repo.directory, root)).toEqual([]);
   });
 
   it("the status a publication reads, and the diff the task page shows, leave the install's files out and keep the agent's", async () => {
@@ -152,8 +156,8 @@ describe("what the install left is not the task's change", () => {
     await preparationEnds(root, [orders, laptop]);
     await writeFile(join(orders.directory, "src/index.js"), "module.exports = 2;\n");
     const status = async (directory: string) => (await execFile("git", ["-C", directory, "status", "--porcelain=v1", "--untracked-files=all"], { encoding: "utf8" })).stdout;
-    expect(await statusWithoutInstallOnly(laptop.directory, await status(laptop.directory))).toBe("");
-    expect(await statusWithoutInstallOnly(orders.directory, await status(orders.directory))).toBe(" M src/index.js\n");
+    expect(await statusWithoutInstallOnly(laptop.directory, root, await status(laptop.directory))).toBe("");
+    expect(await statusWithoutInstallOnly(orders.directory, root, await status(orders.directory))).toBe(" M src/index.js\n");
     const artifacts: string[] = [];
     const { changed } = await publishWorkspaceDiff(root, async (artifact) => { artifacts.push(artifact.content); });
     expect(changed).toBe(true);
@@ -189,15 +193,100 @@ describe("what the install left is not the task's change", () => {
       commandRunner: async (command) => { await writeFile(join(root, command.cwd, "package-lock.json"), LOCK_V3); return { exitCode: 0, stdout: "", stderr: "" }; },
     });
     expect(manifest.complete).toBe(true);
-    const record = JSON.parse(await readFile(join(root, INSTALL_BASELINE_FILE), "utf8")) as { repositories: Record<string, Record<string, string>> };
+    const record = JSON.parse(await readFile(join(root, INSTALL_BASELINE_FILE), "utf8")) as { repositories: Record<string, { files: Record<string, string> }> };
     expect(Object.keys(record.repositories).sort()).toEqual(["repo/laptop", "repo/orders"]);
-    expect(Object.keys(record.repositories["repo/laptop"]!)).toEqual(["package-lock.json"]);
+    expect(Object.keys(record.repositories["repo/laptop"]!.files)).toEqual(["package-lock.json"]);
     // The agent changes the orders code only.
-    const inputs = manifest.repositories.map((entry) => ({ repositoryId: entry.name, directory: join(root, entry.path), baseCommitSha: entry.resolvedCommit }));
+    const prepared = manifest.repositories.map((entry) => ({ repositoryId: entry.name, directory: join(root, entry.path), baseCommitSha: entry.resolvedCommit, installBaselineRoot: root }));
     await writeFile(join(root, "repo/orders/index.js"), "module.exports = 1;\n");
-    const committed = await commitCandidateWorktree(inputs);
+    const committed = await commitCandidateWorktree(prepared);
     expect(repositoriesNeedingPullRequest(committed).map((entry) => entry.repositoryId)).toEqual(["orders"]);
-    expect(await published(join(root, "repo/orders"), inputs.find((entry) => entry.repositoryId === "orders")!.baseCommitSha)).toEqual(["index.js"]);
-    expect(await published(join(root, "repo/laptop"), inputs.find((entry) => entry.repositoryId === "laptop")!.baseCommitSha)).toEqual([]);
+    expect(await published(join(root, "repo/orders"), prepared.find((entry) => entry.repositoryId === "orders")!.baseCommitSha)).toEqual(["index.js"]);
+    expect(await published(join(root, "repo/laptop"), prepared.find((entry) => entry.repositoryId === "laptop")!.baseCommitSha)).toEqual([]);
+  });
+
+  it("a snapshot that names no root means 'physically unchanged': the setup's tracked-file guard still sees the install's files", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "orders", { "package.json": "{}\n" });
+    await writeFile(join(repo.directory, "package-lock.json"), LOCK_V3);
+    await recordInstallBaseline(root, ["repo/orders"]);
+    const base = await git(repo.directory, "rev-parse", `${repo.baseCommitSha}^{tree}`);
+    expect((await readCandidateRepositories([repo]))[0]!.treeSha).not.toBe(base);
+    expect((await readCandidateRepositories(inputs(root, [repo])))[0]!.treeSha).toBe(base);
+  });
+
+  it("a file the install deleted, and a link it made, are not the task's change; a link the agent retargets is", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "orders", { "package.json": "{}\n", "old.lock": "x\n", "src/index.js": "module.exports = 1;\n" });
+    await unlink(join(repo.directory, "old.lock"));
+    await symlink("package.json", join(repo.directory, "link-made-by-install"));
+    await recordInstallBaseline(root, ["repo/orders"]);
+    const base = await git(repo.directory, "rev-parse", `${repo.baseCommitSha}^{tree}`);
+    expect((await readCandidateRepositories(inputs(root, [repo])))[0]!.treeSha).toBe(base);
+    await unlink(join(repo.directory, "link-made-by-install"));
+    await symlink("src/index.js", join(repo.directory, "link-made-by-install"));
+    expect((await readCandidateRepositories(inputs(root, [repo])))[0]!.treeSha).not.toBe(base);
+  });
+
+  it("a lockfile the repository does not have, created by the agent's own dependency change, is left out unless the agent says it belongs to the task", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "orders", { "package.json": "{\"name\":\"orders\"}\n" });
+    await recordInstallBaseline(root, ["repo/orders"]);
+    await writeFile(join(repo.directory, "package.json"), "{\"name\":\"orders\",\"dependencies\":{\"left-pad\":\"1.3.0\"}}\n");
+    await writeFile(join(repo.directory, "package-lock.json"), LOCK_WITH_DEPENDENCY);
+    await commitCandidateWorktree(inputs(root, [repo]));
+    expect(await published(repo.directory, repo.baseCommitSha)).toEqual(["package.json"]);
+    // The status a publication reads leaves the same lockfile out, so the checked publication is not refused for it.
+    const status = (await execFile("git", ["-C", repo.directory, "status", "--porcelain=v1", "--untracked-files=all"], { encoding: "utf8" })).stdout;
+    expect(await statusWithoutInstallOnly(repo.directory, root, status)).toBe("");
+    expect(await claimInstallFiles(root, setupFilesKeptOf("All done.\nSetup file kept: package-lock.json :: the task asked for a lockfile"))).toEqual(["package-lock.json"]);
+    await commitCandidateWorktree(inputs(root, [repo]));
+    expect(await published(repo.directory, repo.baseCommitSha)).toEqual(["package-lock.json", "package.json"]);
+  });
+
+  it("a file a reading step wrote before the install began is not recorded as the install's", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "orders", { "package.json": "{}\n" });
+    await writeFile(join(repo.directory, "notes-from-planning.md"), "plan\n");
+    const before = await captureChangedFiles(root, ["repo/orders"]);
+    await writeFile(join(repo.directory, "package-lock.json"), LOCK_V3);
+    await recordInstallBaseline(root, ["repo/orders"], undefined, { before });
+    expect(await installOnlyPathsOf(repo.directory, root)).toEqual(["package-lock.json"]);
+    await writeFile(join(repo.directory, "src.js"), "x\n");
+    await commitCandidateWorktree(inputs(root, [repo]));
+    expect(await published(repo.directory, repo.baseCommitSha)).toEqual(["notes-from-planning.md", "src.js"]);
+  });
+
+  it("the agent is told which files setup left out and how to keep one, and the pull request line says so", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "orders", { "package.json": "{}\n", "yarn.lock": "# old\n" });
+    await writeFile(join(repo.directory, "package-lock.json"), LOCK_V3);
+    await writeFile(join(repo.directory, "yarn.lock"), "# rewritten\n");
+    const left = await recordInstallBaseline(root, ["repo/orders"]);
+    const prompt = await installLeftOutPrompt(root, "IMPLEMENT");
+    expect(await installLeftOutPrompt(root, "PLAN")).toBe("");
+    expect(prompt).toContain("repo/orders: setup created package-lock.json, changed 1 tracked file");
+    expect(prompt).toContain("Setup file kept: <path from the repository root> :: <why>");
+    const rows = leftOutOutcomeOf([{ name: "orders", path: "repo/orders" }], left);
+    const line = setupOutcomePullRequestLine({ setup: "ok", installLeftOut: rows });
+    expect(line).toContain("Setup in orders created package-lock.json, which is not part of this change and was left out of it. Checks ran with it present.");
+    expect(line).toContain("Setup changed 1 tracked file in orders; this pull request keeps the repository's own version.");
+    expect(setupOutcomePullRequestLine({ setup: "ok" })).toBeUndefined();
+  });
+
+  it("a record left by an earlier workspace is cleared when the manifest is made again", async () => {
+    const root = await workspace();
+    await mkdir(join(root, ".agentx"), { recursive: true });
+    await writeFile(join(root, INSTALL_BASELINE_FILE), JSON.stringify({ schemaVersion: 1, repositories: { "repo/orders": { files: { "package-lock.json": "100644 " + "a".repeat(40) }, claimed: [], summary: {} } } }));
+    const source = join(await workspace(), "orders");
+    await mkdir(source, { recursive: true });
+    await execFile("git", ["init", "--quiet", "--initial-branch=main", source]);
+    await writeFile(join(source, "package.json"), "{}\n");
+    await git(source, "add", "-A");
+    await git(source, "-c", "user.name=Rovara", "-c", "user.email=rovara@example.test", "commit", "--quiet", "-m", "fixture");
+    const project: ProjectDefinition = { name: "solo", revision: 1, repositories: [{ name: "orders", url: "http://127.0.0.1/orders.git", path: "repo/orders", defaultBranch: "main", credentialRef: "orders-readwrite" }], setup: [], readiness: [], orchestratorInstructions: "x" };
+    await prepareWorkspace({ rootPath: root, project, bestEffort: {}, materializer: async (_repository, destination) => { await execFile("git", ["clone", "--quiet", source, destination]); }, commandRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }) });
+    const record = JSON.parse(await readFile(join(root, INSTALL_BASELINE_FILE), "utf8")) as { repositories: Record<string, { files: Record<string, string> }> };
+    expect(record.repositories["repo/orders"]!.files).toEqual({});
   });
 });

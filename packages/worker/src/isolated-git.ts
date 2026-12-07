@@ -377,7 +377,7 @@ async function restoreIndexEntries(git: IsolatedGit, index: IndexKind, paths: re
  * and a nested repository can appear at that path between the check for one and `add`. Needs Git 2.25 or later (`--pathspec-from-file`). `base`, when the caller has the task's base commit, also takes
  * Rovara's own working files that the task committed out of the tree (never-commit-guard.ts).
  */
-export async function snapshotTree(git: IsolatedGit, commit: string, base?: string): Promise<string> {
+export async function snapshotTree(git: IsolatedGit, commit: string, base?: string, options: { installBaselineRoot?: string } = {}): Promise<string> {
   await git.text(["read-tree", commit]);
   const gitlinks = await assertNoEmbeddedRepositories(git.layout.workTree, git.env(), git.location, git.workTreeCwd);
   await assertNoLfsFiles(git.layout.workTree, git.env(), git.location, git.workTreeCwd);
@@ -388,8 +388,9 @@ export async function snapshotTree(git: IsolatedGit, commit: string, base?: stri
     await unstageRovaraWorkingFiles((args) => git.text(args, { index: "temporary", maxBuffer: 1024 * 1024 }), base);
     await dropCommittedReports(git, commit, base);
   }
-  // What the preparation's install and setup steps left in the files, and the task has not touched since, is not the task's change (install-baseline.ts): it goes back to what the base (else this commit) holds.
-  await dropInstallOnlyEntries(git, base ?? commit);
+  // What the preparation's install and setup steps left in the files, and the task has not touched since, is not the task's change (install-baseline.ts): it goes back to what the base (else this commit) holds. Only for a
+  // caller that names the workspace root the worker's record is read from (the candidate, the publication): every other snapshot (the setup's tracked-file guard, a check root's copy) means "physically unchanged".
+  if (options.installBaselineRoot !== undefined) await dropInstallOnlyEntries(git, base ?? commit, options.installBaselineRoot);
   return (await git.text(["write-tree"])).trim();
 }
 

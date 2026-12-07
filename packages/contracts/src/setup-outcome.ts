@@ -73,6 +73,54 @@ export const PrivateInstallSkipSchema = z.object({
 export type PrivateInstallSkip = z.infer<typeof PrivateInstallSkipSchema>;
 
 /**
+ * What the preparation's install and setup steps left in one repository's files, and that Rovara leaves out of the task's change (a lockfile `npm install` created, tracked files it rewrote or removed). Only plain names:
+ * a path that is not made of letters, digits and `. _ / -` is counted but never listed, so nothing of the repository's own text reaches a pull request line.
+ */
+export const SETUP_LEFT_OUT_REPOSITORIES_MAX = 10 as const;
+export const SETUP_LEFT_OUT_PATHS_SHOWN = 5 as const;
+const plainName = z.string().min(1).max(200).regex(/^[A-Za-z0-9._/-]+$/u);
+const leftOutCount = z.number().int().min(0).max(1_000_000_000);
+export const SetupLeftOutSchema = z.object({
+  /** The repository's name in the project. */
+  repo: plainName,
+  /** The first files setup created that the repository did not have (at most `SETUP_LEFT_OUT_PATHS_SHOWN`), and how many in all. */
+  created: z.array(plainName).max(SETUP_LEFT_OUT_PATHS_SHOWN),
+  createdCount: leftOutCount,
+  /** How many tracked files setup rewrote, and how many it removed. */
+  rewritten: leftOutCount,
+  removed: leftOutCount,
+  /** Files setup left beyond what Rovara records: they are NOT left out and may be in the pull request. */
+  overflow: leftOutCount.optional(),
+  /** The repository has no lockfile, so none is added unless the task asks for it. */
+  noLockfile: z.literal(true).optional(),
+});
+export type SetupLeftOut = z.infer<typeof SetupLeftOutSchema>;
+
+const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
+
+/** The sentence about the files setup created in one repository: the first names, then a count; checks ran with them present. */
+function createdSentence(row: SetupLeftOut): string {
+  const { created, createdCount: count } = row;
+  const more = count > created.length ? ` and ${count - created.length} more` : "";
+  const names = created.length === 0 ? `${count} ${plural(count, "file", "files")}` : `${created.join(", ")}${more}`;
+  const noLockfile = row.noLockfile === true ? ` ${row.repo} has no lockfile, so none is added unless the task asks for it.` : "";
+  return `Setup in ${row.repo} created ${names}, which ${plural(count, "is", "are")} not part of this change and ${plural(count, "was", "were")} left out of it. Checks ran with ${plural(count, "it", "them")} present.${noLockfile}`;
+}
+
+/** The sentences about one repository (none when setup left nothing there). */
+function leftOutSentences(row: SetupLeftOut): string[] {
+  return [
+    row.createdCount > 0 ? createdSentence(row) : undefined,
+    row.rewritten > 0 ? `Setup changed ${row.rewritten} tracked ${plural(row.rewritten, "file", "files")} in ${row.repo}; this pull request keeps the repository's own ${plural(row.rewritten, "version", "versions")}.` : undefined,
+    row.removed > 0 ? `Setup removed ${row.removed} tracked ${plural(row.removed, "file", "files")} in ${row.repo}; this pull request keeps ${plural(row.removed, "it", "them")}.` : undefined,
+    (row.overflow ?? 0) > 0 ? `Setup left more files in ${row.repo} than Rovara can keep out of this change, so ${row.overflow} of them may be in this pull request.` : undefined,
+  ].filter((line): line is string => line !== undefined);
+}
+
+/** The plain sentences a pull request carries about the files setup left (none when it left none), fixed words around the names. */
+export const setupLeftOutLines = (rows: readonly SetupLeftOut[] | undefined): string[] => (rows ?? []).flatMap(leftOutSentences);
+
+/**
  * What a best-effort preparation did with the project's own commands.
  * - `ok`: every setup step and every readiness command passed.
  * - `failed`: a setup step failed or ran out of time; the later setup steps and the readiness commands were not run (`readinessSkipped`).
@@ -87,6 +135,8 @@ export const SetupOutcomeSchema = z.object({
   readinessSkipped: z.literal(true).optional(),
   /** The project's saved image failed first (its seed was used and the preparation started over fresh), so this outcome is the fresh run's. Never makes the outcome worse; says why the image should be looked at. */
   savedImageFailed: z.literal(true).optional(),
+  /** What the install and setup steps left in the repositories' files, kept out of the task's change (see `SetupLeftOutSchema`). Read tolerantly: a value this release cannot read is absent, never an unreadable outcome. */
+  installLeftOut: z.array(SetupLeftOutSchema).max(SETUP_LEFT_OUT_REPOSITORIES_MAX).optional().catch(undefined),
 });
 export type SetupOutcome = z.infer<typeof SetupOutcomeSchema>;
 
@@ -157,7 +207,7 @@ function failureWords(failure: SetupOutcomeFailure): string {
 export function setupOutcomePullRequestLine(outcome: SetupOutcome | undefined): string | undefined {
   if (outcome === undefined) return undefined;
   const skipped = outcome.privateInstall === undefined ? undefined : privateInstallSkipNote(outcome.privateInstall);
-  return [setupCommandsLine(outcome), skipped].filter((line): line is string => line !== undefined).join(" ") || undefined;
+  return [setupCommandsLine(outcome), skipped, ...setupLeftOutLines(outcome.installLeftOut)].filter((line): line is string => line !== undefined).join(" ") || undefined;
 }
 
 /** The part of the pull request line about the project's own setup steps and test commands (undefined when they passed). */

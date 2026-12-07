@@ -27,7 +27,7 @@ export async function inspectWorkspaceForClose(rootPathValue: string): Promise<W
     assertContained(rootPath, directory);
     const reasons: WorkspaceCloseReason[] = [];
     // What the preparation's install left (a lockfile it created) is Rovara's own, not work to lose: it is not a reason to keep the workspace (install-baseline.ts).
-    const status = await statusWithoutInstallOnly(directory, await git(directory, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]));
+    const status = await statusWithoutInstallOnly(directory, rootPath, await git(directory, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]));
     const statusLines = status.split("\n").filter(Boolean);
     // Porcelain hides these index flags and stashes leave the worktree clean.
     const hiddenIndex = (await git(directory, ["ls-files", "-v", "-z"])).split("\0").some((entry) => /^[a-zS] /u.test(entry));

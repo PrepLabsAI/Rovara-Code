@@ -190,7 +190,7 @@ export async function publishWorkspace(
   const currentBranch = await git(["branch", "--show-current"]);
   const currentCommit = (await git(["rev-parse", "HEAD"])).trim();
   // The files the preparation's install left (a lockfile it created) are not the task's change: they neither make a publication of unchanged code look changed nor stop a checked one (install-baseline.ts).
-  const status = await statusWithoutInstallOnly(repositoryPath, await git(["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]));
+  const status = await statusWithoutInstallOnly(repositoryPath, rootPath, await git(["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]));
   const retryingCommittedPublication =
     currentBranch.trim() === invocation.payload.headBranch && status.trim().length === 0;
   const hasCommittedChanges = currentCommit !== manifestRepository.resolvedCommit;
@@ -211,6 +211,7 @@ export async function publishWorkspace(
     if (publicationMode === undefined) throw agentXError("CONFIG_INVALID", "the checked workflow publication mode is missing");
     if (publicationMode === "CHECKED_TREE") {
       commit = await prepareCandidatePublicationCommit({
+        rootPath,
         git,
         preparationCommit: invocation.payload.workflowBaseCommit ?? manifestRepository.resolvedCommit,
         headBranch: invocation.payload.headBranch,
@@ -237,7 +238,7 @@ export async function publishWorkspace(
         if (error instanceof AgentXError) throw error;
         throw agentXError("CONFIG_INVALID", "Git could not read the repository's files");
       }
-      const workspaceTree = await temporaryIndexTree({ directory: git.directory }, pinnedBase);
+      const workspaceTree = await temporaryIndexTree({ directory: git.directory }, pinnedBase, rootPath);
       const candidateTree = (await git(["rev-parse", `${candidateCommitSha}^{tree}`])).trim();
       const currentHead = (await git(["rev-parse", "HEAD"])).trim();
       const currentTree = (await git(["rev-parse", "HEAD^{tree}"])).trim();
@@ -264,6 +265,7 @@ export async function publishWorkspace(
     });
   } else {
     commit = await prepareCleanPublicationCommit({
+      rootPath,
       git,
       remoteUrl: repository.url,
       baseBranch: repository.defaultBranch,
@@ -371,6 +373,8 @@ export async function publishWorkspace(
  * `publishWorkspace` only.
  */
 export async function prepareCandidatePublicationCommit(input: {
+  /** The workspace root the install record is read from (install-baseline.ts). */
+  rootPath: string;
   git: RepositoryGit;
   preparationCommit: string;
   headBranch: string;
@@ -388,7 +392,7 @@ export async function prepareCandidatePublicationCommit(input: {
     if (error instanceof AgentXError) throw error;
     throw agentXError("CONFIG_INVALID", "Git could not read the repository's files");
   }
-  const workspaceTree = await temporaryIndexTree({ directory: input.git.directory }, input.preparationCommit);
+  const workspaceTree = await temporaryIndexTree({ directory: input.git.directory }, input.preparationCommit, input.rootPath);
   if (workspaceTree !== input.candidateTreeSha) throw agentXError("CONFIG_INVALID", WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE);
   if (input.retrying) {
     const head = (await input.git(["rev-parse", "HEAD"])).trim();
@@ -483,9 +487,9 @@ async function prepareRevertCommit(input: {
  * workspace's config (isolated-git.ts), the same way the verified candidate's tree is computed, so a filter the agent writes while this runs cannot execute and
  * the tree compared to the checked candidate is the one that capture computes. It takes only the directory: no environment built from a read of the workspace's config applies.
  */
-export async function temporaryIndexTree(git: { readonly directory: string }, base?: string): Promise<string> {
+export async function temporaryIndexTree(git: { readonly directory: string }, base?: string, installBaselineRoot?: string): Promise<string> {
   try {
-    return await withIsolatedGit(git.directory, "write", async (isolated) => snapshotTree(isolated, await isolated.headCommit(), base));
+    return await withIsolatedGit(git.directory, "write", async (isolated) => snapshotTree(isolated, await isolated.headCommit(), base, installBaselineRoot === undefined ? {} : { installBaselineRoot }));
   } catch (error) {
     if (error instanceof AgentXError) throw error;
     throw agentXError("CONFIG_INVALID", sanitizeGitError(error instanceof Error ? error.message : "Git could not read the repository's files"));
@@ -493,6 +497,7 @@ export async function temporaryIndexTree(git: { readonly directory: string }, ba
 }
 
 async function prepareCleanPublicationCommit(input: {
+  rootPath: string;
   git: RepositoryGit;
   remoteUrl: string;
   baseBranch: string;
@@ -512,7 +517,7 @@ async function prepareCleanPublicationCommit(input: {
   // A working file the task force-added is in the index already (an exclude keeps `add` from staging new changes; it does not remove an entry): take it out, so the pull request holds none (TE-B9).
   await unstageRovaraWorkingFiles(input.git, input.preparationCommit);
   // What the preparation's install left and the task has not touched goes back to what the task started from (install-baseline.ts).
-  const installOnly = await installOnlyPathsOf(input.git.directory);
+  const installOnly = await installOnlyPathsOf(input.git.directory, input.rootPath);
   for (let at = 0; at < installOnly.length; at += 200) await input.git(["reset", "--quiet", input.preparationCommit, "--", ...installOnly.slice(at, at + 200).map((path) => `:(top,literal)${path}`)]);
   const workspaceTree = (await input.git(["write-tree"])).trim();
   const workspaceCommit = (await input.git([

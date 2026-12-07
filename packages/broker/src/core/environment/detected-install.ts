@@ -129,6 +129,21 @@ export const DETECTED_INSTALL_WORDS = {
 
 type InstallLine = ScanRepo["install"][number];
 
+/** The plain install lines that write a lockfile when the repository has none, and the option that stops them (npm's `--no-package-lock`, pnpm's `--no-lockfile`; yarn berry has no such option, so a yarn line is left as it is). */
+const NO_LOCKFILE_LINE = /^((?:cd [^\s&;|<>$`'"\\]+ && )?(npm|pnpm) install)$/u;
+const NO_LOCKFILE_OPTION: Readonly<Record<string, string>> = { npm: "--no-package-lock", pnpm: "--no-lockfile" };
+
+/**
+ * The line a task with no saved setup runs for one detected install line. A repository with no lockfile has its `npm install` read from `package.json` alone (the scan reads a lockfile's own line, `npm ci`, when there is one): that
+ * line would CREATE `package-lock.json` in the checkout, a file the repository never had, so it runs with the option that does not write it. A line from a lockfile (a frozen install), or one that came from CI, is untouched.
+ */
+export function detectedInstallLineOf(line: InstallLine): string {
+  const source = line.source as { kind?: unknown; detector?: unknown; file?: unknown } | undefined;
+  const found = NO_LOCKFILE_LINE.exec(line.text);
+  const fromManifest = source?.kind === "scan" && source.detector === "node" && typeof source.file === "string" && /(?:^|\/)package\.json$/u.test(source.file);
+  return found !== null && fromManifest ? `${line.text} ${NO_LOCKFILE_OPTION[found[2]!]!}` : line.text;
+}
+
 /** The files the install lines came from (the lockfile or manifest each was read from), each once. */
 const sourceFilesOf = (install: readonly InstallLine[]): string[] => [...new Set(install.flatMap((line) => { const file = (line.source as { file?: unknown } | undefined)?.file; return typeof file === "string" && file !== "" ? [file] : []; }))];
 
@@ -280,7 +295,7 @@ export async function withDetectedInstall(deps: DetectedInstallDeps, project: st
     try {
       const handle = handleOfRepository(deps, repository)!;
       const found = await installScanOf({ store: deps.store, orgId: deps.companyId, project, now: () => (deps.now?.() ?? new Date()).getTime(), log: deps.log }, handle);
-      const plan = installPlanOf(found.scan.install.map((line) => line.text), paths.get(repository.name) ?? `repo/${repository.name}`, found.guard);
+      const plan = installPlanOf(found.scan.install.map(detectedInstallLineOf), paths.get(repository.name) ?? `repo/${repository.name}`, found.guard);
       added.push(...plan.steps);
       detected.push(rowOf(repository.name, plan.run, found.why, found.scan));
     } catch {

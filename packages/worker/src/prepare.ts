@@ -24,6 +24,7 @@ import {
   type PrivateInstallSkip,
   type ProjectCommand,
   type SetupOutcome,
+  type SetupLeftOut,
   type SetupOutcomeFailure,
   type StoredProjectDefinition,
 } from "@agentx/contracts";
@@ -61,7 +62,7 @@ import type {
 import { openRegistrySession, removeLeftoverRegistryConfigs, type RegistrySession } from "./registry-config.js";
 import { RegistryTokenLeakError, wipeWorkspaceForTaint } from "./registry-guard.js";
 import { pruneHomeCache } from "./home-cache-prune.js";
-import { recordInstallBaseline } from "./install-baseline-record.js";
+import { captureChangedFiles, clearInstallBaseline, leftOutOutcomeOf, recordInstallBaseline } from "./install-baseline-record.js";
 import type { RegistryCredentialProvider } from "./registry-credentials.js";
 import { savedEnvMaterializer, type SavedEnvUseOptions } from "./saved-env/use.js";
 import { runPrivateInstallStep, splitRegistries, type PrivateInstallEntry, type PrivateInstallOptions } from "./private-install.js";
@@ -611,6 +612,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     services = await startPrepareTestServices({ options: options.testServices, sandbox, devcontainer: target !== undefined, operationId: options.creationIdentity ?? "agentx-worker", rootPath: canonicalRoot, repositoryPaths: project.repositories.map((repository) => resolve(canonicalRoot, repository.path)) });
     // SETUP-L9-SHELL: the setup commands are one GROUP, and their shell lines share one shell session (shell-session.ts). A resumed preparation cannot skip the steps it had finished when a line is a shell line: what they
     // left in the shell (an activated virtual environment, a directory) is gone with the container, so the group starts again from its first line.
+    // What already differs from the checkout when the setup begins (a reading step ran before it) is not the install's (install-baseline.ts).
+    const stateBeforeSetup = await captureChangedFiles(canonicalRoot, project.repositories.map((repository) => repository.path));
     const setupSession = newShellSession({ limitSeconds: groupLimitSeconds(project.setup) });
     if (project.setup.some((command) => shellLineOf(command) !== undefined) && manifest.completedSetupSteps.length > 0) {
       manifest.completedSetupSteps = [];
@@ -646,11 +649,11 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     if (budget !== undefined && target === undefined) await removeEscapingLinks(canonicalRoot, options);
     else await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
     // Everything the install, the setup steps and the readiness commands left in the files is Rovara's own, not the task's change: record it now, so a snapshot of the task's change leaves it out (install-baseline.ts).
-    await recordInstallBaseline(canonicalRoot, project.repositories.map((repository) => repository.path), options.onDiagnostic ?? logPreparationDiagnostic);
+    const installLeftOut = leftOutOutcomeOf(project.repositories, await recordInstallBaseline(canonicalRoot, project.repositories.map((repository) => repository.path), options.onDiagnostic ?? logPreparationDiagnostic, { before: stateBeforeSetup }));
     if (budget !== undefined) {
       // After the saved environment was used, a failure may be the image's: the preparation is reported to start over fresh (`prepareWorkspace`), and only that fresh run's outcome is recorded.
       if (savedEnv?.used() === true && (setupFailure !== undefined || readiness?.ready === false)) throw new Error(setupFailure?.summary ?? "a readiness check failed on the saved environment");
-      return completeBestEffort({ canonicalRoot, project, manifest, setupFailure, readiness, savedImageFailed: options.bestEffort?.savedImageFailed, onDiagnostic: options.onDiagnostic ?? logPreparationDiagnostic });
+      return completeBestEffort({ canonicalRoot, project, manifest, setupFailure, readiness, savedImageFailed: options.bestEffort?.savedImageFailed, installLeftOut, onDiagnostic: options.onDiagnostic ?? logPreparationDiagnostic });
     }
     // Strict: the readiness commands ran (no setup step failed, or this would have thrown above).
     const strictReadiness = readiness!;
@@ -898,7 +901,7 @@ async function runReadiness(input: { project: StoredProjectDefinition; canonical
 
 /** A best-effort preparation's end: only the passing readiness commands are kept as passed, the manifest is complete and says what happened (`setupOutcome`), and nothing throws for a failed step or command. */
 async function completeBestEffort(input: {
-  canonicalRoot: string; project: StoredProjectDefinition; manifest: PreparationManifest; setupFailure: SetupOutcomeFailure | undefined; readiness: Awaited<ReturnType<typeof evaluateReadiness>> | undefined; savedImageFailed: true | undefined; onDiagnostic: (message: string) => void;
+  canonicalRoot: string; project: StoredProjectDefinition; manifest: PreparationManifest; setupFailure: SetupOutcomeFailure | undefined; readiness: Awaited<ReturnType<typeof evaluateReadiness>> | undefined; savedImageFailed: true | undefined; installLeftOut: SetupLeftOut[]; onDiagnostic: (message: string) => void;
 }): Promise<PreparationManifest> {
   const passing = passingReadiness(input.project.readiness, input.readiness?.results);
   if (input.readiness !== undefined) await resetCheckHistory(input.canonicalRoot, passing, input.onDiagnostic);
@@ -906,7 +909,7 @@ async function completeBestEffort(input: {
     ...input.manifest,
     readinessResults: input.readiness?.results ?? [],
     readinessCommandKeys: passingKeys(passing),
-    setupOutcome: setupOutcomeOf({ setupFailure: input.setupFailure, commands: input.project.readiness, results: input.readiness?.results, savedImageFailed: input.savedImageFailed, privateInstall: input.manifest.registryCheck }),
+    setupOutcome: setupOutcomeOf({ setupFailure: input.setupFailure, commands: input.project.readiness, results: input.readiness?.results, savedImageFailed: input.savedImageFailed, privateInstall: input.manifest.registryCheck, installLeftOut: input.installLeftOut }),
     complete: true,
   })));
 }
@@ -948,6 +951,8 @@ async function loadOrCreateManifest(
     return parsed;
   } catch (error) {
     if (isNodeError(error) && error.code === "ENOENT") {
+      // A workspace made again from a fresh clone (the first one, or one wiped for a leaked token) holds nothing an earlier install left: a record of it would hide files of this one.
+      await clearInstallBaseline(rootPath);
       return writeManifest(rootPath, {
         schemaVersion: 2,
         projectName: project.name,
