@@ -28,7 +28,8 @@ export async function serviceRequestWith(signedFetch: typeof fetch, url: string,
   const parsed = await response.json() as Record<string, unknown>;
   if (!response.ok) {
     const error = parsed.error as { code?: string; message?: string } | undefined;
-    throw new ServiceRequestError(`${failure}: ${error?.code ?? response.status} ${error?.message ?? ""}`.trim(), response.status, typeof error?.code === "string" ? error.code : undefined);
+    throw new ServiceRequestError(`${failure}: ${error?.code ?? response.status} ${error?.message ?? ""}`.trim(), response.status, typeof error?.code === "string" ? error.code : undefined,
+      typeof error?.message === "string" && error.message.trim() !== "" ? error.message.trim() : undefined);
   }
   delete parsed.requestId;
   return parsed;

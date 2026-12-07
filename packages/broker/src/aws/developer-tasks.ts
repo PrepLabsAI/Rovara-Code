@@ -564,21 +564,38 @@ async function listRowStatus(deps: DeveloperTaskRouteDependencies, caller: Devel
 }
 
 /**
+ * A listed row's detail reads (G1206-273). They are independent of each other, so they start together: they were four awaits in a row, which put a row's time at the SUM of its reads and, for a page of open rows, over the
+ * request's 10 seconds. All are settled before any is used, and a failure surfaces in the order the reads used to run (money, readable, then status), so which error a failed list gives is what it always was.
+ * A core task's cost and limit are the core's (its owner round's money read), asked as this caller. A money read that FAILED is the retryable 503 (membership-read.ts): money is never hidden as "not allowed" nor shown.
+ */
+async function listRowReads(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: DeveloperTaskRecord, listedStatus: DeveloperTaskStatus, withStanding: boolean, asksReadable: boolean) {
+  const [moneyRead, readableRead, startupRead, statusRead] = await Promise.allSettled([
+    Promise.resolve(deps.coreTasks?.taskMoney?.(caller, task.taskId)).catch(orIfNotMembershipFailure(undefined)),
+    asksReadable ? Promise.resolve(deps.coreTasks?.taskReadable?.(caller, task.taskId)).catch(orIfNotMembershipFailure(false)) : Promise.resolve(false),
+    listStartupView(deps, caller, task, listedStatus).catch(() => ({})),
+    withStanding ? listRowStatus(deps, caller, task.taskId) : Promise.resolve({}),
+  ]);
+  if (moneyRead.status === "rejected") throw moneyRead.reason;
+  if (readableRead.status === "rejected") throw readableRead.reason;
+  if (statusRead.status === "rejected") throw statusRead.reason;
+  return { money: moneyRead.value, readable: readableRead.value === true, startup: startupRead.status === "fulfilled" ? startupRead.value : {}, status: statusRead.value };
+}
+
+/**
  * Core task web routes (Cloud #188 item 5): a listed row's detail (`?detail=1`), from the task record the list already read: the workflow's stage, state, revision, path and block reason (the workflow
  * task's own view when the list worked it out, which reads a stranded planning run as blocked, as the task read does), the pull requests the workflow recorded, what it has cost and its limit, the workflow's outcome and, for a core task, Understand's current round (its questions and whether each is answered). A workflow
  * task's cost is its own spend totals; a core task's cost and limit are the core's (its owner round's money read), asked as this caller. A part that is not known is left out.
  */
-async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: DeveloperTaskRecord, listedStatus: DeveloperTaskStatus): Promise<DeveloperTaskListDetail> {
+async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: DeveloperTaskRecord, listedStatus: DeveloperTaskStatus, withStanding: boolean): Promise<DeveloperTaskListDetail> {
   const workflow = task.workflow;
   const pulls = (task.workflow?.pullRequests ?? []).slice(0, 32).map((pull) => ({ repository: pull.repositoryId, number: pull.number, url: pull.url, state: pull.state }));
-  // A core task's cost and limit are the core's (its owner round's money read), asked as this caller. A money read that FAILED is the retryable 503 (membership-read.ts): money is never hidden as "not allowed" nor shown.
-  const money = await deps.coreTasks?.taskMoney?.(caller, task.taskId).catch(orIfNotMembershipFailure(undefined));
-  const spent = money?.costUsd;
   // Understand's round is built from the workflow the list already has, and shown only when the core's own task read would show this caller the task.
   const asked = understandRoundOf(workflow);
-  const round = asked !== undefined && (await deps.coreTasks?.taskReadable?.(caller, task.taskId).catch(orIfNotMembershipFailure(false))) === true ? asked : undefined;
+  const { money, readable, startup, status } = await listRowReads(deps, caller, task, listedStatus, withStanding, asked !== undefined);
+  const spent = money?.costUsd;
+  const round = asked !== undefined && readable ? asked : undefined;
   const detail: DeveloperTaskListDetail = {
-    ...await listStartupView(deps, caller, task, listedStatus).catch(() => ({})),
+    ...startup,
     ...(workflow === undefined ? {} : { workflow: { stage: workflow.stage, state: workflow.state, revision: workflow.revision, path: workflow.path, ...(workflow.blockReason === undefined ? {} : { blockReason: redactBlockReason(workflow.blockReason, 500) }) } }),
     ...(pulls.length === 0 ? {} : { pullRequests: pulls }),
     ...(spent === undefined ? {} : { costUsd: spent }),
@@ -588,7 +605,7 @@ async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: Devel
     ...(workflow?.outcome === undefined ? {} : { outcome: workflow.outcome }),
     // The lowered-limit line of a task that started from the queue under a limit lowered while it waited: with its amount only where the caller's money read was allowed, else without any.
     ...((lowered) => (lowered === undefined ? {} : { limitLoweredWhileQueued: limitLoweredFor(lowered, money?.money !== undefined) }))((task as DeveloperTaskRecord & QueueRecordFields).limitLoweredWhileQueued),
-    ...await listRowStatus(deps, caller, task.taskId),
+    ...status,
   };
   // Only a detail the contract holds goes out (a stored value outside it is left out whole, never cut).
   const parsed = DeveloperTaskListDetailSchema.safeParse(detail);
@@ -603,6 +620,8 @@ type ListTasksResult = { tasks: Array<DeveloperTaskListItem & DeveloperTaskListD
 interface ListTasksQuery {
   limit: number;
   detailed: boolean;
+  /** The row's standing and status view (the core's one status rule, which costs about ten reads a row) are part of its detail. `standing=0` leaves them out so a first page paints at once (G1206-273); the page asks again, with them, after it is on screen. */
+  standing: boolean;
   project: string | null;
   status: DeveloperTaskStatus | undefined;
   after: string | undefined;
@@ -632,12 +651,13 @@ function parseListTasksQuery(url: URL): ListTasksQuery {
   const limit = whole(url.searchParams.get("limit"), DEVELOPER_TASK_LIST_DEFAULT, 1, DEVELOPER_TASK_LIST_MAX, "limit");
   // `detail=1` (exactly) asks for each row's detail; anything else is the ordinary list, byte for byte.
   const detailed = url.searchParams.get("detail") === "1";
+  const standing = url.searchParams.get("standing") !== "0";
   const project = url.searchParams.get("project");
   const statusParam = url.searchParams.get("status");
   const status = statusParam === null ? undefined : DeveloperTaskStatusSchema.safeParse(statusParam);
   if (status !== undefined && !status.success) throw agentXError("CONFIG_INVALID", `status must be one of ${DeveloperTaskStatusSchema.options.join(", ")}`);
   const after = decodeCursor(url.searchParams.get("cursor"));
-  return { limit, detailed, project, status: status?.success ? status.data : undefined, after };
+  return { limit, detailed, standing, project, status: status?.success ? status.data : undefined, after };
 }
 
 async function queryDeveloperTaskIndexPage(
@@ -686,7 +706,7 @@ async function examineListedCoreRow(
   deps: DeveloperTaskRouteDependencies,
   caller: DeveloperCaller,
   row: DeveloperTaskIndexRecord,
-  query: Pick<ListTasksQuery, "detailed" | "project" | "status">,
+  query: Pick<ListTasksQuery, "detailed" | "standing" | "project" | "status">,
   state: ListTasksState,
 ): Promise<(DeveloperTaskListItem & DeveloperTaskListDetail) | undefined> {
   // With membership enabled, even closed index rows need the canonical task's company.
@@ -702,9 +722,12 @@ async function examineListedCoreRow(
   if (query.status !== undefined && current !== query.status) return undefined;
   // The detail only from the task record itself (the caller's own, in their company), never from an index row alone. A closed or cancelled row carries none (the app never reads it).
   const detail = query.detailed && task !== undefined && task.developerId === caller.developerId && !LIST_ROWS_WITHOUT_DETAIL.has(current)
-    ? await listRowDetail(deps, caller, task, current) : {};
-  return { taskId: data.taskId, title: data.title, project: data.project, status: current, shared: data.shared, createdAt: data.createdAt, updatedAt: row.updatedAt, ...detail };
+    ? await listRowDetail(deps, caller, task, current, query.standing) : {};
+  return { taskId: data.taskId, title: data.title, project: data.project, status: current, shared: data.shared, createdAt: data.createdAt, updatedAt: data === task ? lastActivityOf(row.updatedAt, task?.updatedAt) : row.updatedAt, ...detail };
 }
+
+/** The later of the index row's last-change time and the task record's own (a row of the person's own company only, where the row is listed from the task record): the index row is written when the status changes and can be older than the task's last activity (G1206-273: the list sorts by what happened last). */
+const lastActivityOf = (indexAt: string, taskAt: string | undefined): string => (taskAt !== undefined && Date.parse(taskAt) > Date.parse(indexAt) ? taskAt : indexAt);
 
 /** One index row's own reads (its mark, then its task, grant and detail), with no effect on the page: the page applies the outcomes in index order. */
 type RowOutcome = { old: true } | { old: false; item: (DeveloperTaskListItem & DeveloperTaskListDetail) | undefined };
