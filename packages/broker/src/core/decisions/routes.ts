@@ -21,8 +21,11 @@ export interface DecisionCaller { orgId: string; developerId: string }
 
 /** Where the pending items come from. `list` answers only what THIS caller may decide now (the source checks their live authority); a card that is not in it does not exist for them. */
 export interface DecisionSources<C extends DecisionCaller = DecisionCaller> {
-  /** `wantedLater`: the kinds of `DECISION_KINDS_LATER` the listing will keep; a source skips the work for a later kind not in it (undefined: every kind is wanted). */
-  list(caller: C, wantedLater?: ReadonlySet<string>): Promise<readonly DecisionItem[]>;
+  /**
+   * `wantedLater`: the kinds of `DECISION_KINDS_LATER` the listing will keep; a source skips the work for a later kind not in it (undefined: every kind is wanted). `only`: the one subject a press is about; a source that can answer for
+   * that subject alone does, and skips every other card (an approve never needs the whole list). A source may ignore it: the answer is then the whole list.
+   */
+  list(caller: C, wantedLater?: ReadonlySet<string>, only?: { subjectId: string }): Promise<readonly DecisionItem[]>;
   locks(caller: C): Promise<DecisionLocks>;
 }
 
@@ -127,8 +130,8 @@ export const DECISION_REFUSALS: Record<DecisionRefusalReason, { code: "FORBIDDEN
  * `also`: the kinds of `DECISION_KINDS_LATER` the client says it reads (`?also=`). A listing leaves out every later kind the client did not name, so a client built before a kind existed never receives a card it cannot place
  * (its reader fails the whole list on one). Left out (`undefined`) means every kind: the routes that act on one named card.
  */
-async function project<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C, also?: ReadonlySet<string>): Promise<Projection> {
-  const [items, locks] = await Promise.all([deps.sources.list(caller, also), deps.sources.locks(caller)]);
+async function project<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C, also?: ReadonlySet<string>, only?: { subjectId: string }): Promise<Projection> {
+  const [items, locks] = await Promise.all([deps.sources.list(caller, also, only), deps.sources.locks(caller)]);
   const later: readonly string[] = DECISION_KINDS_LATER;
   return projectDecisionCards(also === undefined ? items : items.filter((item) => !later.includes(item.kind) || also.has(item.kind)), { locks });
 }
@@ -145,6 +148,16 @@ function pendingCard(projection: Projection, cardId: string): Pending {
   const digest = projection.digests[cardId];
   if (card === undefined || card.status !== "pending" || subject === undefined || digest === undefined) throw agentXError("NOT_FOUND", DECISION_GONE_MESSAGE);
   return { card, subject, tabs: projection.tabs[card.id], digest, projection };
+}
+
+/**
+ * The caller's pending card for a press on it. The card of the press is built alone first (a press never needs every other card: building them all is what made Approve slow); a card that way did not find is looked for in
+ * the whole list, as it always was, so nothing that listed before can be refused by the shortcut.
+ */
+async function pendingFor<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C, cardId: string): Promise<Pending> {
+  const subjectId = cardId.slice(cardId.indexOf(":") + 1);
+  const alone = await project(deps, caller, undefined, { subjectId }).then((projection) => { try { return pendingCard(projection, cardId); } catch { return undefined; } });
+  return alone ?? pendingCard(await project(deps, caller), cardId);
 }
 
 const tabsPending = (tabs: readonly DecisionTab[] | undefined): DecisionTabId[] => (tabs ?? []).filter((tab) => !tab.approved).map((tab) => tab.id);
@@ -230,7 +243,7 @@ export async function routeDecisionCards<C extends DecisionCaller>(deps: Decisio
   if (action === "evidence-opened") {
     const body = DecisionOpenedBodySchema.safeParse(request.body);
     if (!body.success) return ISSUE(body.error);
-    const pending = pendingCard(await project(deps, caller), cardId);
+    const pending = await pendingFor(deps, caller, cardId);
     if (pending.card.risk === "high" && deps.evidenceFirstOnHigh?.has(pending.card.kind) !== true) throw agentXError("NOT_FOUND", DECISION_FULL_PAGE_MESSAGE);
     // What the person was shown must be what the server shows now: a stale view never creates a fresh record.
     if (body.data.shownDigest !== pending.digest) throw agentXError("CHANGE_STALE", DECISION_CHANGED_MESSAGE);
@@ -250,7 +263,7 @@ export async function routeDecisionCards<C extends DecisionCaller>(deps: Decisio
       if (earlier.outcome !== "approved" || (earlier.cardId !== cardId && earlier.tab === undefined)) throw agentXError("CONFIG_INVALID", "requestId: this request ID was already used for a different request");
       return new StatusReply(200, answerOfRecord(earlier));
     }
-    const pending = pendingCard(await project(deps, caller), cardId);
+    const pending = await pendingFor(deps, caller, cardId);
     const { card, tabs } = pending;
     // High: there is no approve route for it, whatever the card or a client says; except a kind whose handler asks for the browser session itself (`highOnCard`), decided on its card on the task page.
     const highOnCard = card.risk === "high" && deps.highOnCard?.has(card.kind) === true;
@@ -294,7 +307,7 @@ export async function routeDecisionCards<C extends DecisionCaller>(deps: Decisio
       if (earlier.outcome !== "rejected" || earlier.reason !== CHANGES_REASON || (earlier.cardId !== cardId && earlier.tab === undefined)) throw agentXError("CONFIG_INVALID", "requestId: this request ID was already used for a different request");
       return new StatusReply(200, answerOfRecord(earlier));
     }
-    const pending = pendingCard(await project(deps, caller), cardId);
+    const pending = await pendingFor(deps, caller, cardId);
     const { card, tabs } = pending;
     if (!card.actions.some((action2) => action2.kind === "request_changes") || deps.performer.requestChanges === undefined) throw agentXError("NOT_FOUND", DECISION_FULL_PAGE_MESSAGE);
     if (body.data.shownDigest !== pending.digest) throw agentXError("CHANGE_STALE", DECISION_CHANGED_MESSAGE);
@@ -321,7 +334,7 @@ export async function routeDecisionCards<C extends DecisionCaller>(deps: Decisio
     if (earlier.outcome !== "rejected" || (earlier.cardId !== cardId && earlier.tab === undefined)) throw agentXError("CONFIG_INVALID", "requestId: this request ID was already used for a different request");
     return new StatusReply(200, answerOfRecord(earlier));
   }
-  const pending = pendingCard(await project(deps, caller), cardId);
+  const pending = await pendingFor(deps, caller, cardId);
   const { card, tabs } = pending;
   if (!card.actions.some((action2) => action2.kind === "reject") || !card.rejectReasons.includes(body.data.reason)) throw agentXError("NOT_FOUND", DECISION_FULL_PAGE_MESSAGE);
   // A card with tabs is rejected at the first document still waiting.

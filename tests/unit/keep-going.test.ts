@@ -1,14 +1,13 @@
 // "Keep going?" (owner decision 2026-12-06, "task ceiling"): a task that reaches its limit pauses on the decision "Keep going?" instead of failing. Approving it adds half the ceiling, at least $5, and runs the stopped step again; the task's
-// owner may answer until the limit would pass twice the ceiling, beyond that only a company owner or admin; each answer is audited once; the install's safety net and the hard maximum still hold. A plan above $25 is approved only by a company owner or admin.
+// owner may answer up to the company's per-task maximum and nobody goes past it (D4, 2026-12-07, final: no admin path); each answer is audited once; the install's safety net and the hard maximum still hold. A plan above $25 is approved only by a company owner or admin.
 import { describe, expect, it } from "vitest";
-import { MAX_RUN_LIMIT_USD, keepGoingAnswerer, keepGoingMoreUsd, stopWords, type OrgRole, type Principal } from "@agentx/contracts";
+import { MAX_RUN_LIMIT_USD, keepGoingMoreUsd, stopWords, type Principal } from "@agentx/contracts";
 import { WORKFLOW_DOCUMENT_KIND } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import { createDecisionService, checkPlanConfirmed } from "../../packages/broker/src/services/decisions.js";
 import { KEEP_GOING_AUDIT_ACTION, allowKeepGoing } from "../../packages/broker/src/core/task-flow/keep-going-more.js";
 import { KEEP_GOING_REFUSED_WORDS, keepGoingOf, keepGoingStopOf, waitsForKeepGoing } from "../../packages/broker/src/core/task-flow/keep-going.js";
 import { planningEndedOps } from "../../packages/broker/src/core/task-flow/task-limit.js";
-import { keepGoingAdminTaskIds } from "../../packages/broker/src/core/task-flow/keep-going-admin.js";
-import { answeredAsOf, beyondStandingOf, keepGoingCardItem, mayAnswer } from "../../packages/broker/src/core-host/keep-going-card.js";
+import { keepGoingCardItem } from "../../packages/broker/src/core-host/keep-going-card.js";
 import { requireRoomUnderCap } from "../../packages/broker/src/core/task-flow/owner-round.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
@@ -18,8 +17,8 @@ import { planDocument } from "../support/plan-documents.js";
 
 const owner = (w: World) => testOwnerPrincipal({ companyId: w.company });
 const files = (n: number): string[] => Array.from({ length: n }, (_, i) => `src/file${String(i)}.ts`);
-const ANYONE = { personId: "person-1", answeredAs: (answerer: string) => (answerer === "task_owner" ? "task_owner" as const : "org_owner" as const) };
-const ONLY_TASK_OWNER = { personId: "person-1", answeredAs: (answerer: string) => (answerer === "task_owner" ? "task_owner" as const : undefined) };
+const ANYONE = { personId: "person-1" };
+const ONLY_TASK_OWNER = { personId: "person-1" };
 
 /** A Full task (a quote at Start gives it the $10 ceiling) whose requirements step is running. */
 async function toRequirements(w: World) {
@@ -61,7 +60,7 @@ function recordAudit(w: World) {
   return events;
 }
 
-describe("the amounts: half the ceiling, at least $5; the task's owner until twice the ceiling, then a company owner or admin", () => {
+describe("the amounts: half the ceiling, at least $5, and never past the company's maximum for one task", () => {
   it("keepGoingMoreUsd is half the ceiling rounded up to the cent, never under $5", () => {
     expect(keepGoingMoreUsd(10)).toBe(5);
     expect(keepGoingMoreUsd(4)).toBe(5);
@@ -69,36 +68,23 @@ describe("the amounts: half the ceiling, at least $5; the task's owner until twi
     expect(keepGoingMoreUsd(25.01)).toBe(12.51);
   });
 
-  it("keepGoingAnswerer: the owner may take the limit to exactly twice the ceiling; the answer that would pass it is an admin's", () => {
-    // Ceiling $10: $10 -> $15 -> $20 are the owner's; $20 -> $25 is not.
-    expect(keepGoingAnswerer({ limitUsd: 10, addedUsd: 0, moreUsd: 5 })).toBe("task_owner");
-    expect(keepGoingAnswerer({ limitUsd: 15, addedUsd: 5, moreUsd: 5 })).toBe("task_owner");
-    expect(keepGoingAnswerer({ limitUsd: 20, addedUsd: 10, moreUsd: 5 })).toBe("company_admin");
-    // A plan that raised the limit to $24 makes the ceiling the limit the task had before the first answer.
-    expect(keepGoingAnswerer({ limitUsd: 24, addedUsd: 0, moreUsd: 12 })).toBe("task_owner");
-    expect(keepGoingAnswerer({ limitUsd: 36, addedUsd: 12, moreUsd: 12 })).toBe("task_owner");
-    expect(keepGoingAnswerer({ limitUsd: 48, addedUsd: 24, moreUsd: 12 })).toBe("company_admin");
+  it("D4: Code answers with one answerer, the task's owner: the card, the record and the audit never carry company_admin (the deprecated contract rule is unused)", async () => {
+    const w = await world({ mode: "never", quote: true });
+    w.h.deps.taskMaximumUsd = async () => 100;
+    const task = await stoppedAtLimit(w);
+    expect(await keepGoingOf(w.h.deps, { ...task, taskLimitMicros: 40_000_000, keepGoingAddedMicros: 0 })).toMatchObject({ answerer: "task_owner" });
   });
 
-  it("who may give which answer: the task's owner the ordinary one, only a company owner or admin the one past twice the ceiling", () => {
-    for (const role of ["owner", "admin", "maintainer", "member", undefined] as const) expect(mayAnswer(role, "task_owner")).toBe(true);
-    for (const role of ["owner", "admin"] as const) expect(mayAnswer(role, "company_admin")).toBe(true);
-    for (const role of ["maintainer", "member", "viewer", undefined] as const) expect(mayAnswer(role, "company_admin")).toBe(false);
-    // The project's administrator may too (read live from their grant on the task's project); a contributor may not.
-    expect(mayAnswer("member", "company_admin", "administrator", "web")).toBe(true);
-    expect(mayAnswer("member", "company_admin", "developer", "web")).toBe(false);
-  });
-
-  it("the standing an answer is given under: the task's owner for an ordinary amount; past twice the ceiling a company owner, a company admin or the project's administrator, never the task's owner as such", () => {
-    expect(beyondStandingOf("owner", undefined, "web")).toBe("org_owner");
-    expect(beyondStandingOf("admin", "developer", "web")).toBe("org_admin");
-    expect(beyondStandingOf("member", "administrator", "web")).toBe("project_admin");
-    for (const [role, grant] of [["member", "developer"], ["member", undefined], [undefined, "administrator"], ["auditor", "administrator"]] as const) expect(beyondStandingOf(role, grant, "web")).toBeUndefined();
-    expect(answeredAsOf("task_owner", { ownsTask: true, beyond: undefined })).toBe("task_owner");
-    expect(answeredAsOf("task_owner", { ownsTask: false, beyond: "org_owner" })).toBeUndefined();
-    expect(answeredAsOf("company_admin", { ownsTask: true, beyond: undefined })).toBeUndefined();
-    expect(answeredAsOf("company_admin", { ownsTask: true, beyond: "org_admin" })).toBe("org_admin");
-    expect(answeredAsOf("company_admin", { ownsTask: false, beyond: "project_admin" })).toBe("project_admin");
+  it("the audit says who answered: the task's own person as task_owner, a People co-owner as task_co_owner", async () => {
+    const w = await world({ mode: "never", quote: true });
+    w.h.deps.taskMaximumUsd = async () => 100;
+    const events = recordAudit(w);
+    await stoppedAtLimit(w);
+    await allowKeepGoing(w.h.deps, w.taskId, { personId: "person-1" });
+    await stopsAgain(w);
+    await allowKeepGoing(w.h.deps, w.taskId, { personId: "person-2", answeredAs: "task_co_owner" });
+    const answered = events.filter((event) => event.action === KEEP_GOING_AUDIT_ACTION).map((event) => [event.actor.id, (event.details as { answeredAs: string }).answeredAs]);
+    expect(answered).toEqual([["person-1", "task_owner"], ["person-2", "task_co_owner"]]);
   });
 });
 
@@ -145,66 +131,98 @@ describe("a task that hits its limit pauses on a card instead of failing", () =>
     expect((await taskOf(w)).taskLimitMicros).toBe(10_000_000);
   });
 
-  it("the task's owner may go to twice the ceiling; the answer past it is refused to them, writes nothing and is an admin's", async () => {
+  it("D4: the task's owner may go on past twice the ceiling, answer after answer, up to the company's maximum; no admin is involved, and the audit trail says the owner gave each", async () => {
     const w = await world({ mode: "never", quote: true });
+    w.h.deps.taskMaximumUsd = async () => 100;
+    const events = recordAudit(w);
+    await stoppedAtLimit(w);
+    for (const limit of [15_000_000, 20_000_000, 25_000_000, 30_000_000]) {
+      await allowKeepGoing(w.h.deps, w.taskId, ONLY_TASK_OWNER);
+      expect((await taskOf(w)).taskLimitMicros).toBe(limit);
+      const again = await stopsAgain(w);
+      expect(await keepGoingOf(w.h.deps, again)).toMatchObject({ limitMicros: limit, answerer: "task_owner", companyMaxMicros: 100_000_000 });
+    }
+    expect(events.filter((event) => event.action === KEEP_GOING_AUDIT_ACTION).map((event) => (event.details as { answeredAs: string }).answeredAs)).toEqual(["task_owner", "task_owner", "task_owner", "task_owner"]);
+  });
+
+  it("D4: the company's per-task maximum is the one line: the card offers what is left under it, the owner answers it, and nothing goes over it", async () => {
+    const w = await world({ mode: "never", quote: true });
+    w.h.deps.taskMaximumUsd = async () => 22;
     await stoppedAtLimit(w);
     await allowKeepGoing(w.h.deps, w.taskId, ONLY_TASK_OWNER);
     expect((await taskOf(w)).taskLimitMicros).toBe(15_000_000);
     const second = await stopsAgain(w);
-    expect(await keepGoingAdminTaskIds(w.h.deps)).toEqual([]);
-    expect(await keepGoingOf(w.h.deps, second)).toMatchObject({ moreMicros: 2_500_000 + 2_500_000, limitMicros: 15_000_000, answerer: "task_owner" });
+    expect(await keepGoingOf(w.h.deps, second)).toMatchObject({ moreMicros: 5_000_000, limitMicros: 15_000_000, companyMaxMicros: 22_000_000, answerer: "task_owner" });
     await allowKeepGoing(w.h.deps, w.taskId, ONLY_TASK_OWNER);
-    expect((await taskOf(w)).taskLimitMicros).toBe(20_000_000);
     const third = await stopsAgain(w);
-    expect(await keepGoingOf(w.h.deps, third)).toMatchObject({ limitMicros: 20_000_000, answerer: "company_admin" });
-    await expect(allowKeepGoing(w.h.deps, w.taskId, ONLY_TASK_OWNER)).rejects.toMatchObject({ code: "FORBIDDEN" });
-    expect((await taskOf(w)).taskLimitMicros).toBe(20_000_000);
-    expect(waitsForKeepGoing(await taskOf(w))).toBe(true);
-    // The stop that needs an admin points the card out to the company's admins (only that one: the owner's ordinary stops did not).
-    expect(await keepGoingAdminTaskIds(w.h.deps)).toEqual([w.taskId]);
-    // An admin may; the answer takes the pointer with it.
-    await allowKeepGoing(w.h.deps, w.taskId, ANYONE);
-    expect((await taskOf(w)).taskLimitMicros).toBe(25_000_000);
-    expect(await keepGoingAdminTaskIds(w.h.deps)).toEqual([]);
+    // $20 of $22: the card offers the $2 that is left, and the owner answers it.
+    expect(await keepGoingOf(w.h.deps, third)).toMatchObject({ moreMicros: 2_000_000, limitMicros: 20_000_000, answerer: "task_owner" });
+    await allowKeepGoing(w.h.deps, w.taskId, ONLY_TASK_OWNER);
+    expect((await taskOf(w)).taskLimitMicros).toBe(22_000_000);
+    // At the maximum nothing can be added, by anyone: the answer is refused and the limit does not move.
+    const last = await stopsAgain(w);
+    expect(await keepGoingOf(w.h.deps, last)).toBeUndefined();
+    await expect(allowKeepGoing(w.h.deps, w.taskId, ONLY_TASK_OWNER)).rejects.toThrow(/at the most it may be allowed/u);
+    expect((await taskOf(w)).taskLimitMicros).toBe(22_000_000);
   });
 
-  it("the card for an amount past twice the ceiling says only a company owner or admin may answer, and whether the viewer is one", async () => {
+  it("at the company's maximum the card is still drawn, says so plainly, and offers only Close; inside it the card carries the figures as fields and no admin line", async () => {
     const w = await world({ mode: "never", quote: true });
+    w.h.deps.taskMaximumUsd = async () => 40;
     await stoppedAtLimit(w);
     await allowKeepGoing(w.h.deps, w.taskId, ANYONE);
     await stopsAgain(w);
     await allowKeepGoing(w.h.deps, w.taskId, ANYONE);
     const task = await stopsAgain(w);
-    const card = async (role: OrgRole) => keepGoingCardItem(w.h.deps, task, async () => true, role);
-    expect(await card("member")).toMatchObject({ kind: "approve_spend", keepGoing: { moreUsd: 5, needsAdmin: { viewerMay: false } } });
-    expect(await card("admin")).toMatchObject({ keepGoing: { needsAdmin: { viewerMay: true } } });
-    expect(await card("owner")).toMatchObject({ keepGoing: { needsAdmin: { viewerMay: true } } });
-    // The ordinary card carries no admin line.
+    // Past twice the ceiling, and still the task's owner's.
+    const card = (await keepGoingCardItem(w.h.deps, task, async () => true))!;
+    expect(card).toMatchObject({ kind: "approve_spend", keepGoing: { moreUsd: 5, limitUsd: 20, answerer: "task_owner", companyMaxUsd: 40 } });
+    expect((card as { keepGoing: object }).keepGoing).not.toHaveProperty("needsAdmin");
+    expect((card as { keepGoing: object }).keepGoing).not.toHaveProperty("noRoom");
     const fresh = await world({ mode: "never", quote: true });
-    const ordinary = await keepGoingCardItem(fresh.h.deps, await stoppedAtLimit(fresh), async () => true, "member");
-    expect(ordinary).toMatchObject({ kind: "approve_spend", amountUsd: 5, keepGoing: { moreUsd: 5 } });
-    expect((ordinary as { keepGoing: object }).keepGoing).not.toHaveProperty("needsAdmin");
+    const ordinary = await keepGoingCardItem(fresh.h.deps, await stoppedAtLimit(fresh), async () => true);
+    expect(ordinary).toMatchObject({ kind: "approve_spend", amountUsd: 5, keepGoing: { moreUsd: 5, limitUsd: 10, answerer: "task_owner" } });
+    expect((ordinary as { keepGoing: object }).keepGoing).not.toHaveProperty("companyMaxUsd");
+    // At the maximum: the same task, no room, a card with noRoom and the company's maximum, the limit it is held to, and no amount to add.
+    const capped = await world({ mode: "never", quote: true });
+    capped.h.deps.taskMaximumUsd = async () => 10;
+    const none = (await keepGoingCardItem(capped.h.deps, await stoppedAtLimit(capped), async () => true))!;
+    expect(none).toMatchObject({ kind: "approve_spend", amountUsd: 0, keepGoing: { moreUsd: 0, noRoom: true, answerer: "task_owner", limitUsd: 10, companyMaxUsd: 10 } });
   });
 
-  it("a stop at the task's own limit or its project's setting becomes the keep-going stop; the month's, a person's or the day's limit stays as it is", async () => {
-    const w = await world({ mode: "never", quote: true });
-    const task = await taskOf(w);
-    expect(await keepGoingStopOf(w.h.deps, task, { limit: "task", spentMicros: 10_000_100, limitMicros: 10_000_000 } as never)).toMatchObject({ limit: "keep_going", spentMicros: 10_000_100, limitMicros: 10_000_000 });
-    expect(await keepGoingStopOf(w.h.deps, task, { limit: "project_task" } as never)).toMatchObject({ limit: "keep_going" });
-    for (const limit of ["org", "member", "project", "upkeep"]) expect(await keepGoingStopOf(w.h.deps, task, { limit } as never)).toBeUndefined();
-    expect(await keepGoingStopOf(w.h.deps, task, undefined)).toBeUndefined();
+  it("a stop at the task's own limit or its project's setting becomes the keep-going stop; the month's, a person's or the day's limit stays as it is", () => {
+    expect(keepGoingStopOf({ limit: "task", spentMicros: 10_000_100, limitMicros: 10_000_000 } as never)).toMatchObject({ limit: "keep_going", spentMicros: 10_000_100, limitMicros: 10_000_000 });
+    expect(keepGoingStopOf({ limit: "project_task" } as never)).toMatchObject({ limit: "keep_going" });
+    for (const limit of ["org", "member", "project", "upkeep"]) expect(keepGoingStopOf({ limit } as never)).toBeUndefined();
+    expect(keepGoingStopOf(undefined)).toBeUndefined();
   });
 
-  it("the install's safety net still holds: with no room under it there is no card, and keeping going is refused; a smaller room offers only what is left", async () => {
+  it("the install's safety net still holds: with no room under it there is nothing to add (the card says so and offers only Close), and keeping going is refused; a smaller room offers only what is left", async () => {
     const w = await world({ mode: "never", quote: true });
     w.h.deps.taskMaximumUsd = async () => 10;
     const task = await stoppedAtLimit(w);
     expect(await keepGoingOf(w.h.deps, task)).toBeUndefined();
-    expect(await keepGoingCardItem(w.h.deps, task, async () => true, "owner")).toBeUndefined();
-    expect(await keepGoingStopOf(w.h.deps, task, { limit: "task" } as never)).toBeUndefined();
+    expect(await keepGoingCardItem(w.h.deps, task, async () => true)).toMatchObject({ keepGoing: { noRoom: true } });
+    // The stop is the same keep-going stop with no room too: its words never say whether there is room (the card and the task read say that, live), so they cannot go stale.
+    expect(keepGoingStopOf({ limit: "task" } as never)).toMatchObject({ limit: "keep_going" });
     await expect(allowKeepGoing(w.h.deps, w.taskId, ANYONE)).rejects.toThrow();
     w.h.deps.taskMaximumUsd = async () => 12;
     expect(await keepGoingOf(w.h.deps, task)).toMatchObject({ moreMicros: 2_000_000, limitMicros: 10_000_000 });
+  });
+
+  it("a stop taken with no room keeps words that stay true when room returns: they name the decision, never 'start a new task'", async () => {
+    const w = await world({ mode: "never", quote: true });
+    w.h.deps.taskMaximumUsd = async () => 10;
+    const task = await stoppedAtLimit(w);
+    expect(await keepGoingOf(w.h.deps, task)).toBeUndefined();
+    expect(task.workflow?.blockReason).toMatch(/Keep going/u);
+    expect(task.workflow?.blockReason).not.toMatch(/start a new task/u);
+    // The company's maximum is raised: the same stored stop is answered by the same card, and the words still hold.
+    w.h.deps.taskMaximumUsd = async () => 100;
+    expect(await keepGoingOf(w.h.deps, task)).toMatchObject({ moreMicros: 5_000_000 });
+    expect(waitsForKeepGoing(task)).toBe(true);
+    await allowKeepGoing(w.h.deps, w.taskId, ONLY_TASK_OWNER);
+    expect((await taskOf(w)).taskLimitMicros).toBe(15_000_000);
   });
 
   it("the hard maximum holds whatever the install's maximum says", async () => {
@@ -266,8 +284,8 @@ describe("a task stopped before the one ceiling, and a task with no limit stored
   it("a task with no limit stored on it is lifted over what it has spent by one step at its first answer, so the card does not creep $5 at a time", async () => {
     const legacy = { taskId: "t-legacy", project: "demo" } as unknown as Parameters<typeof keepGoingOf>[1];
     const flow = (spentUsd: number | undefined) => ({ taskCapUsd: async () => 10, taskMaximumUsd: async () => 50, taskSpendUsd: async () => spentUsd });
-    // Spent $30 against the live ceiling of $10: the one step ($5) is added on top of the spend, so the limit becomes $35, and past twice the ceiling that is an admin's.
-    expect(await keepGoingOf(flow(30), legacy)).toEqual({ moreMicros: 25_000_000, limitMicros: 10_000_000, answerer: "company_admin" });
+    // Spent $30 against the live ceiling of $10: the one step ($5) is added on top of the spend, so the limit becomes $35, which is inside the company's $50 maximum, so the task's owner answers it (D4).
+    expect(await keepGoingOf(flow(30), legacy)).toEqual({ moreMicros: 25_000_000, limitMicros: 10_000_000, companyMaxMicros: 50_000_000, answerer: "task_owner" });
     // Spent $12: limit $17. Spent under the ceiling, or exactly at it: the ordinary step.
     expect(await keepGoingOf(flow(12), legacy)).toMatchObject({ moreMicros: 7_000_000, answerer: "task_owner" });
     expect(await keepGoingOf(flow(10), legacy)).toMatchObject({ moreMicros: 5_000_000 });

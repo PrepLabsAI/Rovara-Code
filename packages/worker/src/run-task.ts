@@ -2,7 +2,7 @@ import { ModelBudgetExhaustedError, type ModelProxyOptions } from "@agentx/model
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedReasonsOf, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
+import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -166,6 +166,8 @@ export interface TaskInvocationResult {
   mutationCheck?: MutationCheckReport;
   /** Plan-checked test changes: the coder's stated reasons for existing test changes (see `statedReasonsOf`); present only when it gave some. */
   testChangeReasons?: StatedTestChangeReason[];
+  /** 2.5: the checks Rovara wrote for the plan that the coder says are themselves wrong (`Disputed check: <id> :: <why>` lines, see `statedDisputesOf`); present only when it gave some. The broker reads them again. */
+  disputedChecks?: StatedCheckDispute[];
   workflowReviews?: WorkflowReviewReport[];
   /** SR-1: the second reviewer's outcome, beside `workflowReviews` and never inside it. Present exactly when the invocation asked for a second reviewer. */
   workflowSecondReview?: SecondReviewResult;
@@ -1592,7 +1594,7 @@ async function runTask(
       taskResult = await finishImplement({
         readReportedChecksCandidate: () => reportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks,
         verificationStop, conversationId, registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies,
-        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText), setupFilesKept: setupFilesKeptOf(finalText),
+        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText), setupFilesKept: setupFilesKeptOf(finalText), disputedChecks: statedDisputesOf(finalText),
       });
       outcome = "SUCCEEDED";
       }
@@ -2349,7 +2351,10 @@ async function finishReview(stage: FinishReviewContext): Promise<TaskInvocationR
 }
 
 /** The coder's stated test-change reasons as a result field: absent when it gave none. */
-const reasonsField = (reasons: readonly StatedTestChangeReason[]): { testChangeReasons?: StatedTestChangeReason[] } => (reasons.length === 0 ? {} : { testChangeReasons: [...reasons] });
+export const reasonsField = (reasons: readonly StatedTestChangeReason[], disputes: readonly StatedCheckDispute[]): { testChangeReasons?: StatedTestChangeReason[]; disputedChecks?: StatedCheckDispute[] } => ({
+  ...(reasons.length === 0 ? {} : { testChangeReasons: [...reasons] }),
+  ...(disputes.length === 0 ? {} : { disputedChecks: [...disputes] }),
+});
 
 /** #1303: what the IMPLEMENT ending reads from the run around it. The checks' candidate can still change while checks run: `readReportedChecksCandidate`, never a copy. */
 interface FinishImplementContext extends FinishContext {
@@ -2370,6 +2375,8 @@ interface FinishImplementContext extends FinishContext {
   testChangeReasons: readonly StatedTestChangeReason[];
   /** The files setup left that the coder said are part of its task (`Setup file kept:` lines). */
   setupFilesKept: readonly string[];
+  /** 2.5: the checks the coder disputes (`Disputed check: <id> :: <why>` lines of its final message). Untrusted; the broker reads them again. */
+  disputedChecks: readonly StatedCheckDispute[];
 }
 
 /**
@@ -2380,7 +2387,7 @@ interface FinishImplementContext extends FinishContext {
 async function finishImplement(stage: FinishImplementContext): Promise<TaskInvocationResult> {
   const {
     readReportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks, verificationStop, conversationId,
-    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons, setupFilesKept,
+    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons, setupFilesKept, disputedChecks,
   } = stage;
   // Only this ending's value: runTask's error path builds its own (UNKNOWN) one.
   let workflowDependenciesResult: WorkflowDependencyResult | undefined;
@@ -2476,7 +2483,7 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
     ...(workflowCandidateRepositories === undefined || checksCandidateAtResult === undefined ? {} : { workflowCheckCandidateRepositories: checksCandidateAtResult }),
     // "Test strength": only the report made for exactly the code the final checks ran on.
     ...mutationResult(checksCandidateAtResult),
-    ...reasonsField(testChangeReasons),
+    ...reasonsField(testChangeReasons, disputedChecks),
   });
   const checksCandidateAtReturn = readReportedChecksCandidate();
   return {
@@ -2488,7 +2495,7 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
     ...(workflowDependenciesResult === undefined ? {} : { workflowDependenciesResult }),
     ...(workflowCandidateRepositories === undefined || checksCandidateAtReturn === undefined ? {} : { workflowCheckCandidateRepositories: checksCandidateAtReturn }),
     ...mutationResult(checksCandidateAtReturn),
-    ...reasonsField(testChangeReasons),
+    ...reasonsField(testChangeReasons, disputedChecks),
   };
 }
 

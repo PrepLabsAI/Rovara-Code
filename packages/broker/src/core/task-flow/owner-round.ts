@@ -24,7 +24,7 @@ import type { ZodType } from "zod";
 import { OWNER_ROLE, taskNotFound } from "./access.js";
 import { admit, releaseAdmission } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
-import { KEEP_GOING_REFUSED_WORDS, waitsForKeepGoing } from "./keep-going.js";
+import { KEEP_GOING_REFUSED_WORDS, pausedAtLimit, waitsForKeepGoing } from "./keep-going.js";
 import { loadOwnedTask, readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 import { newId } from "./support.js";
@@ -122,9 +122,17 @@ export function parseBody<T>(schema: ZodType<T>, value: unknown): T {
 /** The owner's words as the flow keeps them: redacted of anything key-shaped and trimmed. They are the owner's own instructions, so they are otherwise kept whole. */
 export const ownerWords = (text: string): string => redactText(text).trim();
 
-/** Whether the workflow waits for more spend to be approved (a budget pause, or a run limit nobody accepted): a person's move never skips that. */
-export const waitingForSpend = (workflow: Pick<WorkflowSnapshot, "state" | "blockReason">): boolean =>
-  workflow.state === "BLOCKED" && (workflow.blockReason === WORKFLOW_BLOCK_REASONS.budgetPaused || isRunLimitBlockReason(workflow.blockReason));
+/** Whether the workflow waits for more spend to be approved (a budget pause, a run limit nobody accepted, or the task's own limit waiting for "Keep going"): a person's move never skips that. */
+export const waitingForSpend = (workflow: Pick<WorkflowSnapshot, "state" | "blockReason" | "stop">): boolean =>
+  workflow.state === "BLOCKED" && (workflow.blockReason === WORKFLOW_BLOCK_REASONS.budgetPaused || isRunLimitBlockReason(workflow.blockReason) || pausedAtLimit(workflow));
+/** What a Retry (or any other move) on a task paused at its limit is told: it is not failed, and the one thing that moves it on. */
+export const PAUSED_AT_LIMIT_REFUSAL = "This task is paused at its limit, so there is nothing to retry. Choose Keep going to add more (when the company's limit for one task leaves room), or close the task.";
+/** A Retry from a session on a task paused at its limit: refused in the same words as the task page, before anything is written. (`allowKeepGoing` retries the paused step itself, so the guard is at the callers, not in `retryBlockedStep`.) */
+export function refuseRetryWhilePausedAtLimit(workflow: Pick<WorkflowSnapshot, "state" | "blockReason" | "stop"> | undefined): void {
+  if (workflow !== undefined && pausedAtLimit(workflow)) throw agentXError("CONFIG_INVALID", PAUSED_AT_LIMIT_REFUSAL, { writes: "none" });
+}
+/** The refusal for a task that waits for spend: the paused-at-limit sentence, or the general one. */
+export const waitingForSpendWords = (workflow: Pick<WorkflowSnapshot, "state" | "blockReason" | "stop">): string => (pausedAtLimit(workflow) ? PAUSED_AT_LIMIT_REFUSAL : WAITING_FOR_SPEND);
 
 /**
  * The first two of those checks, on their own: a step the system starts for the person (the draft pull request after the findings were accepted) needs the project to take new work and the person to be allowed

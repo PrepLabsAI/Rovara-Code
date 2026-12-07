@@ -835,7 +835,7 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
     timed(timer, "e2e", () => applicationReadProjection(target.runtime, record, ctx.caller.principal.personId)),
   ]);
   // Blocked says why and what to do next (the failed check and the end of its output, or a missing project secret); nothing for a task that is not blocked.
-  const blocked = await hostedBlockedWhy(target.runtime.flow.deps, target.blobs, record).catch(() => undefined);
+  const blocked = await hostedBlockedWhy(target.runtime.flow.deps, target.blobs, record, maySeeTaskMoney(target, record, ctx.caller, ctx.membership)).catch(() => undefined);
   return json(200, { task: { ...view, ...(testing === undefined ? {} : { testing }), ...(blocked === undefined ? {} : { blocked }), ...e2e } });
 }
 

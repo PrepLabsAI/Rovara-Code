@@ -8,7 +8,7 @@
 //   - a Full-path requirements and design pair is ONE card with two tabs that still records two approvals (owner Q1).
 // Anything an item says in words (a title, a question, a path) is flattened to plain text and cut; fixed words come from this file.
 import {
-  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, keepGoingQuestion, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanFeatureSchema, decisionFriction, canonicalJson,
+  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, keepGoingQuestion, KEEP_GOING_NO_ROOM, KEEP_GOING_UNREADABLE, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanFeatureSchema, decisionFriction, canonicalJson,
   isValidTestId, type CardAction, type PlanCheckPoint, type PlanFeature, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
 } from "@agentx/contracts";
 import { SESSION_ASK_WORDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
@@ -125,10 +125,10 @@ export type DecisionItem =
     design?: { why: "over_cap" | "cost_unavailable"; capUsd: number; estimateUsd?: number | undefined; choices: ReadonlyArray<{ label: string; href: string }> } | undefined;
     /**
      * The task reached its limit ("Keep going? This task reached its limit. Add $X more?", owner decision 2026-12-06): `amountUsd` is the amount Approve adds (`Keep going`), and the card's reject is `Close task`, which ends the task.
-     * `subjectId` and `taskId` are the task's; the card is bound to the workflow revision the task is blocked at. `needsAdmin` is present when the amount would take the task past twice its limit: only a company owner or admin may then
-     * answer (`viewerMay`: the person the card is drawn for is one). Members' cards carry no figure (`revealMoney`). Absent: the ordinary spend request. The shape is the one the Ask card takes over: a stop, an amount, who answers.
+     * `subjectId` and `taskId` are the task's; the card is bound to the workflow revision the task is blocked at. `noRoom` is present when the company's per-task maximum leaves nothing to add (D4: the task's owner answers up to it, nobody past it): the card then offers only Close.
+     * Members' cards carry no figure (`revealMoney`). Absent: the ordinary spend request. The shape is the one the Ask card takes over: a stop, an amount, who answers.
      */
-    keepGoing?: { moreUsd: number; needsAdmin?: { viewerMay: boolean } | undefined } | undefined;
+    keepGoing?: { moreUsd: number; /** The limit the task is held to now (the figures the card says come from these fields, never from its words). */ limitUsd?: number | undefined; /** Who answers: the task's owner. */ answerer?: "task_owner" | undefined; /** The most a task's limit may be (the company's maximum per task). */ companyMaxUsd?: number | undefined; /** The company's maximum leaves nothing to add: only Close is offered. */ noRoom?: boolean | undefined; /** The task's limit or the company's maximum could not be read just now: nothing can be added (never read as no room); only Close is offered. */ unreadable?: boolean | undefined } | undefined;
   })
   | (ItemBase & { kind: "approve_test_env"; risk: DecisionRisk; riskReasons: readonly string[]; tier: string; /** The revision of the approved environment the person looked at (0: none yet): the approval is bound to it. */ expectedRevision: number })
   | (ItemBase & { kind: "confirm_env_change"; what: "accounts" | "selection" | "environment" })
@@ -256,15 +256,30 @@ function approvePlanWhy(item: Extract<DecisionItem, { kind: "approve_plan" }>): 
   return item.untestedClaims === 0 ? "Every claim in the plan has a planned check." : "Some claims have no planned check; look before you approve.";
 }
 
-/** What the keep-going card says (the task reached its limit): the question, who answers when the amount is past twice the limit, and the one chip. A member's copy carries no figure. */
+/**
+ * What the keep-going card says (the task reached its limit): the question, who answers when the amount would take the company over its budget, and the chips. The chips are plain facts (`unknown` state: nothing on this card is a
+ * warning to look at), and every figure the page draws comes from the card's `keepGoing` fields, never from these words. A member's copy carries no figure.
+ */
 function keepGoingWords(asked: NonNullable<Extract<DecisionItem, { kind: "approve_spend" }>["keepGoing"]>, shown: boolean): ReturnType<typeof wordsOf> {
-  const waitsForAdmin = asked.needsAdmin?.viewerMay === false;
+  if (asked.unreadable === true) return {
+    question: KEEP_GOING_UNREADABLE,
+    next: "Open the task to check again, or close it to end it.",
+    evidence: [chip("cost", "Task limit", "Not readable just now", "unknown")],
+    why: "The task is paused. Rovara could not read its limit just now, so nothing can be added until it can.",
+  };
+  if (asked.noRoom === true) return {
+    question: KEEP_GOING_NO_ROOM,
+    next: "Nothing more can be added to this task. Close the task to end it, or start a new task.",
+    evidence: [chip("cost", "Task limit", "Reached", "unknown")],
+    why: "The task is paused. Your company's maximum for one task has been reached.",
+  };
+  const maximum = shown && asked.companyMaxUsd !== undefined ? ` (${usd(asked.companyMaxUsd)})` : "";
   return {
     question: plainLine(keepGoingQuestion(shown ? asked.moreUsd : undefined), 160),
-    next: waitsForAdmin ? "This would take the task past twice its limit, so a company owner or admin has to answer. Close the task instead to end it." : "The task goes on from where it stopped. Close the task instead to end it.",
+    next: "The task goes on from where it stopped. Close the task instead to end it.",
     ...(shown ? { costUsd: asked.moreUsd } : {}),
-    evidence: [chip("cost", "Task limit", shown ? `Reached; ${usd(asked.moreUsd)} more asked` : "Reached", "warning"), ...(asked.needsAdmin === undefined ? [] : [chip("other", "Who answers", "A company owner or admin", "warning")])],
-    why: "The task is paused until a person decides. The install's maximum still holds.",
+    evidence: [chip("cost", "Task limit", shown ? `Reached; ${usd(asked.moreUsd)} more asked` : "Reached", "unknown")],
+    why: `The task is paused until a person decides. Your company's maximum per task still applies${maximum}.`,
   };
 }
 
@@ -464,8 +479,8 @@ function spendActions(item: DecisionItem, { base, open, risk, changes }: { base:
   }
   if (item.keepGoing === undefined || risk === "high") return undefined;
   const close: CardAction = { kind: "reject", label: DECISION_LABELS.closeTask, href: `${base}/reject`, method: "POST" };
-  // An amount past twice the limit is answered by a company owner or admin: anyone else sees the card and may close the task, never add to it.
-  if (item.keepGoing.needsAdmin?.viewerMay === false) return { actions: [close, open], recommended: "open" };
+  // At the company's maximum for one task there is nothing to add (D4: nobody goes past it, an admin included): only Close.
+  if (item.keepGoing.noRoom === true || item.keepGoing.unreadable === true) return { actions: [close, open], recommended: "open" };
   return { actions: [{ kind: "approve", label: DECISION_LABELS.keepGoing, href: `${base}/approve`, method: "POST" }, close, open], recommended: "approve" };
 }
 
@@ -525,6 +540,15 @@ function planCardMembers(item: DecisionItem, closed: boolean): { needsAdmin?: { 
   };
 }
 
+/** The figures of a pending Keep going card, for a person who may see money (`revealMoney`): the member the card's `keepGoing` carries. Nothing for another kind, a closed card, or a member's copy. */
+function keepGoingCardMember(item: DecisionItem, closed: boolean): { keepGoing?: NonNullable<DecisionCard["keepGoing"]> } {
+  if (item.kind !== "approve_spend" || item.keepGoing === undefined || closed || item.revealMoney !== true) return {};
+  const asked = item.keepGoing;
+  if (!Number.isFinite(asked.moreUsd) || asked.moreUsd < 0) return {};
+  const finite = (value: number | undefined): value is number => value !== undefined && Number.isFinite(value) && value >= 0;
+  return { keepGoing: { moreUsd: asked.moreUsd, answerer: "task_owner" as const, ...(asked.noRoom === true ? { noRoom: true as const } : {}), ...(asked.unreadable === true ? { unreadable: true as const } : {}), ...(finite(asked.limitUsd) ? { limitUsd: asked.limitUsd } : {}), ...(finite(asked.companyMaxUsd) ? { companyMaxUsd: asked.companyMaxUsd } : {}) } };
+}
+
 /** The card for one item, or undefined when the item cannot become a safe one. */
 export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { card: DecisionCard; tier: TierResult } | undefined {
   if (!SUBJECT_ID.test(item.subjectId) || !isSafeRelativePath(item.openPath)) return undefined;
@@ -553,6 +577,7 @@ export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { car
     ...(item.revealMoney === true && item.kind === "approve_plan" && item.runLimit !== undefined && Number.isFinite(item.runLimit.proposedUsd)
       ? { runLimit: { proposedUsd: item.runLimit.proposedUsd, ...(item.runLimit.currentUsd === undefined || !Number.isFinite(item.runLimit.currentUsd) ? {} : { currentUsd: item.runLimit.currentUsd }) } } : {}),
     ...planCardMembers(item, closed),
+    ...keepGoingCardMember(item, closed),
     ...(item.kind === "approve_plan" && item.notInPlan !== undefined && item.notInPlan.length > 0 ? { notInPlan: item.notInPlan.slice(0, 5).map((entry) => plainLine(entry, 200)) } : {}),
     ...(item.kind === "approve_plan" && !closed && item.planFeature !== undefined && PlanFeatureSchema.safeParse(item.planFeature).success ? { planFeature: item.planFeature } : {}),
     rejectReasons: closed || !actions.some((action) => action.kind === "reject") ? [] : [...REJECTABLE_REASONS],
