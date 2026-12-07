@@ -112,7 +112,8 @@ export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentSt
   const afterExpiry = async (request: Parameters<ModelSelectionService["choose"]>[0], policy: { setup?: unknown }, refreshed: boolean): Promise<StepChoice> => {
     input.log({ component: "dispatcher", event: "core_engine.model_choice_expired" });
     if (!refreshed && await redone()) return decide(request, true);
-    return defaultUnlessSetup(input, request, policy);
+    // A refresh was tried and failed: the setting is read again (a Save that landed while it ran, which may be what failed its fenced write, must not be answered with the install default).
+    return defaultUnlessSetup(input, request, !refreshed && input.refresh !== undefined ? undefined : policy);
   };
   const decide = async (request: Parameters<ModelSelectionService["choose"]>[0], refreshed: boolean): Promise<StepChoice> => {
     try {
