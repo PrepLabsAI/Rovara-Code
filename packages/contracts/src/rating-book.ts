@@ -3,6 +3,11 @@
 // and the classifier read it through `ratingFor` and `strengthOrderFor`. A model the gateway sent NO ratings for (an older gateway, a gateway that is down or slow, a list that came by another path, a broker that has not read one yet)
 // answers from the stop-gap rows Code ships (stop-gap-ratings.ts, source "stop-gap": the same rows as the gateway's seed), never "unrated": the prod pilot's checkers must not silently drop to notes only. A model the gateway DID send ratings for
 // is answered by those alone (the stored ratings win, and an operator's removal is "none"); a model in neither is unrated.
+//
+// FAIL-OPEN, ACCEPTED (an operator's removal): the book is only as new as the last list this process read. Where it has read none with ratings (a gateway older than slice 1, a gateway that cannot read its
+// ratings yet, a broker that has not read a list), a model whose rating an operator removed answers from its stop-gap row. Accepted because: a gateway-served step or second review only runs after a list read
+// (a model is servable only from a list read within its TTL; the reviewer authority reads uncached), and every such read refreshes the book, removals included; the stop-gap rows are a short, conservative list;
+// and a removal is rare. An operator who needs a model to stop at once also HIDES it (`hide`, model-catalog-operator.ts): the offered list drops it and the agent route refuses new calls on it, whatever any broker remembers.
 import { agentModelIdentity } from "./agent-model-choice.js";
 import { canonicalModelName, type ModelIdentifier } from "./models-node.js";
 import type { OfferedJobRating, OfferedRatings, RatingJob } from "./model-ratings.js";

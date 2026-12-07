@@ -12,7 +12,11 @@ import { OperatorRatingRemover, RatingRaiser, RATING_BANDS, RATING_JOBS, RATING_
 import { STOP_GAP_AS_OF, STOP_GAP_ROWS } from "../../packages/model-gateway/src/model-rating-seed.js";
 import { STOP_GAP_AS_OF as CODE_STOP_GAP_AS_OF, STOP_GAP_ROWS as CODE_STOP_GAP_ROWS } from "../../packages/contracts/src/stop-gap-ratings.js";
 import { mergedRatings, RATING_VENDOR_PREFIXES, ratingNameOf, strengthPositions } from "../../packages/model-gateway/src/model-rating-view.js";
-import { answerOfferedModels, offeredFacts, type OfferedModelsHandlerOptions } from "../../packages/model-gateway/src/offered-models.js";
+import { answerOfferedModels, offeredFacts, OFFERED_BODY_MAX_BYTES_WITHOUT_FACTS, OFFERED_FACTS_HEADER, OFFERED_FACTS_HEADER_VALUE, type OfferedModelsHandlerOptions } from "../../packages/model-gateway/src/offered-models.js";
+import { AGENT_MODEL_NAME, OFFERED_AGENT_MODELS_BODY_MAX_BYTES_WITHOUT_FACTS, OFFERED_FACTS_HEADER as CODE_FACTS_HEADER, OFFERED_FACTS_HEADER_VALUE as CODE_FACTS_HEADER_VALUE, OfferedModelLimitsSchema, OfferedModelPriceSchema } from "../../packages/contracts/src/agent-model-choice.js";
+import { GatewayModelIdentitySchema } from "../../packages/contracts/src/gateway-model-identity.js";
+import { ModelDisplayNameSchema } from "../../packages/contracts/src/model-display-name.js";
+import { z } from "zod";
 import { parseRovaraAiModels, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS, type AgentAiSource, type AgentAiSourceReader } from "../../packages/model-gateway/src/agent-ai.js";
 import { StaticInstallRegistry } from "../../packages/model-gateway/src/installs.js";
 import { createSignedTokenVerifier } from "../../packages/model-gateway/src/token.js";
@@ -173,12 +177,12 @@ describe("the status field is on the wire, with the rest of the facts, additivel
     return `${input}.${sign("RSA-SHA256", Buffer.from(input), keys.privateKey).toString("base64url")}`;
   };
   class Choice implements AgentAiSourceReader { async sourceFor(): Promise<AgentAiSource | undefined> { return "rovara"; } }
-  const answer = async (extra: Partial<OfferedModelsHandlerOptions>) => {
+  const answer = async (extra: Partial<OfferedModelsHandlerOptions>, asks = true) => {
     const opts: OfferedModelsHandlerOptions = {
       verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([{ issuer: claims.iss, jwksUrl: `${claims.iss}/.well-known/jwks.json`, taskKids: [kid] }]), readJwks: async () => [jwk], now: () => now }, SERVICE_TOKEN_KIND),
       sources: new Choice(), rovara: { models: RESOLVED }, disabled: new Set(), now: () => now, ...extra,
     };
-    return answerOfferedModels(opts, { method: "GET", url: `/v1/service/companies/${claims.cid}/offered-models`, headers: { authorization: `Bearer ${mintService()}` } });
+    return answerOfferedModels(opts, { method: "GET", url: `/v1/service/companies/${claims.cid}/offered-models`, headers: { authorization: `Bearer ${mintService()}`, ...(asks ? { [OFFERED_FACTS_HEADER]: OFFERED_FACTS_HEADER_VALUE } : {}) } });
   };
   // The Cloud web's reading of an offered entry (cloud agent-models-routes.ts `agentModelsView`, at ba5f60713): a plain object, `model` a string of the name pattern, `price` exactly its two keys, every other key ignored.
   const MODEL_NAME = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62})$/u;
@@ -208,6 +212,30 @@ describe("the status field is on the wire, with the rest of the facts, additivel
     // Without a facts source the answer is exactly as before: no fact key on any entry.
     const bare = (without.body as { models: Array<Record<string, unknown>> }).models;
     for (const entry of bare) for (const key of ["maker", "strengthOrder", "ratings", "lifecycle", "status"]) expect(entry[key], `${String(entry["model"])} ${key}`).toBeUndefined();
+  });
+  // Mixed versions: the gateway deploys before the broker (beta) and apart from prod Code. The offered entry has always been `.strict()`, so a broker older than the facts refuses a list
+  // that carries them (and a refused list makes no model servable). This is the entry as every broker before slice 1 parses it (mainline 40d7d07b7); prod Code (f484578d8) is stricter still.
+  const OlderBrokerEntry = z.object({
+    displayName: ModelDisplayNameSchema.optional(), model: z.string().regex(AGENT_MODEL_NAME), price: OfferedModelPriceSchema.optional(), identity: GatewayModelIdentitySchema.optional(),
+    priceKnown: z.literal(false).optional(), free: z.literal(true).optional(), tested: z.literal(true).optional(), limits: OfferedModelLimitsSchema.optional(),
+  }).strict();
+  const OlderBrokerList = z.object({ version: z.literal(1), models: z.array(OlderBrokerEntry).min(1), reviewerAccess: z.unknown().optional() }).strict();
+  it("mixed versions: the facts are opt-in, so a broker older than them reads the new gateway's answer exactly as before", async () => {
+    const v = await view([model("claude-opus-5-5", { maker: "Anthropic", probe: probe("claude-opus-5-5", true) }), model("zai.glm-5", { maker: "Z.AI", retiring: true })]);
+    const factsOf = (name: string, source: AgentAiSource | undefined) => offeredFacts(v, name, source);
+    // An older broker sends no header: no fact on any entry, and its strict parser takes the list.
+    const older = await answer({ factsOf }, false);
+    expect(older.status).toBe(200);
+    expect(OlderBrokerList.safeParse(older.body).success).toBe(true);
+    for (const entry of (older.body as { models: Array<Record<string, unknown>> }).models) for (const key of ["maker", "strengthOrder", "ratings", "lifecycle", "status"]) expect(entry[key], `${String(entry["model"])} ${key}`).toBeUndefined();
+    // The same gateway, asked: the facts are there, and the older parser WOULD refuse them (which is why they are opt-in).
+    const asked = await answer({ factsOf });
+    expect(OfferedAgentModelsSchema.safeParse(asked.body).success).toBe(true);
+    expect(OlderBrokerList.safeParse(asked.body).success).toBe(false);
+    // The words and the older readers' size limit are the same on both sides.
+    expect([OFFERED_FACTS_HEADER, OFFERED_FACTS_HEADER_VALUE]).toEqual([CODE_FACTS_HEADER, CODE_FACTS_HEADER_VALUE]);
+    expect(OFFERED_BODY_MAX_BYTES_WITHOUT_FACTS).toBe(OFFERED_AGENT_MODELS_BODY_MAX_BYTES_WITHOUT_FACTS);
+    expect(OFFERED_BODY_MAX_BYTES_WITHOUT_FACTS).toBe(512 * 2_048 + 64 * 512 + 4_096);
   });
   it("the facts are additive and strict: each field is optional, and a field Code does not know is still refused", () => {
     expect(OfferedAgentModelSchema.parse({ model: "claude-opus-5-5" })).toEqual({ model: "claude-opus-5-5" });

@@ -2,7 +2,7 @@
 // The token's shape is the gateway's contract (golden below); the company in the path is the company in the token; every refusal, bad answer and slow answer offers nothing, in fixed words.
 import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OFFERED_AGENT_MODELS_MAX, OfferedAgentModelsSchema, REVIEWER_ACCESS_MODELS_MAX, TASK_KEY_PURPOSE, type OrgId } from "@agentx/contracts";
+import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OFFERED_AGENT_MODELS_MAX, OFFERED_FACTS_HEADER, OFFERED_FACTS_HEADER_VALUE, OfferedAgentModelsSchema, REVIEWER_ACCESS_MODELS_MAX, TASK_KEY_PURPOSE, type OrgId } from "@agentx/contracts";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { OFFERED_MODELS_AUDIENCE, OFFERED_MODELS_READ_FAILED, SERVICE_TOKEN_TYP, offeredModelsReader, offeredModelsReaderFromEnvironment } from "../../packages/broker/src/core-host/offered-models-http.js";
@@ -57,6 +57,13 @@ describe("a live OpenRouter list", () => {
     expect((list as { models: unknown[] }).models).toHaveLength(OFFERED_AGENT_MODELS_MAX);
     const over = `${body}${" ".repeat(OFFERED_AGENT_MODELS_BODY_MAX_BYTES - body.length + 1)}`;
     await expect(reader(recording(() => new Response(over, { status: 200 })).fetchImpl).offered(ORG_A)).rejects.toThrow(OFFERED_MODELS_READ_FAILED);
+  });
+
+  it("asks the gateway for the model facts (they are opt-in: a broker older than them never sends the header and is answered without them)", async () => {
+    const r = recording(() => ok());
+    await reader(r.fetchImpl).offered(ORG_A);
+    expect((r.seen[0]!.init.headers as Record<string, string>)[OFFERED_FACTS_HEADER]).toBe(OFFERED_FACTS_HEADER_VALUE);
+    expect(OFFERED_FACTS_HEADER).toBe("x-rovara-offered-facts");
   });
 });
 

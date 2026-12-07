@@ -22,6 +22,15 @@ export const OFFERED_AGENT_MODELS_MAX = 512;
  * strings, every optional fact, five job ratings with their scores), so 512 entries plus 64 reviewer rows and the envelope fit under this. The readers (broker, CLI) read up to it and a test builds the worst case.
  */
 export const OFFERED_AGENT_MODELS_BODY_MAX_BYTES = 512 * 3_072 + 64 * 512 + 4_096;
+/**
+ * The request header a reader sends to ask the gateway for the model facts (maker, strengthOrder, ratings, lifecycle, status) and the larger body they need. OPT-IN because the offered entry is
+ * `.strict()`: a broker older than these fields (prod Code before slice 1, a beta broker the gateway was deployed ahead of) refuses an entry with a member it does not know, and a refused list makes no
+ * model servable. A gateway sends the facts only to a reader that asks, and answers every other reader the shape and size it always took (OFFERED_AGENT_MODELS_BODY_MAX_BYTES_WITHOUT_FACTS).
+ */
+export const OFFERED_FACTS_HEADER = "x-rovara-offered-facts";
+export const OFFERED_FACTS_HEADER_VALUE = "1";
+/** The body limit of a reader that does not ask for the facts (every reader before slice 1): the gateway keeps an answer without facts under it. */
+export const OFFERED_AGENT_MODELS_BODY_MAX_BYTES_WITHOUT_FACTS = 512 * 2_048 + 64 * 512 + 4_096;
 /** The most hosted reviewer models one list may name (a review reserves its whole ceiling up front, so this stays the short curated cap). */
 export const REVIEWER_ACCESS_MODELS_MAX = 64;
 

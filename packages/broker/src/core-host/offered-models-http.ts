@@ -9,7 +9,7 @@
 // failure says fixed words only (never the gateway's answer, a URL, a token or a cause).
 import { randomUUID } from "node:crypto";
 import type { ReadableStreamDefaultReader } from "node:stream/web";
-import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OfferedAgentModelsSchema, OrgIdSchema, rememberOfferedRatings, TASK_KEY_PURPOSE, type OfferedAgentModels, TASK_TOKEN_ALGORITHM, TASK_TOKEN_SIGNING_INPUT_MAX_BYTES } from "@agentx/contracts";
+import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OFFERED_FACTS_HEADER, OFFERED_FACTS_HEADER_VALUE, OfferedAgentModelsSchema, OrgIdSchema, rememberOfferedRatings, TASK_KEY_PURPOSE, type OfferedAgentModels, TASK_TOKEN_ALGORITHM, TASK_TOKEN_SIGNING_INPUT_MAX_BYTES } from "@agentx/contracts";
 import type { TokenSigner } from "../developer/tokens.js";
 import { readGatewayModelAccess, readGatewayUrl } from "./gateway-model-access.js";
 import type { OfferedModelsReader } from "./gateway-model-selection.js";
@@ -92,11 +92,12 @@ export function offeredModelsReader(input: OfferedModelsHttpInputs): OfferedMode
       const read = async (): Promise<unknown> => {
         const token = await signServiceToken(input, company);
         const response = await (input.fetch ?? fetch)(`${origin}/v1/service/companies/${company}/offered-models`, {
-          method: "GET", redirect: "error", signal: controller.signal, headers: { accept: "application/json", authorization: `Bearer ${token}` },
+          method: "GET", redirect: "error", signal: controller.signal, headers: { accept: "application/json", authorization: `Bearer ${token}`, [OFFERED_FACTS_HEADER]: OFFERED_FACTS_HEADER_VALUE },
         });
         if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); throw failed(); }
         const parsed = OfferedAgentModelsSchema.safeParse(JSON.parse(await boundedText(response, OFFERED_MODELS_BODY_MAX_BYTES)));
         if (!parsed.success) throw failed();
+        // This reader asked for the facts (OFFERED_FACTS_HEADER); a gateway older than them ignores the header and sends none (the stop-gap rows then answer).
         // The ratings the gateway sent are what the review gate and the classifier read (contracts rating-book.ts): Code keeps no model table of its own.
         rememberOfferedRatings(parsed.data.models);
         return parsed.data;

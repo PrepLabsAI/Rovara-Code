@@ -47,6 +47,14 @@ export const OFFERED_MODELS_MAX = 64;
 export const OFFERED_LIST_MAX = 512;
 /** The most bytes the answer's JSON may take: Code's reader refuses more (OFFERED_AGENT_MODELS_BODY_MAX_BYTES, computed there from the schema's worst case; a test holds the two equal). Rows go from the END until it fits. */
 export const OFFERED_BODY_MAX_BYTES = 512 * 3_072 + 64 * 512 + 4_096;
+/**
+ * The header a reader sends to ask for the model facts (Code's OFFERED_FACTS_HEADER; a test holds the two equal). Without it the answer carries no facts and stays under the older readers' limit:
+ * the offered entry is strict, so a broker older than the facts refuses a list that carries them, and the gateway deploys before the broker (beta) and apart from prod Code.
+ */
+export const OFFERED_FACTS_HEADER = "x-rovara-offered-facts";
+export const OFFERED_FACTS_HEADER_VALUE = "1";
+/** The body limit of a reader that does not ask for the facts (Code's OFFERED_AGENT_MODELS_BODY_MAX_BYTES_WITHOUT_FACTS, the limit every reader before them takes). */
+export const OFFERED_BODY_MAX_BYTES_WITHOUT_FACTS = 512 * 2_048 + 64 * 512 + 4_096;
 /** At most this many checks at once and started per minute, per serving task, before any key fetch (the path is on the public load balancer). */
 export const OFFERED_MODELS_OPEN = 8;
 export const OFFERED_MODELS_PER_MINUTE = 600;
@@ -248,7 +256,7 @@ export interface OfferedModelsHandlerOptions {
   displayNameOf?: (model: string, source: AgentAiSource | undefined) => string | undefined;
   /**
    * Each offered model's facts beyond its name and price: its maker, its place in the strength order, its rating per job with the source and date of each, its lifecycle and the real result of its check (`OfferedFacts`).
-   * All optional on the wire (a reader older than this change refuses a member it does not know, so a gateway sends them only where its catalog is on: process.ts). A model the facts say nothing about is left as it was.
+   * All optional on the wire, and sent only to a reader that asks (OFFERED_FACTS_HEADER): a reader older than this change refuses a member it does not know. A model the facts say nothing about is left as it was.
    */
   factsOf?: (model: string, source: AgentAiSource | undefined) => OfferedFacts | undefined;
   /** DEC 254zzz41: set, the answer also carries `reviewerAccess` (above). Absent: the answer is exactly as before and no review can run. */
@@ -280,9 +288,9 @@ async function openRouterEntry(options: OfferedModelsHandlerOptions, iss: string
       limits: { contextWindow: Math.min(row.contextLength, 10_000_000), maxOutputTokens: policy.max_completion_tokens } };
 }
 /** The answer's body under the reader's size limit (OFFERED_BODY_MAX_BYTES): rows go from the END until the whole answer fits, with a log line, never a refusal. */
-function fitToLimit(options: OfferedModelsHandlerOptions, models: readonly OfferedEntry[], reviewerAccess: ReviewerAccess | undefined): { version: 1; models: readonly OfferedEntry[]; reviewerAccess?: ReviewerAccess } {
+function fitToLimit(options: OfferedModelsHandlerOptions, models: readonly OfferedEntry[], reviewerAccess: ReviewerAccess | undefined, readerLimit: number): { version: 1; models: readonly OfferedEntry[]; reviewerAccess?: ReviewerAccess } {
   const encode = (list: readonly OfferedEntry[]) => ({ version: 1 as const, models: list, ...(reviewerAccess === undefined ? {} : { reviewerAccess }) });
-  const limit = options.bodyMaxBytes ?? OFFERED_BODY_MAX_BYTES;
+  const limit = Math.min(options.bodyMaxBytes ?? readerLimit, readerLimit);
   let kept = models;
   while (kept.length > 1 && Buffer.byteLength(JSON.stringify(encode(kept))) > limit) kept = kept.slice(0, Math.max(1, kept.length - Math.max(1, Math.ceil(kept.length / 20))));
   if (kept.length < models.length) { try { options.log?.({ event: "offered_models_trimmed", dropped: models.length - kept.length }); } catch { /* A log never changes the answer. */ } }
@@ -361,8 +369,15 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   const identities = await Promise.all(entries.map(async (entry) => servedBy.get(entry.model) === "openrouter_key" ? await openRouterEntry(options, claims.iss, claims.cid, entry) : entry)).catch(() => undefined);
   if (identities === undefined) return ANSWERS.unavailable;
   const named_ = options.displayNameOf === undefined ? identities : identities.map((entry) => named(options.displayNameOf!, entry, servedBy.get(entry.model)));
-  const withFacts = options.factsOf === undefined ? named_ : named_.map((entry) => withOfferedFacts(options.factsOf!, entry, servedBy.get(entry.model)));
-  return { status: 200, body: fitToLimit(options, withFacts, reviewerAccess) };
+  const answered = factsForReader(options, request.headers, named_, servedBy);
+  return { status: 200, body: fitToLimit(options, answered.models, reviewerAccess, answered.readerLimit) };
+}
+
+/** The facts only to a reader that asked (OFFERED_FACTS_HEADER), with the larger limit they need; any other reader (an older broker refuses a member it does not know) gets the rows and the limit it always took. */
+function factsForReader(options: OfferedModelsHandlerOptions, headers: Readonly<Record<string, string | string[] | undefined>>, rows: readonly OfferedEntry[], servedBy: ReadonlyMap<string, AgentAiSource | undefined>): { models: readonly OfferedEntry[]; readerLimit: number } {
+  if (headers[OFFERED_FACTS_HEADER] !== OFFERED_FACTS_HEADER_VALUE) return { models: rows, readerLimit: OFFERED_BODY_MAX_BYTES_WITHOUT_FACTS };
+  const factsOf = options.factsOf;
+  return { models: factsOf === undefined ? rows : rows.map((entry) => withOfferedFacts(factsOf, entry, servedBy.get(entry.model))), readerLimit: OFFERED_BODY_MAX_BYTES };
 }
 
 /** What the offered list says about one model beyond its name and price (Code's OfferedAgentModel optional fields: maker, strengthOrder, ratings, lifecycle, status). */
