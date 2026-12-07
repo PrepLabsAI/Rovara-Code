@@ -77,6 +77,8 @@ export type DecisionItem =
     unread?: boolean | undefined;
     /** L4-SC (DEC 254z c): the plan proposes a change to the test setup (a mock, a command, a variable, a dependency): one level riskier, and a chip says so. */
     setupChange?: boolean | undefined;
+    /** Owner decision D5 (G1206-285): the plan, its request or a standing blocking point of the plan check removes or skips an access check, or exposes other customers' or personal data (`planOpensAccess`): High, as the approval gate grades it. */
+    accessChange?: boolean | undefined;
     /**
      * How many problems Rovara's own checks left standing in the plan: checks the unchanged code contradicted (they could not run, or gave the other result than the plan said) after the planner's one revision,
      * and blocking points of the plan check still open. Never "every claim has a check" and never "recommended: approve" while it is above zero; computed on read, never stored.
@@ -428,7 +430,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
 
 function tierInputsOf(item: DecisionItem): TierInputs {
   switch (item.kind) {
-    case "approve_plan": return { plan: { files: item.files, untestedClaims: item.untestedClaims, costHighUsd: item.cost?.highUsd, planProblems: item.planProblems, ...(item.unread === true ? { unread: true } : {}), ...(item.setupChange === true ? { setupChange: true } : {}) } };
+    case "approve_plan": return { plan: { files: item.files, untestedClaims: item.untestedClaims, costHighUsd: item.cost?.highUsd, planProblems: item.planProblems, ...(item.unread === true ? { unread: true } : {}), ...(item.setupChange === true ? { setupChange: true } : {}), ...(item.accessChange === true ? { accessChange: true } : {}) } };
     case "approve_design": return { design: { files: item.files, ...(item.review === undefined ? {} : { review: item.review }) } };
     case "merge": return { merge: { prRisk: item.prRisk, prReasons: item.prReasons, failedChecks: item.proof.failed, untestedClaims: item.proof.notTested, securityFindingsHigh: item.securityFindingsHigh, fullSuitePending: item.fullSuitePending, ciFailing: item.ci === "failing" } };
     case "approve_dependency": return { dependency: { newInstallScripts: item.newInstallScripts } };

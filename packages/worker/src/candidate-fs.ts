@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, opendir, realpath, rename, rmdir, unlink } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { agentXError } from "@agentx/contracts";
 
@@ -209,4 +209,53 @@ export async function releaseLock(lock: DirectoryLock): Promise<void> {
 export async function removeIn(directory: HeldDirectory, name: string): Promise<void> {
   await candidateWriteStep(`remove ${name}`);
   await unlink(directory.entry(name));
+}
+
+const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === "ENOENT";
+
+/** What a removal may spend: how deep it descends (each level holds one open descriptor), how many entries it deletes, and until when. Anything beyond is left in place. */
+export interface RemovalBudget {
+  depth: number;
+  /** Entries still allowed; counted down as they are listed. */
+  entries: number;
+  /** `Date.now()` after which nothing more is removed. */
+  deadline: number;
+}
+/**
+ * What removing a round's check root (or a leftover one) may spend: sized for a mirror of installed dependencies (the mirror's own cap is 200,000 entries, the candidate tree 50,000 files),
+ * with a depth that holds one descriptor per level. `ms` is how long it may take (a cleanup after a round: a minute); it never stalls the next round.
+ */
+export const cleanupBudget = (ms = 60_000): RemovalBudget => ({ depth: 256, entries: 500_000, deadline: Date.now() + ms });
+/** No entry or time limit, a depth that cannot be a real tree: for a removal of one link or a small folder. */
+export const unboundedRemoval = (): RemovalBudget => ({ depth: 256, entries: Number.POSITIVE_INFINITY, deadline: Number.POSITIVE_INFINITY });
+
+/**
+ * Removes `name` of `directory` with everything under it, never following a link: each folder is opened without following one (held, so its path swapping later changes
+ * nothing) and emptied through that open descriptor. A link, or a file, where a folder was listed is removed itself and its target is left alone. Absent: nothing to do.
+ * `rm({recursive})` walks by path, so a program that shares the folder could swap a folder for a link between its checks and its deletes and have the worker empty the link's target.
+ * Bounded by `budget` (depth, entries, time): a tree deeper or larger than that is left partly in place (the folders above it stay, so a later sweep finds them) and the answer is false.
+ * True when `name` is gone.
+ */
+export async function removeTreeIn(directory: HeldDirectory, name: string, budget: RemovalBudget = unboundedRemoval(), depth = 0): Promise<boolean> {
+  await candidateWriteStep(`remove tree ${name}`);
+  let child: HeldDirectory | undefined;
+  try { child = await directory.subdirectory(name, false); } catch (error) {
+    if (missing(error)) return true;
+    // Not a plain folder: a link or a file where one should be. Only that entry goes.
+    await unlink(directory.entry(name)).catch((cause: unknown) => { if (!missing(cause)) throw error; });
+    return true;
+  }
+  if (child === undefined) return true;
+  let complete = true;
+  try {
+    for await (const entry of await opendir(child.descriptorPath ?? child.path)) {
+      if (--budget.entries < 0 || Date.now() > budget.deadline) { complete = false; break; }
+      if (!entry.isDirectory()) await unlink(child.entry(entry.name)).catch((error: unknown) => { if (!missing(error)) throw error; });
+      else if (depth + 1 >= budget.depth) complete = false;
+      else if (!(await removeTreeIn(child, entry.name, budget, depth + 1))) complete = false;
+    }
+  } finally { await child.close(); }
+  if (!complete) return false;
+  await rmdir(directory.entry(name)).catch((error: unknown) => { if (!missing(error)) throw error; });
+  return true;
 }

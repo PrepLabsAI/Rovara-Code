@@ -644,14 +644,16 @@ describe("candidate-bound multi-repository rounds", () => {
     await expect(f.run([command("console.log('no')")])).rejects.toEqual(new Error("multi-repository input is invalid"));
   });
 
-  it("bounds a large leftover sweep with a fixed refusal", async () => {
+  it("sweeps leftover check roots best effort: at most 64 per round, the rest on a later round, and the round is never refused for them", async () => {
     const f = await fixture();
-    await Promise.all(Array.from({ length: 64 }, (_, i) => mkdir(join(f.root, `.agentx-check-stale-${i}`))));
-    expect((await f.run([command("console.log('ok')")])).entries[0]?.after).toBe("passed");
-    await Promise.all(Array.from({ length: 65 }, (_, i) => mkdir(join(f.root, `.agentx-check-stale-${i}`))));
+    await Promise.all(Array.from({ length: 70 }, (_, i) => mkdir(join(f.root, `.agentx-check-stale-${i}`))));
+    const stale = async () => (await readdir(f.root)).filter((name) => name.startsWith(".agentx-check-stale-")).length;
     const began = Date.now();
-    await expect(f.run([command("console.log('no')")])).rejects.toEqual(new Error("multi-repository leftover sweep limit exceeded"));
+    expect((await f.run([command("console.log('ok')")])).entries[0]?.after).toBe("passed");
     expect(Date.now() - began).toBeLessThan(5_000);
+    expect(await stale()).toBe(6);
+    expect((await f.run([command("console.log('ok')")])).entries[0]?.after).toBe("passed");
+    expect(await stale()).toBe(0);
   });
 
   it("reads worker-owned test and coverage reports without relocating source identities", async () => {
@@ -770,21 +772,28 @@ describe("candidate-bound multi-repository rounds", () => {
     expect(await readFile(join(f.root, path, "code.cjs"))).toEqual(original);
   });
 
-  it.each(["entries", "depth"])("bounds leftover %s across the entire sweep", async (kind) => {
+  it.each(["entries", "depth"])("removes a large leftover (%s) the old sweep refused, and the round runs", async (kind) => {
     const f = await fixture();
     const root = join(f.root, ".agentx-check-stale");
     await mkdir(root);
     if (kind === "depth") await mkdir(join(root, ...Array.from({ length: 66 }, () => "d")), { recursive: true });
     else for (let offset = 0; offset < 8_448; offset += 256) await Promise.all(Array.from({ length: 256 }, (_, index) => writeFile(join(root, `f-${offset + index}`), "")));
-    const began = Date.now();
-    await expect(f.run([command("console.log('no')")])).rejects.toEqual(new Error("multi-repository leftover sweep limit exceeded"));
-    expect(Date.now() - began).toBeLessThan(5_000);
+    expect((await f.run([command("console.log('ok')")])).entries[0]?.after).toBe("passed");
+    expect((await readdir(f.root)).filter((name) => name.startsWith(".agentx-check-"))).toEqual([]);
   });
 
-  it("refuses an unreadable leftover sweep with a fixed reason", async () => {
+  it("a leftover deeper than the cleanup depth cap stays for later and never stops the round", async () => {
+    const f = await fixture();
+    const root = join(f.root, ".agentx-check-stale");
+    await mkdir(join(root, ...Array.from({ length: 300 }, () => "d")), { recursive: true });
+    expect((await f.run([command("console.log('ok')")])).entries[0]?.after).toBe("passed");
+    expect((await readdir(f.root)).filter((name) => name.startsWith(".agentx-check-"))).toEqual([".agentx-check-stale"]);
+  });
+
+  it("an unreadable leftover sweep is skipped: the round still runs", async () => {
     const f = await fixture();
     vi.mocked(fileSystem.opendir).mockRejectedValueOnce(new Error("private-customer-path"));
-    await expect(f.run([command("console.log('no')")])).rejects.toEqual(new Error("multi-repository leftover sweep is unavailable"));
+    expect((await f.run([command("console.log('ok')")])).entries[0]?.after).toBe("passed");
   });
 
   it("bounds total checkout file count across repositories", async () => {
