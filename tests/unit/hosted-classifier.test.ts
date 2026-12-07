@@ -5,7 +5,7 @@ import { signedRunPriceResponse } from "../support/signed-run-price-fetch.js";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  REQUEST_ROUTER_SYSTEM_PROMPT, START_SUGGESTS_PER_PERSON_PER_HOUR, START_SUGGEST_TEXT_MAX, START_SUGGEST_WORDS, requestRouterPrompt, type OrgId,
+  REQUEST_ROUTER_SYSTEM_PROMPT, START_HINTS_PER_PERSON_PER_HOUR, START_SUGGESTS_PER_PERSON_PER_HOUR, START_SUGGEST_TEXT_MAX, START_SUGGEST_WORDS, requestRouterPrompt, type OrgId,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
@@ -224,6 +224,31 @@ describe("the hosted route's hourly limit, stored", () => {
     const result = await w.post(A, "ada");
     expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
     expect(result.raw).not.toContain("secret");
+    expect(w.seen).toHaveLength(0);
+  });
+
+  it("a person's typing hints have their own stored allowance: the 61st in an hour reads 'unavailable' (never refused, nothing asked of the gateway), across requests, and the press of Start is not held back by it", async () => {
+    expect(START_HINTS_PER_PERSON_PER_HOUR).toBe(60);
+    const w = gatewayWorld();
+    const hint = { ...body(), hint: true };
+    // A fresh route call (and so a fresh service) each time: the cap must live in the store, not in the process.
+    for (let i = 0; i < START_HINTS_PER_PERSON_PER_HOUR; i += 1) expect((await w.post(A, "ada", hint)).body).toMatchObject({ classifier: "ok" });
+    expect(w.seen).toHaveLength(START_HINTS_PER_PERSON_PER_HOUR);
+    const over = await w.post(A, "ada", hint);
+    expect(over.status).toBe(200);
+    expect(over.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
+    expect(w.seen).toHaveLength(START_HINTS_PER_PERSON_PER_HOUR);
+    // Start's own allowance is untouched, another person, another project and the next hour are not held back.
+    expect((await w.post(A, "ada")).body).toMatchObject({ classifier: "ok" });
+    expect((await w.post(A, "bob", hint)).body).toMatchObject({ classifier: "ok" });
+    expect((await w.post(A, "ada", hint, "beta")).body).toMatchObject({ classifier: "ok" });
+    expect((await w.post(A, "ada", hint, "alpha", NOW + HOUR)).body).toMatchObject({ classifier: "ok" });
+  });
+
+  it("a hint counter that cannot be written is 'unavailable' too: nothing is asked of the gateway", async () => {
+    const w = gatewayWorld();
+    vi.spyOn(w.stores.get(A)!, "update").mockRejectedValue(new Error("db down"));
+    expect((await w.post(A, "ada", { ...body(), hint: true })).body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
     expect(w.seen).toHaveLength(0);
   });
 });
