@@ -51,7 +51,7 @@ describe("the captured fixtures", () => {
       expect(fixture.capturedAt, fixture.id).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
       const files = capturedFiles(fixture);
       expect(files.length, fixture.id).toBeGreaterThan(0);
-      for (const file of files.filter((name) => name.endsWith(".json"))) expect(() => JSON.parse(readFileSync(file, "utf8")), file).not.toThrow();
+      for (const file of files.filter((name) => name.endsWith(".json"))) expect((): unknown => JSON.parse(readFileSync(file, "utf8")), file).not.toThrow();
     }
   });
 

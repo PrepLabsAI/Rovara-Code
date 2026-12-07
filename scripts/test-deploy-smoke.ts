@@ -220,6 +220,9 @@ export async function runWeb(config: WebSmokeConfig, runId: string, deps: SmokeD
   return result;
 }
 
+/** A provider's error code as words (it is a string; anything else is "unknown"). */
+const errorWords = (value: unknown): string => (typeof value === "string" ? value : "unknown");
+
 async function slackCall(deps: SmokeDeps, config: SlackSmokeConfig, token: string, method: string, params: Record<string, string>, post = false): Promise<Record<string, unknown>> {
   const base = (config.apiUrl ?? `https://${VENDOR_HOSTS.slack}/api`).replace(/\/+$/u, "");
   const response = post
@@ -232,7 +235,7 @@ async function slackCall(deps: SmokeDeps, config: SlackSmokeConfig, token: strin
 async function slackChannelProblem(config: SlackSmokeConfig, token: string, deps: SmokeDeps): Promise<string | undefined> {
   const needle = (config.requireNameIncludes ?? "test").toLowerCase();
   const info = await slackCall(deps, config, token, "conversations.info", { channel: config.channel });
-  if (info["ok"] !== true) return `could not read the test channel (${String(info["error"] ?? "unknown")})`;
+  if (info["ok"] !== true) return `could not read the test channel (${errorWords(info["error"])})`;
   const name = String((info["channel"] as { name?: string } | undefined)?.name ?? "");
   return name.toLowerCase().includes(needle) ? undefined : `the channel's name does not contain "${needle}", so it is not used as a test channel`;
 }
@@ -246,7 +249,7 @@ export async function runSlack(config: SlackSmokeConfig, runId: string, deps: Sm
   const text = `<@${config.botUserId}> [rovara-smoke ${runId}] ${config.message ?? "Add one line to the end of the README that says this is a smoke test."}`;
   const posted = await slackCall(deps, config, token, "chat.postMessage", { channel: config.channel, text }, true);
   const rootTs = typeof posted["ts"] === "string" ? posted["ts"] : undefined;
-  if (posted["ok"] !== true || rootTs === undefined) return failure("slack", `the message could not be posted (${String(posted["error"] ?? "unknown")})`, seconds());
+  if (posted["ok"] !== true || rootTs === undefined) return failure("slack", `the message could not be posted (${errorWords(posted["error"])})`, seconds());
   return pollSlackThread(config, token, rootTs, deps, started, ["chat.postMessage ok"]);
 }
 

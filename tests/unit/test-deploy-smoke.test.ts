@@ -11,12 +11,13 @@ import {
 } from "../../scripts/test-deploy-smoke.js";
 
 const TOKENS = { WEB_TOKEN: "fake-web-credential-one", SLACK_TOKEN: "fake-slack-credential-two", LINEAR_TOKEN: "fake-linear-credential-three" };
-const config = (overrides: Partial<SmokeConfig> = {}): SmokeConfig => ({
+/** A beta config; an override of `undefined` removes that section. */
+const config = (overrides: { [K in keyof SmokeConfig]?: SmokeConfig[K] | undefined } = {}): SmokeConfig => ({
   environment: "beta", betaHosts: ["beta-api.example.test"],
   web: { apiUrl: "https://beta-api.example.test", tokenEnv: "WEB_TOKEN", project: "smoke-project", timeoutSeconds: 60 },
   slack: { channel: "C0TESTCHAN1", botUserId: "U0BOT00001", userTokenEnv: "SLACK_TOKEN", timeoutSeconds: 30, slowSeconds: 10 },
   linear: { teamKey: "TST", delegateId: "agent-user-1", tokenEnv: "LINEAR_TOKEN", taskLinkHost: "beta-app.example.test", timeoutSeconds: 30 },
-  ...overrides,
+  ...(overrides as Partial<SmokeConfig>),
 });
 
 type Call = { url: string; method: string; body?: unknown; headers: Record<string, string> };
@@ -25,13 +26,16 @@ function world(answer: (call: Call, calls: Call[], clock: { now: number }) => { 
   const calls: Call[] = [];
   const clock = { now: Date.parse("2026-12-07T12:00:00.000Z") };
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const call: Call = { url: String(input), method: init?.method ?? "GET", headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>)), ...(typeof init?.body === "string" ? { body: JSON.parse(init.body) as unknown } : {}) };
+    const call: Call = { url: typeof input === "string" ? input : input instanceof URL ? input.href : input.url, method: init?.method ?? "GET", headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>)), ...(typeof init?.body === "string" ? { body: JSON.parse(init.body) as unknown } : {}) };
     calls.push(call);
     const { body, status = 200 } = answer(call, calls, clock);
     return new Response(JSON.stringify(body ?? {}), { status, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   return { deps: { fetch: fakeFetch, env: TOKENS, now: () => clock.now, sleep: async (milliseconds) => { clock.now += milliseconds; }, runId: "run12345" }, calls, clock };
 }
+
+/** `expect.stringContaining` typed as the string it stands for. */
+const containing = (text: string): string => expect.stringContaining(text) as string;
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -74,7 +78,7 @@ describe("what a customer saw", () => {
     expect(classifyWebTask({ statusView: { state: "needs_you", reason: "the plan waits for you" } })).toMatchObject({ kind: "pass" });
     expect(classifyWebTask({ statusView: { state: "building" }, pullRequests: [{}] })).toMatchObject({ kind: "pass" });
     expect(classifyWebTask({ statusView: { state: "failed" } })).toEqual({ kind: "fail", words: "the task failed and the card gives no reason" });
-    expect(classifyWebTask({ statusView: { state: "failed", reason: "a check failed" } })).toMatchObject({ kind: "fail", words: expect.stringContaining("a check failed") });
+    expect(classifyWebTask({ statusView: { state: "failed", reason: "a check failed" } })).toMatchObject({ kind: "fail", words: containing("a check failed") });
     expect(classifyWebTask({ statusView: { state: "paused_budget" } })).toMatchObject({ kind: "fail" });
     expect(classifyWebTask({ status: "RUNNING", statusView: { state: "planning" } })).toEqual({ kind: "waiting", state: "planning" });
   });
@@ -125,7 +129,7 @@ describe("the web smoke", () => {
     const failed = await runWeb(config().web!, "r", webFlow([{ statusView: { state: "failed" } }]).deps);
     expect(failed).toMatchObject({ verdict: "fail", reason: "the task failed and the card gives no reason" });
     const stuck = await runWeb({ ...config().web!, timeoutSeconds: 20 }, "r", webFlow([{ statusView: { state: "planning" } }]).deps);
-    expect(stuck).toMatchObject({ verdict: "fail", reason: expect.stringContaining("last state: planning") });
+    expect(stuck).toMatchObject({ verdict: "fail", reason: containing("last state: planning") });
   });
 
   it("reports a refused start as a refusal with the words it was given", async () => {
@@ -153,7 +157,7 @@ describe("the Slack smoke", () => {
   it("never posts to a channel whose name does not say test", async () => {
     const { deps, calls } = slackFlow("general", () => []);
     const result = await runSmoke(config({ web: undefined, linear: undefined }), deps, { only: ["slack"] });
-    expect(result.results[0]).toMatchObject({ verdict: "fail", reason: expect.stringContaining('does not contain "test"') });
+    expect(result.results[0]).toMatchObject({ verdict: "fail", reason: containing('does not contain "test"') });
     expect(calls.some((call) => call.url.includes("chat.postMessage"))).toBe(false);
   });
 
@@ -168,10 +172,10 @@ describe("the Slack smoke", () => {
 
   it("is red when Rovara says it is on it and then nothing, and when it says nothing at all", async () => {
     const ack = await runSmoke(config({ web: undefined, linear: undefined }), slackFlow("rovara-beta-test", () => [bot("Got it. I'm on it and will reply in this thread.")]).deps, { only: ["slack"] });
-    expect(ack.results[0]).toMatchObject({ verdict: "fail", reason: expect.stringContaining("said it was on it and then said nothing") });
+    expect(ack.results[0]).toMatchObject({ verdict: "fail", reason: containing("said it was on it and then said nothing") });
     expect(ack.ok).toBe(false);
     const silent = await runSmoke(config({ web: undefined, linear: undefined }), slackFlow("rovara-beta-test", () => []).deps, { only: ["slack"] });
-    expect(silent.results[0]).toMatchObject({ verdict: "fail", reason: expect.stringContaining("no reply") });
+    expect(silent.results[0]).toMatchObject({ verdict: "fail", reason: containing("no reply") });
   });
 
   it("is red for a refusal sentence unless the run allows a refusal for slack", async () => {
@@ -196,7 +200,7 @@ describe("the Linear smoke", () => {
   it("never creates an issue in a team whose name does not say test", async () => {
     const { deps, calls } = linearFlow("Engineering", []);
     const result = await runSmoke(config({ web: undefined, slack: undefined }), deps, { only: ["linear"] });
-    expect(result.results[0]).toMatchObject({ verdict: "fail", reason: expect.stringContaining('does not contain "test"') });
+    expect(result.results[0]).toMatchObject({ verdict: "fail", reason: containing('does not contain "test"') });
     expect(calls.some((call) => String((call.body as { query?: string }).query).includes("issueCreate"))).toBe(false);
   });
 
@@ -205,14 +209,14 @@ describe("the Linear smoke", () => {
     const result = await runSmoke(config({ web: undefined, slack: undefined }), deps, { only: ["linear"] });
     expect(result.results[0]).toMatchObject({ verdict: "pass" });
     const created = calls.find((call) => String((call.body as { query?: string }).query).includes("issueCreate"))!;
-    expect((created.body as { variables: { input: { delegateId: string; title: string } } }).variables.input).toMatchObject({ delegateId: "agent-user-1", title: expect.stringContaining("[rovara-smoke run12345]") });
+    expect((created.body as { variables: { input: { delegateId: string; title: string } } }).variables.input).toMatchObject({ delegateId: "agent-user-1", title: containing("[rovara-smoke run12345]") });
     expect(created.headers["authorization"]).toBe(TOKENS.LINEAR_TOKEN);
   });
 
   it("ignores the person's own comments and the app's 'is looking at this', and is red when nothing else comes", async () => {
     const { deps } = linearFlow("Rovara beta test team", [{ body: "Rovara is looking at this.", botActor: { id: "app" } }, { body: "Rovara started a task (my own comment)", user: { id: "me" } }]);
     const result = await runSmoke(config({ web: undefined, slack: undefined }), deps, { only: ["linear"] });
-    expect(result.results[0]).toMatchObject({ verdict: "fail", reason: expect.stringContaining("nothing from Rovara on the issue") });
+    expect(result.results[0]).toMatchObject({ verdict: "fail", reason: containing("nothing from Rovara on the issue") });
   });
 
   it("is red for the app's refusal sentence, and green only when the run allows a refusal for linear", async () => {
@@ -234,9 +238,9 @@ describe("the whole run", () => {
   it("is red when a token is missing or an unresolved reference, naming the variable and never a value", async () => {
     const { deps } = world(() => ({}));
     const missing = await runSmoke(config({ slack: undefined, linear: undefined }), { ...deps, env: {} }, { only: ["web"] });
-    expect(missing.results[0]).toMatchObject({ verdict: "fail", reason: expect.stringContaining("WEB_TOKEN") });
+    expect(missing.results[0]).toMatchObject({ verdict: "fail", reason: containing("WEB_TOKEN") });
     const reference = await runSmoke(config({ slack: undefined, linear: undefined }), { ...deps, env: { WEB_TOKEN: "{{resolve:secretsmanager:x:SecretString:k}}" } }, { only: ["web"] });
-    expect(reference.results[0]).toMatchObject({ verdict: "fail", reason: expect.stringContaining("not set to a value") });
+    expect(reference.results[0]).toMatchObject({ verdict: "fail", reason: containing("not set to a value") });
   });
 
   it("counts a source the config lacks as red in a full run, and never puts a token in the report", async () => {
