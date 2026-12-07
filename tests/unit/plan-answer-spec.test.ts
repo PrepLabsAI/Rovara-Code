@@ -1,15 +1,16 @@
 // C-PLANTOOL: the planner's answer tool. The wire form fits a provider's strict mode; every wire example reads back through `parsePlanDocument` (so the wire form and the document cannot drift); a check or a
 // sketch holding quotes, a backslash and a line break comes through the tool's encoding whole; and the tool's check is the planner's reader, with its words.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { makeStrictJsonSchema } from "@earendil-works/pi-ai/api/constrained-sampling";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
-  PLAN_DOCUMENT_INFO_STRING, PLAN_PROMPT_E2E_MARKER, WORKFLOW_PLAN_MAX_BYTES, parsePlanDocument, planAnswerToolName, planBlockFromWire, planFromWire, planPromptAsksForE2E, planWireSchema, readCanonicalPlan,
+  PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_MISSING_DESIGN, PLAN_MISSING_TESTS, PLAN_PARTS_SENTENCE, PLAN_PROMPT_E2E_MARKER, WORKFLOW_PLAN_MAX_BYTES, parsePlanDocument, planAnswerToolName, planBlockFromWire, planFromWire, planPromptAsksForE2E, planWireSchema, readCanonicalPlan,
   type PlanDocumentKind,
 } from "../../packages/contracts/src/index.js";
-import { createAnswerChannel, answerSchemaOf } from "../../packages/worker/src/structured-answer.js";
+import { ANSWER_TOOL_ABSENT_NOTE, absentAnswerToolNote, answerToolReopenedNote, createAnswerChannel, answerSchemaOf } from "../../packages/worker/src/structured-answer.js";
 import { planAnswerSpec, planAnswerSpecFor } from "../../packages/worker/src/plan-answer-spec.js";
 import { planDocumentInstructions } from "../../packages/broker/src/aws/broker-shared.js";
 
@@ -184,24 +185,24 @@ describe("the tool's check is the planner's reader, with its words", () => {
   const spec = planAnswerSpec("plan", { repositoryPaths: REPOSITORIES });
   const accept = (args: unknown) => spec.check(spec.render(args));
 
-  it("accepts a valid plan and renders it as the agentx-plan block the reader takes", () => {
-    expect(accept(planWire)).toBeUndefined();
+  it("accepts a valid plan and renders it as the agentx-plan block the reader takes", async () => {
+    expect(await accept(planWire)).toBeUndefined();
     expect(spec.render(planWire).startsWith(`\`\`\`${PLAN_DOCUMENT_INFO_STRING}\n{`)).toBe(true);
     expect(spec.render(planWire).endsWith("}\n```\n")).toBe(true);
   });
 
-  it("names the problem in the reader's words, with the claim and the field", () => {
-    const problem = accept({ ...planWire, claims: [{ id: "2.1", text: "A child with no parent" }, ...planWire.claims.slice(3)] });
+  it("names the problem in the reader's words, with the claim and the field", async () => {
+    const problem = await accept({ ...planWire, claims: [{ id: "2.1", text: "A child with no parent" }, ...planWire.claims.slice(3)] });
     expect(problem).toContain("Fix these problems and call the tool again");
     expect(problem).toContain("claim 2.1: it is at the top level but its number says it belongs under claim 2");
-    expect(accept({ ...planWire, title: "" })).toContain("title is empty");
-    expect(accept({ ...planWire, checks: [{ ...planWire.checks[0], cwd: "elsewhere" }] })).toContain("cwd must be one of the task's repositories");
-    expect(accept({ ...planWire, checks: [{ ...planWire.checks[0], proves: ["9"] }] })).toContain("it proves claim 9, which the plan does not have");
+    expect(await accept({ ...planWire, title: "" })).toContain("title is empty");
+    expect(await accept({ ...planWire, checks: [{ ...planWire.checks[0], cwd: "elsewhere" }] })).toContain("cwd must be one of the task's repositories");
+    expect(await accept({ ...planWire, checks: [{ ...planWire.checks[0], proves: ["9"] }] })).toContain("it proves claim 9, which the plan does not have");
   });
 
-  it("refuses a plan that is too long, and says how to shorten it", () => {
+  it("refuses a plan that is too long, and says how to shorten it", async () => {
     const big = { ...planWire, why: [{ text: "x".repeat(400), author: "owner" }], claims: Array.from({ length: 50 }, (_, index) => ({ id: String(index + 1), text: "y".repeat(290), evidence: [{ kind: "sketch", language: "ts", code: "z".repeat(900) }] })) };
-    const problem = accept(big);
+    const problem = await accept(big);
     expect(Buffer.byteLength(spec.render(big), "utf8")).toBeGreaterThan(WORKFLOW_PLAN_MAX_BYTES);
     expect(problem).toContain("too long");
   });
@@ -217,7 +218,7 @@ describe("the tool's check is the planner's reader, with its words", () => {
 });
 
 describe("when the planner gets the tool", () => {
-  const base = { workflowMode: "PLAN", planFormat: "structured", workflowE2EPlanVersion: undefined, prompt: "Plan it.", kind: "plan" as const, repositoryPaths: REPOSITORIES };
+  const base = { workflowMode: "PLAN", planFormat: "structured", workflowE2EPlanVersion: undefined, prompt: "Plan it.", kind: "plan" as const, repositories: [{ path: "repo/payments" }], root: "/nonexistent" };
 
   it("only for a structured planning run", () => {
     expect(planAnswerSpecFor(base)?.name).toBe("submit_plan");
@@ -261,24 +262,24 @@ describe("members the first examples do not carry (m2 review)", () => {
     expect(nested.ok, nested.ok ? "" : nested.errors.join("; ")).toBe(true);
   });
 
-  it("does not hide a claim whose parent was never given: the reader names it instead of the tree quietly moving it", () => {
+  it("does not hide a claim whose parent was never given: the reader names it instead of the tree quietly moving it", async () => {
     const orphan = planAnswerSpec("plan", { repositoryPaths: REPOSITORIES });
-    const problem = orphan.check(orphan.render({ ...planWire, claims: [{ id: "1", text: "A" }, { id: "2.1", text: "B, parent 2 missing" }, { id: "2", text: "C comes after its child" }] }));
+    const problem = await orphan.check(orphan.render({ ...planWire, claims: [{ id: "1", text: "A" }, { id: "2.1", text: "B, parent 2 missing" }, { id: "2", text: "C comes after its child" }] }));
     expect(problem).toContain("claim 2.1: it is at the top level but its number says it belongs under claim 2");
     // A claim number used twice is the reader's problem too, never a silent merge.
-    expect(orphan.check(orphan.render({ ...planWire, claims: [{ id: "1", text: "A" }, { id: "1", text: "B" }] }))).toContain("claim 1: this number is used more than once");
+    expect(await orphan.check(orphan.render({ ...planWire, claims: [{ id: "1", text: "A" }, { id: "1", text: "B" }] }))).toContain("claim 1: this number is used more than once");
   });
 
-  it("keeps a check of a document that has no checks member refused, in the reader's words (requirements and design)", () => {
+  it("keeps a check of a document that has no checks member refused, in the reader's words (requirements and design)", async () => {
     const requirements = planAnswerSpec("requirements");
-    expect(requirements.check(requirements.render({ ...commonWire, checks: [] }))).toContain("checks belong only in the coding plan");
+    expect(await requirements.check(requirements.render({ ...commonWire, checks: [] }))).toContain("checks belong only in the coding plan");
     const design = planAnswerSpec("design");
-    expect(design.check(design.render({ ...designWire, setupChanges: [{ id: "s1", kind: "variable", name: "X", reason: "r" }] }))).toContain("setup changes belong only in the coding plan");
+    expect(await design.check(design.render({ ...designWire, setupChanges: [{ id: "s1", kind: "variable", name: "X", reason: "r" }] }))).toContain("setup changes belong only in the coding plan");
   });
 });
 
 describe("which planning runs get the tool (m2 review)", () => {
-  const base = { workflowMode: "PLAN", planFormat: "structured", workflowE2EPlanVersion: undefined, prompt: "Plan it.", kind: "plan" as const, repositoryPaths: REPOSITORIES };
+  const base = { workflowMode: "PLAN", planFormat: "structured", workflowE2EPlanVersion: undefined, prompt: "Plan it.", kind: "plan" as const, repositories: [{ path: "repo/payments" }], root: "/nonexistent" };
 
   it("not Understand, the setup draft, the spec write, the plan check, a coding step or a run with no mode", () => {
     for (const workflowMode of ["UNDERSTAND", "SETUP_DRAFT", "SPEC_WRITE", "PLAN_CRITIQUE", "IMPLEMENT", "REVIEW", undefined]) {
@@ -297,5 +298,84 @@ describe("which planning runs get the tool (m2 review)", () => {
     // Only a coding plan is asked for an E2E intent, so only it is steered to the block.
     expect(planPromptAsksForE2E(planDocumentInstructions({ kind: "design", path: "FULL", e2ePlanningContext: { status: "unknown", reason: "x" } }))).toBe(false);
     expect(planPromptAsksForE2E(planDocumentInstructions({ kind: "requirements", path: "QUICK" }))).toBe(false);
+  });
+});
+
+describe("the tool's check also makes the checks the run makes after the plan", () => {
+  const root = mkdtempSync(join(tmpdir(), "plan-tool-cite-"));
+  afterAll(() => { rmSync(root, { recursive: true, force: true }); });
+  const LINES = Array.from({ length: 30 }, (_, index) => (index === 9 ? "    const retries = 3;" : `const line${index + 1} = ${index + 1};`));
+  mkdirSync(join(root, "repo/payments/src"), { recursive: true });
+  writeFileSync(join(root, "repo/payments/src/charge.ts"), `${LINES.join("\n")}\n`);
+  const citations = { root, repositories: [{ path: "repo/payments" }] };
+  const spec = planAnswerSpec("plan", { repositoryPaths: REPOSITORIES, citations });
+  const citing = (evidence: Record<string, unknown>) => ({ ...commonWire, claims: [{ id: "1", text: "The retry is in src/charge.ts.", evidence: [{ kind: "code", path: "repo/payments/src/charge.ts", startLine: 10, endLine: 12, ...evidence }] }] });
+  const check = (args: unknown, which = spec) => which.check(which.render(args));
+
+  it("accepts a citation that matches the file, with an exact anchor or one that differs by indentation and spacing only", async () => {
+    expect(await check(citing({ anchor: "    const retries = 3;" }))).toBeUndefined();
+    expect(await check(citing({ anchor: "const   retries = 3;" }))).toBeUndefined();
+    // A range that is merely off is not a refusal: the anchor says where the line is and `finishPlan` writes the corrected numbers.
+    expect(await check(citing({ startLine: 3, endLine: 5, anchor: "const retries = 3;" }))).toBeUndefined();
+    expect(await check(citing({}))).toBeUndefined();
+  });
+
+  it("refuses an anchor the file does not hold, naming the claim, the file and the file's own nearest line, and says how to copy it", async () => {
+    const problem = await check(citing({ anchor: "const retries = 3" }));
+    expect(problem).toContain("Your plan cites code that does not match the files in the workspace");
+    expect(problem).toContain("evidence 1#1 repo/payments/src/charge.ts: the anchor line is not in the file");
+    expect(problem).toContain("Line 10 of the file is \"const retries = 3;\" with 4 spaces before it");
+    expect(problem).toContain("copy the first cited line exactly as the file holds it");
+  });
+
+  it("refuses a file that is not there and a start past the end of the file", async () => {
+    expect(await check(citing({ path: "repo/payments/src/missing.ts" }))).toContain("evidence 1#1 repo/payments/src/missing.ts: the file does not exist in the workspace");
+    expect(await check(citing({ startLine: 99, endLine: 100 }))).toContain("the file has 30 lines; cite lines inside it");
+  });
+
+  it("does not look at citations when the run gives it no workspace, and the reader's own problems come first", async () => {
+    const without = planAnswerSpec("plan", { repositoryPaths: REPOSITORIES });
+    expect(await check(citing({ anchor: "nothing like it" }), without)).toBeUndefined();
+    expect(await check({ ...citing({ anchor: "nothing like it" }), title: "" })).toContain("title is empty");
+  });
+
+  it("holds a coding plan to its three parts when the prompt asks, and a design to its design member", async () => {
+    const asking = planAnswerSpec("plan", { repositoryPaths: REPOSITORIES, asksForParts: true });
+    expect(await check({ ...commonWire, claims: [{ id: "1", text: "Payments that time out are retried." }] }, asking)).toContain(PLAN_MISSING_TESTS);
+    expect(await check({ ...commonWire, claims: [{ id: "1", text: "Payments that time out are retried." }] })).toBeUndefined();
+    const design = planAnswerSpec("design", { repositoryPaths: REPOSITORIES, asksForDesign: true });
+    const withoutDesign = Object.fromEntries(Object.entries(designWire).filter(([key]) => key !== "design"));
+    expect(await check(withoutDesign, design)).toContain(PLAN_MISSING_DESIGN);
+    expect(await check(designWire, design)).toBeUndefined();
+    expect(await check(withoutDesign, planAnswerSpec("design", { repositoryPaths: REPOSITORIES }))).toBeUndefined();
+  });
+
+  it("the factory turns the prompt's own sentences into those rules", async () => {
+    const base = { workflowMode: "PLAN", planFormat: "structured", workflowE2EPlanVersion: undefined, kind: "plan" as const, repositories: citations.repositories, root };
+    const asking = planAnswerSpecFor({ ...base, prompt: `Plan it.\n\n${PLAN_PARTS_SENTENCE}` })!;
+    expect(await check({ ...commonWire, claims: [{ id: "1", text: "Payments that time out are retried." }] }, asking)).toContain(PLAN_MISSING_TESTS);
+    expect(await check(citing({ anchor: "nothing like it" }), planAnswerSpecFor({ ...base, prompt: "Plan it." }))).toContain("the anchor line is not in the file");
+    const designing = planAnswerSpecFor({ ...base, kind: "design", prompt: `Plan it.\n\n${PLAN_DESIGN_SENTENCE}` })!;
+    const withoutDesign = Object.fromEntries(Object.entries(designWire).filter(([key]) => key !== "design"));
+    expect(await check(withoutDesign, designing)).toContain(PLAN_MISSING_DESIGN);
+  });
+});
+
+describe("a reopened planning step is told what tools it has", () => {
+  const reopened = { planning: true, reopened: true };
+  it("with an answer tool: only that tool is available, and the earlier ones are not", () => {
+    const note = absentAnswerToolNote({ ...reopened, hasAnswerTool: true, answerToolName: "submit_plan" });
+    expect(note).toBe(`\n\n${answerToolReopenedNote("submit_plan")}`);
+    expect(note).toContain("Only the submit_plan tool delivers your answer in this step");
+    expect(note).toContain("submit_understanding");
+    expect(note).not.toContain("plain text");
+  });
+  it("without one: write plain text, as before", () => {
+    expect(absentAnswerToolNote({ ...reopened, hasAnswerTool: false })).toBe(`\n\n${ANSWER_TOOL_ABSENT_NOTE}`);
+  });
+  it("not for a step that starts its conversation, or one that is not planning", () => {
+    expect(absentAnswerToolNote({ planning: true, reopened: false, hasAnswerTool: true, answerToolName: "submit_plan" })).toBe("");
+    expect(absentAnswerToolNote({ planning: false, reopened: true, hasAnswerTool: true, answerToolName: "submit_plan" })).toBe("");
+    expect(absentAnswerToolNote({ ...reopened, hasAnswerTool: true })).toBe("");
   });
 });

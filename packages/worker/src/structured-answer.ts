@@ -32,13 +32,23 @@ export const ANSWER_TEXT_FALLBACK_NOTE = "The answer tool refused your last answ
 /**
  * What a planning step with no answer tool is told when it reopens a conversation an earlier step had (Understand and Plan share one): the earlier step's answer tool (for example submit_understanding) is in the
  * conversation's history, so the model may call it again here, where it does not exist ("Tool submit_understanding not found") and the step loses a turn. Said once, in the prompt, only to a reopened planning step
- * that has no answer tool of its own. The planner has one (`submit_plan`) whenever the run asks for a structured plan, so only the fallbacks (the setting off, an E2E intent in the prompt, a setup draft, a spec write) carry it.
+ * that has no answer tool of its own. The planner has one (`submit_plan`) whenever the run asks for a structured plan, so only the fallbacks (the setting off, an E2E intent in the prompt, a setup draft, a spec write) carry it; a reopened step that has a tool is told that only that tool is available (`answerToolReopenedNote`).
  */
 export const ANSWER_TOOL_ABSENT_NOTE = "Tools that earlier steps of this conversation used to deliver their answers, such as submit_understanding, are not available in this step. Do not call them. Write your answer as plain text, in exactly the form described above.";
 
-/** The note a prompt carries (with a blank line before it), or nothing: only a planning step with no answer tool of its own that reopens a conversation. */
-export const absentAnswerToolNote = (step: { hasAnswerTool: boolean; planning: boolean; reopened: boolean }): string =>
-  !step.hasAnswerTool && step.planning && step.reopened ? `\n\n${ANSWER_TOOL_ABSENT_NOTE}` : "";
+/**
+ * What a planning step that HAS an answer tool is told when it reopens a conversation an earlier step had: the history holds the earlier answer tools' calls (Understand's `submit_understanding`), so the model may repeat one
+ * here, where it does not exist and the step loses a turn. The same cause as `ANSWER_TOOL_ABSENT_NOTE`, said for a step that does have a tool of its own.
+ */
+export const answerToolReopenedNote = (toolName: string): string =>
+  `Only the ${toolName} tool delivers your answer in this step. Tools that earlier steps of this conversation used to deliver their answers, such as submit_understanding, are not available now. Do not call them.`;
+
+/** The note a prompt carries (with a blank line before it), or nothing: only a reopened planning step. With no answer tool of its own it is told to write plain text; with one it is told that only that tool is available now. */
+export const absentAnswerToolNote = (step: { hasAnswerTool: boolean; planning: boolean; reopened: boolean; answerToolName?: string | undefined }): string => {
+  if (!step.planning || !step.reopened) return "";
+  if (!step.hasAnswerTool) return `\n\n${ANSWER_TOOL_ABSENT_NOTE}`;
+  return step.answerToolName === undefined ? "" : `\n\n${answerToolReopenedNote(step.answerToolName)}`;
+};
 
 /** The line a prompt carries when its step has an answer tool: how to deliver the answer, and what to do when the tool cannot be used. */
 export function answerToolInstruction(toolName: string): string {
@@ -63,7 +73,7 @@ export interface AnswerChannelSpec {
   /** The text the step's own reader reads, made from the (Pi-validated) arguments: a JSON object, or a fenced block. */
   render(args: unknown): string;
   /** The step's own reader on that text: undefined when it reads, otherwise the problem in fixed words the model can fix (never the model's own text). */
-  check(text: string): string | undefined;
+  check(text: string): string | undefined | Promise<string | undefined>;
 }
 
 export interface AnswerChannel {
@@ -115,7 +125,7 @@ export function createAnswerChannel(spec: AnswerChannelSpec): AnswerChannel {
     prepareArguments: (raw) => { refuseConvertedArguments(spec.parameters, spec.name, raw); return raw; },
     execute: async (_toolCallId, args) => {
       const text = spec.render(args);
-      const problem = spec.check(text);
+      const problem = await spec.check(text);
       if (problem !== undefined) throw new Error(problem);
       accepted = text;
       return { content: [{ type: "text" as const, text: "Answer received. Do not write anything else." }], details: undefined, terminate: true };

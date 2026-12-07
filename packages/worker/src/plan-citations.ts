@@ -242,6 +242,11 @@ export async function checkCodeCitations(
   return { plan: { ...plan, claims: await claims(plan.claims) }, issues };
 }
 
+/** At most this many citation problems are quoted back to the planner in its one format retry. */
+export const PLAN_CITATION_ISSUES_MAX = 20;
+/** G1205 B8: what a planner is told about a citation that did not match: open the file again and copy the line as the file holds it (the beta misses were a dropped indentation or ending, and one sentence out of a longer line; the problem list also names the file's own line). */
+export const CITATION_REPAIR_HINT = "Open each cited file again and copy the first cited line exactly as the file holds it: the whole line (never one sentence or part of a longer line), its indentation and ending included, and with no line number or other mark your file reader printed in front of it.";
+
 /** Whether two plans cite the same ranges. */
 export function sameCitedRanges(a: PlanDocument, b: PlanDocument): boolean {
   const ranges = (plan: PlanDocument): string[] => {

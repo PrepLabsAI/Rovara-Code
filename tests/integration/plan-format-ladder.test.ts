@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type FauxResponseStep, type TranscriptContext } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
-import { PLAN_DOCUMENT_INFO_STRING, PLAN_PROMPT_E2E_MARKER, parsePlanDocument, planBlockFromWire, type WorkerInvocation } from "../../packages/contracts/src/index.js";
+import { PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_MISSING_DESIGN, PLAN_PARTS_SENTENCE, PLAN_PROMPT_E2E_MARKER, parsePlanDocument, planBlockFromWire, type WorkerInvocation } from "../../packages/contracts/src/index.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
-import { ANSWER_REFUSALS_MAX, ANSWER_TEXT_FALLBACK_NOTE, ANSWER_TOOL_ABSENT_NOTE } from "../../packages/worker/src/structured-answer.js";
+import { ANSWER_REFUSALS_MAX, ANSWER_TEXT_FALLBACK_NOTE, ANSWER_TOOL_ABSENT_NOTE, answerToolReopenedNote } from "../../packages/worker/src/structured-answer.js";
 import { createDefaultPiSessionAdapter } from "../../packages/worker/src/pi-session.js";
 import { runTaskInvocation } from "../../packages/worker/src/run-task.js";
 import { FAUX_MODEL, fauxModelRuntime } from "../support/faux-model.js";
@@ -63,14 +63,14 @@ function invocation(prompt: string, payload: Record<string, unknown> = {}): Extr
   } as never;
 }
 
-async function run(responses: FauxResponseStep[], task: Extract<WorkerInvocation, { kind: "task" }>, structuredAnswers?: boolean, files: Record<string, string> = {}) {
+async function run(responses: FauxResponseStep[], task: Extract<WorkerInvocation, { kind: "task" }>, structuredAnswers?: boolean, files: Record<string, string> = {}, existingRoot?: string) {
   const { modelRuntime, faux } = await fauxModelRuntime();
   faux.setResponses(responses);
   const adapter = createDefaultPiSessionAdapter({ modelRuntime: async () => ({ runtime: modelRuntime, model: FAUX_MODEL }) });
   const events: WorkerEvent[] = [];
   const artifacts: Array<{ name: string; mediaType: string; content: string }> = [];
   await runTaskInvocation(task, {
-    rootPath: await preparedRoot(files), model: { provider: FAUX_MODEL.provider, modelId: FAUX_MODEL.modelId }, piAdapter: adapter, log: () => undefined,
+    rootPath: existingRoot ?? await preparedRoot(files), model: { provider: FAUX_MODEL.provider, modelId: FAUX_MODEL.modelId }, piAdapter: adapter, log: () => undefined,
     eventSink: async (batch) => { events.push(...batch); }, artifactSink: async (artifact) => { artifacts.push(artifact); },
     // The proposed checks are not tried here: this file is about how the plan is delivered.
     planDryRun: async () => undefined as never,
@@ -183,10 +183,10 @@ describe("step 2: the fenced block is the fallback", () => {
     expect(readsAsPlan(uploaded[0]!).ok).toBe(false);
   });
 
-  it("a plan delivered by the tool that cites missing code is asked once more in text, as before", async () => {
+  it("a block written as text that cites missing code is still asked once more, as before (the backstop)", async () => {
     const seen: Seen[] = [];
     const cited = { ...PLAN, claims: [{ id: "1", text: "x", evidence: [{ kind: "code", path: "repo/src/missing.ts", startLine: 1, endLine: 2 }] }], checks: undefined };
-    const { events } = await run([step(seen, () => toolUse("submit_plan", cited)), step(seen, () => fauxAssistantMessage(BLOCK))], invocation(PROMPT));
+    const { events } = await run([step(seen, () => fauxAssistantMessage(planBlockFromWire(cited))), step(seen, () => fauxAssistantMessage(BLOCK))], invocation(PROMPT, {}), false);
     expect(seen).toHaveLength(2);
     expect(userPrompt(seen[1]!)).toContain("cites code that does not match the files in the workspace");
     expect(progress(events).some((line) => line.length > 0)).toBe(true);
@@ -216,29 +216,105 @@ describe("step 3: what the plan check of the cited code does to a plan the tool 
     expect(progress(events).filter((line) => line.startsWith("The plan could not be used"))).toEqual([]);
   });
 
-  it("asks once more for an anchor the file does not hold, and takes the repaired plan from a SECOND tool call", async () => {
-    const seen: Seen[] = [];
+  const wrongAnchor = (anchor = "const nothing = 0;") => {
     const wrong = citing(3, 5);
-    (wrong.claims[0]!.evidence![0] as { anchor: string }).anchor = "const nothing = 0;";
-    const { uploaded } = await run([
-      step(seen, () => toolUse("submit_plan", wrong)),
+    (wrong.claims[0]!.evidence[0] as { anchor: string }).anchor = anchor;
+    return wrong;
+  };
+
+  it("refuses an anchor the file does not hold inside the same run, with the file's own line, and takes the repaired plan from the next tool call: no second planning prompt", async () => {
+    const seen: Seen[] = [];
+    const { uploaded, events } = await run([
+      step(seen, () => toolUse("submit_plan", wrongAnchor("const line10 = 10"))),
       step(seen, () => toolUse("submit_plan", citing(10, 12))),
     ], invocation(PROMPT), undefined, FILE);
     expect(seen).toHaveLength(2);
-    expect(userPrompt(seen[1]!)).toContain("cites code that does not match the files in the workspace");
-    // The first accepted answer was taken at the end of the first prompt; the repair is the one uploaded.
+    expect(seen[1]!.messages.at(-1)?.role).toBe("toolResult");
+    const refusal = seen[1]!.messages.at(-1)!.text;
+    expect(refusal).toContain("cites code that does not match the files in the workspace");
+    expect(refusal).toContain("evidence 1#1 repo/src/charge.ts: the anchor line is not in the file");
+    expect(refusal).toContain("Line 10 of the file is \"const line10 = 10;\"");
+    expect(seen[1]!.messages.filter((message) => message.role === "user")).toHaveLength(1);
     expect(uploaded).toHaveLength(1);
+    expect(cited(uploaded[0]!)).toEqual([10, 12]);
+    expect(progress(events).filter((line) => line.startsWith("The plan could not be used"))).toEqual([]);
+  });
+
+  it("refuses a file that is not in the workspace inside the same run too", async () => {
+    const seen: Seen[] = [];
+    const missing = citing(10, 12);
+    (missing.claims[0]!.evidence[0] as { path: string }).path = "repo/src/gone.ts";
+    const { uploaded } = await run([step(seen, () => toolUse("submit_plan", missing)), step(seen, () => toolUse("submit_plan", citing(10, 12)))], invocation(PROMPT), undefined, FILE);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.messages.at(-1)?.text).toContain("repo/src/gone.ts: the file does not exist in the workspace");
     expect(cited(uploaded[0]!)).toEqual([10, 12]);
   });
 
-  it("asks once more at most: a plan that still cites wrong code is uploaded as it is, with no third prompt", async () => {
+  it("holds a coding plan to its three parts inside the same run when the prompt asks for them", async () => {
     const seen: Seen[] = [];
-    const wrong = citing(3, 5);
-    (wrong.claims[0]!.evidence![0] as { anchor: string }).anchor = "const nothing = 0;";
-    const { uploaded, faux } = await run([step(seen, () => toolUse("submit_plan", wrong)), step(seen, () => toolUse("submit_plan", wrong))], invocation(PROMPT), undefined, FILE);
+    const untested = { ...PLAN, checks: undefined, claims: [{ id: "1", text: "Payments that time out are retried in src/charge.ts." }] };
+    const tested = { ...untested, claims: [...untested.claims, { id: "2", text: "A test proves a timed-out payment is retried once." }] };
+    const { uploaded } = await run([step(seen, () => toolUse("submit_plan", untested)), step(seen, () => toolUse("submit_plan", tested))], invocation(`${PROMPT}\n\n${PLAN_PARTS_SENTENCE}`), undefined, FILE);
     expect(seen).toHaveLength(2);
+    expect(seen[1]!.messages.at(-1)?.text).toContain("The plan must say how the change will be tested.");
+    expect(seen[1]!.messages.filter((message) => message.role === "user")).toHaveLength(1);
+    expect(readsAsPlan(uploaded[0]!).ok).toBe(true);
+  });
+
+  it("holds a design to its design member inside the same run when the prompt asks for it", async () => {
+    const seen: Seen[] = [];
+    const withoutChecks = Object.fromEntries(Object.entries(PLAN).filter(([key]) => key !== "checks"));
+    const designed = { ...withoutChecks, design: { approach: "Retry in the charge call.", changes: [{ area: "src/charge.ts", change: "Retry once", why: "A timeout is brief" }], covers: [{ requirementId: "1", how: "Retries once" }] } };
+    const { uploaded } = await run([step(seen, () => toolUse("submit_design", withoutChecks)), step(seen, () => toolUse("submit_design", designed))], invocation(`${PROMPT}\n\n${PLAN_DESIGN_SENTENCE}`, { workflowPhase: "DESIGN" }), undefined, FILE);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.messages.at(-1)?.text).toContain(PLAN_MISSING_DESIGN);
+    expect(seen[1]!.messages.filter((message) => message.role === "user")).toHaveLength(1);
+    expect(parsePlanDocument(uploaded[0]!, { kind: "design" }).ok).toBe(true);
+  });
+
+  it("keeps finishPlan's check as the backstop: after the tool gives up, a block that cites wrong code is asked for once more in text, and then uploaded as it is", async () => {
+    const seen: Seen[] = [];
+    const block = planBlockFromWire(wrongAnchor());
+    const { uploaded, faux } = await run([
+      ...Array.from({ length: ANSWER_REFUSALS_MAX }, (_, index) => step(seen, () => toolUse("submit_plan", wrongAnchor(`const nothing = ${String(index)};`)))),
+      step(seen, () => fauxAssistantMessage(block)),
+      step(seen, () => fauxAssistantMessage(block)),
+    ], invocation(PROMPT), undefined, FILE);
+    expect(seen).toHaveLength(ANSWER_REFUSALS_MAX + 2);
+    expect(seen.at(-2)!.messages.some((message) => message.role === "user" && message.text.includes(ANSWER_TEXT_FALLBACK_NOTE))).toBe(true);
+    expect(userPrompt(seen.at(-1)!)).toContain("cites code that does not match the files in the workspace");
     expect(faux.getPendingResponseCount()).toBe(0);
     expect(uploaded).toHaveLength(1);
+  });
+});
+
+describe("a planning step that reopens the Understand conversation, and has its own answer tool", () => {
+  const READY = { kind: "ready", path: "FULL", restatement: "Retry timed-out payments.", assumptions: [] };
+
+  it("is told that only submit_plan is available now, and can still deliver the plan after repeating the earlier tool", async () => {
+    const rootPath = await preparedRoot();
+    const conversationId = randomUUID();
+    const understood: Seen[] = [];
+    await run([step(understood, () => toolUse("submit_understanding", { assessment: READY }))], invocation("Understand the request.", { conversationId, workflowMode: "UNDERSTAND", planFormat: undefined }), undefined, {}, rootPath);
+    expect(understood[0]!.toolNames).toContain("submit_understanding");
+
+    const planning: Seen[] = [];
+    const { uploaded } = await run([
+      // The model repeats what its history shows.
+      step(planning, () => toolUse("submit_understanding", { assessment: READY })),
+      step(planning, () => toolUse("submit_plan", PLAN)),
+    ], invocation(PROMPT, { conversationId }), undefined, {}, rootPath);
+    expect(planning[0]!.toolNames).toContain("submit_plan");
+    expect(planning[0]!.toolNames).not.toContain("submit_understanding");
+    expect(userPrompt(planning[0]!)).toContain(answerToolReopenedNote("submit_plan"));
+    expect(userPrompt(planning[0]!)).not.toContain(ANSWER_TOOL_ABSENT_NOTE);
+    expect(uploaded).toEqual([BLOCK.trim()]);
+  });
+
+  it("does not carry the note into a planning step that starts a conversation", async () => {
+    const fresh: Seen[] = [];
+    await run([step(fresh, () => toolUse("submit_plan", PLAN))], invocation(PROMPT));
+    expect(userPrompt(fresh[0]!)).not.toContain(answerToolReopenedNote("submit_plan"));
   });
 });
 
