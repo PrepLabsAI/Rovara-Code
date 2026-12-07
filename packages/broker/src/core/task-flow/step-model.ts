@@ -53,6 +53,9 @@ function recordedChoice(stage: StageId, step: Extract<StepChoice, { ok: true }>[
   };
 }
 
+/** A refusal as the step ends with it: the sentence, and a retry when the model could not be checked just now (waiting may mend it). */
+const refusedStep = (outcome: Extract<StepChoice, { ok: false }>): Extract<StepModelOutcome, { ok: false }> => ({ ok: false, sentence: outcome.words, ...(outcome.code === "MODEL_STALE" ? { retry: true as const } : {}) });
+
 /**
  * The choice for a step of a task, or undefined when this operation has none to make (it is not a workflow step with a model, a design-review round carries its own models, or the install has no per-step rule):
  * the install's one model then stands, as it always did. An operation that already holds a choice (a repeat delivery) keeps it.
@@ -81,7 +84,7 @@ export async function chooseStepModel(deps: Pick<TaskFlowDeps, "stepModels" | "s
   const change = await taskChangeOf(deps, operation);
   const outcome = await stepModels.choose({ stage, reference, ...(change === undefined ? {} : { change }), ...(retry === undefined ? {} : retry) });
   // No model at all (no key is set up): the step is handed over with no model route, as it always was, and the worker fails with its own reason. Any other refusal says why no model fits this step.
-  if (!outcome.ok) return outcome.code === "NO_MODEL" ? undefined : { ok: false, sentence: outcome.words, ...(outcome.code === "MODEL_STALE" ? { retry: true as const } : {}) };
+  if (!outcome.ok) return outcome.code === "NO_MODEL" ? undefined : refusedStep(outcome);
   const choice = recordedChoice(stage, outcome.step);
   return { ok: true, choice, selection: selectionOf(choice), fresh: true };
 }

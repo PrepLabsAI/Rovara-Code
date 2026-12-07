@@ -309,7 +309,7 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
   // The model of this step (the install's per-step rule), before any machine is started for it: a step no model can serve ends here, with the reason in words, and costs nothing.
   const stepModel = await chooseStepModel(deps, operation);
   // A model that could not be checked just now (a person's change the broker has not checked lately) is tried again, a bounded number of times; any other refusal ends the step.
-  if (stepModel?.ok === false) return stepModel.retry === true && receiveCount < DISPATCH_ATTEMPTS_MAX ? retryLater() : endAndAck("FAILED", stepModel.sentence);
+  if (stepModel?.ok === false) return stepModelRefused(stepModel, receiveCount, { retryLater, endAndAck });
 
   // A deployed install's per-run stop (money-stop.ts): a model run is not handed to a worker when its task or the company's day is at its cap; it ends with the fixed reason.
   const stopped = await runStartGate(deps, queue, message, operation, workspace, { retryLater, endAndAck });
@@ -869,4 +869,9 @@ async function dispatchStanding(deps: TaskFlowDeps, operation: OperationRecord, 
     }
   }
   return standing === undefined ? {} : { standing };
+}
+
+/** What a refused step model does: wait and try again while the tries last (a model that could not be checked just now), else end the step with the sentence. */
+function stepModelRefused(refused: Extract<StepModelOutcome, { ok: false }>, receiveCount: number, moves: { retryLater: () => Promise<Outcome>; endAndAck: (status: "FAILED", error: string) => Promise<Outcome> }): Promise<Outcome> {
+  return refused.retry === true && receiveCount < DISPATCH_ATTEMPTS_MAX ? moves.retryLater() : moves.endAndAck("FAILED", refused.sentence);
 }
