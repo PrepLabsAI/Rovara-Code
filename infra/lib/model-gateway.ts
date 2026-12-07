@@ -146,6 +146,9 @@ export const ROVARA_AI_US_CONVERSE_MODELS = [
   "us.moonshotai.kimi-k3=us.moonshotai.kimi-k3",
   "us.moonshotai.kimi-k3.1=us.moonshotai.kimi-k3.1",
   "us.amazon.ergo-1.0=us.amazon.ergo-1.0",
+  "us.openai.gpt-6.1-terra=us.openai.gpt-6.1-terra",
+  "us.openai.gpt-6.2-sol=us.openai.gpt-6.2-sol",
+  "us.openai.gpt-6-luna=us.openai.gpt-6-luna",
   // deepseek.v3.2 stays unlisted: in the real two-turn call (2026-11-16) turn 1 ended end_turn with no tool call and no thinking.
 ].join(",");
 export const ROVARA_AI_PROFILE_REGIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({ us: ["us-east-1", "us-east-2", "us-west-2"] });
