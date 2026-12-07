@@ -85,13 +85,13 @@ describe("every Code-side reader of the gateway signs a pinned company's list", 
       return quoteBody(String(url)) ?? Response.json({ model: "claude-haiku-5-5", content: [{ type: "text", text: "ok" }] });
     }) as unknown as typeof fetch;
     const call = { purpose: "reflect" as const, system: "rules", user: "data", maxOutputTokens: 400, workspaceId: COMPANY as never, project: "payments", budgetUsd: 0.15 };
-    const port = hostedLessonsLearning({ ...ENV, ROVARA_CORE_LEARNING_MODEL: "claude-haiku-5-5" }, tokens(), { fetch: fetchImpl, now: () => NOW, timeoutMs: 500 })(COMPANY as never)!;
+    const port = hostedLessonsLearning({ ...ENV, ROVARA_CORE_LEARNING_MODEL: "claude-haiku-5-5" }, tokens(), { fetch: fetchImpl, now: () => NOW, timeoutMs: 500 })(COMPANY)!;
     await port.model.complete(call);
     const quote = seen.find((s) => s.url.includes("/rate-quote"))!;
     const learning = seen.find((s) => s.url.includes("/v1/learning/"))!;
     expect(claimsOf(quote.headers.authorization).srcs).toEqual(PIN);
     expect(claimsOf(learning.headers["x-api-key"]).srcs).toEqual(PIN);
-    const failing = hostedLessonsLearning({ ...ENV, ROVARA_CORE_LEARNING_MODEL: "claude-haiku-5-5" }, withSourcePin(() => ({ signer: w.signer, issuer: v.iss }), async () => { throw new Error("policy unreadable"); }), { fetch: fetchImpl, now: () => NOW, timeoutMs: 500 })(COMPANY as never)!;
+    const failing = hostedLessonsLearning({ ...ENV, ROVARA_CORE_LEARNING_MODEL: "claude-haiku-5-5" }, withSourcePin(() => ({ signer: w.signer, issuer: v.iss }), async () => { throw new Error("policy unreadable"); }), { fetch: fetchImpl, now: () => NOW, timeoutMs: 500 })(COMPANY)!;
     const before = seen.length;
     await expect(failing.model.complete(call)).rejects.toThrow();
     expect(seen.slice(before).filter((s) => s.url.includes("/v1/learning/"))).toEqual([]);
@@ -104,13 +104,13 @@ describe("every Code-side reader of the gateway signs a pinned company's list", 
       return signedRunPriceResponse(String(url), [COMPANY], ["claude-sonnet-5-5"], NOW, GATEWAY) ?? Response.json({ model: "claude-sonnet-5-5", content: [{ type: "text", text: "hi" }], usage: { input_tokens: 5, output_tokens: 2 } });
     }) as unknown as typeof fetch;
     const factory = hostedAnswersModel(ENV, tokens(), fetchImpl)!;
-    const session = await factory(COMPANY as never)!.open({ companyId: COMPANY as never, project: "alpha", personId: "ada", answerId: `a${"1".repeat(31)}`, ceilingCents: 15 });
+    const session = await factory(COMPANY)!.open({ companyId: COMPANY, project: "alpha", personId: "ada", answerId: `a${"1".repeat(31)}`, ceilingCents: 15 });
     await session.complete({ system: "rules", transcript: "q", maxOutputTokens: 100, signal: new AbortController().signal, remainingCents: 15 });
     expect(claimsOf(seen.find((s) => s.url.includes("/rate-quote"))!.headers.authorization).srcs).toEqual(PIN);
     expect(claimsOf(seen.find((s) => s.url.includes("/v1/answers/"))!.headers["x-api-key"]).srcs).toEqual(PIN);
     // A gateway built with a pin reader that cannot read it makes no call at all.
     const refused = createHttpAnswersGateway({ gatewayUrl: GATEWAY, issuer: v.iss, signer: w.signer, model: "claude-sonnet-5-5", fetch: fetchImpl, now: () => NOW, runPrice: async (id, model) => ({ ...runPriceFor(model, NOW), companyId: id }), sourcePin: async () => { throw new Error("policy unreadable"); } });
-    const { reservationId } = await refused.reserve({ companyId: COMPANY as never, project: "alpha", personId: "ada", idempotencyKey: `answer:a${"2".repeat(31)}`, ceilingCents: 15 });
+    const { reservationId } = await refused.reserve({ companyId: COMPANY, project: "alpha", personId: "ada", idempotencyKey: `answer:a${"2".repeat(31)}`, ceilingCents: 15 });
     const before = seen.length;
     await expect(refused.call({ reservationId, system: "rules", transcript: "q", maxOutputTokens: 100, signal: new AbortController().signal, remainingCents: 15 })).rejects.toThrow();
     expect(seen).toHaveLength(before);
@@ -120,7 +120,7 @@ describe("every Code-side reader of the gateway signs a pinned company's list", 
     const seen: string[] = [];
     const answer = await askSlackModelAccessForIdentity({
       companyMode: true, companyOf: async () => SLACK_COMPANY, env: { ...ENV, ROVARA_CORE_ANSWERS_MODEL: "claude-haiku-5-5" }, taskTokens: tokens(), now: () => NOW,
-      fetch: (async (url: unknown, init?: RequestInit) => { seen.push(String((init?.headers as Record<string, string>)?.authorization ?? "")); return signedRunPriceResponse(String(url), [SLACK_COMPANY], ["claude-haiku-5-5"], NOW, GATEWAY) ?? Response.json({}); }) as typeof fetch,
+      fetch: (async (url: unknown, init?: RequestInit) => { seen.push(String((init?.headers as Record<string, string>)?.authorization ?? "")); return signedRunPriceResponse(String(url), [SLACK_COMPANY], ["claude-haiku-5-5"], NOW, GATEWAY) ?? Response.json({}); }),
     }, { slack: { thread: { teamId: "T0AAAAAAAAA", channelId: "C0123456789", threadTs: "1695500000.000001" }, binding: { projectName: "payments" } as never } });
     expect(answer.status).toBe("gateway");
     if (answer.status !== "gateway") return;
@@ -137,7 +137,7 @@ describe("every Code-side reader of the gateway signs a pinned company's list", 
     vi.stubGlobal("fetch", fetchImpl);
     try { await previewRateReaderFromEnvironment(ENV, tokens())!(COMPANY, "claude-haiku-5-5"); } finally { vi.unstubAllGlobals(); }
     expect(seen.length).toBe(2);
-    for (const line of seen) expect(claimsOf(line.split(" ")[1]).srcs).toEqual(PIN);
+    for (const line of seen) expect(claimsOf(line.slice(line.indexOf(" ") + 1)).srcs).toEqual(PIN);
     // The next-call bound (the dispatcher's reader) is built over the same quote reader: its tokens type carries the pin.
     expect(nextCallReaderFromEnvironment(ENV, tokens(), new MemoryDocumentStore(), () => new Date(NOW))).toBeTypeOf("function");
   });

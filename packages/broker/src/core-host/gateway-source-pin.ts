@@ -60,6 +60,8 @@ export function hostedSourcePin(options: HostedSourcePinOptions): SourcePinReade
  * The install's task-token signer and issuer with the pin reader attached, so everything built from them (task tokens, the answers and Slack chat tokens, learning, the offered lists, the rate quotes, the model test)
  * signs the company's allowed sources. Without a reader (no gateway configured) the tokens are returned as they are. Every Code-side reader of the gateway takes its tokens through this, never from `taskTokensFromEnvironment` alone.
  */
+export function withSourcePin<T extends { signer: unknown; issuer: string }>(tokens: () => T | undefined, sourcePin: SourcePinReader | undefined): () => (T & { sourcePin?: SourcePinReader | undefined }) | undefined;
+export function withSourcePin<T extends { signer: unknown; issuer: string }>(tokens: (() => T | undefined) | undefined, sourcePin: SourcePinReader | undefined): (() => (T & { sourcePin?: SourcePinReader | undefined }) | undefined) | undefined;
 export function withSourcePin<T extends { signer: unknown; issuer: string }>(tokens: (() => T | undefined) | undefined, sourcePin: SourcePinReader | undefined): (() => (T & { sourcePin?: SourcePinReader | undefined }) | undefined) | undefined {
   if (tokens === undefined) return undefined;
   return () => { const base = tokens(); return base === undefined || sourcePin === undefined ? base : { ...base, sourcePin }; };
