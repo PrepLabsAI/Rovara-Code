@@ -3,7 +3,7 @@
 // push login and the result must be asked for with it and no other.
 import { describe, expect, it, vi } from "vitest";
 import { IMPLICIT_COMPANY_ID, PREPARE_SAVED_ENV_BUILD_FEATURE, type SavedEnvBuildResult, type WorkerInvocation } from "@agentx/contracts";
-import { runDispatchOnce } from "../../packages/broker/src/core/task-flow/dispatch.js";
+import { DISPATCH_ATTEMPTS_MAX, runDispatchOnce } from "../../packages/broker/src/core/task-flow/dispatch.js";
 import { savedEnvBuildFields } from "../../packages/broker/src/core/task-flow/saved-env-lease-step.js";
 import type { OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import type { SavedEnvDispatchLease } from "../../packages/broker/src/core/test-env/saved-env-dispatch-lease.js";
@@ -242,7 +242,7 @@ describe("a build whose lease cannot be handed over is not dispatched", () => {
 
   it("a registry that stays unreadable before anything starts is retried only as often as a delivery may be, then the operation ends in plain words, with no machine ever started", async () => {
     const { w, workspaceId, operationId, job } = await queuedBuild({ seam: (real) => ({ ...real, check: async () => { throw new Error("registry down"); } }) });
-    for (let attempt = 0; attempt < 30; attempt += 1) { await w.h.flow.relayOnce(); await runDispatchOnce(w.h.deps, { maxMessages: 10 }); w.h.clock.advance(61); }
+    for (let attempt = 0; attempt < DISPATCH_ATTEMPTS_MAX + 10; attempt += 1) { await w.h.flow.relayOnce(); await runDispatchOnce(w.h.deps, { maxMessages: 10 }); w.h.clock.advance(61); }
     const operation = (await w.h.store.get(operationKey(COMPANY, workspaceId, operationId)))!;
     expect(textOf(operation, "status")).toBe("FAILED");
     expect(textOf(operation, "error")).toMatch(/could not be read after several tries/u);
