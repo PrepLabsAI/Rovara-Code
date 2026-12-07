@@ -520,7 +520,7 @@ export const handler = withCoreDispatch(workflowHandler, {
           const tokens = settings === undefined ? undefined : taskTokensFromEnvironment(env, new KMSClient(awsClientConfiguration));
           return settings === undefined || tokens === undefined ? undefined : endpointHostsReader({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer }, companyId);
         },
-        log: (entry) => { process.stderr.write(`${JSON.stringify({ component: "dispatcher", ...entry })}\n`); }, // one JSON line on stderr, as logDispatchFailure's fallback (fixed fields only)
+        log: dispatcherLogLine, // one JSON line on stderr, as logDispatchFailure's fallback (fixed fields only)
       }).host;
     }).catch((error: unknown) => {
       // Not kept: the next core batch tries again.
@@ -535,11 +535,18 @@ export const handler = withCoreDispatch(workflowHandler, {
  * SOURCE-PIN: the dispatcher's next-call bound reads the gateway's rate quote, which prices only the sources the company's "Use AI from" choice allows, so it signs the same list as the broker's readers (one reader per process, so its
  * memory of the gateway's answer holds; it reads the company's policy row through the store this dispatch was given). A pin that cannot be read refuses the quote: the bound is then unknown and the check does not run (the post-booking stop stands).
  */
+/**
+ * The one stderr sink the core host and the source-pin reader share (one JSON line, component "dispatcher"). The source-pin reader's lines carry only fixed words: event (source_pin_refused / source_pin_gateway_unconfirmed),
+ * the company id it read (a validated org id, the company's own) and a fixed reason (gateway_not_confirmed / gateway_unconfirmed / last_yes_kept); no email, secret, token or foreign id.
+ */
+function dispatcherLogLine(entry: Record<string, unknown>): void {
+  process.stderr.write(`${JSON.stringify({ component: "dispatcher", ...entry })}\n`);
+}
 let dispatcherPinStore: DocumentStore | undefined;
 let dispatcherSourcePin: ReturnType<typeof hostedSourcePinFromEnvironment>;
 function dispatcherPinnedTokens(env: NodeJS.ProcessEnv, store: DocumentStore) {
   dispatcherPinStore = store;
-  dispatcherSourcePin ??= hostedSourcePinFromEnvironment(env, { store: async () => dispatcherPinStore!, log: (entry) => { process.stderr.write(`${JSON.stringify({ component: "dispatcher", ...entry })}\n`); } });
+  dispatcherSourcePin ??= hostedSourcePinFromEnvironment(env, { store: async () => dispatcherPinStore!, log: dispatcherLogLine });
   return withSourcePin(() => taskTokensFromEnvironment(env, kms), dispatcherSourcePin);
 }
 
