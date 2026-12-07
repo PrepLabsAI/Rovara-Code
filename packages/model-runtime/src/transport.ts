@@ -39,7 +39,10 @@ export function requestCompat(provider: KeyedModelProvider, compat: unknown) {
  * With the flag off Pi sends the ordinary form: adaptive thinking with `output_config.effort` set to the step's level. A direct Anthropic key (requestCompat alone) is not behind that guard and is unchanged.
  */
 export function gatewayAnthropicCompat(compat: unknown) {
-  return { ...requestCompat("anthropic", compat), supportsMidConvoEffort: false };
+  // Pi sends no temperature to a model that manages effort per turn (anthropic-messages.js buildParams: `supportsMidConvoEffort !== true`), and a Fable row does not say supportsTemperature:false
+  // (its thinking cannot be turned off, so a temperature beside it can be refused). Turning the flag off must not start sending one (the action classifier asks for temperature 0).
+  const managedEffort = (compat as { supportsMidConvoEffort?: unknown } | undefined)?.supportsMidConvoEffort === true;
+  return { ...requestCompat("anthropic", compat), supportsMidConvoEffort: false, ...(managedEffort ? { supportsTemperature: false } : {}) };
 }
 
 

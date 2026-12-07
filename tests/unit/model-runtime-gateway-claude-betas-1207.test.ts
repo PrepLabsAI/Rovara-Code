@@ -107,6 +107,20 @@ describe("the effort a step asks for still reaches the request, in its ordinary 
   }
 });
 
+describe("temperature (the action classifier asks for 0)", () => {
+  for (const name of ANTHROPIC_ROWS) {
+    it(`${name}: a temperature asked for is not sent, as when Pi managed its effort`, async () => {
+      const route: InvocationModelRoute = { alias: name, api: "anthropic-messages", catalog: name };
+      const calls: Sent[] = [];
+      const transport = vi.fn(async (_input: unknown, init?: RequestInit) => { calls.push({ headers: {}, body: JSON.parse(init?.body as string) as Record<string, unknown> }); return sse(name); }) as unknown as typeof fetch;
+      const runtime = await createConfiguredModelRuntime({ provider: "anthropic", modelId: name }, { fetch: transport, onUsage: () => undefined, proxy: { baseUrl: "https://gateway.example", apiKey: "task-key", route } });
+      const message = await runtime.completeSimple(runtime.getModel("rovara-route", name)!, fresh, { temperature: 0 });
+      expect(message.stopReason, message.errorMessage).toBe("stop");
+      expect(calls[0]!.body).not.toHaveProperty("temperature");
+    });
+  }
+});
+
 describe("the compat rules", () => {
   it("a gateway Anthropic route has managed effort off, whatever the catalog row says, and keeps the shared rules of requestCompat", () => {
     for (const row of [undefined, { supportsMidConvoEffort: true, allowedFallbackModels: [{ provider: "anthropic", model: "x", cost: {} }] }, { supportsMidConvoEffort: false }]) {
