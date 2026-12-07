@@ -48,6 +48,30 @@ describe("GET /v1/app/decisions", () => {
   });
 });
 
+describe("C-STOP (G1206-269): a press builds the pressed card alone, and falls back to the whole list when that finds nothing", () => {
+  it("Approve asks the source for the one subject, so no other card is built; a source that ignores the hint still works", async () => {
+    const t = setup();
+    // Listing the cards (the page) asks for all of them.
+    const digest = await t.shown("approve_plan:plan1");
+    expect(t.list.mock.calls.at(-1)?.[2]).toBeUndefined();
+    t.list.mockClear();
+    expect((await t.approve("approve_plan:plan1", 1, {}, digest))?.statusCode).toBe(200);
+    // Every read of the press names the subject: the source may skip the other cards.
+    expect(t.list.mock.calls.length).toBeGreaterThan(0);
+    for (const call of t.list.mock.calls) expect(call[2]).toEqual({ subjectId: "plan1" });
+    expect(t.performer.approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("a source that answers the one-subject read with nothing is asked again for everything, so a card that listed before is never refused by the shortcut", async () => {
+    const t = setup();
+    const digest = await t.shown("approve_plan:plan1");
+    t.list.mockImplementation(async (caller, _later, only) => (caller.developerId !== "dev1" || only !== undefined ? [] : t.state.items));
+    t.list.mockClear();
+    expect((await t.approve("approve_plan:plan1", 2, {}, digest))?.statusCode).toBe(200);
+    expect(t.list.mock.calls.map((call) => call[2])).toEqual([{ subjectId: "plan1" }, undefined]);
+  });
+});
+
 describe("GET /v1/app/decisions: kinds added later (?also=)", () => {
   const askItem = (): DecisionItem => ({ ...base("ask1", { openPath: "/app/projects/payments?tab=environment" }), kind: "setup_ask", need: "secret", repo: "api", name: "STRIPE_TEST_KEY" });
   const kindsOf = async (t: ReturnType<typeof setup>, query = "") => DecisionCardsViewSchema.parse((await t.call(ME, "GET", "/v1/app/decisions", undefined, query))?.body).cards.map((card) => card.kind);

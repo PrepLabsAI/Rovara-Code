@@ -19,6 +19,12 @@ export const GENERIC_FAILURE_TEXT = "something went wrong on Rovara's side. Plea
  */
 export const BROKER_UNEXPECTED_ERROR_TEXT = "Rovara could not handle this request; check it and try again, or ask an admin to check the broker logs";
 
+/** The broker's refusal of a request that names no company (company-layout.ts NO_COMPANY_REFUSED), by the words that say so. */
+const NO_COMPANY_MARKER = /names no company/iu;
+
+/** What a Slack member is told instead of that refusal. Kept in step with the start refusal's words (workflowStartFailureNotice, FORBIDDEN). */
+export const NO_PROJECT_TEXT = "This channel isn't connected to a Rovara project you can use. Ask a Rovara admin to check the channel.";
+
 /** The control plane's answers that a retry cannot change: it said no, or the thing asked about is not there. */
 const PERMANENT_CODES: ReadonlySet<string> = new Set(["FORBIDDEN", "CONFIG_INVALID", "NOT_FOUND"]);
 
@@ -46,6 +52,10 @@ export function leftForRedelivery(error: unknown, finalAttempt: boolean): boolea
 export function abandonmentReport(error: unknown): { event: "request.refused" | "request.abandoned"; fields: Record<string, unknown>; text: string } {
   const refused = isPermanentRefusal(error);
   const own = error instanceof ServiceRequestError ? (refused ? error.detail : undefined) ?? error.message : GENERIC_FAILURE_TEXT;
+  // The broker's own words for a request that reached it with no company ("This request names no company ...") mean nothing to a Slack member: say what to do instead.
+  if (error instanceof ServiceRequestError && (NO_COMPANY_MARKER.test(own) || NO_COMPANY_MARKER.test(error.message))) {
+    return { event: "request.refused", fields: errorFields(error), text: NO_PROJECT_TEXT };
+  }
   return {
     event: refused ? "request.refused" : "request.abandoned",
     fields: refused ? errorFields(error) : { errorName: error instanceof Error ? error.name : "unknown" },

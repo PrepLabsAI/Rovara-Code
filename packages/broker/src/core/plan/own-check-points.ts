@@ -1,21 +1,22 @@
-// The plan check's last word on Rovara's own checks (G1205 B2, G1206). The second model points at a proposed check ("Check <label>: ...") after the planner's one revision. A remark is an opinion, never a reason to drop a check
-// that works (beta 2026-12-06: a critic's "no build check" removed the one real test check and the task then ran with nothing but a text match). So a blocking point about a proposed check becomes a plain note that keeps the
-// critic's words, and the check stays selected. A check is left out only when its own dry run says it is broken (the command could not run on the unchanged code, which the worker tells apart from an environment that cannot run
-// it: only built-in file checks, grep, test and awk are tried at all) or when lint flagged it (both are dropped where the plan is stored, `core/plan/process.ts`); `brokenIds` is the same dry-run fact read again here, and only a check in it
-// is left out and said so, in words that give that reason ("it could not run on the unchanged code").
-import { PLAN_CRITIC_REVISIONS_MAX, type PlanCritique, type WorkflowSnapshot } from "@agentx/contracts";
+// The plan check's last word on Rovara's own checks (G1205 B2, G1206, FABLE-FIX-DESIGN-1207 2.7 and D3). The second model points at a proposed check by its id (`checkId`) after the planner's one revision. A remark is an opinion,
+// never a reason to drop a check that works (beta 2026-12-06: a critic's "no build check" removed the one real test check and the task then ran with nothing but a text match). So a blocking point about a proposed check
+// becomes a plain note that keeps the critic's words, and the check stays selected. It is also FLAGGED (`doubtedChecksOf`): the check runs, the doubt is shown on every surface, and the check does not count as proof unless a person
+// trusts it at approval. A check is left out only when its own dry run says it is broken (the command could not run on the unchanged code, which the worker tells apart from an environment that cannot run
+// it: only built-in file checks, grep, test and awk are tried at all) or when lint flagged it (both are dropped where the plan is stored, `core/plan/process.ts`); `brokenIds` is the same dry-run fact read again here, and only a check
+// in it is left out and said so, in words that give that reason ("it could not run on the unchanged code").
+import { PLAN_CRITIC_REVISIONS_MAX, redactText, type PlanCritique, type WorkflowDoubtedCheck, type WorkflowSnapshot } from "@agentx/contracts";
 import { droppedCheckSentence } from "../../developer/plan-self-check.js";
 
 type Point = PlanCritique["points"][number];
 
 const CHECK_NAMED = /^Check\s+"?([^:"]{1,80}?)"?\s*:/u;
+const sameWords = (text: string): string => text.replace(/\s+/gu, " ").trim().toLowerCase();
 
-/** The proposed check a point names by its label (`Check <label>:`), compared without case or spacing. */
+/** The proposed check a point names: by its id (`checkId`), else by the label the point begins with (`Check <label>:`, as older critiques wrote it). None for a point that names no check or one the plan does not have. */
 function namedCheck(point: Point, proposed: ReadonlyArray<{ id: string; label: string }>): { id: string; label: string } | undefined {
+  if (point.checkId !== undefined) return proposed.find((check) => check.id === point.checkId);
   const label = CHECK_NAMED.exec(point.text)?.[1];
-  if (label === undefined) return undefined;
-  const key = (text: string): string => text.replace(/\s+/gu, " ").trim().toLowerCase();
-  return proposed.find((check) => key(check.label) === key(label));
+  return label === undefined ? undefined : proposed.find((check) => sameWords(check.label) === sameWords(label));
 }
 
 /**
@@ -49,4 +50,31 @@ export function ownCheckOutcome(workflow: WorkflowSnapshot, settled: { points: r
 /** The workflow with only the kept proposed checks selected (unchanged when none was dropped). */
 export function withKeptChecks(workflow: WorkflowSnapshot, selectedProposedIds: string[] | undefined): WorkflowSnapshot {
   return selectedProposedIds === undefined || workflow.checkPolicy === undefined ? workflow : { ...workflow, checkPolicy: { ...workflow.checkPolicy, selectedProposedIds } };
+}
+
+const oneLineCut = (value: string, max: number): string => { const flat = Array.from(redactText(value).replace(/\s+/gu, " ").trim()); return flat.length <= max ? flat.join("") : `${flat.slice(0, max - 1).join("")}…`; };
+
+/**
+ * The proposed checks the plan check doubted: each has a BLOCKING point that names it (`checkId`), whatever the checking model's rating (a doubt about a check is information, not a block), except a check whose dry run was broken
+ * (that one is left out). The first point about a check is its doubt. These checks run; they do not count as proof unless a person trusts them at approval.
+ */
+export function doubtedChecksOf(workflow: WorkflowSnapshot, points: readonly Point[], brokenIds: ReadonlySet<string> = new Set()): WorkflowDoubtedCheck[] {
+  const proposed = workflow.checkPolicy?.proposed ?? [];
+  const found = new Map<string, WorkflowDoubtedCheck>();
+  for (const point of points) {
+    const check = point.severity === "blocking" ? namedCheck(point, proposed) : undefined;
+    if (check === undefined || brokenIds.has(check.id) || found.has(check.id)) continue;
+    const text = oneLineCut(point.text, 500);
+    if (text === "") continue;
+    found.set(check.id, { checkId: check.id, label: oneLineCut(check.label, 80) || check.id, text, ...(point.claimId === undefined ? {} : { claimId: point.claimId }) });
+  }
+  return [...found.values()].slice(0, 8);
+}
+
+/** The workflow with the doubted checks recorded in its check policy (the field is left out when there are none). A task with no check policy has no checks to doubt. */
+export function withDoubtedChecks(workflow: WorkflowSnapshot, doubted: readonly WorkflowDoubtedCheck[]): WorkflowSnapshot {
+  if (workflow.checkPolicy === undefined) return workflow;
+  const { doubted: _old, trustedDoubtedIds: _trusted, ...policy } = workflow.checkPolicy;
+  void _old; void _trusted;
+  return { ...workflow, checkPolicy: { ...policy, ...(doubted.length === 0 ? {} : { doubted: [...doubted] }) } };
 }

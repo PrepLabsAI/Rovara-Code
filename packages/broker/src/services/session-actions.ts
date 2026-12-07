@@ -1,5 +1,7 @@
 import type { OrgId, SessionId } from "@agentx/contracts";
 import { cancelTask, retryBlockedStep, revisePlanWithLiveMessage, type TaskFlowDeps } from "../core/index.js";
+import { readTask } from "../core/task-flow/reads.js";
+import { refuseRetryWhilePausedAtLimit } from "../core/task-flow/owner-round.js";
 
 export type SessionActionsServiceOptions = TaskFlowDeps;
 
@@ -11,7 +13,11 @@ export type SessionActionsServiceOptions = TaskFlowDeps;
  */
 export function createSessionActionsService(deps: SessionActionsServiceOptions) {
   return {
-    retryBlockedStep: (taskId: string, expectedRevision?: number) => retryBlockedStep(deps, taskId, expectedRevision),
+    // A task paused at its limit is not retried: the same words as the task page and the session retry (nothing to run again until Keep going).
+    retryBlockedStep: async (taskId: string, expectedRevision?: number) => {
+      refuseRetryWhilePausedAtLimit((await readTask(deps, taskId))?.workflow);
+      return retryBlockedStep(deps, taskId, expectedRevision);
+    },
     cancelTask: (taskId: string) => cancelTask(deps, taskId),
     revisePlanWithLiveMessage: (orgId: OrgId, sessionId: SessionId, input: Parameters<typeof revisePlanWithLiveMessage>[3], value: unknown) => revisePlanWithLiveMessage(deps, orgId, sessionId, input, value),
   };

@@ -1,6 +1,6 @@
 // The shared log's plan summary: the card's summary lines and the decision gate's risk tier, without private cost figures.
 // Read at the moment the plan waits for review, for the revision that waits.
-import { type DocumentStore, type OrgId, type WorkflowArtifact, type WorkflowSnapshot } from "@agentx/contracts";
+import { TASK_LOG_PLAN_LINES_MAX, TASK_LOG_PLAN_LINE_MAX, untrustedDoubtedCheckIds, type DocumentStore, type OrgId, type WorkflowArtifact, type WorkflowCheckPolicy, type WorkflowSnapshot } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "../build-step/plan-input.js";
 import { documentSummary } from "../decisions/plan-summary.js";
@@ -14,6 +14,21 @@ export interface PlanSummarySourceDeps {
   store: Pick<DocumentStore, "get">;
   artifacts: ArtifactReader | undefined;
   gate: Pick<DecisionGate, "requirement">;
+}
+
+/**
+ * D3: a ticket (Linear) cannot decide an approval, so what it shows is what a person needs to know before they go to the Rovara page: the plan check doubted some checks, they run, and they count as proof only if the person
+ * trusts them there. One line, put last (it replaces the last summary line when the summary is full).
+ */
+export function withDoubtedLine(lines: readonly string[], policy: Pick<WorkflowCheckPolicy, "doubted" | "trustedDoubtedIds"> | undefined): string[] {
+  const open = new Set(untrustedDoubtedCheckIds(policy));
+  const labels = (policy?.doubted ?? []).filter((entry) => open.has(entry.checkId)).map((entry) => entry.label.replace(/\s+/gu, " ").trim());
+  if (labels.length === 0) return [...lines];
+  const first = labels[0]!.length > 60 ? `${labels[0]!.slice(0, 59)}…` : labels[0]!;
+  const sentence = labels.length === 1
+    ? `The plan check doubted the check "${first}". It runs, but counts as proof only if you trust it when you approve on the Rovara page.`
+    : `The plan check doubted ${String(labels.length)} checks, such as "${first}". They run, but count as proof only if you trust them when you approve on the Rovara page.`;
+  return [...lines.slice(0, TASK_LOG_PLAN_LINES_MAX - 1), Array.from(sentence).slice(0, TASK_LOG_PLAN_LINE_MAX).join("")];
 }
 
 /** The summary of the plan this company's task waits on, or undefined when it does not wait on one, the document cannot be read or says nothing usable. */
@@ -31,7 +46,7 @@ export function planSummarySourceOf(deps: PlanSummarySourceDeps): (orgId: OrgId,
     if (summary === undefined) return undefined;
     const found = await deps.gate.requirement(orgId, WORKFLOW_DOCUMENT_KIND, taskId);
     return {
-      revision: workflow.revision, needed: summary.needed, lines: summary.lines, risk: found?.risk ?? "high",
+      revision: workflow.revision, needed: summary.needed, lines: withDoubtedLine(summary.lines, workflow.checkPolicy), risk: found?.risk ?? "high",
     };
   };
 }

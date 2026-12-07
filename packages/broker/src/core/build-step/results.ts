@@ -31,8 +31,10 @@ import { blockTaskWorkflow, commitWorkflow, runDispatchRow } from "../task-flow/
 import { iso, log } from "../task-flow/support.js";
 import { approvedCodingPlan } from "./plan-input.js";
 import { DETECTED_CHECK_ID, recordDetectedChecks } from "./detected-checks.js";
-import { excusableProposedIds, regressedCheckLabels, reviewOnlyMarks, verificationResultsOf } from "./check-results.js";
+import { excusableProposedIds, regressedCheckLabels, reviewOnlyMarks, verificationResultsOf, withDisputedChecks } from "./check-results.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
+import { withBuildOutsidePlanNote } from "./tier-checks.js";
+import { reportedDiffRead } from "./changed-files.js";
 import { isNonCandidateRound, verifyWorkflowE2EEvidence } from "../e2e/verification.js";
 import type { E2EVerificationDiagnostic } from "../e2e/authority.js";
 import { SOURCE_TOO_LARGE_BLOCK_REASON, SOURCE_TOO_LARGE_CODE, readCandidateSourceExport, type CandidateSourceRef } from "../e2e/uploads.js";
@@ -201,7 +203,9 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
 
   const checks = CheckReportSchema.safeParse(reported["checks"]);
   // A build that ran the test commands Rovara detected (it was sent them because no check was selected and the builder's own were not replayable) records them as checks of the task before anything reads the report (detected-checks.ts).
-  const policied = recordDetectedChecks(mode, workflow, operation, checks);
+  const detected = recordDetectedChecks(mode, workflow, operation, checks);
+  // 2.5: the checks the coder says are themselves wrong (its own words, fixed ids only); a CHECKS rerun keeps what the last coding run said.
+  const policied = withDisputedChecks(detected, reported["disputedChecks"], mode);
   // The record that is blocked while the checks are recorded: recording a verification starts from a blocked VERIFY.
   const verifying = { ...blockWorkflow(policied, "candidate checks are being recorded", now), stage: "VERIFY" as const };
   let failure: string = WORKFLOW_BLOCK_REASONS.checksUnconfirmed;
@@ -353,6 +357,8 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     testChanges = testJudged?.record;
     if (testJudged?.turn === true) { failure = WORKFLOW_BLOCK_REASONS.unplannedTestChanges; throw new Error("the change touches existing tests the plan did not name"); }
     next = withTestChanges(next, testChanges);
+    // The code files this build changed that the plan did not name: a note for the reviewers and the pull request description, known before any pull request exists (the later tier read keeps it up to date). Never blocks.
+    next = await withBuildOutsidePlanNote(deps, task, next, await reportedDiffRead(deps, task.workspaceId).catch(() => undefined));
   } catch (error) {
     log(deps, { event: "build_step.verification_blocked", taskId: task.taskId, operationId: operation.id, errorName: error instanceof Error ? error.name : "unknown", reason: failure, ...(detail === undefined ? {} : { detail }) });
     if (failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing && workflow.fixSource === "ci") {

@@ -456,12 +456,20 @@ describe("Slack request processing", () => {
     expect(final.finished).toHaveLength(1);
   });
 
-  it("tells the member at once, on the first delivery, when the control plane refuses for good (FORBIDDEN), and does not retry", async () => {
+  it("never posts the broker's no-company refusal to a member: the thread is told the channel is not connected (live beta 2026-12-07)", async () => {
     const refusal = new ServiceRequestError("thread workspace request failed: FORBIDDEN This request names no company.", 403, "FORBIDDEN", "This request names no company.");
+    const first = processorHarness({ ensureError: refusal });
+    await processSlackRequest(slackMessage(), first.dependencies, { finalAttempt: false });
+    expect(first.posts).toEqual(["Rovara could not process this request: This channel isn't connected to a Rovara project you can use. Ask a Rovara admin to check the channel."]);
+    expect(first.finished).toHaveLength(1);
+  });
+
+  it("tells the member at once, on the first delivery, when the control plane refuses for good (FORBIDDEN), and does not retry", async () => {
+    const refusal = new ServiceRequestError("thread workspace request failed: FORBIDDEN You are not a member of this project.", 403, "FORBIDDEN", "You are not a member of this project.");
     const first = processorHarness({ ensureError: refusal });
     // Not rejected: the consumer deletes the message, so SQS does not redeliver it.
     await processSlackRequest(slackMessage(), first.dependencies, { finalAttempt: false });
-    expect(first.posts).toEqual(["Rovara could not process this request: This request names no company."]);
+    expect(first.posts).toEqual(["Rovara could not process this request: You are not a member of this project."]);
     expect(first.finished).toHaveLength(1);
   });
 
