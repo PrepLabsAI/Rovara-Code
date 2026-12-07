@@ -28,6 +28,7 @@ import { iso, log } from "../task-flow/support.js";
 import { toDocument } from "../task-flow/records.js";
 import { startChecksRerun, startReview } from "./start.js";
 import { commitAndContinue } from "./results.js";
+import { riskHoldOn } from "./risk-hold-gate.js";
 import { setupOutcomeFacts } from "../prepare/outcome.js";
 
 /** One more automatic round: a coding run, the checks and two reviews. A deliberately high figure; the cap is checked against spend plus this. It is the most a round is ever estimated at: see `fitRoundEstimateUsd`. */
@@ -263,7 +264,9 @@ export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; work
  * person's answer on the Ask card (the row of the block goes with the move); any other block asks the owner in the words of `ask`.
  */
 async function askOrSettle(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, at: string, ask: () => Promise<StepStart>): Promise<StepStart> {
-  if (workflow.stage !== "REVIEW" || reviewEndOf(workflow) === undefined) return await ask();
+  const end = workflow.stage === "REVIEW" ? reviewEndOf(workflow) : undefined;
+  // A risk is held only once every reader of a held workflow is deployed (`riskHoldOn`); until then the owner is asked as before.
+  if (end === undefined || (end.risks.length > 0 && !riskHoldOn(deps))) return await ask();
   const next = settleReviewBlock(workflow, { now: at });
   await commitAndContinue(deps, task, next, at, undefined, [], [resolveRowItem(deps, task.taskId, workflow.revision)]);
   log(deps, { event: "autofix.decided", taskId: task.taskId, revision: workflow.revision, outcome: "SETTLED", held: next.riskHold !== undefined });

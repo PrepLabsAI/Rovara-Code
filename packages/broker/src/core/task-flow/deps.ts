@@ -404,6 +404,11 @@ export interface TaskFlowDeps {
   autofix?: { enabled?: boolean; capUsd?: number; roundEstimateUsd?: number };
   /** DEC 350: fresh company-day dollar room for this fitted automatic round, including its own current-day hold once. A refusal or unreadable result asks the owner. Absent only on installs without a day allowance (laptop). Does not authorize or reserve model calls. */
   autofixDayBudgetHasRoom?: (task: TaskRecord, roundEstimateUsd: number) => Promise<boolean>;
+  /**
+   * Whether Rovara may WRITE a risk hold (`workflow.riskHold`) at the end of a review. Absent: `RISK_HOLD_WRITTEN` (off until every broker and dispatcher runs a build that reads a held workflow and the website draws the risk Ask: an older strict reader refuses a held workflow, so a
+   * rolling deploy must not write one). While off, a review that ends with a risk asks the owner as it did before (the Blocked card).
+   */
+  riskHoldOn?: (() => boolean) | undefined;
   taskSpendUsd?: (taskId: string) => Promise<number | undefined>;
   /**
    * L4-TA6: the cap this task is held to RIGHT NOW, in dollars: the very value the install's own money checks enforce (hosted: `taskCapOf`, the install's task cap lowered to the project's own per-task limit, the figure

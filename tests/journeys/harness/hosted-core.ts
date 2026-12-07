@@ -87,6 +87,8 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
     const project = await flow.projects.latest("payments");
     if (project !== undefined) await seedSavedSetup(flow.store, flow.companyId, project.definition);
   }
+  // The risk hold is written once every reader of a held workflow is deployed (`riskHoldOn`); the journeys run as that fleet does.
+  harness.runtime.flow.deps.riskHoldOn = () => true;
   const maya = as(MAYA);
   // A colleague: a second member of the owner's company, with the project grant but not the task's owner. (The core's fixtures have one person per company; this is the second.)
   const PRIYA: Developer = { developerId: "9".repeat(64), name: "Priya Rao", provider: "slack", sessionId: "s-priya", slackUserId: "U0PRIYA001" };

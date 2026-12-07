@@ -33,8 +33,8 @@ import { hashJson, iso } from "./support.js";
 import { workspaceKeys } from "./workspace-location.js";
 
 export const ANSWER_NOT_YOURS = "Only the task's owner can answer its questions.";
-/** Accepting a risk the review left is the person's own act on the Rovara web page, like accepting any security finding (DEC 236h, `security-accept.ts`): an AI tool, the CLI, Slack or a chat reply may send it back or stop the task, never accept it. */
-export const RISK_ACCEPT_ON_THE_PAGE = "Accepting a risk needs the Rovara web page";
+/** Accepting a risk the review left is a person's own act (owner decision 2026-12-06, Q2): on the Rovara web app, in Slack or in Linear, by the task's owner or a People co-owner. A tool or agent token (the CLI, MCP, any API client) may send it back or stop the task, never accept it: an agent must not accept a risk for a person. */
+export const RISK_ACCEPT_BY_A_PERSON = "Accepting a risk is for a person on the Rovara web app, Slack or Linear, not a tool's token";
 export const ANSWER_REQUEST_REUSED = "this request_id was already used for other answers or another action on this task; use a new request_id";
 export const ANSWERS_BODY_INVALID = "Answers need a request ID (a UUID), the round you were asked (a whole number), and 1 to 3 answers: each names its question (q1 to q3) and picks an option (a to d), says something (1 to 2,000 characters), or both.";
 /** The prefix of an answer's request key. */
@@ -120,8 +120,11 @@ function designMove(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowS
 /** Whether these answers send a held risk back to coding (option b), which starts a round of work. */
 const sendsRiskBack = (asked: OpenAsk, answers: ReadonlyArray<{ optionId?: string | undefined }>): boolean => asked.family === "risk" && answers.some((answer) => answer.optionId === "b");
 
-/** The way an accept reached Rovara, as the pull request's description names it (`finding-accept.ts`): only the web page accepts a risk (`RISK_ACCEPT_ON_THE_PAGE`). */
-const ACCEPT_METHOD: FindingAcceptMethod = "page";
+/** The way an accept reached Rovara, as the pull request's description names it (`finding-accept.ts`): only a person's own surface accepts a risk (`mayAcceptRisk`). */
+const acceptMethodOf = (surface: AnswerSurface): FindingAcceptMethod => (surface === "slack" ? "slack" : surface === "linear" ? "linear" : "page");
+
+/** Whether the caller is a person's own surface: the web app's own sign-in client, or the Slack or Linear adapter (their `client` is set by the host's adapter, never by a request body). Any other client is a tool or an agent. */
+const mayAcceptRisk = (caller: TaskCaller): boolean => caller.webApp === true || caller.client === "slack" || caller.client === "linear";
 
 /** Whether these answers accept a held risk (option a). */
 const acceptsRisk = (asked: OpenAsk, answers: ReadonlyArray<{ optionId?: string | undefined }>): boolean => asked.family === "risk" && answers.some((answer) => answer.optionId === "a");
@@ -138,7 +141,7 @@ function riskMove(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSna
   const answer = { requestId: input.requestId, answerer: { actorId: input.actorId, as: input.as }, ...(typeof only.text === "string" ? { note: only.text } : {}), now: input.at };
   if (choice === "a") {
     const next = acceptRiskHold(task.workflow, answer);
-    const accepted = findingAcceptItem({ taskId: task.taskId, requestId: input.requestId, candidateDigest: task.workflow.candidate!.digest, person: { personId: input.personId, displayName: input.name }, method: ACCEPT_METHOD, fingerprints: asked.findings.map((finding) => finding.fingerprint), at: input.at, now: new Date(input.at) });
+    const accepted = findingAcceptItem({ taskId: task.taskId, requestId: input.requestId, candidateDigest: task.workflow.candidate!.digest, person: { personId: input.personId, displayName: input.name }, method: acceptMethodOf(input.surface), fingerprints: asked.findings.map((finding) => finding.fingerprint), at: input.at, now: new Date(input.at) });
     return { next, row: undefined, items: [accepted], after: async () => { await wakeMergeTrackingForPerson(deps.store, task.taskId, Date.parse(input.at)).catch(() => undefined); } };
   }
   if (choice === "b") {
@@ -164,7 +167,7 @@ function moveOf(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnaps
 const askIdOf = (asked: OpenAsk | undefined): string => (asked === undefined ? "none" : `${asked.family}:${String(asked.round)}`);
 
 /** Why an answer was refused, as a reason code the audit trail keeps (never the person's words). */
-type AnswerRefusal = "not_owner" | "unknown_option" | "stale_round" | "not_web_page";
+type AnswerRefusal = "not_owner" | "unknown_option" | "stale_round" | "tool_token";
 
 /** The one audit fact a refused answer leaves: who, which Ask, why. A replay names the same event id with the same facts (the trail keeps one); a sink that fails does not change the refusal. */
 async function auditRefusal(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord, asked: OpenAsk | undefined, reason: AnswerRefusal): Promise<void> {
@@ -182,11 +185,11 @@ function namesUnknownOption(asked: OpenAsk, answers: TaskAnswersRequest["answers
   });
 }
 
-/** Accepting a risk is the web page's alone: refused with fixed words, one audit fact and nothing written. Any other answer, and every answer to another Ask, passes. */
-async function requireWebPageToAcceptRisk(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord, asked: OpenAsk, answers: TaskAnswersRequest["answers"]): Promise<void> {
-  if (!acceptsRisk(asked, answers) || caller.webApp === true) return;
-  await auditRefusal(deps, caller, task, asked, "not_web_page");
-  throw agentXError("FORBIDDEN", RISK_ACCEPT_ON_THE_PAGE, { reason: "security_accept_on_page", writes: "none" });
+/** A tool or agent token never accepts a risk: refused with fixed words, one audit fact and nothing written. Any other answer, and every answer to another Ask, passes. */
+async function requirePersonToAcceptRisk(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord, asked: OpenAsk, answers: TaskAnswersRequest["answers"]): Promise<void> {
+  if (!acceptsRisk(asked, answers) || mayAcceptRisk(caller)) return;
+  await auditRefusal(deps, caller, task, asked, "tool_token");
+  throw agentXError("FORBIDDEN", RISK_ACCEPT_BY_A_PERSON, { writes: "none" });
 }
 
 /**
@@ -249,7 +252,7 @@ export async function answerTaskOnRequest(deps: TaskFlowDeps, caller: TaskCaller
     throw agentXError("INTENT_NOT_WAITING", INTENT_NOT_WAITING_MESSAGE);
   }
   if (namesUnknownOption(asked, request.answers)) await auditRefusal(deps, caller, task, asked, "unknown_option");
-  await requireWebPageToAcceptRisk(deps, caller, task, asked, request.answers);
+  await requirePersonToAcceptRisk(deps, caller, task, asked, request.answers);
   // Sending a risk back to coding starts a round of work for this person: the same access check as every other owner move that starts one, before anything is written.
   if (sendsRiskBack(asked, request.answers)) await requireMayStartWork(deps, task);
   const at = iso(deps);

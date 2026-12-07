@@ -3,8 +3,8 @@
 // reader of the pull request sees that an AI tool holding the API token accepted a finding for a person, and not only the reason.
 import { INDEX_EXPIRY_ATTRIBUTE, queryAll, redactText, when, type DocumentKey, type DocumentStore, type TransactItem } from "@agentx/contracts";
 
-/** How the accept reached Rovara: a tool or script that holds the API token (an AI tool among them), the person on the task's own page, or the person in Slack (never for a security finding: `security-accept.ts`). */
-export type FindingAcceptMethod = "api-token" | "page" | "slack";
+/** How the accept reached Rovara: a tool or script that holds the API token (an AI tool among them), the person on the task's own page, or the person in Slack or Linear on the Ask card that holds a risk (a review finding's own accept route still refuses a security finding off the web page: `security-accept.ts`). */
+export type FindingAcceptMethod = "api-token" | "page" | "slack" | "linear";
 
 const KEEP_SECONDS = 400 * 86_400;
 const PREFIX = "FINDING_ACCEPT#";
@@ -28,7 +28,7 @@ export function findingAcceptItem(input: { taskId: string; requestId: string; ca
 }
 
 /** How each way an accept reached Rovara reads in the pull request's description. */
-const METHOD_WORDS: Readonly<Record<string, string>> = { "api-token": "the API token (a tool)", page: "the task page", slack: "Slack" };
+const METHOD_WORDS: Readonly<Record<string, string>> = { "api-token": "the API token (a tool)", page: "the task page", slack: "Slack", linear: "Linear" };
 
 /**
  * For each finding accepted for this code (by fingerprint), "<name> via <method>", for the pull request's description. Only the accepts made for `candidateDigest` count: a fingerprint
