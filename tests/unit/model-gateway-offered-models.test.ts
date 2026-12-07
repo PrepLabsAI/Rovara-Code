@@ -16,7 +16,7 @@ import {
   ANTHROPIC_KEY_AGENT_MODELS, answerOfferedModels, createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_MAX, OFFERED_MODELS_PER_MINUTE,
   OFFERED_SWITCHED_OFF, OPENAI_KEY_AGENT_MODELS, offeredModelsFor, parseDisabledAgentModels, SERVICE_TOKEN_AUDIENCE, SERVICE_TOKEN_KIND, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE, type OfferedModelsHandlerOptions,
 } from "../../packages/model-gateway/src/offered-models.js";
-import { OFFERED_BODY_MAX_BYTES, openAiKeySeeds } from "../../packages/model-gateway/src/offered-models.js";
+import { OFFERED_BODY_MAX_BYTES, OFFERED_FACTS_HEADER, OFFERED_FACTS_HEADER_VALUE, openAiKeySeeds } from "../../packages/model-gateway/src/offered-models.js";
 import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OfferedAgentModelsSchema as CodeListSchema } from "../../packages/contracts/src/agent-model-choice.js";
 import { noRows, openRouterRows, type ApiModel } from "./model-gateway-openrouter-rows.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
@@ -63,8 +63,9 @@ function options(overrides: Partial<OfferedModelsHandlerOptions> = {}, rovaraOff
   return { opts, choices };
 }
 const pathOf = (cid: string) => `/v1/service/companies/${cid}/offered-models`;
+// A reader of this release asks for the full rows (OFFERED_FACTS_HEADER); an older broker's answer is held in model-facts-1206.test.ts.
 const get = (opts: OfferedModelsHandlerOptions, cid: string, token: string | undefined, extra: Record<string, string> = {}, method = "GET", url = pathOf(cid)) =>
-  answerOfferedModels(opts, { method, url, headers: { ...(token === undefined ? {} : { authorization: `Bearer ${token}` }), ...extra } });
+  answerOfferedModels(opts, { method, url, headers: { ...(token === undefined ? {} : { authorization: `Bearer ${token}` }), [OFFERED_FACTS_HEADER]: OFFERED_FACTS_HEADER_VALUE, ...extra } });
 const names = (body: unknown) => (body as { models: Array<{ model: string }> }).models.map((m) => m.model);
 
 describe("the list one company is offered", () => {

@@ -6,6 +6,27 @@ import { apiModel } from "./model-gateway-openrouter-rows.js";
 const fm = (modelId: string, over: Record<string, unknown> = {}) => ({ modelId, outputModalities: ["TEXT"], inputModalities: ["TEXT"], responseStreamingSupported: true, inferenceTypesSupported: ["ON_DEMAND"], modelLifecycle: { status: "ACTIVE" }, ...over });
 const profile = (id: string, over: Record<string, unknown> = {}) => ({ inferenceProfileId: id, status: "ACTIVE", type: "SYSTEM_DEFINED", ...over });
 
+describe("the maker and the lifecycle dates a list gives (model system, slice 1)", () => {
+  const rows = { modelSummaries: [
+    fm("qwen.qwen3-new-v1:0", { providerName: "Qwen" }),
+    fm("mistral.legacy-v1:0", { providerName: "Mistral AI", modelLifecycle: { status: "LEGACY", legacyTime: "2026-12-01T00:00:00Z", endOfLifeTime: "2027-06-01T00:00:00.000Z" } }),
+    fm("deepseek.v4-v1:0", { providerName: "  ", modelLifecycle: { status: "ACTIVE", legacyTime: "not a date", endOfLifeTime: -5 } }),
+  ] };
+  it("takes Bedrock's providerName and its legacy and end-of-life times, only those it gives and only usable ones", () => {
+    const found = Object.fromEntries(discoverBedrock(rows, { inferenceProfileSummaries: [] }, "us-east-1").map((m) => [m.name, m]));
+    expect(found["qwen.qwen3-new-v1:0"]).toMatchObject({ maker: "Qwen" });
+    expect(found["qwen.qwen3-new-v1:0"]).not.toHaveProperty("legacyAt");
+    expect(found["mistral.legacy-v1:0"]).toMatchObject({ maker: "Mistral AI", retiring: true, legacyAt: Date.UTC(2026, 11, 1), endOfLifeAt: Date.UTC(2027, 5, 1) });
+    expect(found["deepseek.v4-v1:0"]).not.toHaveProperty("maker");
+    expect(found["deepseek.v4-v1:0"]).not.toHaveProperty("endOfLifeAt");
+    expect(found["deepseek.v4-v1:0"]).not.toHaveProperty("legacyAt");
+  });
+  it("the key providers' lists are their own makers' lists", () => {
+    expect(discoverOpenAi({ data: [{ id: "gpt-5" }] })[0]).toMatchObject({ maker: "OpenAI" });
+    expect(discoverAnthropic({ data: [{ id: "claude-opus-5-5" }] })[0]).toMatchObject({ maker: "Anthropic" });
+  });
+});
+
 describe("Bedrock discovery", () => {
   const models = { modelSummaries: [
     fm("amazon.ergo-1.0", { inferenceTypesSupported: ["INFERENCE_PROFILE"] }),

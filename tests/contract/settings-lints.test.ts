@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { SETTING_TOMBSTONES } from "@agentx/contracts";
 import {
-  RAISED_SINCE_BASE, compareToBaseline, countMatches, formatBaseline, readBaseline, scanRepository, shrunkBaseline, tombstoneKeyMayAppearIn, tombstoneProblems, type LintScan,
+  MODEL_DATA_FILES, MODEL_ID_LITERAL, RAISED_SINCE_BASE, compareToBaseline, countMatches, formatBaseline, readBaseline, scanRepository, shrunkBaseline, tombstoneKeyMayAppearIn, tombstoneProblems, type LintScan,
 } from "../../scripts/settings-lints.js";
 
 const scan = scanRepository(process.cwd());
@@ -38,10 +38,10 @@ describe("the settings lints hold today's counts (F1 L0)", () => {
 });
 
 describe("the baseline comparison (F1 L0)", () => {
-  const base: LintScan = { cfnParameter: { "infra/lib/a.ts": 2 }, tryGetContext: {}, processEnv: { "packages/broker/src/x.ts": 5 } };
+  const base: LintScan = { cfnParameter: { "infra/lib/a.ts": 2 }, tryGetContext: {}, processEnv: { "packages/broker/src/x.ts": 5 }, modelIdLiteral: {} };
 
   it("fails a count that went up, and a file that was not in the baseline, saying to add a row", () => {
-    const worse: LintScan = { cfnParameter: { "infra/lib/a.ts": 3, "infra/lib/new.ts": 1 }, tryGetContext: { "infra/lib/app.ts": 1 }, processEnv: { "packages/broker/src/x.ts": 5 } };
+    const worse: LintScan = { cfnParameter: { "infra/lib/a.ts": 3, "infra/lib/new.ts": 1 }, tryGetContext: { "infra/lib/app.ts": 1 }, processEnv: { "packages/broker/src/x.ts": 5 }, modelIdLiteral: {} };
     const { raised } = compareToBaseline(worse, base);
     expect(raised).toHaveLength(3);
     expect(raised.join("\n")).toContain("install row");
@@ -49,21 +49,51 @@ describe("the baseline comparison (F1 L0)", () => {
   });
 
   it("passes a lower count and a deleted file, and shrink writes only the lower numbers", () => {
-    const better: LintScan = { cfnParameter: { "infra/lib/a.ts": 1 }, tryGetContext: {}, processEnv: {} };
+    const better: LintScan = { cfnParameter: { "infra/lib/a.ts": 1 }, tryGetContext: {}, processEnv: {}, modelIdLiteral: {} };
     const { raised, lowered } = compareToBaseline(better, base);
     expect(raised).toEqual([]);
     expect(lowered).toHaveLength(2);
-    expect(shrunkBaseline(better, base)).toEqual({ cfnParameter: { "infra/lib/a.ts": 1 }, tryGetContext: {}, processEnv: {} });
+    expect(shrunkBaseline(better, base)).toEqual({ cfnParameter: { "infra/lib/a.ts": 1 }, tryGetContext: {}, processEnv: {}, modelIdLiteral: {} });
   });
 
   it("never writes a higher number, even when asked to shrink", () => {
-    const worse: LintScan = { cfnParameter: { "infra/lib/a.ts": 9 }, tryGetContext: { "infra/lib/new.ts": 4 }, processEnv: { "packages/broker/src/x.ts": 5 } };
+    const worse: LintScan = { cfnParameter: { "infra/lib/a.ts": 9 }, tryGetContext: { "infra/lib/new.ts": 4 }, processEnv: { "packages/broker/src/x.ts": 5 }, modelIdLiteral: {} };
     expect(shrunkBaseline(worse, base)).toEqual(base);
   });
 
   it("counts a match once however many lines it spans", () => {
     expect(countMatches("new CfnParameter(this, \"A\")\nnew cdk.CfnParameter(\n  this, \"B\")\nnew Other()", /\bnew (?:\w+\.)?CfnParameter\(/gu)).toBe(2);
     expect(countMatches("process.env.A + process.env[\"B\"] + myprocess.environment", /\bprocess\.env\b/gu)).toBe(2);
+  });
+});
+
+describe("the model id lint: no model named in logic (model system, slice 1)", () => {
+  it("holds today's count per file: a new model id literal in packages/*/src outside the data files fails, a removed one passes", () => {
+    expect(compareToBaseline(scan, baseline).raised.filter((line) => line.startsWith("modelIdLiteral"))).toEqual([]);
+    expect(sum(baseline.modelIdLiteral)).toBeGreaterThan(50);
+  });
+
+  it("fails a file that gains a literal and a file that was clean, and passes one that lost its literals", () => {
+    const base: LintScan = { cfnParameter: {}, tryGetContext: {}, processEnv: {}, modelIdLiteral: { "packages/cli/src/a.ts": 2, "packages/cli/src/gone.ts": 1 } };
+    const worse: LintScan = { cfnParameter: {}, tryGetContext: {}, processEnv: {}, modelIdLiteral: { "packages/cli/src/a.ts": 3, "packages/broker/src/new.ts": 1 } };
+    const { raised, lowered } = compareToBaseline(worse, base);
+    expect(raised).toHaveLength(2);
+    expect(raised.join("\n")).toContain("packages/broker/src/new.ts has 1 (baseline 0)");
+    expect(raised.join("\n")).toContain("offered list");
+    expect(lowered).toEqual(["modelIdLiteral: packages/cli/src/gone.ts is down to 0 (baseline 1)"]);
+    expect(shrunkBaseline(worse, base).modelIdLiteral).toEqual({ "packages/cli/src/a.ts": 2 });
+  });
+
+  it("sees a model id in every quote form, and nothing else that looks like one", () => {
+    const text = "const a = 'claude-opus-5-5'; const b = \"gpt-5\"; const c = `us.anthropic.claude-sonnet-4-6-v1:0`; const d = \"glm-5\"; const e = 'kimi-k3'; const f = \"gemini-2.5-pro\";";
+    expect(countMatches(text, MODEL_ID_LITERAL)).toBe(6);
+    expect(countMatches("const x = \"claude-code\"; const y = \"gpt\"; const z = \"a-claude-opus-5\"; // claude-opus-5 in prose", MODEL_ID_LITERAL)).toBe(0);
+  });
+
+  it("exempts exactly the data files: the stop-gap seed and the generated end-to-end list, which hold literals today", () => {
+    expect(MODEL_DATA_FILES).toEqual(["packages/model-gateway/src/model-rating-seed.ts", "packages/contracts/src/stop-gap-ratings.ts", "packages/contracts/src/e2e-agent-models.generated.ts"]);
+    for (const file of MODEL_DATA_FILES) expect(Object.keys(scan.modelIdLiteral), file).not.toContain(file);
+    expect(Object.keys(scan.modelIdLiteral).some((file) => /\.test\.ts$|^tests\//u.test(file))).toBe(false);
   });
 });
 

@@ -8,14 +8,18 @@
 //   Anthropic key  seeds (ANTHROPIC_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden and minus a seed the catalog holds back.
 //   A retiring model (a provider's LEGACY word, a dated end of life from its list or an operator's row, or a model its list stopped showing for two runs), seed or discovered, is offered but listed after every model that is not retiring, so it is never the first name a default falls back to. A model past its date is retired: not offered, and the gateway names the date and the replacement (`retiredAt`).
 //   OpenRouter     its own live list, minus hidden.
-import { catalogCheck, CHECK_WAITING_LABEL, withRetirements, isRetiring, modelOffered, modelState, retirementDay, retirementOf, shutDown, type CatalogModel, type CatalogSnapshot, type CatalogSource, type HideSource, type ProbeReason } from "./gateway-model-catalog.js";
+import { catalogCheck, withRetirements, isRetiring, modelOffered, modelState, retirementDay, retirementOf, shutDown, type CatalogModel, type CatalogSnapshot, type CatalogSource, type HideSource, type ProbeReason } from "./gateway-model-catalog.js";
 import { overlayKey, type CatalogOverlay, type OperatorRetirements } from "./model-catalog-store.js";
+import { mergedRatings, ratingNameOf, strengthPositions, type ModelRatings } from "./model-rating-view.js";
+import type { RatingItem } from "./model-rating-store.js";
 import type { OpenRouterRows } from "./openrouter-policy.js";
 import type { OpenRouterCatalogEntry } from "./openrouter-catalog.js";
 
 export interface CatalogReaders {
   catalog: Readonly<Record<CatalogSource, { load(): Promise<CatalogSnapshot | undefined> }>>;
   overlay: { overlay(): Promise<CatalogOverlay> };
+  /** The stored ratings (model-rating-store.ts). Absent: the seed's stop-gap rows alone. */
+  ratings?: { readAll(): Promise<RatingItem[]> };
   /** The operator's dated retirements, read with the catalogs so a `retire` reaches every task within the refresh and not at the next daily run. Absent: only the dates the catalogs hold. */
   retirements?: { all(): Promise<OperatorRetirements> };
 }
@@ -55,6 +59,8 @@ export class CatalogLive {
   #retirements: OperatorRetirements = {};
   #snapshots: Partial<Record<CatalogSource, CatalogSnapshot>> = {};
   #overlay: CatalogOverlay = { version: 0, entries: {} };
+  #ratings: ReadonlyMap<string, ModelRatings> = mergedRatings([]);
+  #positions: ReadonlyMap<string, number> = strengthPositions(this.#ratings);
   #maps: Array<{ seed: ReadonlyMap<string, string>; map: LiveMap }> = [];
   #sets: Array<{ seed: ReadonlySet<string>; set: LiveSet }> = [];
   #timer: { unref?(): void } | undefined;
@@ -140,15 +146,25 @@ export class CatalogLive {
     return found !== undefined && catalogCheck(found).check === "passed";
   }
   /**
-   * What people read about the model's check, or undefined when there is nothing to say (passed, the catalog does not know it, or a model not offered that waits: a discovered model is offered only
-   * once it passes): "waiting for check" for an offered model whose check has not run (a seed), or "failed check: <reason>".
+   * The model's check as a fact, or undefined when the catalog does not know the model (an offered model that is not in the catalog, OpenRouter's). `waiting_for_check` is an offered model whose check has not run
+   * yet (a seed); `failed_check` carries the probe's fixed reason word. A model not offered that waits says nothing (a discovered model is offered only once it passes).
    */
-  checkLabel(source: CatalogSource, name: string): string | undefined {
+  status(source: CatalogSource, name: string): { state: "ok" } | { state: "waiting_for_check" } | { state: "failed_check"; reason: ProbeReason | "unknown" } | undefined {
     const found = this.#record(source, name);
     if (found === undefined) return undefined;
     const check = catalogCheck(found);
-    if (check.check === "failed") return `failed check: ${check.reason}`;
-    return check.check === "waiting" && modelState(found, undefined, this.now()) === "offered" ? CHECK_WAITING_LABEL : undefined;
+    if (check.check === "failed") return { state: "failed_check", reason: check.reason };
+    if (check.check === "passed") return { state: "ok" };
+    return modelState(found, undefined, this.now()) === "offered" ? { state: "waiting_for_check" } : undefined;
+  }
+  /** The catalog's record of a model: its maker and lifecycle dates (and the rest of what discovery found). */
+  modelRecord(source: CatalogSource, name: string): CatalogModel | undefined { return this.#record(source, name); }
+  /** The model's ratings (the seed's stop-gap rows under the stored ones) and its place in the strength order, or undefined when nothing rates it. */
+  ratingsOf(name: string): (ModelRatings & { position: number }) | undefined {
+    const key = ratingNameOf(name);
+    const found = this.#ratings.get(key);
+    const position = this.#positions.get(key);
+    return found === undefined || position === undefined ? undefined : { ...found, position };
   }
   /** Whether an operator hid this Rovara AI model (the admission refuses a new call on it whatever the company's saved order). */
   rovaraHidden(name: string): boolean { return this.hidden("rovara", name) === true; }
@@ -213,8 +229,19 @@ export class CatalogLive {
     try { if (this.readers.retirements !== undefined) this.#retirements = await this.readers.retirements.all(); } catch { /* The last good dates keep serving. */ }
     // The catalogs as read, with the operator's dated retirements applied (so a `retire` is seen within this refresh, not at the next daily run).
     for (const [source, loaded] of Object.entries(this.#loaded) as Array<[CatalogSource, CatalogSnapshot]>) this.#snapshots[source] = { ...loaded, models: withRetirements(source, loaded.models, this.#retirements) };
+    await this.#reloadRatings();
     for (const { seed, map } of this.#maps) map.replace(this.#rovaraMap(seed));
     for (const { seed, set } of this.#sets) set.replace(this.#disabledSet(seed));
+  }
+
+  /** Reads the stored ratings again (the seed's rows under them) and the strength order over them. A read that fails keeps the last good ones. */
+  async #reloadRatings(): Promise<void> {
+    if (this.readers.ratings === undefined) return;
+    try {
+      const merged = mergedRatings(await this.readers.ratings.readAll());
+      this.#ratings = merged;
+      this.#positions = strengthPositions(merged);
+    } catch { /* The last good ratings keep serving. */ }
   }
 
   /** Refreshes on a timer until stopped (the timer never keeps the process alive). */

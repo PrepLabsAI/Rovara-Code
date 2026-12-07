@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { CatalogLive } from "../../packages/model-gateway/src/model-catalog-view.js";
-import { answerOfferedModels, offeredModelsFor, type OfferedModelsHandlerOptions } from "../../packages/model-gateway/src/offered-models.js";
+import { answerOfferedModels, offeredModelsFor, OFFERED_FACTS_HEADER, OFFERED_FACTS_HEADER_VALUE, type OfferedModelsHandlerOptions } from "../../packages/model-gateway/src/offered-models.js";
 import type { CatalogModel, CatalogSnapshot, CatalogSource, OperatorRetirement } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 import type { CatalogOverlay, OperatorRetirements } from "../../packages/model-gateway/src/model-catalog-store.js";
 import { OfferedAgentModelsSchema } from "../../packages/contracts/src/agent-model-choice.js";
@@ -79,7 +79,8 @@ describe("the offered answer carries retirement as data, and the contract accept
     sources: { sourceFor: async () => "openai_key" }, disabled: new Set<string>(), switchedOn: new Set(["openai"]), chat: { openai: true }, now: () => now,
     keys: { connected: async () => true, keyFor: async () => "k" } as never, catalog: view,
   });
-  const ask = (opts: OfferedModelsHandlerOptions) => answerOfferedModels(opts, { method: "GET", url: `/v1/service/companies/org_${"a".repeat(20)}/offered-models`, headers: { authorization: "Bearer t" } });
+  // A reader of this release asks for the full rows; an older broker (no header) is answered without `retiring` and `retired`, which its strict parser refuses.
+  const ask = (opts: OfferedModelsHandlerOptions, asks = true) => answerOfferedModels(opts, { method: "GET", url: `/v1/service/companies/org_${"a".repeat(20)}/offered-models`, headers: { authorization: "Bearer t", ...(asks ? { [OFFERED_FACTS_HEADER]: OFFERED_FACTS_HEADER_VALUE } : {}) } });
   it("a still-offered model with a date says `retiring` (the day and the replacement); a shut-down one lately is in `retired`; a model with no date adds nothing", async () => {
     const view = await live({ openai: snap("openai", [verified("gpt-6.2-sol"), verified("gpt-5"), verified("gpt-4.1")]) }, () => T, { "openai/gpt-5": entry("2026-12-11", "gpt-6.2-sol"), "openai/gpt-4.1": entry("2026-12-03", "gpt-6.1-terra") });
     const answer = await ask(optionsFor(view));
@@ -93,6 +94,10 @@ describe("the offered answer carries retirement as data, and the contract accept
     expect(body.retired).toEqual([{ model: "gpt-4.1", on: "2026-12-03", replacement: "gpt-6.1-terra" }]);
     expect(body.models[0]!.model).toBe("gpt-6.2-sol");
     expect(OfferedAgentModelsSchema.safeParse(body).success).toBe(true);
+    // An older broker (no header) gets the same models with no `retiring` and no `retired`: its strict parser would refuse them.
+    const older = (await ask(optionsFor(view), false)).body as Record<string, unknown>;
+    expect(Object.keys(older)).toEqual(["version", "models"]);
+    expect(JSON.stringify(older)).not.toMatch(/retir/u);
   });
   it("no retirement anywhere: the answer is byte for byte what it was before (no `retiring`, no `retired`)", async () => {
     const view = await live({ openai: snap("openai", [verified("gpt-6.2-sol")]) }, () => T);

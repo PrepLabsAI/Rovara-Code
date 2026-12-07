@@ -1,14 +1,15 @@
 import { expect, it } from "vitest";
 import { classifyStageChoiceChange } from "../../packages/broker/src/core/model-selection/classify.js";
-const opus = { provider: "anthropic", modelId: "claude-opus-4" };
-const haiku = { provider: "anthropic", modelId: "claude-haiku-4" };
+// Models the gateway rates (the stop-gap seed, told to the book by tests/support/gate-stand-ins.ts): the classifier reads their place in the strength order, not their names.
+const opus = { provider: "anthropic", modelId: "claude-opus-5-5" };
+const haiku = { provider: "anthropic", modelId: "claude-haiku-5-5" };
 it("uses one classifier for company lock removals and weaker review defaults", () => {
  expect(classifyStageChoiceChange({ kind: "company", before: { build: { model: opus, locked: true } }, after: { build: { model: opus, locked: false } } })).toEqual(["Removes the company model lock for build"]);
  expect(classifyStageChoiceChange({ kind: "company", before: { code_review: { model: opus, locked: false } }, after: { code_review: { model: haiku, locked: false } } })).toContain("Moves the company code_review default to a weaker model");
  expect(classifyStageChoiceChange({ kind: "company", before: { build: { model: opus, locked: false } }, after: { build: { model: opus, locked: true } } })).toEqual([]);
 });
 it("classifies the existing guardrail model changes with unchanged words", () => {
- expect(classifyStageChoiceChange({ kind: "guardrails", before: { forbiddenModels: [opus], requireCrossCompanyReview: true }, after: { forbiddenModels: [], requireCrossCompanyReview: false } })).toEqual(["Allows the model anthropic/claude-opus-4 again", "Turns off the rule that a review step uses a model from a different AI company"]);
+ expect(classifyStageChoiceChange({ kind: "guardrails", before: { forbiddenModels: [opus], requireCrossCompanyReview: true }, after: { forbiddenModels: [], requireCrossCompanyReview: false } })).toEqual(["Allows the model anthropic/claude-opus-5-5 again", "Turns off the rule that a review step uses a model from a different AI company"]);
 });
 it("classifies a new route provider even when the model vendor is unchanged",async()=>{
  const {EMPTY_RECIPE}=await import("../../packages/contracts/src/index.js");

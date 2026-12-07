@@ -44,7 +44,7 @@ import type { CatalogLive } from "./model-catalog-view.js";
 import { DynamoModelTestAudit, DynamoModelUse } from "./model-catalog-store.js";
 import { createTestModelHandler, TEST_MODEL_PATH, TEST_MODEL_TOKEN_KIND } from "./test-model-route.js";
 import { jsonFetcher } from "./model-catalog-ports.js";
-import { createOfferedModelsHandler, offeredDisplayName, offeredModelPrice, OFFERED_MODELS_PATH, parseDisabledAgentModels, SERVICE_TOKEN_KIND } from "./offered-models.js";
+import { createOfferedModelsHandler, offeredDisplayName, offeredFacts, offeredModelPrice, OFFERED_MODELS_PATH, parseDisabledAgentModels, SERVICE_TOKEN_KIND } from "./offered-models.js";
 import { companyCapReadHandler, createInstallTaskCapReadHandler, isCompanyCapReadPath } from "./task-cap-read.js";
 import { createUpkeepCapReadHandler, UPKEEP_CAP_READ_TOKEN_KIND } from "./upkeep-cap-read.js";
 import { createRunChargesHandler, RUN_CHARGES_PATH, RUN_CHARGES_TOKEN_KIND } from "./run-charges-read.js";
@@ -720,6 +720,8 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     switchedOn, chat: { openai: true, openrouter: true }, openRouter: openRouterCatalog, log: (event) => log({ ...event }),
     // DEC 254zzz96 (2): list prices on the offered list, only when switched on (display only).
     displayNameOf: (model: string, source: AgentAiSource | undefined) => offeredDisplayName(catalogLive, openRouterCatalog, model, source),
+    // The facts of each model (maker, strength order, ratings with their source, lifecycle, the check's result), from the catalog's records and the ratings (model-rating-view.ts); sent only where the catalog is on, as the names are.
+    factsOf: (model: string, source: AgentAiSource | undefined) => offeredFacts(catalogLive, model, source),
     ...(config.offeredPrices === true ? { priceOf: (model: string, source: AgentAiSource | undefined) => offeredModelPrice(prices, model, source, rovaraModels) } : {}),
     // DEC 254zzz41: what reviews may use, from the company's real connections and the room left in its one company cap (the agent meter's company row).
     reviewer: { keys: companyKeys, companyLimitMicros: (iss: string, cid: string) => companyRoomMicros(caps, meter, iss, cid) },

@@ -13,7 +13,7 @@ import { BEDROCK_CONVERSE_ID } from "./bedrock-converse.js";
 import { geographiesOf } from "./bedrock-byo.js";
 import { parseRovaraAiModels } from "./agent-ai.js";
 import { record } from "./model-gateway-token.js";
-import { discoveredDisplayName, type DiscoveredModel } from "./gateway-model-catalog.js";
+import { discoveredDisplayName, makerOf, type DiscoveredModel } from "./gateway-model-catalog.js";
 import type { OpenRouterCatalogEntry } from "./openrouter-catalog.js";
 
 /**
@@ -39,7 +39,7 @@ function listed(answer: unknown, key: string): Record<string, unknown>[] {
   return Array.isArray(rows) ? rows.map(record).filter((r): r is Record<string, unknown> => r !== undefined) : [];
 }
 /** One Bedrock summary the gateway could serve at all: text out only, streaming, active, an allowed provider and a plain id. */
-type BedrockCandidate = { modelId: string; provider: string; onDemand: boolean; retiring: boolean; modelName?: unknown; legacyAt?: number; endOfLifeAt?: number };
+type BedrockCandidate = { modelId: string; provider: string; onDemand: boolean; retiring: boolean; modelName?: unknown; providerName?: unknown; legacyAt?: number; endOfLifeAt?: number };
 /**
  * A lifecycle time as ms (UTC): a number is epoch seconds (what Bedrock's REST answer carries) or, when it is already ms-sized, ms; a string is an ISO date. Anything else (null, an unreadable value, a
  * date before 2000 or after 2100) is no date.
@@ -58,20 +58,25 @@ function bedrockCandidate(row: Record<string, unknown>): BedrockCandidate | unde
   const lifecycle = life?.status;
   if (lifecycle !== "ACTIVE" && lifecycle !== "LEGACY") return undefined;
   const legacyAt = lifecycleTime(life?.legacyTime); const endOfLifeAt = lifecycleTime(life?.endOfLifeTime);
-  return { modelId, provider: parts[1]!, onDemand: strings(row.inferenceTypesSupported).includes("ON_DEMAND"), retiring: lifecycle === "LEGACY", modelName: row.modelName, ...(legacyAt === undefined ? {} : { legacyAt }), ...(endOfLifeAt === undefined ? {} : { endOfLifeAt }) };
+  return { modelId, provider: parts[1]!, onDemand: strings(row.inferenceTypesSupported).includes("ON_DEMAND"), retiring: lifecycle === "LEGACY", modelName: row.modelName, providerName: row.providerName, ...(legacyAt === undefined ? {} : { legacyAt }), ...(endOfLifeAt === undefined ? {} : { endOfLifeAt }) };
 }
 /** The Bedrock id and agent name to call a candidate by, or undefined when there is no way the gateway may (Claude only through a profile; others in-Region or through a profile). */
 function bedrockRoute(c: BedrockCandidate, profiles: ReadonlyMap<string, unknown>, geo: string): DiscoveredModel | undefined {
   const profile = `${geo}.${c.modelId}`;
   if (c.provider === "anthropic") {
     const name = bedrockClaudeName(c.modelId);
-    return profiles.has(profile) && AGENT_CLAUDE_NAME.test(name) && BEDROCK_CLAUDE_ID.test(profile) ? { name, id: profile, version: profile, ...retiringOf(c), displayName: bedrockDisplayName(profile, c.modelName, profiles.get(profile)) } : undefined;
+    return profiles.has(profile) && AGENT_CLAUDE_NAME.test(name) && BEDROCK_CLAUDE_ID.test(profile) ? { name, id: profile, version: profile, ...retiringOf(c), ...factsOf(c), displayName: bedrockDisplayName(profile, c.modelName, profiles.get(profile)) } : undefined;
   }
   // Only a way the grant allows: a direct id for a provider granted directly, a profile for one granted through profiles (a model reachable only the other way is not offered).
   const id = c.onDemand && reachedBy(c.provider, "direct") ? c.modelId : profiles.has(profile) && reachedBy(c.provider, "profile") ? profile : undefined;
-  return id === undefined || !BEDROCK_CONVERSE_ID.test(id) ? undefined : { name: id, id, version: id, ...retiringOf(c), displayName: bedrockDisplayName(id, c.modelName, profiles.get(profile)) };
+  return id === undefined || !BEDROCK_CONVERSE_ID.test(id) ? undefined : { name: id, id, version: id, ...retiringOf(c), ...factsOf(c), displayName: bedrockDisplayName(id, c.modelName, profiles.get(profile)) };
 }
 const retiringOf = (c: BedrockCandidate): Pick<DiscoveredModel, "retiring" | "legacyAt" | "endOfLifeAt"> => ({ ...(c.retiring ? { retiring: true as const } : {}), ...(c.legacyAt === undefined ? {} : { legacyAt: c.legacyAt }), ...(c.endOfLifeAt === undefined ? {} : { endOfLifeAt: c.endOfLifeAt }) });
+/** The maker (Bedrock's `providerName`), when the list gives a usable one. */
+function factsOf(c: BedrockCandidate): Pick<DiscoveredModel, "maker"> {
+  const maker = makerOf(c.providerName);
+  return maker === undefined ? {} : { maker };
+}
 /** A routing profile's name carries the geography as a word (`US Anthropic Claude Haiku 4.5`); the model's own `modelName` is the better name, the profile's (without that word) the next. */
 const PROFILE_GEOGRAPHY = /^(?:US|EU|APAC|JP|AU|CA|Global|US-GOV)\s+/u;
 function bedrockDisplayName(id: string, modelName: unknown, profileName: unknown): string {
@@ -102,12 +107,15 @@ export function discoverBedrock(modelsAnswer: unknown, profilesAnswer: unknown, 
 const OPENAI_FAMILY = /^(?:gpt-\d|o\d)[A-Za-z0-9._-]{0,80}$/u;
 /** Not an agent model: audio, image, search, realtime, speech, embedding, moderation, computer-use, Responses-only codex and deep-research, a dated snapshot of an alias that is listed too. */
 const OPENAI_NOT_AGENT = /(?:audio|realtime|transcribe|tts|image|search|embed|moderation|computer-use|codex|deep-research|instruct|chat-latest|-\d{4}-\d{2}-\d{2}$|-\d{4}$)/u;
+/** The maker word of each key provider's own list: the provider is the maker of every model it lists. */
+const OPENAI_MAKER = "OpenAI";
+const ANTHROPIC_MAKER = "Anthropic";
 export function discoverOpenAi(answer: unknown): DiscoveredModel[] {
   const found = new Map<string, DiscoveredModel>();
   for (const row of listed(answer, "data")) {
     const id = row.id;
     if (typeof id !== "string" || !OPENAI_FAMILY.test(id) || OPENAI_NOT_AGENT.test(id) || found.has(id)) continue;
-    found.set(id, { name: id, id, version: typeof row.created === "number" && Number.isSafeInteger(row.created) ? `${id}@${String(row.created)}` : id, displayName: discoveredDisplayName(id, undefined) });
+    found.set(id, { name: id, id, version: typeof row.created === "number" && Number.isSafeInteger(row.created) ? `${id}@${String(row.created)}` : id, displayName: discoveredDisplayName(id, undefined), maker: OPENAI_MAKER });
   }
   return [...found.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
@@ -118,7 +126,7 @@ export function discoverAnthropic(answer: unknown): DiscoveredModel[] {
   for (const row of listed(answer, "data")) {
     const id = row.id;
     if (typeof id !== "string" || !ANTHROPIC_ID.test(id) || found.has(id)) continue;
-    found.set(id, { name: id, id, version: typeof row.created_at === "string" ? `${id}@${row.created_at}` : id, displayName: discoveredDisplayName(id, row.display_name) });
+    found.set(id, { name: id, id, version: typeof row.created_at === "string" ? `${id}@${row.created_at}` : id, displayName: discoveredDisplayName(id, row.display_name), maker: ANTHROPIC_MAKER });
   }
   return [...found.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }

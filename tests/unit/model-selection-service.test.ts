@@ -45,6 +45,9 @@ interface Options {
   onOwnKey?: boolean | "unknown" | "throws";
 }
 
+/** A reader with no rating data (tests only: every product host gives the gate's ratings, GATE_RATINGS). */
+const NO_RATING_DATA: ModelRatingsReader = { ratingFor: () => undefined };
+
 function world(options: Options = {}) {
   const store = new MemoryDocumentStore();
   const events: AuditEvent[] = [];
@@ -62,7 +65,7 @@ function world(options: Options = {}) {
   const usable = createUsableModels({ store, now: () => clock });
   const approvers: Approvers = options.approvers ?? { async requirement() { return { methods: ["local-session"], minApprovers: 1, selfApprovalAllowed: true }; }, async verify() { return { approved: false, reason: "unused" }; } };
   const selection = createModelSelection({
-    store, companyId: ORG, audit, approvers, usable, now: () => clock, capApplies: () => state.cap, ...(options.defaultReviewDefault === undefined ? {} : { defaultReviewDefault: options.defaultReviewDefault }), ...(options.ratings === undefined ? {} : { ratings: options.ratings }),
+    store, companyId: ORG, audit, approvers, usable, now: () => clock, capApplies: () => state.cap, ...(options.defaultReviewDefault === undefined ? {} : { defaultReviewDefault: options.defaultReviewDefault }), ratings: options.ratings ?? NO_RATING_DATA,
     prices: createModelPrices({ providers: () => options.providers ?? [], catalog: (model) => (priced.has(key(model)) ? PRICE : undefined) }),
     seams,
   });

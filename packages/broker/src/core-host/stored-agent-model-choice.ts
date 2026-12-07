@@ -6,6 +6,7 @@ import { AGENT_MODEL_NAME, OfferedAgentModelsSchema, StageModelOverridesSchema, 
   type DocumentStore, type InvocationModelRoute, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { createModelSelection, type ModelSelectionService, type StepChoice } from "../core/model-selection/service.js";
 import { modelSelectionPolicyKey, policyViewRow, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
+import { GATE_RATINGS } from "../core/model-selection/ratings.js";
 import { noLongerOfferedNote, pinsWithoutUnofferedModels, tellOnce, withoutUnofferedModels } from "./unoffered-step-models.js";
 
 export const STORED_MODEL_CHOICE_UNAVAILABLE = "The company's validated model choice could not be read just now, so this step cannot run.";
@@ -60,7 +61,7 @@ export function storedAgentModelChoice(input: { store: Pick<DocumentStore, "get"
       const viewed = policyViewRow(input.companyId, policy, pinsWithoutUnofferedModels(policy.pins, names).pins);
       const service = createModelSelection({ companyId: input.companyId, store: { get: async () => viewed, put: async () => { throw new Error("read only"); }, transact: async () => { throw new Error("read only"); } },
         audit: { stage: () => [], record: async () => undefined }, approvers: { requirement: async () => { throw new Error("read only"); }, verify: async () => { throw new Error("read only"); } },
-        now: input.now, capApplies: () => false, prices: { find: () => undefined, findCap: () => undefined }, usable: { unusable: async () => new Set<string>(), markUnusable: async () => undefined },
+        now: input.now, capApplies: () => false, ratings: GATE_RATINGS, prices: { find: () => undefined, findCap: () => undefined }, usable: { unusable: async () => new Set<string>(), markUnusable: async () => undefined },
         seams: { servable: async () => offered.models.map((entry) => agentModelIdentity(entry.model)), installModel: async () => agentModelIdentity(choice.defaultModel),
           canServe: async (model) => names.has(agentModelName(model) ?? ""), route: async (model) => { const name = agentModelName(model); return name === undefined || !names.has(name) ? undefined : { alias: name, api: "anthropic-messages", catalog: name, ...(offered.models.find(entry => entry.model === name)?.identity === undefined ? {} : { identity: offered.models.find(entry => entry.model === name)!.identity! }) }; } },
       });

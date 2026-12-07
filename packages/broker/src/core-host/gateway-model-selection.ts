@@ -16,6 +16,7 @@ import {
 } from "@agentx/contracts";
 import { createModelSelection, type ModelSelectionSeams, type ModelSelectionService } from "../core/model-selection/service.js";
 import { modelSelectionPolicyKey, policyViewRow, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
+import { GATE_RATINGS } from "../core/model-selection/ratings.js";
 import { noLongerOfferedNote, pinsWithoutUnofferedModels, tellOnce, type DroppedStepModel } from "./unoffered-step-models.js";
 
 /** Reads the models the gateway offers ONE company's agents, as the contract's `OfferedAgentModels` (a wrong shape is refused here, never trusted). */
@@ -183,7 +184,7 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
   const seams = gatewayModelSelectionSeams({ offered: view, defaultModel: inputs.defaultModel });
   const build = (audit: AuditSink): ModelSelectionService => createModelSelection({
     store: inputs.store, companyId: inputs.companyId, audit, approvers: inputs.approvers, seams, prices: NO_PRICES, usable: NO_USABILITY,
-    capApplies: () => false, now: inputs.now, words: HOSTED_MODEL_WORDS,
+    capApplies: () => false, now: inputs.now, words: HOSTED_MODEL_WORDS, ratings: GATE_RATINGS,
   });
   const base = build(inputs.audit);
   const policyKey = modelSelectionPolicyKey(inputs.companyId);
@@ -206,7 +207,7 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
       if (policy.stored === "none") return row;
       return policyViewRow(inputs.companyId, policy, pinsWithoutUnofferedModels(policy.pins, names).pins);
     }, put: async (...args) => inputs.store.put(...args), transact: async (...args) => inputs.store.transact(...args) },
-    companyId: inputs.companyId, audit: inputs.audit, approvers: inputs.approvers, seams, prices: NO_PRICES, usable: NO_USABILITY, capApplies: () => false, now: inputs.now, words: HOSTED_MODEL_WORDS,
+    companyId: inputs.companyId, audit: inputs.audit, approvers: inputs.approvers, seams, prices: NO_PRICES, usable: NO_USABILITY, capApplies: () => false, now: inputs.now, words: HOSTED_MODEL_WORDS, ratings: GATE_RATINGS,
   });
   let publishing: Promise<void> | undefined;
   const publish = (): Promise<void> => {

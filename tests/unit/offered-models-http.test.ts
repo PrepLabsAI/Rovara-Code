@@ -2,7 +2,7 @@
 // The token's shape is the gateway's contract (golden below); the company in the path is the company in the token; every refusal, bad answer and slow answer offers nothing, in fixed words.
 import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OFFERED_AGENT_MODELS_MAX, OfferedAgentModelsSchema, REVIEWER_ACCESS_MODELS_MAX, TASK_KEY_PURPOSE, type OrgId } from "@agentx/contracts";
+import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OFFERED_AGENT_MODELS_MAX, OFFERED_FACTS_HEADER, OFFERED_FACTS_HEADER_VALUE, OfferedAgentModelsSchema, REVIEWER_ACCESS_MODELS_MAX, TASK_KEY_PURPOSE, type OrgId } from "@agentx/contracts";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { OFFERED_MODELS_AUDIENCE, OFFERED_MODELS_READ_FAILED, SERVICE_TOKEN_TYP, offeredModelsReader, offeredModelsReaderFromEnvironment } from "../../packages/broker/src/core-host/offered-models-http.js";
@@ -46,7 +46,7 @@ describe("a live OpenRouter list", () => {
   it("is read whole even at the schema's worst case (512 models with the longest names and ids, every fact, 64 reviewer models), and a body past the limit is refused", async () => {
     const name = (i: number) => `${"a".repeat(62)}/${String(i).padStart(3, "0")}${"b".repeat(59)}:${"c".repeat(31)}`;
     const long = "z".repeat(511);
-    const models = Array.from({ length: OFFERED_AGENT_MODELS_MAX }, (_, i) => ({ model: name(i), displayName: "n".repeat(100), price: { inputUsdPerMillion: 9999.123456, outputUsdPerMillion: 9999.123456 }, identity: { provider: "openrouter", sourceId: `s${long}`, connectionRevision: `r${long}`, modelId: name(i) }, free: true, tested: true, limits: { contextWindow: 10_000_000, maxOutputTokens: 10_000_000 } }));
+    const models = Array.from({ length: OFFERED_AGENT_MODELS_MAX }, (_, i) => ({ model: name(i), displayName: "n".repeat(100), price: { inputUsdPerMillion: 9999.123456, outputUsdPerMillion: 9999.123456 }, identity: { provider: "openrouter", sourceId: `s${long}`, connectionRevision: `r${long}`, modelId: name(i) }, free: true, tested: true, limits: { contextWindow: 10_000_000, maxOutputTokens: 10_000_000 }, maker: "m".repeat(64), strengthOrder: 10_000, ratings: Object.fromEntries(["plan_check", "code_review", "security_review", "build", "quick"].map((job) => [job, { band: "full", source: "operator-removed", at: "2026-12-06T10:00:00.000Z", score: { caught: 1_000_000, of: 1_000_000, wrongBlocks: 1_000_000, ofCorrect: 1_000_000 } }])), lifecycle: { state: "retiring", legacyAt: "2026-12-06T10:00:00.000Z", endOfLifeAt: "2026-12-06T10:00:00.000Z" }, status: { state: "failed_check", reason: "z".repeat(32) } }));
     const reviewerAccess = { companyId: "org_aaaaaaaaaaaaaaaaaaaa", companyLimitUsd: 999999.99, models: models.slice(0, REVIEWER_ACCESS_MODELS_MAX).map(({ model }) => ({ model, provider: "openrouter" })) };
     const worst = { version: 1, models, reviewerAccess };
     expect(OfferedAgentModelsSchema.safeParse(worst).success).toBe(true);
@@ -57,6 +57,13 @@ describe("a live OpenRouter list", () => {
     expect((list as { models: unknown[] }).models).toHaveLength(OFFERED_AGENT_MODELS_MAX);
     const over = `${body}${" ".repeat(OFFERED_AGENT_MODELS_BODY_MAX_BYTES - body.length + 1)}`;
     await expect(reader(recording(() => new Response(over, { status: 200 })).fetchImpl).offered(ORG_A)).rejects.toThrow(OFFERED_MODELS_READ_FAILED);
+  });
+
+  it("asks the gateway for the model facts (they are opt-in: a broker older than them never sends the header and is answered without them)", async () => {
+    const r = recording(() => ok());
+    await reader(r.fetchImpl).offered(ORG_A);
+    expect((r.seen[0]!.init.headers as Record<string, string>)[OFFERED_FACTS_HEADER]).toBe(OFFERED_FACTS_HEADER_VALUE);
+    expect(OFFERED_FACTS_HEADER).toBe("x-rovara-offered-facts");
   });
 });
 
