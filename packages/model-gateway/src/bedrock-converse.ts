@@ -35,6 +35,12 @@ export const REASONING_CARRYOVER_MODEL = /^(?:us\.)?(?:deepseek\.v3\.2|moonshot\
  * Their reasoning tokens are inside Converse's outputTokens; anything `totalTokens` counts beyond the reported parts is billed as output too (anthropicUsage).
  */
 export const REDACTED_REASONING_MODEL = /^(?:us\.)?amazon\.ergo-1\.0$/u;
+/**
+ * The models with ONE published cache-write rate (AWS: a single 30-minute cache write, 1.25 times the input rate): Amazon Ergo 1.0 and OpenAI's GPT 6.1 Terra, GPT 6.2 Sol and GPT 6 Luna.
+ * Converse gives cache writes no TTL, and unknown-TTL writes are billed at the dearer of the 5-minute and 1-hour rates (an estimate). For these ids the writes are reported as one tier
+ * (`cache_creation`, carried as the row's cache write rate) and billed at exactly the published rate. Being here does not list a model, and does not carry its reasoning.
+ */
+export const SINGLE_WRITE_RATE_MODEL = /^(?:us\.)?(?:amazon\.ergo-1\.0|openai\.(?:gpt-6\.1-terra|gpt-6\.2-sol|gpt-6-luna))$/u;
 const THINK_OPEN = "<thinking>"; const THINK_CLOSE = "</thinking>";
 /** The most text held back while deciding whether a leading thinking block is well formed; past it, the text goes out unchanged. */
 export const LEADING_THINKING_MAX_CHARS = 64 * 1024;
@@ -172,9 +178,10 @@ export function anthropicStop(reason: unknown): string {
  * cache parts together, the difference is reasoning the answer left out of outputTokens, and it is billed as output (never less than Bedrock's own total).
  * Also for that model: Converse gives cache writes with no TTL, and unknown-TTL writes are billed at the dearer of the 5-minute and 1-hour rates (an
  * estimate). Ergo has one write rate (AWS: 30-minute cache write, $1.375 per million in the US profile), carried as the row's cache write rate, so the
- * writes are reported as that one tier (`cache_creation`) and billed at exactly the published rate.
+ * writes are reported as that one tier (`cache_creation`) and billed at exactly the published rate. `singleWriteRate` (SINGLE_WRITE_RATE_MODEL: Ergo and the three GPT-6 models) does only that
+ * second part, with no unreported-reasoning count; it follows `countUnreported` when not given.
  */
-export function anthropicUsage(value: unknown, countUnreported = false): Json {
+export function anthropicUsage(value: unknown, countUnreported = false, singleWriteRate = countUnreported): Json {
   const u = record(value);
   const whole = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
   if (u === undefined || !whole(u.inputTokens) || !whole(u.outputTokens)) throw new EventStreamError();
@@ -182,7 +189,7 @@ export function anthropicUsage(value: unknown, countUnreported = false): Json {
   const cacheWrite = whole(u.cacheWriteInputTokens) ? u.cacheWriteInputTokens : 0;
   const unreported = countUnreported && whole(u.totalTokens) ? Math.max(0, u.totalTokens - (u.inputTokens + u.outputTokens + cacheRead + cacheWrite)) : 0;
   return { input_tokens: u.inputTokens, output_tokens: u.outputTokens + unreported, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite,
-    ...(countUnreported ? { cache_creation: { ephemeral_5m_input_tokens: cacheWrite, ephemeral_1h_input_tokens: 0 } } : {}) };
+    ...(singleWriteRate ? { cache_creation: { ephemeral_5m_input_tokens: cacheWrite, ephemeral_1h_input_tokens: 0 } } : {}) };
 }
 
 /**
@@ -210,7 +217,7 @@ function carriedAnswerBlock(reasoning: Json, carryRedacted: boolean): Json {
 }
 
 /** A Converse answer as an Anthropic message. Reasoning blocks are dropped (carried as `thinking` blocks for REASONING_CARRYOVER_MODEL); anything else unknown throws. */
-export function fromConverse(answer: unknown, model: string, id: string, stripLeadingThinking = false, carryReasoning = false, carryRedacted = false): Json {
+export function fromConverse(answer: unknown, model: string, id: string, stripLeadingThinking = false, carryReasoning = false, carryRedacted = false, singleWriteRate = carryRedacted): Json {
   const a = record(answer);
   const message = record(record(a?.output)?.message);
   if (a === undefined || message === undefined || !Array.isArray(message.content)) throw new EventStreamError();
@@ -229,7 +236,7 @@ export function fromConverse(answer: unknown, model: string, id: string, stripLe
     else if (b !== undefined && b.reasoningContent !== undefined) continue;
     else throw new EventStreamError();
   }
-  return { id, type: "message", role: "assistant", model, content, stop_reason: anthropicStop(a.stopReason), stop_sequence: null, usage: anthropicUsage(a.usage, carryRedacted) };
+  return { id, type: "message", role: "assistant", model, content, stop_reason: anthropicStop(a.stopReason), stop_sequence: null, usage: anthropicUsage(a.usage, carryRedacted, singleWriteRate) };
 }
 
 function toolUse(b: Json): Json[] {
@@ -266,9 +273,11 @@ export class ConverseStreamToSse {
   readonly #carry: boolean; readonly #thinking = new Set<number>(); readonly #signed = new Set<number>();
   // Encrypted reasoning (REDACTED_REASONING_MODEL): the Converse indexes of the redacted_thinking blocks opened; each takes exactly one delta.
   readonly #carryRedacted: boolean; readonly #redacted = new Set<number>();
+  // One published cache-write rate (SINGLE_WRITE_RATE_MODEL): the writes are reported as that one tier.
+  readonly #singleWriteRate: boolean;
   // The leading thinking block (LEADING_THINKING_TEXT_MODEL): "pending" until the first text block decides; its text held meanwhile.
   #strip: "pending" | "done"; #held = ""; #heldIndex: number | undefined; readonly #stripped = new Set<number>();
-  constructor(model: string, id: string, stripLeadingThinking = false, carryReasoning = false, carryRedacted = false) { this.#model = model; this.#id = id; this.#strip = stripLeadingThinking ? "pending" : "done"; this.#carry = carryReasoning; this.#carryRedacted = carryRedacted; }
+  constructor(model: string, id: string, stripLeadingThinking = false, carryReasoning = false, carryRedacted = false, singleWriteRate = carryRedacted) { this.#singleWriteRate = singleWriteRate; this.#model = model; this.#id = id; this.#strip = stripLeadingThinking ? "pending" : "done"; this.#carry = carryReasoning; this.#carryRedacted = carryRedacted; }
   /** One encrypted-reasoning delta: a whole block, `redacted_thinking` carrying the string untouched. Any other shape, a second delta, or text in the same block is not a valid stream. */
   #redactedBlock(index: number, value: Json, out: Buffer[]): void {
     if (!this.#carryRedacted || Object.keys(value).length !== 1 || !text(value.redactedContent) || value.redactedContent === "" || this.#open.has(index)) throw new EventStreamError();
@@ -369,7 +378,7 @@ export class ConverseStreamToSse {
           break;
         case "metadata":
           if (this.#stopReason === undefined) throw new EventStreamError();
-          out.push(this.#event("message_delta", { delta: { stop_reason: this.#stopReason, stop_sequence: null }, usage: anthropicUsage(p.usage, this.#carryRedacted) }));
+          out.push(this.#event("message_delta", { delta: { stop_reason: this.#stopReason, stop_sequence: null }, usage: anthropicUsage(p.usage, this.#carryRedacted, this.#singleWriteRate) }));
           out.push(this.#event("message_stop", {}));
           this.#ended = true;
           break;
