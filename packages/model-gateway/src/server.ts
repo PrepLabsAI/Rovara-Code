@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { openRouterAdmitted, openRouterAdmittedPolicy, openRouterDecimal, openRouterHold, openRouterPolicyOf, type OpenRouterPolicy, type OpenRouterRows } from "./openrouter-policy.js";
 import { runPriceDenial, type RunPriceDenial } from "./run-price.js";
+import { pinnedOrder, sourceNotAllowed, sourceAllowed, allowedSourcesOf } from "./source-pin.js";
 import { AGENT_AI_SOURCES, agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type ResolvedAgentSource, type AgentSourceVia, type AgentAiSourceReader, type ByoBedrock, type CompanyChatAi, type CompanyEndpointAi, type RovaraAi } from "./agent-ai.js";
 import { endpointTarget, ENDPOINT_ADDRESS_REFUSED, type EndpointTarget } from "./endpoint-guard.js";
 import { parseEndpointConnect, type CatalogEndpointConnection, type CatalogEndpointModel } from "./endpoint-source.js";
@@ -397,6 +398,8 @@ function installKeyAgentRoute(deps: GatewayDependencies): GatewayRoute {
     scope: (claims) => ({ iss: claims.iss, cid: claims.cid, pid: claims.pid, tid: claims.tid, ...(claims.pay.kind === "member" ? { per: claims.pay.developerId } : {}) }),
     caps: (scope, _claims, signal) => deps.caps.capsFor(scope, signal),
     key: (claims, signal) => deps.keys.keyFor(claims, "anthropic", signal),
+    // SOURCE-PIN: the install's own Anthropic key is the one source here; a company whose "Use AI from" choice leaves it out is refused, never sent on it.
+    admit: async (claims) => sourceAllowed(allowedSourcesOf(claims), "anthropic_key") ? undefined : sourceNotAllowed(claims.mdl),
     transport: deps.transport,
     usage: () => new UsageCollector(),
     // An error answer head (a 429, or any 5xx: 500 to 599, 529 included) means the provider had not started the answer: no output, no usage, nothing used. It uses the not-sent accounting rule for BOTH input and output, like every other source's error
@@ -561,6 +564,9 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     async admit(claims, signal) {
       claimsOf = claims;
       const choice = deps.agentAi;
+      // SOURCE-PIN: the sources the company's "Use AI from" choice allows (undefined: the legacy behaviour, as before). Only these are ever considered.
+      const allowed = allowedSourcesOf(claims);
+      const pinned = allowed !== undefined;
       let via: AgentSourceVia = "none";
       if (choice !== undefined) {
         let resolved: ResolvedAgentSource;
@@ -572,31 +578,36 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
           // With one, a source is passed over only when it is plainly not usable for THIS call (switched off, not offered here, not connected, or it
           // does not serve the token's model); a read that fails refuses the call at once (never guessed onto the next source). Decided before any
           // hold or send: one call goes out on one source, and a provider's answer never moves it to another.
-          const order = [resolved.source, ...(resolved.fallback ?? [])];
-          const fallingBack = order.length > 1;
-          let first: RouteRefusal | undefined;
+          // SOURCE-PIN: a pinned call tries only the allowed sources (source-pin.ts), each checked for the token's model, and is never answered by any other source.
+          const order = pinnedOrder(resolved, allowed);
+          const fallingBack = order.length > 1 || pinned;
+          const refusals: RouteRefusal[] = [];
           for (const [index, source] of order.entries()) {
             const outcome = await candidate(choice, source, claims, signal, fallingBack);
             if ("admit" in outcome) {
               outcome.admit();
               admitted = true;
               // The source this call is admitted on, once, for the audit: ids and words only.
-              deps.log({ event: "agent_source", company: claims.cid, source: source === "anthropic_key" ? "company_key" : source, via: index === 0 ? via : "fallback" });
+              deps.log({ event: "agent_source", company: claims.cid, source: source === "anthropic_key" ? "company_key" : source, via: index === 0 ? via : "fallback", ...(pinned ? { pinned: true as const } : {}) });
               return undefined;
             }
             if (outcome.hard || !fallingBack) return outcome.refusal;
-            first ??= outcome.refusal;
+            refusals.push(outcome.refusal);
           }
-          return first ?? AGENT_UNAVAILABLE;
+          // No allowed source serves the model: say so in plain words (a source that is simply not connected or switched off keeps its own words).
+          if (pinned && refusals.every((refusal) => refusal === AGENT_MODEL_NOT_SERVED)) return sourceNotAllowed(claims.mdl);
+          return refusals[0] ?? (pinned ? sourceNotAllowed(claims.mdl) : AGENT_UNAVAILABLE);
         }
       }
+      // The company's own Anthropic key alone (no source order read): a pinned call may use it only when its choice allows it.
+      if (!sourceAllowed(allowed, "anthropic_key")) return sourceNotAllowed(claims.mdl);
       try {
         const connected = await connect(claims, "anthropic", signal);
         if (connected === undefined) return AGENT_KEY_MISSING;
         bind(connected);
       } catch { return AGENT_UNAVAILABLE; }
       admitted = true;
-      deps.log({ event: "agent_source", company: claims.cid, source: "company_key", via });
+      deps.log({ event: "agent_source", company: claims.cid, source: "company_key", via, ...(pinned ? { pinned: true as const } : {}) });
       return undefined;
     },
     guard(bytes, headers, claims) {
@@ -1024,7 +1035,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     await wait(sink.write(Buffer.from(JSON.stringify(withPriceRose(withLimit(route?.refusalBody?.(type, message) ?? { error: { type, message } }, limit, after, figures), priceRoseBody))))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
   };
   try {
-    if (request.method === "GET" && request.url === "/healthz") { head = true; sink.head(200, JSON_HEADERS); await wait(sink.write(Buffer.from(JSON.stringify({ ok: true, taskLimit: true, ...(deps.runPriceReady?.() === undefined ? {} : { runPrice: { version: 1, admissionVersion: 1, snapshotVersion: deps.runPriceReady() } }) })))); sink.end(); return; }
+    if (request.method === "GET" && request.url === "/healthz") { head = true; sink.head(200, JSON_HEADERS); await wait(sink.write(Buffer.from(JSON.stringify({ ok: true, taskLimit: true, sourcePin: true, ...(deps.runPriceReady?.() === undefined ? {} : { runPrice: { version: 1, admissionVersion: 1, snapshotVersion: deps.runPriceReady() } }) })))); sink.end(); return; }
     const routed = routeFor(deps, request);
     // Which path was not found (pathname only, bounded, printable; never the query, which could carry anything), so operators can tell probes from a client on a wrong path.
     if (routed === undefined) { notFoundAt = notFoundWhere(request); await respond(404, "not_found", "not found"); return; }

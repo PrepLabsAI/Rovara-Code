@@ -24,7 +24,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type AgentAiSourceReader, type ByoBedrock } from "./agent-ai.js";
 import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
 import type { LearningKeySource } from "./learning-route.js";
-import { COMPANY, record, whole } from "./model-gateway-token.js";
+import { COMPANY, parseAllowedSources, record, whole, type AgentSourceName } from "./model-gateway-token.js";
+import { pinnedOrder } from "./source-pin.js";
 import { serviceCallLimiter } from "./service-call.js";
 import type { SignedTokenKind } from "./token.js";
 import { modelShutDown } from "@preplabsai/rovara-gateway-client/retired-models";
@@ -61,19 +62,23 @@ export const OFFERED_BODY_MAX_BYTES_WITHOUT_FACTS = 512 * 2_048 + 64 * 512 + 4_0
 export const OFFERED_MODELS_OPEN = 8;
 export const OFFERED_MODELS_PER_MINUTE = 600;
 
-export interface ServiceClaims { iss: string; aud: typeof SERVICE_TOKEN_AUDIENCE; jti: string; iat: number; nbf: number; exp: number; cid: string }
+/** `srcs`: SOURCE-PIN, the sources the company's "Use AI from" choice allows, on the two service calls that pick a source (this one and the rate quote). Absent: no pin (the legacy answer). */
+export interface ServiceClaims { iss: string; aud: typeof SERVICE_TOKEN_AUDIENCE; jti: string; iat: number; nbf: number; exp: number; cid: string; srcs?: AgentSourceName[] }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 /** The service token's claims, exactly, for one audience (each service route has its own: a token for one never opens another). */
-export function parseServiceClaimsFor<A extends string>(value: unknown, audience: A): (Omit<ServiceClaims, "aud"> & { aud: A }) | undefined {
+export function parseServiceClaimsFor<A extends string>(value: unknown, audience: A, options: { sources?: boolean } = {}): (Omit<ServiceClaims, "aud"> & { aud: A }) | undefined {
   const c = record(value);
-  if (c === undefined || Object.keys(c).length !== SERVICE_TOKEN_CLAIMS.length || !SERVICE_TOKEN_CLAIMS.every((name) => Object.hasOwn(c, name))) return undefined;
+  // Exactly the seven claims; only a call that picks a source may carry an eighth, `srcs` (a list of distinct known sources), and then it must be one.
+  const pinned = options.sources === true && c !== undefined && Object.hasOwn(c, "srcs");
+  if (c === undefined || Object.keys(c).length !== SERVICE_TOKEN_CLAIMS.length + (pinned ? 1 : 0) || !SERVICE_TOKEN_CLAIMS.every((name) => Object.hasOwn(c, name))) return undefined;
+  if (pinned && parseAllowedSources(c.srcs) === undefined) return undefined;
   if (typeof c.iss !== "string" || c.iss.length === 0 || c.iss.length > 2048 || c.aud !== audience) return undefined;
   if (typeof c.jti !== "string" || !UUID.test(c.jti) || !whole(c.iat) || !whole(c.nbf) || !whole(c.exp)) return undefined;
   if (typeof c.cid !== "string" || !COMPANY.test(c.cid)) return undefined;
   return c as unknown as Omit<ServiceClaims, "aud"> & { aud: A };
 }
 export function parseServiceClaims(value: unknown): ServiceClaims | undefined {
-  return parseServiceClaimsFor(value, SERVICE_TOKEN_AUDIENCE);
+  return parseServiceClaimsFor(value, SERVICE_TOKEN_AUDIENCE, { sources: true });
 }
 export const SERVICE_TOKEN_KIND: SignedTokenKind<ServiceClaims> = { typ: SERVICE_TOKEN_TYPE, parse: parseServiceClaims, maxSeconds: SERVICE_TOKEN_SECONDS };
 
@@ -275,6 +280,7 @@ const ANSWERS = {
   notAllowed: { status: 405, body: { error: { type: "not_found", message: "not found" } } },
   refused: { status: 401, body: { error: { type: "unauthorized", message: "the service call is not signed" } } },
   unavailable: { status: 503, body: { error: { type: "unavailable", message: "model access unavailable" } } },
+  noSourceAllowed: { status: 403, body: { error: { type: "source_not_allowed", message: "This company's AI settings don't allow any AI source." } } },
 } as const;
 
 /** One offered row as the answer carries it: a name, and for an OpenRouter model its connected identity, its price (or the plain fact that there is none), its free/tested marks and its own limits. Throws when the connection or the row is not readable. */
@@ -336,7 +342,9 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   } catch { return ANSWERS.unavailable; }
   // DEC 254zzz84(4): with a saved fallback, every usable source of the company's order in turn (the agent route admits the first that serves the call's model),
   // its models in order, each once. Without one, the first choice alone, exactly as before. A read that fails anywhere is the fixed 503 (never a partial list).
-  const order: Array<AgentAiSource | undefined> = [resolved.source, ...(resolved.fallback ?? [])];
+  // SOURCE-PIN: with the company's allowed sources on the token, the list is of those sources only (a source its "Use AI from" choice left out is never listed, whatever its saved order or the default says).
+  if (claims.srcs !== undefined && claims.srcs.length === 0) return ANSWERS.noSourceAllowed;
+  const order: Array<AgentAiSource | undefined> = claims.srcs === undefined ? [resolved.source, ...(resolved.fallback ?? [])] : pinnedOrder(resolved, claims.srcs);
   const served: Array<{ source: AgentAiSource | undefined; models: string[] }> = [];
   let first: OfferedModelsOutcome | undefined;
   try {

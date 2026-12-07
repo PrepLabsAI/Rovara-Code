@@ -94,8 +94,28 @@ export const TASK_TOKEN_CLAIMS = [
     "name": "reviewer",
     "type": "ReviewerGrant",
     "required": false
-  }
+  },
+  { name: "srcs", type: "string[]", required: false }
 ] as const;
+
+/**
+ * SOURCE-PIN: the AI sources a company's "Use AI from" choice allows for the call, signed by Code into the task token (`srcs`) and read by the gateway at admission. The names are the gateway's agent
+ * sources (one word each, the same words Code's source rules use). Absent: the company has no saved setup (or chose everything), and the gateway picks as it always did (the legacy behaviour). Present, even
+ * empty: the gateway considers only these sources and never falls back to another one (an empty list allows none).
+ */
+export const AGENT_SOURCE_NAMES = ["rovara", "anthropic_key", "bedrock_byo", "openai_key", "openrouter_key", "custom_endpoint"] as const;
+export type AgentSourceName = typeof AGENT_SOURCE_NAMES[number];
+export const ALLOWED_SOURCES_MAX = AGENT_SOURCE_NAMES.length;
+/** A list of distinct known sources, at most one of each; anything else (an unknown word, a repeat, a non-array) is no list. */
+export function parseAllowedSources(value: unknown): AgentSourceName[] | undefined {
+  if (!Array.isArray(value) || value.length > ALLOWED_SOURCES_MAX) return undefined;
+  const seen = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== "string" || !(AGENT_SOURCE_NAMES as readonly string[]).includes(entry) || seen.has(entry)) return undefined;
+    seen.add(entry);
+  }
+  return value.slice() as AgentSourceName[];
+}
 
 export const WORK_ORIGINS = ["app", "cli", "mcp", "slack", "linear", "jira", "github_issue", "tracker", "offer", "test_run", "event", "schedule", "chain", "nightly", "automatic"] as const;
 export const COMPANY = /^org_[0-9a-z]{20}$/u;
@@ -148,6 +168,8 @@ export interface TaskClaims {
   stp: string; src?: typeof WORK_ORIGINS[number]; mdl: string[]; reviewer?: ReviewerGrant; runPrice?: RunPrice;
   /** The task's own limit in whole micro-dollars; the gateway holds the task row to the lower of this and the company's per-task cap. */
   tlim?: number;
+  /** SOURCE-PIN: the sources the company's "Use AI from" choice allows (see `parseAllowedSources`). Absent: no pin. */
+  srcs?: AgentSourceName[];
 }
 export const record = (v: unknown): Record<string, unknown> | undefined => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
 export const whole = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
@@ -175,8 +197,8 @@ export function parseTaskClaims(value: unknown): TaskClaims | undefined {
   if (!optionalClaimsOk(c)) return undefined;
   return c as unknown as TaskClaims;
 }
-/** The optional claims: the task's own limit (`tlim`, absent or a whole number of micro-dollars of at least one) and the reviewer grant (absent or exactly as Code's schema says). */
-const optionalClaimsOk = (c: Record<string, unknown>): boolean => (c.tlim === undefined || (whole(c.tlim) && c.tlim >= 1)) && (c.reviewer === undefined || reviewerOk(c));
+/** The optional claims: the task's own limit (`tlim`, absent or a whole number of micro-dollars of at least one), the reviewer grant (absent or exactly as Code's schema says) and the allowed sources (`srcs`, absent or a list of distinct known sources). */
+const optionalClaimsOk = (c: Record<string, unknown>): boolean => (c.tlim === undefined || (whole(c.tlim) && c.tlim >= 1)) && (c.reviewer === undefined || reviewerOk(c)) && (c.srcs === undefined || parseAllowedSources(c.srcs) !== undefined);
 const REVIEWER_SLOT = /^[a-z][a-z0-9_-]{0,63}$/u;
 /** Code's TaskTokenClaimsSchema `reviewer` rules, exactly: strict members, one model, step = kind, the second review's own slot, the 120 second life. */
 function reviewerOk(c: Record<string, unknown>): boolean {

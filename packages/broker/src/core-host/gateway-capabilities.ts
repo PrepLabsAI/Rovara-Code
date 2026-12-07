@@ -35,20 +35,34 @@ const freshConnectionGet: HealthGet = (url, timeoutMs) => new Promise((resolve) 
   } catch { resolve(undefined); }
 });
 
-const says = (answer: { status: number; body: string } | undefined): boolean => {
+/** The facts `/healthz` states about a gateway task: `taskLimit` (the task's own limit from its token) and `sourcePin` (the company's allowed AI sources from its token and from the service calls that pick a source). */
+export type GatewayCapability = "taskLimit" | "sourcePin";
+const says = (answer: { status: number; body: string } | undefined, capability: GatewayCapability): boolean => {
   if (answer === undefined || answer.status !== 200) return false;
-  try { const body = JSON.parse(answer.body) as { taskLimit?: unknown } | null; return body !== null && typeof body === "object" && body.taskLimit === true; } catch { return false; }
+  try { const body = JSON.parse(answer.body) as Record<string, unknown> | null; return body !== null && typeof body === "object" && body[capability] === true; } catch { return false; }
 };
 
 /** Whether every gateway task enforces a task's own limit from its token. Cached (a minute when yes, ten seconds when not); concurrent askers share one round; never throws. */
 export function createGatewayTaskLimitProbe(inputs: GatewayProbeInputs): () => Promise<boolean> {
+  return createGatewayCapabilityProbe(inputs, "taskLimit");
+}
+
+/**
+ * SOURCE-PIN: whether every gateway task reads the company's allowed sources (`srcs`) from the tokens Code signs. Same rules as the task limit's probe (a yes only when several asks in a row all say yes; a yes is kept for a minute, a no for
+ * ten seconds), and the same deploy order: the gateway first, then Code. Where it says no, nothing is signed and the gateway behaves as it did before (the rollout gap: such a call is not pinned until every gateway task is new).
+ */
+export function createGatewaySourcePinProbe(inputs: GatewayProbeInputs): () => Promise<boolean> {
+  return createGatewayCapabilityProbe(inputs, "sourcePin");
+}
+
+function createGatewayCapabilityProbe(inputs: GatewayProbeInputs, capability: GatewayCapability): () => Promise<boolean> {
   const now = inputs.now ?? Date.now;
   const get = inputs.get ?? freshConnectionGet;
   const url = `${inputs.gatewayUrl.replace(/\/+$/u, "")}/healthz`;
   let answer: { value: boolean; until: number } | undefined;
   let pending: Promise<boolean> | undefined;
   const ask = async (): Promise<boolean> => {
-    for (let i = 0; i < (inputs.asks ?? ASKS); i++) if (!says(await get(url, inputs.timeoutMs ?? TIMEOUT_MS).catch(() => undefined))) return false;
+    for (let i = 0; i < (inputs.asks ?? ASKS); i++) if (!says(await get(url, inputs.timeoutMs ?? TIMEOUT_MS).catch(() => undefined), capability)) return false;
     return true;
   };
   return async () => {
@@ -62,4 +76,10 @@ export function createGatewayTaskLimitProbe(inputs: GatewayProbeInputs): () => P
 export function gatewayTaskLimitProbeFromEnvironment(env: NodeJS.ProcessEnv): (() => Promise<boolean>) | undefined {
   const gatewayUrl = readGatewayUrl(env);
   return typeof gatewayUrl === "string" ? createGatewayTaskLimitProbe({ gatewayUrl }) : undefined;
+}
+
+/** The source-pin probe for the install's own gateway, or none where no gateway is configured (no claim is then signed anywhere). */
+export function gatewaySourcePinProbeFromEnvironment(env: NodeJS.ProcessEnv): (() => Promise<boolean>) | undefined {
+  const gatewayUrl = readGatewayUrl(env);
+  return typeof gatewayUrl === "string" ? createGatewaySourcePinProbe({ gatewayUrl }) : undefined;
 }

@@ -1,6 +1,6 @@
 import { RateQuoteV1Schema, OrgIdSchema, type RateQuoteV1 } from "@agentx/contracts";
 import { readGatewayUrl } from "./gateway-model-access.js";
-import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./offered-models-http.js";
+import { boundedText, signServiceToken, type OfferedModelsHttpInputs, type TaskKeyTokens } from "./offered-models-http.js";
 
 /** A quote is kept this long at most (and never past its own expiry), so a booking burst reads the gateway once. */
 const QUOTE_CACHE_MS = 60_000;
@@ -15,7 +15,7 @@ export type GatewayQuoteReader = (companyId: string, model: string) => Promise<R
  * Task cost truth: the quote prices a hosted call at the rates the gateway settles it at (source-bound, with every long-context band and both cache-write rates). It is for PRICING only; a read that fails,
  * is stale or does not parse answers undefined (the caller keeps its own price). Cached per company and model for at most a minute.
  */
-export function gatewayRateQuoteReader(input: Omit<OfferedModelsHttpInputs, "signer" | "issuer"> & { signing: () => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined }): GatewayQuoteReader {
+export function gatewayRateQuoteReader(input: Omit<OfferedModelsHttpInputs, "signer" | "issuer"> & { signing: () => TaskKeyTokens | undefined }): GatewayQuoteReader {
   const cache = new Map<string, { until: number; quote: RateQuoteV1 | undefined }>();
   return async (companyId, model) => {
     if (!OrgIdSchema.safeParse(companyId).success || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/u.test(model)) return undefined;
@@ -48,14 +48,14 @@ export function gatewayRateQuoteReader(input: Omit<OfferedModelsHttpInputs, "sig
 }
 
 /** The reader for a root: the gateway's origin and the task-key signer it already holds; undefined where either is missing (no quote, the table prices). One reader, so its cache is shared. */
-export function gatewayRateQuoteReaderFor(gatewayUrl: string | undefined, tokens: (() => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined) | undefined): GatewayQuoteReader | undefined {
+export function gatewayRateQuoteReaderFor(gatewayUrl: string | undefined, tokens: (() => TaskKeyTokens | undefined) | undefined): GatewayQuoteReader | undefined {
   if (gatewayUrl === undefined || tokens === undefined) return undefined;
   const read = gatewayRateQuoteReader({ gatewayUrl, signing: tokens });
   return async (companyId, model) => { try { return await read(companyId, model); } catch { return undefined; } };
 }
 
 /** As `gatewayRateQuoteReaderFor`, with the gateway's origin read from the deployment's environment (none, or a malformed one: no reader). */
-export function gatewayRateQuoteReaderFromEnvironment(env: NodeJS.ProcessEnv, tokens: (() => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined) | undefined): GatewayQuoteReader | undefined {
+export function gatewayRateQuoteReaderFromEnvironment(env: NodeJS.ProcessEnv, tokens: (() => TaskKeyTokens | undefined) | undefined): GatewayQuoteReader | undefined {
   const url = readGatewayUrl(env);
   return gatewayRateQuoteReaderFor(typeof url === "string" ? url : undefined, tokens);
 }

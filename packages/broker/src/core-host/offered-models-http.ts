@@ -13,6 +13,7 @@ import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OFFERED_FACTS_HEADER, OFFERED_FACT
 import type { TokenSigner } from "../developer/tokens.js";
 import { readGatewayModelAccess, readGatewayUrl } from "./gateway-model-access.js";
 import type { OfferedModelsReader } from "./gateway-model-selection.js";
+import type { SourcePinReader } from "../core/model-gateway/token.js";
 
 export const OFFERED_MODELS_AUDIENCE = "rovara-model-gateway-offered-models";
 export const SERVICE_TOKEN_TYP = "rovara-service+jwt";
@@ -32,7 +33,17 @@ export const OFFERED_MODELS_READ_FAILED = "the gateway's offered models could no
 const failed = (): Error => new Error(OFFERED_MODELS_READ_FAILED);
 const base64url = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64url");
 
+/**
+ * The install's task-token signer and issuer, with (SOURCE-PIN) the reader of the sources a company's "Use AI from" choice allows. Everything that signs for the gateway is built from one of these, so a pin made by the root
+ * reaches every token and service call it signs without each of them naming it. Absent `sourcePin`: nothing is pinned (the legacy behaviour).
+ */
+export interface TaskKeyTokens { signer: TokenSigner; issuer: string; sourcePin?: SourcePinReader | undefined }
+/** The two service calls that pick a source for a company (the offered list and the rate quote the run price comes from): the only ones whose tokens may carry `srcs`. */
+const SOURCE_PICKING_AUDIENCES: readonly string[] = [OFFERED_MODELS_AUDIENCE, "rovara-model-gateway-rate-quote"];
+
 export interface OfferedModelsHttpInputs {
+  /** SOURCE-PIN: the allowed sources of the company, signed into the service calls that pick a source (see `TaskKeyTokens`). */
+  sourcePin?: SourcePinReader | undefined;
   /** The gateway's https origin (ROVARA_CORE_MODEL_GATEWAY_URL, already checked). */
   gatewayUrl: string;
   /** The install's sign-in issuer (DEVELOPER_TOKEN_ISSUER), whose JWKS publishes the task key. */
@@ -45,14 +56,16 @@ export interface OfferedModelsHttpInputs {
 }
 
 /** A service token for one company and one gateway audience, signed with the task key. Throws (fixed words) for anything that is not exactly what the gateway accepts. Also signs the eval authority ask (DEC 253k). */
-export async function signServiceToken(input: Pick<OfferedModelsHttpInputs, "issuer" | "signer" | "now">, companyId: string, audience: string = OFFERED_MODELS_AUDIENCE): Promise<string> {
+export async function signServiceToken(input: Pick<OfferedModelsHttpInputs, "issuer" | "signer" | "now" | "sourcePin">, companyId: string, audience: string = OFFERED_MODELS_AUDIENCE): Promise<string> {
   if (typeof input.issuer !== "string" || input.issuer.length > SERVICE_TOKEN_ISSUER_MAX_CHARS || Buffer.byteLength(input.issuer) > TASK_TOKEN_SIGNING_INPUT_MAX_BYTES) throw failed();
   // The purpose is stamped by `taskKeySigner` (the signer is the task key's, wrapped); Cloud's pinned key ids are what decide which key is the task key.
   const key = await input.signer.publicJwk();
   if (key.rovara_purpose !== TASK_KEY_PURPOSE || key.kty !== "RSA" || key.alg !== TASK_TOKEN_ALGORITHM || key.use !== "sig" || typeof key.kid !== "string" || !/^[A-Za-z0-9_-]{16}$/u.test(key.kid)) throw failed();
   const iat = Math.floor((input.now?.() ?? Date.now()) / 1000);
   const header = { alg: TASK_TOKEN_ALGORITHM, typ: SERVICE_TOKEN_TYP, kid: key.kid };
-  const claims = { iss: input.issuer, aud: audience, jti: randomUUID(), iat, nbf: iat - SERVICE_TOKEN_NOT_BEFORE_SKEW_SECONDS, exp: iat + SERVICE_TOKEN_LIFETIME_SECONDS, cid: companyId };
+  // SOURCE-PIN: the company's allowed sources ride on the calls that pick a source, so the gateway lists, quotes and prices only what it will admit. A pin that cannot be read fails the call (never read as "no pin").
+  const pin = SOURCE_PICKING_AUDIENCES.includes(audience) ? await input.sourcePin?.(companyId) : undefined;
+  const claims = { iss: input.issuer, aud: audience, jti: randomUUID(), iat, nbf: iat - SERVICE_TOKEN_NOT_BEFORE_SKEW_SECONDS, exp: iat + SERVICE_TOKEN_LIFETIME_SECONDS, cid: companyId, ...(pin === undefined ? {} : { srcs: [...pin] }) };
   const signingInput = Buffer.from(`${base64url(header)}.${base64url(claims)}`);
   if (signingInput.byteLength > TASK_TOKEN_SIGNING_INPUT_MAX_BYTES) throw failed();
   const signature = await input.signer.sign(signingInput);
@@ -113,12 +126,12 @@ export function offeredModelsReader(input: OfferedModelsHttpInputs): OfferedMode
  * Only the broker reads the offered list and signs; the dispatcher reads the broker's short-lived validation on the company's existing policy row (ANSWER-3) and gets no signing rights.
  * One reader serves every company of the deployment (the company is each call's argument).
  */
-export function offeredModelsReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined, fetchImpl?: typeof fetch): OfferedModelsReader | undefined {
+export function offeredModelsReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => TaskKeyTokens | undefined) | undefined, fetchImpl?: typeof fetch): OfferedModelsReader | undefined {
   const settings = readGatewayModelAccess(env);
   if (settings === undefined || "problem" in settings) return undefined;
   const tokens = taskTokens?.();
   if (tokens === undefined || typeof tokens.issuer !== "string" || tokens.issuer === "") return undefined;
-  return offeredModelsReader({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer, ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) });
+  return offeredModelsReader({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer, ...(tokens.sourcePin === undefined ? {} : { sourcePin: tokens.sourcePin }), ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) });
 }
 
 /**
@@ -127,15 +140,15 @@ export function offeredModelsReaderFromEnvironment(env: NodeJS.ProcessEnv, taskT
  * the agent model is what is being chosen. Absent (no gateway origin, or one that is not an https origin): undefined, and the route answers "not set up". The company is the caller's
  * (the route resolves it from membership); every failure is the reader's fixed words.
  */
-export function adminOfferedModelsFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: () => { signer: TokenSigner; issuer: string } | undefined, fetchImpl?: typeof fetch):
+export function adminOfferedModelsFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: () => TaskKeyTokens | undefined, fetchImpl?: typeof fetch):
   ((companyId: string) => Promise<OfferedAgentModels>) | undefined {
   const gatewayUrl = readGatewayUrl(env);
   if (typeof gatewayUrl !== "string") return undefined;
   return async (companyId) => {
-    let tokens: { signer: TokenSigner; issuer: string } | undefined;
+    let tokens: TaskKeyTokens | undefined;
     try { tokens = taskTokens(); } catch { throw failed(); }
     if (tokens === undefined || typeof tokens.issuer !== "string" || tokens.issuer === "") throw failed();
-    const answer = await offeredModelsReader({ gatewayUrl, issuer: tokens.issuer, signer: tokens.signer, ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) }).offered(companyId);
+    const answer = await offeredModelsReader({ gatewayUrl, issuer: tokens.issuer, signer: tokens.signer, ...(tokens.sourcePin === undefined ? {} : { sourcePin: tokens.sourcePin }), ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) }).offered(companyId);
     const parsed = OfferedAgentModelsSchema.safeParse(answer);
     if (!parsed.success) throw failed();
     return parsed.data;

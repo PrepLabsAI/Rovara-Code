@@ -23,6 +23,7 @@ import type { CatalogEndpointModel } from "./endpoint-source.js";
 //            LEARNING_PAUSE_HEADER header (one of LEARNING_PAUSE_REASONS). Faults (an unreadable switch or budget) are 503/502,
 //            never a pause.
 import type { ChargeReceiptV1 } from "./charge-receipt.js";
+import { pinnedOrder, allowedSourcesOf } from "./source-pin.js";
 import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSourceReader, type RovaraAi } from "./agent-ai.js";
 import { validCaps, type Caps, type CapsScope, type CapsSource } from "./caps.js";
 import { guardRequest, type GuardFailure, type ModelLimitsSource } from "./guard.js";
@@ -191,13 +192,15 @@ export function createPurposeCaps(companyCaps: CapsSource, monthFor: (company: C
  * Read on the Anthropic path, and on the learning flavor's OpenAI path: that path serves only a company that SELECTED its own OpenAI key (a connected key alone, or a client that picks the wrong path,
  * never moves a company that chose another source onto it). Gemini, Vertex and the answers flavor's OpenAI path keep their own rule (their connection alone).
  */
-async function sourceServing(rovaraDefault: RovaraDefaultOptions | undefined, keys: LearningKeySource, provider: "anthropic" | "gemini" | "vertex" | "openai", purpose: CompanyKeyFlavor["purpose"], claims: { iss: string; cid: string }, signal: AbortSignal | undefined): Promise<"rovara" | "own" | "pause"> {
+async function sourceServing(rovaraDefault: RovaraDefaultOptions | undefined, keys: LearningKeySource, provider: "anthropic" | "gemini" | "vertex" | "openai", purpose: CompanyKeyFlavor["purpose"], claims: { iss: string; cid: string; srcs?: readonly string[] | undefined }, signal: AbortSignal | undefined): Promise<"rovara" | "own" | "pause"> {
   const checked = provider === "anthropic" || (provider === "openai" && purpose === "learning");
   if (!checked || rovaraDefault === undefined) return "own";
   const resolved = await resolveAgentSource({ sources: rovaraDefault.sources, keys }, claims.iss, claims.cid, signal);
-  if (provider === "openai") return resolved.source === "openai_key" ? "own" : "pause";
-  if (resolved.source === "rovara") return agentSourceSwitchedOn("rovara", rovaraDefault.switchedOn ?? new Set<string>()) ? "rovara" : "pause";
-  return resolved.source === "anthropic_key" ? "own" : "pause";
+  // SOURCE-PIN: a token that carries the company's allowed sources is served by the first of THEM (the saved order cut down to them), so a source the "Use AI from" choice left out (Rovara's AI included) never serves it.
+  const first = claims.srcs === undefined ? resolved.source : pinnedOrder(resolved, allowedSourcesOf(claims))[0];
+  if (provider === "openai") return first === "openai_key" ? "own" : "pause";
+  if (first === "rovara") return agentSourceSwitchedOn("rovara", rovaraDefault.switchedOn ?? new Set<string>()) ? "rovara" : "pause";
+  return first === "anthropic_key" ? "own" : "pause";
 }
 
 export function createLearningRoutes(options: LearningRouteOptions): LearningRouteFactory & { caps: CapsSource } {
