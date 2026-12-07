@@ -39,7 +39,7 @@ import { HANDOFF_MILLISECONDS, activeTurnFromItem, turnNoteFromItem } from "./in
 import { classifierTimeoutMs, createHostedClassifier, createHostedRequestRouter, createHostedSlackRuntime, gateDecisionLogFields, runHostedTurn } from "./runtime.js";
 import { classifierForTurn, refusalWords, requestRouterFor, resolveTurnModels, turnRefusalWords } from "./slack-company-models.js";
 import { createAnswerChoices, createAnswerDoor } from "./slack-answer-door.js";
-import { createChoiceOffer, routeSlackRequest } from "./request-routing.js";
+import { answerSlackRequest, createChoiceOffer, routeSlackRequest } from "./request-routing.js";
 import { slackQueueHandler } from "./slack-queue.js";
 import { createContinuationRecorder } from "./thread-continuation.js";
 import { DynamoTurnRecordWriter } from "./turn-records.js";
@@ -494,6 +494,11 @@ const channelConsumer = channelRequestQueueUrl === undefined || channelEventQueu
         log,
         // Phase 7c2: what the core's router marked, routed as Slack's own queue routes it, posting through the adapter.
         ...(slackAdapter === undefined ? {} : {
+          // #1668: "Just answer", a `chat:` request and a plain thread reply go to the answer service, as on the Slack queue; the thread always hears something and the request is done.
+          answerRequest: ({ message }) => answerSlackRequest(message, {
+            justAnswer: createAnswerDoor({ api: threadApi, post: (thread, text, blocks) => slackAdapter.post(thread, text, blocks), choices: answerChoices, log }),
+            notify: async (thread, text) => { await slackAdapter.post(thread, text); },
+            finish: (subject) => threads.finish(subject), log }),
           routed: ({ message, routing, context, answer }) => routing.kind === "suggest"
             ? routeSlackRequest(message, { route: routerFor(message),
               offer: createChoiceOffer({ documentClient, tableName: threadsTableName, post: (thread, text, blocks) => slackAdapter.post(thread, text, blocks), log }),

@@ -11,6 +11,7 @@ import {
   EVAL_NOT_RUN_SENTENCES, TESTING_REASON_TEXT, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
   type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff,
 } from "@agentx/contracts";
+import { isStaticReaderCommand } from "../../developer/plan-quality.js";
 import { nothingRanOf, rerunCheckRows, rerunFieldOf } from "./agent-rerun.js";
 import { boundEvidence } from "./evidence-lines.js";
 import { evidencePublicAiLines, evidenceV2Lines } from "./evidence-v2-lines.js";
@@ -60,6 +61,13 @@ export interface LayoutInput {
 }
 
 const plainRows = (rows: readonly TestingRow[]): VerdictCheckRow[] => rows.map((row) => ({ label: row.label, status: row.status, ...(row.reason === undefined ? {} : { reason: row.reason }), ...(row.passedTests === undefined ? {} : { passedTests: row.passedTests }), ...(row.madeByRovara === true ? { madeByRovara: true as const } : {}), ...(row.detail === undefined ? {} : { detail: row.detail }) }));
+
+/** Whether a selected check ran the project's code (not only read a file) and gave a result, or the builder's own tests were rerun: then "No tests ran" is never said (2.9). */
+function checksRanCodeOf(workflow: WorkflowSnapshot): boolean {
+  if (workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy)) return rerunCheckRows(workflow, (command) => command).length > 0;
+  const results = new Map(proofCheckResults(workflow).map((result) => [result.checkId, result.status]));
+  return workflowSelectedChecks(workflow.checkPolicy).some((check) => !isStaticReaderCommand(check.command) && (results.get(check.id) === "PASS" || results.get(check.id) === "FAILED"));
+}
 
 /** The rows of the checks when the task has no Testing view: one per selected check, from the results recorded for this code. Words are the task's own, redacted and one line, NOT made inert here (the table and the verdict do that once, where they print). */
 export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
@@ -154,7 +162,7 @@ export function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[
     // A requirement none of whose checks could run is "not proven (its check couldn't run)", never "not tested"; one whose only checks were already failing before the change is "not proven (already failing before this change)", never failed.
     const noVerdict = row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked");
     const alreadyFailing = noVerdict && allAlreadyFailing(row.evidence);
-    return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(reason === undefined ? {} : { notProvenReason: reason }), ...(noVerdict && !alreadyFailing ? { checkCouldNotRun: true as const } : {}), ...(alreadyFailing ? { checkAlreadyFailing: true as const } : {}) };
+    return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(row.readOnly === true ? { readOnly: true as const } : {}), ...(reason === undefined ? {} : { notProvenReason: reason }), ...(noVerdict && !alreadyFailing ? { checkCouldNotRun: true as const } : {}), ...(alreadyFailing ? { checkAlreadyFailing: true as const } : {}) };
   });
 }
 
@@ -211,6 +219,7 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     asOf: input.asOf,
     ...(context.testing === undefined ? {} : { testing: { result: context.testing.result, reasons: context.testing.reasons } }),
     checks: plainRows(rows),
+    ...(checksRanCodeOf(workflow) ? { checksRanCode: true as const } : {}),
     ...((): Pick<PrVerdictInput, "testResult"> => { const facts = pack === undefined ? undefined : skippedFactsOf(pack.notTested); return facts === undefined ? {} : { testResult: facts }; })(),
     ...(reviewOnly ? { reviewOnly: { why: workflow.checkPolicy?.noneReason === undefined ? undefined : redactText(workflow.checkPolicy.noneReason) } } : {}),
     ...rerunFieldOf(workflow),

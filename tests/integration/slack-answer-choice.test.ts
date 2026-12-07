@@ -38,7 +38,7 @@ describe("saving the answer's choice", () => {
     expect(item).toMatchObject({ choiceId, userId: ASKER, requestId: choiceId, cardText: CARD_TEXT, fromAnswer: true, teamId: THREAD.teamId, channelId: THREAD.channelId, threadTs: THREAD.threadTs });
     expect(item["instructions"]).toBe(`How long do refunds last?\n\n${FRAMED}`);
     expect(item["suggestion"]).toBeUndefined();
-    expect(await w.store.pending(THREAD)).toEqual({ choiceId, userId: ASKER });
+    expect(await w.store.pending(THREAD)).toEqual({ choiceId, userId: ASKER, fromAnswer: true });
   });
 
   it("never replaces a card question that waits in the thread, and never a choice that is starting", async () => {
@@ -59,7 +59,7 @@ describe("saving the answer's choice", () => {
     const second = randomUUID();
     await w.save({ choiceId: first });
     expect(await w.save({ choiceId: second })).toBe("saved");
-    expect(await w.store.pending(THREAD)).toEqual({ choiceId: second, userId: ASKER });
+    expect(await w.store.pending(THREAD)).toEqual({ choiceId: second, userId: ASKER, fromAnswer: true });
     expect(await w.store.choose({ thread: THREAD, userId: ASKER, workflowPath: "QUICK", choiceId: first })).toBe("none");
   });
 

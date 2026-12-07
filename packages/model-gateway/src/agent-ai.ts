@@ -230,6 +230,9 @@ export const ROVARA_AI_US_CONVERSE_MODELS = [
   "us.moonshotai.kimi-k3=us.moonshotai.kimi-k3",
   "us.moonshotai.kimi-k3.1=us.moonshotai.kimi-k3.1",
   "us.amazon.ergo-1.0=us.amazon.ergo-1.0",
+  "us.openai.gpt-6.1-terra=us.openai.gpt-6.1-terra",
+  "us.openai.gpt-6.2-sol=us.openai.gpt-6.2-sol",
+  "us.openai.gpt-6-luna=us.openai.gpt-6-luna",
   // deepseek.v3.2 stays unlisted: in the real two-turn call (2026-11-16) turn 1 ended end_turn with no tool call and no thinking.
 ].join(",");
 // The list itself is in the shared client package (the settings screens read it too); re-exported for the gateway's importers.

@@ -12,6 +12,12 @@ import type { ChangedFilesRead } from "./pull-request-body.js";
 /** The tier kinds a documentation-only change may carry. `install_link` is a document that changes a command or a link; a script (an install script) always adds `code_config` beside it, which is not here. */
 const DOCUMENT_KINDS: ReadonlySet<string> = new Set(["docs", "install_link"]);
 
+/**
+ * 2.8: the one definition of "documents only" by kinds: at least one `docs`, and nothing but documents (a document with a link or a command in it, `install_link`, is still a document). The plan step (a forecast from the
+ * files the plan names) and the proof step (the diff) both ask this, so a README with a link is "documents only" at both ends and never "docs only" at one and "not tested" at the other.
+ */
+export const kindsAreDocuments = (kinds: readonly string[]): boolean => kinds.includes("docs") && kinds.every((kind) => DOCUMENT_KINDS.has(kind));
+
 /** The part of a workflow this reads: the recorded tier (`source` says whether it came from a forecast, the code host's diff or the merge result). */
 type TieredWorkflow = { flow?: { tier?: { kinds: readonly string[]; source?: string | undefined; level?: string | undefined; reasons?: ReadonlyArray<{ code: string }> | undefined } | undefined } | undefined };
 
@@ -38,7 +44,7 @@ const TIER_REASONS_MAX = 50;
 function tierSaysContentOnly(workflow: TieredWorkflow, listSaysDocuments: boolean): boolean {
   const tier = diffTierOf(workflow);
   if (tier === undefined || tier.level === "risky") return false;
-  if (tier.kinds.includes("docs") && tier.kinds.every((kind) => DOCUMENT_KINDS.has(kind))) return true;
+  if (kindsAreDocuments(tier.kinds)) return true;
   const reasons = tier.reasons ?? [];
   return listSaysDocuments && tier.kinds.every((kind) => DOCUMENT_KINDS.has(kind) || kind === "code_config") && reasons.length > 0 && reasons.length < TIER_REASONS_MAX && reasons.every((reason) => NOT_PLAIN_ONLY.has(reason.code));
 }

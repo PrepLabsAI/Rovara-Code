@@ -69,12 +69,12 @@ const get = (opts: OfferedModelsHandlerOptions, cid: string, token: string | und
 const names = (body: unknown) => (body as { models: Array<{ model: string }> }).models.map((m) => m.model);
 
 describe("the list one company is offered", () => {
-  it("Rovara's AI: the 18 Bedrock coding models and the Claude models that are enabled, one name per model, no disabled one", async () => {
+  it("Rovara's AI: the 21 Bedrock coding models and the Claude models that are enabled, one name per model, no disabled one", async () => {
     const { opts } = options();
     const answer = await get(opts, cidA, mintService());
     expect(answer.status).toBe(200);
     expect(names(answer.body)).toEqual([...CLAUDE_OFFERED, ...BEDROCK_17]);
-    expect(names(answer.body)).toHaveLength(20);
+    expect(names(answer.body)).toHaveLength(23);
     for (const off of HELD) expect(names(answer.body)).not.toContain(off);
     expect(names(answer.body)).not.toContain("claude-haiku-4-5-20251001");
     // Every name is exactly an id the gateway's allow-list calls.
@@ -415,7 +415,7 @@ describe("gateway process: two companies, one server", () => {
   });
   it("answers the disabled list from GATEWAY_AGENT_MODELS_DISABLED", async () => {
     const s = await serve({ [GATEWAY_ENV.agentModelsDisabled]: "" });
-    expect(names(JSON.parse((await ask(s.gateway.server, pathOf(cidA), bearer(mintService({ cid: cidA })))).text()))).toHaveLength(23);
+    expect(names(JSON.parse((await ask(s.gateway.server, pathOf(cidA), bearer(mintService({ cid: cidA })))).text()))).toHaveLength(26);
     const t = await serve({ [GATEWAY_ENV.agentModelsDisabled]: "zai.glm-5,claude-haiku-5-5" });
     const list = names(JSON.parse((await ask(t.gateway.server, pathOf(cidA), bearer(mintService({ cid: cidA })))).text()));
     expect(list).not.toContain("zai.glm-5"); expect(list).not.toContain("claude-haiku-5-5"); expect(list).toContain("claude-sonnet-5-5");

@@ -1,7 +1,7 @@
 // Lane L9-wire: the retry of a blocked step. Lane L10 adds the steps after the plan (coding, the checks, the reviews, the pull request): each is the build step's own move, on the same plan and the same code.
 // The retry of a blocked Understand or Plan step. L6a leaves "the retry entry point for a BLOCKED Understand/Plan" to the sessions (L6b): a blocked step becomes READY again at the next
 // revision, with a dispatch row in the same commit, and the row is run at once (the recovery sweep does it otherwise).
-import { WORKFLOW_BLOCK_REASONS, isBranchConflictStopReason, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
+import { WORKFLOW_BLOCK_REASONS, redactText, isBranchConflictStopReason, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
 import { wakeMergeTrackingForPerson } from "../../services/merge-tracking.js";
 import { askForSync } from "../branch-sync/human-activity.js";
 import { taskOwnerKey } from "../../developer/task-records.js";
@@ -27,6 +27,22 @@ export async function retryActorOf(deps: TaskFlowDeps, task: { taskId: string; d
 /** PR-SYNC-3: a Retry of the block that says Rovara stopped fixing a conflict (its fix failed the project's checks twice, at the check step): refused in words, no third paid try. */
 export const CONFLICT_FIX_STOPPED_RETRY = "Rovara stopped fixing this conflict (its fix failed the project's checks twice, or its failures could not be counted). Resolve the conflict on GitHub, or close the task.";
 export const NOTHING_TO_RETRY_STEP = "There is nothing to retry: the task is not blocked at a step Rovara can run again.";
+/** A Retry pressed while the step is already going again (a second press, or a teammate's): the words say that, so the person knows their first press worked. */
+export const STEP_ALREADY_RUNNING = "This step is already running again. Nothing more to do: it shows its progress on the task page.";
+
+/** The step names a Retry line says, by the stage the retry runs (the task page's own step names). */
+const RETRY_STEP_NAMES: Readonly<Record<string, string>> = { UNDERSTAND: "Understand", PLAN: "Plan", PLAN_CRITIQUE: "Plan check", IMPLEMENT: "Build", VERIFY: "Tests", REVIEW: "Review", PULL_REQUEST: "Pull request", WAIT_FOR_MERGE: "Merge" };
+
+/**
+ * The activity line a person's Retry writes with the step it starts: "<name> asked to retry the Plan step". Undefined when the step has no name here. The person's name is one line, no control characters, at most 60 characters; with no
+ * name the line says "A person".
+ */
+export function retryActivityLine(name: string | undefined, stage: string): string | undefined {
+  const step = RETRY_STEP_NAMES[stage];
+  if (step === undefined) return undefined;
+  const who = redactText(name ?? "").replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 60);
+  return `${who === "" ? "A person" : who} asked to retry the ${step} step`;
+}
 
 /**
  * LOST-RUN-ACTUAL-SPEND: on a deployed install an owner's Retry reads the SAME spend figure the plan Approve does (settled runs only; a run still owed its figure refuses, never reads as nothing spent) and is held to the
@@ -87,7 +103,10 @@ function refuseStoppedConflictFix(workflow: WorkflowSnapshot): void {
   if (workflow.stage !== "WAIT_FOR_MERGE" && isBranchConflictStopReason(workflow.blockReason)) throw agentXError("CONFIG_INVALID", CONFLICT_FIX_STOPPED_RETRY);
 }
 
-export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expectedRevision?: number, autoResume?: { expectedBlockReason: string; extra: readonly TransactItem[]; firstEvent: string }, by?: string): Promise<void> {
+/** The activity line a retry's first event carries: an automatic resume's own, else the person's press. */
+const retryFirstEvent = (autoResume: { firstEvent: string } | undefined, askedLine: string | undefined): string | undefined => autoResume?.firstEvent ?? askedLine;
+
+export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expectedRevision?: number, autoResume?: { expectedBlockReason: string; extra: readonly TransactItem[]; firstEvent: string }, by?: string, askedLine?: string): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;
   if (task === undefined || task.closedAt !== undefined || workflow === undefined || workflow.state !== "BLOCKED") throw agentXError("CONFIG_INVALID", NOTHING_TO_RETRY_STEP);
@@ -121,7 +140,9 @@ export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expec
   const next = WorkflowSnapshotSchema.parse({ ...rest, revision: workflow.revision + 1, state: "READY", updatedAt: now });
   // The plan check is run again (the critiques kept so far stay): Cloud's Retry plan check.
   const kind = workflow.stage === "UNDERSTAND" ? "UNDERSTAND" as const : workflow.stage === "PLAN" ? "PLAN" as const : workflow.stage === "PLAN_CRITIQUE" ? "CRITIQUE" as const : "IMPLEMENT" as const;
-  const dispatch = dispatchRowItem(deps, taskId, next.revision, kind, now, now, undefined, undefined, autoResume?.firstEvent, by);
+  // An automatic resume says its own line; a person's press says who asked (`retryActivityLine`).
+  const firstEvent = retryFirstEvent(autoResume, askedLine);
+  const dispatch = dispatchRowItem(deps, taskId, next.revision, kind, now, now, undefined, undefined, firstEvent, by);
   if (!(await commitWorkflow(deps, task, next, [dispatch, ...(autoResume?.extra ?? [])], [], autoResume === undefined ? undefined : when.notExists("stopRequest")))) throw agentXError("CONFIG_INVALID", "The task changed while you were retrying. Read it again.");
-  await runDispatchRow(deps, { taskId, workflowRevision: next.revision, kind, ...(autoResume?.firstEvent === undefined ? {} : { firstEvent: autoResume.firstEvent }) });
+  await runDispatchRow(deps, { taskId, workflowRevision: next.revision, kind, ...(firstEvent === undefined ? {} : { firstEvent }) });
 }

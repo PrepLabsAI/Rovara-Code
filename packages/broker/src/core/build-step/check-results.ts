@@ -1,7 +1,7 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
 import { couldNotRunReason, missingProgramIn } from "./couldnt-run.js";
-import { AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
+import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
 
 /**
  * Whether a failed check's command could not run, so the code is not what failed: the shell could not find it or run it
@@ -71,6 +71,8 @@ export interface RecordedCheckResult {
   alreadyFailing?: true;
   /** Plain words for a check that could not run ("pnpm isn't installed", "needs secret NAME"). */
   reason?: string;
+  /** The last lines of the output of a check that ran and failed against the change (redacted, bounded): what the coder is told when it is sent back. */
+  outputTail?: string;
   madeByRovara?: true;
 }
 
@@ -101,15 +103,45 @@ function stoppedShortOf(check: SelectedCheck, entry: CheckEntry): { programNotFo
   return { programNotFound: spawnMissing && commandCleared, neverStarted, reason, broken: neverStarted || commandCleared || secret !== undefined };
 }
 
+/**
+ * 2.5: the checks the coder says are themselves wrong, recorded on the policy beside the approved plan's checks. Only a check the plan itself proposed can be disputed (a project's check never can), by a fixed id;
+ * the coder's reason is its own untrusted words, redacted and bounded again here. A coding run that reports none clears an earlier dispute (the coder changed its mind, or fixed the check's cause).
+ */
+export function withDisputedChecks<T extends { checkPolicy?: WorkflowCheckPolicy | undefined }>(workflow: T, reported: unknown, mode: string): T {
+  const policy = workflow.checkPolicy;
+  if (policy === undefined || mode !== "IMPLEMENT") return workflow;
+  const stated = StatedCheckDisputesSchema.safeParse(reported);
+  const proposed = new Set(policy.proposed.map((check) => check.id));
+  const kept = (stated.success ? stated.data : []).filter((entry) => proposed.has(entry.checkId)).map((entry) => ({ checkId: entry.checkId, reason: redactText(entry.reason).slice(0, DISPUTED_CHECK_REASON_MAX) }));
+  const { disputed: _old, ...rest } = policy;
+  void _old;
+  return { ...workflow, checkPolicy: kept.length === 0 ? rest : { ...rest, disputed: kept } };
+}
+
+/** The last lines of a failed check's output, redacted, without control characters and cut to what a result keeps; undefined when there is none. */
+export function outputTailOf(output: string): string | undefined {
+  // eslint-disable-next-line no-control-regex -- control characters (colour codes, bells) are what this removes; a line break stays
+  const clean = redactText(output).replace(/\u001b\[[0-9;]*[A-Za-z]/gu, "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, " ").replace(/\r\n?/gu, "\n").trim();
+  if (clean === "") return undefined;
+  const characters = Array.from(clean);
+  return characters.length <= WORKFLOW_CHECK_OUTPUT_TAIL_MAX ? clean : `…${characters.slice(-(WORKFLOW_CHECK_OUTPUT_TAIL_MAX - 1)).join("")}`;
+}
+
 /** One selected check's recorded result from the worker's entry for it (or none: UNKNOWN). */
 function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined): RecordedCheckResult {
   const status = entry === undefined || entry.after === "not_run" || entry.after === "unknown" ? "UNKNOWN" as const : entry.after === "passed" ? "PASS" as const : "FAILED" as const;
   const madeByRovara = entry?.madeByRovara === true ? { madeByRovara: true as const } : {};
   if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara };
+  return { checkId: check.id, status, ...failedFactsOf(check, entry), ...madeByRovara };
+}
+
+/** What is known about a check that failed: why it stopped short, whether it already failed, and the last lines of its output. */
+function failedFactsOf(check: SelectedCheck, entry: CheckEntry): Partial<RecordedCheckResult> {
   const { programNotFound, neverStarted, reason, broken } = stoppedShortOf(check, entry);
   // The worker's own measure on the unchanged code (class `already_failing`: it failed before and still fails). A command that could not run is not "already failing": it never ran.
   const alreadyFailing = !broken && !neverStarted && entry.class === "already_failing";
-  return { checkId: check.id, status, ...(alreadyFailing ? { alreadyFailing: true as const } : {}), ...(reason === undefined ? {} : { reason }), ...(programNotFound ? { programNotFound: true as const } : {}), ...(broken ? { broken: true as const } : {}), ...(neverStarted ? { neverStarted: true as const } : {}), ...madeByRovara };
+  const tail = broken || neverStarted || alreadyFailing ? undefined : outputTailOf(entry.output);
+  return { ...(alreadyFailing ? { alreadyFailing: true as const } : {}), ...(reason === undefined ? {} : { reason }), ...(tail === undefined ? {} : { outputTail: tail }), ...(programNotFound ? { programNotFound: true as const } : {}), ...(broken ? { broken: true as const } : {}), ...(neverStarted ? { neverStarted: true as const } : {}) };
 }
 
 /** Words that make a command a run of a project's test suite (a package manager's test script, a runner by name). Read from the program and its arguments as written; a shell wrapper's script text counts. */

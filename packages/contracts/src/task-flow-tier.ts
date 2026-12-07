@@ -82,6 +82,17 @@ export function flowRecordBytes(flow: unknown): number {
   return new TextEncoder().encode(JSON.stringify(flow)).length;
 }
 
+/** The most unplanned files a flow remembers by name. */
+export const OUTSIDE_PLAN_FILES_MAX = 10;
+
+/** The note the reviewers and the proof carry when the change touched files the plan did not name: "Changed 1 file the plan did not name: test/orders.test.mjs". Empty when it touched none. */
+export function outsidePlanNote(flow: { outsidePlanFiles?: readonly string[] | undefined } | undefined): string {
+  const files = flow?.outsidePlanFiles ?? [];
+  if (files.length === 0) return "";
+  const shown = files.slice(0, 5).map((file) => file.replace(/[^\x20-\x7e]/gu, "?")).join(", ");
+  return `Changed ${String(files.length)} ${files.length === 1 ? "file" : "files"} the plan did not name: ${shown}${files.length > 5 ? ", and more" : ""}.`;
+}
+
 export const WorkflowFlowSchema = z.object({
   /** The version of the rules that decided the tier; required, so a record always says which rules wrote it. */
   rulesVersion: z.number().int().min(0),
@@ -95,6 +106,8 @@ export const WorkflowFlowSchema = z.object({
   reviewDoubt: z.object({ open: Count }).strict().optional(),
   moments: z.object({ used: Count, budget: Count }).strict().optional(),
   catchCounters: z.array(FlowCatchCounterSchema).max(FLOW_CATCH_COUNTERS_MAX).optional(),
+  /** The code files the finished change touched that the approved plan did not name (never a document, never a test beside a named file): a note for the reviewers and the proof. It never blocks and never changes the tier by itself. */
+  outsidePlanFiles: z.array(z.string().min(1).max(200)).max(OUTSIDE_PLAN_FILES_MAX).optional(),
   /** How deep the security review went for the candidate and why ("Light security check: docs-only change"). Written when the review starts. */
   securityReview: SecurityReviewRecordSchema.optional(),
 }).strict().refine((flow) => flowRecordBytes(flow) <= FLOW_MAX_BYTES, `the flow record must stay under ${String(FLOW_MAX_BYTES)} bytes`);

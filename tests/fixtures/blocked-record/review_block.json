@@ -1,0 +1,19 @@
+{
+  "kind": "review_block",
+  "reason": "The code review found 1 problem that blocks this change: Null deref on empty cart (src/cart.ts).",
+  "next": "Accept these findings, send the change back with a note, or close the task.",
+  "actions": [
+    "findings.accept",
+    "task.send_back",
+    "task.close"
+  ],
+  "acceptBy": "The task's owner or a co-owner on its People list can accept these findings.",
+  "findings": [
+    {
+      "title": "Null deref on empty cart",
+      "role": "code",
+      "risk": true,
+      "file": "src/cart.ts"
+    }
+  ]
+}
