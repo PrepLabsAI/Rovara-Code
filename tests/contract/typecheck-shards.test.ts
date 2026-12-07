@@ -74,6 +74,22 @@ describe("typecheck shard planning and options", () => {
     }
   });
 
+  it("covers each letter of tests/unit and tests/contract in exactly one shard, and keeps unit shards small enough for the default heap", () => {
+    const shards = planShards();
+    for (const prefix of ["unit-", "contract-"]) {
+      const dir = prefix === "unit-" ? "tests/unit" : "tests/contract";
+      const includes = shards.filter((s) => s.name.startsWith(prefix)).flatMap((s) => s.include);
+      for (const letter of "abcdefghijklmnopqrstuvwxyz") {
+        expect(includes.filter((pattern) => pattern === `${dir}/${letter}*.ts`), `${dir}/${letter}*.ts`).toHaveLength(1);
+      }
+    }
+    // unit-l-z (15 letters of tests/unit, ~1170 files) aborted with SIGABRT at the default 4096 MB heap; no unit shard may span more than the 11 letters of unit-a-k (which passes) again.
+    for (const shard of shards.filter((s) => s.name.startsWith("unit-"))) {
+      expect(shard.include.filter((pattern) => /^tests\/unit\/[a-z]\*\.ts$/.test(pattern)).length, shard.name).toBeLessThanOrEqual(11);
+    }
+    expect(shards.map((s) => s.name)).not.toContain("unit-l-z");
+  });
+
   it("generates incremental --noEmit shard tsconfigs referencing every root solution project", () => {
     const root = resolve(".");
     const refs = rootReferences(root);

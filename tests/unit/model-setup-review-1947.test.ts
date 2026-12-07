@@ -158,13 +158,14 @@ describe("a company with a saved setup is never answered with the install's defa
     expect(asked).not.toContain(INSTALL);
   });
 
-  it("the next-call bound is unknown (never the install default's price) while the setup's check has run out, and known again once it is checked", async () => {
+  it("while the setup's check has run out, the next-call bound is never priced on the install default alone: each step stands in at the dearest model the company's sources offer (#1936 round 5)", async () => {
     const { store, clock } = await company(true, true);
     const rateQuote = async (_company: string, alias: string) => quote(alias);
     const bound = nextCallReaderOver({ store, now: () => new Date(clock.ms), rateQuote, defaultRoute })!;
-    expect(await bound(ORG2, "web")).toBeGreaterThan(0);
+    const fresh = await bound(ORG2, "web");
+    expect(fresh).toBeGreaterThan(0);
     clock.ms += 61_000;
-    expect(await bound(ORG2, "web")).toBeUndefined();
+    expect(await bound(ORG2, "web")).toBeGreaterThanOrEqual(fresh!);
   });
 });
 

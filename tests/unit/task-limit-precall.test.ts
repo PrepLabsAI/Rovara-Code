@@ -117,18 +117,36 @@ describe("a run is stopped before a call that could pass the task's limit", () =
 });
 
 describe("the post-booking check is still the backstop", () => {
-  it("with no bound to read, a task at or past its limit is stopped by its booked spend, and one under it runs", async () => {
-    for (const nextCall of [undefined, async () => undefined, async (): Promise<number | undefined> => { throw new Error("rates unreadable"); }]) {
-      const w = setup({ projectLimit: 10_000, ...(nextCall === undefined ? {} : { nextCall }) });
+  it("with no bound reader wired at all (an install without the gateway), a task at or past its limit is stopped by its booked spend, and one under it runs", async () => {
+    const w = setup({ projectLimit: 10_000 });
+    const over = await w.task();
+    await w.book(over, 22_765);
+    // The booked spend is already past the limit: $0.0228 against $0.01 is the case that was overshot, now only reached when no bound could be read.
+    expect(await w.reading(over)).toEqual({ state: "project_task_cap", figures: { spentMicros: 22_765, limitMicros: 10_000 } });
+    const under = await w.task();
+    await w.book(under, 7_798);
+    expect((await w.reading(under)).state).toBe("within");
+    expect(await w.runStart(under)).toEqual({ allowed: true });
+  });
+
+  it("a bound that cannot be had (the reader says nothing, or fails) fails closed: the run stops as unknown spend, it is never admitted on a guess; a task past its limit still stops with its real spend", async () => {
+    for (const nextCall of [async () => undefined, async (): Promise<number | undefined> => { throw new Error("rates unreadable"); }]) {
+      const w = setup({ projectLimit: 10_000, nextCall });
       const over = await w.task();
       await w.book(over, 22_765);
-      // The booked spend is already past the limit: $0.0228 against $0.01 is the case that was overshot, now only reached when no bound could be read.
       expect(await w.reading(over)).toEqual({ state: "project_task_cap", figures: { spentMicros: 22_765, limitMicros: 10_000 } });
       const under = await w.task();
       await w.book(under, 7_798);
-      expect((await w.reading(under)).state).toBe("within");
-      expect(await w.runStart(under)).toEqual({ allowed: true });
+      expect(await w.reading(under)).toEqual({ state: "spend_unknown" });
+      expect(await w.runStart(under)).toMatchObject({ allowed: false, code: "spend_unknown" });
     }
+  });
+
+  it("a task whose project cannot be told, with a bound reader wired, is unknown spend too", async () => {
+    const w = setup({ projectLimit: 1_000_000, nextCall: async () => ONE_CALL });
+    const taskId = randomUUID();
+    await w.store.put({ item: { ...taskKey(taskId), entityType: "DEVELOPER_TASK", taskId, companyId: A } });
+    expect(await w.reading(taskId)).toEqual({ state: "spend_unknown" });
   });
 
   it("with a bound too, a task already past its limit is stopped by the backstop with its real spend", async () => {
@@ -190,7 +208,7 @@ describe("the reader over the gateway's rate quotes", () => {
     const store = new MemoryDocumentStore();
     const dearer = nextCallReaderOver({ store, now: () => NOW, rateQuote: quote(5), defaultRoute: route })!;
     expect(await dearer(FAKE_COMPANY, "web")).toBeGreaterThan(ONE_CALL * 4);
-    const none = nextCallReaderOver({ store, now: () => NOW, rateQuote: async () => undefined, defaultRoute: route })!;
+    const none = nextCallReaderOver({ store, now: () => NOW, rateQuote: async () => ({ state: "not_priced" as const }), defaultRoute: route })!;
     expect(await none(FAKE_COMPANY, "web")).toBeUndefined();
     expect(nextCallReaderOver({ store, now: () => NOW, rateQuote: undefined, defaultRoute: route })).toBeUndefined();
   });
