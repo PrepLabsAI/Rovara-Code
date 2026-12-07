@@ -46,7 +46,7 @@ const factsOf = (fact: SlotFact | undefined): Partial<SlotCandidate> => fact ===
 };
 
 /** What a pattern's price is of, said beside every figure: Start prices a Quick task whole and a Full task's planning only, so a pattern is priced as a Quick task. */
-export const PATTERN_PRICE_BASIS_WORDS = "Priced as a Quick task (the whole run): a small change names 1 file, a standard one 5 files. A Full task is priced at Start for its planning, then again from its plan.";
+export const PATTERN_PRICE_BASIS_WORDS = "Priced as a Quick task (the whole run): a small change names 1 file, a standard one 5 files. A Full task is priced at Start for its planning, then again from its plan. Step-ups can add to this.";
 
 const cardOf = (pattern: (typeof SETUP_PATTERNS)[number], price: PatternPrice | undefined): SetupPatternCard => ({
   pattern, name: SETUP_KIND_WORDS[pattern], forWords: SETUP_KIND_FOR[pattern], steps: { ...PATTERN_STEPS[pattern] }, separateSession: [...SEPARATE_SESSION_STEPS[pattern]],

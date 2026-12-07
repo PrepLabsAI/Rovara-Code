@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import {
   ACCEPT_WORDS_VERSION, ModelPolicyDraftSchema, ModelSelectionBodySchema, NO_STEP_UP_FACTS, STAGE_EDIT_GROUPS, STAGE_IDS, STAGE_REFERENCE, StageModelOverridesSchema, canonicalModelName, effectiveModelRules, modelCompany, modelDisplayName, patternSlot, setupViewOf, stepUpFor, strengthOrderFor,
-  type ModelPick, type ModelSetup, type ModelSetupInput, type SetupSlot, type StepUpFacts, type StepUpTrigger, type TaskModelChange,
+  type ModelPick, type ModelSetup, type ModelSetupInput, type SetupSlot, type SetupSlots, type StepUpFacts, type StepUpTrigger, type TaskModelChange,
   type ApprovalRequest, type Approvers, type AuditSink, type InvocationModelRoute, type ModelChoiceView, type ModelFallback, type ModelIdentifier, type ModelPin, type ModelPinInput, type ModelPins, type ModelPolicyChange,
   type ModelPolicyCurrent, type ModelPolicyPreview, type ModelRules, type ModelSelectionState, type ModelStepView, type OrgId, type Principal, type StageId, type StageModelChoice, type StageModelRefusalCode, type DocumentStore, type ThinkingLevel,
 } from "@agentx/contracts";
@@ -250,13 +250,20 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     return { ok: true, step: { ...found, model, route } };
   }
 
+  /** A model known to cost more than another (both priced); an unpriced one is never called dearer. */
+  const dearerThan = (a: ModelIdentifier, b: ModelIdentifier): boolean => {
+    const x = viewOfPrice(a), y = viewOfPrice(b);
+    return x !== undefined && y !== undefined && x.input + x.output > y.input + y.output;
+  };
+
   type Tries = { denied?: readonly ModelIdentifier[] | undefined; change?: TaskModelChange | undefined; facts?: (() => Promise<StepUpFacts>) | undefined };
   const noModel = (code: "NO_MODEL" | "NO_VERIFIED_CANDIDATE" | "MODEL_NOT_VERIFIED"): StepChoice => ({ ok: false, code, words: wordsFor(code) });
 
   /** The model a checking step is told it checks: the step it checks, chosen as it would run now, else the install's own model. */
-  async function checkedModel(ctx: Context, stage: StageId, reference: ModelIdentifier | undefined, depth: number, change: TaskModelChange | undefined): Promise<ModelIdentifier | undefined> {
+  async function checkedModel(ctx: Context, stage: StageId, reference: ModelIdentifier | undefined, depth: number, change: TaskModelChange | undefined, facts: Tries["facts"]): Promise<ModelIdentifier | undefined> {
     if (!CHECKING.has(stage) || reference !== undefined || depth !== 0) return reference;
-    const checked = await choose(ctx, STAGE_REFERENCE[stage as keyof typeof STAGE_REFERENCE], undefined, 1, { change });
+    // The step it checks is chosen as it would run for this task, step-up included (a checking step must never land on the model a stepped-up build ran on).
+    const checked = await choose(ctx, STAGE_REFERENCE[stage as keyof typeof STAGE_REFERENCE], undefined, 1, { change, facts });
     return checked.ok ? checked.step.model : ctx.install;
   }
 
@@ -289,6 +296,22 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     return { ok: false, code: "model_not_offered", words: TASK_CHANGE_NOT_OFFERED };
   }
 
+  /**
+   * The setup a step may move under to the company's Strong model on evidence, or undefined when it may not: the company has a setup with two models and step-up on; nobody changed the step for this task and it is not locked; it is not on Strong already.
+   * In Customize a step moves only when it is unpinned or pinned to the Fast slot's model: a model a person chose for the step is never replaced, and one dearer than Strong is never moved down. A checking step is never moved
+   * onto the model of the step it checks.
+   */
+  function stepUpSetup(input: { setup: ModelSetup | undefined; setting: StepOverrides[StageId]; change: TaskModelChange | undefined; effective: StepOverrides[StageId]; checking: boolean; referenceModel: ModelIdentifier | undefined }): (ModelSetup & { slots: SetupSlots }) | undefined {
+    const { setup, setting, change, effective, checking, referenceModel } = input;
+    if (change !== undefined || setting?.locked === true || setup?.slots === undefined || !setup.stepUp) return undefined;
+    const { strong, fast } = setup.slots;
+    const model = effective?.model;
+    if (model !== undefined && same(model, strong)) return undefined;
+    if (setup.pattern === "customize" && model !== undefined && !(same(model, fast) && !dearerThan(model, strong))) return undefined;
+    if (checking && referenceModel !== undefined && same(referenceModel, strong)) return undefined;
+    return { ...setup, slots: setup.slots };
+  }
+
   async function choose(ctx: Context, stage: StageId, reference?: ModelIdentifier, depth = 0, tries: Tries = {}): Promise<StepChoice> {
     const denied = tries.denied ?? [];
     const setting = settingOf(ctx.policy, stage);
@@ -311,12 +334,13 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     }
     // Nothing set for this step and the install has no model at all (no key): there is no model to choose.
     if (ctx.install === undefined && effective?.model === undefined) return noModel("NO_MODEL");
-    const referenceModel = await checkedModel(ctx, stage, reference, depth, tries.change);
-    // One step moves to the company's Strong model on evidence (never for a task a person changed by hand, never for a locked step, never because of money).
-    if (change === undefined && setting?.locked !== true && setup?.slots !== undefined && setup.stepUp && (effective?.model === undefined || !same(effective.model, setup.slots.strong))) {
+    const referenceModel = await checkedModel(ctx, stage, reference, depth, tries.change, tries.facts);
+    // One step moves to the company's Strong model on evidence (never for a job a person changed for this task by hand (that job only; the task's other jobs can still move), never for a locked step, never because of money).
+    const mover = stepUpSetup({ setup, setting, change, effective, checking, referenceModel });
+    if (mover !== undefined) {
       const trigger = stepUpFor(stage, await factsOf(tries));
       if (trigger !== undefined) {
-        const moved = await resolvedStep(ctx, { stage, setting: { model: setup.slots.strong, locked: false }, referenceModel, denied, change: undefined, via: { kind: "step_up", setup, trigger } });
+        const moved = await resolvedStep(ctx, { stage, setting: { model: mover.slots.strong, locked: false }, referenceModel, denied, change: undefined, via: { kind: "step_up", setup: mover, trigger } });
         // The Strong model cannot be called now: the step stays where it was (the company's own source is never left for it).
         if (moved.ok) return moved;
       }
@@ -611,7 +635,10 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     async choose(input) {
       let ctx: Context;
       try { ctx = await context(false, input.change?.model); } catch { return { ok: false, code: "MODEL_STALE", words: wordsFor("MODEL_STALE") }; }
-      return choose(ctx, input.stage, input.reference, 0, { denied: input.denied, change: input.change, facts: input.stepUpFacts });
+      // The facts are read once for this choice, though the step it checks is chosen with them too.
+      const read = input.stepUpFacts;
+      let held: Promise<StepUpFacts> | undefined;
+      return choose(ctx, input.stage, input.reference, 0, { denied: input.denied, change: input.change, facts: read === undefined ? undefined : () => (held ??= read()) });
     },
     state,
     apply,

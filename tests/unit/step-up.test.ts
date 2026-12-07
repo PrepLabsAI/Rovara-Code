@@ -1,5 +1,5 @@
 // Rovara starts a step on the setup's model and moves THAT ONE step to the company's Strong model only on evidence: the checks still failed after a fix round, a step could not write its answer in its format, or the
-// change is High risk. Never for money, never to a source the company did not choose, never for a task a person changed by hand, and each move is one line on the task.
+// change is High risk. Never for money, never to a source the company did not choose, never for a job a person changed for the task by hand (that job only), and each move is one line on the task.
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, OrgIdSchema, STAGE_IDS, STEP_UP_TRIGGERS, pickLine, stepUpFor, type ModelIdentifier, type StageId, type StepUpFacts } from "@agentx/contracts";
 import { chooseStepModel, stepUpFactsFor } from "../../packages/broker/src/core/task-flow/step-model.js";
@@ -65,7 +65,15 @@ describe("a step moves to the Strong model, once, and says why", () => {
     await w.saveOk(lowest);
     const every = facts({ autoSendBacks: 2, formatFailed: true, highRisk: true });
     const rules: Record<string, string | undefined> = Object.fromEntries(await Promise.all(STAGE_IDS.map(async (stage: StageId) => [stage, (await w.modelOf(stage, { stepUpFacts: every }))?.pick?.rule] as const)));
-    expect(rules).toEqual({ understand: "SETUP", plan: "STEP_UP_FORMAT", plan_check: "SETUP", build: "STEP_UP_FAILED_CHECKS", code_review: "STEP_UP_HIGH_RISK", security_review: "SETUP", pull_request: "SETUP" });
+    expect(rules).toEqual({ understand: "SETUP", plan: "STEP_UP_FORMAT", plan_check: "SETUP", build: "STEP_UP_FAILED_CHECKS", code_review: "SETUP", security_review: "SETUP", pull_request: "SETUP" });
+  });
+
+  it("the build moved to Strong, so the code review is not moved onto the model it checks (it stays on Fast); a High risk change alone does move it", async () => {
+    const w = world();
+    await w.saveOk(lowest);
+    const review = await w.modelOf("code_review", { stepUpFacts: facts({ autoSendBacks: 2, highRisk: true }) });
+    expect(review).toMatchObject({ model: TERRA, pick: { rule: "SETUP" }, sameModelAsChecked: false });
+    expect(await w.modelOf("code_review", { stepUpFacts: facts({ highRisk: true }) })).toMatchObject({ model: SOL, pick: { rule: "STEP_UP_HIGH_RISK" } });
   });
 
   it("a step already on Strong does not move (no line, no change)", async () => {
@@ -82,6 +90,14 @@ describe("a step moves to the Strong model, once, and says why", () => {
     await w.saveOk({ setup: { ...lowest.setup, stepUp: true } });
     const change = { mode: "one_job" as const, job: "build" as const, model: ref(MINI), by: "Priya", at: "2026-12-07T09:00:00.000Z" };
     expect(await w.modelOf("build", { change, stepUpFacts: facts({ autoSendBacks: 5 }) })).toMatchObject({ model: MINI, pick: { rule: "CHANGED_FOR_TASK" } });
+  });
+
+  it("a person's change for one job of a task blocks step-up for that job only: the task's other jobs still move on evidence", async () => {
+    const w = world();
+    await w.saveOk(lowest);
+    const change = { mode: "one_job" as const, job: "build" as const, model: ref(MINI), by: "Priya", at: "2026-12-07T09:00:00.000Z" };
+    expect(await w.modelOf("build", { change, stepUpFacts: facts({ autoSendBacks: 5, highRisk: true }) })).toMatchObject({ model: MINI, pick: { rule: "CHANGED_FOR_TASK" } });
+    expect(await w.modelOf("code_review", { change, stepUpFacts: facts({ autoSendBacks: 5, highRisk: true }) })).toMatchObject({ model: SOL, pick: { rule: "STEP_UP_HIGH_RISK" } });
   });
 
   it("Customize with two models can step a step up too; Customize without them never does", async () => {

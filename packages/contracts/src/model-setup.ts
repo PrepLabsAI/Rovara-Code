@@ -304,7 +304,13 @@ function ladderPicks(closed: readonly Priced[], reference: readonly Priced[]): M
     const fullStrong = strongOf(full, fullTop);
     const fullFast = full.find((entry) => atOrUnder(entry.list, fullStrong.list, FAST_PERCENT)) ?? fullStrong;
     const reach = (model: Priced): Priced => nearestReachable(reachable, model, named);
-    const strong = reach(fullStrong), fast = reach(fullFast), top = reach(fullTop);
+    const fastReach = reach(fullFast), top = reach(fullTop);
+    // Strong never lands in the Fast band (owner rule: Haiku is never the default Strong): a stand-in at or under 50% of the full-list Strong gives way to the nearest reachable model above.
+    const standIn = reach(fullStrong);
+    const inFastBand = !named.has(nameKey(fullStrong.candidate)) && atOrUnder(standIn.list, fullStrong.list, FAST_PERCENT);
+    const above = inFastBand ? [...reachable].reverse().find((entry) => entry.list > fullStrong.list) : undefined;
+    const strong = above ?? standIn;
+    const fast = inFastBand && above === undefined ? standIn : fastReach;
     const cheaper = [...reachable].sort(byCheapest).find((entry) => atOrUnder(entry.list, fullStrong.list, CHEAPER_PERCENT));
     picks.push({ maker, top, strong, fast, ...(cheaper === undefined ? {} : { cheaper }), rank: Math.min(...list.map((entry) => entry.candidate.connectedRank ?? Number.MAX_SAFE_INTEGER)) });
   }
@@ -317,7 +323,7 @@ function ladderOf(list: readonly Priced[]): Priced[] {
   return sorted.filter((entry, at) => at === 0 || entry.real <= sorted[at - 1]!.real);
 }
 
-/** The model itself when the company can reach it, else the dearest reachable model of the maker at or below its price (none that cheap: the cheapest reachable one). */
+/** The model itself when the company can reach it, else the dearest reachable model of the maker at or below its price (none that cheap: the cheapest reachable one). Strong then looks above when this lands in the Fast band. */
 function nearestReachable(reachable: readonly Priced[], model: Priced, reachableNames: ReadonlySet<string>): Priced {
   if (reachableNames.has(nameKey(model.candidate))) return reachable.find((entry) => nameKey(entry.candidate) === nameKey(model.candidate)) ?? model;
   return reachable.find((entry) => entry.list <= model.list) ?? reachable[reachable.length - 1]!;

@@ -242,7 +242,7 @@ export async function companyStepModelSetup(deps: DeveloperSessionDeps, env: str
   if (pattern !== "customize" && slots === undefined) throw agentXError("CONFIG_INVALID", "this pattern needs two models: pass --strong <model-id> and --fast <model-id> (rovara company models lists the models offered to your company)");
   const setup = { pattern, ...(slots === undefined ? {} : { slots }), ...(flags.stepUp === undefined ? {} : { stepUp: flags.stepUp }) };
   io.tell(`This sets your model setup to ${SETUP_KIND_WORDS[pattern]}${slots === undefined ? "" : ` (Strong ${nameOf(slots.strong)}, Fast ${nameOf(slots.fast)})`}.`);
-  if (pattern !== "customize") io.tell("  The model set for a single step waits while a pattern is chosen; choose customize to use it again.");
+  if (pattern !== "customize") io.tell("  The settings of a single step (its model, its \"different model from\" rule, its fallback model and its thinking level) wait while a pattern is chosen; choose customize to use them again.");
   if (!await io.confirm("Apply this change?")) return result(page, { applied: false }, "Nothing changed.\n");
   const answer = await appRequest(deps, env, MODEL_POLICY_PATH, { method: "PUT", body: { expectedRevision: page.state.revision, pins: {}, setup } });
   const lessSafe = lessSafeOf(answer.body);

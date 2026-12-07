@@ -21,6 +21,9 @@ describe("the maker reference list", () => {
     const call = (name: string) => callPriceOf(priceOf(name));
     expect(["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].map((name) => Number(call(name).toFixed(4)))).toEqual([0.128, 0.068, 0.034, 0.0019]);
     expect(call("gpt-6.2-astra")).toBeGreaterThan(call("gpt-6.2-sol"));
+    // Astra's cached input is $0.40 per million, the family ratio (5% of its $8 input, as Sol's $0.10 on $2): a call on the Rovara mix is $0.136.
+    expect(priceOf("gpt-6.2-astra").cacheRead).toBe(0.4);
+    expect(Number(call("gpt-6.2-astra").toFixed(4))).toBe(0.136);
     expect(call("gpt-6.2-sol")).toBeGreaterThan(call("gpt-6.1-terra") * 1.9);
     expect(call("gpt-6.1-terra")).toBeGreaterThan(call("gpt-6-luna") * 5);
   });
@@ -48,8 +51,10 @@ describe("a company that cannot reach a maker's top model still gets the maker's
   it("when the pick is not reachable the company gets the nearest model of that maker at or below it in price, never a dearer one, and Haiku is never Strong while a dearer model is reachable", () => {
     // Opus is the pick for Strong and is not reachable: Sonnet (the dearest at or below Opus) stands in. Fast is Sonnet itself.
     expect(pair(reach("claude-sonnet-5-5", "claude-haiku-5-5"))).toEqual(["claude-sonnet-5-5", "claude-sonnet-5-5"]);
-    // Fable is dearer than Opus, so it is never the stand-in for Opus: only Haiku is at or below it.
-    expect(pair(reach("claude-fable-5-2", "claude-haiku-5-5"))).toEqual(["claude-haiku-5-5", "claude-haiku-5-5"]);
+    // Only Haiku is at or below Opus, and Haiku is in the Fast band (at or under 50% of Opus), so Strong looks above: Fable is Strong, Haiku is Fast.
+    expect(pair(reach("claude-fable-5-2", "claude-haiku-5-5"))).toEqual(["claude-fable-5-2", "claude-haiku-5-5"]);
+    // The same shape on OpenAI: Luna is the Fast band, so Astra is Strong and Luna is Fast.
+    expect(pair(reach("gpt-6.2-astra", "gpt-6-luna"))).toEqual(["gpt-6.2-astra", "gpt-6-luna"]);
     for (const names of [["claude-opus-5-5", "claude-haiku-5-5"], ["claude-sonnet-5-5", "claude-haiku-5-5"], ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"], ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]]) {
       expect(pair(reach(...names))[0], names.join(",")).not.toBe("claude-haiku-5-5");
     }

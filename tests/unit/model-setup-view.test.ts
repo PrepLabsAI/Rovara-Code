@@ -85,5 +85,6 @@ describe("what a pattern's price is of", () => {
     const cards = Object.fromEntries(view!.patterns!.map((card) => [card.pattern, card.price?.basisWords]));
     expect(cards).toEqual({ balanced: PATTERN_PRICE_BASIS_WORDS, lowest_cost: PATTERN_PRICE_BASIS_WORDS, highest_assurance: undefined });
     expect(PATTERN_PRICE_BASIS_WORDS).toMatch(/Quick task/u);
+    expect(PATTERN_PRICE_BASIS_WORDS).toMatch(/Step-ups can add to this\./u);
   });
 });
