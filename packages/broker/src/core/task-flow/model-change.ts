@@ -34,7 +34,10 @@ export async function setTaskModelChange(deps: TaskFlowDeps, caller: StopCaller,
   const at = iso(deps);
   const atMs = Date.parse(at);
   const made: TaskModelChange | undefined = "clear" in asked ? undefined : { ...asked.change, by: caller.principal.displayName.trim().slice(0, 200) || caller.principal.personId, at };
-  const details = made === undefined ? { cleared: true } : { mode: made.mode, job: made.job, model: `${made.model.provider}/${made.model.modelId}`.slice(0, 200) };
+  // What the task's models were set to before this change (the earlier change for this task, else the company's own settings), so the audit row says from and to.
+  const before = task.modelChange;
+  const from = before === undefined ? "company settings" : `${before.job}: ${before.model.provider}/${before.model.modelId}`.slice(0, 200);
+  const details = made === undefined ? { cleared: true, from } : { mode: made.mode, job: made.job, model: `${made.model.provider}/${made.model.modelId}`.slice(0, 200), from };
   const committed = await deps.store.transact([
     { kind: "update", key: taskKey(taskId), condition: when.and(when.eq("companyId", deps.companyId), when.notExists("closedAt")), ops: [made === undefined ? op.remove("modelChange") : op.set("modelChange", toDocument(made))] },
     ...stagedAudit({ audit: deps.audit, companyId: deps.companyId }, { action: "task.model_changed", subject: { type: "task", id: taskId.slice(0, 100) }, details }, caller.principal.personId, atMs),

@@ -136,6 +136,8 @@ export interface ModelSelectionService {
   priceOf: ModelPrices["find"];
 }
 
+/** Said when a person's change for one task names a model from an AI company the company does not allow. */
+export const TASK_CHANGE_MAKER_NOT_ALLOWED = "The model chosen for this task is from an AI company this company does not allow. Choose another model, or ask an owner or admin to allow it in the rules.";
 const CHECKING_STAGES = ["plan_check", "code_review", "security_review"] as const;
 const CHECKING: ReadonlySet<StageId> = new Set<StageId>(["plan_check", "code_review", "security_review"]);
 /** The reasons a step runs on the install default: what the migration keeps. */
@@ -253,6 +255,8 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     const checking = CHECKING.has(stage);
     // A person's change for this task names the model of one job: it stands where a company pin would (a company lock still beats it).
     const change = taskChangeFor(tries.change, stage, setting);
+    // A person's change for one task never goes past the company's rules: a model from an AI company the company does not allow is refused with the reason (as a Save of that pin is), never run and never quietly swapped.
+    if (change !== undefined && ctx.policy.rules.makersAllowed !== "all" && !ctx.policy.rules.makersAllowed.includes(modelCompany(change.model))) return { ok: false, code: "MODEL_NOT_VERIFIED", words: TASK_CHANGE_MAKER_NOT_ALLOWED };
     const effective = change === undefined ? setting : { ...setting, model: change.model, thinkingLevel: null, locked: false };
     // Nothing set for this step and the install has no model at all (no key): there is no model to choose.
     if (ctx.install === undefined && effective?.model === undefined) return noModel("NO_MODEL");
