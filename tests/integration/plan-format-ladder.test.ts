@@ -17,11 +17,12 @@ import { FAUX_MODEL, fauxModelRuntime } from "../support/faux-model.js";
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
 
-async function preparedRoot(): Promise<string> {
+async function preparedRoot(files: Record<string, string> = {}): Promise<string> {
   const rootPath = await mkdtemp(join(tmpdir(), "plan-ladder-"));
   roots.push(rootPath);
   await mkdir(join(rootPath, ".agentx"));
   await mkdir(join(rootPath, "repo/src"), { recursive: true });
+  for (const [name, content] of Object.entries(files)) await writeFile(join(rootPath, name), content);
   const repository = { name: "repo", path: "repo", defaultBranch: "main", resolvedCommit: "a".repeat(40), resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() };
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({ schemaVersion: 2, projectName: "x", projectRevision: 1, repositories: [repository], completedSetupSteps: [],
     readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString() }));
@@ -62,14 +63,14 @@ function invocation(prompt: string, payload: Record<string, unknown> = {}): Extr
   } as never;
 }
 
-async function run(responses: FauxResponseStep[], task: Extract<WorkerInvocation, { kind: "task" }>, structuredAnswers?: boolean) {
+async function run(responses: FauxResponseStep[], task: Extract<WorkerInvocation, { kind: "task" }>, structuredAnswers?: boolean, files: Record<string, string> = {}) {
   const { modelRuntime, faux } = await fauxModelRuntime();
   faux.setResponses(responses);
   const adapter = createDefaultPiSessionAdapter({ modelRuntime: async () => ({ runtime: modelRuntime, model: FAUX_MODEL }) });
   const events: WorkerEvent[] = [];
   const artifacts: Array<{ name: string; mediaType: string; content: string }> = [];
   await runTaskInvocation(task, {
-    rootPath: await preparedRoot(), model: { provider: FAUX_MODEL.provider, modelId: FAUX_MODEL.modelId }, piAdapter: adapter, log: () => undefined,
+    rootPath: await preparedRoot(files), model: { provider: FAUX_MODEL.provider, modelId: FAUX_MODEL.modelId }, piAdapter: adapter, log: () => undefined,
     eventSink: async (batch) => { events.push(...batch); }, artifactSink: async (artifact) => { artifacts.push(artifact); },
     // The proposed checks are not tried here: this file is about how the plan is delivered.
     planDryRun: async () => undefined as never,
@@ -189,6 +190,55 @@ describe("step 2: the fenced block is the fallback", () => {
     expect(seen).toHaveLength(2);
     expect(userPrompt(seen[1]!)).toContain("cites code that does not match the files in the workspace");
     expect(progress(events).some((line) => line.length > 0)).toBe(true);
+  });
+});
+
+describe("step 3: what the plan check of the cited code does to a plan the tool delivered (m2 review)", () => {
+  const LINES = Array.from({ length: 30 }, (_, index) => `const line${index + 1} = ${index + 1};`);
+  const FILE = { "repo/src/charge.ts": `${LINES.join("\n")}\n` };
+  const citing = (startLine: number, endLine: number) => ({
+    ...PLAN, checks: undefined,
+    claims: [{ id: "1", text: "The retry is in src/charge.ts.", evidence: [{ kind: "code", path: "repo/src/charge.ts", startLine, endLine, anchor: LINES[9] }] }],
+  });
+  const cited = (content: string) => {
+    const read = readsAsPlan(content);
+    if (!read.ok) throw new Error(read.errors.join("; "));
+    const item = read.plan.claims[0]!.evidence![0]! as { startLine: number; endLine: number };
+    return [item.startLine, item.endLine];
+  };
+
+  it("corrects a range whose anchor is elsewhere in the file, inside the one model call, with no second prompt", async () => {
+    const seen: Seen[] = [];
+    const { uploaded, events } = await run([step(seen, () => toolUse("submit_plan", citing(3, 5)))], invocation(PROMPT), undefined, FILE);
+    expect(seen).toHaveLength(1);
+    expect(uploaded).toHaveLength(1);
+    expect(cited(uploaded[0]!)).toEqual([10, 12]);
+    expect(progress(events).filter((line) => line.startsWith("The plan could not be used"))).toEqual([]);
+  });
+
+  it("asks once more for an anchor the file does not hold, and takes the repaired plan from a SECOND tool call", async () => {
+    const seen: Seen[] = [];
+    const wrong = citing(3, 5);
+    (wrong.claims[0]!.evidence![0] as { anchor: string }).anchor = "const nothing = 0;";
+    const { uploaded } = await run([
+      step(seen, () => toolUse("submit_plan", wrong)),
+      step(seen, () => toolUse("submit_plan", citing(10, 12))),
+    ], invocation(PROMPT), undefined, FILE);
+    expect(seen).toHaveLength(2);
+    expect(userPrompt(seen[1]!)).toContain("cites code that does not match the files in the workspace");
+    // The first accepted answer was taken at the end of the first prompt; the repair is the one uploaded.
+    expect(uploaded).toHaveLength(1);
+    expect(cited(uploaded[0]!)).toEqual([10, 12]);
+  });
+
+  it("asks once more at most: a plan that still cites wrong code is uploaded as it is, with no third prompt", async () => {
+    const seen: Seen[] = [];
+    const wrong = citing(3, 5);
+    (wrong.claims[0]!.evidence![0] as { anchor: string }).anchor = "const nothing = 0;";
+    const { uploaded, faux } = await run([step(seen, () => toolUse("submit_plan", wrong)), step(seen, () => toolUse("submit_plan", wrong))], invocation(PROMPT), undefined, FILE);
+    expect(seen).toHaveLength(2);
+    expect(faux.getPendingResponseCount()).toBe(0);
+    expect(uploaded).toHaveLength(1);
   });
 });
 

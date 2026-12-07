@@ -11,6 +11,7 @@ import {
 } from "../../packages/contracts/src/index.js";
 import { createAnswerChannel, answerSchemaOf } from "../../packages/worker/src/structured-answer.js";
 import { planAnswerSpec, planAnswerSpecFor } from "../../packages/worker/src/plan-answer-spec.js";
+import { planDocumentInstructions } from "../../packages/broker/src/aws/broker-shared.js";
 
 const KINDS: PlanDocumentKind[] = ["requirements", "design", "plan"];
 const REPOSITORIES = ["repo/payments"];
@@ -236,5 +237,65 @@ describe("when the planner gets the tool", () => {
   it("the marker is still the words of the broker's prompt", () => {
     const source = readFileSync(resolve(import.meta.dirname, "../../packages/broker/src/developer/plan-instructions.ts"), "utf8");
     expect(source).toContain(PLAN_PROMPT_E2E_MARKER);
+  });
+});
+
+describe("members the first examples do not carry (m2 review)", () => {
+  it("round-trips a mock and a dependency setup change, a no-change answer and a design that covers a nested claim", () => {
+    const setup = [
+      { id: "s1", kind: "mock", service: "Stripe", variable: "STRIPE_BASE_URL", spec: "docs/stripe-openapi.json", reason: "the retry talks to it", citePath: "src/charge.ts", citeLine: 12 },
+      { id: "s2", kind: "dependency", service: "Redis", reason: "the retry lock lives there" },
+    ];
+    const result = read("plan", { ...planWire, setupChanges: setup });
+    expect(result.ok, result.ok ? "" : result.errors.join("; ")).toBe(true);
+    if (result.ok) {
+      expect(result.plan.setupChanges).toEqual([
+        { id: "s1", kind: "mock", service: "Stripe", variable: "STRIPE_BASE_URL", spec: "docs/stripe-openapi.json", reason: "the retry talks to it", cite: { path: "src/charge.ts", line: 12 } },
+        { id: "s2", kind: "dependency", service: "Redis", reason: "the retry lock lives there" },
+      ]);
+    }
+    const none = read("plan", { ...commonWire, noChangeNeeded: { answer: "It already retries.", sources: [{ repository: "payments", path: "src/charge.ts", line: 40 }] } });
+    expect(none.ok, none.ok ? "" : none.errors.join("; ")).toBe(true);
+    if (none.ok) expect(none.plan.noChangeNeeded).toEqual({ answer: "It already retries.", sources: [{ repository: "payments", path: "src/charge.ts", line: 40 }] });
+    const nested = read("design", { ...designWire, design: { ...designWire.design, covers: [{ requirementId: "1.1.1", how: "in src/charge.ts" }] } });
+    expect(nested.ok, nested.ok ? "" : nested.errors.join("; ")).toBe(true);
+  });
+
+  it("does not hide a claim whose parent was never given: the reader names it instead of the tree quietly moving it", () => {
+    const orphan = planAnswerSpec("plan", { repositoryPaths: REPOSITORIES });
+    const problem = orphan.check(orphan.render({ ...planWire, claims: [{ id: "1", text: "A" }, { id: "2.1", text: "B, parent 2 missing" }, { id: "2", text: "C comes after its child" }] }));
+    expect(problem).toContain("claim 2.1: it is at the top level but its number says it belongs under claim 2");
+    // A claim number used twice is the reader's problem too, never a silent merge.
+    expect(orphan.check(orphan.render({ ...planWire, claims: [{ id: "1", text: "A" }, { id: "1", text: "B" }] }))).toContain("claim 1: this number is used more than once");
+  });
+
+  it("keeps a check of a document that has no checks member refused, in the reader's words (requirements and design)", () => {
+    const requirements = planAnswerSpec("requirements");
+    expect(requirements.check(requirements.render({ ...commonWire, checks: [] }))).toContain("checks belong only in the coding plan");
+    const design = planAnswerSpec("design");
+    expect(design.check(design.render({ ...designWire, setupChanges: [{ id: "s1", kind: "variable", name: "X", reason: "r" }] }))).toContain("setup changes belong only in the coding plan");
+  });
+});
+
+describe("which planning runs get the tool (m2 review)", () => {
+  const base = { workflowMode: "PLAN", planFormat: "structured", workflowE2EPlanVersion: undefined, prompt: "Plan it.", kind: "plan" as const, repositoryPaths: REPOSITORIES };
+
+  it("not Understand, the setup draft, the spec write, the plan check, a coding step or a run with no mode", () => {
+    for (const workflowMode of ["UNDERSTAND", "SETUP_DRAFT", "SPEC_WRITE", "PLAN_CRITIQUE", "IMPLEMENT", "REVIEW", undefined]) {
+      expect(planAnswerSpecFor({ ...base, workflowMode }), String(workflowMode)).toBeUndefined();
+    }
+  });
+
+  it("a Quick task's plan (no phase, so a coding plan) gets submit_plan like a Full task's", () => {
+    expect(planAnswerSpecFor(base)?.name).toBe("submit_plan");
+  });
+
+  it("the E2E marker is in the broker's prompt exactly when the prompt carries an E2E planning context (a real prompt, not a source grep)", () => {
+    const withContext = planDocumentInstructions({ kind: "plan", path: "FULL", e2ePlanningContext: { status: "unknown", reason: "prepared-source capture failed" } });
+    expect(planPromptAsksForE2E(withContext)).toBe(true);
+    expect(planPromptAsksForE2E(planDocumentInstructions({ kind: "plan", path: "FULL" }))).toBe(false);
+    // Only a coding plan is asked for an E2E intent, so only it is steered to the block.
+    expect(planPromptAsksForE2E(planDocumentInstructions({ kind: "design", path: "FULL", e2ePlanningContext: { status: "unknown", reason: "x" } }))).toBe(false);
+    expect(planPromptAsksForE2E(planDocumentInstructions({ kind: "requirements", path: "QUICK" }))).toBe(false);
   });
 });
