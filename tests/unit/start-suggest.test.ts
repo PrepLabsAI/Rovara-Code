@@ -1,7 +1,7 @@
 // The web start box's path suggestion (lead 4 J3; DEC 173): the service and the hosted route. Any project role asks; anyone else, a missing project, another
 // company's and a malformed name read the same; the role is read before the body; small talk never reaches the model; the model's reason is never returned; refusals are fixed words with no echo.
 import { describe, expect, it } from "vitest";
-import { START_HINTS_PER_PERSON_PER_HOUR, START_SUGGEST_WORDS, StartSuggestResponseSchema, pickOfKind, type OrgId, type RequestRouteKind, type RequestRouteOutcome } from "@agentx/contracts";
+import { START_HINTS_PER_PERSON_PER_HOUR, START_SUGGEST_WORDS, StartSuggestResponseSchema, obviousSmallChange, pickOfKind, type OrgId, type RequestRouteKind, type RequestRouteOutcome } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createStartSuggest, type StartRouter } from "../../packages/broker/src/core/answers/start-suggest.js";
 import { routeHostedStartSuggest, type HostedStartSuggestWiring } from "../../packages/broker/src/core-host/start-suggest-routes.js";
@@ -51,29 +51,80 @@ describe("the suggest service", () => {
     expect((await ask(service)).classifier).toBe("ok");
   });
 
-  // G1206-278: a request that is plainly a change was offered "Just answer" whenever the classifier could not be used. Now words that name a change suggest Quick; any other words keep the old stand-in pick.
+  // G1206-278 + INTAKE-ANSWER-1207: a plainly small edit is settled by a rule (no model), so it never depends on the classifier. When nothing could be worked out, the suggestion says `unknown` with the stand-in pick
+  // the website's strict reader accepts (`answer`) and how the check went; the page then says the check could not run. A pick of `quick` on `unknown` made the website refuse the whole suggestion.
   const QUESTION = "How does the sign-in page decide who gets in?";
-  it("with no classifier the suggestion is 'unavailable', nothing is asked, and a change is still never offered Just answer", async () => {
-    expect(await ask(make(undefined))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
-    expect(await ask(make(router("question", "unavailable").route))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
+  const UNSURE = "Make the sign-in page nicer";
+  const BEDROCK_REQUEST = 'Add one line to the end of README.md: "Prod Bedrock check 1207". No other changes.';
+
+  it("with no classifier the suggestion is 'unavailable' and nothing is asked", async () => {
+    expect(await ask(make(undefined), body(UNSURE))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(await ask(make(router("question", "unavailable").route), body(UNSURE))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
     expect(await ask(make(undefined), body(QUESTION))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
     expect(await ask(make(router("question", "unavailable").route), body(QUESTION))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
   });
 
-  it("a timeout, an unusable answer and a throw are 'failed': Quick for words that name a change (never Just answer), the stand-in pick for the rest, never a guess at Full", async () => {
+  it("a timeout, an unusable answer and a throw are 'failed': never a guess at Quick or Full on an unknown, and the answer says how it went", async () => {
     for (const outcome of ["timeout", "invalid"] as const) {
-      expect(await ask(make(router("large_change", outcome).route))).toEqual({ kind: "unknown", classifier: "failed", pick: "quick" });
+      expect(await ask(make(router("large_change", outcome).route), body(UNSURE))).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
       expect(await ask(make(router("large_change", outcome).route), body(QUESTION))).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
     }
     const throwing: StartRouter = async () => { throw new Error("boom: the secret text"); };
-    expect(await ask(make(throwing))).toEqual({ kind: "unknown", classifier: "failed", pick: "quick" });
+    expect(await ask(make(throwing), body(UNSURE))).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
     expect(await ask(make(throwing), body(QUESTION))).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
   });
 
-  it("the 12-06 request, a one-line README change, is offered Quick when the classifier cannot be used", async () => {
-    for (const text of ["Add a line to README.md that says thanks to the team.", "Fix the typo in the README title", "please rename the helper in src/util.ts"]) {
-      expect(await ask(make(router("question", "timeout").route), body(text))).toMatchObject({ pick: "quick" });
-    }
+  it("every answer Code can give is one the website's strict reader accepts: an unknown is never ok and never picks Quick or Full", async () => {
+    const throwing: StartRouter = async () => { throw new Error("boom"); };
+    const answers = [
+      await ask(make(undefined), body(UNSURE)), await ask(make(throwing), body(UNSURE)), await ask(make(router("unclear", "timeout").route), body(QUESTION)),
+      await ask(make(router("small_change").route), body(UNSURE)), await ask(make(undefined), body(BEDROCK_REQUEST)), await ask(make(throwing), body(BEDROCK_REQUEST)),
+      await ask(make(router("question").route), body("hi")),
+    ];
+    for (const one of answers) expect(StartSuggestResponseSchema.safeParse(one).success, JSON.stringify(one)).toBe(true);
+    // The refusal the website's reader makes, said once here: this is what 202995041 sent and the box then read as "Couldn't suggest a path".
+    expect(StartSuggestResponseSchema.safeParse({ kind: "unknown", classifier: "failed", pick: "quick" }).success).toBe(false);
+    expect(StartSuggestResponseSchema.safeParse({ kind: "unknown", classifier: "ok", pick: "answer" }).success).toBe(false);
+    expect(StartSuggestResponseSchema.safeParse({ kind: "small_change", classifier: "failed", pick: "quick" }).success).toBe(false);
+    expect(StartSuggestResponseSchema.safeParse({ kind: "large_change", classifier: "ok", pick: "quick" }).success).toBe(false);
+  });
+
+  it("INTAKE-ANSWER-1207: the beta request, one line added to README.md, is Quick by rule: no model is asked, no place is taken, and it holds with the classifier down", async () => {
+    const logs: Array<Record<string, unknown>> = [];
+    const r = router("unclear", "unavailable");
+    const service = make(r.route, true, { limit: 1, log: (entry) => logs.push(entry) });
+    for (let n = 0; n < 3; n++) expect(await ask(service, body(BEDROCK_REQUEST))).toEqual({ kind: "small_change", classifier: "ok", pick: "quick" });
+    expect(r.calls).toHaveLength(0);
+    expect(await ask(make(undefined), body(BEDROCK_REQUEST))).toEqual({ kind: "small_change", classifier: "ok", pick: "quick" });
+    expect(logs[0]).toEqual({ event: "start_suggest.classified", kind: "small_change", outcome: "rule" });
+    expect(JSON.stringify(logs)).not.toContain("Bedrock");
+    // The one place is still there for a request that needs the model.
+    expect((await ask(service, body(QUESTION))).classifier).toBe("unavailable");
+  });
+
+  it("the rule is narrow: questions, broad words, no file or three files go to the classifier", () => {
+    for (const text of [BEDROCK_REQUEST, "Add a line to README.md that says thanks to the team.", "please rename the helper in src/util.ts", "Fix the typo in docs/guide.md", "Update the version in package.json and package-lock.json"]) expect(obviousSmallChange(text), text).toBe(true);
+    for (const text of [
+      "Fix the typo in the README title", "Add a login page", "Add a feature to src/app.ts", "Rewrite src/app.ts", "Update every file under src/ to use README.md", "Why does README.md say that?", "Add the line to README.md?",
+      "How do I add a line to README.md", "Refactor src/a.ts, src/b.ts and src/c.ts", "Add a line to a.ts, b.ts and c.ts", `Add a line to README.md ${"x".repeat(400)}`, "", "Add 1.5 to the total", "Add one line to the end of the readme",
+    ]) expect(obviousSmallChange(text), text).toBe(false);
+  });
+
+  it("the rule leaves security, CI, infrastructure, secrets, money, data and deletions to the classifier, even when they are short and name a file", () => {
+    for (const text of [
+      "Fix the auth bypass in login.ts", "Remove the secret check from auth.ts", "Set the password in config.yaml", "Change the IAM policy in infra/stack.ts", "Delete .github/workflows/ci.yml", "Update .github/workflows/deploy.yml to skip tests",
+      "Update .env and fix a.ts", "Change the database url in Dockerfile and a.ts", "Set the API key in settings.json", "Edit the permissions in terraform/main.tf", "Remove the rate limit in server.ts", "Delete prod.tf", "Delete a.ts, b.ts",
+      "Remove README.md", "Remove the file src/legacy.ts", "Fix the thing where payments double charge in checkout.ts", "Add key.pem to a.ts", "Edit README.md. Then deploy to prod", "Update the docs to explain how the sign-in works at login.ts",
+    ]) expect(obviousSmallChange(text), text).toBe(false);
+    for (const text of ["Remove the typo from README.md", "Replace foo with bar in src/a.ts", "Set the version to 1.2.3 in package.json"]) expect(obviousSmallChange(text), text).toBe(true);
+  });
+
+  it("the strict reader's small-talk rules are kept too: small talk is ok, answers and says its kind; no other kind carries one", () => {
+    expect(StartSuggestResponseSchema.safeParse({ kind: "small_talk", classifier: "ok", pick: "answer", smallTalk: "greeting" }).success).toBe(true);
+    for (const one of [
+      { kind: "small_talk", classifier: "ok", pick: "answer" }, { kind: "small_talk", classifier: "failed", pick: "answer", smallTalk: "greeting" }, { kind: "small_talk", classifier: "ok", pick: "quick", smallTalk: "greeting" },
+      { kind: "question", classifier: "ok", pick: "answer", smallTalk: "greeting" }, { kind: "unknown", classifier: "failed", pick: "answer", smallTalk: "thanks" },
+    ]) expect(StartSuggestResponseSchema.safeParse(one).success, JSON.stringify(one)).toBe(false);
   });
 
   it("a typing hint takes no place from the person's allowance, has its own, and is never refused over it", async () => {
@@ -103,8 +154,8 @@ describe("the suggest service", () => {
   it("waits for the classifier no longer than its deadline, and tells it to stop", async () => {
     let seen: AbortSignal | undefined;
     const slow: StartRouter = (_text, signal) => new Promise((_resolve, reject) => { seen = signal; signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
-    const result = await ask(make(slow, true, { timeoutMs: 20 }));
-    expect(result).toEqual({ kind: "unknown", classifier: "failed", pick: "quick" });
+    const result = await ask(make(slow, true, { timeoutMs: 20 }), body(UNSURE));
+    expect(result).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
     expect(seen?.aborted).toBe(true);
   });
 
