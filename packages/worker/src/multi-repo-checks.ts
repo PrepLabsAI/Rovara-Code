@@ -295,25 +295,25 @@ async function remapLinks(root: string, copies: ReadonlyMap<string, string>, ski
 
 /** Every read and rewrite goes through the held directory the entry was listed in, so a folder swapped for a link after the listing is never followed. */
 async function remapLinksIn(root: string, copies: ReadonlyMap<string, string>, skip: ReadonlySet<string>, held: HeldDirectory): Promise<void> {
-  const directory = held.path;
-  for (const entry of await readdir(held.descriptorPath ?? directory, { withFileTypes: true })) {
-    if (entry.name === ".git") continue;
-    const path = join(directory, entry.name);
-    if (skip.has(path)) continue;
-    if (entry.isDirectory()) {
-      const child = await held.subdirectory(entry.name, false);
-      if (child === undefined) continue;
-      try { await remapLinksIn(root, copies, skip, child); } finally { await child.close(); }
-    } else if (entry.isSymbolicLink()) {
-      const target = resolve(directory, await readlink(held.entry(entry.name)));
-      let mapped = target;
-      for (const [source, destination] of copies) if (target === source || target.startsWith(`${source}${sep}`)) mapped = join(destination, relative(source, target));
-      if (mapped !== root && !mapped.startsWith(`${root}${sep}`)) throw new Error("multi-repository link leaves the check root");
-      if (mapped !== target) { await unlink(held.entry(entry.name)); await symlink(relative(directory, mapped), held.entry(entry.name)); }
-      const actual = await realpath(path).catch(() => { throw new Error("multi-repository link target is unavailable"); });
-      if (actual !== root && !actual.startsWith(`${root}${sep}`)) throw new Error("multi-repository link leaves the check root");
-    }
+  for (const entry of await readdir(held.descriptorPath ?? held.path, { withFileTypes: true })) {
+    if (entry.name === ".git" || skip.has(join(held.path, entry.name))) continue;
+    if (entry.isSymbolicLink()) { await remapLink(root, copies, held, entry.name); continue; }
+    if (!entry.isDirectory()) continue;
+    const child = await held.subdirectory(entry.name, false);
+    if (child === undefined) continue;
+    try { await remapLinksIn(root, copies, skip, child); } finally { await child.close(); }
   }
+}
+
+async function remapLink(root: string, copies: ReadonlyMap<string, string>, held: HeldDirectory, name: string): Promise<void> {
+  const directory = held.path;
+  const target = resolve(directory, await readlink(held.entry(name)));
+  let mapped = target;
+  for (const [source, destination] of copies) if (target === source || target.startsWith(`${source}${sep}`)) mapped = join(destination, relative(source, target));
+  if (mapped !== root && !mapped.startsWith(`${root}${sep}`)) throw new Error("multi-repository link leaves the check root");
+  if (mapped !== target) { await unlink(held.entry(name)); await symlink(relative(directory, mapped), held.entry(name)); }
+  const actual = await realpath(join(directory, name)).catch(() => { throw new Error("multi-repository link target is unavailable"); });
+  if (actual !== root && !actual.startsWith(`${root}${sep}`)) throw new Error("multi-repository link leaves the check root");
 }
 
 async function captureTrees(directories: Iterable<string>): Promise<Map<string, string>> {
