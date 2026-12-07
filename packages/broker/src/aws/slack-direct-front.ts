@@ -5,8 +5,7 @@
 // yet fail), and a claim never marked done (the Lambda stopped) lapses in seconds, so no message is lost to a claim. A workspace that has not approved `im:history` never sends one of
 // these events, so nothing here is needed for a workspace that has not re-approved Rovara.
 import { OrgIdSchema, SlackMessageTimestampSchema, SlackTeamIdSchema, SlackUserIdSchema, orgScoped, when } from "@agentx/contracts";
-import { answeredOrThrow } from "../core/people/connected-identity.js";
-import { slackCompanyIdentity, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
+import { answeredOrThrow, slackCompanyIdentity, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
 import { slackWorkspaceToken } from "./slack-workspace-tokens.js";
 import { failureFields } from "./failure-fields.js";
 export { failureFields } from "./failure-fields.js";

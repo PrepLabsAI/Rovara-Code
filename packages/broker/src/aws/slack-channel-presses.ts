@@ -1,5 +1,4 @@
-import { answeredOrThrow } from "../core/people/connected-identity.js";
-import { slackCompanyIdentity, slackCompanyProject, SLACK_LINK_ACCOUNT_WORDS, type SlackCompanyDependencies } from "./slack-person.js";
+import { answeredOrThrow, slackCompanyIdentity, slackCompanyProject, SLACK_LINK_ACCOUNT_WORDS, type SlackCompanyDependencies } from "./slack-person.js";
 import { slackActionClass, SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
 import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
 // Spec 062 Phase 7c3: Slack's button presses run by the channel API for the built-in Slack adapter. The adapter hands a

@@ -1,5 +1,4 @@
-import { answeredOrThrow, type AnsweredIdentity } from "../core/people/connected-identity.js";
-import { slackCompanyIdentity, slackCompanyToken, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
+import { answeredOrThrow, type AnsweredIdentity, slackCompanyIdentity, slackCompanyToken, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
 import { createRovaraFront, type RovaraHandOff } from "./slack-rovara-front.js";
 import { slackWorkspaceToken } from "./slack-workspace-tokens.js";
 import { slackActionClass, SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js"; import { corePlanDepsFrom, corePlanPressHandler, corePlanSubmission } from "./slack-core-plan-press.js";

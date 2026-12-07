@@ -1,6 +1,5 @@
-import { slackBindingCompany, slackBindingInCompany, slackCompanyIdentity, slackCompanyToken, slackLinkNotice, SLACK_LINK_ACCOUNT_WORDS, slackOutsiderNotice, slackRequestWorkspace, type SlackCompanyDependencies, type SlackWorkspaceAccess } from "./slack-person.js";
+import { answeredOrThrow, slackBindingCompany, slackBindingInCompany, slackCompanyIdentity, slackCompanyToken, slackLinkNotice, SLACK_LINK_ACCOUNT_WORDS, slackOutsiderNotice, slackRequestWorkspace, type SlackCompanyDependencies, type SlackWorkspaceAccess } from "./slack-person.js";
 import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
-import { answeredOrThrow } from "../core/people/connected-identity.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { brokerNoticeInvoker, slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
 import { slackWorkspaceToken, type SlackWorkspaceDelivery } from "./slack-workspace-tokens.js";

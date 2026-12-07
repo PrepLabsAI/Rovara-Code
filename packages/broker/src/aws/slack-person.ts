@@ -16,6 +16,8 @@ import { SlackWorkspaceRefused, slackWorkspaceTeam, type SlackWorkspaceBindings 
  * that is not `linked` runs nothing; only `unlinked` is told how to link, an outsider is told nothing but the fixed "Only <company> members can start work here" (once per thread, slackOutsiderNotice).
  */
 export type SlackPerson = { kind: "linked"; companyId: string; personId: string; via: "signin" | "link" } | { kind: "unlinked"; companyId: string } | { kind: "outsider"; companyId: string };
+/** The one resolver's helpers, re-exported so an entry point takes them with the rest of its Slack imports (one import line). */
+export { answeredOrThrow, type AnsweredIdentity };
 
 /**
  * The one outsider rule: an account is the company's own only when Slack names ITS workspace (`user_team` of an event, `user.team_id` of a press) and that is the conversation's workspace. A workspace that is not named is not

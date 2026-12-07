@@ -20,6 +20,7 @@ import { createHostedIdentity } from "../../packages/broker/src/core-host/hosted
 import { createIdentityMergePeople } from "../../packages/broker/src/core/merge/people.js";
 import { linearAccountResolver, linearCommentAuthorResolver, linearLinkResolver } from "../../packages/broker/src/aws/linear-account-links.js";
 import { createHostedIntake, intakeFenceKeyOf, type HostedIntakeCompany } from "../../packages/broker/src/aws/hosted-intake.js";
+import type * as SlackAdapter from "../../packages/broker/src/aws/slack-adapter.js";
 import { slackTokens } from "../../packages/testing/src/channel/slack-world.js";
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId, B = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
@@ -53,7 +54,6 @@ async function slackWorld(scenario: Scenario) {
     tokenForEvent: async (team: string) => ({ companyId: team === TEAM ? A : B, token: slackTokens(team).bot }) };
   return { store, members, workspaces, companies };
 }
-type SlackWorld = Awaited<ReturnType<typeof slackWorld>>;
 const eventTeam = (scenario: Scenario) => (scenario === "outsider" ? { user_team: OTHER } : {});
 
 function signed(payload: unknown, form = false) {
@@ -80,10 +80,10 @@ async function olderFront(scenario: Scenario): Promise<unknown> {
 
 async function adapterFront(scenario: Scenario): Promise<unknown> {
   const w = await slackWorld(scenario);
-  const handOff = vi.fn(async () => undefined), notice = vi.fn(async (_input: { user: string; text: string }) => undefined);
+  const handOff = vi.fn(async () => undefined), notice = vi.fn<(input: { user: string; text: string }) => Promise<undefined>>(async () => undefined);
   const handler = createSlackAdapterFront({ ...w, secrets: async () => ({ signingSecret: SECRET }), now: () => NOW,
     getBinding: async () => ({ teamId: TEAM, channelId: CHANNEL, projectName: "payments", updatedAt: new Date(NOW).toISOString(), companyId: A }),
-    isRovaraThread: async () => true, handOff, postEphemeral: notice } as unknown as Parameters<typeof createSlackAdapterFront>[0]);
+    isRovaraThread: async () => true, handOff, postEphemeral: notice });
   const result = await answerOf(() => handler(signed({ type: "event_callback", event_id: "EvTABLE0002", team_id: TEAM, event: { type: "app_mention", channel: CHANNEL, user: USER, ts: TS, text: "hello", ...eventTeam(scenario) } })));
   return { result, handedOff: handOff.mock.calls.length, notices: notice.mock.calls.map((call) => plain(call[0].text)) };
 }
@@ -92,7 +92,7 @@ async function directFront(scenario: Scenario): Promise<unknown> {
   const w = await slackWorld(scenario);
   const handOff = vi.fn(async () => ({ outcome: "captured" as const, notice: "note_saved" as const })), posted: string[] = [];
   const handler = createSlackAdapterFront({ ...w, secrets: async () => ({ signingSecret: SECRET }), now: () => NOW, isRovaraThread: async () => false, handOff: async () => undefined,
-    direct: { handOff, post: async (input: { text: string }) => { posted.push(String(plain(input.text))); } }, log: () => undefined } as unknown as Parameters<typeof createSlackAdapterFront>[0]);
+    direct: { handOff, post: async (input: { text: string }) => { posted.push(String(plain(input.text))); } }, log: () => undefined });
   const result = await answerOf(() => handler(signed({ type: "event_callback", event_id: "EvTABLE0003", team_id: TEAM, api_app_id: "A0ROVARA", authorizations: [{ user_id: "U0ROVARABOT", is_bot: true }],
     event: { type: "message", channel_type: "im", channel: DM, user: USER, ts: TS, text: "also log the request id", ...eventTeam(scenario) } })));
   return { result, handedOff: handOff.mock.calls.length, posted };
@@ -101,7 +101,7 @@ async function directFront(scenario: Scenario): Promise<unknown> {
 async function pressOnInteractivity(scenario: Scenario): Promise<unknown> {
   const w = await slackWorld(scenario);
   const press = vi.fn(), notice = vi.fn();
-  const handler = createSlackInteractivityHandler({ ...w, now: () => NOW, secrets: async () => ({ signingSecret: SECRET, botToken: slackTokens("legacy").bot }), handlers: [], adminChange: { press }, respondEphemeral: notice } as unknown as Parameters<typeof createSlackInteractivityHandler>[0]);
+  const handler = createSlackInteractivityHandler({ ...w, now: () => NOW, secrets: async () => ({ signingSecret: SECRET, botToken: slackTokens("legacy").bot }), handlers: [], adminChange: { press }, respondEphemeral: notice });
   const result = await answerOf(() => handler(signed({ type: "block_actions", team: { id: TEAM }, user: { id: USER, team_id: scenario === "outsider" ? OTHER : TEAM }, channel: { id: "D0DIRECT00" },
     actions: [{ action_id: WORKFLOW_PRESS, value: "11111111-1111-4111-8111-111111111111" }], response_url: "https://hooks.slack.com/actions/example" }, true)));
   return { result, pressed: press.mock.calls.length, notices: notice.mock.calls.map((call) => plain(call[1])) };
@@ -109,7 +109,7 @@ async function pressOnInteractivity(scenario: Scenario): Promise<unknown> {
 
 async function formOnInteractivity(scenario: Scenario): Promise<unknown> {
   const w = await slackWorld(scenario), submit = vi.fn();
-  const handler = createSlackInteractivityHandler({ ...w, now: () => NOW, secrets: async () => ({ signingSecret: SECRET, botToken: slackTokens("legacy").bot }), handlers: [], routeSubmission: submit } as unknown as Parameters<typeof createSlackInteractivityHandler>[0]);
+  const handler = createSlackInteractivityHandler({ ...w, now: () => NOW, secrets: async () => ({ signingSecret: SECRET, botToken: slackTokens("legacy").bot }), handlers: [], routeSubmission: submit });
   const result = await answerOf(() => handler(signed({ type: "view_submission", team: { id: TEAM }, user: { id: USER, team_id: scenario === "outsider" ? OTHER : TEAM }, view: { callback_id: "agentx_task_people_submission", blocks: [{ type: "input", block_id: "" }] } }, true)));
   return { result: plain(JSON.stringify(result)), submitted: submit.mock.calls.length };
 }
@@ -119,7 +119,7 @@ const channelAction = (tenant = TEAM) => ({ version: 1 as const, channel: "slack
 
 async function channelPress(scenario: Scenario): Promise<unknown> {
   const w = await slackWorld(scenario), next = vi.fn(async () => ({ statusCode: 200, body: "handled" }));
-  const run = slackCompanyActionSurface(w as never, next);
+  const run = slackCompanyActionSurface(w, next);
   // An account of another workspace than the conversation's is the actor's tenant naming a team that is not the conversation's.
   const answer = await run(channelAction(scenario === "outsider" ? OTHER : TEAM), { projectName: "payments" });
   return { status: answer?.statusCode, body: plain(answer?.body), dispatched: next.mock.calls.length };
@@ -145,23 +145,23 @@ async function handedOffPress(scenario: Scenario): Promise<unknown> {
 }
 const forwarded: unknown[] = [];
 vi.mock("../../packages/broker/src/aws/slack-adapter.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../packages/broker/src/aws/slack-adapter.js")>()),
+  ...(await importOriginal<typeof SlackAdapter>()),
   slackChannelForwarderFromEnvironment: () => async (message: unknown) => { forwarded.push(message); return undefined; },
 }));
 
 async function answersRoute(scenario: Scenario): Promise<unknown> {
   const w = await slackWorld(scenario);
-  const person = slackAnswerDeps({ company: { workspaces: w.workspaces as never, companies: w.companies }, core: undefined }).person;
-  return { person: await person(scenario === "outsider" ? OTHER : TEAM, USER) ?? null };
+  const deps = slackAnswerDeps({ company: { workspaces: w.workspaces, companies: w.companies }, core: undefined });
+  return { person: await deps.person(scenario === "outsider" ? OTHER : TEAM, USER) ?? null };
 }
 
 async function injectedResolver(scenario: Scenario): Promise<unknown> {
   const w = await slackWorld(scenario);
-  const resolve = createSlackPersonResolver({ workspaces: w.workspaces as never, store: w.store, companies: w.companies, now: () => NOW });
-  const thrown = createSlackPersonResolver({ workspaces: w.workspaces as never, store: w.store, companies: w.companies, now: () => NOW, readErrors: "throw" });
+  const resolve = createSlackPersonResolver({ workspaces: w.workspaces, store: w.store, companies: w.companies, now: () => NOW });
+  const thrown = createSlackPersonResolver({ workspaces: w.workspaces, store: w.store, companies: w.companies, now: () => NOW, readErrors: "throw" });
   const input = { teamId: TEAM, userId: USER, ...(scenario === "outsider" ? { userTeamId: OTHER } : {}) };
   const settle = async (read: () => Promise<unknown>) => { try { return await read(); } catch (error) { return { threw: (error as Error).message }; } };
-  return { quiet: await settle(() => resolve(input)), retrying: await settle(() => thrown(input)), wrapper: await settle(() => slackCompanyPerson({ workspaces: w.workspaces as never, companies: w.companies, now: () => NOW }, TEAM, USER, input.userTeamId)) };
+  return { quiet: await settle(() => resolve(input)), retrying: await settle(() => thrown(input)), wrapper: await settle(() => slackCompanyPerson({ workspaces: w.workspaces, companies: w.companies, now: () => NOW }, TEAM, USER, input.userTeamId)) };
 }
 
 // ---- the generic channel adapter's own sink
@@ -172,7 +172,7 @@ async function genericSink(scenario: Scenario): Promise<unknown> {
   const ran: string[] = [], logs: string[] = [];
   const work: ChannelWork = { async message(item) { ran.push(item.personId); }, async decide() { return { status: "decided" }; } };
   const sink = createChannelSink({ channel: "examplechat", adapter, store, orgId: A, now: () => NOW, work, linkWords: (code) => `Link with ${code.length} characters.`,
-    isMember: async () => scenario !== "removed_member", log: (entry) => logs.push(String(entry["event"]) + (entry["reason"] === undefined ? "" : `:${String(entry["reason"])}`)) });
+    isMember: async () => scenario !== "removed_member", log: (entry) => logs.push(String(entry["event"]) + (typeof entry["reason"] === "string" ? `:${entry["reason"]}` : "")) });
   const space = { channel: "examplechat", tenant: "teamA", space: "room1" };
   await bindChannelSpace({ store, orgId: A, now: () => NOW }, space, "web-a");
   const actor: ActorRef = { channel: "examplechat", tenant: scenario === "outsider" ? "teamB" : "teamA", userId: "user1" };
@@ -209,7 +209,7 @@ const settleOf = async (read: () => Promise<unknown>) => { try { return (await r
 async function linearIntake(scenario: Scenario): Promise<unknown> {
   const w = await linearWorld(scenario);
   const company = { store: w.readable, access: { checkStart: async () => ({ allowed: true }) }, flow: { start: async () => { throw new Error("not started here"); }, deps: {} }, identity: { getPrincipal: w.principalOf }, audit: { record: async () => undefined } } as unknown as HostedIntakeCompany;
-  const intake = createHostedIntake({ companyFor: async () => company, connections: w.connections, fenceKey: intakeFenceKeyOf("table-signing-key-0000000000"), now: () => NOW, log: () => undefined });
+  const intake = createHostedIntake({ companyFor: async () => company, connections: w.connections as never, fenceKey: intakeFenceKeyOf("table-signing-key-0000000000"), now: () => NOW, log: () => undefined });
   const asked = async (actAt?: string) => settleOf(async () => {
     const ports = await intake.intakeFor(A, actAt === undefined ? {} : { actAt });
     return typeof (await ports?.memberOfAccount(A, w.account)) === "string" ? "member" : null;
@@ -264,7 +264,7 @@ async function githubMerge(scenario: Scenario): Promise<unknown> {
 
 type Table = Record<Scenario, unknown>;
 /** Recorded from the tree before the one resolver existed (the merge base of this PR), by running these same drivers against it. A person id is a hash of the Slack user id. */
-const TABLES: Record<string, Table> = {
+const TABLES = {
   olderFront: {
     "linked": {
       "result": {
@@ -790,7 +790,7 @@ const TABLES: Record<string, Table> = {
       }
     }
   },
-};
+} satisfies Record<string, Table>;
 const ENTRY_POINTS: Array<{ name: string; observe: (scenario: Scenario) => Promise<unknown>; expected: Table }> = [];
 const entry = (name: string, observe: (scenario: Scenario) => Promise<unknown>, expected: Table) => ENTRY_POINTS.push({ name, observe, expected });
 
