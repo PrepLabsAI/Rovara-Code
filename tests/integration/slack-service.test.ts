@@ -7,6 +7,7 @@ import type {
 } from "../../packages/contracts/src/index.js";
 import { inboundFromSlackRequest } from "../../packages/contracts/src/index.js";
 import { processGroup, runConsumer, type QueueClient, type QueueMessage } from "../../packages/slack-service/src/slack-consumer.js";
+import { ServiceRequestError } from "../../packages/slack-service/src/error-fields.js";
 import { deterministicUuid, requestIdSequence } from "../../packages/slack-service/src/ids.js";
 import {
   isCloseWorkspaceRequest,
@@ -454,6 +455,27 @@ describe("Slack request processing", () => {
     expect(final.finished).toHaveLength(1);
   });
 
+  it("tells the member at once, on the first delivery, when the control plane refuses for good (FORBIDDEN), and does not retry", async () => {
+    const refusal = new ServiceRequestError("thread workspace request failed: FORBIDDEN This request names no company.", 403, "FORBIDDEN", "This request names no company.");
+    const first = processorHarness({ ensureError: refusal });
+    // Not rejected: the consumer deletes the message, so SQS does not redeliver it.
+    await processSlackRequest(slackMessage(), first.dependencies, { finalAttempt: false });
+    expect(first.posts).toEqual(["Rovara could not process this request: This request names no company."]);
+    expect(first.finished).toHaveLength(1);
+  });
+
+  it("keeps retrying a transient control-plane failure (HTTP 503) and says nothing until the final attempt", async () => {
+    const transient = () => new ServiceRequestError("thread workspace request failed: RUNTIME_UNAVAILABLE", 503, "RUNTIME_UNAVAILABLE", "The runtime is unavailable.");
+    const retry = processorHarness({ ensureError: transient() });
+    await expect(processSlackRequest(slackMessage(), retry.dependencies, { finalAttempt: false })).rejects.toThrow(/RUNTIME_UNAVAILABLE/);
+    expect(retry.posts).toHaveLength(0);
+    expect(retry.finished).toHaveLength(0);
+
+    const final = processorHarness({ ensureError: transient() });
+    await processSlackRequest(slackMessage(), final.dependencies, { finalAttempt: true });
+    expect(final.posts).toEqual(["Rovara could not process this request: thread workspace request failed: RUNTIME_UNAVAILABLE"]);
+  });
+
   it("escapes Slack control characters in the abandonment notice (M5)", async () => {
     const final = processorHarness({ ensureError: new Error("<!here> control plane unavailable") });
     await processSlackRequest(slackMessage(), final.dependencies, { finalAttempt: true });
@@ -542,6 +564,16 @@ describe("thread-ordered queue consumer", () => {
     }, [queueMessage("Ev000000A1", "thread-a"), queueMessage("Ev000000A2", "thread-a")], groupOptions, () => undefined);
     expect(handled).toEqual(["Ev000000A1"]);
     expect(deleted).toEqual([]);
+  });
+
+  it("deletes a message the control plane refused for good on its first delivery, after one reply, instead of retrying it", async () => {
+    const { queue, deleted } = fakeQueue([]);
+    const harness = processorHarness({ ensureError: new ServiceRequestError("thread workspace request failed: FORBIDDEN no company", 403, "FORBIDDEN", "no company") });
+    await processGroup(queue, async (_message, context) => {
+      await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: context.finalAttempt });
+    }, [queueMessage("Ev000000A1", "thread-a", 1)], groupOptions, () => undefined);
+    expect(harness.posts).toEqual(["Rovara could not process this request: no company"]);
+    expect(deleted).toEqual(["receipt-Ev000000A1"]);
   });
 
   it("marks the last allowed delivery as the final attempt and discards malformed messages", async () => {

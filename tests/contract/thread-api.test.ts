@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { parseSlackThreadSubject } from "../../packages/contracts/src/slack.js";
 import { createSignedServiceFetch } from "../../packages/slack-service/src/signing-fetch.js";
+import { isPermanentRefusal } from "../../packages/slack-service/src/error-fields.js";
 import { createThreadApi } from "../../packages/slack-service/src/thread-api.js";
 import { brokerFetch } from "../support/broker-fetch.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "../../packages/broker/src/aws/slack-action-classes.js";
@@ -57,6 +58,10 @@ describe("the Slack service's thread client", () => {
     const api = threadApi(handler);
     const refused = (failure: string) => `${failure}: FORBIDDEN ${NO_COMPANY_REFUSED}`;
     await expect(api.ensureWorkspace(randomUUID())).rejects.toThrow(refused("thread workspace request failed"));
+    // The refusal is final (isPermanentRefusal), and carries the broker's own sentence for the member's reply.
+    const error = await api.ensureWorkspace(randomUUID()).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ status: 403, code: "FORBIDDEN", detail: NO_COMPANY_REFUSED });
+    expect(isPermanentRefusal(error)).toBe(true);
     // No thread workspace could be made, so there is none to prepare or close.
     await expect(api.prepareWorkspace!(randomUUID())).rejects.toThrow(/^thread workspace preparation failed: NOT_FOUND /);
     await expect(api.startClose(randomUUID())).resolves.toEqual({ outcome: "NOT_FOUND" });

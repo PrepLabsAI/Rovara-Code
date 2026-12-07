@@ -23,6 +23,7 @@ import type { GateSession } from "@agentx/orchestrator/action-gate";
 import { EXPIRED_TEXT, checkConfirmation, settleConfirmations, type ConfirmationAnswer, type ConfirmationCheck, type ConfirmationStore } from "./confirmations.js";
 import { TurnRecorder } from "@agentx/orchestrator/turn-recorder";
 import { deterministicUuid, requestIdSequence } from "./ids.js";
+import { abandonmentReport, leftForRedelivery } from "./error-fields.js";
 import { createLazyWorker } from "./lazy-worker.js";
 import { limitMessage, newWorkspaceMessage, preparationFailedMessage, stillPreparingMessage } from "./messages.js";
 import type { ConversationFormat } from "./conversation-format.js";
@@ -902,16 +903,18 @@ export async function processConversationRequest<Thread>(
       finished = true;
       return;
     }
-    // Redelivery resumes the same operations because every request ID derives from the Slack event ID.
-    if (!options.finalAttempt) throw error;
+    // Redelivery resumes the same operations because every request ID derives from the Slack event ID. A refusal the control plane will repeat (FORBIDDEN and the like) is not left for redelivery:
+    // it is told now, on this delivery, instead of an hour of silent retries.
+    if (leftForRedelivery(error, options.finalAttempt)) throw error;
+    const report = abandonmentReport(error);
     draft.disposition = "abandoned";
     draft.error = errorSummary(error);
     // The member sees the abandonment notice, so the record keeps that rather than an unposted answer.
     delete draft.responseText;
-    log("request.abandoned", { eventId: message.eventId, errorName: errorName(error) });
+    log(report.event, { eventId: message.eventId, ...report.fields });
     // Issue 167: as at a final hand-off, the task this attempt started is stopped before it is forgotten.
     const cancelled = await cancelAbandonedTask();
-    const abandoned = `Rovara could not process this request: ${escapeText(safeMessage(error))}`;
+    const abandoned = `Rovara could not process this request: ${escapeText(report.text)}`;
     const after = cancelled === undefined
       ? undefined
       : { requested: ABANDONED_TASK_TEXT, finished: ABANDONED_TASK_FINISHED_TEXT, failed: ABANDONED_TASK_CANCEL_FAILED_TEXT }[cancelled];
