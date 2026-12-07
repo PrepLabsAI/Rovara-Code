@@ -13,7 +13,7 @@ import type { StepChoice } from "../../packages/broker/src/core/model-selection/
 import { createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { dispatcherStoredAgentModelChoice, storedAgentModelChoice } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
 import { policyWrite } from "../../packages/broker/src/core/model-selection/policy-store.js";
-import { useAcceptNames } from "../../packages/broker/src/core/model-selection/company-accepts.js";
+import { usePersonNames } from "../../packages/broker/src/core/model-selection/person-names.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createFakeOfferedModels } from "../support/offered-models-fake.js";
 import { DEFAULT_MODEL_RULES, type OrgId } from "@agentx/contracts";
@@ -102,14 +102,14 @@ describe("what a task shows of its picks", () => {
     await putOperation(h, operation({ workflowMode: "IMPLEMENT", modelChoice: { stage: "build", model: changed.model, route: { alias: "a", api: "anthropic-messages", catalog: "m" }, reason: "x", pick: changed } as never }));
     const task = (await readTask(h.deps, taskId))!;
     try {
-      useAcceptNames(COMPANY, async (id) => (id === "person-priya" ? "Priya Rao" : undefined));
+      usePersonNames(COMPANY, async (id) => (id === "person-priya" ? "Priya Rao" : undefined));
       const lines = modelPickLines(await picksOfTask(h.deps, task));
       expect(lines.join("\n")).toContain("pinned by Priya Rao on 2026-12-03");
       expect(lines.join("\n")).toContain("changed for this task by Sam");
       expect(lines.join("\n")).not.toContain("person-priya");
-      useAcceptNames(COMPANY, async () => undefined);
+      usePersonNames(COMPANY, async () => undefined);
       expect(modelPickLines(await picksOfTask(h.deps, task)).join("\n")).toContain("pinned by a company owner on 2026-12-03");
-    } finally { useAcceptNames(COMPANY, undefined); }
+    } finally { usePersonNames(COMPANY, undefined); }
   });
 });
 
@@ -123,15 +123,19 @@ describe("a person's change to the models for one task", () => {
     const task = await setTaskModelChange(h.deps, caller(), taskId, { mode: "one_job", job: "code_review", model });
     expect(task.modelChange).toMatchObject({ mode: "one_job", job: "code_review", model, by: "Local owner" });
     expect((await readTask(h.deps, taskId))!.modelChange).toEqual(task.modelChange);
-    expect(h.audit.at(-1)).toMatchObject({ action: "task.model_changed", subject: { type: "task", id: taskId }, details: { mode: "one_job", job: "code_review", model: "fakeco/full-b" } });
+    expect(h.audit.at(-1)).toMatchObject({ action: "task.model_changed", subject: { type: "task", id: taskId }, details: { mode: "one_job", job: "code_review", model: "fakeco/full-b", from: "company settings" } });
+    // A second change says what it replaced (from and to), and a clear says what it cleared.
+    await setTaskModelChange(h.deps, caller(), taskId, { mode: "one_job", job: "build", model: { provider: "fakeco", modelId: "full-a" } });
+    expect(h.audit.at(-1)!.details).toEqual({ mode: "one_job", job: "build", model: "fakeco/full-a", from: "code_review: fakeco/full-b" });
     const cleared = await setTaskModelChange(h.deps, caller(), taskId, { clear: true });
     expect(cleared.modelChange).toBeUndefined();
-    expect(h.audit.at(-1)!.details).toEqual({ cleared: true });
+    expect(h.audit.at(-1)!.details).toEqual({ cleared: true, from: "build: fakeco/full-a" });
   });
   it("a reader who may not stop the task, a task of another company and a closed task are refused, and nothing is written", async () => {
     const h = await seeded();
     const body = { mode: "one_job", job: "build", model: { provider: "fakeco", modelId: "full-b" } };
     await expect(setTaskModelChange(h.deps, { principal: { ...asOwner, roles: [], personId: "local-owner" } }, taskId, body)).rejects.toThrow(MODEL_CHANGE_NOT_YOURS);
+    expect(MODEL_CHANGE_NOT_YOURS).toBe("Only the task's owner or an admin can change the models for this task.");
     await expect(setTaskModelChange(h.deps, { principal: { ...asOwner, companyId: "org_someoneelse0000000000" } }, taskId, body)).rejects.toThrow();
     expect((await readTask(h.deps, taskId))!.modelChange).toBeUndefined();
     const auditedBefore = h.audit.length;

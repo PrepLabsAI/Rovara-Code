@@ -153,7 +153,7 @@ const TASK_PAGE_FINDINGS = /^\/v1\/app\/tasks\/([0-9a-f-]{36})\/review-findings$
 const TASK_CANCEL = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})\/cancel$/u;
 /** A message to Rovara while it builds (`{ requestId, kind?: "steer", text }` in, `{ message }` out): the task's owner by the company's owner rule, read at Rovara's next step. The same save and delivery Slack and Linear use. */
 const TASK_MESSAGES = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})\/messages$/u;
-/** A person's change to the models for one task (`{ mode: "one_job", job, model }`, or `{ clear: true }`, in; `{ task }` out): the task's owner or a company admin; read only by the model choice of a later step. */
+/** A person's change to the models for one task (`{ mode: "one_job", job, model }`, or `{ clear: true }`, in; `{ task }` out): the task's owner or an admin; read only by the model choice of a later step. */
 const TASK_MODEL_CHANGE = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})\/model-change$/u;
 /** Whether a path is the person's change of the models for one task (the core's route only: the old task router has none). */
 export const isTaskModelChangePath = (path: string): boolean => TASK_MODEL_CHANGE.test(path);

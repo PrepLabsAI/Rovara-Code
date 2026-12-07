@@ -1,9 +1,10 @@
 // What a task step runs on, and why (model system slice 4, the kept part): the pick record, its fixed reason codes and the one set of words every surface shows (the task page, the pull request, Slack and Linear).
 //
-// The record names the job, the model and where it runs, ONE reason code, and who decided: a company's pin, a pin kept from before, an owner's accept of a model below the bar, a person's change for this one task, the
-// company's SETUP (a pattern and two models: the model is the slot's), a step-up on evidence (one step moved to the company's Strong model after the checks still failed, the answer could not be written in its format, or the
-// change is High risk), or the company's replacement for a model that retired. Rovara decides none of it by a rating: there is no rule here that picks a model by a change's tier or a model's rating (owner decisions 2026-12-07).
-// It holds no model table and no model id of its own: every model in it is one a person set. It is stored beside the step it is about (the operation's recorded model choice) and read tolerantly: a record from a build that did not write one reads as "no pick recorded", and a record with a code
+// The record names the job, the model and where it runs, ONE reason code, and who decided: a company's pin, a pin kept from before, a person's change for this one task, the company's SETUP (a pattern and two models: the
+// model is the slot's), a step-up on evidence (one step moved to the company's Strong model after the checks still failed, the answer could not be written in its format, or the change is High risk), or the company's
+// replacement for a model that retired. Rovara decides none of it by a rating: there is no rule here that picks a model by a change's tier or a model's rating (owner decisions 2026-12-07). It holds no model table and no
+// model id of its own: every model in it is one a person set. It is stored beside the step it is about (the operation's recorded model choice) and read tolerantly: a record from a build that did not write one reads as
+// "no pick recorded", and a record with a code
 // this build does not know reads as no pick.
 //
 // A low monthly budget never changes a model anywhere (owner decision 2026-12-06): money stops a task and asks.
@@ -20,7 +21,7 @@ export type PickJob = z.infer<typeof PickJobSchema>;
 export const PICK_RULE_VERSION = 1;
 
 /** The ONE reason of a pick. */
-export const PICK_RULE_CODES = ["PINNED", "KEPT_FROM_BEFORE", "CHANGED_FOR_TASK", "BELOW_BAR_ACCEPTED", "SETUP", "STEP_UP_FAILED_CHECKS", "STEP_UP_FORMAT", "STEP_UP_HIGH_RISK", "REPLACED_RETIRED"] as const;
+export const PICK_RULE_CODES = ["PINNED", "KEPT_FROM_BEFORE", "CHANGED_FOR_TASK", "SETUP", "STEP_UP_FAILED_CHECKS", "STEP_UP_FORMAT", "STEP_UP_HIGH_RISK", "REPLACED_RETIRED"] as const;
 export const PickRuleCodeSchema = z.enum(PICK_RULE_CODES);
 export type PickRuleCode = z.infer<typeof PickRuleCodeSchema>;
 
@@ -38,7 +39,7 @@ export const ModelPickSchema = z.object({
   source: Name,
   rule: PickRuleCodeSchema,
   by: z.enum(PICK_DECIDERS),
-  /** The person behind a pin, an accept or a change for this task, or the setup, and when. */
+  /** The person behind a pin, a change for this task, or the setup, and when. */
   who: z.object({ by: Person, at: Instant }).strict().optional(),
   /** For a pick made by the company's setup (or a step-up to its Strong model): the pattern and the slot the model stands in. `highRisk`: the pattern gave the Strong slot only because the change is High risk. */
   setup: z.object({ pattern: SetupKindSchema, slot: SetupSlotSchema, highRisk: z.literal(true).optional() }).strict().optional(),
@@ -56,7 +57,6 @@ export function pickWords(pick: Pick<ModelPick, "rule" | "who" | "setup">): stri
     case "PINNED": return `pinned by ${person}${when}`;
     case "KEPT_FROM_BEFORE": return "kept from your earlier settings";
     case "CHANGED_FOR_TASK": return `changed for this task by ${person}`;
-    case "BELOW_BAR_ACCEPTED": return `below Rovara's bar, accepted by ${person}${when}`;
     case "SETUP": {
       const setup = pick.setup;
       if (setup === undefined) return "from your model setup";

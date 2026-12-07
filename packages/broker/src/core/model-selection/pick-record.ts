@@ -22,19 +22,14 @@ export function changeRecordFor(input: { stage: StageId; change: TaskModelChange
   };
 }
 
-/**
- * The record of a model a company PINNED for a job (the pin's own words), for a step that ran on the pin; undefined for any other way a model was chosen. A pin the migration kept from before says so; an owner's accept of
- * a model below the bar says that (the review gate decides whether the accept is live now, not this record); every other pin is "pinned by <person>".
- */
-export function pinRecordFor(input: { stage: StageId; pin: ModelPin | undefined; chosen: ModelIdentifier; viaPin: boolean; belowTheBar: boolean }): ModelPick | undefined {
+/** The record of a model a company PINNED for a job (the pin's own words), for a step that ran on the pin; undefined for any other way a model was chosen. A pin the migration kept from before says so; every other pin is "pinned by <person>". */
+export function pinRecordFor(input: { stage: StageId; pin: ModelPin | undefined; chosen: ModelIdentifier; viaPin: boolean }): ModelPick | undefined {
   const { pin } = input;
   if (pin?.model === undefined || !input.viaPin || !same(pin.model, input.chosen)) return undefined;
-  const accepted = pin.accept !== undefined && input.belowTheBar;
-  const rule: PickRuleCode = pin.keptFromBefore === true ? "KEPT_FROM_BEFORE" : accepted ? "BELOW_BAR_ACCEPTED" : "PINNED";
-  const who = accepted ? { by: pin.accept!.by, at: pin.accept!.at } : { by: pin.by, at: pin.at };
+  const rule: PickRuleCode = pin.keptFromBefore === true ? "KEPT_FROM_BEFORE" : "PINNED";
   return {
     job: PICK_JOB_OF[input.stage], model: { provider: input.chosen.provider, modelId: input.chosen.modelId }, source: pin.source, rule, by: "pin",
-    ...(pin.keptFromBefore === true ? {} : { who }), ruleVersion: PICK_RULE_VERSION,
+    ...(pin.keptFromBefore === true ? {} : { who: { by: pin.by, at: pin.at } }), ruleVersion: PICK_RULE_VERSION,
   };
 }
 

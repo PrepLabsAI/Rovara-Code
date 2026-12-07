@@ -15,10 +15,9 @@ const pin = (extra: Partial<ModelPin> = {}): ModelPin => ({ model: MODEL, source
 const CHANGE: TaskModelChange = { mode: "one_job", job: "build", model: OTHER, by: "Sam", at: "2026-12-07T09:00:00.000Z" };
 
 describe("the words of a pick, the same on every surface", () => {
-  it("every reason has its words, with the person and the day for a pin and an accept, the person for a change", () => {
+  it("every reason has its words, with the person and the day for a pin, the person for a change", () => {
     expect(pickWords({ rule: "PINNED", who: WHO })).toBe("pinned by Priya on 2026-12-03");
     expect(pickWords({ rule: "KEPT_FROM_BEFORE" })).toBe("kept from your earlier settings");
-    expect(pickWords({ rule: "BELOW_BAR_ACCEPTED", who: WHO })).toBe("below Rovara's bar, accepted by Priya on 2026-12-03");
     expect(pickWords({ rule: "CHANGED_FOR_TASK", who: WHO })).toBe("changed for this task by Priya");
     expect(pickWords({ rule: "PINNED" })).toBe("pinned by a person");
   });
@@ -28,7 +27,7 @@ describe("the words of a pick, the same on every surface", () => {
     expect(modelPickLines([PICK, { ...PICK, job: "build", rule: "KEPT_FROM_BEFORE", who: undefined }])).toEqual([pickLine(PICK), "Build: Model A (kept from your earlier settings)"]);
   });
   it("no word of the rating rule is left: a pick never says a model is rated, strongest or lowest cost", () => {
-    const all = (["PINNED", "KEPT_FROM_BEFORE", "BELOW_BAR_ACCEPTED", "CHANGED_FOR_TASK"] as const).map((rule) => pickWords({ rule, who: WHO })).join(" | ");
+    const all = (["PINNED", "KEPT_FROM_BEFORE", "CHANGED_FOR_TASK"] as const).map((rule) => pickWords({ rule, who: WHO })).join(" | ");
     expect(all).not.toMatch(/rated for|strongest|lowest-cost|scores higher|risky|Rovara.s AI/u);
   });
 });
@@ -50,20 +49,21 @@ describe("what a task shows of its picks", () => {
 
 describe("the record of a company's pin", () => {
   it("a pin is recorded in its own words: pinned by the person who pinned it, or kept from before (nobody)", () => {
-    expect(pinRecordFor({ stage: "code_review", pin: pin(), chosen: MODEL, viaPin: true, belowTheBar: false })).toEqual({ job: "code_review", model: MODEL, source: "rovara", rule: "PINNED", by: "pin", who: { by: "person-priya", at: WHO.at }, ruleVersion: 1 });
-    const kept = pinRecordFor({ stage: "build", pin: pin({ keptFromBefore: true }), chosen: MODEL, viaPin: true, belowTheBar: false });
+    expect(pinRecordFor({ stage: "code_review", pin: pin(), chosen: MODEL, viaPin: true })).toEqual({ job: "code_review", model: MODEL, source: "rovara", rule: "PINNED", by: "pin", who: { by: "person-priya", at: WHO.at }, ruleVersion: 1 });
+    const kept = pinRecordFor({ stage: "build", pin: pin({ keptFromBefore: true }), chosen: MODEL, viaPin: true });
     expect(kept).toMatchObject({ job: "build", rule: "KEPT_FROM_BEFORE", by: "pin" });
     expect(kept).not.toHaveProperty("who");
   });
-  it("an owner's accept of a model below the bar says that, and names the owner who accepted; an accept on a model that is not below the bar is just the pin", () => {
+  it("a pin that carries an owner's saved accept is still recorded as the pin: ratings gate nothing here, and no word of a bar is said", () => {
     const accepted = pin({ accept: { by: "person-owner", at: "2026-12-04T09:00:00.000Z", wordsVersion: ACCEPT_WORDS_VERSION } });
-    expect(pinRecordFor({ stage: "security_review", pin: accepted, chosen: MODEL, viaPin: true, belowTheBar: true })).toMatchObject({ job: "security_review", rule: "BELOW_BAR_ACCEPTED", who: { by: "person-owner", at: "2026-12-04T09:00:00.000Z" } });
-    expect(pinRecordFor({ stage: "security_review", pin: accepted, chosen: MODEL, viaPin: true, belowTheBar: false })).toMatchObject({ rule: "PINNED", who: { by: "person-priya" } });
+    const record = pinRecordFor({ stage: "security_review", pin: accepted, chosen: MODEL, viaPin: true });
+    expect(record).toMatchObject({ rule: "PINNED", who: { by: "person-priya" } });
+    expect(pickWords(record!)).not.toMatch(/bar|accepted/u);
   });
   it("a model that did not run through its pin (another model chosen, a backup, a default) has no pin's record", () => {
-    expect(pinRecordFor({ stage: "build", pin: pin(), chosen: OTHER, viaPin: true, belowTheBar: false })).toBeUndefined();
-    expect(pinRecordFor({ stage: "build", pin: pin(), chosen: MODEL, viaPin: false, belowTheBar: false })).toBeUndefined();
-    expect(pinRecordFor({ stage: "build", pin: undefined, chosen: MODEL, viaPin: true, belowTheBar: false })).toBeUndefined();
+    expect(pinRecordFor({ stage: "build", pin: pin(), chosen: OTHER, viaPin: true })).toBeUndefined();
+    expect(pinRecordFor({ stage: "build", pin: pin(), chosen: MODEL, viaPin: false })).toBeUndefined();
+    expect(pinRecordFor({ stage: "build", pin: undefined, chosen: MODEL, viaPin: true })).toBeUndefined();
   });
 });
 

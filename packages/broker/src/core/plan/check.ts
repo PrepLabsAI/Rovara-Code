@@ -7,11 +7,10 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // (`planCritiqueOutcome`).
 import { createHash } from "node:crypto";
 import {
-  WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, blockWorkflow, closePlanCritique, readPlanCritique, gatedPlanCheck, liveAcceptFor, redactText,
+  WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, blockWorkflow, closePlanCritique, readPlanCritique, gatedPlanCheck, redactText,
   retryPlanCritique, submitPlanCritique, workflowIsDesignReviewing, workflowRequestId, when, WorkflowTransitionError,
   type ModelIdentifier, type PlanDocument, type Stop, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { syncCompanyAccepts } from "../model-selection/company-accepts.js";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
 import { PLAN_REVISION_REQUEST, critiqueModelOf, planCriticBlock, planCritiquePrompt } from "../../rovara-code/critic.js";
@@ -223,9 +222,7 @@ export async function recordCritiqued(
     // After the last check, a blocking point about one of Rovara's own proposed checks is a note (the check stays and runs); only a check whose dry run was broken is left out, and said so in plain words.
     const own = ownCheckOutcome(workflow, await settledReadOf(deps, workflow, read), await brokenCheckIdsOf(deps, workflow));
     // No silent weak gate: a plan check by a model that is not rated "full" for it (or not rated at all) gives notes only: its blocking points are recorded as notes, and its verdict cannot send the plan back.
-    // An owner's live accept of this model for the plan check lets its blocking points stand (the record is read now; a read that fails is no accept).
-    await syncCompanyAccepts(deps.store, deps.companyId);
-    const gated = gatedPlanCheck(model, own, liveAcceptFor(deps.companyId, model, "plan_check") !== undefined);
+    const gated = gatedPlanCheck(model, own);
     const submitted = withKeptChecks(submitPlanCritique(workflow, {
       expectedRevision: workflow.revision, now,
       critique: { ...gated, model: critiqueModelOf(model) },

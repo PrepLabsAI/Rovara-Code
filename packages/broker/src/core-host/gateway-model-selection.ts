@@ -17,7 +17,7 @@ import {
 import { createModelSelection, type ModelSelectionSeams, type ModelSelectionService } from "../core/model-selection/service.js";
 import { modelSelectionPolicyKey, policyViewRow, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { GATE_RATINGS } from "../core/model-selection/ratings.js";
-import { useAcceptNames } from "../core/model-selection/company-accepts.js";
+import { usePersonNames } from "../core/model-selection/person-names.js";
 import { noLongerOfferedNote, pinsWithoutUnofferedModels, tellOnce, type DroppedStepModel } from "./unoffered-step-models.js";
 import { patternPrices, type PatternPrice } from "../core/cost/start-estimates.js";
 import { identityOfQuote } from "./start-estimates.js";
@@ -152,7 +152,7 @@ export interface AgentModelChoiceInputs {
   rateQuote?: PreviewRateReader | undefined;
   /** The company's finished tasks (for the project's own token history behind a price). Absent: the default profile. */
   history?: Pick<DocumentStore, "query"> | undefined;
-  /** The name the company shows for a person: told to the accept book and the pick lines, so a pin or an owner's accept is said by name in the task and the pull request, never by id. */
+  /** The name the company shows for a person: told to the pick lines, so a pin is said by name in the task and the pull request, never by id. */
   personName?: (personId: string) => Promise<string | undefined>;
 }
 
@@ -197,7 +197,7 @@ export function hostedStateView(state: ModelSelectionState, input: { offered: re
 export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentModelChoice {
   const view = createOfferedModelsView({ reader: inputs.reader, companyId: inputs.companyId, now: inputs.now, ...(inputs.readTimeoutMs === undefined ? {} : { timeoutMs: inputs.readTimeoutMs }) });
   const seams = gatewayModelSelectionSeams({ offered: view, defaultModel: inputs.defaultModel });
-  useAcceptNames(inputs.companyId, inputs.personName);
+  usePersonNames(inputs.companyId, inputs.personName);
   const build = (audit: AuditSink): ModelSelectionService => createModelSelection({
     store: inputs.store, companyId: inputs.companyId, audit, approvers: inputs.approvers, seams, prices: NO_PRICES, usable: NO_USABILITY,
     capApplies: () => false, now: inputs.now, words: HOSTED_MODEL_WORDS, ratings: GATE_RATINGS,

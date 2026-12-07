@@ -22,7 +22,6 @@ import { DEFAULT_PIN_SOURCE, PolicyUnreadable, pinsToOverrides, policyWrite, rea
 import { newAccepts, viewJson } from "./policy-audit.js";
 import { describeChanges, ruleLessSafe, sameChoice, type RecordView } from "./policy-words.js";
 import { belowTheBar, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
-import { rememberAcceptsOfPins } from "./company-accepts.js";
 import { changeRecordFor, pinRecordFor, setupRecordFor, stepUpRecordFor, taskChangeFor } from "./pick-record.js";
 import { resolveStageModel, type StageDecisionReason, type StageModelInput, type VerifiedStageCandidate } from "./resolver.js";
 import type { UsableModels } from "./usable-models.js";
@@ -89,7 +88,7 @@ export interface StepModel {
   /** A checking step on the same model as the step it checks. */
   sameModelAsChecked: boolean;
   route: InvocationModelRoute;
-  /** What the step runs on and why, when a person or the setup set it (a pin, kept from before, an accept, a change for this task, the company's setup, or a step-up on evidence). Absent: nobody set it (the install's one model ran it). */
+  /** What the step runs on and why, when a person or the setup set it (a pin, kept from before, a change for this task, the company's setup, or a step-up on evidence). Absent: nobody set it (the install's one model ran it). */
   pick?: ModelPick | undefined;
 }
 
@@ -142,6 +141,8 @@ export interface ModelSelectionService {
   priceOf: ModelPrices["find"];
 }
 
+/** Said when a person's change for one task names a model from an AI company the company does not allow. */
+export const TASK_CHANGE_MAKER_NOT_ALLOWED = "The model chosen for this task is from an AI company this company does not allow. Choose another model, or ask an owner or admin to allow it in the rules.";
 const CHECKING: ReadonlySet<StageId> = new Set<StageId>(["plan_check", "code_review", "security_review"]);
 /** The reasons a step runs on the install default: what the migration keeps. */
 const KEPT_REASONS: ReadonlySet<string> = new Set(["INSTALL_MODEL", "BUILTIN_DEFAULT"]);
@@ -274,6 +275,8 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     const checking = CHECKING.has(stage);
     // A person's change for this task names the model of one job: it stands where a company pin would (a company lock still beats it).
     const change = taskChangeFor(tries.change, stage, setting);
+    // A person's change for one task never goes past the company's rules: a model from an AI company the company does not allow is refused with the reason (as a Save of that pin is), never run and never quietly swapped.
+    if (change !== undefined && ctx.policy.rules.makersAllowed !== "all" && !ctx.policy.rules.makersAllowed.includes(modelCompany(change.model))) return { ok: false, code: "MODEL_NOT_VERIFIED", words: TASK_CHANGE_MAKER_NOT_ALLOWED };
     // The company's setup decides a step nobody changed for this task: a pattern gives the step the model of a slot (the per-step pins wait while a pattern is chosen; Customize reads the pins).
     const setup = ctx.policy.setup;
     const patterned = change === undefined && setting?.locked !== true && setup !== undefined && setup.pattern !== "customize" && setup.slots !== undefined;
@@ -316,13 +319,13 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     };
     const result = resolveStageModel(input);
     if (result.kind === "refusal") return { ok: false, code: result.code, words: refusalWords(result.code, ctx, own.via) };
-    // A model somebody set is recorded with who set it: a step-up, a slot of the setup, a person's change for this task, else the company's pin (the pin's own words: pinned by, kept from before, accepted below the bar).
+    // A model somebody set is recorded with who set it: a step-up, a slot of the setup, a person's change for this task, else the company's pin (the pin's own words: pinned by, kept from before).
     const viaPin = result.reason === "COMPANY_DEFAULT" || result.reason === "COMPANY_LOCK";
     const via = own.via;
     const pinRecord = via?.kind === "step_up" ? stepUpRecordFor({ stage, setup: via.setup, trigger: via.trigger, chosen: result.model, source: result.sourceId })
       : via?.kind === "setup" ? setupRecordFor({ stage, setup: via.setup, slot: via.slot, chosen: result.model, source: result.sourceId, highRisk: via.highRisk })
       : own.change === undefined
-        ? pinRecordFor({ stage, pin: ctx.policy.pins[stage], chosen: result.model, viaPin, belowTheBar: CHECKING.has(stage) && belowTheBar(ratings, result.model, stage as CheckingJob) })
+        ? pinRecordFor({ stage, pin: ctx.policy.pins[stage], chosen: result.model, viaPin })
         : changeRecordFor({ stage, change: own.change, chosen: result.model, source: result.sourceId });
     return routed(result.model, {
       thinkingLevel: result.thinkingLevel, reason: result.reason, ...(result.fallback === undefined ? {} : { fallback: result.fallback }),
@@ -531,8 +534,6 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     ];
     const committed = await deps.store.transact(items);
     if (!committed.applied) return refuse("stale", STALE);
-    // The review gate reads the owner's accepts from this record: what it now holds is what the gate honours, from this moment (a taken-away accept is gone at once).
-    await rememberAcceptsOfPins(orgId, next.pins);
     return { ok: true, revision: policy.revision + 1, lessSafe: [...lessSafe], changes };
   }
 

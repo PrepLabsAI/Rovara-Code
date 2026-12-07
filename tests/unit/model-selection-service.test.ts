@@ -7,7 +7,7 @@ import {
   type Approvers, type AuditEvent, type ModelProviderAdapter, type AuditSink, type InvocationModelRoute, type ModelIdentifier, type OrgId, type Principal,
 } from "@agentx/contracts";
 import { createModelPrices, type CatalogPrices } from "../../packages/broker/src/core/cost/price-table.js";
-import { createModelSelection, type ModelSelectionSeams } from "../../packages/broker/src/core/model-selection/service.js";
+import { TASK_CHANGE_MAKER_NOT_ALLOWED, createModelSelection, type ModelSelectionSeams } from "../../packages/broker/src/core/model-selection/service.js";
 import { MODEL_USABILITY_KEY, createUsableModels, withoutUnusable } from "../../packages/broker/src/core/model-selection/usable-models.js";
 import { learnModelNotEnabled, modelsNotEnabled } from "../../packages/broker/src/core/model-selection/learn-not-enabled.js";
 import { migrateRecord } from "../../packages/broker/src/core/model-selection/migration.js";
@@ -616,5 +616,24 @@ describe("who decided a step's model: a company pin, and a person's change for o
     const refused = await w.selection.choose({ stage: "build", change: change("build", GEMINI) });
     expect(refused.ok && refused.step).toMatchObject({ model: GEMINI, pick: { rule: "CHANGED_FOR_TASK" } });
     expect((await w.selection.choose({ stage: "build", change: change("build", GEMINI), denied: [GEMINI] })).ok).toBe(false);
+  });
+
+  it("a company lock beats a person's change for the task: the locked model runs, not the person's", async () => {
+    const w = world();
+    await w.store.put({ item: {
+      ...orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"), entityType: "MODEL_SELECTION_POLICY", orgId: ORG, version: 1, revision: 4, rankingVersion: "g3-v1",
+      stepOverrides: { build: { model: ref(SONNET), thinkingLevel: "low", locked: true } }, updatedAt: "2026-11-10T00:00:00.000Z", updatedBy: "someone",
+    } });
+    const locked = await w.selection.choose({ stage: "build", change: change("build", OPUS) });
+    expect(locked).toMatchObject({ ok: true, step: { model: SONNET, reason: "COMPANY_LOCK" } });
+    expect(locked.ok && locked.step.pick?.rule).not.toBe("CHANGED_FOR_TASK");
+  });
+
+  it("a person's change never goes past the company's makers rule: a model of a maker the company does not allow is refused with the reason, never run or swapped", async () => {
+    const w = world();
+    expect(await w.selection.save(owner, draft(0, { code_review: { model: ref(OPUS) } }, { ...RULES, makersAllowed: ["anthropic"] }), { fresh: true })).toMatchObject({ ok: true });
+    expect(await w.selection.choose({ stage: "code_review", change: change("code_review", HAIKU) })).toMatchObject({ ok: true, step: { model: HAIKU, pick: { rule: "CHANGED_FOR_TASK" } } });
+    expect(await w.selection.choose({ stage: "code_review", change: change("code_review", GPT) })).toEqual({ ok: false, code: "MODEL_NOT_VERIFIED", words: TASK_CHANGE_MAKER_NOT_ALLOWED });
+    expect(await w.selection.choose({ stage: "build", change: change("build", GEMINI) })).toMatchObject({ ok: false, words: TASK_CHANGE_MAKER_NOT_ALLOWED });
   });
 });
