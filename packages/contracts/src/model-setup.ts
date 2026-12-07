@@ -200,6 +200,25 @@ export interface SlotProposalResult {
  */
 export function proposeSlots(candidates: readonly SlotCandidate[], options: { nowMs?: number } = {}): SlotProposalResult | undefined {
   const nowMs = options.nowMs ?? Date.now();
+  const all = pricedCandidates(candidates, nowMs);
+  const open = all.filter((entry) => entry.candidate.open === true);
+  const picks = ladderPicks(all.filter((entry) => entry.candidate.open !== true));
+  const newHere = open.filter((entry) => isCleanProbe(entry) && isNewHere(entry.candidate, nowMs)).map((entry) => entry.candidate.model);
+  if (picks.length === 0) return onlyKindProposal(open, newHere);
+  const settled = settleMakers(picks, open.filter((entry) => isCleanProbe(entry) && !isNewHere(entry.candidate, nowMs)));
+  const { chosen, strong, fast, own } = settled;
+  const differentMakers = chosen.maker !== settled.fastMaker;
+  const sameMaker = differentMakers && own !== undefined ? { strong: own.strong.candidate.model, fast: own.fast.candidate.model } : undefined;
+  const stepUp = chosen.top === strong ? undefined : chosen.top.candidate.model;
+  return {
+    slots: { strong: strong.candidate.model, fast: fast.candidate.model }, oneModel: sameModel(strong.candidate.model, fast.candidate.model),
+    differentMakers, ...(sameMaker === undefined ? {} : { sameMaker }), ...(stepUp === undefined ? {} : { stepUp }),
+    ...(chosen.cheaper === undefined || chosen.cheaper === fast ? {} : { cheaper: chosen.cheaper.candidate.model }), onlyKind: false, newHere,
+  };
+}
+
+/** Each proposable model with its one price (a model reachable twice keeps the cheaper). */
+function pricedCandidates(candidates: readonly SlotCandidate[], nowMs: number): Priced[] {
   const priced = new Map<string, Priced>();
   for (const candidate of candidates) {
     if (!isProposable(candidate, nowMs)) continue;
@@ -208,15 +227,21 @@ export function proposeSlots(candidates: readonly SlotCandidate[], options: { no
     const seen = priced.get(nameKey(candidate));
     if (seen === undefined || entry.list < seen.list) priced.set(nameKey(candidate), entry);
   }
-  const all = [...priced.values()];
-  const closed = all.filter((entry) => entry.candidate.open !== true);
-  const open = all.filter((entry) => entry.candidate.open === true);
-  // One maker's ladder (dearest first). A model whose measured cost is higher than the next model up on the ladder is left out: it costs more than the dearer one.
+  return [...priced.values()];
+}
+
+interface MakerPick { maker: string; top: Priced; strong: Priced; fast: Priced; cheaper?: Priced; rank: number }
+
+/**
+ * One maker's ladder (dearest first): a model whose measured cost is higher than the next model up is left out (it costs more than the dearer one). Strong is the dearest model at or under 60% of the top, Fast the dearest at or
+ * under 50% of Strong, Cheaper the cheapest at or under 10% of Strong.
+ */
+function ladderPicks(closed: readonly Priced[]): MakerPick[] {
   const ladders = new Map<string, Priced[]>();
   for (const entry of closed) ladders.set(entry.maker, [...(ladders.get(entry.maker) ?? []), entry]);
-  const picks: { maker: string; top: Priced; strong: Priced; fast: Priced; cheaper?: Priced; rank: number }[] = [];
+  const picks: MakerPick[] = [];
   for (const [maker, list] of ladders) {
-    const sorted = list.sort(byDearest);
+    const sorted = [...list].sort(byDearest);
     const ladder = sorted.filter((entry, at) => at === 0 || entry.real <= sorted[at - 1]!.real);
     const top = ladder[0]!;
     const strong = ladder.find((entry) => entry.list <= STRONG_SHARE * top.list) ?? top;
@@ -224,37 +249,30 @@ export function proposeSlots(candidates: readonly SlotCandidate[], options: { no
     const cheaper = [...ladder].sort(byCheapest).find((entry) => entry.list <= CHEAPER_SHARE * strong.list);
     picks.push({ maker, top, strong, fast, ...(cheaper === undefined ? {} : { cheaper }), rank: Math.min(...list.map((entry) => entry.candidate.connectedRank ?? Number.MAX_SAFE_INTEGER)) });
   }
-  const clean = (entry: Priced): boolean => entry.candidate.probe === "ok" && (entry.candidate.structured === "strict" || entry.candidate.structured === "tool");
-  const newHere = open.filter((entry) => clean(entry) && isNewHere(entry.candidate, nowMs)).map((entry) => entry.candidate.model);
-  if (picks.length === 0) {
-    // No closed-maker model is reachable: the only kind of model offered stands in, by the same price bands, and only when it passed the probe.
-    const usable = open.filter(clean).sort(byDearest);
-    const strong = usable[0];
-    if (strong === undefined) return undefined;
-    const fast = usable.find((entry) => entry !== strong && entry.list <= FAST_SHARE * strong.list) ?? strong;
-    return { slots: { strong: strong.candidate.model, fast: fast.candidate.model }, oneModel: fast === strong, differentMakers: false, onlyKind: true, newHere };
-  }
-  const fastOptions = [
-    ...picks.map((pick) => ({ entry: pick.fast, maker: pick.maker })),
-    ...open.filter((entry) => clean(entry) && !isNewHere(entry.candidate, nowMs)).map((entry) => ({ entry, maker: entry.maker })),
-  ];
+  return picks;
+}
+
+/** A model Rovara may use without a ladder of its own: it passed the probe with structured output "strict" or "tool". */
+const isCleanProbe = (entry: Priced): boolean => entry.candidate.probe === "ok" && (entry.candidate.structured === "strict" || entry.candidate.structured === "tool");
+
+/** No closed-maker model is reachable: the only kind of model offered stands in, by the same price bands, and only when it passed the probe. */
+function onlyKindProposal(open: readonly Priced[], newHere: ModelIdentifier[]): SlotProposalResult | undefined {
+  const usable = open.filter(isCleanProbe).sort(byDearest);
+  const strong = usable[0];
+  if (strong === undefined) return undefined;
+  const fast = usable.find((entry) => entry !== strong && entry.list <= FAST_SHARE * strong.list) ?? strong;
+  return { slots: { strong: strong.candidate.model, fast: fast.candidate.model }, oneModel: fast === strong, differentMakers: false, onlyKind: true, newHere };
+}
+
+/** With several makers (or an open Fast): Fast is the cheapest Fast, Strong a different maker's Strong (the one connected first), else the Fast maker's own. */
+function settleMakers(picks: readonly MakerPick[], openFast: readonly Priced[]): { chosen: MakerPick; strong: Priced; fast: Priced; fastMaker: string; own: MakerPick | undefined } {
+  const fastOptions = [...picks.map((pick) => ({ entry: pick.fast, maker: pick.maker })), ...openFast.map((entry) => ({ entry, maker: entry.maker }))];
   const strongest = [...picks].sort((a, b) => b.strong.list - a.strong.list)[0]!;
   const fastest = fastOptions.filter((option) => option.entry.list <= FAST_SHARE * strongest.strong.list || fastOptions.length === 1).sort((a, b) => byCheapest(a.entry, b.entry))[0] ?? { entry: strongest.fast, maker: strongest.maker };
-  // Strong: a different maker's Strong than Fast's (the one connected first), else the Fast maker's own.
   const others = picks.filter((pick) => pick.maker !== fastest.maker && pick.strong.real > fastest.entry.real).sort((a, b) => a.rank - b.rank || a.maker.localeCompare(b.maker));
   const own = picks.find((pick) => pick.maker === fastest.maker);
   const chosen = others[0] ?? own ?? strongest;
-  const strongEntry = chosen.strong;
-  const fastEntry = fastest.entry === strongEntry && own !== undefined ? own.fast : fastest.entry;
-  const differentMakers = chosen.maker !== fastest.maker;
-  const sameMaker = differentMakers && own !== undefined ? { strong: own.strong.candidate.model, fast: own.fast.candidate.model } : undefined;
-  const swapSource = chosen;
-  const stepUp = swapSource.top === strongEntry ? undefined : swapSource.top.candidate.model;
-  return {
-    slots: { strong: strongEntry.candidate.model, fast: fastEntry.candidate.model }, oneModel: sameModel(strongEntry.candidate.model, fastEntry.candidate.model),
-    differentMakers, ...(sameMaker === undefined ? {} : { sameMaker }), ...(stepUp === undefined ? {} : { stepUp }),
-    ...(swapSource.cheaper === undefined || swapSource.cheaper === fastEntry ? {} : { cheaper: swapSource.cheaper.candidate.model }), onlyKind: false, newHere,
-  };
+  return { chosen, strong: chosen.strong, fast: fastest.entry === chosen.strong && own !== undefined ? own.fast : fastest.entry, fastMaker: fastest.maker, own };
 }
 
 // ---- When a slot's model is going away ----
@@ -281,6 +299,16 @@ export type SlotProposal = z.infer<typeof SlotProposalSchema>;
 export const SetupHealthSchema = z.object({ proposals: z.array(SlotProposalSchema).max(2), /** Plain words, shown when a slot's model retires within two weeks or is already gone. */ banner: Words.max(800).optional() }).strict();
 export type SetupHealth = z.infer<typeof SetupHealthSchema>;
 
+/** What is wrong with the model a slot stands on, from the offered list's entry for it (none: no longer offered): shut down, shutting down within the notice window, or nothing. */
+function slotProblem(found: SlotCandidate | undefined, nowMs: number): { state: SlotProblemState; retiresOn?: string } | undefined {
+  if (found === undefined) return { state: "not_offered" };
+  if (found.retired === true) return { state: "retired" };
+  if (found.retiring === undefined) return undefined;
+  const left = (dayStart(found.retiring.on) - nowMs) / DAY_MS;
+  if (!Number.isFinite(left) || left > RETIREMENT_BANNER_DAYS) return undefined;
+  return { state: left <= 0 ? "retired" : "retiring", retiresOn: found.retiring.on };
+}
+
 /**
  * What is wrong with the models a setup stands on, and what Rovara proposes: a slot whose model is already shut down, retires within the notice window, or is no longer offered. Pure and read only: it never changes a setup
  * (a retired model is never swapped silently; the company changes the slot, or accepts the replacement). `nameOf` words a model for people.
@@ -292,15 +320,9 @@ export function setupHealth(input: { slots: SetupSlots | undefined; offered: rea
   for (const slot of SETUP_SLOTS) {
     const model = input.slots[slot];
     const found = input.offered.find((entry) => sameModel(entry.model, model));
-    let state: SlotProblemState | undefined;
-    let retiresOn: string | undefined;
-    if (found === undefined) state = "not_offered";
-    else if (found.retired === true) state = "retired";
-    else if (found.retiring !== undefined) {
-      const left = (dayStart(found.retiring.on) - input.nowMs) / DAY_MS;
-      if (Number.isFinite(left) && left <= RETIREMENT_BANNER_DAYS) { state = left <= 0 ? "retired" : "retiring"; retiresOn = found.retiring.on; }
-    }
-    if (state === undefined) continue;
+    const problem = slotProblem(found, input.nowMs);
+    if (problem === undefined) continue;
+    const { state, retiresOn } = problem;
     const named = found?.retiring?.replacement;
     const byName = named === undefined ? undefined : input.offered.find((entry) => isProposable(entry, input.nowMs) && entry.model.modelId === named);
     const replacement = byName?.model ?? proposed?.slots[slot];

@@ -106,29 +106,42 @@ function offeredLine(entry: OfferedModel, state: State): string {
   return `  ${terminalSafe(entry.model)}${notes.length === 0 ? "" : ` (${notes.join("; ")})`}`;
 }
 
+type SetupState = NonNullable<State["setup"]>;
+
+/** The line that says which setup the company has. */
+function setupHeadline(setup: SetupState): string {
+  if (setup.pattern === null) return "Model setup: none yet. Every step follows its own setting.";
+  const slots = setup.slots === undefined ? "" : ` (Strong ${nameOf(setup.slots.strong)}, Fast ${nameOf(setup.slots.fast)})`;
+  return `Model setup: ${SETUP_KIND_WORDS[setup.pattern as SetupKind] ?? terminalSafe(String(setup.pattern))}${slots}${setup.implied === true ? " (your steps' own settings)" : ""}.`;
+}
+
+/** What Rovara suggests, said only to a company with no setup of its own: the two models, and the swaps and cautions of the proposal. */
+function proposalLines(proposal: NonNullable<SetupState["proposal"]>): string[] {
+  const lines = [`Rovara suggests Balanced: Strong ${nameOf(proposal.slots.strong)}, Fast ${nameOf(proposal.slots.fast)}${proposal.oneModel ? " (one model: both slots use it)" : ""}. rovara company models setup balanced`];
+  if (proposal.differentMakers === true) lines.push("  Plans and reviews use a different maker than the build.");
+  if (proposal.onlyKind === true) lines.push("  This is the only kind of model your source offers.");
+  if (proposal.stepUp !== undefined) lines.push(`  A stronger Strong model you can choose: ${nameOf(proposal.stepUp)}`);
+  if (proposal.cheaper !== undefined) lines.push(`  A cheaper Fast model you can choose: ${nameOf(proposal.cheaper)}`);
+  for (const model of proposal.newHere ?? []) lines.push(`  ${nameOf(model)}: New here, Rovara has no results for it yet.`);
+  return lines;
+}
+
+const stepUpLine = (stepUp: boolean): string => `Rovara ${stepUp ? "moves one step to the Strong model when the checks still fail after a fix, an answer cannot be written in its format, or the change is High risk" : "will not move a step to the Strong model by itself"}.`;
+
+function cardLine(card: NonNullable<SetupState["patterns"]>[number]): string | undefined {
+  if (card.price === undefined) return undefined;
+  return `  ${card.name}: about ${money(card.price.small.typicalMicros / 1_000_000)} for a small change, ${money(card.price.standard.typicalMicros / 1_000_000)} for a standard one${card.price.priced ? "" : " (a rough figure: some prices are not known)"}`;
+}
+
 /** The setup, in plain lines: its pattern and two models, what Rovara proposes when there is none, and the dated banner when a model is going away. */
 function setupLines(state: State): string[] {
   const setup = state.setup;
   if (setup === undefined) return [];
-  const slots = setup.slots === undefined ? "" : ` (Strong ${nameOf(setup.slots.strong)}, Fast ${nameOf(setup.slots.fast)})`;
-  const lines: string[] = [];
-  if (setup.pattern === null) lines.push("Model setup: none yet. Every step follows its own setting.");
-  else lines.push(`Model setup: ${SETUP_KIND_WORDS[setup.pattern as SetupKind] ?? terminalSafe(String(setup.pattern))}${slots}${setup.implied === true ? " (your steps' own settings)" : ""}.`);
-  if (setup.pattern !== null && setup.pattern !== "customize" && setup.slots !== undefined) lines.push(`Rovara ${setup.stepUp ? "moves one step to the Strong model when the checks still fail after a fix, an answer cannot be written in its format, or the change is High risk" : "will not move a step to the Strong model by itself"}.`);
-  if (setup.proposal !== undefined && (setup.pattern === null || setup.implied === true)) lines.push(`Rovara suggests Balanced: Strong ${nameOf(setup.proposal.slots.strong)}, Fast ${nameOf(setup.proposal.slots.fast)}${setup.proposal.oneModel ? " (one model: both slots use it)" : ""}. rovara company models setup balanced`);
-  if (setup.proposal !== undefined && (setup.pattern === null || setup.implied === true)) {
-    const proposal = setup.proposal;
-    if (proposal.differentMakers === true) lines.push("  Plans and reviews use a different maker than the build.");
-    if (proposal.onlyKind === true) lines.push("  This is the only kind of model your source offers.");
-    if (proposal.stepUp !== undefined) lines.push(`  A stronger Strong model you can choose: ${nameOf(proposal.stepUp)}`);
-    if (proposal.cheaper !== undefined) lines.push(`  A cheaper Fast model you can choose: ${nameOf(proposal.cheaper)}`);
-    for (const model of proposal.newHere ?? []) lines.push(`  ${nameOf(model)}: New here, Rovara has no results for it yet.`);
-  }
+  const lines = [setupHeadline(setup)];
+  if (setup.pattern !== null && setup.pattern !== "customize" && setup.slots !== undefined) lines.push(stepUpLine(setup.stepUp));
+  if (setup.proposal !== undefined && (setup.pattern === null || setup.implied === true)) lines.push(...proposalLines(setup.proposal));
   if (setup.health?.banner !== undefined) lines.push(terminalSafe(setup.health.banner));
-  for (const card of setup.patterns ?? []) {
-    if (card.price === undefined) continue;
-    lines.push(`  ${card.name}: about ${money(card.price.small.typicalMicros / 1_000_000)} for a small change, ${money(card.price.standard.typicalMicros / 1_000_000)} for a standard one${card.price.priced ? "" : " (a rough figure: some prices are not known)"}`);
-  }
+  for (const card of setup.patterns ?? []) { const line = cardLine(card); if (line !== undefined) lines.push(line); }
   return lines;
 }
 
