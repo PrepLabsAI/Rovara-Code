@@ -159,10 +159,21 @@ export function autoFixTriedSentence(workflow: Pick<WorkflowSnapshot, "decisions
 }
 
 /**
+ * 2.5: when the person is asked because the coder disputes a check Rovara wrote, the coder's own reason, said as the coder's words (it is untrusted text, already redacted and bounded where it was recorded; cut again
+ * here). Empty for any other ask.
+ */
+export function disputedCheckLines(workflow: Pick<WorkflowSnapshot, "checkPolicy">, reason: AutoFixRecordedAskReason): string[] {
+  if (reason !== "check-disputed") return [];
+  const flat = (text: string, max: number): string => Array.from(text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim()).slice(0, max).join("");
+  const labels = new Map((workflow.checkPolicy?.proposed ?? []).map((check) => [check.id, check.label]));
+  return (workflow.checkPolicy?.disputed ?? []).slice(0, 3).map((entry) => `The coder said about the check "${flat(labels.get(entry.checkId) ?? entry.checkId, 80)}": "${flat(entry.reason, 300)}"`);
+}
+
+/**
  * The lines the blocked card adds when Rovara handled this task by itself or asks because of a limit: what it already tried, why it is asking, and every UNKNOWN group with its own result
  * on the original code. Empty when there is nothing to add (so the card reads as it did before). The options are the card's own buttons.
  */
-export function autoFixCardLines(workflow: Pick<WorkflowSnapshot, "decisions" | "revision">, ask: AutoFixAsk | undefined, options: { plain?: boolean } = {}): string[] {
+export function autoFixCardLines(workflow: Pick<WorkflowSnapshot, "decisions" | "revision" | "checkPolicy">, ask: AutoFixAsk | undefined, options: { plain?: boolean } = {}): string[] {
   const bold = (text: string): string => (options.plain === true ? text : `*${text}*`);
   const current = ask !== undefined && ask.workflowRevision === workflow.revision ? ask : undefined;
   const tried = autoFixTriedSentence(workflow);
@@ -176,6 +187,7 @@ export function autoFixCardLines(workflow: Pick<WorkflowSnapshot, "decisions" | 
     if (failed.length > 0) lines.push(`${bold("What failed:")} ${failed.join(" ")}`);
     // "Also fails on the original code" is said only when a scenario really failed there; a round that could not run says so instead.
     lines.push(`${bold("Why I'm asking you:")} ${autoFixAskReasonSentence(current.reason, current.capUsd, groups.length === 0 || groups.some((group) => group.original === "failed"))}`);
+    lines.push(...disputedCheckLines(workflow, current.reason));
     if (groups.length > 0) {
       lines.push(bold("Not decided yet:"));
       for (const group of groups) lines.push(`• ${group.id} ${ORIGINAL_SENTENCES[group.original]}`);

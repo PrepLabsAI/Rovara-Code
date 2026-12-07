@@ -6,6 +6,11 @@ import {
   WORKFLOW_AGENTX_ACTOR_ID, WorkflowDecisionRecordSchema, WorkflowSnapshotSchema, autoFixDecision, createCandidateManifest, createWorkflowSnapshot, sendBackProblems, statedDisputesOf, wholeTaskSpendUsd,
   type AutoFixBudget, type WorkflowSnapshot,
 } from "@agentx/contracts";
+import { attentionOf } from "../../packages/broker/src/core-host/app/attention.js";
+import { AutoFixAskSchema, autoFixCardLines } from "../../packages/broker/src/developer/autofix-messages.js";
+import { reasonsField } from "../../packages/worker/src/run-task.js";
+import { statedReasonsOf } from "@agentx/contracts";
+import { ORG, mergeWorld } from "../support/merge-world.js";
 import { outputTailOf, withDisputedChecks } from "../../packages/broker/src/core/build-step/check-results.js";
 import { sendBackProblemsPromptSection } from "../../packages/broker/src/core/build-step/prompts.js";
 
@@ -89,5 +94,35 @@ describe("2.6: after two fix rounds, only Rovara-written checks fail and the pro
   it("keeps the plain limit when a project check fails too: that is the code's, and dropping it is never offered", () => {
     const workflow = blocked([{ checkId: "proposed-1", ...FAIL }, { checkId: "unit", ...FAIL }], { rounds: 2 });
     expect(autoFixDecision(workflow, { mustFailBefore: ["proposed-1"] }, budget())).toMatchObject({ action: "ASK", reason: "send-back-limit" });
+  });
+});
+
+describe("2.5 end to end: the coder's dispute reaches the person's ask card", () => {
+  const FINAL = "Done.\nTest change reason: tests/a.test.mjs :: the request removes it\nDisputed check: proposed-1 :: it reads a file that does not exist\nRovara result: done";
+
+  it("the worker puts the coder's dispute in its result, beside the test change reasons, and nothing when it gave none", () => {
+    expect(reasonsField(statedReasonsOf(FINAL), statedDisputesOf(FINAL))).toEqual({
+      testChangeReasons: [{ test: "tests/a.test.mjs", reason: "the request removes it" }],
+      disputedChecks: [{ checkId: "proposed-1", reason: "it reads a file that does not exist" }],
+    });
+    expect(reasonsField([], statedDisputesOf("Done."))).toEqual({});
+  });
+
+  it("the broker records it on the policy, asks once, and both cards show the coder's words", async () => {
+    const reported = reasonsField([], statedDisputesOf(FINAL)).disputedChecks;
+    const recorded = withDisputedChecks(blocked([{ checkId: "proposed-1", ...FAIL }, { checkId: "unit", status: "PASS" }]), reported, "IMPLEMENT");
+    const decision = autoFixDecision(recorded, {}, budget());
+    expect(decision).toMatchObject({ action: "ASK", reason: "check-disputed" });
+    const ask = AutoFixAskSchema.parse({ workflowRevision: recorded.revision, reason: "check-disputed", codes: [], at: AT });
+    // The Slack and chat card.
+    const card = autoFixCardLines(recorded, ask).join("\n");
+    expect(card).toContain('The coder said about the check "Check proposed-1": "it reads a file that does not exist"');
+    // The task page's ask.
+    const world = await mergeWorld({ pullRequests: [] });
+    const task = { ...(await world.task()), workflow: recorded, autofixAsk: ask };
+    const attention = await attentionOf({ store: world.store, companyId: ORG }, task as never);
+    expect(attention.view.ask?.lines.join("\n")).toContain('"it reads a file that does not exist"');
+    // Any other ask adds nothing.
+    expect(autoFixCardLines(recorded, { ...ask, reason: "send-back-limit" }).join("\n")).not.toContain("The coder said");
   });
 });
