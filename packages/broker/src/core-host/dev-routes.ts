@@ -119,6 +119,7 @@ import { isUpkeepPath, routeHostedUpkeep, type HostedUpkeepWiring } from "./upke
 import { isEvalCheckPath, routeHostedEvalCheck, type HostedEvalCheckWiring } from "./eval-check-routes.js";
 import { isAgentDirectoryPath, routeHostedAgentDirectory } from "./agent-directory-routes.js";
 import { isAgentGuardrailsPath, routeHostedAgentGuardrails } from "./agent-guardrails-routes.js";
+import { isIdentityLinkingSettingPath, routeHostedIdentityLinkingSetting } from "./identity-linking-setting-routes.js";
 import { isSystemRunsPath, routeHostedSystemRuns } from "./system-runs-routes.js";
 import { isCompanyRecordsPath, routeCompanyRecords } from "./company-records-routes.js";
 import type { CompanyRecordsGateway } from "./company-records-gateway.js";
@@ -369,7 +370,7 @@ const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
-  isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isAgentGuardrailsPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
+  isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isAgentGuardrailsPath, isIdentityLinkingSettingPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
   isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath, isProjectRulesPath,
 ];
 
@@ -1164,6 +1165,13 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
     return await routeCompanyRecords({
       request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, store: ctx.target.runtime.flow.deps.store,
       audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), gateway: ctx.target.wiring.companyRecordsGateway,
+    });
+  }
+  if (isIdentityLinkingSettingPath(ctx.path, ctx.request.method)) {
+    // Identity linking design 1207 (C2): the company's "Recognise people by their work email" switch. The company's own store; the live role from membership (read for this request) decides inside: an owner or admin reads and changes it; the audit event commits with the change.
+    return await routeHostedIdentityLinkingSetting({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, store: ctx.target.runtime.flow.deps.store,
+      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
     });
   }
   if (isAgentGuardrailsPath(ctx.path, ctx.request.method)) {

@@ -94,7 +94,7 @@ export function orgLearningSettingsKey(orgId: OrgId): OrgKey {
   return { pk: orgPk(orgId), sk: "LEARNING_SETTINGS" };
 }
 
-export type OrgSettingName = "WORKSPACE_LIMITS" | "MODEL_SELECTION_POLICY" | "LEARNING_MODEL" | "COMPANY_RULES";
+export type OrgSettingName = "WORKSPACE_LIMITS" | "MODEL_SELECTION_POLICY" | "LEARNING_MODEL" | "COMPANY_RULES" | "IDENTITY";
 
 export function orgSettingsKey(orgId: OrgId, name: OrgSettingName): OrgKey {
   return { pk: orgScoped(orgId, "SETTINGS"), sk: name };
@@ -1037,4 +1037,10 @@ export function orgProjectNameClaimKey(orgId: OrgId, name: string): OrgKey {
 /** "Test this model" (broker aws/company-test-model-routes.ts): the one cost preview a person may confirm next. One row per person (a new preview replaces it; its confirm deletes it). */
 export function orgModelTestConfirmKey(orgId: OrgId, personId: string): OrgKey {
   return { pk: orgScoped(orgId, "MODEL_TEST_CONFIRM"), sk: `PERSON#${personId}` };
+}
+
+// Kept at the end of the file so no line of the company inventory's forwarding rows moves.
+/** The company's identity-linking setting ("Recognise people by their work email"): `ORG#<org>#SETTINGS` / `IDENTITY`. Absent means ON. */
+export function identityLinkingSettingKey(orgId: OrgId): OrgKey {
+  return orgSettingsKey(orgId, "IDENTITY");
 }

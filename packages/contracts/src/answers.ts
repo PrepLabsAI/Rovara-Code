@@ -28,7 +28,7 @@ export const ANSWER_LIMITS = {
   searchPageReads: 40,
   /** Hits one search shows. */
   searchHits: 5,
-  /** Model turns for one answer (the tool calls and the final answer, with room for one badly formed reply). */
+  /** Model turns for one answer (the tool calls and the final answer, with room for badly formed replies, each told what was wrong). */
   modelTurns: 10,
   /** The most the model may write in one turn. */
   outputTokens: 1_500,
@@ -84,6 +84,8 @@ export type AnswerOutcome = (typeof ANSWER_OUTCOMES)[number];
 export const ANSWER_WORDS = {
   notSetUp: "Answers are not set up here yet.",
   notFound: "I don't know. The wiki and the code I can read do not cover this.",
+  /** The model's replies were not usable (not the shape the service reads) after it was told what was wrong: never "I don't know", which would say the code was looked at and did not hold the answer. */
+  couldNotWrite: "I couldn't put an answer together just now. Try asking again, or start a task to get one.",
   /** The code could not be read at all for this answer (the host did not answer, or the project has no readable repository): never "I don't know", which would say the code was looked at. */
   codeUnreadable: "I couldn't read this project's code just now, so I can't answer this here. Start the task to get an answer.",
   partly: "I could not confirm all of this, so I left out what I could not find in the code.",

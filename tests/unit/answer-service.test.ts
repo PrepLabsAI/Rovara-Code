@@ -370,12 +370,12 @@ describe("the three lookups and their limits", () => {
     expect(model.finished).toHaveLength(1);
   });
 
-  it("two replies that are not the JSON object end the answer; a lookup of another repository or a path outside the repository is refused in fixed words", async () => {
+  it("three replies that are not the JSON object end the answer; a lookup of another repository or a path outside the repository is refused in fixed words", async () => {
     const w = ready();
     const code = codeSource({ "web/src/refund.ts": REFUND_TS });
-    const bad = scriptedModel(["I think refunds last 30 days", "still not json"]);
+    const bad = scriptedModel(["I think refunds last 30 days", "still not json", "no json again"]);
     expect((await w.service({ model: bad, code: () => code }).ask({ personId: ADA, project: "alpha", body: body() })).outcome).toBe("not_found");
-    expect(bad.turns).toHaveLength(2);
+    expect(bad.turns).toHaveLength(3);
     const model = scriptedModel([tool({ tool: "code_read", repo: "other", path: "src/refund.ts" }), tool({ tool: "code_read", repo: "web", path: "../etc/passwd" }), tool({ tool: "wiki_read", page: "../../x" }), answer([])]);
     await w.service({ model, code: () => code }).ask({ personId: ADA, project: "alpha", body: body() });
     expect(code.calls.reads.filter((read) => read.path !== "src/refund.ts")).toEqual([]);
@@ -1050,12 +1050,13 @@ describe("fixed failure causes", () => {
 
   it("logs exhausted malformed model replies without their content and keeps the not-found response", async () => {
     const w = ready();
-    const model = scriptedModel(["CONTENT-CANARY https://private.example/secret", '{"omitted-repo":"bad shape"}']);
+    const model = scriptedModel(["CONTENT-CANARY https://private.example/secret", '{"omitted-repo":"bad shape"}', '{"action":"answer","sentences":"CONTENT-CANARY"}']);
     const result = await w.service({ model }).ask({ personId: ADA, project: "alpha", body: body({ question: "QUESTION-CANARY" }) });
-    expect(result).toMatchObject({ outcome: "not_found", text: "", sources: [], honesty: ANSWER_WORDS.notFound });
-    expect(model.turns).toHaveLength(2);
+    // Never "I don't know": the model's replies could not be used, which says nothing about whether the wiki or the code holds the answer.
+    expect(result).toMatchObject({ outcome: "not_found", text: "", sources: [], honesty: ANSWER_WORDS.couldNotWrite });
+    expect(model.turns).toHaveLength(3);
     expect(model.finished).toHaveLength(1);
-    expect(w.logs.filter((entry) => entry.event !== "answer.done")).toEqual([{ component: "answers", event: "answer.failed", cause: "model_output_invalid" }]);
+    expect(w.logs.filter((entry) => entry.event !== "answer.done")).toEqual([{ component: "answers", event: "answer.failed", cause: "model_output_invalid", reason: "bad_answer", fields: "sentences", cutOff: false }]);
     expect(JSON.stringify(w.logs)).not.toMatch(/CANARY|private.example/);
   });
   it.each(["access", "repository", "answer-read", "rate", "heads", "prune", "model-open", "model-first"] as const)("logs exactly one content-free cause for %s", async (boundary) => {
@@ -1239,5 +1240,103 @@ describe("G1205-244: a plain question about the repository on a project with no 
     const w = ready();
     const result = await w.service({ model: scriptedModel([answer([])]), code: () => codeSource(PNPM, { web: HEAD }, undefined, { list: true }) }).ask({ personId: ADA, project: "alpha", body: body({ question: "Who is the CEO?" }) });
     expect(result).toMatchObject({ outcome: "not_found", honesty: ANSWER_WORDS.notFound });
+  });
+});
+
+describe("INTAKE-ANSWER-1207: which test command does this repo use", () => {
+  const QUESTION = "Which test command does this repo use, and where is it defined? Question only, no code change.";
+  // A package.json whose scripts come after a long header, as real manifests have (the old overview showed only the first 80 lines).
+  const longManifest = (): string => {
+    const header = Array.from({ length: 95 }, (_unused, index) => `    "keyword-${String(index)}": "x",`);
+    return ["{", '  "name": "sellerintel",', '  "meta": {', ...header, '    "last": "y"', "  },", '  "scripts": {', '    "build": "tsc -b",', '    "test": "vitest run --coverage",', '    "lint": "eslint ."', "  },", '  "dependencies": {', '    "zod": "^3.0.0"', "  }", "}"].join("\n");
+  };
+  const LINE_OF_TEST = longManifest().split("\n").findIndex((line) => line.includes('"test"')) + 1;
+
+  it("a package.json whose scripts lie past the first lines still shows its scripts, with their real line numbers", async () => {
+    const w = ready();
+    const code = codeSource({ "web/package.json": longManifest(), "web/README.md": "# Seller Intel" }, { web: HEAD }, undefined, { list: true });
+    const model = scriptedModel([answer([])]);
+    await w.service({ model, code: () => code }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    const first = model.turns[0]!.transcript;
+    expect(first).toContain(`${String(LINE_OF_TEST).padStart(5)}:     "test": "vitest run --coverage",`);
+    expect(first).toContain('"scripts": {');
+    expect(first).not.toContain("keyword-90");
+  });
+
+  it("answers from the scripts block: the cite is checked again by Code at that line, and the answer says where the command is defined", async () => {
+    const w = ready();
+    const code = codeSource({ "web/package.json": longManifest() }, { web: HEAD }, undefined, { list: true });
+    const sentence = { text: "Tests run with `vitest run --coverage`, from the test script.", cites: [{ repo: "web", path: "package.json", line: LINE_OF_TEST, quote: '"test": "vitest run --coverage",' }] };
+    const result = await w.service({ model: scriptedModel([answer([sentence])]), code: () => code }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result).toMatchObject({ outcome: "answered", sources: [{ repo: "web", path: "package.json", line: LINE_OF_TEST, commit: HEAD }] });
+    expect(result.text).toContain("vitest run --coverage");
+  });
+
+  it("the overview also reads the usual build files (Makefile, justfile, tox.ini) and without a folder listing tries a Makefile", async () => {
+    const w = ready();
+    const files = { "web/Makefile": "test:\n\tpytest -q\n", "web/justfile": "check:\n  ruff check .\n", "web/tox.ini": "[tox]\nenvlist = py312\n", "web/.env": "KEY=sk-live-0000000000000000000000000000" };
+    const listed = codeSource(files, { web: HEAD }, undefined, { list: true });
+    const modelA = scriptedModel([answer([])]);
+    await w.service({ model: modelA, code: () => listed }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    for (const expected of ["pytest -q", "ruff check .", "envlist = py312"]) expect(modelA.turns[0]!.transcript).toContain(expected);
+    expect(modelA.turns[0]!.transcript).not.toContain("sk-live");
+    const blind = codeSource(files);
+    const modelB = scriptedModel([answer([])]);
+    await w.service({ model: modelB, code: () => blind }).ask({ personId: ADA, project: "alpha", body: body({ requestId: "request-0002", question: QUESTION }) });
+    expect(modelB.turns[0]!.transcript).toContain("pytest -q");
+  });
+
+  it("a long first repository never pushes a later repository's manifest out of what the model is shown", async () => {
+    const w = ready();
+    const big = Array.from({ length: 400 }, (_unused, index) => `line ${String(index)} ${"x".repeat(60)}`).join("\n");
+    const files = { "web/package.json": JSON.stringify({ name: "web", scripts: { test: "jest" } }, null, 2), "web/README.md": big, "api/package.json": JSON.stringify({ name: "api", scripts: { test: "mocha" } }, null, 2), "api/README.md": big };
+    const code = codeSource(files, { web: HEAD, api: HEAD }, undefined, { list: true });
+    const model = scriptedModel([answer([])]);
+    await w.service({ model, code: () => code }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(model.turns[0]!.transcript).toContain('"test": "jest"');
+    expect(model.turns[0]!.transcript).toContain('"test": "mocha"');
+  });
+
+  it("a reply the service cannot read is told what was wrong and may try again; only after three it gives up, and then never says 'I don't know'", async () => {
+    const w = ready();
+    const code = codeSource({ "web/package.json": longManifest() }, { web: HEAD }, undefined, { list: true });
+    const sentence = { text: "Tests run with `vitest run --coverage`.", cites: [{ repo: "web", path: "package.json", line: LINE_OF_TEST, quote: '"test": "vitest run --coverage",' }] };
+    const fixed = scriptedModel(["Sure, the answer is vitest.", json({ action: "answer", sentences: [{ text: 5 }] }), answer([sentence])]);
+    const ok = await w.service({ model: fixed, code: () => code }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(ok.outcome).toBe("answered");
+    expect(fixed.turns[1]!.transcript).toContain("not a single JSON object");
+    expect(fixed.turns[2]!.transcript).toContain("had a problem in: sentences.0.text");
+    expect(w.logs.filter((entry) => entry.event === "answer.failed")).toEqual([]);
+
+    const hopeless = scriptedModel(["one", "two", "three"]);
+    const w2 = ready();
+    const given = await w2.service({ model: hopeless, code: () => code }).ask({ personId: ADA, project: "alpha", body: body({ requestId: "request-0003", question: QUESTION }) });
+    expect(hopeless.turns).toHaveLength(3);
+    expect(given).toMatchObject({ outcome: "not_found", honesty: ANSWER_WORDS.couldNotWrite });
+    expect(given.honesty).not.toMatch(/I don't know/u);
+    expect(given.action?.label).toBe("Start a Quick task");
+    // The log says why, in fixed names and counts, and never what the model wrote.
+    expect(w2.logs.filter((entry) => entry.event === "answer.failed")).toEqual([{ component: "answers", event: "answer.failed", cause: "model_output_invalid", reason: "not_json", fields: "", cutOff: false }]);
+    expect(JSON.stringify(w2.logs)).not.toContain("three");
+  });
+
+  it("a reply that used the whole of its output allowance is said to be cut off, in the log and to the model", async () => {
+    const w = ready();
+    const cut = { text: '{"action":"answer","sentences":[{"text":"Tests', tokens: { input: 900, output: ANSWER_LIMITS.outputTokens } };
+    const model = scriptedModel([cut, cut, cut]);
+    await w.service({ model, code: () => codeSource({ "web/package.json": "{}" }) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(model.turns[1]!.transcript).toContain("was cut off before it ended");
+    expect(w.logs.find((entry) => entry.event === "answer.failed")).toMatchObject({ cause: "model_output_invalid", cutOff: true, outputTokens: ANSWER_LIMITS.outputTokens });
+  });
+
+  it("a final answer with too many 'not confirmed' lines or an over-long title is cut to size, not thrown away", async () => {
+    const w = ready();
+    const code = codeSource({ "web/src/refund.ts": REFUND_TS });
+    const lines = ["a", "b", "c", "d", "e"].map((line) => `${line} ${"y".repeat(400)}`);
+    const model = scriptedModel([answer([goodSentence], { not_confirmed: lines, title: "t".repeat(500) })]);
+    const result = await w.service({ model, code: () => code }).ask({ personId: ADA, project: "alpha", body: body() });
+    expect(result.outcome).toBe("partly");
+    expect(result.unconfirmed).toHaveLength(3);
+    expect(w.logs.filter((entry) => entry.event === "answer.failed")).toEqual([]);
   });
 });

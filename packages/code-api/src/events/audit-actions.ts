@@ -27,6 +27,7 @@ export const CODE_AUDIT_ACTIONS = [
   "company.ai_source_set",
   "company.created",
   "company.guardrails_set",
+  "company.identity_linking_set",
   "company.import_undone",
   "company.imported",
   "company.install_adopted",

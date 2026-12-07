@@ -14,7 +14,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
 import { createFakeOfferedModels } from "../support/offered-models-fake.js";
 import { createHarness, type Harness } from "../support/task-flow-harness.js";
-import { runDispatchOnce } from "../../packages/broker/src/core/task-flow/dispatch.js";
+import { DISPATCH_ATTEMPTS_MAX, runDispatchOnce } from "../../packages/broker/src/core/task-flow/dispatch.js";
 import { reviewedFeedbackWorld } from "../support/pr-feedback-world.js";
 import { decidePrFeedback } from "../../packages/broker/src/core/pr-feedback/decide.js";
 import { startImplementation } from "../../packages/broker/src/core/build-step/start.js";
@@ -157,7 +157,7 @@ describe("a step whose model could not be checked just now is tried again, and e
 
   it("the tries are bounded: after the last the step ends with the sentence", async () => {
     const stale = await dispatchWorld("MODEL_STALE", true);
-    for (let attempt = 0; attempt < 40 && (await stale.status()).status !== "FAILED"; attempt += 1) { stale.w.h.clock.advance(3600); await runDispatchOnce(stale.w.h.deps); }
+    for (let attempt = 0; attempt < DISPATCH_ATTEMPTS_MAX + 20 && (await stale.status()).status !== "FAILED"; attempt += 1) { stale.w.h.clock.advance(3600); await runDispatchOnce(stale.w.h.deps); }
     expect(await stale.status()).toMatchObject({ status: "FAILED", error: "could not be checked" });
   });
 });
