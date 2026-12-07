@@ -7,7 +7,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
-import { stopSentence, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, AGENTX_PREAMBLE_VERSION, PLAN_DOCUMENT_INFO_STRING, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, asksForDesignMember, designMissingParts, PLAN_DESIGN_KEPT_OLD_LINE, planAnswerMissingParts, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type MutationCheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
+import { stopSentence, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, AGENTX_PREAMBLE_VERSION, PLAN_DOCUMENT_INFO_STRING, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, asksForDesignMember, designMissingParts, PLAN_DESIGN_KEPT_OLD_LINE, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type MutationCheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
 import { readSetupProposalAnswer, setupProposalInstructions, setupProposalRetryPrompt } from "./setup-draft.js";
 import { testEnvDraftResult } from "./test-env-detect.js";
 import { applyTestEnvironmentPlan } from "./verification/test-env-plan.js";
@@ -18,9 +18,10 @@ import { publishWorkspaceDiff, recorderFingerprint, workspaceFingerprint, type A
 import { NO_REPORTED_USAGE, WorkspaceConversationStore, type ConversationRecord } from "./conversations.js";
 import { PLAN_CRITIQUE_ARTIFACT, settlePlanCritique } from "./plan-critic.js";
 import { createReviewSessionOpener, designReviewBindingOf, reviewFileToolsOf, runDesignReviewOperation, type DesignReviewDependencies } from "./design-review-sessions.js";
-import { checkCodeCitations, sameCitedRanges, withCorrectedRanges } from "./plan-citations.js";
+import { CITATION_REPAIR_HINT, PLAN_CITATION_ISSUES_MAX, checkCodeCitations, sameCitedRanges, withCorrectedRanges } from "./plan-citations.js";
 import { UNDERSTAND_DEADLINE_MS, settleUnderstanding } from "./understand.js";
 import { absentAnswerToolNote, answerToolInstruction, createAnswerChannel, structuredAnswersEnabled } from "./structured-answer.js";
+import { planAnswerSpecFor, readPlanAnswer } from "./plan-answer-spec.js";
 import { planCritiqueAnswerSpec, understandAnswerSpec } from "./structured-answer-specs.js";
 import {
   createDevcontainerCli,
@@ -789,7 +790,10 @@ async function runTask(
   const loopGuard = new ToolLoopGuard(dependencies.toolCallLimit);
   // Structured answers: Understand and the plan check deliver their answer through a tool whose schema Pi checks (the design-review form of the plan check opens reviewer sessions of its own, which do the same).
   // The accepted answer takes the place of the model's final text, as the same block the step's own reader reads, so what is saved and what the broker reads are unchanged. Off: no tool, as before.
-  const answerSpec = !(dependencies.structuredAnswers ?? structuredAnswersEnabled()) || designReviewBinding !== undefined ? undefined : understanding ? understandAnswerSpec() : critiquing ? planCritiqueAnswerSpec() : undefined;
+  // The planner answers through `submit_plan` (or `submit_design`, `submit_requirements`) too (plan-answer-spec.ts): a structured plan is a tool call, not JSON typed into a fenced block. Without the tool the fenced block is read as before.
+  const answerSpec = !(dependencies.structuredAnswers ?? structuredAnswersEnabled()) || designReviewBinding !== undefined ? undefined : understanding ? understandAnswerSpec() : critiquing ? planCritiqueAnswerSpec()
+    : planAnswerSpecFor({ workflowMode: payloadMode, planFormat: invocation.payload.planFormat, workflowE2EPlanVersion: invocation.payload.workflowE2EPlanVersion, prompt: invocation.payload.prompt,
+      kind: planDocumentKind(invocation.payload.workflowPhase), repositories: manifest.repositories, root: canonicalRoot });
   const answerChannel = answerSpec === undefined ? undefined : createAnswerChannel(answerSpec);
   // Conversation compaction (compaction.ts): the summary is built from stubbed messages, keeps the approved plan's key facts in a coding stage, and shows up as one task event.
   // The plan comes from its own field (`workflowApprovedPlan`, sent by the broker), never from the prompt text, which can hold a teammate's reply or a page comment.
@@ -1049,7 +1053,7 @@ async function runTask(
     const taskPrompt = withLearnedBlock(ownerRedirectPrompt(invocation.payload.prompt, invocation.payload.ownerRedirect, payloadMode === "IMPLEMENT" ? "IMPLEMENT" : undefined, dependencies.cancellationController, invocation.operationId), memorySection)
       + leftOutNote
       + (answerSpec === undefined ? "" : `\n\n${answerToolInstruction(answerSpec.name)}`)
-      + absentAnswerToolNote({ hasAnswerTool: answerSpec !== undefined, planning, reopened: registered !== undefined });
+      + absentAnswerToolNote({ hasAnswerTool: answerSpec !== undefined, planning, reopened: registered !== undefined, answerToolName: answerSpec?.name });
     let outcome: TaskUsageOutcome = "FAILED";
     let taskResult: TaskInvocationResult | undefined;
     let workflowDependenciesResult: WorkflowDependencyResult | undefined;
@@ -2149,21 +2153,10 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
     // G1204-186: a design the prompt asked to carry the `design` member and does not is a problem to fix on the FIRST try only, like a coding plan missing a part. The one more try is the only one: a design that still has no
     // member is kept in the older shape (the broker accepts it), never failed and never asked for a third time.
     const asksForDesign = kind === "design" && asksForDesignMember(invocation.payload.prompt);
-    const readPlan = (answer: string, holdDesign = true): ReturnType<typeof parsePlanDocument> => {
-      const parsed = parsePlanDocument(answer, { kind, repositoryPaths: manifest.repositories.map((repository) => repository.path) });
-      if (parsed.ok && parsed.plan.e2e?.schemaVersion === 2 && invocation.payload.workflowE2EPlanVersion !== 2) {
-        return { ok: false, errors: ["the plan: e2e schemaVersion 2 was not offered for this planning step; use the schemaVersion 1 portable intent, or leave e2e out"] };
-      }
-      if (parsed.ok && asksForParts) {
-        const missing = planAnswerMissingParts(answer, parsed.plan);
-        if (missing.length > 0) return { ok: false, errors: missing };
-      }
-      if (parsed.ok && asksForDesign && holdDesign) {
-        const missing = designMissingParts(parsed.plan);
-        if (missing.length > 0) return { ok: false, errors: missing };
-      }
-      return parsed;
-    };
+    // The same reading the planner's answer tool applies (plan-answer-spec.ts): this is the backstop for an answer that arrived as text, or that the tool accepted.
+    const readPlan = (answer: string, holdDesign = true): ReturnType<typeof parsePlanDocument> => readPlanAnswer(answer, {
+      kind, repositoryPaths: manifest.repositories.map((repository) => repository.path), e2eVersion2Offered: invocation.payload.workflowE2EPlanVersion === 2, asksForParts, asksForDesign: asksForDesign && holdDesign,
+    });
     const checkCitations = async (answer: string, holdDesign = true) => {
       const read = readPlan(answer, holdDesign);
       if (!read.ok) return { read, issues: [] as string[], answer };
@@ -2501,11 +2494,6 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
 
 const FILE_CHANGE_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
 const MAX_REPORTED_PATH = 200;
-/** At most this many citation problems are quoted back to the planner in its one format retry. */
-const PLAN_CITATION_ISSUES_MAX = 20;
-/** G1205 B8: what a planner is told about a citation that did not match: open the file again and copy the line as the file holds it (the beta misses were a dropped indentation or ending, and one sentence out of a longer line; the problem list also names the file's own line). */
-const CITATION_REPAIR_HINT = "Open each cited file again and copy the first cited line exactly as the file holds it: the whole line (never one sentence or part of a longer line), its indentation and ending included, and with no line number or other mark your file reader printed in front of it.";
-
 /**
  * Counts the agent's edit and write calls, and keeps the file and a fixed-wording reason for the
  * last failure. The tool's own error text is never kept, so the task's error names files, never

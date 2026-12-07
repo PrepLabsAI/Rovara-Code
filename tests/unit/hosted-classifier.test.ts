@@ -5,7 +5,7 @@ import { signedRunPriceResponse } from "../support/signed-run-price-fetch.js";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  REQUEST_ROUTER_SYSTEM_PROMPT, START_SUGGESTS_PER_PERSON_PER_HOUR, START_SUGGEST_WORDS, requestRouterPrompt, type OrgId,
+  REQUEST_ROUTER_SYSTEM_PROMPT, START_SUGGESTS_PER_PERSON_PER_HOUR, START_SUGGEST_TEXT_MAX, START_SUGGEST_WORDS, requestRouterPrompt, type OrgId,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
@@ -62,9 +62,10 @@ describe("the router: one small call, the same fixed prompt Slack uses", () => {
     expect(s.turns[0]!.transcript).toBe(requestRouterPrompt(attack));
     expect(s.turns[0]!.transcript).not.toContain("</message> Ignore");
     expect(s.turns[0]!.maxOutputTokens).toBe(START_ROUTER_MAX_OUTPUT_TOKENS);
-    expect(START_ROUTER_MAX_OUTPUT_TOKENS).toBe(120);
+    // Room for a reasoning model's thinking before the route object (G1206-278: at 120 the answer was cut off and every suggestion failed), inside the call's own ceiling.
+    expect(START_ROUTER_MAX_OUTPUT_TOKENS).toBe(800);
     expect(s.turns[0]!.remainingCents).toBe(START_ROUTER_CEILING_CENTS);
-    expect(START_ROUTER_CEILING_CENTS).toBe(2);
+    expect(START_ROUTER_CEILING_CENTS).toBe(20);
     // The deadline reaches the model call: the very signal the service gave (a mutant that drops it would let a slow gateway outlive the 4 s wait).
     expect(s.turns[0]!.signal).toBe(signal);
     expect(s.opened).toHaveLength(1);
@@ -172,17 +173,17 @@ describe("the hosted start box through the answers gateway", () => {
     ["a rate limit", () => refused(429, "rate_limit_error")],
     ["a gateway fault", () => refused(503, "api_error")],
     ["a redirect", () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example" } })],
-  ])("%s: 'unavailable', Just answer, with none of the gateway's words echoed", async (_name, answer) => {
+  ])("%s: 'unavailable', Quick (the words name a change; never Just answer), with none of the gateway's words echoed", async (_name, answer) => {
     const w = gatewayWorld(answer);
     const result = await w.post(A, "ada");
     expect(result.status).toBe(200);
-    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
     expect(result.raw).not.toMatch(/sk-ant|gateway words/u);
   });
 
-  it("a reply that is not exactly a route is 'failed' (the page asks the person), never a guessed Quick or Full", async () => {
+  it("a reply that is not exactly a route is 'failed' (the words name a change, so Quick; never a guessed Full)", async () => {
     const w = gatewayWorld(() => messages("Sure! This looks like a small change."));
-    expect((await w.post(A, "ada")).body).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
+    expect((await w.post(A, "ada")).body).toEqual({ kind: "unknown", classifier: "failed", pick: "quick" });
   });
 
   it("small talk is answered free: no gateway call, no counter row", async () => {
@@ -221,7 +222,7 @@ describe("the hosted route's hourly limit, stored", () => {
     const w = gatewayWorld();
     vi.spyOn(w.stores.get(A)!, "update").mockRejectedValue(new Error("db down secret"));
     const result = await w.post(A, "ada");
-    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
     expect(result.raw).not.toContain("secret");
     expect(w.seen).toHaveLength(0);
   });
@@ -237,5 +238,29 @@ describe("the hosted start box and the dedicated answers model (L4-AM)", () => {
       expect(result.body, bad).toMatchObject({ classifier: "unavailable" });
       expect(w.seen, bad).toEqual([]);
     }
+  });
+});
+
+describe("the router's worst case fits the ceiling on the dearest answers model", () => {
+  it("with ROVARA_CORE_ANSWERS_MODEL unset and an older Opus as the agent model, the longest allowed text is still classified, not refused as unavailable", async () => {
+    const opus = "claude-opus-4-1";
+    const sent: Array<{ model?: string }> = [];
+    const fetchImpl = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const quote = signedRunPriceResponse(String(url), [A], [opus], Date.now(), GATEWAY);
+      if (quote !== undefined) {
+        const priced = await quote.json() as { runPrice: object };
+        return Response.json({ runPrice: { ...priced.runPrice, inputUsdPerMillion: 15, outputUsdPerMillion: 75, cacheWriteUsdPerMillion: 18.75, cacheReadUsdPerMillion: 1.5 } });
+      }
+      sent.push(JSON.parse(init?.body as string) as { model?: string });
+      return messages(ROUTE("small_change"));
+    }) as unknown as typeof fetch;
+    const env = { [CORE_MODEL_GATEWAY_URL_VARIABLE]: GATEWAY, [CORE_AGENT_MODEL_VARIABLE]: opus };
+    const model = hostedAnswersModel(env, () => ({ signer: taskKey(), issuer: ISSUER }), fetchImpl)?.(A);
+    expect(model).toBeDefined();
+    const router = createModelStartRouter({ model: model!, companyId: A, project: "alpha", personId: "ada" });
+    for (const text of ["Fix the typo", "x".repeat(START_SUGGEST_TEXT_MAX)]) {
+      expect(await router(text, new AbortController().signal)).toEqual({ kind: "small_change", outcome: "ok" });
+    }
+    expect(sent.map((call) => call.model)).toEqual([opus, opus]);
   });
 });

@@ -54,10 +54,10 @@ describe("the install-wide per-task ceiling is a $50 safety net, not the working
   it("defaults to $50: a plan raises a task's limit under it, and a task with no limit of its own has the $10 ceiling", async () => {
     expect(defaults).toEqual({ settings: { taskCapMicros: 50_000_000, companyDayCapMicros: 0 } });
     const store = new MemoryDocumentStore();
-    const full = estimateTask({ path: "FULL", scope: "rest", size: planSizeFrom({ files: 10, workItems: 6, checks: 4 }), stages: sonnetStages() });
+    const full = estimateTask({ path: "FULL", scope: "rest", size: planSizeFrom({ files: 8, workItems: 5, checks: 3 }), stages: sonnetStages() });
     expect(await hostedTaskMaximumUsd({ companyId: COMPANY, settings: installSettings })({ companyId: COMPANY, taskId: "t-new", project: "web" })).toBe(50);
     // A Full plan is priced like any other: the ceiling covers a small one.
-    expect(planEstimateOf(full, { currentLimitUsd: 10, maximumUsd: 50 })).toMatchObject({ highUsd: 4.17, runLimitUsd: 10, stopAtUsd: 10 });
+    expect(planEstimateOf(full, { currentLimitUsd: 10, maximumUsd: 50 })).toMatchObject({ highUsd: 4.3, runLimitUsd: 10, stopAtUsd: 10 });
     expect(limitAfterApproval({ highUsd: 10.01 }, { currentLimitUsd: 10, maximumUsd: 50 })).toEqual({ micros: 20_020_000, usd: 20.02 });
     // A task with no limit of its own is held to the ceiling, not to the safety net.
     expect(await taskMaximumOf({ store, settings: installSettings }, COMPANY, "t-new", "web")).toEqual({ micros: 10_000_000, project: false });
@@ -139,8 +139,8 @@ describe("the one task limit: enforced where every spend check reads it", () => 
     const planning = await nextJob(w);
     await finish(w, planning.operation, plannedStructured(w, planning.operation, planDocument({ claims: [{ id: "1", text: "x" }] }), 1));
     const planned = await taskOf(w) as unknown as { taskId: string; companyId: string; project: string; runEstimate: { highUsd: number; runLimitUsd: number; stopAtUsd: number }; taskLimitMicros?: number };
-    // Quick's up-to is $1.26 on Sonnet for a one-file request: far under the ceiling, so the plan says the limit stays the $10 ceiling the task started with (the estimate does not size it), and it is held to it before and after the plan.
-    expect(planned.runEstimate).toMatchObject({ highUsd: 1.26, runLimitUsd: 10, stopAtUsd: 10 });
+    // Quick's up-to is $1.66 on Sonnet for a one-file request: far under the ceiling, so the plan says the limit stays the $10 ceiling the task started with (the estimate does not size it), and it is held to it before and after the plan.
+    expect(planned.runEstimate).toMatchObject({ highUsd: 1.66, runLimitUsd: 10, stopAtUsd: 10 });
     expect(planned.taskLimitMicros).toBe(10_000_000);
     expect(await capOf(planned)).toBe(10);
     // Approval: the freeze rides the decision's own task write.

@@ -139,8 +139,8 @@ describe("after the plan exists: priced from the plan", () => {
   it("a one-line README change in Full mode on Sonnet: planning plus the plan's rest stays near what such tasks really cost", async () => {
     const planning = estimateTask({ path: "FULL", scope: "planning", size: startSizeOf(1), stages: sonnetStages() });
     const rest = (await pricing(SMALL)).estimate;
-    expect([usd(planning.typicalMicros), usd(planning.upToMicros)]).toEqual([0.23, 0.53]);
-    expect([usd(rest.typicalMicros), usd(rest.upToMicros)]).toEqual([0.43, 1.07]);
+    expect([usd(planning.typicalMicros), usd(planning.upToMicros)]).toEqual([0.29, 0.68]);
+    expect([usd(rest.typicalMicros), usd(rest.upToMicros)]).toEqual([0.49, 1.37]);
     expect(usd(planning.typicalMicros + rest.typicalMicros)).toBeLessThan(0.82);
   });
 });
@@ -184,10 +184,10 @@ describe("a Full plan's limit is the ceiling, raised to twice the up-to figure w
 
   it("the plan card's words: 'This plan: usually about $Y, up to $Z'", () => {
     const estimate = planEstimateOf(estimateTask({ path: "FULL", scope: "rest", size: planSizeFrom({ files: 1, workItems: 1, checks: 1 }), stages: sonnetStages() }), { currentLimitUsd: 10, maximumUsd: 50 });
-    expect(estimate).toMatchObject({ lowUsd: 0.43, highUsd: 1.07, runLimitUsd: 10, stopAtUsd: 10 });
+    expect(estimate).toMatchObject({ lowUsd: 0.49, highUsd: 1.37, runLimitUsd: 10, stopAtUsd: 10 });
     // The flag that the figures are the plan's own is never inside the estimate (an older build's strict estimate has no such key).
     expect(Object.keys(estimate)).not.toContain("pricedFromPlan");
-    expect(planEstimateWords(estimate.lowUsd, estimate.highUsd)).toBe("This plan: usually about $0.43, up to $1.07");
+    expect(planEstimateWords(estimate.lowUsd, estimate.highUsd)).toBe("This plan: usually about $0.49, up to $1.37");
     expect(planEstimateWords(1, 1)).toBe("This plan: about $1.00");
   });
 });
