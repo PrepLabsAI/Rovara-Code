@@ -512,27 +512,28 @@ describe("journey 14: reviews in depth", () => {
     w.proof.assertAllCore();
   }, 180_000);
 
-  it("who may accept a review block's findings (owner decision G1206): a plain member is told there is no such task, an org owner may not send findings to coding, and a project admin accepts them on the task page, named so on the pull request", async () => {
+  it("who may accept a review block's findings (owner decision G1206-256: only the people on the task): an org owner and a project admin who are not on its People list are refused and nothing is written; the task owner accepts", async () => {
     world = await createJourneyWorld();
-    const taskId = await reviewed(world, { CODE: [findings("Code", 1)], SECURITY: [] }, 3);
+    const taskId = await reviewed(world, { CODE: [findings("Code", 1)], SECURITY: [] }, 2);
     const flow = await flowOf(world, taskId);
     expect({ stage: flow.stage, state: flow.state }).toEqual({ stage: "REVIEW", state: "BLOCKED" });
     const page = `/v1/app/tasks/${taskId}/review-findings`;
-    const member = world.addWebPerson({ name: "Mia Member", subject: "mia", role: "member", grant: "developer" });
     const orgOwner = world.addWebPerson({ name: "Olga Owner", subject: "olga", role: "owner", grant: "developer" });
     const admin = world.addWebPerson({ name: "Pat Admin", subject: "pat", role: "member", grant: "administrator" });
-    const refused = await member.ask("POST", page, answers(flow, "ACCEPT", "Known."));
-    expect({ status: refused.status, code: (refused.body.error as { code: string }).code }, "a plain member who is not the owner").toEqual({ status: 404, code: "TASK_NOT_FOUND" });
-    const fix = await orgOwner.ask("POST", page, answers(flow, "FIX", "Trim it."));
-    expect({ status: fix.status, code: (fix.body.error as { code: string }).code }, "an org owner may only accept").toEqual({ status: 403, code: "FORBIDDEN" });
+    // Neither may read a task whose People list does not name them (the one read rule), so each is told what a missing task tells them, on the page route and the token route alike; a reader who may see the task is
+    // told the fixed words instead (task-actions-review-findings.test.ts).
+    for (const [who, person] of [["an org owner not on People", orgOwner], ["a project admin not on People", admin]] as const) {
+      for (const route of [page, `/v1/dev/tasks/${taskId}/workflow/review-findings`]) {
+        const refused = await person.ask("POST", route, answers(flow, "ACCEPT", "Known."));
+        expect({ status: refused.status, code: (refused.body.error as { code: string }).code }, `${who}: ${route}`).toEqual({ status: 404, code: "TASK_NOT_FOUND" });
+      }
+    }
     const untouched = await flowOf(world, taskId);
     expect({ revision: untouched.revision, accepted: untouched.acceptedFindings ?? [] }, "nothing was written").toEqual({ revision: flow.revision, accepted: [] });
-    const accepted = await admin.ask("POST", page, answers(flow, "ACCEPT", "Known."));
+    const accepted = await world.maya("POST", page, answers(flow, "ACCEPT", "Known."));
     expect(accepted.status, JSON.stringify(accepted.body).slice(0, 300)).toBe(200);
     const after = await flowOf(world, taskId);
-    expect({ stage: after.stage, state: after.state, last: sources(after).at(-1) }, "accepted by the project admin").toEqual({ stage: "PULL_REQUEST", state: "READY", last: "FINDINGS/APPROVE/PROJECT_ADMIN" });
-    const pullRequest = await world.publish();
-    expect(pullRequest.draft.body ?? "").toContain("— accepted: Known. (by Pat Admin (project admin) via the task page)");
+    expect({ stage: after.stage, state: after.state, last: sources(after).at(-1) }, "accepted by the task owner").toEqual({ stage: "PULL_REQUEST", state: "READY", last: "FINDINGS/APPROVE/TASK_OWNER" });
     world.proof.assertAllCore();
   }, 180_000);
 });

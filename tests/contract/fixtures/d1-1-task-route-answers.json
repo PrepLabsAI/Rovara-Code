@@ -412,8 +412,8 @@
   "body": "{\"error\":{\"code\":\"TASK_NOT_FOUND\",\"message\":\"no task <task> of yours\"}}"
  },
  "admin | POST body /workflow/review-findings": {
-  "status": 400,
-  "body": "{\"error\":{\"code\":\"CONFIG_INVALID\",\"message\":\"candidateDigest: Invalid input: expected string, received undefined\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner or a co-owner on its People list can accept these findings. Nothing was accepted.\"}}"
  },
  "admin | POST body /workflow/send-back": {
   "status": 400,
@@ -552,8 +552,8 @@
   "body": "{\"error\":{\"code\":\"TASK_NOT_FOUND\",\"message\":\"no task <task> of yours\"}}"
  },
  "admin | POST no body /workflow/review-findings": {
-  "status": 400,
-  "body": "{\"error\":{\"code\":\"CONFIG_INVALID\",\"message\":\"requestId: Invalid input: expected string, received undefined\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner or a co-owner on its People list can accept these findings. Nothing was accepted.\"}}"
  },
  "admin | POST no body /workflow/send-back": {
   "status": 400,
@@ -1176,8 +1176,8 @@
   "body": "{\"error\":{\"code\":\"TASK_NOT_FOUND\",\"message\":\"no task <task> of yours\"}}"
  },
  "colleague | POST body /workflow/review-findings": {
-  "status": 400,
-  "body": "{\"error\":{\"code\":\"CONFIG_INVALID\",\"message\":\"candidateDigest: Invalid input: expected string, received undefined\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner or a co-owner on its People list can accept these findings. Nothing was accepted.\"}}"
  },
  "colleague | POST body /workflow/send-back": {
   "status": 400,
@@ -1316,8 +1316,8 @@
   "body": "{\"error\":{\"code\":\"TASK_NOT_FOUND\",\"message\":\"no task <task> of yours\"}}"
  },
  "colleague | POST no body /workflow/review-findings": {
-  "status": 400,
-  "body": "{\"error\":{\"code\":\"CONFIG_INVALID\",\"message\":\"requestId: Invalid input: expected string, received undefined\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner or a co-owner on its People list can accept these findings. Nothing was accepted.\"}}"
  },
  "colleague | POST no body /workflow/send-back": {
   "status": 400,

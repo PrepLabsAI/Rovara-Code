@@ -210,7 +210,7 @@ describe("fix 3: a review block lists the blocking findings and the moves that w
     expect(why?.reason).toBe("The code review found 7 problems that block this change: Problem number 1 (src/file1.ts:1); Problem number 2 (src/file2.ts:2); Problem number 3 (src/file3.ts:3); Problem number 4 (src/file4.ts:4); Problem number 5 (src/file5.ts:5); and 2 more.");
     expect(why?.next).toBe("Accept these findings, send the change back with a note, or close the task.");
     expect(why?.actions).toEqual(["findings.accept", "task.send_back", "task.close"]);
-    expect(why?.acceptBy).toBe("The task owner, a project admin or an org owner can accept these findings.");
+    expect(why?.acceptBy).toBe("The task's owner or a co-owner on its People list can accept these findings.");
     expect(why?.next).not.toContain("change the plan");
     // The wire schema the website reads carries it.
     const wire = TaskBlockedWireSchema.parse(why);
@@ -222,7 +222,7 @@ describe("fix 3: a review block lists the blocking findings and the moves that w
     const security = blockedWhyOf({ workflow: blocked([review("SECURITY", [finding("Token written to the log", "src/log.ts")])]) });
     expect(security?.reason).toBe("The security review found 1 problem that blocks this change: Token written to the log (src/log.ts).");
     expect(security?.findings).toEqual([{ title: "Token written to the log", role: "security", risk: true, file: "src/log.ts" }]);
-    expect(security?.acceptBy).toBe("The task owner, a project admin or an org owner can accept these findings, and a security finding only on the task page in the Rovara web app.");
+    expect(security?.acceptBy).toBe("The task's owner or a co-owner on its People list can accept these findings, and a security finding only on the task page in the Rovara web app.");
     const both = blockedWhyOf({ workflow: blocked([review("CRITIC", [finding("Null deref")]), review("SECURITY", [finding("Open redirect", "a.ts")])]) });
     expect(both?.reason).toMatch(/^The code and security reviews found 2 problems/u);
     const note = review("CRITIC", [finding("Null deref"), { text: "Naming nit", origin: "INTRODUCED", blocking: false, severity: "LOW" }]);

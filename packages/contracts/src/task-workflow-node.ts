@@ -2859,40 +2859,23 @@ export const WorkflowResolveFindingsInputSchema = z.object({
 
 export type WorkflowResolveFindingsInput = z.infer<typeof WorkflowResolveFindingsInputSchema>;
 
-/** The engine's refusal when someone who is not the task's owner (a project administrator, a company owner) answers a finding with a fix: only the owner sends work back to paid coding. */
-export const WORKFLOW_FINDINGS_FIX_OWNER_ONLY = "only the task owner can send review findings back to coding; a project administrator or a company owner can only accept them";
-
-/** Who answers the findings, as the decision records them, once the engine has checked they may: the task's owner under the owner rule, or a caller-proven `PROJECT_ADMIN` with a valid actor id and no owner authority. */
-function findingsActorRole(current: WorkflowSnapshot, actor: { actorId: string; role?: "TASK_OWNER" | "PROJECT_ADMIN" }, authority: WorkflowOwnerAuthority | undefined): "TASK_OWNER" | "PROJECT_ADMIN" {
-  const role = actor.role ?? "TASK_OWNER";
-  const allowed = role === "TASK_OWNER" ? workflowOwnerAuthorized(current.ownerId, actor.actorId, authority) : authority === undefined && ActorIdSchema.safeParse(actor.actorId).success;
-  if (!allowed) throw new WorkflowTransitionError("only the task owner can resolve review findings");
-  return role;
-}
-
-/** Only the task's owner sends a finding to coding (paid work); anyone else may only accept. */
-function requireOwnerForFixes(role: "TASK_OWNER" | "PROJECT_ADMIN", resolutions: ReadonlyArray<{ action: string }>): void {
-  if (role !== "TASK_OWNER" && resolutions.some((resolution) => resolution.action !== "ACCEPT")) throw new WorkflowTransitionError(WORKFLOW_FINDINGS_FIX_OWNER_ONLY);
-}
-
 /**
  * The owner resolves every blocking review finding of the current code: each is accepted with a reason (recorded for
  * this candidate, so it never blocks it again) or sent to coding. Owner only, at the exact revision and candidate. Any
  * fix returns the task to coding (the accepted ones are recorded as well); with every finding accepted and no other
  * review problem the change is ready for its pull request. A repeated request ID changes nothing.
- *
- * `actor.role` `PROJECT_ADMIN` (owner decision G1206): the caller has already proved the person administers the task's project or owns the company (the engine cannot read that); such a person may
- * ACCEPT every finding (each recorded under their own actor id, the decision with `actorRole: "PROJECT_ADMIN"`), never send one to coding, and never with an owner authority.
  */
 export function resolveWorkflowReviewFindings(
   currentInput: unknown,
   rawInput: unknown,
-  actor: { actorId: string; role?: "TASK_OWNER" | "PROJECT_ADMIN" },
+  actor: { actorId: string },
   options: { now: string },
   authority?: WorkflowOwnerAuthority,
 ): WorkflowSnapshot {
   const current = validSnapshot(currentInput);
-  const role = findingsActorRole(current, actor, authority);
+  if (!workflowOwnerAuthorized(current.ownerId, actor.actorId, authority)) {
+    throw new WorkflowTransitionError("only the task owner can resolve review findings");
+  }
   const parsed = WorkflowResolveFindingsInputSchema.safeParse(rawInput);
   if (!parsed.success) throw new WorkflowTransitionError(parsed.error.issues[0]?.message ?? "the review finding resolution is invalid");
   const input = parsed.data;
@@ -2901,7 +2884,6 @@ export function resolveWorkflowReviewFindings(
     if (prior.source === "FINDINGS" && prior.workflowRevision === input.expectedRevision && prior.actorId === actor.actorId) return current;
     throw new WorkflowTransitionError("request ID was already used for a different workflow decision");
   }
-  requireOwnerForFixes(role, input.resolutions);
   if (current.stage !== "REVIEW" || current.state !== "BLOCKED" || current.candidate === undefined) {
     throw new WorkflowTransitionError("there are no blocked review findings to resolve");
   }
@@ -2935,7 +2917,7 @@ export function resolveWorkflowReviewFindings(
   }
   const decision = WorkflowDecisionSchema.parse({
     requestId: input.requestId, workflowRevision: current.revision, decision: "APPROVE", actorId: actor.actorId,
-    actorRole: role, reason: summary, source: "FINDINGS", at: options.now,
+    actorRole: "TASK_OWNER", reason: summary, source: "FINDINGS", at: options.now,
   });
   const firstReviewsClear = workflowReviewRoles(current).every((role) => (current.reviews ?? []).some((review) =>
     review.role === role && review.candidateDigest === candidateDigest && reviewCleared(review, acceptedFindings)));
