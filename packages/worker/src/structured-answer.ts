@@ -1,4 +1,4 @@
-// Structured answers (Pi feature audit, recommendation 2): a reviewer, the plan check, Understand and a design-review reviewer deliver their answer by calling ONE tool whose parameter schema Pi
+// Structured answers (Pi feature audit, recommendation 2): a reviewer, the plan check, Understand, the planner (plan-answer-spec.ts) and a design-review reviewer deliver their answer by calling ONE tool whose parameter schema Pi
 // validates, instead of writing JSON (or a fenced block) inside free text. Pi refuses an answer that does not match the schema and the model fixes it in the same run, so the "Answer again"
 // text retry is only the fallback. With strict sampling the provider itself produces the schema where it supports that (`constrainedSampling: prefer`: a provider or model without strict tool
 // support, or a schema its strict mode cannot hold, takes the tool as an ordinary non-strict tool); `terminate: true` ends the run on the accepted call, with no extra model turn.
@@ -30,8 +30,9 @@ export const ANSWER_REFUSALS_MAX = 3;
 export const ANSWER_TEXT_FALLBACK_NOTE = "The answer tool refused your last answers. Do not call it again. Write your answer as plain text, in exactly the form your instructions describe.";
 
 /**
- * What a step with no answer tool is told when it reopens a conversation an earlier step had (Understand and Plan share one): the earlier step's answer tool (for example submit_understanding) is in the conversation's
- * history, so the model may call it again here, where it does not exist ("Tool submit_understanding not found") and the step loses a turn. Said once, in the prompt, only to a reopened planning step.
+ * What a planning step with no answer tool is told when it reopens a conversation an earlier step had (Understand and Plan share one): the earlier step's answer tool (for example submit_understanding) is in the
+ * conversation's history, so the model may call it again here, where it does not exist ("Tool submit_understanding not found") and the step loses a turn. Said once, in the prompt, only to a reopened planning step
+ * that has no answer tool of its own. The planner has one (`submit_plan`) whenever the run asks for a structured plan, so only the fallbacks (the setting off, an E2E intent in the prompt, a setup draft, a spec write) carry it.
  */
 export const ANSWER_TOOL_ABSENT_NOTE = "Tools that earlier steps of this conversation used to deliver their answers, such as submit_understanding, are not available in this step. Do not call them. Write your answer as plain text, in exactly the form described above.";
 

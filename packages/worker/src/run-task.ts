@@ -21,6 +21,7 @@ import { createReviewSessionOpener, designReviewBindingOf, reviewFileToolsOf, ru
 import { checkCodeCitations, sameCitedRanges, withCorrectedRanges } from "./plan-citations.js";
 import { UNDERSTAND_DEADLINE_MS, settleUnderstanding } from "./understand.js";
 import { absentAnswerToolNote, answerToolInstruction, createAnswerChannel, structuredAnswersEnabled } from "./structured-answer.js";
+import { planAnswerSpecFor } from "./plan-answer-spec.js";
 import { planCritiqueAnswerSpec, understandAnswerSpec } from "./structured-answer-specs.js";
 import {
   createDevcontainerCli,
@@ -788,7 +789,10 @@ async function runTask(
   const loopGuard = new ToolLoopGuard(dependencies.toolCallLimit);
   // Structured answers: Understand and the plan check deliver their answer through a tool whose schema Pi checks (the design-review form of the plan check opens reviewer sessions of its own, which do the same).
   // The accepted answer takes the place of the model's final text, as the same block the step's own reader reads, so what is saved and what the broker reads are unchanged. Off: no tool, as before.
-  const answerSpec = !(dependencies.structuredAnswers ?? structuredAnswersEnabled()) || designReviewBinding !== undefined ? undefined : understanding ? understandAnswerSpec() : critiquing ? planCritiqueAnswerSpec() : undefined;
+  // The planner answers through `submit_plan` (or `submit_design`, `submit_requirements`) too (plan-answer-spec.ts): a structured plan is a tool call, not JSON typed into a fenced block. Without the tool the fenced block is read as before.
+  const answerSpec = !(dependencies.structuredAnswers ?? structuredAnswersEnabled()) || designReviewBinding !== undefined ? undefined : understanding ? understandAnswerSpec() : critiquing ? planCritiqueAnswerSpec()
+    : planAnswerSpecFor({ workflowMode: payloadMode, planFormat: invocation.payload.planFormat, workflowE2EPlanVersion: invocation.payload.workflowE2EPlanVersion, prompt: invocation.payload.prompt,
+      kind: planDocumentKind(invocation.payload.workflowPhase), repositoryPaths: manifest.repositories.map((repository) => repository.path) });
   const answerChannel = answerSpec === undefined ? undefined : createAnswerChannel(answerSpec);
   // Conversation compaction (compaction.ts): the summary is built from stubbed messages, keeps the approved plan's key facts in a coding stage, and shows up as one task event.
   // The plan comes from its own field (`workflowApprovedPlan`, sent by the broker), never from the prompt text, which can hold a teammate's reply or a page comment.
