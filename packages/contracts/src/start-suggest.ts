@@ -51,7 +51,12 @@ export const StartSuggestResponseSchema = z.object({
   // The shape the website's strict reader accepts (Cloud `suggestObject`), kept here so Code can never send one it would refuse (INTAKE-ANSWER-1207: `unknown` with pick `quick` made every failed
   // classification a "Couldn't suggest a path" error, and the box then offered Just answer for a plain edit). `unknown` means no usable classification: never `ok`, and the stand-in pick is `answer`.
   // Every other kind is a real classification (`ok`) that suggests exactly the path its kind names.
-  if (value.kind === "small_talk") return;
+  // The reader also pins small talk (ok, answer, a known `smallTalk`) and refuses a `smallTalk` on any other kind.
+  if (value.kind === "small_talk") {
+    if (value.classifier !== "ok" || value.pick !== "answer" || value.smallTalk === undefined) context.addIssue({ code: "custom", message: "small talk is ok, answers, and says which kind" });
+    return;
+  }
+  if (value.smallTalk !== undefined) context.addIssue({ code: "custom", message: "only small talk says which kind" });
   if (value.kind === "unknown") {
     if (value.classifier === "ok" || value.pick !== "answer") context.addIssue({ code: "custom", message: "an unusable classification is never ok and its stand-in pick is answer" });
     return;
@@ -81,7 +86,16 @@ export function namesAChange(text: string): boolean {
 
 /** Words that say a request is broad, so it is never read as one obvious small edit. */
 const BROAD_WORDS = /\b(?:all|every|everything|each|entire|whole|across|everywhere|throughout|feature|features|system|architecture|redesign|rewrite|refactor|migrate|migration|overhaul|new\s+(?:page|service|module|api|endpoint|component|screen|library|framework))\b/iu;
-const EDIT_VERBS = /^(?:please\s+)?(?:add|append|insert|fix|update|change|rename|remove|delete|replace|bump|edit|correct|set)\b/iu;
+const EDIT_VERBS = /^(?:please\s+)?(?:add|append|insert|fix|update|change|rename|remove|replace|bump|edit|correct|set)\b/iu;
+/**
+ * Words that make a plain edit worth the classifier's (or a person's) second look, so the rule never settles them as "small": security and access (auth, secrets, keys, permissions), CI, deploy and infrastructure,
+ * money, data and schema changes, deletions, a request that carries on ("then", "also"), and a question that happens to start with an edit verb ("Set me straight on how ...").
+ */
+const NEEDS_A_CLOSER_LOOK = /\b(?:auth\w*|login|logout|sign[\s-]?in|sessions?|cookies?|jwt|admin\w*|saml|mfa|2fa|permissions?|iam|roles?|polic(?:y|ies)|secrets?|passwords?|passwd|credentials?|tokens?|api[\s_-]?keys?|access[\s_-]?keys?|private[\s_-]?keys?|encrypt\w*|decrypt\w*|secur\w*|vulnerab\w*|bypass\w*|csrf|cors|oauth|sso|ssh|certs?|certificates?|tls|ssl|ci|cd|pipelines?|workflows?|deploy\w*|releas\w*|infra\w*|terraform|docker\w*|kubernetes|k8s|helm|cdk|production|billing|payments?|charg\w+|refunds?|invoices?|migrations?|schema|databases?|db|sql|delete|drop|purge|wipe|destroy|truncate|rate[\s_-]?limits?|then|also|afterwards?|explain\w*|how|why|whether|describe|tell|show)\b/iu;
+/** Files whose change is never "plain": CI, container and infrastructure files, environment and credential files, key material, SQL. */
+const SENSITIVE_FILES = /(?:^|[\s"'`(/])(?:\.github|\.gitlab-ci\S*|\.circleci|\.env\S*|\.npmrc|\.pypirc|\.netrc|dockerfile\S*|docker-compose\S*|jenkinsfile|codeowners|[\w.-]+\.(?:tf|tfvars|pem|key|p12|pfx|crt|cer|sql)|id_rsa\S*|secrets?\S*|credentials?\S*)(?=$|[\s"'`),.:;/])/iu;
+/** "Remove README.md": taking a whole file away is not a small edit. */
+const WHOLE_FILE_REMOVAL = /^(?:please\s+)?remove\s+(?:the\s+)?(?:(?:file|files|folder|directory|dir)\s+)?["'`(]?(?:[\w.-]+\/)*[\w.-]+\.[A-Za-z]\w{0,7}["'`)]?\s*[.,]?$/iu;
 const FILE_NAME = /(?:^|[\s"'`(])((?:[\w.-]+\/)*[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,7})(?=$|[\s"'`),.:;])/gu;
 
 /**
@@ -91,7 +105,8 @@ const FILE_NAME = /(?:^|[\s"'`(])((?:[\w.-]+\/)*[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,7
  */
 export function obviousSmallChange(text: string): boolean {
   const words = text.trim();
-  if (words === "" || words.length > 400 || words.includes("?") || !EDIT_VERBS.test(words) || BROAD_WORDS.test(words)) return false;
+  if (words === "" || words.length > 400 || words.includes("?") || !EDIT_VERBS.test(words) || BROAD_WORDS.test(words)
+    || NEEDS_A_CLOSER_LOOK.test(words) || SENSITIVE_FILES.test(words) || WHOLE_FILE_REMOVAL.test(words)) return false;
   const files = new Set([...words.matchAll(FILE_NAME)].map((match) => match[1]!.toLowerCase()).filter((name) => /[A-Za-z]/u.test(name)));
   return files.size >= 1 && files.size <= 2;
 }
