@@ -13,6 +13,7 @@ import { BEDROCK_ANTHROPIC_VERSION } from "./rovara-ai-call.js";
 import { record, whole } from "./model-gateway-token.js";
 import type { CatalogModel, CatalogProbe, CatalogSource, ProbeReason, ReasoningSeen } from "./gateway-model-catalog.js";
 import type { JsonAnswer } from "./model-catalog-ports.js";
+import type { OpenRouterPolicy } from "./openrouter-policy.js";
 
 export const PROBE_TOOL = Object.freeze({ name: "probe_ok", description: "Records that the probe ran.", input_schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } });
 export const PROBE_PROMPT = "Call the probe_ok tool with ok set to true. Do not write anything else.";
@@ -25,25 +26,36 @@ export const PROBE_MAX_COST_MICROS = 250_000;
 export const PROBE_DAILY_CAP_MICROS_DEFAULT = 2_000_000;
 /** At most this many probes in one run (newly priced models and seeds, a few dozen at a time; the day's cap still bounds the spend). */
 export const PROBE_MAX_PER_RUN = 30;
+/** A refused or failed-to-answer probe is tried again after a week; a model that answered and failed the tool call is not (an operator asks again). */
+export const PROBE_RETRY_AFTER_MS = 7 * 86_400_000;
+const PROBE_RETRY_REASONS: readonly ProbeReason[] = ["refused", "provider_error"];
 
 export type ProbeKind = "invoke" | "converse" | "openai" | "openai-responses" | "anthropic";
 export interface ProbeRequest { kind: ProbeKind; /** The bedrock-runtime path (Bedrock kinds only), or the OpenAI path (Chat Completions or Responses, as the agent route would send the model). */ path?: string; body: Buffer }
 const json = (value: unknown): Buffer => Buffer.from(JSON.stringify(value));
 const anthropicBody = (model: string | undefined) => ({ ...(model === undefined ? {} : { model }), max_tokens: PROBE_MAX_OUTPUT_TOKENS, messages: [{ role: "user", content: PROBE_PROMPT }], tools: [{ name: PROBE_TOOL.name, description: PROBE_TOOL.description, input_schema: PROBE_TOOL.input_schema }] });
 
+/** The OpenAI and OpenRouter probes: the agent route's own upstream request for the model (a model the route could not send gives none). */
+function chatProbe(source: "openai" | "openrouter", model: Pick<CatalogModel, "name" | "id">, openRouterPolicy: OpenRouterPolicy | undefined): ProbeRequest | undefined {
+  if (source === "openai") {
+    // The same choice the agent route makes (agentUpstreamRequest): the GPT-6 line and the Responses-only models are probed on /v1/responses, every other model on Chat Completions.
+    const sent = agentUpstreamRequest({ ...anthropicBody(model.id), stream: false }, model.id, PROBE_MAX_OUTPUT_TOKENS, "openai");
+    return sent === undefined ? undefined : { kind: sent.path === OPENAI_RESPONSES_PATH ? "openai-responses" : "openai", path: sent.path, body: json(sent.body) };
+  }
+  // The agent route's own OpenRouter body (Chat Completions with the model's own price ceiling, so a probe can never cost more than its listed price allows); a model with no policy is not probed.
+  const sent = openRouterPolicy === undefined ? undefined : agentUpstreamRequest({ ...anthropicBody(model.id), stream: false }, model.id, PROBE_MAX_OUTPUT_TOKENS, "openrouter", openRouterPolicy);
+  return sent === undefined ? undefined : { kind: "openai", body: json(sent.body) };
+}
+
 /** The probe request for a model, as the route would send it; undefined for a model the route could not send (a malformed id). */
-export function probeRequest(source: CatalogSource, model: Pick<CatalogModel, "name" | "id">): ProbeRequest | undefined {
+export function probeRequest(source: CatalogSource, model: Pick<CatalogModel, "name" | "id">, openRouterPolicy?: OpenRouterPolicy): ProbeRequest | undefined {
   try {
     if (source === "rovara" && BEDROCK_CLAUDE_ID.test(model.id)) return { kind: "invoke", path: bedrockInvokePath(model.id, false), body: json({ anthropic_version: BEDROCK_ANTHROPIC_VERSION, ...anthropicBody(undefined) }) };
     if (source === "rovara") {
       const converse = toConverse(anthropicBody(undefined), PROBE_MAX_OUTPUT_TOKENS);
       return converse === undefined ? undefined : { kind: "converse", path: bedrockConversePath(model.id, false), body: json(converse) };
     }
-    if (source === "openai") {
-      // The same choice the agent route makes (agentUpstreamRequest): the GPT-6 line and the Responses-only models are probed on /v1/responses, every other model on Chat Completions.
-      const sent = agentUpstreamRequest({ ...anthropicBody(model.id), stream: false }, model.id, PROBE_MAX_OUTPUT_TOKENS, "openai");
-      return sent === undefined ? undefined : { kind: sent.path === OPENAI_RESPONSES_PATH ? "openai-responses" : "openai", path: sent.path, body: json(sent.body) };
-    }
+    if (source === "openai" || source === "openrouter") return chatProbe(source, model, openRouterPolicy);
     return { kind: "anthropic", body: json(anthropicBody(model.id)) };
   } catch { return undefined; }
 }
@@ -164,6 +176,8 @@ export interface ProbeOptions {
   maxProbes?: number;
   /** Models an operator asked to probe again: probed even when this version already ran. */
   forced?: ReadonlySet<string>;
+  /** OpenRouter only: the model's own policy (price ceiling, answer limit) from the live list; a model it names none for is left waiting, never probed. */
+  openRouterPolicy?: (name: string) => OpenRouterPolicy | undefined;
 }
 export interface ProbeOutcome { models: CatalogModel[]; ran: number; passed: number; failed: number; spentMicros: number; skipped: number }
 
@@ -171,9 +185,11 @@ export interface ProbeOutcome { models: CatalogModel[]; ran: number; passed: num
  * Whether a model is waiting for a probe: priced, no probe for its current version (or an operator asked again), and either still listed or a seed (a seed the list does not show may still be
  * served by name, so its check still matters).
  */
-export function probeDue(model: CatalogModel, forced?: ReadonlySet<string>): boolean {
+export function probeDue(model: CatalogModel, forced?: ReadonlySet<string>, now?: number): boolean {
   if (model.price === undefined || (model.goneAt !== undefined && model.origin !== "seed")) return false;
-  return forced?.has(model.name) === true || model.probe === undefined || model.probe.version !== model.version;
+  if (forced?.has(model.name) === true || model.probe === undefined || model.probe.version !== model.version) return true;
+  // A probe the provider refused (the account cannot call the model yet, for example a quota still at zero) is tried again a week later, so the model comes back by itself the day access is granted.
+  return now !== undefined && !model.probe.passed && PROBE_RETRY_REASONS.includes(model.probe.reason ?? "unreadable") && now - model.probe.at >= PROBE_RETRY_AFTER_MS;
 }
 const recordOf = (model: CatalogModel, read: ProbeRead, cost: number, options: Pick<ProbeOptions, "now" | "forced">): CatalogProbe => ({
   version: model.version, at: options.now(), passed: read.passed, by: options.forced?.has(model.name) === true ? "operator" : "auto", ...(read.reason === undefined ? {} : { reason: read.reason }),
@@ -185,7 +201,8 @@ async function probeOne(model: CatalogModel, options: ProbeOptions): Promise<{ p
   const price = model.price!;
   const worst = probeWorstCaseMicros(price);
   if (worst > (options.maxCostMicros ?? PROBE_MAX_COST_MICROS)) return { probe: recordOf(model, { passed: false, reason: "over_cost_cap", inputTokens: 0, outputTokens: 0, reasoning: "none" }, 0, options), cost: 0 };
-  const request = probeRequest(options.source, model);
+  if (options.source === "openrouter" && options.openRouterPolicy?.(model.name) === undefined) return "later";
+  const request = probeRequest(options.source, model, options.openRouterPolicy?.(model.name));
   if (request === undefined) return { probe: recordOf(model, UNREADABLE, 0, options), cost: 0 };
   if (!await options.spend.reserve(worst, options.dailyCapMicros)) return "later";
   let read: ProbeRead;
@@ -203,7 +220,7 @@ export async function runProbes(models: readonly CatalogModel[], options: ProbeO
   // Seeds first: a seed is what companies already use (offered while it waits for its check), so a run's limited probes settle those names before any newly discovered model.
   const order = [...models.filter((m) => m.origin === "seed"), ...models.filter((m) => m.origin !== "seed")];
   for (const model of order) {
-    if (!probeDue(model, options.forced)) continue;
+    if (!probeDue(model, options.forced, options.now())) continue;
     if (outcome.ran >= (options.maxProbes ?? PROBE_MAX_PER_RUN)) { outcome.skipped++; continue; }
     const result = await probeOne(model, options);
     if (result === "later") { outcome.skipped++; continue; }

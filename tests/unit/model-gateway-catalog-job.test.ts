@@ -29,7 +29,7 @@ function rig(over: { http?: JsonFetch; prices?: (p: string, m: string) => unknow
     return { status: 200, json: r.url.includes("/invoke") ? invokeOk : converseOk };
   });
   const ports: CatalogJobPorts = {
-    stores: { rovara: { load: async () => stored, save: async (s, v) => { if ((stored?.version ?? 0) !== v) return false; stored = s; saved.push(s); return true; } }, openai: { load: async () => undefined, save: async () => true }, anthropic: { load: async () => undefined, save: async () => true } },
+    stores: { rovara: { load: async () => stored, save: async (s, v) => { if ((stored?.version ?? 0) !== v) return false; stored = s; saved.push(s); return true; } }, openai: { load: async () => undefined, save: async () => true }, anthropic: { load: async () => undefined, save: async () => true }, openrouter: { load: async () => undefined, save: async () => true } },
     requests: { pending: async () => over.requests ?? [], done: async (r) => { done.push(r); } },
     spend: { reserve: async (m) => { if (m > capLeft) return false; capLeft -= m; return true; }, settle: async (d) => { capLeft -= d; } },
     prices: { priceFor: over.prices ?? ((p) => (p === "bedrock" ? row : undefined)) },
@@ -107,10 +107,16 @@ describe("the catalog job end to end, with fakes", () => {
     expect(await reasons(async (q) => (q.url.includes("/inference-profiles") ? { status: 200, json: { nope: true } } : { status: 200, json: bedrockModels }))).toMatchObject({ reason: "bad_answer", detail: "shape" });
     for (const line of [await reasons(async () => refused), await reasons(async () => { throw Object.assign(new Error("AKIDEXAMPLE test-secret-not-real"), { cause: { code: "ETIMEDOUT" } }); })]) expect(JSON.stringify(line)).not.toMatch(/arn:|secret|AKID|ListFoundationModels/u);
   });
-  it("a provider with no discovery key fails with reason no_key", async () => {
-    const r = rig(); r.config.sources = ["openai"] as never;
-    await runCatalogJob(r.config, r.ports);
-    expect(r.logs.find((l) => l.event === CATALOG_LOG.discoveryFailed)).toMatchObject({ source: "openai", reason: "no_key" });
+  it("a provider with no discovery key is cleanly skipped and reported as skipped (never a failure), and nothing is listed, probed or saved for it", async () => {
+    for (const source of ["openai", "anthropic"] as const) {
+      const r = rig(); r.config.sources = [source] as never;
+      await runCatalogJob(r.config, r.ports);
+      expect(r.logs.find((l) => l.event === CATALOG_LOG.discoveryFailed)).toBeUndefined();
+      expect(r.logs.find((l) => l.event === CATALOG_LOG.skipped)).toMatchObject({ source, reason: "no_key" });
+      expect(r.logs.find((l) => l.event === CATALOG_LOG.daily)).toMatchObject({ source, status: "skipped", reason: "no_key" });
+      expect(r.sent).toEqual([]);
+      expect(r.saved).toEqual([]);
+    }
   });
   it("an empty list is not believed over a catalog that has models", async () => {
     const first = rig(); await runCatalogJob(first.config, first.ports);
@@ -207,7 +213,7 @@ describe("seeds are probed, and a failed probe is in the daily operator line", (
     expect(modelState(seed, undefined)).toBe("failed");
     expect(r.logs.find((l) => l.event === CATALOG_LOG.run)).toMatchObject({ failed: 1, offered: 2 });
     expect(r.logs.find((l) => l.event === CATALOG_LOG.daily)).toEqual({
-      event: CATALOG_LOG.daily, source: "rovara", new: 3, failed: 1, gone: 0, waiting: 0, retiring: 0,
+      event: CATALOG_LOG.daily, status: "ran", source: "rovara", probing: "on", baseline: "ok", new: 3, failed: 1, gone: 0, waiting: 0, retiring: 0, retired: 0, retiringNames: "",
       newNames: "qwen.qwen3-new-v1:0,us.amazon.ergo-1.0,claude-opus-5-5", failedNames: "claude-opus-5-5:no_tool_call", goneNames: "",
     });
   });

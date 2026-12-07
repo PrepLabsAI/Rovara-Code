@@ -45,11 +45,13 @@ export type AttentionKind = "needs_you" | "paused" | "ready" | "failed" | "done"
  * A notice for the company's admins that is not about a task (owner decision 2026-11-17: one person's tools were served an unusual amount of team knowledge in a day). It rides the same pending queue, so it is batched,
  * held for quiet hours, tried again and told through the same chats and email as a task notice; it has no session, so nothing is read for it and it makes no inbox row. The words are fixed here: no name, no text.
  */
-export type AdminNoticeKind = "knowledge_read";
+export type AdminNoticeKind = "knowledge_read" | "model_retiring";
 type PendingKind = AttentionKind | AdminNoticeKind | typeof STOPPED_BY_ADMIN;
-export const ADMIN_NOTICE_KINDS: readonly AdminNoticeKind[] = ["knowledge_read"];
+export const ADMIN_NOTICE_KINDS: readonly AdminNoticeKind[] = ["knowledge_read", "model_retiring"];
 export const ADMIN_NOTICE_LINE: Readonly<Record<AdminNoticeKind, { title: string; status: string }>> = {
   knowledge_read: { title: "Team knowledge", status: "An AI tool was given an unusual amount of team knowledge today. The audit record has the details." },
+  // A model the company's agents are set to is being retired by its provider (30 days, 7 days and on the day). No model name: Company settings, AI and spending, says which and what to switch to.
+  model_retiring: { title: "AI model retiring", status: "A model your company's agents use is being retired by its provider. Open Company settings, AI and spending, to see which one and what to switch to." },
 };
 
 export { PENDING_PK };
@@ -480,14 +482,14 @@ async function withApplicationNoticeSummaries(deps: AttentionDeliveryDependencie
   return summaries.length > 0 ? `${text}\n${summaries.join("\n")}`.slice(0, maxLength) : text;
 }
 
-const isNoticeKind = (kind: string): kind is AdminNoticeKind | typeof STOPPED_BY_ADMIN => kind === "knowledge_read" || kind === STOPPED_BY_ADMIN;
+const isNoticeKind = (kind: string): kind is AdminNoticeKind | typeof STOPPED_BY_ADMIN => kind === "knowledge_read" || kind === "model_retiring" || kind === STOPPED_BY_ADMIN;
 
 /**
  * The line of a notice that is not a task's status. The admin notice has no session: it is told only to a person who is an admin now (read at delivery; no reader means no one), in its own fixed words. F2-B: an admin's stop is told to the
  * task's owner only, once, in plain words from the shared table, while the session is still open and theirs; not a "needs you": nobody is asked. Undefined (the row goes) for anyone else or an ended session.
  */
 async function noticeLineOf(deps: { sessions: SessionStore; adminNotice: AttentionDeliveryDependencies["adminNotice"]; access: AttentionDeliveryDependencies["access"]; link: AttentionDeliveryDependencies["link"] }, orgId: OrgId, developerId: string, row: PendingRow): Promise<Line | undefined> {
-  if (row.kind === "knowledge_read") {
+  if (row.kind === "knowledge_read" || row.kind === "model_retiring") {
     const still = deps.adminNotice === undefined ? false : await deps.adminNotice(orgId, developerId).catch(() => false);
     return still ? { ...ADMIN_NOTICE_LINE[row.kind], kind: row.kind } : undefined;
   }
@@ -744,7 +746,7 @@ async function resolveThreadSessions(
   // Where each session's change is also told: the conversation it was started from, when this person started it.
   const threadSessions = new Map<string, { target: NotifyTarget; sessions: Set<string> }>();
   if (threadFn === undefined) return threadSessions;
-  const sessionIds = new Set(current.filter(({ row }) => row.kind !== "upkeep_paused" && row.kind !== "knowledge_read" && row.kind !== "setup_broken").map(({ row }) => row.sessionId));
+  const sessionIds = new Set(current.filter(({ row }) => row.kind !== "upkeep_paused" && row.kind !== "knowledge_read" && row.kind !== "model_retiring" && row.kind !== "setup_broken").map(({ row }) => row.sessionId));
   for (const sessionId of sessionIds) {
     const thread = await threadFn(orgId, sessionId).catch(() => undefined);
     if (thread === undefined || thread.personId !== developerId) continue;

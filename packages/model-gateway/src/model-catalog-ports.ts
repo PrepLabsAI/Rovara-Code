@@ -12,7 +12,7 @@ export type JsonFetch = (request: JsonRequest) => Promise<JsonAnswer>;
  * Why a catalog call failed, as a fixed word (never provider text, never a key) with a short fixed-shape detail (`http 403`, `ECONNREFUSED`): what the job's failure log line carries so an operator can tell
  * a refused list (access_denied: the role or its permissions boundary does not allow it) from a throttle, a dead provider, an unreadable answer, a stuck network or no credentials.
  */
-export const CATALOG_FAIL_REASONS = ["access_denied", "throttled", "provider_error", "refused", "bad_answer", "too_long", "too_large", "timeout", "credentials", "network", "no_key", "empty_list", "unknown"] as const;
+export const CATALOG_FAIL_REASONS = ["access_denied", "throttled", "provider_error", "refused", "bad_answer", "too_long", "too_large", "timeout", "credentials", "network", "no_key", "no_list", "empty_list", "unknown"] as const;
 export type CatalogFailReason = typeof CATALOG_FAIL_REASONS[number];
 export class CatalogCallError extends Error {
   constructor(readonly reason: CatalogFailReason, readonly detail: string) { super(`catalog call failed: ${reason}`); this.name = "CatalogCallError"; }
@@ -37,9 +37,9 @@ export function catalogFailure(error: unknown): { reason: CatalogFailReason; det
 export const CATALOG_HTTP_TIMEOUT_MS = 30_000;
 export const CATALOG_HTTP_MAX_BYTES = 8 * 1024 * 1024;
 const REGION = /^[a-z]{2}(?:-gov)?-[a-z]+-\d$/u;
-const HOST = /^(?:api\.openai\.com|api\.anthropic\.com|bedrock(?:-runtime)?\.[a-z]{2}(?:-gov)?-[a-z]+-\d\.amazonaws\.com)$/u;
+const HOST = /^(?:api\.openai\.com|api\.anthropic\.com|openrouter\.ai|bedrock(?:-runtime)?\.[a-z]{2}(?:-gov)?-[a-z]+-\d\.amazonaws\.com)$/u;
 
-/** The one HTTP client the catalog uses: https to the four fixed hosts only. */
+/** The one HTTP client the catalog uses: https to the fixed hosts only (Bedrock's two, OpenAI, Anthropic, OpenRouter). */
 export function jsonFetcher(fetchFn: typeof fetch = fetch, limits: { timeoutMs?: number; maxBytes?: number } = {}): JsonFetch {
   const timeoutMs = limits.timeoutMs ?? CATALOG_HTTP_TIMEOUT_MS;
   const maxBytes = limits.maxBytes ?? CATALOG_HTTP_MAX_BYTES;
@@ -148,4 +148,12 @@ export function openAiChat(ports: KeyProviderPorts): (body: Buffer, path?: strin
 }
 export function anthropicMessages(ports: KeyProviderPorts): (body: Buffer) => Promise<JsonAnswer> {
   return async (body) => ports.http({ url: "https://api.anthropic.com/v1/messages", method: "POST", headers: { "x-api-key": await ports.key(), "anthropic-version": "2023-06-01", "content-type": "application/json", accept: "application/json" }, body });
+}
+
+/**
+ * One probe request to OpenRouter (Chat Completions, the agent route's own body for it) with Rovara's own OpenRouter key. Nothing in a request can change the host or the path. OpenRouter's PUBLIC
+ * list needs no key and is not read here (it is the price job's item, openrouter-catalog.ts); only a probe needs the key.
+ */
+export function openRouterChat(ports: KeyProviderPorts): (body: Buffer) => Promise<JsonAnswer> {
+  return async (body) => ports.http({ url: "https://openrouter.ai/api/v1/chat/completions", method: "POST", headers: { authorization: `Bearer ${await ports.key()}`, "content-type": "application/json", accept: "application/json" }, body });
 }

@@ -83,15 +83,19 @@ export const GATEWAY_ENV = {
    */
   rovaraAiModelsMax: "GATEWAY_ROVARA_AI_MODELS_MAX",
   /**
-   * The live model catalog (model-catalog-job.ts), on the daily price job only: the providers it runs for, comma-separated from `rovara`, `openai`, `anthropic`. Absent: the job does no catalog work
+   * The live model catalog (model-catalog-job.ts), on the daily price job only: the providers it runs for, comma-separated from `rovara`, `openai`, `anthropic`, `openrouter`. Absent: the job does no catalog work
    * (the serving gateway then offers exactly its seeds, as before). `rovara` needs the job's role to list and invoke Bedrock models (infra/lib/model-gateway.ts).
    */
   catalogSources: "GATEWAY_CATALOG_SOURCES",
   /** The day's most probe spend in micro-dollars (default 2,000,000, $2): Rovara's own money, spent only on tiny tool-calling probes of newly priced models. */
   catalogProbeDailyCapMicros: "GATEWAY_CATALOG_PROBE_DAILY_CAP_MICROS",
-  /** The ARNs of Rovara's OWN OpenAI and Anthropic keys for discovery and probes (never a company's key). Absent: that provider's catalog is not run. */
+  /**
+   * The ARNs of Rovara's OWN OpenAI, Anthropic and OpenRouter keys for discovery and probes (never a company's key). Absent: OpenAI and Anthropic are skipped and reported as `no_key`; OpenRouter is
+   * still listed and priced (its list is public) but not probed.
+   */
   catalogOpenAiKeySecret: "GATEWAY_CATALOG_OPENAI_KEY_SECRET",
   catalogAnthropicKeySecret: "GATEWAY_CATALOG_ANTHROPIC_KEY_SECRET",
+  catalogOpenRouterKeySecret: "GATEWAY_CATALOG_OPENROUTER_KEY_SECRET",
   /**
    * Bring your own Bedrock (DEC 238), only with `agentKeys` "company" and the product MAC key: the ARN of Rovara's Bedrock broker
    * role (fixed name, retained; only this gateway's role may assume it, and it may only assume customers' RovaraBedrockInvoke-*
