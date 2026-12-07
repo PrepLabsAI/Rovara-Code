@@ -197,4 +197,19 @@ describe("the dispatcher picks from the facts the broker kept beside the validat
     const dispatcher = dispatcherStoredAgentModelChoice({ store: w.store, companyId: ORG, now: w.now, defaultRoute: async () => undefined, log: () => undefined });
     expect(await dispatcher.choose({ stage: "code_review", pick: { tier: "risky", reasons: [], docsOnly: false } })).toMatchObject({ ok: true, step: { model: w.chosen.step.model } });
   });
+  it("a company that has not saved its record is not picked for, by the broker or the dispatcher: nothing moves until an admin saves", async () => {
+    const store = new MemoryDocumentStore();
+    const reader = createFakeOfferedModels();
+    reader.set(ORG, NAMES);
+    const clock = Date.parse("2026-12-06T12:00:00.000Z");
+    const owner = testOwnerPrincipal({ companyId: ORG });
+    const choice = createAgentModelChoice({ store, companyId: ORG, audit: { stage: () => [], async record() {} }, approvers: createLocalOwnerApprovers({ owner, now: () => new Date(clock) }), reader, defaultModel: async () => "claude-haiku-5-5", now: () => clock });
+    const ask = { stage: "build" as const, pick: { tier: "risky" as const, reasons: [], docsOnly: false } };
+    expect(await choice.stepModels.choose(ask)).toMatchObject({ ok: true, step: { model: { modelId: "claude-haiku-5-5" } } });
+    const broker = await choice.stepModels.choose(ask);
+    expect(broker.ok && broker.step.pick).toBeFalsy();
+    const stored = await storedAgentModelChoice({ store, companyId: ORG, now: () => clock }).choose(ask);
+    expect(stored).toMatchObject({ ok: true, step: { model: { modelId: "claude-haiku-5-5" } } });
+    expect(stored.ok && stored.step.pick).toBeFalsy();
+  });
 });

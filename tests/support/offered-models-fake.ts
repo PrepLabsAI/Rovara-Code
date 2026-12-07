@@ -11,10 +11,10 @@ export const GATEWAY_CONVERSE_MODELS = [
 export const GATEWAY_OFFERED_MODELS: readonly string[] = [...GATEWAY_CLAUDE_MODELS, ...GATEWAY_CONVERSE_MODELS];
 
 /** The gateway sends each model's list price to a reader that asks for the facts (the pick rule orders models by what a job costs), so the fake does too: a made-up price, higher for a later name. */
-export const offeredAnswer = (names: readonly string[], companyId?: OrgId) => ({
+export const offeredAnswer = (names: readonly string[], attestedFor?: OrgId) => ({
   version: 1, models: names.map((model, at) => ({ model, price: { inputUsdPerMillion: 1 + at, outputUsdPerMillion: 5 + at } })),
   // The gateway also says who serves the models (attestation of the company's connections): here Rovara's AI serves them all, so a company that has not said otherwise is not "only our own keys".
-  ...(companyId === undefined || !/^org_[0-9a-z]{20}$/u.test(companyId) ? {} : { reviewerAccess: { companyId, companyLimitUsd: 100, models: names.slice(0, 1).map((model) => ({ model, provider: agentModelIdentity(model).provider, ...(agentModelIdentity(model).provider === "openai" ? { ownKey: true as const } : {}) })) } }),
+  ...(attestedFor === undefined || !/^org_[0-9a-z]{20}$/u.test(attestedFor) ? {} : { reviewerAccess: { companyId: attestedFor, companyLimitUsd: 100, models: names.slice(0, 1).map((model) => ({ model, provider: agentModelIdentity(model).provider, ...(agentModelIdentity(model).provider === "openai" ? { ownKey: true as const } : {}) })) } }),
 });
 
 export interface FakeOfferedModels extends OfferedModelsReader {
@@ -22,6 +22,8 @@ export interface FakeOfferedModels extends OfferedModelsReader {
   readonly asked: OrgId[];
   /** This company's list from now on (the default is the whole gateway list). */
   set(companyId: OrgId, names: readonly string[]): void;
+  /** From now on the answer also attests who serves the models (Rovara's AI serves them), as a gateway with a reviewer row does; off by default (an older gateway attests nothing). */
+  attest(on?: boolean): void;
   /** Every read fails (with a message that names a host, which must never reach a caller). */
   fail(failing?: boolean): void;
   /** Every read answers this (not the contract), or the list again when undefined. */
@@ -33,11 +35,12 @@ export interface FakeOfferedModels extends OfferedModelsReader {
 export function createFakeOfferedModels(): FakeOfferedModels {
   const lists = new Map<string, readonly string[]>();
   const asked: OrgId[] = [];
-  let failing = false, hanging = false;
+  let failing = false, hanging = false, attesting = false;
   let fixed: { value: unknown } | undefined;
   return {
     asked,
     set: (companyId, names) => { lists.set(companyId, names); },
+    attest: (on = true) => { attesting = on; },
     fail: (value = true) => { failing = value; },
     answer: (value) => { fixed = value === undefined ? undefined : { value }; },
     hang: (value = true) => { hanging = value; },
@@ -46,7 +49,7 @@ export function createFakeOfferedModels(): FakeOfferedModels {
       if (hanging) return new Promise(() => undefined);
       if (failing) throw new Error("connect ECONNREFUSED gateway.internal.example:443");
       if (fixed !== undefined) return fixed.value;
-      return offeredAnswer(lists.get(companyId) ?? GATEWAY_OFFERED_MODELS, companyId);
+      return offeredAnswer(lists.get(companyId) ?? GATEWAY_OFFERED_MODELS, attesting ? companyId : undefined);
     },
   };
 }

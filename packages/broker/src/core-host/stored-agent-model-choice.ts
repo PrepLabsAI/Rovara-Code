@@ -65,8 +65,8 @@ export function storedAgentModelChoice(input: { store: Pick<DocumentStore, "get"
       if (!isDeepStrictEqual(left.overrides, choice.stepOverrides)) return refused();
       if (!names.has(choice.defaultModel) || Object.values(choice.stepOverrides).some((setting) => [setting?.model, setting?.fallbackModel].some((model) => model !== undefined && !names.has(agentModelName(model) ?? "")))) return refused();
       const storedFacts = StoredPickFactsSchema.safeParse(row["agentPickFacts"]);
-      // The facts count only for this revision and while they are fresh, like the validated copy; otherwise the rule has none and does not pick.
-      const facts = storedFacts.success && storedFacts.data.revision === choice.revision && storedFacts.data.expiresAt > now && storedFacts.data.validatedAt <= now ? factsOfStored(storedFacts.data.facts) : undefined;
+      // The facts count only for a company that has saved its record (the view below is always a version 2 copy, which must not make a company that never saved one picked), for this revision and while fresh, like the validated copy; otherwise the rule has none and does not pick.
+      const facts = policy.stored === "v2" && storedFacts.success && storedFacts.data.revision === choice.revision && storedFacts.data.expiresAt > now && storedFacts.data.validatedAt <= now ? factsOfStored(storedFacts.data.facts) : undefined;
       const viewed = policyViewRow(input.companyId, policy, pinsWithoutUnofferedModels(policy.pins, names).pins);
       const service = createModelSelection({ companyId: input.companyId, store: { get: async () => viewed, put: async () => { throw new Error("read only"); }, transact: async () => { throw new Error("read only"); } },
         audit: { stage: () => [], record: async () => undefined }, approvers: { requirement: async () => { throw new Error("read only"); }, verify: async () => { throw new Error("read only"); } },

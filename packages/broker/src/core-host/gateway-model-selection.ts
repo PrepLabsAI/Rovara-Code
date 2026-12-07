@@ -213,7 +213,9 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
       if (policy.stored === "none") return row;
       return policyViewRow(inputs.companyId, policy, pinsWithoutUnofferedModels(policy.pins, names).pins);
     }, put: async (...args) => inputs.store.put(...args), transact: async (...args) => inputs.store.transact(...args) },
-    companyId: inputs.companyId, audit: inputs.audit, approvers: inputs.approvers, seams, prices: NO_PRICES, usable: NO_USABILITY, capApplies: () => false, now: inputs.now, words: HOSTED_MODEL_WORDS, ratings: GATE_RATINGS,
+    companyId: inputs.companyId, audit: inputs.audit, approvers: inputs.approvers, prices: NO_PRICES, usable: NO_USABILITY, capApplies: () => false, now: inputs.now, words: HOSTED_MODEL_WORDS, ratings: GATE_RATINGS,
+    // The record read through the list is always a version 2 copy: the pick applies only where the SAVED record is version 2 (a company that has not saved one keeps what it runs today).
+    seams: { ...seams, ...(seams.pickFacts === undefined ? {} : { pickFacts: async () => ((await readModelSelectionPolicy(inputs.store, inputs.companyId)).stored === "v2" ? seams.pickFacts!() : undefined) }) },
   });
   let publishing: Promise<void> | undefined;
   const publish = (): Promise<void> => {

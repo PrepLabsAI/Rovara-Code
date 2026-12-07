@@ -54,7 +54,7 @@ export interface ModelSelectionSeams {
    * The facts of every model on offer the pick rule reads (`pick-facts.ts`): works, source, price order, ratings, retirement. Present on a host that has an offered list with facts (the hosted core); absent on a laptop,
    * which keeps its one install model. With it, a company whose record is version 2 has every job nobody pinned PICKED by the rule (design 3, slice 4).
    */
-  pickFacts?(): Promise<PickFact[]>;
+  pickFacts?(): Promise<PickFact[] | undefined>;
 }
 
 export interface ModelSelectionDependencies {

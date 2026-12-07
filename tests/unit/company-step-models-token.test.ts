@@ -28,6 +28,8 @@ async function world(companyId?: OrgId, shared?: { backend: HarnessOptions["back
   const h = createHarness({ ...(companyId === undefined ? {} : { companyId }), ...(shared?.backend === undefined ? {} : { backend: shared.backend }) });
   await h.registerProject();
   const reader = shared?.reader ?? createFakeOfferedModels();
+  // The gateway attests that Rovara's AI serves these models, so the company is not on "only our own keys".
+  reader.attest();
   const company = h.deps.companyId;
   // The broker's wiring (core-engine-root.ts modelFlowOptions): the step rule's default is the company's engine model route, which falls back to the install's.
   const modelAccess = companyEngineModelRoute({ store: h.store, companyId: company, install: installRoute });
