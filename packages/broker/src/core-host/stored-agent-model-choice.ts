@@ -142,7 +142,7 @@ const CHECKING_STAGES: ReadonlySet<string> = new Set(["plan_check", "code_review
 /** The install's default model. A checking step on it is the same model as the work it checks when that work's model is unknown (it ran on the same default too) or is that model. */
 async function dispatcherDefault(defaultRoute: () => Promise<InvocationModelRoute | undefined>, request: Parameters<ModelSelectionService["choose"]>[0]): Promise<StepChoice> {
   // A person's change for this step's job is never quietly swapped for the default: with no current check of it against the company's list, the step stops and says so.
-  if (request.change !== undefined && request.change.job === PICK_JOB_OF[request.stage]) return { ok: false, code: "MODEL_STALE", words: STORED_TASK_CHANGE_UNCHECKED };
+  if (request.change !== undefined && request.change.job === PICK_JOB_OF[request.stage]) return { ok: false, code: "MODEL_STALE", words: STORED_TASK_CHANGE_UNCHECKED, retry: true };
   const route = await defaultRoute();
   if (route === undefined) return refused();
   const model = agentModelIdentity(route.alias);

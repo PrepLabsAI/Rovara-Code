@@ -22,7 +22,7 @@ import { noLongerOfferedNote, pinsWithoutUnofferedModels, tellOnce, type Dropped
 import { patternPrices, type PatternPrice } from "../core/cost/start-estimates.js";
 import { mutationQuoteExtra } from "../core/cost/mutation-quote.js";
 import { identityOfQuote } from "./start-estimates.js";
-import type { PreviewRateReader } from "./start-estimates-rate-read.js";
+import { quoteOfRead, type PreviewRateReader } from "./start-estimates-rate-read.js";
 
 /** Reads the models the gateway offers ONE company's agents, as the contract's `OfferedAgentModels` (a wrong shape is refused here, never trusted). */
 export interface OfferedModelsReader {
@@ -274,7 +274,7 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
   const rateQuote = inputs.rateQuote;
   const history = inputs.history;
   const priceSetup: AgentModelChoice["priceSetup"] = rateQuote === undefined || history === undefined ? undefined : async (slots, project) => {
-    const read = (model: ModelIdentifier) => { const name = agentModelName(model); return name === undefined ? Promise.resolve(undefined) : rateQuote(inputs.companyId, name).catch(() => undefined); };
+    const read = (model: ModelIdentifier) => { const name = agentModelName(model); return name === undefined ? Promise.resolve(undefined) : rateQuote(inputs.companyId, name).then(quoteOfRead, () => undefined); };
     const [strong, fast] = await Promise.all([read(slots.strong), read(slots.fast)]);
     const quoteOf = (model: ModelIdentifier) => (canonicalModelName(model) === canonicalModelName(slots.strong) ? strong : canonicalModelName(model) === canonicalModelName(slots.fast) ? fast : undefined);
     // The same "test the tests" reading the Start estimate takes (`mutationQuoteExtra`), so the figure shown is the figure Start shows. A screen with no project of its own reads the default, Auto.

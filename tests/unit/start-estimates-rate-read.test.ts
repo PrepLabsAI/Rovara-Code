@@ -8,7 +8,7 @@ it("reads only the approved company/model rate route using a 60-second service t
  const fetcher = vi.fn(async () => new Response(JSON.stringify(quote())));
  const reader = previewRateQuoteReader({ gatewayUrl: "https://gateway.example", issuer, signer: taskKeySigner(localSigner()), now: () => now, fetch: fetcher });
  const result = await reader(companyId, "claude-sonnet-4-6");
- expect(result?.source.connectionRevision).toBe("1");
+ expect(result).toMatchObject({ source: { connectionRevision: "1" } });
  const [url, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
  expect(url).toBe("https://gateway.example/v1/service/companies/org_corehost00000000000a/rate-quote?model=claude-sonnet-4-6");
  expect(init.method).toBe("GET");expect(init.body).toBeUndefined();expect(init.redirect).toBe("error");
@@ -22,9 +22,19 @@ it("rejects invalid company/model before signing and fails unavailable on stale,
  const signer = taskKeySigner(localSigner()), sign = vi.spyOn(signer, "sign");
  const fetcher = vi.fn(async () => new Response(JSON.stringify(quote())));
  const reader = previewRateQuoteReader({ gatewayUrl: "https://gateway.example", issuer, signer, now: () => now, fetch: fetcher, timeoutMs: 20 });
- expect(await reader("other", "claude-sonnet-4-6")).toBeUndefined();expect(await reader(companyId, "bad?model")).toBeUndefined();expect(sign).not.toHaveBeenCalled();
+ expect(await reader("other", "claude-sonnet-4-6")).toEqual({ state: "read_failed" });expect(await reader(companyId, "bad?model")).toEqual({ state: "read_failed" });expect(sign).not.toHaveBeenCalled();
  for (const body of [{ ...quote(), value: { ...quote().value, currency: "EUR" } }, { ...quote(), value: { ...quote().value, expiresAt: "2026-11-18T11:59:00.000Z" } }, { ...quote(), value: { ...quote().value, base: { ...quote().value.base, input: -1 } } }, "x".repeat(70_000)]) {
   fetcher.mockImplementationOnce(async () => new Response(JSON.stringify(body)));
-  expect(await reader(companyId, "claude-sonnet-4-6")).toBeUndefined();
+  expect(await reader(companyId, "claude-sonnet-4-6")).toEqual({ state: "read_failed" });
  }
+});
+it("tells a model the gateway has no price for (200 unavailable, missing_price) from a read that failed (429, 5xx, 401, a timeout, a body that does not read)", async () => {
+ const signer = taskKeySigner(localSigner());
+ const answer = (response: () => Promise<Response>, timeoutMs?: number) => previewRateQuoteReader({ gatewayUrl: "https://gateway.example", issuer, signer, now: () => now, fetch: vi.fn(response), ...(timeoutMs === undefined ? {} : { timeoutMs }) })(companyId, "claude-sonnet-4-6");
+ expect(await answer(async () => new Response(JSON.stringify({ state: "unavailable", reason: "missing_price" })))).toEqual({ state: "not_priced" });
+ for (const failure of [() => new Response(JSON.stringify({ error: { type: "busy" } }), { status: 429 }), () => new Response("down", { status: 503 }), () => new Response("{}", { status: 401 }), () => new Response(JSON.stringify({ state: "unavailable", reason: "other" })), () => new Response("not json")]) {
+  expect(await answer(async () => failure())).toEqual({ state: "read_failed" });
+ }
+ expect(await answer(async () => { throw new Error("network"); })).toEqual({ state: "read_failed" });
+ expect(await answer(() => new Promise<Response>(() => undefined), 20)).toEqual({ state: "read_failed" });
 });
