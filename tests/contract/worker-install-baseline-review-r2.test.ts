@@ -106,7 +106,9 @@ describe("PR #1941 round 2 review probes", () => {
     const record = JSON.parse(await readFile(join(root, INSTALL_BASELINE_FILE), "utf8")) as { repositories: Record<string, { files: Record<string, string> }> };
     const prepared = manifest.repositories.map((entry) => ({ repositoryId: entry.name, directory: join(root, entry.path), baseCommitSha: entry.resolvedCommit, installBaselineRoot: root }));
     const committed = await commitCandidateWorktree(prepared);
+    expect(Object.keys(record.repositories).sort()).toEqual(["repo/laptop", "repo/orders"]);
     expect(Object.keys(record.repositories["repo/orders"]?.files ?? {})).toEqual(["package-lock.json"]);
+    expect(Object.keys(record.repositories["repo/laptop"]?.files ?? {})).toEqual(["package-lock.json"]);
     // Neither repository changed: each candidate commit is its base, so neither needs a pull request. (`repositoriesNeedingPullRequest` answers with every repository when none changed, so the commits are compared.)
     expect(committed.filter((entry) => entry.commitSha !== entry.baseCommitSha)).toEqual([]);
   });

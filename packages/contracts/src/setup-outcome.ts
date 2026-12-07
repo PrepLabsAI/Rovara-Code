@@ -96,12 +96,28 @@ export type SetupLeftOut = z.infer<typeof SetupLeftOutSchema>;
 
 const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
 
-/** The sentence about the files setup created in one repository: the first names, then a count. What is left out is stated as a rule, since the task may edit these files afterwards. */
+/** Lockfiles that only record resolved versions: one a repository does not have is not added by the task's work unless the task asks for it. (The worker's snapshot applies the same list.) */
+const LOCKFILE_NAMES: ReadonlySet<string> = new Set([
+  "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "poetry.lock", "uv.lock", "pipfile.lock", "gemfile.lock", "composer.lock",
+]);
+export const isLockfilePath = (path: string): boolean => LOCKFILE_NAMES.has((path.split("/").pop() ?? "").toLowerCase());
+
+/** What decides whether a file setup created stays out of the change: a created lockfile stays out unless the task asks for it (even edited); any other created file stays out unless the change edits it. */
+function createdRule(row: SetupLeftOut): string {
+  const { created, createdCount: count } = row;
+  const complete = created.length === count;
+  const locks = created.filter(isLockfilePath).length;
+  if (complete && locks === count) return `${plural(count, "It is", "They are")} left out of this change unless the task asks for ${plural(count, "it", "them")}, even if the change edits ${plural(count, "it", "them")}`;
+  if (complete && locks === 0) return `${plural(count, "It is", "They are")} left out of this change unless the change edits ${plural(count, "it", "them")}`;
+  return "A lockfile among them is left out of this change unless the task asks for it, even if the change edits it, and any other file is left out unless the change edits it";
+}
+
+/** The sentence about the files setup created in one repository: the first names, then a count, and the rule that keeps them out. */
 function createdSentence(row: SetupLeftOut): string {
   const { created, createdCount: count } = row;
   const more = count > created.length ? ` and ${count - created.length} more` : "";
   const names = created.length === 0 ? `${count} ${plural(count, "file", "files")}` : `${created.join(", ")}${more}`;
-  return `Setup in ${row.repo} created ${names}. ${plural(count, "It is", "They are")} left out of this change unless the change edits ${plural(count, "it", "them")}, and checks ran with ${plural(count, "it", "them")} present.`;
+  return `Setup in ${row.repo} created ${names}. ${createdRule(row)}, and checks ran with ${plural(count, "it", "them")} present.`;
 }
 
 /** The sentences about one repository (none when setup left nothing there). */

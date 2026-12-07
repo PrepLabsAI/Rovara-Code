@@ -16,22 +16,19 @@
 // `Setup file kept: <path> :: <why>` line in its final message, and the file is then taken out of the record for good (`claimInstallFiles`).
 import { lstat, open, readlink } from "node:fs/promises";
 import { constants } from "node:fs";
-import { basename, isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
+import { isLockfilePath } from "@agentx/contracts";
 import type { IsolatedGit } from "./isolated-git.js";
 
 export const INSTALL_BASELINE_FILE = ".agentx/install-baseline.json";
 /** The most files recorded for one repository. Past it the rest count as the task's, and the record says how many (`summary.overflow`) so the pull request does. */
 export const INSTALL_BASELINE_MAX_PATHS = 20_000;
-const FILE_MAX_BYTES = 16 * 1024 * 1024;
-const FINGERPRINT = /^(?:100(?:644|755)|120000) [0-9a-f]{40,64}$|^deleted$/u;
+export const FILE_MAX_BYTES = 16 * 1024 * 1024;
+export const FINGERPRINT = /^(?:100(?:644|755)|120000) [0-9a-f]{40,64}$|^deleted$/u;
 /** A file's content as a snapshot would stage it (`100644 <blob id>`), or `deleted` for a file that is gone. */
 export type FileFingerprint = string;
 
-/** Lockfiles that only record resolved versions: one the base does not have is not added by the task's own work unless the task asks for it. */
-const LOCKFILE_NAMES: ReadonlySet<string> = new Set([
-  "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "poetry.lock", "uv.lock", "pipfile.lock", "gemfile.lock", "composer.lock",
-]);
-export const isLockfilePath = (path: string): boolean => LOCKFILE_NAMES.has(basename(path).toLowerCase());
+export { isLockfilePath };
 
 /** What setup left in one repository, in plain counts: what the pull request and the agent are told. */
 export interface LeftOutSummary {
@@ -55,7 +52,7 @@ export function isBaselinePath(path: string): boolean {
 }
 
 /** The record's text, read without following a link and bounded; undefined when it is absent, not a plain file, or too big. */
-async function readText(path: string): Promise<string | undefined> {
+export async function readText(path: string): Promise<string | undefined> {
   let handle;
   try {
     const stat = await lstat(path);

@@ -58,11 +58,11 @@ describe("PR #1941 round 3 review probes", () => {
     const codegen = async (cwd: string): Promise<void> => { await mkdir(join(root, cwd, "generated"), { recursive: true }); await writeFile(join(root, cwd, "generated", "client.ts"), "export const generated = 1;\n"); };
     await expect(prepareWorkspace({
       rootPath: root, project, materializer,
-      commandRunner: async (command) => { if (command.cwd === "repo/laptop") throw new Error("worker stopped"); await codegen(command.cwd!); return { exitCode: 0, stdout: "", stderr: "" }; },
+      commandRunner: async (command) => { if (command.cwd === "repo/laptop") throw new Error("worker stopped"); await codegen(command.cwd); return { exitCode: 0, stdout: "", stderr: "" }; },
     })).rejects.toThrow();
     const manifest = await prepareWorkspace({
       rootPath: root, project, materializer, bestEffort: {},
-      commandRunner: async (command) => { await codegen(command.cwd!); return { exitCode: 0, stdout: "", stderr: "" }; },
+      commandRunner: async (command) => { await codegen(command.cwd); return { exitCode: 0, stdout: "", stderr: "" }; },
     });
     expect(manifest.complete).toBe(true);
     const committed = await commitCandidateWorktree(manifest.repositories.map((entry) => ({ repositoryId: entry.name, directory: join(root, entry.path), baseCommitSha: entry.resolvedCommit, installBaselineRoot: root })));

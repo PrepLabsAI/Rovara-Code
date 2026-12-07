@@ -3,12 +3,12 @@
 // For each repository: the files that differ from the commit the preparation checked out (untracked files that Git does not ignore, tracked files the steps rewrote or removed, links), each with its content's
 // fingerprint. Files that already differed when the install began (a reading step ran before it and wrote some) are not the install's and are not recorded. Never throws: a repository Git cannot read, or a record that
 // cannot be written, is a repository with no baseline, which is how every snapshot behaved before it existed.
-import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { parseTestChangeLine, type SetupLeftOut } from "@agentx/contracts";
 import {
-  INSTALL_BASELINE_FILE, INSTALL_BASELINE_MAX_PATHS, fingerprintsOf, installOnlyPaths, isBaselinePath, isLockfilePath, readInstallRecord, readRepositoryRecord, repositoryKeyOf,
+  FINGERPRINT, INSTALL_BASELINE_FILE, INSTALL_BASELINE_MAX_PATHS, fingerprintsOf, installOnlyPaths, isBaselinePath, isLockfilePath, readInstallRecord, readRepositoryRecord, readText, repositoryKeyOf,
   type FileFingerprint, type InstallBaselineFile, type LeftOutSummary, type RepositoryRecord,
 } from "./install-baseline.js";
 import { snapshotTree, withIsolatedGit, type IsolatedGit } from "./isolated-git.js";
@@ -90,18 +90,33 @@ export async function clearInstallBaseline(rootPath: string): Promise<void> {
   await rm(join(rootPath, BEFORE_FILE), { force: true }).catch(() => undefined);
 }
 
+/** The kept state, read as the record is (no link followed, bounded, every key and fingerprint validated); undefined when absent or not valid. */
+async function readKeptBefore(file: string): Promise<Map<string, Map<string, FileFingerprint>> | undefined> {
+  const text = await readText(file);
+  if (text === undefined) return undefined;
+  try {
+    const parsed = JSON.parse(text) as { schemaVersion?: unknown; changed?: unknown };
+    if (parsed.schemaVersion !== 1 || typeof parsed.changed !== "object" || parsed.changed === null) return undefined;
+    const held = new Map<string, Map<string, FileFingerprint>>();
+    for (const [key, files] of Object.entries(parsed.changed).slice(0, 64)) {
+      if (typeof files !== "object" || files === null) continue;
+      const valid = Object.entries(files as Record<string, unknown>).filter(([path, fingerprint]) => isBaselinePath(path) && typeof fingerprint === "string" && FINGERPRINT.test(fingerprint)).slice(0, INSTALL_BASELINE_MAX_PATHS);
+      held.set(key, new Map(valid as Array<[string, FileFingerprint]>));
+    }
+    return held;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * What already differed from each checkout before the install began. Taken once and kept in the workspace's own `.agentx` (a preparation that is resumed after its install ran would otherwise see the install's files as
  * already there and take them for the task's); a resumed preparation reads the kept state. A kept state that cannot be read counts as not kept: the capture is taken again.
  */
 export async function loadOrCaptureBefore(rootPath: string, repositoryPaths: readonly string[]): Promise<Map<string, Map<string, FileFingerprint>>> {
   const file = join(rootPath, BEFORE_FILE);
-  try {
-    const parsed = JSON.parse(await readFile(file, "utf8")) as { schemaVersion?: unknown; changed?: Record<string, Record<string, string>> };
-    if (parsed.schemaVersion === 1 && typeof parsed.changed === "object" && parsed.changed !== null) {
-      return new Map(Object.entries(parsed.changed).map(([key, files]) => [key, new Map(Object.entries(files ?? {}))]));
-    }
-  } catch { /* not kept yet */ }
+  const kept = await readKeptBefore(file);
+  if (kept !== undefined) return kept;
   const held = await captureChangedFiles(rootPath, repositoryPaths);
   try {
     await mkdir(dirname(file), { recursive: true });
@@ -189,11 +204,12 @@ async function fileMadeByTask(root: string, key: string, record: RepositoryRecor
   return recorded === undefined ? now !== "deleted" : now !== recorded;
 }
 
-/** Whether a claim of `path` in the repository `key` is believed: one that names its repository is the coder's own word; a bare one only in a repository the task changed (or for a file it made or changed there). */
-async function claimBelieved(root: string, key: string, record: RepositoryRecord, path: string, named: boolean, changed: Map<string, boolean>): Promise<boolean> {
+/** Whether a claim of `path` in the repository `key` is believed: one that names its repository is the coder's own word; a bare one only in a repository the task changed (or, in a workspace of one repository, for a file it made or changed there). */
+async function claimBelieved(root: string, key: string, record: RepositoryRecord, path: string, named: boolean, single: boolean, changed: Map<string, boolean>): Promise<boolean> {
   if (named) return true;
   if (!changed.has(key)) changed.set(key, await repositoryChangedByTask(root, key, record));
-  return changed.get(key)! || fileMadeByTask(root, key, record, path);
+  // A file the task made or changed counts for an unchanged repository only when the workspace has one repository: with several, the claim may be meant for another, and naming the repository is how to reach this one.
+  return changed.get(key)! || (single && fileMadeByTask(root, key, record, path));
 }
 
 /**
@@ -215,7 +231,7 @@ export async function claimInstallFiles(rootPath: string, paths: readonly string
       for (const key of target.key === undefined ? keys : [target.key]) {
         const repository = record.repositories[key]!;
         const known = repository.files[target.path] !== undefined || isLockfilePath(target.path);
-        if (repository.claimed.includes(target.path) || !known || !(await claimBelieved(root, key, repository, target.path, target.key !== undefined, changed))) continue;
+        if (repository.claimed.includes(target.path) || !known || !(await claimBelieved(root, key, repository, target.path, target.key !== undefined, keys.length === 1, changed))) continue;
         delete repository.files[target.path];
         repository.claimed.push(target.path);
         taken.push(`${key}/${target.path}`);
@@ -249,9 +265,9 @@ export async function installLeftOutPrompt(rootPath: string, mode: string): Prom
   });
   const example = `${entries[0]![0]}/package-lock.json`;
   return "\n\n" + [
-    ...(lines.length === 0 ? [] : ["Rovara's setup ran the project's install steps before you started. It left these files behind; they are not part of your change and are left out of the pull request unless you edit them:", ...lines]),
+    ...(lines.length === 0 ? [] : ["Rovara's setup ran the project's install steps before you started. It left these files behind; they are not part of your change. A lockfile among them stays out of the pull request unless the task asks for it, even if you edit it; any other file stays out unless you edit it:", ...lines]),
     "A lockfile that a repository does not already have (a new package-lock.json, yarn.lock or pnpm-lock.yaml, in any folder) is left out of the pull request unless the task asks for it, even when you create it by adding a dependency.",
-    `If a file that is left out really is part of your task (you were asked to add it, or you changed it on purpose), end your final message with a line like "${SETUP_FILE_KEPT_PREFIX} <repository path>/<file> :: <why>", for example "${SETUP_FILE_KEPT_PREFIX} ${example} :: the task asks for a lockfile".`,
+    `If the task needs a lockfile that is left out (you were asked to add or update it, or the change cannot work without it), add a claim: end your final message with a line like "${SETUP_FILE_KEPT_PREFIX} <repository path>/<file> :: <why>", for example "${SETUP_FILE_KEPT_PREFIX} ${example} :: the task asks for a lockfile".`,
   ].join("\n");
 }
 
@@ -298,4 +314,9 @@ export function leftOutOutcomeOf(repositories: ReadonlyArray<{ name: string; pat
     rows.push({ repo: name, created: entry.created, createdCount: entry.createdCount, rewritten: entry.rewritten, removed: entry.removed, ...(entry.overflow > 0 ? { overflow: entry.overflow } : {}) });
   }
   return rows.slice(0, 10);
+}
+
+/** Whether the lockfile rule matters in this workspace: some repository has no lockfile of its own to keep (install-baseline.ts). */
+export async function lockfileRuleApplies(rootPath: string): Promise<boolean> {
+  return Object.values((await readInstallRecord(rootPath))?.repositories ?? {}).some((repository) => repository.summary.noLockfile);
 }

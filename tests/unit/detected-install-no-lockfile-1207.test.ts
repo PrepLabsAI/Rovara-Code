@@ -33,9 +33,10 @@ describe("the install line of a repository with no lockfile does not write one",
   it("the outcome carries what setup left, shows at most five names then a count, and an unreadable value is dropped, never an unreadable outcome", () => {
     const row = { repo: "orders", created: ["a.lock", "b.lock", "c.lock", "d.lock", "e.lock"], createdCount: 8, rewritten: 2, removed: 0, overflow: 3 };
     const lines = setupLeftOutLines([row]).join("\n");
-    expect(lines).toContain("Setup in orders created a.lock, b.lock, c.lock, d.lock, e.lock and 3 more. They are left out of this change unless the change edits them, and checks ran with them present.");
+    expect(lines).toContain("Setup in orders created a.lock, b.lock, c.lock, d.lock, e.lock and 3 more. A lockfile among them is left out of this change unless the task asks for it, even if the change edits it, and any other file is left out unless the change edits it, and checks ran with them present.");
     expect(lines).toContain("Setup changed 2 tracked files in orders; this pull request keeps the repository's own versions unless the change edits them.");
     expect(lines).toContain("3 of them may be in this pull request");
+    expect(setupLeftOutLines([{ repo: "orders", created: ["generated/client.ts"], createdCount: 1, rewritten: 0, removed: 0 }]).join(" ")).toContain("It is left out of this change unless the change edits it");
     expect(SetupOutcomeSchema.parse({ setup: "ok", installLeftOut: [row] }).installLeftOut).toHaveLength(1);
     expect(SetupOutcomeSchema.parse({ setup: "ok", installLeftOut: [{ repo: "bad name\nwith newline" }] }).installLeftOut).toBeUndefined();
   });

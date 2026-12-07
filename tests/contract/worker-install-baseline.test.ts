@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { repositoriesNeedingPullRequest, type ProjectDefinition } from "@agentx/contracts";
 import { commitCandidateWorktree, readCandidateRepositories, candidateUnchangedSinceBase } from "../../packages/worker/src/verification/candidate.js";
 import { INSTALL_BASELINE_FILE } from "../../packages/worker/src/install-baseline.js";
-import { captureChangedFiles, claimInstallFiles, installLeftOutPrompt, installOnlyPathsOf, leftOutOutcomeOf, recordInstallBaseline, setupFilesKeptOf, statusWithoutInstallOnly } from "../../packages/worker/src/install-baseline-record.js";
+import { captureChangedFiles, claimInstallFiles, installLeftOutPrompt, loadOrCaptureBefore, installOnlyPathsOf, leftOutOutcomeOf, recordInstallBaseline, setupFilesKeptOf, statusWithoutInstallOnly } from "../../packages/worker/src/install-baseline-record.js";
 import { setupOutcomePullRequestLine } from "@agentx/contracts";
 import { publishWorkspaceDiff } from "../../packages/worker/src/artifacts.js";
 import { prepareWorkspace, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
@@ -268,9 +268,10 @@ describe("what the install left is not the task's change", () => {
     expect(prompt).toContain("repo/orders: setup created package-lock.json, changed 1 tracked file");
     expect(prompt).toContain("Setup file kept: <repository path>/<file> :: <why>");
     expect(prompt).toContain("A lockfile that a repository does not already have");
+    expect(prompt).toContain("add a claim");
     const rows = leftOutOutcomeOf([{ name: "orders", path: "repo/orders" }], left);
     const line = setupOutcomePullRequestLine({ setup: "ok", installLeftOut: rows, lockfileRule: true });
-    expect(line).toContain("Setup in orders created package-lock.json. It is left out of this change unless the change edits it, and checks ran with it present.");
+    expect(line).toContain("Setup in orders created package-lock.json. It is left out of this change unless the task asks for it, even if the change edits it, and checks ran with it present.");
     expect(line).toContain("A lockfile a repository does not already have, in any folder, is left out of this change unless the task asks for it.");
     expect(line).toContain("Setup changed 1 tracked file in orders; this pull request keeps the repository's own version unless the change edits it.");
     expect(setupOutcomePullRequestLine({ setup: "ok" })).toBeUndefined();
@@ -306,5 +307,40 @@ describe("what the install left is not the task's change", () => {
     expect(setupOutcomePullRequestLine(manifest.setupOutcome)).toContain("A lockfile a repository does not already have, in any folder, is left out of this change unless the task asks for it.");
     const kept = JSON.parse(await readFile(join(root, ".agentx/install-before.json"), "utf8")) as { changed: Record<string, unknown> };
     expect(Object.keys(kept.changed)).toEqual(["repo/orders"]);
+  });
+
+  it("a bare claim reaches an unchanged repository only in a workspace of one repository", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "orders", { "package.json": "{}\n" });
+    await recordInstallBaseline(root, ["repo/orders"]);
+    await writeFile(join(repo.directory, "package-lock.json"), LOCK_WITH_DEPENDENCY);
+    // One repository: the lockfile the task made there is claimed even though nothing else changed.
+    expect(await claimInstallFiles(root, ["package-lock.json"])).toEqual(["repo/orders/package-lock.json"]);
+  });
+
+  it("the state kept from before the install is read like the record: a link, a bad shape or a bad fingerprint is not trusted", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "orders", { "package.json": "{}\n" });
+    await mkdir(join(root, ".agentx"), { recursive: true });
+    await writeFile(join(root, ".agentx/real-before.json"), JSON.stringify({ schemaVersion: 1, changed: { "repo/orders": { "package-lock.json": `100644 ${"a".repeat(40)}` } } }));
+    await symlink("real-before.json", join(root, ".agentx/install-before.json"));
+    // A link is not followed: the state is captured afresh (nothing differs now).
+    expect((await loadOrCaptureBefore(root, ["repo/orders"])).get("repo/orders")?.size).toBe(0);
+    await rm(join(root, ".agentx/install-before.json"), { force: true });
+    await writeFile(join(root, ".agentx/install-before.json"), JSON.stringify({ schemaVersion: 1, changed: { "repo/orders": { "package-lock.json": "not a fingerprint", "../escape": `100644 ${"b".repeat(40)}`, "ok.txt": `100644 ${"c".repeat(40)}` } } }));
+    expect([...(await loadOrCaptureBefore(root, ["repo/orders"])).get("repo/orders")!.keys()]).toEqual(["ok.txt"]);
+    expect(repo.directory).toContain("orders");
+  });
+
+  it("the lockfile rule is stated only when some repository has no lockfile of its own", async () => {
+    const withLock = await workspace();
+    await repository(withLock, "orders", { "package.json": "{}\n", "package-lock.json": LOCK_V3 });
+    await recordInstallBaseline(withLock, ["repo/orders"]);
+    const record = JSON.parse(await readFile(join(withLock, INSTALL_BASELINE_FILE), "utf8")) as { repositories: Record<string, { summary: { noLockfile: boolean } }> };
+    expect(record.repositories["repo/orders"]!.summary.noLockfile).toBe(false);
+    const without = await workspace();
+    await repository(without, "orders", { "package.json": "{}\n" });
+    await recordInstallBaseline(without, ["repo/orders"]);
+    expect((JSON.parse(await readFile(join(without, INSTALL_BASELINE_FILE), "utf8")) as typeof record).repositories["repo/orders"]!.summary.noLockfile).toBe(true);
   });
 });
