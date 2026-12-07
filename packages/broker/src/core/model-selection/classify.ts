@@ -1,8 +1,8 @@
 // The single model-safety classifier; process/company/guardrail writers delegate here.
-import { EMPTY_RECIPE, ResolvedRecipeSchema, canonicalModelName, gateRatingFor, modelCompany, strengthOrderFor, type ModelIdentifier, type ResolvedRecipe, type ResolvedStep, type StageId, type CompanyStageModelOverrideSchema } from "@agentx/contracts";
+import { EMPTY_RECIPE, ResolvedRecipeSchema, canonicalModelName, modelCompany, strengthOrderFor, type ModelIdentifier, type ResolvedRecipe, type ResolvedStep, type StageId, type CompanyStageModelOverrideSchema } from "@agentx/contracts";
 import type { z } from "zod";
 import { criticCapabilityTier } from "../second-review/model-ranking.js";
-import { ratingRank, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
+import { GATE_RATINGS, ratingRank, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
 type CompanyOverrides = Partial<Record<StageId, z.infer<typeof CompanyStageModelOverrideSchema>>>;
 /** The two company rules about models the classifier reads (the hosted product's guardrails carry more; Code has none, so the rule is stated here by its shape). */
 type GuardrailModels = { forbiddenModels: readonly ModelIdentifier[]; requireCrossCompanyReview: boolean };
@@ -52,9 +52,6 @@ function independent(recipe: ResolvedRecipe, step: ResolvedStep): boolean {
   const theirs = referencesFor(recipe, step).map(primaryOf).filter((model): model is ModelIdentifier => model !== undefined);
   return theirs.length > 0 && theirs.every((model) => !sameModel(own, model));
 }
-
-/** The ratings the review gate reads (contracts rating-book.ts: what the gateway sent, else the stop-gap rows Code ships), the reader when the host hands none: less-safe is judged from the gate's own source. */
-const GATE_RATINGS: ModelRatingsReader = { ratingFor: (model, job) => gateRatingFor(model, job) };
 
 /**
  * Whether `next` is a weaker checker than `prior` for `job`, from the same source as the gate, never "not weaker" for want of facts:

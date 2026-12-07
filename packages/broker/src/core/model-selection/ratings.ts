@@ -1,8 +1,8 @@
 // What a model is rated for as a checker (design 2.2), read through ONE port, so the rule that compares models never reads a model's name for it.
 //
-// The data is the rating the gateway sent with its offered list, or Code's stop-gap rows where it sent none (`packages/contracts/src/rating-book.ts`, read through `gateRatingFor`). Until the host hands `gateRatingFor` to the service
-// as `ratings`, an install without a reader has NO rating data here (`ratingFor` answers undefined), and `classify.ts` compares by the gateway's strength order (`strengthOrderFor`) instead.
-import type { ModelIdentifier } from "@agentx/contracts";
+// The data is the rating the gateway sent with its offered list, or Code's stop-gap rows where it sent none (`packages/contracts/src/rating-book.ts`, read through `gateRatingFor`): GATE_RATINGS, the one reader every host
+// hands the model-selection service (it is a required dependency; there is no "no ratings" reader in the product), so the accept, the change's words and the less-safe check read the same ratings the review gate does.
+import { gateRatingFor, type ModelIdentifier } from "@agentx/contracts";
 
 export type CheckingJob = "plan_check" | "code_review" | "security_review";
 /** `full`: may block. `notes only`: runs, but its findings are notes. `unrated`: nobody has rated it for this job (treated as notes only). */
@@ -13,8 +13,8 @@ export interface ModelRatingsReader {
   ratingFor(model: ModelIdentifier, job: CheckingJob): CheckerRating | undefined;
 }
 
-/** The reader of an install with no rating data. */
-export const NO_RATINGS: ModelRatingsReader = { ratingFor: () => undefined };
+/** The ratings the review gate reads (the gateway's, else the stop-gap rows Code ships; a model in neither is unrated). The reader every host gives the model-selection service. */
+export const GATE_RATINGS: ModelRatingsReader = { ratingFor: (model, job) => gateRatingFor(model, job) };
 
 const RANK: Record<CheckerRating, number> = { full: 0, "notes only": 1, unrated: 2 };
 /** 0 is the strongest; a model not rated at all is last. */

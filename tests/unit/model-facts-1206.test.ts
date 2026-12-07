@@ -26,6 +26,8 @@ import { StoreRatingsWriter } from "../../scripts/gating-test/store-writer.js";
 import type { GatingRating } from "../../packages/worker/src/verification/gating-test/index.js";
 import { classifyStageChoiceChange } from "../../packages/broker/src/core/model-selection/classify.js";
 import { randomUUID, sign } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { claims, jwk, keys, kid, now } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
@@ -410,5 +412,25 @@ describe("the gating test writes through the store's writer", () => {
     await writer.write([rating()]);
     await r.remover.removeRating({ model: "claude-opus-5-5", job: "code_review", reason: "r", actor: ACTOR });
     expect((await writer.latest("claude-opus-5-5")).map((x) => x.job)).toEqual([]);
+  });
+});
+
+describe("every host gives the model-selection service the gate's ratings (never a reader with no data)", () => {
+  it("each createModelSelection in the product passes GATE_RATINGS, and no product reader answers 'no rating data' for every model", () => {
+    const files = execFileSync("git", ["ls-files", "packages/*/src/**/*.ts", "packages/*/src/*.ts"], { encoding: "utf8" }).split("\n").filter((file) => file.endsWith(".ts") && !file.endsWith(".d.ts"));
+    let calls = 0;
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      expect(text, file).not.toMatch(/ratingFor:\s*\(\)\s*=>\s*undefined/u);
+      for (const match of text.matchAll(/createModelSelection\(\{/gu)) {
+        if (file.endsWith("core/model-selection/service.ts")) continue;
+        calls++;
+        // The call's own argument object, up to its closing "})" at depth zero.
+        let depth = 0, end = match.index + "createModelSelection(".length;
+        for (; end < text.length; end++) { const c = text[end]; if (c === "{") depth++; else if (c === "}" && --depth === 0) break; }
+        expect(text.slice(match.index, end), `${file}: ratings`).toMatch(/ratings:\s*GATE_RATINGS/u);
+      }
+    }
+    expect(calls).toBeGreaterThanOrEqual(3);
   });
 });

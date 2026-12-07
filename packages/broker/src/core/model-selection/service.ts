@@ -20,7 +20,7 @@ import { migrateRecord, type MigrationFacts } from "./migration.js";
 import { DEFAULT_PIN_SOURCE, PolicyUnreadable, pinsToOverrides, policyWrite, readModelSelectionPolicy, type ModelSelectionPolicy, type StepOverrides } from "./policy-store.js";
 import { newAccepts, viewJson } from "./policy-audit.js";
 import { describeChanges, ruleLessSafe, sameChoice, type RecordView } from "./policy-words.js";
-import { NO_RATINGS, belowTheBar, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
+import { belowTheBar, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
 import { STAGE_POOL_MAX, poolKey, reviewDefaultExtras } from "./review-default-pool.js";
 import { resolveStageModel, type StageDecisionReason, type StageModelInput, type VerifiedStageCandidate } from "./resolver.js";
 import type { UsableModels } from "./usable-models.js";
@@ -55,8 +55,8 @@ export interface ModelSelectionDependencies {
   usable: UsableModels;
   /** The host's rule for a checking step nobody pinned: `install-model` for a laptop (Code's own default), `different-company` for a host whose rule that is. */
   defaultReviewDefault?: ReviewDefault;
-  /** What the models are rated for as checkers. Absent: this install has no rating data, and the older comparison by a model's name stands (`ratings.ts`). */
-  ratings?: ModelRatingsReader;
+  /** What the models are rated for as checkers. Required: every host gives GATE_RATINGS (`ratings.ts`, the review gate's own ratings), so the accept, the words and the less-safe check never run without them. */
+  ratings: ModelRatingsReader;
   /** Whether a run limit is held on the model proxy (a model with no price then cannot be used). Read at each choice. */
   capApplies(): boolean;
   now(): number;
@@ -293,7 +293,7 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     return { version: 1, revision: ctx.policy.revision, reviewDefault: ctx.reviewDefault, runLimit: { enforced: ctx.capApplies }, install: ctx.install ?? null, steps, models };
   }
 
-  const ratings = deps.ratings ?? NO_RATINGS;
+  const ratings = deps.ratings;
   const refuse = (code: ChangeFailure, words: string): ChangeRefused => ({ ok: false, code, words });
   const STALE = "The model setting changed since this page was drawn. Reload it and try again.";
   const makerAllowed = (rules: ModelRules, model: ModelIdentifier): boolean => rules.makersAllowed === "all" || rules.makersAllowed.includes(modelCompany(model));
