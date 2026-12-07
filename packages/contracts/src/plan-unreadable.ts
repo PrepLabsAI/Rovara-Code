@@ -17,6 +17,24 @@ export const PLAN_UNREADABLE_SENTENCES: Readonly<Record<PlanUnreadableCategory, 
   "other": "its answer did not match the required format",
 };
 
+/** The category a task's stored unreadable-plan record names: its own when it is one this release knows, else worked out from the stored problems. */
+export function storedPlanUnreadableCategory(stored: { category?: string | undefined; errors?: readonly string[] | undefined }): PlanUnreadableCategory {
+  const known = (PLAN_UNREADABLE_CATEGORIES as readonly string[]).includes(stored.category ?? "") ? stored.category as PlanUnreadableCategory : undefined;
+  return known ?? planUnreadableCategory(stored.errors ?? []);
+}
+
+/**
+ * The one sentence that says why a plan could not be used, in fixed words: what Slack, Linear and the web card all say first (the stop record's `reason` is this sentence). `name` is the document ("plan", "coding plan"); with no category
+ * the sentence says only that it could not be read. `autoRetried`: Rovara already asked once more by itself and got the same problem.
+ */
+export function planUnreadableWords(input: { name: string; category?: PlanUnreadableCategory | undefined; autoRetried?: boolean | undefined }): string {
+  const again = input.autoRetried === true ? " It tried once more by itself and got the same problem." : "";
+  return input.category === undefined ? `Rovara couldn't read the ${input.name} it wrote.${again}` : `Rovara couldn't read the ${input.name} it wrote: ${PLAN_UNREADABLE_SENTENCES[input.category]}.${again}`;
+}
+
+/** What a person can do about an unreadable plan, after the sentence above. */
+export const PLAN_UNREADABLE_NEXT = "Choose Retry planning (it gets the problems found), or Close.";
+
 /**
  * The category of an unreadable plan, from the fixed field words the validator puts at the start of each problem (its
  * `<subject>: <field> <problem>` form) and from the broker's own fixed sentences (too long, version not offered, ordered work, the task graph's checks), never from the model's own text. Several categories: the most telling one wins.
@@ -96,6 +114,7 @@ export const PLAN_REPAIR_CHECKS_EXAMPLE = {
   checks: [
     { label: "README has the new line", kind: "file-contains", cwd: "repo", path: "README.md", text: "<the exact new line>", proves: ["1"], expectOnBase: "fail" },
     { label: "Line is exactly in README", cwd: "repo", executable: "grep", args: ["-qxF", "<the exact new line>", "README.md"], proves: ["1"], expectOnBase: "fail" },
+    { label: "The new test passes", cwd: "repo", executable: "npm", args: ["test", "--", "<the test file you add or update>"], proves: ["1"], expectOnBase: "fail" },
   ],
   none_reason: null,
 } as const;
@@ -113,7 +132,7 @@ const fenced = (value: unknown): string => `\`\`\`json\n${JSON.stringify(value, 
 
 const REPAIR_PARTS: Partial<Record<PlanUnreadableCategory, string>> = {
   "claims-shape": `The part to fix is the claims or decisions: \`why\` (1 to 10 entries, each text and author), \`claims\` (ranked; ids 1, 1.1, 1.1.1; text up to 300 characters), \`notChanging\` and \`risks\` (1 to 10 strings each, ["None"] when empty), and \`decisions\` (up to 20; each with id, claimId of a claim that exists, question, 2 to 4 options of id, label and consequence, and recommended: the id of exactly one option). A minimal valid example of these members:\n${fenced(PLAN_REPAIR_CLAIMS_EXAMPLE)}`,
-  "checks-shape": `The part to fix is the \`checks\` member: each check has a label, a cwd (a repository path), either \`kind\` ("file-contains" or "file-not-contains") with path and text, or an executable (one program name, no spaces) with args (a whole script is ONE argument), and proves (claim IDs of this plan). A minimal valid example of this member:\n${fenced(PLAN_REPAIR_CHECKS_EXAMPLE)}`,
+  "checks-shape": `The part to fix is the \`checks\` member: each check has a label, a cwd (a repository path), either \`kind\` ("file-contains" or "file-not-contains") with path and text, or an executable (one program name, no spaces) with args (a whole script is ONE argument), and proves (claim IDs of this plan). A check that reads a file proves only text (a document, a comment, a constant, a Not changing line); a claim about what code does is proved by a check that runs the change's own test, as in the third check below. A minimal valid example of this member:\n${fenced(PLAN_REPAIR_CHECKS_EXAMPLE)}`,
   "e2e-shape": `The part to fix is the browser and API checks (the \`e2e\` member). When the task has nothing to run in a browser or against an API, leave \`e2e\` out of the plan completely; never write an empty or partial one. When it has, \`e2e\` needs exactly these members: schemaVersion, requestedTargetIds, accountContextRefs, scenarios and semanticExportDeltas, and each scenario has a scenarioId, requirementId, requestedTargetIds, required, accountProfileId, minimumEvidence, requiredRealComponentIds, steps and assertions. A minimal valid example:\n${fenced(PLAN_REPAIR_E2E_EXAMPLE)}`,
   "wrong-e2e-version": "The part to fix is the `e2e` member: this planning step does not offer the format version you used. Use schemaVersion 1 (the portable intent), or leave `e2e` out of the plan.",
   "work-breakdown": "The part to fix is the `workBreakdown` member. Leave it out unless the request needs several ordered coding pieces; when it does, follow the exact shape given above.",

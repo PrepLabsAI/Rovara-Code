@@ -38,6 +38,8 @@ export interface WorkflowDecisionDetails {
   answers?: ReadonlyArray<{ decisionId: string; optionId: string; opened: boolean }>;
   includedCommentIds?: readonly string[];
   selectedOptionalCheckIds?: readonly string[];
+  /** D3: the plan check's doubted checks the person trusts (they then count as proof); the engine refuses any other id. */
+  trustedCheckIds?: readonly string[];
   workBreakdownDigest?: string;
   closeAsAnswered?: true;
   /** `PAGE` when the surface is a review page that sent the owner's answer to every decision; it is recorded with the decision. */
@@ -57,6 +59,7 @@ export interface WorkflowDecisionDetails {
 function refuseUnacceptedLeftOut(outcome: string, details: WorkflowDecisionDetails): void {
   if (outcome === "approve" && (details.notInPlan?.length ?? 0) > 0 && details.acknowledgedNotInPlan !== true) throw new SubjectRefusal("invalid_outcome", NOT_IN_PLAN_REFUSAL);
 }
+const trustedChecksField = (details: WorkflowDecisionDetails): Pick<WorkflowDecisionDetails, "trustedCheckIds"> => ({ ...(details.trustedCheckIds?.length ? { trustedCheckIds: details.trustedCheckIds } : {}) });
 const acceptanceOf = (details: WorkflowDecisionDetails): Pick<WorkflowDecisionDetails, "acknowledgedNotInPlan"> => (details.acknowledgedNotInPlan === undefined ? {} : { acknowledgedNotInPlan: details.acknowledgedNotInPlan });
 
 export interface WorkflowSubjectOptions {
@@ -248,6 +251,7 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
         reason: attempt.reason ?? (decision === "APPROVE" ? "Approved." : decision === "REJECT" ? "Rejected." : "Changes requested."),
         ...(details.answers === undefined ? {} : { answers: details.answers }), ...(details.includedCommentIds === undefined ? {} : { includedCommentIds: details.includedCommentIds }),
         ...(details.selectedOptionalCheckIds === undefined ? {} : { selectedOptionalCheckIds: details.selectedOptionalCheckIds }),
+        ...trustedChecksField(details),
         ...(workBreakdownDigest === undefined ? {} : { workBreakdownDigest }),
         ...(details.closeAsAnswered === undefined ? {} : { closeAsAnswered: details.closeAsAnswered }),
         ...(details.acknowledgedRunLimitUsd === undefined ? {} : { acknowledgedRunLimitUsd: details.acknowledgedRunLimitUsd }),

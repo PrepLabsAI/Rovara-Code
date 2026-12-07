@@ -80,6 +80,7 @@ export function understandAnswerSpec(): AnswerChannelSpec {
 
 const PLAIN_ID = /^[A-Za-z0-9._-]{1,32}$/u;
 const PLAIN_CLAIM_ID = /^[1-9][0-9]{0,2}(\.[1-9][0-9]{0,2}){0,2}$/u;
+const PLAIN_CHECK_ID = /^[a-z][a-z0-9_-]{0,63}$/u;
 
 /** The plan check's answer: a verdict and points, in the fields `readPlanCritique` takes. It reaches the step as the same `rovara-plan-critique` block, which is what the broker reads from the saved answer. */
 export function planCritiqueAnswerSpec(): AnswerChannelSpec {
@@ -92,6 +93,8 @@ export function planCritiqueAnswerSpec(): AnswerChannelSpec {
       severity: z.enum(["blocking", "note"]),
       text: z.string().trim().min(1).max(PLAN_CRITIQUE_POINT_MAX_CHARS),
       claimId: z.string().regex(PLAIN_CLAIM_ID).optional(),
+      // The proposed check the point is about, by its id in the plan (`proposed-2`): a blocking point that names one flags that check, which still runs but does not count as proof unless a person trusts it.
+      checkId: z.string().regex(PLAIN_CHECK_ID).optional(),
     }).strict()).max(PLAN_CRITIC_POINTS_MAX * 2),
   }).strict();
   return {

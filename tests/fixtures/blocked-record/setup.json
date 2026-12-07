@@ -1,0 +1,13 @@
+{
+  "kind": "setup",
+  "reason": "Missing project secret E2E_DUMMY_API_TOKEN",
+  "next": "Add it as a project secret, then retry this step.",
+  "actions": [
+    "secret.add",
+    "step.retry"
+  ],
+  "primary": "secret.add",
+  "missingSecrets": [
+    "E2E_DUMMY_API_TOKEN"
+  ]
+}

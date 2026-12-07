@@ -248,8 +248,16 @@ describe("the headline says whose checks passed, and the Check says it is still 
   it("the description's heading is never a bare 'Checks passed'", () => {
     const body = bodyOf(workflowWith(QUICK_CHECKS), QUICK_PLAN, readme);
     const heading = body.split("\n").find((line) => line.startsWith("## "))!;
-    expect(heading).toMatch(/^## Rovara's checks passed · /u);
+    // 2.9: a document proven by reading says so; it never says "checks passed" beside nothing that ran.
+    expect(heading).toMatch(/^## 1 of 1 requirements proven by reading the changed file\. · /u);
     expect(body).not.toMatch(/^## Checks passed/mu);
+  });
+
+  it("never says 'No tests ran' when a check ran the project's code beside the ones that read files (review of #1939)", () => {
+    const body = bodyOf(workflowWith(FULL_CHECKS), FULL_PLAN, readme);
+    const heading = body.split("\n").find((line) => line.startsWith("## "))!;
+    expect(heading).not.toMatch(/No tests ran/u);
+    expect(heading).not.toMatch(/proven by reading the changed/u);
   });
 
   it("the in-progress Check says the result is not final above the verdict; the finished Check does not", () => {

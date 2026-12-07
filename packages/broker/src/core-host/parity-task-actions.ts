@@ -8,11 +8,11 @@ import { startPublication } from "../core/build-step/publish.js";
 import { startChecksRerun, startImplementation, uuidFrom } from "../core/build-step/start.js";
 import { baseOf, type TaskRecord } from "../core/task-flow/records.js";
 import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
-import { CLOSED_TASK, WAITING_FOR_SPEND, admitRound, loadTaskAsOwner, parseBody, requireMayStartWork, waitingForSpend, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
+import { CLOSED_TASK, admitRound, loadTaskAsOwner, parseBody, requireMayStartWork, waitingForSpend, waitingForSpendWords, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { acceptStepWithNotes, readWorkspace } from "../core/task-flow/stage-machine.js";
 import { workspaceOperations } from "../core/task-flow/reads.js";
 import { iso } from "../core/task-flow/support.js";
-import { retryBlockedStep, NOTHING_TO_RETRY_STEP } from "../core/task-flow/retry.js";
+import { retryBlockedStep, NOTHING_TO_RETRY_STEP, STEP_ALREADY_RUNNING, retryActivityLine } from "../core/task-flow/retry.js";
 
 /** Keep the live People fence in the core step's own transaction, including a blocked planning retry. */
 export function fencedFlow(deps: TaskFlowDeps, fence: readonly TransactItem[]): TaskFlowDeps {
@@ -64,7 +64,7 @@ export async function runParityTaskAction(deps: TaskFlowDeps, options: TaskActio
   if (workflow === undefined) throw agentXError("NOT_FOUND", "this task does not have a workflow record");
   if (action !== "workflow/publish-retry" && await replayedStep(deps, task, request.requestId, action)) return;
   if (action === "workflow/publish-retry" && await publishRetryReplayed(deps, task, request.expectedRevision)) return;
-  if (waitingForSpend(workflow)) throw agentXError("CONFIG_INVALID", WAITING_FOR_SPEND);
+  if (waitingForSpend(workflow)) throw agentXError("CONFIG_INVALID", waitingForSpendWords(workflow));
   const flow = fencedFlow(deps, acting.items ?? []);
   if (action === "workflow/publish-retry") {
     await publishRetry(flow, task, request.expectedRevision, caller.principal.personId);
@@ -92,7 +92,10 @@ async function publishRetry(deps: TaskFlowDeps, task: TaskRecord, expectedRevisi
 
 async function retryStep(deps: TaskFlowDeps, options: TaskActionsOptions, caller: TaskCaller, task: TaskRecord, request: ContinueDeveloperTaskRequest, actorId: string): Promise<void> {
   const workflow = task.workflow!;
-  if (workflow.state !== "BLOCKED" && !verificationRetryOffered(workflow)) throw agentXError("CONFIG_INVALID", NOTHING_TO_RETRY_STEP);
+  // A press on a step that is already going again (the same person pressing twice, or a teammate): said as that, not as "nothing to retry".
+  if (workflow.state !== "BLOCKED" && !verificationRetryOffered(workflow)) throw agentXError("CONFIG_INVALID", workflow.state === "RUNNING" || workflow.state === "READY" ? STEP_ALREADY_RUNNING : NOTHING_TO_RETRY_STEP);
+  // The activity line this press writes with the step it starts: who asked, and which step (the owner's name is the one the caller is known by).
+  const asked = retryActivityLine(caller.principal.displayName, workflow.stage);
   if (request.expectedRevision !== undefined && request.expectedRevision !== workflow.revision) stale("this retry is out of date; refresh the task and try again");
   if (verificationRetryOffered(workflow)) {
     if (request.expectedRevision === undefined) throw agentXError("CONFIG_INVALID", "refresh the task and include its current revision before retrying verification");
@@ -104,10 +107,10 @@ async function retryStep(deps: TaskFlowDeps, options: TaskActionsOptions, caller
   await admitRound(deps, options, { task, caller, requestId: request.requestId });
   const row = { taskId: task.taskId, workflowRevision: workflow.revision, by: caller.principal.personId };
   if (workflow.stage === "IMPLEMENT") {
-    started(await startImplementation(deps, row, request), AFTER_START.coding);
+    started(await startImplementation(deps, { ...row, ...(asked === undefined ? {} : { firstEvent: asked }) }, request), AFTER_START.coding);
   } else if (workflow.stage === "PLAN") {
-    await retryPlanning(deps, task, request, caller.principal.personId);
-  } else await retryBlockedStep(deps, task.taskId, request.expectedRevision, undefined, caller.principal.personId);
+    await retryPlanning(deps, task, request, caller.principal.personId, asked);
+  } else await retryBlockedStep(deps, task.taskId, request.expectedRevision, undefined, caller.principal.personId, asked);
 }
 
 /**
@@ -133,7 +136,7 @@ async function replayedStep(deps: TaskFlowDeps, task: TaskRecord, requestId: str
   throw agentXError("IDEMPOTENCY_CONFLICT", "this request ID was already used for another action on this task");
 }
 
-async function retryPlanning(deps: TaskFlowDeps, task: TaskRecord, request: ContinueDeveloperTaskRequest, by: string): Promise<void> {
+async function retryPlanning(deps: TaskFlowDeps, task: TaskRecord, request: ContinueDeveloperTaskRequest, by: string, firstEvent?: string): Promise<void> {
   const workspace = await readWorkspace(deps, task.workspaceId);
   if (workspace === undefined) throw agentXError("WORKSPACE_NOT_READY", "The workspace is not ready yet. Try again in a moment.");
   const workflow = task.workflow!;
@@ -141,7 +144,7 @@ async function retryPlanning(deps: TaskFlowDeps, task: TaskRecord, request: Cont
   void _reason;
   // Retry planning reads the repositories' rule files at the task's base commit, as every other planning run does.
   const planBase = baseOf(task, workflow);
-  started((await acceptStepWithNotes(deps, { by, task, workspace, requestId: request.requestId, prompt: request.instructions, workflowMode: "PLAN", workflow: { current: workflow, next: { ...base, revision: workflow.revision + 1, state: "RUNNING", updatedAt: iso(deps) } }, payload: { planFormat: "structured", ...(workflow.reviewPhase === undefined ? {} : { workflowPhase: workflow.reviewPhase }), ...planBase }, requires: ["task.workflowMode", "task.structuredPlans", ...(planBase.workflowBase === undefined ? [] : ["task.workflowBase"])] })).result, AFTER_START.planning);
+  started((await acceptStepWithNotes(deps, { by, task, workspace, requestId: request.requestId, prompt: request.instructions, workflowMode: "PLAN", workflow: { current: workflow, next: { ...base, revision: workflow.revision + 1, state: "RUNNING", updatedAt: iso(deps) } }, payload: { planFormat: "structured", ...(workflow.reviewPhase === undefined ? {} : { workflowPhase: workflow.reviewPhase }), ...planBase }, ...(firstEvent === undefined ? {} : { firstEvent }), requires: ["task.workflowMode", "task.structuredPlans", ...(planBase.workflowBase === undefined ? [] : ["task.workflowBase"])] })).result, AFTER_START.planning);
 }
 
 function checkSelection(workflow: WorkflowSnapshot, request: { selectedOptionalCheckIds?: string[] | undefined; selectedProposedCheckIds?: string[] | undefined }): { policy: NonNullable<WorkflowSnapshot["checkPolicy"]> } {

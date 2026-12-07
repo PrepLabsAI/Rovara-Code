@@ -47,8 +47,7 @@ import { engineProjectRole, grantMay, roleMay, taskMay } from "../developer/role
 import { developerIdOf } from "../core/sessions/create.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
 import { waitsForKeepGoing } from "../core/task-flow/keep-going.js";
-import { beyondStandingOf, keepGoingCardActs, keepGoingCardItem, needsAdminOf, type BeyondTask } from "./keep-going-card.js";
-import { dropKeepGoingAdmin, keepGoingAdminTaskIds } from "../core/task-flow/keep-going-admin.js";
+import { keepGoingCardActs, keepGoingCardItem, needsAdminOf } from "./keep-going-card.js";
 import { listTasks, readTask } from "../core/task-flow/reads.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
@@ -109,8 +108,8 @@ async function planProblemsOf(blobs: Parameters<typeof textReaderOf>[0], artifac
 }
 
 /** The plan check's open points for the plan's card (`core/decisions/plan-points.ts`); nothing when it left none. */
-function planPointsOfLoaded(workflow: Pick<WorkflowSnapshot, "critique">, loaded: Awaited<ReturnType<typeof loadWorkflowDocument>>): { planPoints?: PlanCheckPoint[] } {
-  const planPoints = planCheckPointsOf(workflow.critique, loaded?.format === "structured" ? loaded.plan : undefined);
+function planPointsOfLoaded(workflow: Pick<WorkflowSnapshot, "critique" | "checkPolicy">, loaded: Awaited<ReturnType<typeof loadWorkflowDocument>>): { planPoints?: PlanCheckPoint[] } {
+  const planPoints = planCheckPointsOf(workflow.critique, loaded?.format === "structured" ? loaded.plan : undefined, workflow.checkPolicy);
   return planPoints.length === 0 ? {} : { planPoints };
 }
 
@@ -378,20 +377,6 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     if (task === undefined || task.companyId !== companyId || !(await isOwner(principal, task))) return undefined;
     return (await liveGrant(people, personId, task.project)) === undefined ? undefined : task;
   };
-  /**
-   * The task, for a member who may answer its "Keep going?" past twice its ceiling without owning it (owner decision 2026-12-06): this company's, waiting on the card, and the person a company owner or admin or the project's
-   * administrator, each read live now (`beyondStandingOf`). Undefined for anyone else; whether the amount is past twice the ceiling is the answer's own check.
-   */
-  const beyondTask = async (principal: Principal, taskId: string | undefined): Promise<BeyondTask | undefined> => {
-    const personId = principal.personId;
-    const role = taskId === undefined ? undefined : await liveMemberRole(people, companyId, personId);
-    if (taskId === undefined || role === undefined) return undefined;
-    const task = await readTask(deps, taskId);
-    if (task === undefined || task.companyId !== companyId || !waitsForKeepGoing(task)) return undefined;
-    const beyond = beyondStandingOf(role, await liveGrant(people, personId, task.project), task.project);
-    return beyond === undefined ? undefined : { task, beyond };
-  };
-
   /** The card for one task, or undefined when it waits on nothing the person can see. A structured document that does not read back is not offered (the decision would refuse it too). */
   const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }, live: DeployedPeople = people): Promise<DecisionItem | undefined> => {
     const waiting = waitingDocument(task);
@@ -437,7 +422,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   };
 
   const sources: DecisionSources<DeployedDecisionCaller> = {
-    async list(caller, wantedLater) {
+    async list(caller, wantedLater, only) {
       const personId = personOfCaller(companyId, caller);
       // One listing's reads of the company's people: the person's membership once and their grant once per project, however many cards ask together (`requestPeople`).
       const live = requestPeople(people);
@@ -449,25 +434,15 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const granted = async (project: string): Promise<boolean> => (await liveGrant(live, personId, project)) !== undefined;
       const items: DecisionItem[] = [];
       const seen = new Set<string>();
-      /** The tasks pointed to for the company's admins (`keep-going-admin.ts`), as this listing read them. */
-      const pointed = new Set<string>();
-      /** The "Keep going?" card of a task the person does not own: drawn only when its amount is past twice the ceiling and the person may give it (a company owner or admin, or the project's administrator, read live). */
-      const adminKeepGoingCard = async (task: TaskRecord): Promise<DecisionItem | undefined> => {
-        const projectRole = await liveGrant(live, personId, task.project);
-        if (beyondStandingOf(viewer.role, projectRole, task.project) === undefined) return undefined;
-        const item = await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer), viewer.role, projectRole);
-        return item?.kind === "approve_spend" && item.keepGoing?.needsAdmin !== undefined ? item : undefined;
-      };
       /** One task's card, if the task waits on the person's decision now: this company's, waiting, with the grant, and the person an owner of it (read live). */
       const cardOf = async (taskId: string): Promise<DecisionItem | undefined> => {
         const task = await readTask(deps, taskId);
-        if (pointed.has(taskId) && (task === undefined || !waitsForKeepGoing(task))) await dropKeepGoingAdmin(deps, taskId);
         // A task that is neither blocked nor waiting on a document answers nothing for anyone, so it never pays the grant and owner checks (a People list's live proof of each person is several reads).
         if (task === undefined || task.companyId !== companyId || !mayDrawCard(task)) return undefined;
-        // Not the task's own person: only a "Keep going?" past twice the ceiling can be theirs, when they are an admin of it (read live).
-        if (!(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return waitsForKeepGoing(task) ? await adminKeepGoingCard(task) : undefined;
+        // Not the task's owner or a People co-owner (the plan's rule): no card (D4: nobody else answers "Keep going?", an admin included).
+        if (!(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return undefined;
         if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
-        if (waitsForKeepGoing(task)) return await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer), viewer.role, await liveGrant(live, personId, task.project));
+        if (waitsForKeepGoing(task)) return await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer));
         if (waitingDocument(task) === undefined) return undefined;
         return await itemOf(task, viewer, live);
       };
@@ -481,9 +456,11 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
           if (outcome.value !== undefined) items.push(outcome.value);
         },
       );
+      // A press on one task's card reads that task alone (the task's own card, judged like any other): no page of the person's tasks, no setup asks, no known failures. The route looks in the whole list when this finds nothing.
+      const oneTask = only !== undefined && TASK_ID.test(only.subjectId) ? only.subjectId : undefined;
       // What Get ready still needs from a person (a token, a secret, a version, a choice): the company's owners and admins, and each project's administrator, are shown the asks of their projects. It reads nothing the
       // cards read, so it runs beside them.
-      const setupAsks = setupAskItems({
+      const setupAsks: Promise<DecisionItem[]> = oneTask !== undefined ? Promise.resolve([]) : setupAskItems({
         store: deps.store, projects: deps.projects, log, wantedLater,
         mayAnswer: async (project) => roleMay(viewer.role, "project.environment.save")
           || roleMay(viewer.role, "project.environment.save", { name: project, role: await liveGrant(live, personId, project).catch(() => undefined) }),
@@ -491,6 +468,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       /** The ids not drawn yet, each marked drawn (a task listed twice is judged once). */
       const unseen = (ids: readonly string[]): string[] => ids.filter((id) => { if (seen.has(id)) return false; seen.add(id); return true; });
       const cards = async (): Promise<void> => {
+        if (oneTask !== undefined) { await drawCards(unseen([oneTask])); return; }
         let cursor: string | undefined;
         let read = 0;
         let calls = 0;
@@ -509,16 +487,13 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
           const ids = (Array.isArray(involved) ? involved : []).filter((id): id is string => typeof id === "string" && TASK_ID.test(id) && !seen.has(id)).slice(0, INVOLVED_TASKS_MAX);
           await drawCards(unseen(ids));
         }
-        // The tasks of the company whose "Keep going?" waits for an admin (`keep-going-admin.ts`): ids only, each judged like the rest (a pointer whose task no longer waits on the card is removed).
-        for (const id of await keepGoingAdminTaskIds(deps)) if (TASK_ID.test(id)) pointed.add(id);
-        await drawCards(unseen([...pointed]));
         // An older task past the bound is not shown here (it is still decided on its own page); the log says the listing was cut.
         if (cursor !== undefined) log({ event: "core_engine.decision_cards_cut", companyId, read });
       };
       // If the cards fail the setup asks are not waited for; their own failures are already answered inside (they list none and log).
       const [, asks] = await Promise.all([cards(), setupAsks]);
       items.push(...asks);
-      items.push(...await knownFailing.items(companyId, caller.principal));
+      if (oneTask === undefined) items.push(...await knownFailing.items(companyId, caller.principal));
       return items;
     },
     async locks() { return {}; },
@@ -603,7 +578,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     const result = await kfGate.decide({ companyId, kind: "known_failing", subjectId: input.item.subjectId, requestId: input.requestId, outcome, seen: binding, credentials: [credential], card: { cardId: input.card.id, contentVersion: input.item.contentVersion }, details: { webApp: true } });
     return result.status === "refused" ? { kind: "refused", reason: CARD_REFUSAL_OF_GATE[result.reason] } : { kind: "done" };
   };
-  const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: keepGoingCardActs({ deps, companyId, ownTask, beyondTask, personOf: (caller) => personOfCaller(companyId, caller), roleOf: (personId) => liveMemberRole(people, companyId, personId), projectRoleOf: (personId, project) => liveGrant(people, personId, project) }) });
+  const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: keepGoingCardActs({ deps, companyId, ownTask, personOf: (caller) => personOfCaller(companyId, caller) }) });
 
   return {
     decideWorkflow, sources, performer, store: documentDecisionStore({ store: deps.store, now: nowMs }), now: nowMs,

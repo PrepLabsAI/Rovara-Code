@@ -102,7 +102,8 @@ describe("what a check result says", () => {
     expect(already).toMatchObject({ status: "FAILED", alreadyFailing: true });
     expect(workflowCheckResultCleared(already!)).toBe(true);
     const [regression] = verificationResultsOf(selected, [entry({ before: "passed", class: "regression", output: "1 failed" })]);
-    expect(regression).toEqual({ checkId: "unit", status: "FAILED" });
+    // A failure of the change keeps the last lines of its output (2.4), so the coder it is sent back to is told what went wrong.
+    expect(regression).toMatchObject({ checkId: "unit", status: "FAILED" });
     expect(workflowCheckResultCleared(regression!)).toBe(false);
     const [unknownCause] = verificationResultsOf(selected, [entry({ output: "1 failed" })]);
     expect(workflowCheckResultCleared(unknownCause!)).toBe(false);
@@ -181,7 +182,7 @@ describe("a failure of the change is never cleared as could-not-run or already-f
   it("a command that failed with 127 or a missing-secret line, but PASSED on the unchanged code, is the change's own failure (it deleted the script, or broke the config)", () => {
     for (const output of ["bash: scripts/test.sh: command not found", "bash: line 1: vitest: command not found", "Error: API_KEY is not set"]) {
       const [result] = verificationResultsOf(selected, [entry({ before: "passed", class: "regression", exitCode: output.includes("API_KEY") ? 1 : 127, output })]);
-      expect(result).toEqual({ checkId: "unit", status: "FAILED" });
+      expect(result).toMatchObject({ checkId: "unit", status: "FAILED" });
       expect(workflowCheckResultCleared(result!)).toBe(false);
     }
     const [spawned] = verificationResultsOf(selected, [entry({ before: "passed", class: "regression", exitCode: null, output: "spawn bash ENOENT" })]);
@@ -204,7 +205,7 @@ describe("a failure of the change is never cleared as could-not-run or already-f
 
   it("a missing secret with no measured before stays a failure: the change may have made the secret needed (it removed a default)", () => {
     const [result] = verificationResultsOf(selected, [entry({ exitCode: 1, output: "Error: Project secret E2E_DUMMY_API_TOKEN is missing" })]);
-    expect(result).toEqual({ checkId: "unit", status: "FAILED" });
+    expect(result).toMatchObject({ checkId: "unit", status: "FAILED" });
     expect(workflowCheckResultCleared(result!)).toBe(false);
   });
 

@@ -428,7 +428,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
   const bind = (connection: Connection): void => { chargeSource = connection.chargeSource; boundKey = connection.boundKey; };
   let notSent: RouteRefusal | undefined;
   // DEC 240: set by admit when the company chose Rovara's AI; then the company's key is never read.
-  let rovara: { ai: RovaraAi; marker: string } | undefined;
+  let rovara: { ai: RovaraAi; marker: string; disabled?: ReadonlySet<string> | undefined } | undefined;
   // DEC 238: set by admit when the company chose its own Bedrock; then neither its key nor Rovara's account is used.
   let byo: { deps: ByoBedrock; row: Parameters<ByoBedrock["sessions"]["credentials"]>[0]; connection: Parameters<ByoBedrock["sessions"]["credentials"]>[1]; marker: string; transport: ProviderTransport; credentials?: AwsCredentials } | undefined;
   // DEC 254t (A2): set by admit when the company chose its own OpenAI or OpenRouter key; then only that provider's account is read.
@@ -530,7 +530,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       if (!serves(checkModel, claims, (m) => ai.models.has(m) && choice.rovaraDisabled?.has(m) !== true)) return soft(AGENT_MODEL_NOT_SERVED);
       // A per-call marker stands in for a key: the transport signs with the task role, and no key exists to leak.
       return { admit() {
-        rovara = { ai, marker: `rovara-ai-${randomUUID()}` };
+        rovara = { ai, marker: `rovara-ai-${randomUUID()}`, disabled: choice.rovaraDisabled };
         // Rovara has no company credential: pin the offered model configuration itself.
         chargeSource = rovaraChargeSource(ai, claims.cid);
       } };
@@ -644,7 +644,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         return invokeCall(checked, id);
       }
       if (rovara === undefined || !checked.ok) return checked;
-      return rovaraGuard(checked, rovara.ai);
+      return rovaraGuard(checked, rovara.ai, rovara.disabled);
     },
     // DEC 238: the company's own Bedrock is priced at the dearer of its Bedrock row and the Anthropic row of the model it stands for
     // (like Vertex's), so the cap never counts less than either list price.

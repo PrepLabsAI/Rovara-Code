@@ -52,7 +52,7 @@ export interface ProofEvidence {
   label: string;
   state: ProofEvidenceState;
   /** Present only for a passing check excluded from Proven by its dependency provenance. */
-  notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed";
+  notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed" | "doubted_by_plan_check";
   /**
    * A check that failed the same way on the unchanged code (`not_checked`, never `failed`): it gives no verdict on this change, so a requirement it covers is "not proven (already failing before this change)", not failed. Not part of the task page's
    * view (its `state` is `not_checked`).
@@ -62,6 +62,8 @@ export interface ProofEvidence {
 
 export interface ProofRow {
   claimId: string;
+  /** Every check of this row only reads files (nothing was run for it); the headline says so (2.9). */
+  readOnly?: true;
   /** G1204-100/109: present on a proven row proven by a file-reading check alone, for a change with no runtime behaviour (see `docsOnly`): `file_content`. Such a row has no test that fails on the original code; the section says so in fixed words. */
   basis?: "file_content" | "tests_ran";
   /** The claim's text, inert and cut to 300 characters. */
@@ -108,6 +110,8 @@ export interface ProofTableInput {
   changedDocuments?: readonly string[] | undefined;
   /** The plan's proposed checks the task's owner removed from the task (the checks it no longer runs): listed as removed, not as checks that could not run. */
   droppedCheckIds?: readonly string[] | undefined;
+  /** Proposed checks the plan check doubted that no person trusted (D3): they ran, and a passing one is shown as "ran and passed; the plan check doubted this check", never as proof. */
+  doubtedCheckIds?: readonly string[] | undefined;
   checkResults: readonly ProofCheckResult[];
   /** Dependencies actually used by these recorded check results, keyed by check id (not readiness index). Absent: legacy behaviour exactly. Dependency ids are never displayed. */
   checkDependencies?: ReadonlyMap<string, readonly { dependencyId: string; trust: EvidenceTrustClass; replies?: ReplyProvenance }[]> | undefined;
@@ -219,6 +223,8 @@ export const FILE_CONTENT_PROOF_EXPLANATION = "Requirements about the text of a 
 export const TESTS_RAN_PROOF_EXPLANATION = "Requirements proven by the project's tests are proven because the tests this change added or updated pass now and could not load or run on the original code (something they use was missing there); none was shown failing there on an assertion.";
 export const MOCK_PROOF_PREFIX = "with a Rovara-made mock; not Proven: ";
 export const MOCK_PROOF_EXPLANATION = "Checks passing with a Rovara-made mock are not Proven.";
+export const DOUBTED_PROOF_PREFIX = "ran and passed; the plan check doubted this check: ";
+export const DOUBTED_PROOF_EXPLANATION = "Checks the plan check doubted ran and passed, but are not Proven unless a person trusted them when approving the plan.";
 export const AGENT_REPLIES_UNCONFIRMED_EXPLANATION = "Checks passing on scripted replies written in this task are not Proven until the real model agrees: check them.";
 export const AGENT_REPLIES_DISAGREED_EXPLANATION = "Checks passing on scripted replies written in this task are not Proven: the real model did not agree.";
 const REPLY_WORDS = { confirmed: SCRIPTED_AI_PROOF_WORDS, unconfirmed: AGENT_REPLIES_UNCONFIRMED_WORDS, disagreed: AGENT_REPLIES_DISAGREED_WORDS } as const;
@@ -231,6 +237,7 @@ export function proofReasonLines(table: ProofTable): string[] {
     ...(table.rows.some((row) => row.basis === "file_content") ? [FILE_CONTENT_PROOF_EXPLANATION] : []),
     ...(table.rows.some((row) => row.basis === "tests_ran") ? [TESTS_RAN_PROOF_EXPLANATION] : []),
     ...(reasons.has("made_by_rovara") ? [MOCK_PROOF_EXPLANATION] : []),
+    ...(reasons.has("doubted_by_plan_check") ? [DOUBTED_PROOF_EXPLANATION] : []),
     ...(reasons.has("agent_replies_unconfirmed") ? [AGENT_REPLIES_UNCONFIRMED_EXPLANATION] : []),
     ...(reasons.has("agent_replies_disagreed") ? [AGENT_REPLIES_DISAGREED_EXPLANATION] : []),
   ];
@@ -247,6 +254,27 @@ function mappedReplyStatuses(proof: TestProof | undefined, provenance: ProofProv
     if (checkId !== undefined) mapped.set(checkId, value);
   }
   return mapped;
+}
+
+/** A passing check the plan check doubted that no person trusted (D3). */
+const isDoubtedPass = (state: ProofEvidenceState, doubted: ReadonlySet<string>, checkId: string): boolean => state === "passed" && doubted.has(checkId);
+
+/** Why a passing check is not Proven: a Rovara-made mock first, then the plan check's doubt, then the scripted replies. */
+function notProvenReasonOf(madeByRovara: boolean, doubtedPass: boolean, replyReason: ProofEvidence["notProvenReason"]): ProofEvidence["notProvenReason"] {
+  if (madeByRovara) return "made_by_rovara";
+  return doubtedPass ? "doubted_by_plan_check" : replyReason;
+}
+
+/** The words a check's evidence row carries: its label, with the reason it is not Proven in front when it is not. */
+function evidenceLabelOf(input: { madeByRovara: boolean; doubtedPass: boolean; replies: AgentRepliesStatus | undefined; label: string }): string {
+  if (input.madeByRovara) return inertEvidenceText(`${MOCK_PROOF_PREFIX}${input.label}`, LABEL_MAX);
+  if (input.doubtedPass) return inertEvidenceText(`${DOUBTED_PROOF_PREFIX}${input.label}`, LABEL_MAX);
+  return input.replies === undefined ? oneLine(input.label, LABEL_MAX) : inertEvidenceText(`${REPLY_WORDS[input.replies]}: ${input.label}`, LABEL_MAX);
+}
+
+/** A row whose every check only reads files: nothing was run for it (the headline then says no tests ran). */
+function readOnlyField(evidence: readonly unknown[], checksUsed: readonly string[], staticChecks: ReadonlySet<string>): { readOnly?: true } {
+  return evidence.length > 0 && evidence.length === checksUsed.length && checksUsed.every((checkId) => staticChecks.has(checkId)) ? { readOnly: true } : {};
 }
 
 function replyStatus(checkId: string, provenance: ProofProvenance, statuses: ReadonlyMap<string, AgentRepliesStatus>): AgentRepliesStatus | undefined {
@@ -481,7 +509,9 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   // without the host's list of changed documents none is (a check could be reading a file the change never touched).
   const readers = new Set(proposed.filter((check) => readsChangedDocument(check.command, input.changedDocuments ?? [])).map((check) => check.id));
   const contentOnly = input.docsOnly === true;
+  const staticChecks = new Set(proposed.filter((check) => isStaticReaderCommand(check.command)).map((check) => check.id));
   const dropped = new Set(input.droppedCheckIds);
+  const doubted = new Set(input.doubtedCheckIds ?? []);
   const rows: ProofRow[] = [];
   const notTested: NotTestedItem[] = [];
 
@@ -502,12 +532,13 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       const madeByRovara = state === "passed" && input.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true;
       const replies = state === "passed" && provesChange.has(checkId) ? replyStatus(checkId, input, replyStatuses) : undefined;
       const replyReason = replies === "unconfirmed" ? "agent_replies_unconfirmed" : replies === "disagreed" ? "agent_replies_disagreed" : undefined;
-      const reason = madeByRovara ? "made_by_rovara" : replyReason;
+      const doubtedPass = isDoubtedPass(state, doubted, checkId);
+      const reason = notProvenReasonOf(madeByRovara, doubtedPass, replyReason);
       const label = labelOfCheck.get(checkId) ?? checkId;
       if (suiteProvesClaim(suite, plan, checkId, claim, state === "passed" && reason === undefined, input, replyStatuses)) suiteProves = true;
       evidence.push({
         kind: "check",
-        label: madeByRovara ? inertEvidenceText(`${MOCK_PROOF_PREFIX}${label}`, LABEL_MAX) : replies === undefined ? oneLine(label, LABEL_MAX) : inertEvidenceText(`${REPLY_WORDS[replies]}: ${label}`, LABEL_MAX),
+        label: evidenceLabelOf({ madeByRovara, doubtedPass, replies, label }),
         state: state === "passed" && provesChange.has(checkId) && reason === undefined ? "proven" : state,
         ...(reason === undefined ? {} : { notProvenReason: reason }),
         ...(failedBeforeTheChange(resultOf.get(checkId)) ? { alreadyFailing: true as const } : {}),
@@ -531,7 +562,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const result: ProofResult = (base === "proven" || base === "passed") && (partChildren.length > 0 || linkedDidNotRun) ? "partly_tested" : base;
     const requirement = oneLine(claim.text, CLAIM_TEXT_MAX);
     const designSections = input.designLinks?.get(claim.id);
-    rows.push({ claimId: claim.id, ...basisOf(result, provenOnEvidence, has("proven"), suiteProves), requirement, evidence, result, ...(designSections === undefined || designSections.length === 0 ? {} : { designSections: [...designSections] }) });
+    rows.push({ claimId: claim.id, ...basisOf(result, provenOnEvidence, has("proven"), suiteProves), ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...(designSections === undefined || designSections.length === 0 ? {} : { designSections: [...designSections] }) });
     if (result === "not_tested") {
       notTested.push({
         kind: "claim", id: claim.id, text: requirement,

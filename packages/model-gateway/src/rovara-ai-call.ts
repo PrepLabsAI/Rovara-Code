@@ -47,10 +47,14 @@ export function invokeCall(checked: RouteCall, id: string): RouteCall {
   return { ...checked, model: id, bytes: Buffer.from(JSON.stringify(body)), headers: { "content-type": "application/json" }, path: bedrockInvokePath(id, checked.streaming) };
 }
 
-/** The checked call (model by its agent name) as Rovara's AI sends it: only an allow-listed model; Claude through InvokeModel, any other through Converse (DEC 243c). */
-export function rovaraGuard(checked: RouteCall, ai: Pick<RovaraAi, "models" | "maxOutputTokens">): RouteCall | GuardFailure {
+/**
+ * The checked call (model by its agent name) as Rovara's AI sends it: only an allow-listed model; Claude through InvokeModel, any other through Converse (DEC 243c).
+ * A model in `disabled` (GATEWAY_AGENT_MODELS_DISABLED) is held back and never called, whatever the signed token names and whether or not the company saved a fallback order (admission checks the token's
+ * models only then): refused here, before any hold or send, as the learning route refuses it. This holds back a model the account cannot call yet (Claude 5.5 models, GPT-6) at call time, not only in the list.
+ */
+export function rovaraGuard(checked: RouteCall, ai: Pick<RovaraAi, "models" | "maxOutputTokens">, disabled?: ReadonlySet<string>): RouteCall | GuardFailure {
   const id = ai.models.get(checked.model);
-  if (id === undefined) return ROVARA_AI_MODEL;
+  if (id === undefined || disabled?.has(checked.model) === true) return ROVARA_AI_MODEL;
   if (!BEDROCK_CLAUDE_ID.test(id)) {
     // DEC 243c: any other model through Converse, held to at most its own output limit.
     const limit = ai.maxOutputTokens?.(id);
