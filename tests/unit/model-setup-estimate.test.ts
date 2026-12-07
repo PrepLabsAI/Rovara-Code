@@ -49,9 +49,9 @@ describe("a pattern's price is the start estimate of a task under that setup", (
   });
 
   // The Start estimate of a project whose "test the tests" setting is Auto (the default) or Always puts that check's extra builder turn into the "up to" (`mutationCheck`, core-host/start-estimates.ts). The pattern price is meant to
-  // be that same figure, so a project on the default shows a pattern price that is LOWER than the Start estimate it is supposed to equal. `patternPrices` takes no `mutationCheck`; remove `.fails` when it does and the page reads the setting.
-  it.fails("BUG: with 'test the tests' on (the default) a pattern's up-to price equals the Quick start estimate's up-to, not less", async () => {
-    const prices = await patternPrices({ store }, { orgId, slots, identityOf });
+  // be that same figure, so a pattern price without it would be LOWER than the Start estimate it is supposed to equal. `patternPrices` takes the same setting.
+  it("with 'test the tests' on (the default) a pattern's up-to price equals the Quick start estimate's up-to, not less", async () => {
+    const prices = await patternPrices({ store }, { orgId, slots, identityOf, mutationCheck: true });
     for (const price of prices) {
       const quote = await startEstimates({ store }, { orgId, project: "web", request: { quoteVersion: 2, inputText: namingFiles(PATTERN_PRICE_FILES.standard) }, asOf, context: { ...context(price.pattern), mutationCheck: true } });
       expect(quote.options[0].range, price.pattern).toEqual(av({ lowMicros: price.standard.typicalMicros, highMicros: price.standard.upToMicros }));

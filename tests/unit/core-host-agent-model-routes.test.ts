@@ -316,3 +316,69 @@ describe("the company record: Preview and Save on the dev/company routes", () =>
     expect((await t.routes.route({ method: "GET", path: MODEL_POLICY_PATH, headers: {}, body: "" }, token))?.statusCode).toBe(403);
   });
 });
+
+// ---- The setup's proposal follows the company's "Use AI from" choice (owner decision 2026-12-07) ----
+// A list that carries prices (the gateway's own, with Rovara's AI's open-weight Converse models among the Claude and the OpenAI ones). The call mix prices a call at 54,000 x the input price when a model lists no cached price, so
+// prices of 64, 34, 17 and 0.95 dollars per million keep the doc's ratios exactly (Fable, Opus, Sonnet, Haiku).
+const priced = (model: string, call: number) => ({ model, price: { inputUsdPerMillion: call * 500, outputUsdPerMillion: call * 2_500 } });
+const LIST = [
+  priced("claude-fable-5-2", 0.128), priced("claude-opus-5-5", 0.068), priced("claude-sonnet-5-5", 0.034), priced("claude-haiku-5-5", 0.0019),
+  priced("gpt-6.2-astra", 0.128), priced("gpt-6.2-sol", 0.032), priced("gpt-6.1-terra", 0.016), priced("gpt-6-luna", 0.0018),
+  priced("openai.gpt-oss-20b-1:0", 0.004), priced("moonshotai.kimi-k2.5", 0.02), priced("zai.glm-5", 0.012), priced("mistral.devstral-2-123b", 0.01), priced("us.amazon.ergo-1-0-v1:0", 0.015),
+];
+const asList = (names: readonly string[]) => ({ version: 1, models: LIST.filter((entry) => names.includes(entry.model)) });
+const setupOf = (answer: { body: string } | undefined) => (JSON.parse(answer!.body) as { setup?: { pattern: string | null; slots?: { strong: { modelId: string }; fast: { modelId: string } }; proposal?: { slots: { strong: { modelId: string }; fast: { modelId: string } }; was?: { strong?: { modelId: string }; fast?: { modelId: string } } }; health?: { proposals: Array<{ slot: string; state: string; instead: { modelId: string }; replacement?: { modelId: string } }>; banner?: string } } }).setup;
+const stateSetupOf = (answer: { body: string } | undefined) => (JSON.parse(answer!.body) as { state: { setup?: ReturnType<typeof setupOf> } }).state.setup;
+const names = (slots: { strong: { modelId: string }; fast: { modelId: string } } | undefined) => slots === undefined ? undefined : [slots.strong.modelId, slots.fast.modelId];
+const sourcesDraft = (sources: "all" | string[], extra: Record<string, unknown> = {}, expectedRevision = 0) => ({ expectedRevision, rules: { ...DEFAULT_MODEL_RULES, sources }, pins: {}, ...extra });
+
+describe("the setup's proposal follows the company's 'Use AI from' choice", () => {
+  it("Rovara's AI with Claude reachable proposes Opus + Sonnet, and the open-weight models on the same list (gpt-oss, Kimi, GLM, Devstral, Ergo) are never the default Fast, however cheap", async () => {
+    const t = setup();
+    t.reader.answer({ version: 1, models: LIST.filter((entry) => !entry.model.startsWith("gpt-")) });
+    const read = stateSetupOf(await t.routes.route(get(), t.person(FAKE_COMPANY, "member")));
+    expect(names(read?.proposal?.slots)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+  });
+
+  it("a draft that changes 'Use AI from' returns a fresh proposal made from what that choice leaves on, beside the preview (additive; nothing else about the answer changes)", async () => {
+    const t = setup();
+    t.reader.answer({ version: 1, models: LIST });
+    const member = t.person(FAKE_COMPANY, "member");
+    const everything = await t.routes.route(previewAt(sourcesDraft("all")), member);
+    expect(names(setupOf(everything)?.proposal?.slots)).toEqual(["claude-opus-5-5", "gpt-6.1-terra"]);
+    const openai = await t.routes.route(previewAt(sourcesDraft(["openai_key"])), member);
+    expect(names(setupOf(openai)?.proposal?.slots)).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    const anthropic = await t.routes.route(previewAt(sourcesDraft(["anthropic_key"])), member);
+    expect(names(setupOf(anthropic)?.proposal?.slots)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+    // The old fields of the answer are still there.
+    expect(policyBody(openai)).toMatchObject({ preview: { revision: 0 }, lessSafe: expect.any(Array) });
+  });
+
+  it("a slot model the draft's source turns off is marked, the proposal replaces it and says 'Was X'; the same draft with the same source leaves the slots alone", async () => {
+    const t = setup();
+    t.reader.answer({ version: 1, models: LIST });
+    const owner = t.person(FAKE_COMPANY, "owner");
+    const slots = { strong: agentModelIdentity("claude-opus-5-5"), fast: agentModelIdentity("claude-sonnet-5-5") };
+    expect(policyBody(await t.routes.route(savePolicy(sourcesDraft("all", { setup: { pattern: "balanced", slots } })), owner)).ok).toBe(true);
+    const same = setupOf(await t.routes.route(previewAt(sourcesDraft("all", {}, 1)), owner));
+    expect(same?.health?.proposals).toEqual([]);
+    expect(same?.proposal?.was).toBeUndefined();
+    const off = setupOf(await t.routes.route(previewAt(sourcesDraft(["openai_key"], {}, 1)), owner));
+    expect(off?.slots && names(off.slots)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+    expect(off?.health?.proposals.map((entry) => [entry.slot, entry.state, entry.instead.modelId, entry.replacement?.modelId])).toEqual([["strong", "source_off", "claude-opus-5-5", "gpt-6.2-sol"], ["fast", "source_off", "claude-sonnet-5-5", "gpt-6.1-terra"]]);
+    expect(names(off?.proposal?.slots)).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    expect(off?.proposal?.was).toEqual({ strong: agentModelIdentity("claude-opus-5-5"), fast: agentModelIdentity("claude-sonnet-5-5") });
+    expect(off?.health?.banner).toContain("is turned off by your Use AI from choice");
+  });
+
+  it("the saved record's own read draws the same proposal: it is made from the rules as saved", async () => {
+    const t = setup();
+    t.reader.answer({ version: 1, models: LIST });
+    const owner = t.person(FAKE_COMPANY, "owner");
+    const slots = { strong: agentModelIdentity("gpt-6.2-sol"), fast: agentModelIdentity("gpt-6.1-terra") };
+    expect(policyBody(await t.routes.route(savePolicy(sourcesDraft(["openai_key"], { setup: { pattern: "balanced", slots } })), owner)).ok).toBe(true);
+    const read = stateSetupOf(await t.routes.route(get(), owner));
+    expect(names(read?.proposal?.slots)).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    expect(read?.health?.proposals).toEqual([]);
+  });
+});

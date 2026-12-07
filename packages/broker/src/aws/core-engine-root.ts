@@ -838,6 +838,11 @@ function buildPolicyHookAccessor(
   };
 }
 
+/** The project's "test the tests" setting as the pattern prices read it (the same read the Start estimate makes); absent where the root has no code settings. */
+function pricedMutationCheckOf(codeSettings: BrokerCoreRootInputs["codeSettings"]): Parameters<typeof createCompanyModelChoices>[0]["mutationCheck"] {
+  return codeSettings === undefined ? undefined : async (companyId, project) => mutationCheckOf(await codeSettings.read(companyId as OrgId, project));
+}
+
 export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRoot {
   const { env, log } = inputs;
   const { settingsBlocked, hookSettings, hookProblem } = readCoreRootSettings(env, log);
@@ -890,7 +895,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const runCharges = gatewayRunChargesReaderFromEnvironment(env, inputs.taskTokens);
   const companyRecordsGateway = companyRecordsGatewayFromEnvironment(env, inputs.taskTokens);
   const resolveModelChoiceReader = () => inputs.offeredModels ?? offeredModelsReaderFromEnvironment(env, inputs.taskTokens);
-  const modelChoices = createCompanyModelChoices({ reader: resolveModelChoiceReader(), rateQuote: previewRates, now: () => now().getTime(), log, personName: displayNameOf });
+  const modelChoices = createCompanyModelChoices({ reader: resolveModelChoiceReader(), rateQuote: previewRates, mutationCheck: pricedMutationCheckOf(inputs.codeSettings), now: () => now().getTime(), log, personName: displayNameOf });
   // DEC 254n (1): the company's own engine model (when it set one) replaces the install's for its tasks; its start is refused unless the gateway offers it THAT company now. The list is read
   // through the same reader as the model choice where the root was given one, else the gateway's own route signed with the task key (only the gateway's origin is needed).
   const resolveEngineOffered = (): EngineModelOfferedReader | undefined => (inputs.offeredModels !== undefined ? (companyId) => inputs.offeredModels!.offered(companyId) : adminOfferedModelsFromEnvironment(env, inputs.taskTokens ?? (() => undefined)));

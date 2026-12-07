@@ -111,7 +111,8 @@ describe("Rovara proposes the two models from the list, from facts only (owner d
     expect(callPriceOf({ input: 1, output: 1 })).toBeCloseTo((48_000 + 1_200) / 1_000_000, 9);
     // Only the call price is read: a model with a high list input price and a cheap cached price can sit lower on the ladder.
     const list = [cand(A_TOP, { input: 10, output: 0 }), cand(A_STRONG, { input: 9, output: 0, cacheRead: 0.1, cacheWrite: 0.1 }), cand(A_FAST, { input: 0.5, output: 0 })];
-    expect(propose(list)?.slots.strong).toEqual(A_STRONG);
+    // A_STRONG's list input price is 90% of the top's, but its call price is 8.4%: it is under the Fast line of the top (the dearest at or under half), so the pair is the top and it.
+    expect(propose(list)?.slots).toEqual({ strong: A_TOP, fast: A_STRONG });
   });
 
   it("with no model at or under the lines the maker's top is Strong, and one model is both slots (said so)", () => {
@@ -161,7 +162,7 @@ describe("Rovara proposes the two models from the list, from facts only (owner d
 
   it("measured extra rounds raise a model's real cost, and a model that then costs more than the next one up is left out of the ladder", () => {
     const costly = { ...cand(A_STRONG, flat(5.3)), extraRounds: 3 };
-    expect(propose([cand(A_TOP, flat(10)), costly, cand(A_FAST, flat(2.6))])?.slots).toEqual({ strong: A_FAST, fast: A_FAST });
+    expect(propose([cand(A_TOP, flat(10)), costly, cand(A_FAST, flat(2.6))])?.slots).toEqual({ strong: A_TOP, fast: A_FAST });
     // With no measured rounds the same list is the plain rule.
     expect(propose([cand(A_TOP, flat(10)), cand(A_STRONG, flat(5.3)), cand(A_FAST, flat(2.6))])?.slots).toEqual({ strong: A_STRONG, fast: A_FAST });
   });
@@ -266,7 +267,8 @@ describe("the record: a setup is saved with the record, merged, previewed in wor
   it("a slot's model must be one the company can call, and one its rules allow", async () => {
     const w = world();
     expect(await w.save(setup("balanced", { strong: ref(OTHER), fast: ref(TERRA) }))).toMatchObject({ ok: false, code: "model_unavailable" });
-    const rules = { sources: "all", rovaraAi: "never", makersAllowed: ["acme"], minimumTier: "small" };
+    // The "Use AI from" choice decides (a setup is saved): a model of a source it does not use cannot be a slot. (The old makers list decides only while no setup is saved: see model-use-rules.test.ts.)
+    const rules = { sources: ["openai_key"], rovaraAi: "never", makersAllowed: "all", minimumTier: "small" };
     const w2 = world({ servable: [SOL, TERRA, OTHER] });
     expect(await w2.save({ rules, ...setup("balanced", { strong: ref(OTHER), fast: ref(TERRA) }) })).toMatchObject({ ok: false, code: "maker_not_allowed" });
   });

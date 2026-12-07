@@ -7,7 +7,7 @@
 // the provider follows from the model's name (agentModelIdentity), as the server reads it. The revision read first fences the change: a change made meanwhile is refused
 // in the server's words and nothing is retried. A change prints what it will do on stderr and asks first, unless --yes.
 import {
-  ModelSelectionStateReaderSchema, SETUP_KINDS, SETUP_KIND_WORDS, STAGE_EDIT_GROUPS, STAGE_IDS, StepThinkingLevelSchema, agentModelIdentity, agentModelName, agentXError, pickWords,
+  ModelSelectionStateReaderSchema, SETUP_KINDS, SETUP_KIND_WORDS, SLOT_WORDS, STAGE_EDIT_GROUPS, STAGE_IDS, StepThinkingLevelSchema, agentModelIdentity, agentModelName, agentXError, pickWords,
   type ModelIdentifier, type SetupKind, type SetupSlots, type StageId, type StageModelChoice,
 } from "@agentx/contracts";
 import type { DeveloperSessionDeps } from "../developer/session.js";
@@ -120,9 +120,10 @@ function proposalLines(proposal: NonNullable<SetupState["proposal"]>): string[] 
   const lines = [`Rovara suggests Balanced: Strong ${nameOf(proposal.slots.strong)}, Fast ${nameOf(proposal.slots.fast)}${proposal.oneModel ? " (one model: both slots use it)" : ""}. rovara company models setup balanced`];
   if (proposal.differentMakers === true) lines.push("  Plans and reviews use a different maker than the build.");
   if (proposal.onlyKind === true) lines.push("  This is the only kind of model your source offers.");
-  if (proposal.stepUp !== undefined) lines.push(`  A stronger Strong model you can choose: ${nameOf(proposal.stepUp)}`);
+  if (proposal.stepUp !== undefined) lines.push(`  Step-up model you can choose: ${nameOf(proposal.stepUp)}`);
   if (proposal.cheaper !== undefined) lines.push(`  A cheaper Fast model you can choose: ${nameOf(proposal.cheaper)}`);
   for (const model of proposal.newHere ?? []) lines.push(`  ${nameOf(model)}: New here, Rovara has no results for it yet.`);
+  for (const slot of ["strong", "fast"] as const) { const was = proposal.was?.[slot]; if (was !== undefined) lines.push(`  ${SLOT_WORDS[slot]}: was ${nameOf(was)}.`); }
   return lines;
 }
 
@@ -131,6 +132,12 @@ const stepUpLine = (stepUp: boolean): string => `Rovara ${stepUp ? "moves one st
 function cardLine(card: NonNullable<SetupState["patterns"]>[number]): string | undefined {
   if (card.price === undefined) return undefined;
   return `  ${card.name}: about ${money(card.price.small.typicalMicros / 1_000_000)} for a small change, ${money(card.price.standard.typicalMicros / 1_000_000)} for a standard one${card.price.priced ? "" : " (a rough figure: some prices are not known)"}`;
+}
+
+/** What the pattern prices are of, once under the cards: only the Quick path is priced. */
+function cardBasisLine(cards: NonNullable<SetupState["patterns"]>): string | undefined {
+  const words = cards.find((card) => card.price?.basisWords !== undefined)?.price?.basisWords;
+  return words === undefined ? undefined : `  ${terminalSafe(words)}`;
 }
 
 /** The setup, in plain lines: its pattern and two models, what Rovara proposes when there is none, and the dated banner when a model is going away. */
@@ -142,6 +149,8 @@ function setupLines(state: State): string[] {
   if (setup.proposal !== undefined && (setup.pattern === null || setup.implied === true)) lines.push(...proposalLines(setup.proposal));
   if (setup.health?.banner !== undefined) lines.push(terminalSafe(setup.health.banner));
   for (const card of setup.patterns ?? []) { const line = cardLine(card); if (line !== undefined) lines.push(line); }
+  const basis = cardBasisLine(setup.patterns ?? []);
+  if (basis !== undefined) lines.push(basis);
   return lines;
 }
 

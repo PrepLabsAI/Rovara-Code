@@ -98,15 +98,18 @@ export function patternEstimateStages(models: Readonly<Record<string, ModelIdent
  return stages;
 }
 
-/** Each pattern's price for these two models. `project` absent: the default profile (a company-wide setup screen has no project of its own). Never throws on a missing rate; an unreadable history is the default profile. */
-export async function patternPrices(deps: { store: Pick<DocumentStore, "query"> }, input: { orgId: OrgId; project?: string | undefined; slots: SetupSlots; identityOf: (model: ModelIdentifier) => StageIdentity | undefined }): Promise<PatternPrice[]> {
+/**
+ * Each pattern's price for these two models. `project` absent: the default profile (a company-wide setup screen has no project of its own). Never throws on a missing rate; an unreadable history is the default profile.
+ * `mutationCheck`: the project's "test the tests" setting is Auto or Always (`mutationQuoteExtra`), so the figure's "up to" holds the check's extra builder turn, exactly as the Start estimate's does.
+ */
+export async function patternPrices(deps: { store: Pick<DocumentStore, "query"> }, input: { orgId: OrgId; project?: string | undefined; slots: SetupSlots; identityOf: (model: ModelIdentifier) => StageIdentity | undefined; mutationCheck?: boolean | undefined }): Promise<PatternPrice[]> {
  const out: PatternPrice[] = [];
  for (const pattern of SETUP_PATTERNS) {
   const stages = patternEstimateStages(patternStageModels(pattern, input.slots), input.identityOf);
   const at = async (files: number): Promise<TaskEstimate> => {
    const size = startSizeOf(files);
    const profiles = input.project === undefined ? undefined : await calibratedProfiles(deps, { orgId: input.orgId, project: input.project, path: "QUICK", size });
-   return estimateTask({ path: "QUICK", scope: startScopeOf("QUICK"), size, stages, profiles });
+   return estimateTask({ path: "QUICK", scope: startScopeOf("QUICK"), size, stages, mutationCheck: input.mutationCheck, profiles });
   };
   const small = await at(PATTERN_PRICE_FILES.small), standard = await at(PATTERN_PRICE_FILES.standard);
   out.push({

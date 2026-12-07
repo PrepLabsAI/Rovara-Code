@@ -266,8 +266,8 @@ describe("the company record is the one source of truth", () => {
   });
 
   // The deprecated engine-model PUT rewrites the whole company record (it builds the row itself, not through the record's Save). A company's saved model SETUP (a pattern and its two models) lives on that same row, so the PUT must carry it
-  // across; as written (`policyRow` without `setup`) the first engine-model write erases the setup, and every step silently falls back to its own pin. Remove `.fails` when `routeCompanyEngineModel` keeps `record.setup`.
-  it.fails("BUG: the old web's engine-model PUT keeps the company's saved model setup (it rewrites the row and today drops `setup`)", async () => {
+  // across (`policyRow` without `setup` would erase the setup on the first engine-model write, and every step would silently fall back to its own pin).
+  it("the old web's engine-model PUT keeps the company's saved model setup (it rewrites the row, and carries `setup` across)", async () => {
     const w = world();
     const setup = { pattern: "balanced", slots: { strong: { provider: "anthropic", modelId: "claude-sonnet-5-5" }, fast: { provider: "amazon-bedrock", modelId: "zai.glm-5" } }, stepUp: true, by: PERSON_B, at: TIME };
     w.h.db.set({ ...orgSettingsKey(A, "MODEL_SELECTION_POLICY"), entityType: "MODEL_SELECTION_POLICY", orgId: A, version: 2, revision: 3, rankingVersion: "g3-v1",
