@@ -115,6 +115,15 @@ describe("the pending Quick or Full choice", () => {
     expect(await choices.pending(other)).toBeUndefined();
   });
 
+  it("highlights no button on the plain Quick or Full question, because no check ran", () => {
+    const message = workflowChoiceMessage({ choiceId: "33333333-3333-4333-8333-333333333333", requesterId: requester });
+    const buttons = (message.blocks as Array<{ type: string; elements?: Array<{ type: string; text: { text: string }; style?: string }> }>)
+      .filter((block) => block.type === "actions").flatMap((block) => block.elements ?? []);
+    expect(buttons.map((button) => button.text.text)).toEqual(["Quick", "Full"]);
+    for (const button of buttons) expect(button.style).toBeUndefined();
+    expect(JSON.stringify(message.blocks)).not.toContain("primary");
+  });
+
   it("takes the buttons off the question once a typed answer started its task (Task 19)", async () => {
     const db = new FakeDynamoDb();
     const choices = store(db);
