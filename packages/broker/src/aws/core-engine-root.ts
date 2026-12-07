@@ -173,6 +173,7 @@ import { companyRegistryStore, companyRegistryStoreOf } from "../core/project-re
 import { baseFlakyTests } from "../core/test-env/base-flaky.js";
 import { flakyFactsPort } from "../lessons/knowledge-facts.js";
 import { isCoreJobEvent } from "../core-host/jobs.js";
+import { modelCheckRefreshCompanyOf, refreshModelCheckOf } from "./model-check-refresh.js";
 import { attachCoreTeamRecord, hostedEraseLearning, type CoreTeamRecord } from "../core-host/team-record.js";
 import { hostedEraseWiki } from "../core-host/wiki-routes.js";
 import { proposeLessonFromNote, type WikiNoteLessonInput, type WikiNoteLessonResult } from "../core/wiki/note-lesson.js";
@@ -1824,7 +1825,10 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       return await dispatchCoreWorkspaceCallback(request, workspaceId);
     },
     async handleEvent(event, options) {
-      if (settingsBlocked && (isCoreJobEvent(event) || outboxCompaniesOf(event) !== undefined)) throw new Error(CORE_SETTINGS_REFUSAL_WORDS);
+      const refreshCompany = modelCheckRefreshCompanyOf(event);
+      if (settingsBlocked && (isCoreJobEvent(event) || outboxCompaniesOf(event) !== undefined || refreshCompany !== undefined)) throw new Error(CORE_SETTINGS_REFUSAL_WORDS);
+      // The dispatcher asks the broker (the only signer for the model gateway) to redo a company's model check that ran out while a step waited.
+      if (refreshCompany !== undefined) return await refreshModelCheckOf({ companyId: refreshCompany, ready: (companyId) => app.runtimeFor(companyId), choiceFor: (companyId) => modelChoices.choiceFor(companyId) });
       if (isCoreJobEvent(event)) return await withSharedMergeRecovery(() => app.handleScheduledJob(event, options));
       return await relayCoreOutboxStream(event, (companies) => app.relayOutbox(companies));
     },

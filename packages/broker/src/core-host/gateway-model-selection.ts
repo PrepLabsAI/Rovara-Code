@@ -127,6 +127,8 @@ export interface AgentModelChoice {
   service(audit?: AuditSink): ModelSelectionService;
   /** Every model the gateway offers the company now (the picker's whole list). Throws OfferedModelsUnavailable. */
   offered(): Promise<readonly OfferedAgentModel[]>;
+  /** Publishes the company's validated choice again from the list read now (what the broker does before each handoff), so a check that ran out is fresh. Throws when the list cannot be read or the choice cannot be written. */
+  republish(): Promise<void>;
   /**
    * What each pattern costs for two models (a small change and a standard one), priced the way the start estimate prices a task: the gateway's own rate quotes and the project's own history (`project`) or the default profile.
    * Absent where no rate reader is wired: the setup's pattern cards then carry no price.
@@ -281,7 +283,7 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
     const mutation = inputs.mutationCheck === undefined ? {} : await mutationQuoteExtra(project === undefined ? async () => undefined : inputs.mutationCheck, project ?? "");
     return patternPrices({ store: history }, { orgId: inputs.companyId, project, slots, mutationCheck: mutation.mutationCheck, identityOf: (model) => { const quote = quoteOf(model); return quote === undefined ? undefined : identityOfQuote(quote); } });
   };
-  return { stepModels: { choose }, service, offered: () => view.list(), ...(priceSetup === undefined ? {} : { priceSetup }) };
+  return { stepModels: { choose }, service, offered: () => view.list(), republish: publish, ...(priceSetup === undefined ? {} : { priceSetup }) };
 }
 
 /**

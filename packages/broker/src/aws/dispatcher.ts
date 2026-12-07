@@ -1,7 +1,6 @@
 import "./broker-environment-init.js"; import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { KMSClient, SignCommand } from "@aws-sdk/client-kms";
 import { gatewayModelAccessFromEnvironment, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
-import { offeredModelsReaderFromEnvironment } from "../core-host/offered-models-http.js";
 import { endpointHostsReader } from "../core-host/endpoint-hosts-http.js";
 import { nextCallReaderFromEnvironment } from "../core-host/next-call-bound.js";
 import { S3Client } from "@aws-sdk/client-s3";
@@ -520,8 +519,6 @@ export const handler = withCoreDispatch(workflowHandler, {
           const tokens = settings === undefined ? undefined : taskTokensFromEnvironment(env, new KMSClient(awsClientConfiguration));
           return settings === undefined || tokens === undefined ? undefined : endpointHostsReader({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer }, companyId);
         },
-        // A model check that ran out while a step waited is done again with the company's list, read with the same task key as above (absent where the install gives the dispatcher none: the check is not refreshed).
-        offeredModels: offeredModelsReaderFromEnvironment(process.env, () => taskTokensFromEnvironment(process.env, kms)),
         log: (entry) => { process.stderr.write(`${JSON.stringify({ component: "dispatcher", ...entry })}\n`); }, // one JSON line on stderr, as logDispatchFailure's fallback (fixed fields only)
       }).host;
     }).catch((error: unknown) => {

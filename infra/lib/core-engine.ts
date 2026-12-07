@@ -126,6 +126,11 @@ export class CoreEngine extends Construct {
     addPackedSetting(dispatcher, "coreOutboxStreamRelay", CORE_OUTBOX_STREAM_RELAY_ON);
     broker.addEnvironment("ROVARA_POLICY_HOOK", this.policyHook.valueAsString);
     dispatcher.addEnvironment("ROVARA_POLICY_HOOK", this.policyHook.valueAsString);
+    // A company's saved model check that ran out while a step waited in the dispatch queue is redone by the BROKER, the only signer for the model gateway (the task key's policy denies kms:Sign to every other role, and stays so).
+    // The dispatcher invokes the broker with one small event naming the company (aws/model-check-refresh.ts): this one variable, and this one permission on the broker's own resource policy (the dispatcher's role policy and
+    // the key policies are unchanged). Nothing else of the broker is reachable through it: the broker answers that event with the model check's publish only.
+    dispatcher.addEnvironment("BROKER_FUNCTION_NAME", broker.functionName);
+    broker.addPermission("DispatcherRefreshesModelCheck", { principal: new iam.ArnPrincipal(dispatcher.role!.roleArn), action: "lambda:InvokeFunction" });
     // Core switch-on blocker (2026-11-17): the model gateway's host and the agent model, for both functions (core-host/gateway-model-access.ts). Stack parameters, so an upgrade keeps them
     // (OPERATOR_PARAMETERS); packed, because the broker's 4 KB has no room for two more variables (a host has no separator; the broker reads `https://<host>`). Both empty (the
     // default): the core refuses the switch by name, as before.

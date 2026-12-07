@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 // ANSWER-3: broker validation lives on the existing company MODEL_SELECTION_POLICY row in State.
-// The dispatcher reads this row (DocumentStore.get is strongly consistent) and needs no sign-in-table grant; only a check that ran out while a step waited is redone there (`dispatcherStoredAgentModelChoice`'s `refresh`).
+// No signing/HTTP capability or sign-in-table grant is needed by the dispatcher. DocumentStore.get is strongly consistent. A check that ran out while a step waited is redone BY THE BROKER, which the dispatcher asks (`dispatcherStoredAgentModelChoice`'s `refresh`; aws/model-check-refresh.ts).
 import { z } from "zod";
 import { AGENT_MODEL_NAME, OfferedAgentModelsSchema, StageModelOverridesSchema, agentModelIdentity, agentModelName, canonicalModelName, when,
   type DocumentStore, type InvocationModelRoute, type OrgId, type StoredDocument } from "@agentx/contracts";
@@ -81,7 +81,7 @@ export function storedAgentModelChoice(input: { store: Pick<DocumentStore, "get"
 }
 
 /**
- * The company's list as the broker last validated it (the copy on the policy row, whatever its age): this copy is only for the install-default question, and the dispatcher uses it only to say which model a company that chose none runs on
+ * The company's list as the broker last validated it (the copy on the policy row, whatever its age): the dispatcher has no way to ask the gateway, and uses it only to say which model a company that chose none runs on
  * when its sources do not offer the install default (`companyEngineModelRoute`'s `defaultList`), so both roots resolve the same default. Throws when there is no readable copy (the install default then stands).
  */
 export function storedOfferedList(input: { store: Pick<DocumentStore, "get">; companyId: OrgId }): (companyId: OrgId) => Promise<unknown> {
@@ -103,7 +103,7 @@ async function defaultUnlessSetup(input: { store: Pick<DocumentStore, "get">; co
 
 /** Dispatcher policy: absence or expiry of the broker's check uses the install's configured default ONLY for a company with no saved setup (a saved setup stops the step with MODEL_STALE, so the dispatch retries); malformed and off-list state still refuses. */
 export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentStore, "get">; companyId: OrgId; now: () => number; defaultRoute: () => Promise<InvocationModelRoute | undefined>; log: (entry: Record<string, unknown>) => void;
-  /** Re-does the broker's check and writes the fresh result (`publishAgentModelChoice` over the company's current list). Absent (the preview, or no list reader here): an expired check is handled as before. */
+  /** Asks the broker to redo its check and write the fresh result (the broker's own `publishAgentModelChoice`; the dispatcher writes nothing). Absent (the preview, or no broker function here): an expired check is handled as before. */
   refresh?: () => Promise<void> }): Pick<ModelSelectionService, "choose"> {
   const validated = storedAgentModelChoice(input);
   /** The check was redone and written (false: no refresh here, or it failed, which leaves the step as it was). */

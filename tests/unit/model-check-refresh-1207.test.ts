@@ -1,9 +1,8 @@
-// A company's saved model check that ran out while a step waited in the dispatch queue is done again by the dispatcher (as the broker does before a handoff); it never moves the step onto a model the setup or its sources disallow.
+// A company's saved model check that ran out while a step waited in the dispatch queue is redone BY THE BROKER (the dispatcher asks it; it signs nothing); it never moves the step onto a model the setup or its sources disallow.
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MODEL_RULES, agentModelIdentity, type ModelRules } from "@agentx/contracts";
 import { createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { dispatcherStoredAgentModelChoice } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
-import { refreshModelChoice } from "../../packages/broker/src/aws/worker-machines/dispatcher-core.js";
 import { policyWrite } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
@@ -28,12 +27,13 @@ async function company(withSetup: boolean) {
   await store.transact(policyWrite({ orgId: ORG, seenRevision: 0, rules: withSetup ? rules : DEFAULT_MODEL_RULES, pins: {}, ...(withSetup ? { setup } : {}), by: "person-priya", at: "2026-12-07T00:00:00.000Z" }));
   await broker.stepModels.choose({ stage: "build" });
   const refreshes: string[] = [];
+  // "real": the broker's own republish (what its event handler runs); the dispatcher itself writes nothing.
   const dispatcher = (refresh: (() => Promise<void>) | "real" | null = "real") => dispatcherStoredAgentModelChoice({ store, companyId: ORG, now: () => clock.ms, defaultRoute: async () => route, log: () => undefined,
-    ...(refresh === null ? {} : { refresh: async () => { refreshes.push("refresh"); await (refresh === "real" ? refreshModelChoice({ store, companyId: ORG, reader, modelAccess: { route: async () => route }, now: () => clock.ms }) : refresh)(); } }) });
-  return { store, reader, clock, refreshes, dispatcher, ORG };
+    ...(refresh === null ? {} : { refresh: async () => { refreshes.push("refresh"); await (refresh === "real" ? broker.republish() : refresh()); } }) });
+  return { store, reader, clock, refreshes, dispatcher, ORG, broker };
 }
 
-describe("an expired model check is redone by the dispatcher before the step runs", () => {
+describe("an expired model check is redone by the broker, at the dispatcher's request, before the step runs", () => {
   it("expired, then refreshed and passing: the step runs on the setup's own model, and the fresh row is written", async () => {
     const w = await company(true);
     w.clock.ms += 61_000;
@@ -95,7 +95,7 @@ describe("an expired model check is redone by the dispatcher before the step run
     expect(w.reader.asked).toHaveLength(asked);
   });
 
-  it("without a refresh (the preview, or no reader on the dispatcher) an expired check stops the step as before", async () => {
+  it("without a refresh (the preview, or no broker function on the dispatcher) an expired check stops the step as before", async () => {
     const w = await company(true);
     w.clock.ms += 61_000;
     expect(await w.dispatcher(null).choose({ stage: "build" })).toMatchObject({ ok: false, code: "MODEL_STALE" });

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { withoutDeveloperSignInTableOutput } from "../support/install-company-output-template.js";
 import { withoutInstallCompanyJoinGrant } from "../support/install-company-join-grant-template.js";
 import { withoutMachineQueueSchedule } from "../support/machine-queue-schedule-template.js";
+import { withoutModelCheckRefresh } from "../support/model-check-refresh-template.js";
 import { STARTBUILD_OVERRIDE_KEYS, brokerCodeBuildStartStatements, withoutBrokerCodeBuildStart } from "../support/broker-codebuild-start-template.js";
 import { withoutWebhookSecretLane } from "../support/webhook-secret-template.js";
 import { withoutLinearWebhookGuard } from "../support/linear-webhook-route-template.js";
@@ -215,7 +216,7 @@ describe("broker membership condition-check grant", () => {
   it("adds only the exact member-key statement to the broker; every other action, resource and principal stays pinned", () => {
     // Webhook lane W3 + DEC 254zzz432: the webhook secret slot and the stuck-stopping alarm are asserted and taken out too, so both pins below still hold. F1 L1a-1: and the relay is taken out and the two deleted invitation switches are put back (Rule D, tests/support/task-people-invitations-template.ts). Linear webhook guard: so are the Linear route's throttle and alarm (outermost).
     // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
-    const before = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerMemberConditionCheck(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withTaskPeopleInvitationSwitches(withoutWebAppOrigin(withoutCoreOutboxStreamRelay(withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(withoutGatewayWorkerEntryRead(withoutEmergencyStop(structuredClone(namedRaw)), "staging"))))))), { named: true }), { env: "staging" }), stuckStoppingInstall("staging")))))));
+    const before = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerMemberConditionCheck(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withTaskPeopleInvitationSwitches(withoutWebAppOrigin(withoutCoreOutboxStreamRelay(withoutMachineQueueSchedule(withoutModelCheckRefresh(withoutInstallCompanyJoinGrant(withoutGatewayWorkerEntryRead(withoutEmergencyStop(structuredClone(namedRaw)), "staging")))))))), { named: true }), { env: "staging" }), stuckStoppingInstall("staging")))))));
     // The providers branch also adds this exact capability output. Keep a measured
     // combined pin, then remove only the asserted output to retain the upstream pin.
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 4859939e...
@@ -801,7 +802,7 @@ describe("task-token key and membership IAM", () => {
   it("changes only the named task key, alias, two env vars, public read and membership list item", () => {
     // ENV-ROOM 2 is checked in full by broker-names-parameter-infrastructure.test.ts; its shape is asserted and it is taken out first, so the digest still pins everything else.
     // Webhook lane W3 + DEC 254zzz432: as above, so the digest below still holds. Linear webhook guard: its throttle and alarm are taken out too (the route itself is asserted and taken out just below).
-    const remainder = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerNamesParameter(withoutBrokerMemberConditionCheck(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutGatewayWorkerEntryRead(structuredClone(named), "staging")), { named: true }), { env: "staging" }), stuckStoppingInstall("staging"))))))));
+    const remainder = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerNamesParameter(withoutBrokerMemberConditionCheck(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutGatewayWorkerEntryRead(withoutModelCheckRefresh(structuredClone(named)), "staging")), { named: true }), { env: "staging" }), stuckStoppingInstall("staging"))))))));
     withoutCoreModelAccessRoute(remainder);
     // Guided onboarding PR 7: the Linear app's webhook route (no authorizer; the broker verifies the HMAC). Its shape is asserted here, then it is taken out so the digest still pins everything else.
     expect(remainder.Resources["LinearWebhookRoute"]).toMatchObject({ Type: "AWS::ApiGatewayV2::Route", Properties: { RouteKey: "POST /v1/linear/webhooks", AuthorizationType: "NONE" } });
