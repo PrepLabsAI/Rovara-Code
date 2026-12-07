@@ -379,8 +379,8 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     return (await liveGrant(people, personId, task.project)) === undefined ? undefined : task;
   };
   /**
-   * The task, for a member who may answer its "Keep going?" past twice its ceiling without owning it (owner decision 2026-12-06): this company's, waiting on the card, and the person a company owner or admin or the project's
-   * administrator, each read live now (`beyondStandingOf`). Undefined for anyone else; whether the amount is past twice the ceiling is the answer's own check.
+   * The task, for a member who may answer its "Keep going?" over the company's budget without owning it (owner decisions 2026-12-06 and D4, 2026-12-07): this company's, waiting on the card, and the person a company owner or admin or the project's
+   * administrator, each read live now (`beyondStandingOf`). Undefined for anyone else; whether the amount is over the company's budget is the answer's own check.
    */
   const beyondTask = async (principal: Principal, taskId: string | undefined): Promise<BeyondTask | undefined> => {
     const personId = principal.personId;
@@ -435,7 +435,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   };
 
   const sources: DecisionSources<DeployedDecisionCaller> = {
-    async list(caller, wantedLater) {
+    async list(caller, wantedLater, only) {
       const personId = personOfCaller(companyId, caller);
       // One listing's reads of the company's people: the person's membership once and their grant once per project, however many cards ask together (`requestPeople`).
       const live = requestPeople(people);
@@ -449,7 +449,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const seen = new Set<string>();
       /** The tasks pointed to for the company's admins (`keep-going-admin.ts`), as this listing read them. */
       const pointed = new Set<string>();
-      /** The "Keep going?" card of a task the person does not own: drawn only when its amount is past twice the ceiling and the person may give it (a company owner or admin, or the project's administrator, read live). */
+      /** The "Keep going?" card of a task the person does not own: drawn only when its amount is over the company's budget and the person may give it (a company owner or admin, or the project's administrator, read live). */
       const adminKeepGoingCard = async (task: TaskRecord): Promise<DecisionItem | undefined> => {
         const projectRole = await liveGrant(live, personId, task.project);
         if (beyondStandingOf(viewer.role, projectRole, task.project) === undefined) return undefined;
@@ -462,7 +462,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         if (pointed.has(taskId) && (task === undefined || !waitsForKeepGoing(task))) await dropKeepGoingAdmin(deps, taskId);
         // A task that is neither blocked nor waiting on a document answers nothing for anyone, so it never pays the grant and owner checks (a People list's live proof of each person is several reads).
         if (task === undefined || task.companyId !== companyId || !mayDrawCard(task)) return undefined;
-        // Not the task's own person: only a "Keep going?" past twice the ceiling can be theirs, when they are an admin of it (read live).
+        // Not the task's own person: only a "Keep going?" over the company's budget can be theirs, when they are an admin of it (read live).
         if (!(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return waitsForKeepGoing(task) ? await adminKeepGoingCard(task) : undefined;
         if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
         if (waitsForKeepGoing(task)) return await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer), viewer.role, await liveGrant(live, personId, task.project));
@@ -479,9 +479,11 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
           if (outcome.value !== undefined) items.push(outcome.value);
         },
       );
+      // A press on one task's card reads that task alone (the task's own card, judged like any other): no page of the person's tasks, no setup asks, no known failures. The route looks in the whole list when this finds nothing.
+      const oneTask = only !== undefined && TASK_ID.test(only.subjectId) ? only.subjectId : undefined;
       // What Get ready still needs from a person (a token, a secret, a version, a choice): the company's owners and admins, and each project's administrator, are shown the asks of their projects. It reads nothing the
       // cards read, so it runs beside them.
-      const setupAsks = setupAskItems({
+      const setupAsks: Promise<DecisionItem[]> = oneTask !== undefined ? Promise.resolve([]) : setupAskItems({
         store: deps.store, projects: deps.projects, log, wantedLater,
         mayAnswer: async (project) => roleMay(viewer.role, "project.environment.save")
           || roleMay(viewer.role, "project.environment.save", { name: project, role: await liveGrant(live, personId, project).catch(() => undefined) }),
@@ -489,6 +491,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       /** The ids not drawn yet, each marked drawn (a task listed twice is judged once). */
       const unseen = (ids: readonly string[]): string[] => ids.filter((id) => { if (seen.has(id)) return false; seen.add(id); return true; });
       const cards = async (): Promise<void> => {
+        if (oneTask !== undefined) { await drawCards(unseen([oneTask])); return; }
         let cursor: string | undefined;
         let read = 0;
         let calls = 0;
@@ -516,7 +519,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       // If the cards fail the setup asks are not waited for; their own failures are already answered inside (they list none and log).
       const [, asks] = await Promise.all([cards(), setupAsks]);
       items.push(...asks);
-      items.push(...await knownFailing.items(companyId, caller.principal));
+      if (oneTask === undefined) items.push(...await knownFailing.items(companyId, caller.principal));
       return items;
     },
     async locks() { return {}; },

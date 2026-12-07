@@ -1,9 +1,9 @@
 // "Keep going" (owner decision 2026-12-06, "task ceiling"): a task that reaches its limit is never a dead end, it is a question to the right person. The limit is the task ceiling (project setting, company default or the bootstrap), raised
 // by an approved plan to twice its up-to figure (`task-limit.ts`); when a run stops at it, the step is blocked with a typed stop (`keep_going`) whose words name the decision "Keep going?". Approving it adds half the task's ceiling, at
-// least $5, to the one limit (`taskLimitMicros`) and runs the stopped step again (`keep-going-more.ts`); closing the card ends the task. The task's owner may answer until the limit would pass twice the ceiling; beyond that only a company
-// owner or admin may (`keepGoingAnswerer`). The decision card that carries the question is `core-host/keep-going-card.ts`. This is the one question path for every money stop of a task: it replaces the planning allowance (a separate limit
+// least $5, to the one limit (`taskLimitMicros`) and runs the stopped step again (`keep-going-more.ts`); closing the card ends the task. The task's owner may answer with any amount (owner decision D4, 2026-12-07) unless it would take the
+// company over its company budget; only a company owner or admin may then (`keepGoingAnswerer`). The decision card that carries the question is `core-host/keep-going-card.ts`. This is the one question path for every money stop of a task: it replaces the planning allowance (a separate limit
 // with its own card and its own adds) and is shaped so the Ask card can take it over: a stop, the amounts, who answers, and the facts one answer leaves in the audit trail.
-import { MAX_RUN_LIMIT_USD, change, keepGoingAnswerer, keepGoingMoreUsd, legacyWorkflowStopOf, readStop, workflowStopOf, type KeepGoingAnswerer, type Stop, type UpdateOp as ChangeOp } from "@agentx/contracts";
+import { MAX_RUN_LIMIT_USD, change, keepGoingAnswerer, keepGoingMoreUsd, legacyWorkflowStopOf, readStop, workflowStopOf, type KeepGoingAnswerer, type Stop, type UpdateOp as ChangeOp, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import type { TaskRecord } from "./records.js";
 
@@ -15,8 +15,10 @@ export interface KeepGoing {
   moreMicros: number;
   /** The limit the task is held to now. */
   limitMicros: number;
-  /** Who has to answer: the task's owner, or (past twice the ceiling) a company owner or admin. */
+  /** Who has to answer: the task's owner, or (over the company's budget) a company owner or admin. */
   answerer: KeepGoingAnswerer;
+  /** The most a task's limit may be under the company's budget and the install's safety net, in micro-dollars; undefined when no maximum is known. */
+  companyMaxMicros?: number;
 }
 
 /** The limit the task is held to now in micro-dollars: the cap the install reads (the stored limit, or the ceiling while it has none), else the stored limit; undefined when neither is known. */
@@ -51,7 +53,10 @@ export async function keepGoingOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "t
   const wanted = Math.round(keepGoingMoreUsd((limitMicros - added) / 1_000_000) * 1_000_000);
   const moreMicros = Math.min(Math.max(wanted, await coveringSpend(flow, task, limitMicros, wanted)), room);
   if (!Number.isSafeInteger(moreMicros) || moreMicros <= 0) return undefined;
-  return { moreMicros, limitMicros, answerer: keepGoingAnswerer({ limitUsd: limitMicros / 1_000_000, addedUsd: added / 1_000_000, moreUsd: moreMicros / 1_000_000 }) };
+  return {
+    moreMicros, limitMicros, ...(Number.isFinite(maximum) ? { companyMaxMicros: maximum } : {}),
+    answerer: keepGoingAnswerer({ limitUsd: limitMicros / 1_000_000, moreUsd: moreMicros / 1_000_000, companyMaxUsd: Number.isFinite(maximum) ? maximum / 1_000_000 : undefined }),
+  };
 }
 
 /**
@@ -67,9 +72,12 @@ export async function keepGoingStopOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" 
  * Whether the task waits on the card now: open, blocked, and blocked by the keep-going stop's own words, or by one of the older stops the same card answers (the planning stop, and the task's own limit stops `task` and `project_task` a
  * task was blocked with before the one ceiling: a task stopped by them is still answered here, never left without a way on). Whether there is room to add is `keepGoingOf`'s answer: a task at the install's safety net has no card.
  */
-export const waitsForKeepGoing = (task: Pick<TaskRecord, "closedAt" | "workflow">): boolean => {
-  if (task.closedAt !== undefined || task.workflow === undefined || task.workflow.state !== "BLOCKED") return false;
-  const limit = (workflowStopOf(task.workflow) ?? legacyWorkflowStopOf(task.workflow))?.limit;
+export const waitsForKeepGoing = (task: Pick<TaskRecord, "closedAt" | "workflow">): boolean => task.closedAt === undefined && task.workflow !== undefined && pausedAtLimit(task.workflow);
+
+/** Whether a BLOCKED workflow is held at the task's own limit (a stop the card "Keep going?" answers): paused, not failed. The workflow alone says it; no task record is read. */
+export const pausedAtLimit = (workflow: Pick<WorkflowSnapshot, "state" | "blockReason" | "stop">): boolean => {
+  if (workflow.state !== "BLOCKED") return false;
+  const limit = (workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow))?.limit;
   return limit === "keep_going" || limit === "planning" || (limit !== undefined && OWN_LIMIT_STOPS.has(limit));
 };
 

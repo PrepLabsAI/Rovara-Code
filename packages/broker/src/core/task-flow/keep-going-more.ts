@@ -10,8 +10,8 @@ import { taskKey } from "./keys.js";
 
 /** The audit action of one answer: who allowed how much, under which rule and with which standing (`KeepGoingAuditFacts`). */
 export const KEEP_GOING_AUDIT_ACTION = "task.limit_lifted";
-/** The refusal of an answer past twice the task's ceiling to a person who is not an admin (the task's owner included). */
-export const KEEP_GOING_NEEDS_ADMIN_WORDS = "This would take the task past twice its limit, so only a company owner or admin, or the project's administrator, can add more. Ask one of them, or close the task.";
+/** The refusal of an answer that would take the company over its budget, to a person who is not an admin (the task's owner included; D4: the owner may add any amount inside the company's budget). */
+export const KEEP_GOING_NEEDS_ADMIN_WORDS = "This would take the company over its budget, so only a company owner or admin, or the project's administrator, can add more. Ask one of them, or close the task.";
 
 /**
  * Adds one answer's amount to the task's limit and runs the stopped step again. Throws a refusal in words when the task no longer waits on the card or the maximum leaves no room. `answeredAs` says, for the rule the amount needs

@@ -38,15 +38,19 @@ export function limitAfterPlanApproval(input: { currentLimitUsd: number; upToUsd
 /** What "Keep going" adds, in dollars: half the task's ceiling, at least $5 (decision 4). */
 export const keepGoingMoreUsd = (ceilingUsd: number): number => Math.max(KEEP_GOING_MIN_USD, ceilCents(ceilingUsd * KEEP_GOING_SHARE));
 
-/** Who has to answer "Keep going": the task's owner until the task's limit would pass twice its ceiling, an admin (company owner or admin, or the project's administrator) beyond that. `addedUsd` is what earlier answers already added: the ceiling is the limit without them. */
+/**
+ * Who has to answer "Keep going" (owner decision D4, 2026-12-07, which replaces the 2x-ceiling rule of 2026-12-06): the task's owner may approve ANY amount, unless it would take the company over its company budget (`companyMaxUsd`:
+ * the most a task's limit may be where the company holds one); only a company owner or admin, or the project's administrator, may answer past that. With no company budget known (`companyMaxUsd` absent, or not a finite number)
+ * the task's owner answers. `limitUsd` is the limit the task is held to now and `moreUsd` what answering adds.
+ */
 export type KeepGoingAnswerer = "task_owner" | "company_admin";
-export function keepGoingAnswerer(input: { limitUsd: number; addedUsd: number; moreUsd: number }): KeepGoingAnswerer {
-  const ceiling = input.limitUsd - input.addedUsd;
-  return input.limitUsd + input.moreUsd <= ceiling * KEEP_GOING_OWNER_MULTIPLE + 1e-9 ? "task_owner" : "company_admin";
+export function keepGoingAnswerer(input: { limitUsd: number; moreUsd: number; companyMaxUsd?: number | undefined }): KeepGoingAnswerer {
+  const max = input.companyMaxUsd;
+  return max !== undefined && Number.isFinite(max) && input.limitUsd + input.moreUsd > max + 1e-9 ? "company_admin" : "task_owner";
 }
 
 /**
- * The standing under which a person gave an answer, read live when they pressed: the task's owner (an ordinary answer only), or, for an answer past twice the ceiling, a company owner, a company admin or an administrator of the
+ * The standing under which a person gave an answer, read live when they pressed: the task's owner (an ordinary answer only), or, for an answer past the company's budget, a company owner, a company admin or an administrator of the
  * task's project (who need not be the task's owner). Recorded with every answer.
  */
 export type KeepGoingAnswerRole = "task_owner" | "org_owner" | "org_admin" | "project_admin";

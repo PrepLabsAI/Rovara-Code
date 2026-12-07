@@ -14,9 +14,13 @@ import { readProofHold } from "../../core/merge/proof-hold.js";
 import { CHANGED_OUTSIDE_NOTE } from "../../core/build-step/head-check.js";
 import { pullRequestRecordOf } from "../../core/build-step/records.js";
 import { AutoFixAskSchema, autoFixAskReasonSentence, autoFixCodeSentence } from "../../developer/autofix-messages.js";
+import { blockedWhyOf } from "../../core/task-view/blocked-why.js";
+import { TASK_STATUS_NEXT_MAX, TASK_STATUS_REASON_MAX } from "@preplabsai/rovara-code-api";
 import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
 
+/** A sentence cut to a limit on one line, with an ellipsis when it was longer. */
+const cut = (text: string, max: number): string => { const one = text.replace(/\s+/gu, " ").trim(); return Array.from(one).length <= max ? one : `${Array.from(one).slice(0, max - 3).join("").trimEnd()}...`; };
 const line = (text: string, max = 200): string => Array.from(redactText(text).replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim()).slice(0, max).join("");
 /** The stages whose blocked step the owner can run again from the page. */
 const RETRY_STAGES = new Set(["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "IMPLEMENT", "VERIFY", "REVIEW", "PULL_REQUEST"]);
@@ -63,6 +67,20 @@ function activeMergeStep(workflow: WorkflowSnapshot, items: readonly MergeTracki
   return workflow.fixSource === "conflict" ? "Resolving a conflict" : undefined;
 }
 
+/**
+ * What the "Needs you" status says about a blocked task. The words come from the one stop record (`blocked-why.ts`), so the page, Slack and the sessions never say different things about why a task stopped; a task with no record
+ * keeps the words it had.
+ */
+function blockedDisplay(task: TaskRecord, workflow: WorkflowSnapshot, current: NonNullable<Parameters<typeof blockedWhyOf>[0]["autofixAsk"]> | undefined): TaskStatus {
+  const why = blockedWhyOf({ workflow, taskId: task.taskId, ...(task.planUnreadable === undefined ? {} : { planUnreadable: task.planUnreadable }), ...(current === undefined ? {} : { autofixAsk: current }) });
+  if (why !== undefined) return { state: "needs_you", reason: cut(why.reason, TASK_STATUS_REASON_MAX), next: cut(why.next, TASK_STATUS_NEXT_MAX) };
+  return {
+    state: "needs_you",
+    reason: current === undefined ? "the task is blocked" : autoFixAskReasonSentence(current.reason, current.capUsd),
+    next: retryableBlock(workflow) ? "Retry the step from the task page, or ask for changes." : "Look at the task page.",
+  };
+}
+
 /** What the owner sees and answers, and the words the sessions use, for one task. */
 export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId" | "mergeOrderLines" | "ciWaitLines">, task: TaskRecord, options: { ciMode?: ProjectCiMode } = {}): Promise<TaskAttention> {
   const workflow = task.workflow;
@@ -80,7 +98,7 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
       ...(current === undefined ? [] : [`Why I'm asking you: ${autoFixAskReasonSentence(current.reason, current.capUsd)}`, ...current.codes.slice(0, 5).map((code) => autoFixCodeSentence(code))]),
     ];
     if (lines.length > 0) view.ask = { lines, retry: retryableBlock(workflow) };
-    display = { state: "needs_you", reason: current === undefined ? "the task is blocked" : autoFixAskReasonSentence(current.reason, current.capUsd), next: retryableBlock(workflow) ? "Retry the step from the task page, or ask for changes." : "Look at the task page." };
+    display = blockedDisplay(task, workflow, current);
   }
 
   // ---- questions

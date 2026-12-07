@@ -1,0 +1,10 @@
+{
+  "kind": "needs_reapproval",
+  "reason": "A live message from the owner asks for a change outside the approved plan, so coding stopped. What the run changed so far is still in the workspace but was not checked. Retry coding continues the approved plan from the current code without that change. To include the change, close this task and star",
+  "next": "Retry this step, or change the plan.",
+  "actions": [
+    "step.retry",
+    "plan.change"
+  ],
+  "primary": "step.retry"
+}

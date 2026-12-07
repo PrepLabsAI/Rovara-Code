@@ -2,7 +2,7 @@
 // of the month's limit (each once a month), and the forecast. The flows that use these are tested where they run (`task-limit`, `keep-going`); these are the rules themselves.
 import { describe, expect, it } from "vitest";
 import {
-  KEEP_GOING_MIN_USD, KEEP_GOING_OWNER_MULTIPLE, KEEP_GOING_SHARE, MAX_RUN_LIMIT_USD, MONTHLY_ALERT_LEVELS, PLAN_CEILING_MULTIPLE, TASK_CEILING_BOOTSTRAP_USD,
+  KEEP_GOING_MIN_USD, KEEP_GOING_SHARE, MAX_RUN_LIMIT_USD, MONTHLY_ALERT_LEVELS, PLAN_CEILING_MULTIPLE, TASK_CEILING_BOOTSTRAP_USD,
   ceilingChangeDetails, keepGoingAnswerer, keepGoingMoreUsd, limitAfterPlanApproval, monthOf, monthlyAlertKey, monthlyAlertsDue, monthlyForecast, taskCeilingUsd,
   type MonthlyAlertLevel,
 } from "@agentx/contracts";
@@ -13,7 +13,7 @@ describe("the ceiling a task starts with", () => {
   it("is $10 when neither the project nor the company has set one, and the figures are named once", () => {
     expect(TASK_CEILING_BOOTSTRAP_USD).toBe(10);
     expect(taskCeilingUsd()).toBe(10);
-    expect([PLAN_CEILING_MULTIPLE, KEEP_GOING_SHARE, KEEP_GOING_MIN_USD, KEEP_GOING_OWNER_MULTIPLE]).toEqual([2, 0.5, 5, 2]);
+    expect([PLAN_CEILING_MULTIPLE, KEEP_GOING_SHARE, KEEP_GOING_MIN_USD]).toEqual([2, 0.5, 5]);
   });
 
   it("is the project's own setting, else the company's default, else the bootstrap; a figure that is no positive amount is no setting", () => {
@@ -44,11 +44,32 @@ describe("keep going: the amount and who answers", () => {
     expect([2, 10, 11, 40].map(keepGoingMoreUsd)).toEqual([5, 5, 5.5, 20]);
   });
 
-  it("the task's owner answers until the limit would pass twice the ceiling; beyond that a company owner or admin", () => {
-    expect(keepGoingAnswerer({ limitUsd: 10, addedUsd: 0, moreUsd: 5 })).toBe("task_owner");
-    expect(keepGoingAnswerer({ limitUsd: 15, addedUsd: 5, moreUsd: 5 })).toBe("task_owner");
-    expect(keepGoingAnswerer({ limitUsd: 20, addedUsd: 10, moreUsd: 5 })).toBe("company_admin");
-    expect(keepGoingAnswerer({ limitUsd: 10, addedUsd: 0, moreUsd: 10.01 })).toBe("company_admin");
+  it("D4: the task's owner may approve ANY amount, unless it would take the company over its company budget; then a company owner or admin", () => {
+    // No company budget known: the owner answers, however far past the ceiling the limit is.
+    expect(keepGoingAnswerer({ limitUsd: 10, moreUsd: 5 })).toBe("task_owner");
+    expect(keepGoingAnswerer({ limitUsd: 500, moreUsd: 250 })).toBe("task_owner");
+    expect(keepGoingAnswerer({ limitUsd: 10, moreUsd: 5, companyMaxUsd: Number.POSITIVE_INFINITY })).toBe("task_owner");
+    // The company's maximum is the only line: exactly at it the owner still answers, a cent over it is an admin's.
+    expect(keepGoingAnswerer({ limitUsd: 10, moreUsd: 5, companyMaxUsd: 15 })).toBe("task_owner");
+    expect(keepGoingAnswerer({ limitUsd: 10, moreUsd: 5.01, companyMaxUsd: 15 })).toBe("company_admin");
+    expect(keepGoingAnswerer({ limitUsd: 10, moreUsd: 5, companyMaxUsd: 14.99 })).toBe("company_admin");
+  });
+
+  it("D4 at the ceilings of $0.01, $3, $10 and $50: the owner takes the task to ten times its ceiling (the old rule stopped at twice, and never let the owner answer under $5)", () => {
+    for (const ceiling of [0.01, 3, 10, 50]) {
+      const more = keepGoingMoreUsd(ceiling);
+      let limit = ceiling;
+      // Ten answers in a row, each the amount the card asks, none past a company budget of a hundred times the ceiling plus the amounts: all the owner's.
+      for (let answer = 0; answer < 10; answer += 1) {
+        expect(keepGoingAnswerer({ limitUsd: limit, moreUsd: more, companyMaxUsd: ceiling * 100 + more * 100 }), `ceiling ${String(ceiling)}, answer ${String(answer + 1)}`).toBe("task_owner");
+        limit += more;
+      }
+      // The answer that would pass the company's budget is the admin's.
+      expect(keepGoingAnswerer({ limitUsd: limit, moreUsd: more, companyMaxUsd: limit })).toBe("company_admin");
+    }
+    // The old rule at a $3 ceiling: $3 + $5 = $8 is over twice the ceiling ($6), so the owner could never answer.
+    expect(keepGoingAnswerer({ limitUsd: 3, moreUsd: 5, companyMaxUsd: 1000 })).toBe("task_owner");
+    expect(keepGoingAnswerer({ limitUsd: 0.01, moreUsd: 5, companyMaxUsd: 1000 })).toBe("task_owner");
   });
 });
 
@@ -71,7 +92,7 @@ describe("who may change the ceiling, and what the audit trail keeps", () => {
     expect(CAPABILITIES["company.task_limit_default"]).toBeDefined();
   });
 
-  it("a task past twice its limit: a company owner or admin; the task's owner as a member cannot", () => {
+  it("a task over the company's budget: a company owner or admin; the task's owner as a member cannot", () => {
     expect(["owner", "admin", "member", undefined].map((role) => roleMay(role, "task.keep_going_beyond"))).toEqual([true, true, false, false]);
   });
 

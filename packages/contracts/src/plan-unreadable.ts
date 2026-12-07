@@ -17,6 +17,24 @@ export const PLAN_UNREADABLE_SENTENCES: Readonly<Record<PlanUnreadableCategory, 
   "other": "its answer did not match the required format",
 };
 
+/** The category a task's stored unreadable-plan record names: its own when it is one this release knows, else worked out from the stored problems. */
+export function storedPlanUnreadableCategory(stored: { category?: string | undefined; errors?: readonly string[] | undefined }): PlanUnreadableCategory {
+  const known = (PLAN_UNREADABLE_CATEGORIES as readonly string[]).includes(stored.category ?? "") ? stored.category as PlanUnreadableCategory : undefined;
+  return known ?? planUnreadableCategory(stored.errors ?? []);
+}
+
+/**
+ * The one sentence that says why a plan could not be used, in fixed words: what Slack, Linear and the web card all say first (the stop record's `reason` is this sentence). `name` is the document ("plan", "coding plan"); with no category
+ * the sentence says only that it could not be read. `autoRetried`: Rovara already asked once more by itself and got the same problem.
+ */
+export function planUnreadableWords(input: { name: string; category?: PlanUnreadableCategory | undefined; autoRetried?: boolean | undefined }): string {
+  const again = input.autoRetried === true ? " It tried once more by itself and got the same problem." : "";
+  return input.category === undefined ? `Rovara couldn't read the ${input.name} it wrote.${again}` : `Rovara couldn't read the ${input.name} it wrote: ${PLAN_UNREADABLE_SENTENCES[input.category]}.${again}`;
+}
+
+/** What a person can do about an unreadable plan, after the sentence above. */
+export const PLAN_UNREADABLE_NEXT = "Choose Retry planning (it gets the problems found), or Close.";
+
 /**
  * The category of an unreadable plan, from the fixed field words the validator puts at the start of each problem (its
  * `<subject>: <field> <problem>` form) and from the broker's own fixed sentences (too long, version not offered, ordered work, the task graph's checks), never from the model's own text. Several categories: the most telling one wins.

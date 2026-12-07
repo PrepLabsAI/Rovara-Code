@@ -1,6 +1,12 @@
 // Why a task is Blocked ("Needs a person"), in plain words, for the task read's `blocked` member (G1205-215, G1205-220): the failed check's name and the last lines of its output (secrets removed), a missing project secret as its own
 // reason, and the next action. Pure: the route reads the evidence pack and the output tail and hands them in. Nothing here is stored, and the stored block reason is unchanged (other readers compare it).
-import { BLOCKED_FINDINGS_MAX, blockingFindings, findingIsRisk, reviewAcceptorsSentence, openSecondReviewFindings, redactBlockReason, redactText, reviewCleared, rovaraWords, withoutRestatedFindings, workflowCheckResultBroken, workflowSelectedChecks, type EvidencePack, type WorkflowSnapshot } from "@agentx/contracts";
+import {
+  BLOCKED_FINDINGS_MAX, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, redactText, reviewCleared, rovaraWords,
+  spentOfLimitWords, storedPlanUnreadableCategory, withoutRestatedFindings, workflowCheckResultBroken, workflowSelectedChecks, workflowStopOf, legacyWorkflowStopOf, type EvidencePack, type KeepGoingAnswerer, type WorkflowSnapshot,
+} from "@agentx/contracts";
+import { autoFixAskReasonSentence, type AutoFixAsk } from "../../developer/autofix-messages.js";
+import { workflowDocumentName } from "../../developer/workflow-messages.js";
+import { pausedAtLimit } from "../task-flow/keep-going.js";
 import { blockedOnSpend } from "./state.js";
 
 /** The most output lines, and characters, a failed check's tail carries. */
@@ -10,12 +16,35 @@ export const BLOCKED_OUTPUT_CHARS = 1_500;
 /** One blocking review finding as a client shows it: a short title, and where in the code when the reviewer said so. */
 export interface BlockedFinding { title: string; role: "code" | "security"; risk?: true; file?: string; line?: number }
 
+/**
+ * What kind of stop this is: the ONE answer to "why did this task stop" that every surface (web, Slack, Linear, email) words itself from. `check_disputed` is reserved for the plan check's doubted checks (its own lane builds it); a client
+ * that meets a kind it does not know shows `reason`, `next` and the actions all the same.
+ */
+export const BLOCKED_KINDS = ["plan_format", "checks_failed", "check_disputed", "review_block", "paused_at_limit", "step_failed", "setup", "needs_reapproval"] as const;
+export type BlockedKind = (typeof BLOCKED_KINDS)[number];
+
+/** The most characters of a stop's reason (the wire's own limit). */
+const REASON_MAX = 400;
+/** A sentence cut to the wire's limit, on a word where it can. */
+const cut = (text: string, max = REASON_MAX): string => (text.length <= max ? text : `${text.slice(0, max - 3).trimEnd()}...`);
+
 export interface BlockedWhy {
+  /** What kind of stop it is. Every stop has one. */
+  kind: BlockedKind;
+  /** One plain sentence that says why. Never empty. */
   reason: string;
+  /** What the person can do, in words. Never empty. */
   next: string;
+  /** The moves that work, as ids (`step.retry`, `keep_going`, ...). Never empty. */
   actions: string[];
+  /** The id in `actions` to show as the main button, when one move is the usual one. */
+  primary?: string;
+  /** The failed checks, each with the last lines of its output (secrets removed). */
+  detail?: Array<{ label: string; output?: string }>;
   failedCheck?: { name: string; output?: string };
   missingSecrets?: string[];
+  /** A task paused at its limit: who answers "Keep going", and the decision card that carries the question (the card has the figures; this record has none, so a member never reads a dollar amount here). */
+  keepGoing?: { answerer: KeepGoingAnswerer; cardId: string };
   /** A review block: the blocking findings (at most `BLOCKED_FINDINGS_MAX`, a restatement of an earlier round's finding counted once), and how many more there are. */
   findings?: BlockedFinding[];
   /** A review block: who can accept the findings (a sentence), so the card says it. */
@@ -41,7 +70,7 @@ export function missingSecretsIn(...texts: ReadonlyArray<string | undefined>): s
   return [...names].slice(0, 8);
 }
 
-const RETRY_OR_CHANGE = { next: "Retry this step, or change the plan.", actions: ["step.retry", "plan.change"] } as const;
+const RETRY_OR_CHANGE = { next: "Retry this step, or change the plan.", actions: ["step.retry", "plan.change"], primary: "step.retry" } as const;
 
 /** What a review block offers, in the words a person reads: the action ids are the owner's three real moves (accept the findings, send the change back with a note, close the task). */
 const REVIEW_BLOCK_NEXT = "Accept these findings, send the change back with a note, or close the task." as const;
@@ -85,7 +114,7 @@ function reviewBlockWhy(workflow: WorkflowSnapshot): BlockedWhy | undefined {
   const who = roles.size === 2 ? "The code and security reviews" : roles.has("security") ? "The security review" : "The code review";
   const more = all.length - listed.length;
   const sentence = `${who} found ${all.length === 1 ? "1 problem that blocks" : `${String(all.length)} problems that block`} this change: ${listed.map(findingPart).join("; ")}${more > 0 ? `; and ${String(more)} more` : ""}.`;
-  return { reason: sentence.length <= 400 ? sentence : `${sentence.slice(0, 397).trimEnd()}...`, next: REVIEW_BLOCK_NEXT, actions: [...REVIEW_BLOCK_ACTIONS], acceptBy: reviewAcceptorsSentence(roles.has("security")), findings: listed, ...(more > 0 ? { moreFindings: more } : {}) };
+  return { kind: "review_block", reason: cut(sentence), next: REVIEW_BLOCK_NEXT, actions: [...REVIEW_BLOCK_ACTIONS], acceptBy: reviewAcceptorsSentence(roles.has("security")), findings: listed, ...(more > 0 ? { moreFindings: more } : {}) };
 }
 
 /** The first failed (or broken) check result of the code the task holds now, with its plain name. */
@@ -108,33 +137,81 @@ export function outputRefOf(workflow: WorkflowSnapshot, pack: EvidencePack | und
 type Failed = NonNullable<ReturnType<typeof failedCheckOf>>;
 
 /** The failed check as `blocked` carries it: its name, and the output tail when there is one. */
-const failedCheckMember = (failed: Failed, output: string | undefined): { failedCheck: { name: string; output?: string } } =>
-  ({ failedCheck: { name: failed.name, ...(output === undefined || output === "" ? {} : { output }) } });
+const failedCheckMember = (failed: Failed, output: string | undefined): { failedCheck: { name: string; output?: string }; detail: Array<{ label: string; output?: string }> } => {
+  const shown = output === undefined || output === "" ? {} : { output };
+  return { failedCheck: { name: failed.name, ...shown }, detail: [{ label: failed.name, ...shown }] };
+};
 
 /** The reason for a task blocked on a missing project secret: its names only, never a value. */
 function missingSecretWhy(missing: readonly string[], failed: Failed | undefined, output: string | undefined): BlockedWhy {
-  return { reason: `Missing project secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")}`, next: "Add it as a project secret, then retry this step.", actions: ["secret.add", "step.retry"], missingSecrets: [...missing],
+  return { kind: "setup", reason: cut(`Missing project secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")}`), next: "Add it as a project secret, then retry this step.", actions: ["secret.add", "step.retry"], primary: "secret.add", missingSecrets: [...missing],
     ...(failed === undefined ? {} : failedCheckMember(failed, output)) };
 }
 
-/** The reason when no check result explains the block: the stored reason (redacted), else a plain sentence. */
-function storedReasonWhy(workflow: WorkflowSnapshot): BlockedWhy {
+/** The stored reason (redacted), else a plain sentence: never blank. */
+function storedReasonOf(workflow: WorkflowSnapshot): string {
   const stored = workflow.blockReason === undefined ? undefined : redactBlockReason(rovaraWords(workflow.blockReason), 300);
-  return { reason: stored === undefined || stored === "" ? "This step stopped and needs a person." : stored, ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions] };
+  return stored === undefined || stored === "" ? "This step stopped and needs a person." : stored;
 }
 
+/** The block reasons whose words say a message of the owner's asks for a change outside the approved plan: the plan has to be approved again before work goes on. */
+const REAPPROVAL_REASONS: readonly string[] = [WORKFLOW_BLOCK_REASONS.liveSteerReapproval, WORKFLOW_BLOCK_REASONS.liveSteerReapprovalCoding, WORKFLOW_BLOCK_REASONS.liveSteerReapprovalRevise];
+
+/** The reason when no check result explains the block: the stored reason, as a step that failed, a change that needs the plan approved again, or a setup that did not finish. */
+function storedReasonWhy(workflow: WorkflowSnapshot): BlockedWhy {
+  const reason = cut(storedReasonOf(workflow));
+  const kind: BlockedKind = REAPPROVAL_REASONS.includes(workflow.blockReason ?? "") ? "needs_reapproval" : SETUP_REASONS.includes(workflow.blockReason ?? "") ? "setup" : "step_failed";
+  return { kind, reason, ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions] };
+}
+
+/** The block reasons that say the project's setup, not the change, stopped the step. */
+const SETUP_REASONS: readonly string[] = [WORKFLOW_BLOCK_REASONS.setupChangedFiles, WORKFLOW_BLOCK_REASONS.leftoverProcesses];
+
+/** What a task whose plan could not be read says: the one fixed sentence (shared with Slack), and the two moves that work. */
+function planFormatWhy(workflow: WorkflowSnapshot, unreadable: PlanUnreadableFacts | undefined): BlockedWhy {
+  const mine = unreadable !== undefined && unreadable.workflowRevision === workflow.revision ? unreadable : undefined;
+  const reason = planUnreadableWords({ name: workflowDocumentName(workflow), category: mine === undefined ? "other" : storedPlanUnreadableCategory(mine), autoRetried: mine?.autoRetried });
+  return { kind: "plan_format", reason: cut(reason), next: "Retry planning (it gets the problems found), or close the task.", actions: ["step.retry", "task.close"], primary: "step.retry" };
+}
+
+/** A task paused at its limit is not failed: it waits for a person to say "Keep going". The words say what was spent when the stop knows it; the action is the one move that works, or only a close when nothing more may be added. */
+function pausedAtLimitWhy(workflow: WorkflowSnapshot, taskId: string | undefined, keepGoing: KeepGoingFacts | undefined): BlockedWhy {
+  const stop = workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow) ?? readStop(workflow.stop);
+  const figure = stop === undefined ? undefined : spentOfLimitWords(stop.spentMicros, stop.limitMicros);
+  const reason = `Paused at its limit${figure === undefined ? "" : ` (${figure})`}. The task has not failed: nothing was lost.`;
+  if (keepGoing === "no_room") return { kind: "paused_at_limit", reason, next: "This task is at the most your company allows. Close it, or start a new task.", actions: ["task.close"], primary: "task.close" };
+  return {
+    kind: "paused_at_limit", reason, next: "Choose Keep going to add more and continue, or close the task.", actions: ["keep_going"], primary: "keep_going",
+    ...(taskId === undefined ? {} : { keepGoing: { answerer: keepGoing?.answerer ?? "task_owner", cardId: `approve_spend:${taskId}` } }),
+  };
+}
+
+/** What the store and the task record add to the workflow, for the words of a stop. */
+export interface PlanUnreadableFacts { workflowRevision: number; category?: string | undefined; errors?: readonly string[] | undefined; autoRetried?: boolean | undefined }
+/** Whether a paused task can be answered: "no_room" when the company's maximum leaves nothing to add; else who answers. */
+export type KeepGoingFacts = "no_room" | { answerer: KeepGoingAnswerer };
+
 /**
- * The words for a blocked task, or undefined when the task is not blocked (or waits for money, which has its own words). `tail` is the failed check's output as the store holds it; `setupTail` the end of the task's own setup output.
+ * The stop record of a blocked task, or undefined when the task is not blocked (or waits for money other than its own limit, which has its own words). `tail` is the failed check's output as the store holds it; `setupTail` the end of
+ * the task's own setup output; `planUnreadable` the task's record of why its plan could not be read; `autofixAsk` Rovara's record of why it asked a person instead of fixing; `keepGoing` whether and by whom a paused task can be answered.
  */
-export function blockedWhyOf(input: { workflow: WorkflowSnapshot | undefined; tail?: string | undefined; setupTail?: string | undefined }): BlockedWhy | undefined {
+export function blockedWhyOf(input: { workflow: WorkflowSnapshot | undefined; taskId?: string | undefined; tail?: string | undefined; setupTail?: string | undefined; planUnreadable?: PlanUnreadableFacts | undefined; autofixAsk?: AutoFixAsk | undefined; keepGoing?: KeepGoingFacts | undefined }): BlockedWhy | undefined {
   const { workflow } = input;
-  if (workflow === undefined || workflow.state !== "BLOCKED" || blockedOnSpend(workflow)) return undefined;
+  if (workflow === undefined || workflow.state !== "BLOCKED") return undefined;
+  // A task held at its own limit is paused, never failed: it is answered by "Keep going", and says so.
+  if (pausedAtLimit(workflow)) return pausedAtLimitWhy(workflow, input.taskId, input.keepGoing);
+  if (blockedOnSpend(workflow)) return undefined;
   const review = reviewBlockWhy(workflow);
   if (review !== undefined) return review;
+  if (workflow.stage === "PLAN" && isPlanUnreadableBlockReason(workflow.blockReason)) return planFormatWhy(workflow, input.planUnreadable);
   const failed = failedCheckOf(workflow);
   const output = input.tail === undefined ? undefined : outputTailLines(input.tail);
   const missing = missingSecretsIn(output, input.setupTail === undefined ? undefined : outputTailLines(input.setupTail));
   if (missing.length > 0) return missingSecretWhy(missing, failed, output);
   if (failed === undefined) return storedReasonWhy(workflow);
-  return { reason: failed.broken ? `The check "${failed.name}" could not run.` : `The check "${failed.name}" failed.`, ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions], ...failedCheckMember(failed, output) };
+  const ask = input.autofixAsk !== undefined && input.autofixAsk.workflowRevision === workflow.revision ? input.autofixAsk : undefined;
+  const why = failed.broken ? `The check "${failed.name}" could not run.` : `The check "${failed.name}" failed.`;
+  // Why Rovara asked a person instead of fixing it by itself (its record, for this blocked revision), in the card's own words.
+  const asked = ask === undefined ? "" : ` ${autoFixAskReasonSentence(ask.reason, ask.capUsd)}`;
+  return { kind: "checks_failed", reason: cut(`${why}${asked}`), ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions], ...failedCheckMember(failed, output) };
 }

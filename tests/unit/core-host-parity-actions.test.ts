@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WorkflowSnapshotSchema, when, agentXError } from "@agentx/contracts";
+import { WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WorkflowSnapshotSchema, stopWords, when, agentXError } from "@agentx/contracts";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
 import { definition } from "../support/task-flow-harness.js";
+import { operationEventKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { routeParityTask } from "../../packages/broker/src/core-host/parity-task-routes.js";
 import { runParityTaskAction } from "../../packages/broker/src/core-host/parity-task-actions.js";
 import { blockedReview, code, operationsOf, report, seed, stateOf, taskOf, TASK_ID } from "../support/task-actions-world.js";
@@ -75,6 +76,24 @@ describe("the ported core developer actions", () => {
     await runParityTaskAction(h.deps, {}, caller, TASK_ID, "workflow/retry", body());
     expect((await taskOf(h)).workflow).toMatchObject({ stage: "PLAN", state: "RUNNING" });
     expect(await operationsOf(h)).toEqual([expect.objectContaining({ workflowMode: "PLAN" })]);
+  });
+
+  it("C-STOP: a person's Retry of a step writes who asked and which step into the activity of the run it starts, and the same press again says the step is already running", async () => {
+    const { h, caller } = await seed({ workflow: blockedReview({ stage: "PLAN", definitionVersion: "1.0.0", candidate: undefined, verification: undefined, reviews: undefined }) });
+    await runParityTaskAction(h.deps, {}, caller, TASK_ID, "workflow/retry", body());
+    const op = (await operationsOf(h))[0]!;
+    const first = await h.store.get(operationEventKey(op.companyId, op.workspaceId, op.id, 1));
+    expect(first).toMatchObject({ type: "progress", payload: { message: "Local owner asked to retry the Plan step" } });
+    // The step is going again: another press (a teammate's, or the same person's with a new request) is told that, not that there is nothing to retry.
+    await expect(runParityTaskAction(h.deps, {}, caller, TASK_ID, "workflow/retry", body())).rejects.toMatchObject({ code: "CONFIG_INVALID", message: expect.stringMatching(/already running again/u) as string });
+  });
+
+  it("C-STOP: a Retry on a task paused at its limit is refused in words that name Keep going, and writes nothing", async () => {
+    const stop = { limit: "keep_going" as const };
+    const { h, caller } = await seed({ workflow: blockedReview({ stage: "PLAN", definitionVersion: "1.0.0", candidate: undefined, verification: undefined, reviews: undefined, blockReason: stopWords(stop), stop }) });
+    const before = await stateOf(h);
+    await expect(runParityTaskAction(h.deps, {}, caller, TASK_ID, "workflow/retry", body())).rejects.toMatchObject({ code: "CONFIG_INVALID", message: expect.stringMatching(/paused at its limit.*Keep going/u) as string });
+    expect(await stateOf(h)).toEqual(before);
   });
 
   it("retries publication only at the revision the owner saw", async () => {
