@@ -2,7 +2,7 @@
 // Keeps the existing gateway stack names (`rovara-cloud-<env>-gateway*`) so nothing is renamed or replaced,
 // while storing Code's own last-good record in the release account under `/agentx/release/model-gateway-last-good/<env>`.
 import { gatewayAiSourceKinds } from "../../infra/lib/model-gateway-switches.js";
-import type { PipelineEnv, Ports } from "./types.js";
+import type { PipelineEnv } from "./types.js";
 
 export const MODEL_GATEWAY_ENVIRONMENTS: readonly PipelineEnv[] = ["beta", "production"];
 export const MODEL_GATEWAY_STACK_ID = "RovaraModelGateway";
@@ -47,28 +47,7 @@ export const MODEL_GATEWAY_ROVARA_AI: Readonly<Record<PipelineEnv, "on" | "catal
  */
 export const MODEL_GATEWAY_ROVARA_AI_DISABLED: Readonly<Record<PipelineEnv, string | undefined>> = Object.freeze({ beta: "", production: "claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2" });
 
-/**
- * Rovara's own catalog discovery keys (infra/lib/model-gateway.ts RovaraAiCatalogProps): where the operator puts each key's secret ARN. One String parameter per key in the TARGET account (the account the gateway deploys into),
- * read by the deploy step; no ARN or account id is written in this repository. A parameter that does not exist is a key that is skipped (the catalog_daily line says `no_key`), exactly as before. Only a `catalog` environment reads them.
- */
-export const MODEL_GATEWAY_CATALOG_KEY_PARAMETERS: Readonly<Record<"openAiKeySecretArn" | "anthropicKeySecretArn" | "openRouterKeySecretArn", (env: PipelineEnv) => string>> = Object.freeze({
-  openAiKeySecretArn: (env: PipelineEnv) => `/rovara-cloud/${env}/gateway/catalog-key/openai`,
-  anthropicKeySecretArn: (env: PipelineEnv) => `/rovara-cloud/${env}/gateway/catalog-key/anthropic`,
-  openRouterKeySecretArn: (env: PipelineEnv) => `/rovara-cloud/${env}/gateway/catalog-key/openrouter`,
-});
-
-/** The catalog keys the target account names, as the one context value the CDK app reads (`rovaraModelGatewayCatalogKeys`), or undefined when none is named or the environment runs no catalog. Read only (ssm get-parameter). */
-export async function catalogKeysContextValue(ports: Pick<Ports, "ssm">, env: PipelineEnv): Promise<string | undefined> {
-  if (MODEL_GATEWAY_ROVARA_AI[env] !== "catalog") return undefined;
-  const found: Record<string, string> = {};
-  for (const [name, parameter] of Object.entries(MODEL_GATEWAY_CATALOG_KEY_PARAMETERS)) {
-    const value = (await ports.ssm.get(parameter(env)))?.trim();
-    if (value !== undefined && value !== "") found[name] = value;
-  }
-  return Object.keys(found).length === 0 ? undefined : JSON.stringify(found);
-}
-
-export function modelGatewayCdkContext(env: PipelineEnv, region: string, codeSha: string, catalogKeys?: string): Record<string, string> {
+export function modelGatewayCdkContext(env: PipelineEnv, region: string, codeSha: string): Record<string, string> {
   const disabled = MODEL_GATEWAY_ROVARA_AI_DISABLED[env];
   return {
     rovaraModelGateway: env,
@@ -78,7 +57,6 @@ export function modelGatewayCdkContext(env: PipelineEnv, region: string, codeSha
     ...(disabled === undefined ? {} : { rovaraModelGatewayRovaraAiDisabled: disabled }),
     rovaraAiSourceKinds: gatewayAiSourceKinds(env),
     rovaraModelGatewayOfferedPrices: "on",
-    ...(catalogKeys === undefined ? {} : { rovaraModelGatewayCatalogKeys: catalogKeys }),
     rovaraCodeSha: codeSha,
   };
 }

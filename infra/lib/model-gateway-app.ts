@@ -8,7 +8,6 @@ import { RequireCloudBoundary } from "./model-gateway-boundary.js";
 import { ENVIRONMENT_TAG_KEY, parseSourceKindsSwitch } from "./model-gateway-contracts.js";
 import {
   MODEL_GATEWAY_CONTEXT_KEY,
-  MODEL_GATEWAY_CATALOG_KEYS_CONTEXT_KEY,
   MODEL_GATEWAY_OFFERED_PRICES_CONTEXT_KEY,
   MODEL_GATEWAY_PRODUCT_CONTEXT_KEY,
   MODEL_GATEWAY_PROVIDER_SECRET_NAMES_CONTEXT_KEY,
@@ -16,7 +15,6 @@ import {
   MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY,
   MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY,
   ModelGatewayImagesStack,
-  type RovaraAiCatalogProps,
   type RovaraAiProps,
   CloudModelGatewayStack,
   modelGatewayImagesStackName,
@@ -46,35 +44,17 @@ function refuseWithoutModels(exempt: unknown, disabled: unknown): void {
   if (disabled !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY} needs ${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}`);
 }
 
-const CATALOG_KEY_NAMES = ["openAiKeySecretArn", "anthropicKeySecretArn", "openRouterKeySecretArn"] as const;
-/** Absent (or empty): no discovery key, as before. Otherwise a JSON object of those three names to strings; the ARN itself is checked where the grant is made (rovaraAiCatalog: one secret, no wildcard). */
-export function catalogKeysContext(value: unknown): Pick<RovaraAiCatalogProps, (typeof CATALOG_KEY_NAMES)[number]> | undefined {
-  if (value === undefined || value === "") return undefined;
-  const bad = new Error(`${MODEL_GATEWAY_CATALOG_KEYS_CONTEXT_KEY} must be a JSON object of secret ARNs (${CATALOG_KEY_NAMES.join(", ")})`);
-  let parsed: unknown;
-  try { parsed = typeof value === "string" ? JSON.parse(value) : value; } catch { throw bad; }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw bad;
-  const out: Record<string, string> = {};
-  for (const [name, arn] of Object.entries(parsed)) {
-    if (!(CATALOG_KEY_NAMES as readonly string[]).includes(name) || typeof arn !== "string" || arn === "") throw bad;
-    out[name] = arn;
-  }
-  return Object.keys(out).length === 0 ? undefined : out;
-}
-
 /**
  * Rovara's AI for agents: absent is off; a non-empty string is the allow-list; `catalog` is the built-in lists with the live model catalog on the price job (the catalog's settings, the size
- * limit and the probe cap are stack properties with defaults in code, not context; the discovery keys come in as one release-filled context value, MODEL_GATEWAY_CATALOG_KEYS_CONTEXT_KEY: a deploy-time flag read by hand is a setting with no row, settings-lints.ts).
+ * limit, the discovery keys and the probe cap, are stack properties with defaults in code, not context: a deploy-time flag read by hand is a setting with no row, settings-lints.ts).
  */
-export function rovaraAiContext(models: unknown, exempt: unknown, disabled?: unknown, catalogKeys?: unknown): { rovaraAi?: RovaraAiProps } {
-  const keys = catalogKeysContext(catalogKeys);
-  if (keys !== undefined && models !== ROVARA_AI_CATALOG_VALUE) throw new Error(`${MODEL_GATEWAY_CATALOG_KEYS_CONTEXT_KEY} needs ${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}=${ROVARA_AI_CATALOG_VALUE}`);
+export function rovaraAiContext(models: unknown, exempt: unknown, disabled?: unknown): { rovaraAi?: RovaraAiProps } {
   if (models === undefined) { refuseWithoutModels(exempt, disabled); return {}; }
   if (typeof models !== "string" || models === "") throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY} must be <agent model>=<bedrock id> pairs`);
   if (exempt !== undefined && typeof exempt !== "string") throw new Error(`${MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY} must be company ids`);
   if (disabled !== undefined && typeof disabled !== "string") throw new Error(`${MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY} must be model names`);
   const catalog = models === ROVARA_AI_CATALOG_VALUE;
-  return { rovaraAi: { models: catalog ? "on" : models, ...(exempt === undefined || exempt === "" ? {} : { exempt }), ...(disabled === undefined ? {} : { disabled }), ...(catalog ? { catalog: keys ?? {} } : {}) } };
+  return { rovaraAi: { models: catalog ? "on" : models, ...(exempt === undefined || exempt === "" ? {} : { exempt }), ...(disabled === undefined ? {} : { disabled }), ...(catalog ? { catalog: {} } : {}) } };
 }
 
 /** An opt-in switch read from CDK context: absent is off, "on" is on, anything else is refused (never guessed). */
@@ -106,7 +86,7 @@ export function maybeModelGateway(app: App): boolean {
     environmentName: gatewayEnv,
     repository: images.repository,
     ...(productAiOn(app.node.tryGetContext(MODEL_GATEWAY_PRODUCT_CONTEXT_KEY), MODEL_GATEWAY_PRODUCT_CONTEXT_KEY) ? { productAi: true } : {}),
-    ...rovaraAiContext(app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY), app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY), app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY), app.node.tryGetContext(MODEL_GATEWAY_CATALOG_KEYS_CONTEXT_KEY)),
+    ...rovaraAiContext(app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY), app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY), app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY)),
     ...aiSourceKindsContext(app.node.tryGetContext(AI_SOURCE_KINDS_CONTEXT_KEY)),
     ...(productAiOn(app.node.tryGetContext(MODEL_GATEWAY_OFFERED_PRICES_CONTEXT_KEY), MODEL_GATEWAY_OFFERED_PRICES_CONTEXT_KEY) ? { offeredPrices: true } : {}),
     providerSecretNames: providerSecretNamesMode(app.node.tryGetContext(MODEL_GATEWAY_PROVIDER_SECRET_NAMES_CONTEXT_KEY)),

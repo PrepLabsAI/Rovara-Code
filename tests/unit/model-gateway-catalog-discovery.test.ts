@@ -107,6 +107,10 @@ describe("OpenAI and Anthropic discovery", () => {
     const data = ["gpt-6.2-sol", "gpt-5-pro", "gpt-5.5-pro", "gpt-5.4-pro", "gpt-5.2-pro", "gpt-6.2-sol-pro", "o3-pro", "gpt-6-luna", "gpt-6.2-astra", "gpt-5-pro-2025-10-06"].map((id) => ({ id }));
     expect(discoverOpenAi({ data }).map((m) => m.id)).toEqual(["gpt-6-luna", "gpt-6.2-astra", "gpt-6.2-sol"]);
   });
+  it("drops only a whole `-pro` word: names that merely start with `pro` after a hyphen, or carry pro inside a word, are kept", () => {
+    const data = ["gpt-6-prod", "gpt-6-proto", "gpt-6.2-professional", "gpt-6-pros", "gpt-6-improve", "gpt-6.2-pro-preview", "o4-pro"].map((id) => ({ id }));
+    expect(discoverOpenAi({ data }).map((m) => m.id)).toEqual(["gpt-6-improve", "gpt-6-prod", "gpt-6-pros", "gpt-6-proto", "gpt-6.2-professional"]);
+  });
   it("keeps claude-* from Anthropic's list and drops a dated twin of an offered name", () => {
     const found = discoverAnthropic({ data: [{ id: "claude-new-9", created_at: "2026-12-01T00:00:00Z" }, { id: "claude-haiku-4-5-20251001" }, { id: "other" }] });
     expect(found.map((m) => m.id)).toEqual(["claude-haiku-4-5-20251001", "claude-new-9"]);

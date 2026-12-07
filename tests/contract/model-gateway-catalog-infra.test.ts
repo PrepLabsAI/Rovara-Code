@@ -10,9 +10,8 @@ import { parseRovaraAiModels, ROVARA_AI_MODELS_MAX as PROCESS_MAX, ROVARA_AI_MOD
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { ROVARA_AI_PROVIDER_ACCESS as PROCESS_ACCESS } from "../../packages/model-gateway/src/model-catalog-discovery.js";
 import { rovaraAiContext } from "../../infra/lib/model-gateway-app.js";
-import { catalogKeysContextValue } from "../../scripts/model-gateway-release/context.js";
 import { MODEL_GATEWAY_ROVARA_AI, MODEL_GATEWAY_ROVARA_AI_DISABLED, modelGatewayCdkContext } from "../../scripts/model-gateway-release/context.js";
-import { CloudModelGatewayStack, MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, ModelGatewayImagesStack, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_MODELS_ENV_MAX_BYTES, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING, ROVARA_AI_PROVIDER_ACCESS, rovaraAiModelIds, type RovaraAiProps } from "../../infra/lib/model-gateway.js";
+import { CloudModelGatewayStack, MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, ModelGatewayImagesStack, CATALOG_KEY_PROVIDERS, catalogKeySecretName, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_MODELS_ENV_MAX_BYTES, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING, ROVARA_AI_PROVIDER_ACCESS, rovaraAiModelIds, type RovaraAiProps } from "../../infra/lib/model-gateway.js";
 
 type Resource = { Type: string; Properties: Record<string, unknown> };
 type Synth = { Resources: Record<string, Resource>; Outputs?: Record<string, unknown> };
@@ -28,7 +27,6 @@ const synthProps = (rovaraAi: RovaraAiProps): Synth => {
   const stack = new CloudModelGatewayStack(app, "RovaraModelGateway", { env: { region: "us-west-2", account: "111111111111" }, environmentName: "staging", repository: images.repository, productAi: true, rovaraAi });
   return Template.fromStack(stack).toJSON() as Synth;
 };
-const OPENAI_SECRET = "arn:aws:secretsmanager:us-west-2:111111111111:secret:rovara/catalog-openai-AbCdEf";
 const roleOf = (t: Synth, prefix: string) => Object.keys(t.Resources).find((id) => id.startsWith(prefix) && t.Resources[id]!.Type === "AWS::IAM::Role")!;
 const statementsOf = (t: Synth, rolePrefix: string): Statement[] => {
   const role = roleOf(t, rolePrefix);
@@ -131,7 +129,7 @@ describe("the catalog on the price job", () => {
     const env = taskEnv(withCatalog, "PriceFetchTask");
     // Every provider is always listed: one with no discovery key is skipped and reported in the daily line, never left out of the settings (OpenRouter's list is public and needs none).
     expect(env[GATEWAY_ENV.catalogSources]).toBe("rovara,openai,anthropic,openrouter");
-    expect(env[GATEWAY_ENV.catalogOpenRouterKeySecret]).toBeUndefined();
+    expect(env[GATEWAY_ENV.catalogOpenRouterKeySecret]).toBe("rovara-cloud/staging/catalog/openrouter-key");
     expect(env[GATEWAY_ENV.rovaraAiModels]).toBe(`${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`);
     expect(Object.keys(MODEL_GATEWAY_ENV)).toEqual(expect.arrayContaining(["catalogSources", "catalogProbeDailyCapMicros", "catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "catalogOpenRouterKeySecret", "rovaraAiModelsMax"]));
     for (const key of ["catalogSources", "catalogProbeDailyCapMicros", "catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "catalogOpenRouterKeySecret", "rovaraAiModelsMax"] as const) expect(MODEL_GATEWAY_ENV[key]).toBe(GATEWAY_ENV[key]);
@@ -139,21 +137,8 @@ describe("the catalog on the price job", () => {
   it("on: the operator's run-now task is described by outputs (cluster, task definition, network)", () => {
     expect(Object.keys(withCatalog.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow")).sort()).toEqual(["CatalogRunNowCluster", "CatalogRunNowNetwork", "CatalogRunNowTaskDefinition"]);
   });
-  it("a discovery key is one named secret, read by the job only, and names it for the job (every provider is listed with or without one); a wildcard or another service is refused", () => {
-    const t = synthProps({ models: "on", catalog: { openAiKeySecretArn: OPENAI_SECRET, probeDailyCapMicros: 500_000 } });
-    const read = statementsOf(t, "PriceFetchTaskRole").find((s) => s.Sid === "CatalogReadDiscoveryKeys")!;
-    expect(read).toMatchObject({ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: OPENAI_SECRET });
-    expect(statementsOf(t, "ServeTaskRole").some((s) => s.Sid === "CatalogReadDiscoveryKeys")).toBe(false);
-    const env = taskEnv(t, "PriceFetchTask");
-    expect(env[GATEWAY_ENV.catalogSources]).toBe("rovara,openai,anthropic,openrouter");
-    expect(env[GATEWAY_ENV.catalogOpenAiKeySecret]).toBe(OPENAI_SECRET);
-    expect(env[GATEWAY_ENV.catalogProbeDailyCapMicros]).toBe("500000");
-    const withRouter = synthProps({ models: "on", catalog: { openRouterKeySecretArn: OPENAI_SECRET.replace("openai", "openrouter") } });
-    expect(taskEnv(withRouter, "PriceFetchTask")[GATEWAY_ENV.catalogOpenRouterKeySecret]).toBe(OPENAI_SECRET.replace("openai", "openrouter"));
-    expect(statementsOf(withRouter, "ServeTaskRole").some((s) => s.Sid === "CatalogReadDiscoveryKeys")).toBe(false);
-    for (const bad of ["arn:aws:secretsmanager:us-west-2:111111111111:secret:*", "arn:aws:iam::111111111111:role/x", "x"]) {
-      expect(() => synthProps({ models: "on", catalog: { openAiKeySecretArn: bad } })).toThrow();
-    }
+  it("the probe cap is a whole number of micro-dollars from 1 to 100,000,000", () => {
+    expect(taskEnv(synthProps({ models: "on", catalog: { probeDailyCapMicros: 500_000 } }), "PriceFetchTask")[GATEWAY_ENV.catalogProbeDailyCapMicros]).toBe("500000");
     expect(() => synthProps({ models: "on", catalog: { probeDailyCapMicros: 0 } })).toThrow();
   });
   it("the catalog is on only for `catalog`: `on` alone keeps the template as before", () => {
@@ -253,48 +238,60 @@ describe("the release pipeline turns the catalog on for beta only", () => {
     expect(Object.keys(production.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow"))).toEqual([]);
     expect(taskEnv(beta, "ServeTask")[GATEWAY_ENV.rovaraAiModels]).toBe(`${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`);
     expect(taskEnv(production, "ServeTask")[GATEWAY_ENV.rovaraAiModels]).toBe(taskEnv(beta, "ServeTask")[GATEWAY_ENV.rovaraAiModels]);
-    // No discovery key on either: the catalog runs for Rovara's own Bedrock only.
-    expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogOpenAiKeySecret]).toBeUndefined();
-    expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogAnthropicKeySecret]).toBeUndefined();
+    // Beta names its three discovery key secrets (a missing one is skipped at run time); production names none.
+    for (const key of ["catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "catalogOpenRouterKeySecret"] as const) { expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV[key]]).toMatch(/^rovara-cloud\/beta\/catalog\/[a-z]+-key$/u); expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV[key]]).toBeUndefined(); }
   });
 });
 
-// The catalog's discovery keys at deploy: the release step reads each key's secret ARN from a parameter in the TARGET account (no ARN is written in this public repository) and passes the object as ONE context value.
-describe("Rovara's own catalog discovery keys come in through the release context", () => {
-  const BETA_OPENAI = "arn:aws:secretsmanager:us-east-1:111111111111:secret:rovara/catalog/openai-discovery-key-AbCdEf";
-  const BETA_ROUTER = "arn:aws:secretsmanager:us-east-1:111111111111:secret:rovara/catalog/openrouter-key-GhIjKl";
-  const ssmOf = (values: Record<string, string>) => ({ ssm: { async get(name: string) { return values[name] ?? null; } } });
-  const betaSynth = (keys: string | undefined): Synth => Template.fromStack(buildAgentXApp({ ...modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40), keys) }).node.findChild("RovaraModelGateway") as Stack).toJSON() as Synth;
-  const read = (t: Synth) => statementsOf(t, "PriceFetchTaskRole").find((s) => s.Sid === "CatalogReadDiscoveryKeys");
-  it("absent: nothing is named, no key is read, the template is as before", async () => {
-    expect(await catalogKeysContextValue(ssmOf({}), "beta")).toBeUndefined();
-    expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))).not.toHaveProperty("rovaraModelGatewayCatalogKeys");
-    const t = betaSynth(undefined);
-    expect(read(t)).toBeUndefined();
-    expect(taskEnv(t, "PriceFetchTask")[GATEWAY_ENV.catalogOpenAiKeySecret]).toBeUndefined();
-    expect(taskEnv(t, "PriceFetchTask")[GATEWAY_ENV.catalogOpenRouterKeySecret]).toBeUndefined();
+// Rovara's own catalog discovery keys: three secrets at fixed names in the environment's own prefix, read by the price job only; a secret that does not exist is a key that is skipped at run time. No context key, no SSM.
+describe("Rovara's own catalog discovery keys are three fixed secret names per named environment", () => {
+  const betaSynth = (): Synth => Template.fromStack(buildAgentXApp({ ...modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40)) }).node.findChild("RovaraModelGateway") as Stack).toJSON() as Synth;
+  const reads = (t: Synth, rolePrefix: string) => statementsOf(t, rolePrefix).filter((s) => actions(s).some((a) => a.startsWith("secretsmanager:")));
+  const arnText = (resource: unknown) => (typeof resource === "string" ? resource : (resource as { "Fn::Join": [string, unknown[]] })["Fn::Join"][1].map((part) => (typeof part === "string" ? part : (part as Record<string, string>).Ref ?? JSON.stringify(part))).join(""));
+  it("the names are inside the environment's own prefix, the one its permissions boundary allows secrets to be read from", () => {
+    expect(["openai", "anthropic", "openrouter"].map((p) => catalogKeySecretName("beta", p as "openai"))).toEqual(["rovara-cloud/beta/catalog/openai-key", "rovara-cloud/beta/catalog/anthropic-key", "rovara-cloud/beta/catalog/openrouter-key"]);
+    expect(CATALOG_KEY_PROVIDERS).toEqual(["openai", "anthropic", "openrouter"]);
   });
-  it("the operator's two parameters in the beta account become the job's two environment values and ONE GetSecretValue statement on exactly those two ARNs", async () => {
-    const keys = await catalogKeysContextValue(ssmOf({ "/rovara-cloud/beta/gateway/catalog-key/openai": `${BETA_OPENAI}\n`, "/rovara-cloud/beta/gateway/catalog-key/openrouter": BETA_ROUTER }), "beta");
-    expect(JSON.parse(keys!)).toEqual({ openAiKeySecretArn: BETA_OPENAI, openRouterKeySecretArn: BETA_ROUTER });
-    const t = betaSynth(keys);
+  it("beta: the job's environment names the three secrets (the name, not an ARN) and ONE GetSecretValue statement grants exactly those three, with Secrets Manager's own six-character suffix", () => {
+    const t = betaSynth();
     const env = taskEnv(t, "PriceFetchTask");
-    expect(env[GATEWAY_ENV.catalogOpenAiKeySecret]).toBe(BETA_OPENAI);
-    expect(env[GATEWAY_ENV.catalogOpenRouterKeySecret]).toBe(BETA_ROUTER);
-    expect(env[GATEWAY_ENV.catalogAnthropicKeySecret]).toBeUndefined();
-    expect(read(t)).toMatchObject({ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: [BETA_OPENAI, BETA_ROUTER] });
-    expect(statementsOf(t, "ServeTaskRole").some((s) => s.Sid === "CatalogReadDiscoveryKeys")).toBe(false);
+    expect(env[GATEWAY_ENV.catalogOpenAiKeySecret]).toBe("rovara-cloud/beta/catalog/openai-key");
+    expect(env[GATEWAY_ENV.catalogAnthropicKeySecret]).toBe("rovara-cloud/beta/catalog/anthropic-key");
+    expect(env[GATEWAY_ENV.catalogOpenRouterKeySecret]).toBe("rovara-cloud/beta/catalog/openrouter-key");
+    const statements = reads(t, "PriceFetchTaskRole");
+    expect(statements.map((s) => s.Sid)).toEqual(["CatalogReadDiscoveryKeys"]);
+    expect(statements[0]).toMatchObject({ Effect: "Allow", Action: "secretsmanager:GetSecretValue" });
+    const resources = [statements[0]!.Resource].flat().map(arnText);
+    expect(resources).toHaveLength(3);
+    expect(resources.map((r) => r.replace(/^arn:.*?:secretsmanager:.*?:secret:/u, ""))).toEqual(["rovara-cloud/beta/catalog/openai-key-??????", "rovara-cloud/beta/catalog/anthropic-key-??????", "rovara-cloud/beta/catalog/openrouter-key-??????"]);
+    for (const r of resources) expect(r).toMatch(/^arn:.*:secretsmanager:.*:secret:rovara-cloud\/beta\/catalog\/[a-z]+-key-\?{6}$/u);
+    expect(JSON.stringify(statements[0]!.Resource)).not.toMatch(/\*/u);
   });
-  it("production runs no catalog, so it reads no parameter and takes no key", async () => {
-    let asked = 0;
-    expect(await catalogKeysContextValue({ ssm: { async get() { asked += 1; return BETA_OPENAI; } } }, "production")).toBeUndefined();
-    expect(asked).toBe(0);
-    expect(() => buildAgentXApp({ ...modelGatewayCdkContext("production", "us-east-1", "a".repeat(40), JSON.stringify({ openAiKeySecretArn: BETA_OPENAI })) })).toThrow(/catalog/u);
-  });
-  it("a wildcard, another service's ARN, an unknown name or a non-object is refused at synth", () => {
-    for (const bad of [{ openAiKeySecretArn: "arn:aws:secretsmanager:us-east-1:111111111111:secret:rovara/catalog/*" }, { openAiKeySecretArn: "arn:aws:iam::111111111111:role/x" }, { openAiKeySecretArn: "x" }, { otherKey: BETA_OPENAI }, { openAiKeySecretArn: 5 }]) {
-      expect(() => betaSynth(JSON.stringify(bad)), JSON.stringify(bad)).toThrow();
+  it("only the price job's role can read them: no other role in the stack has any secret read on the catalog names", () => {
+    const t = betaSynth();
+    for (const role of Object.keys(t.Resources).filter((id) => t.Resources[id]!.Type === "AWS::IAM::Role" && !id.startsWith("PriceFetchTaskRole"))) {
+      expect(JSON.stringify(statementsOf(t, role)), role).not.toContain("catalog/");
     }
-    for (const bad of ["not json", "[]", "\"str\""]) expect(() => betaSynth(bad), bad).toThrow(/rovaraModelGatewayCatalogKeys/u);
+  });
+  it("the price job's permissions boundary allows secret reads only inside this environment's rovara-cloud/<env>/ prefix and this account, so the three names pass it", () => {
+    const t = betaSynth();
+    const role = t.Resources[roleOf(t, "PriceFetchTaskRole")]!;
+    const boundaryId = (role.Properties.PermissionsBoundary as { Ref: string }).Ref;
+    const boundary = (t.Resources[boundaryId]!.Properties.PolicyDocument as { Statement: Statement[] }).Statement;
+    const secretAllows = boundary.filter((s) => s.Effect === "Allow" && actions(s).some((a) => a.startsWith("secretsmanager:")));
+    expect(secretAllows.map((s) => s.Sid)).toEqual(["OwnSecrets"]);
+    const text = JSON.stringify(secretAllows[0]!.Resource);
+    expect(text).toContain('{"Ref":"AWS::AccountId"}');
+    expect(text).toContain(":secret:rovara-cloud/beta/*");
+  });
+  it("production gets none: no grant on the price job's role, no name in its environment (even when its stack is made with the catalog on)", () => {
+    const production = Template.fromStack(buildAgentXApp({ ...modelGatewayCdkContext("production", "us-east-1", "a".repeat(40)), rovaraModelGatewayRovaraAi: "catalog" }).node.findChild("RovaraModelGateway") as Stack).toJSON() as Synth;
+    expect(reads(production, "PriceFetchTaskRole")).toEqual([]);
+    for (const key of ["catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "catalogOpenRouterKeySecret"] as const) expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV[key]]).toBeUndefined();
+    expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBe("rovara,openai,anthropic,openrouter");
+  });
+  it("an environment name Cloud would refuse stops the synth (the prefix check), and `on` without the catalog has no key names", () => {
+    expect(() => catalogKeySecretName("Bad Env!", "openai")).toThrow();
+    expect(Object.keys(taskEnv(synth(productOn), "PriceFetchTask")).filter((k) => /CATALOG/u.test(k))).toEqual([]);
   });
 });

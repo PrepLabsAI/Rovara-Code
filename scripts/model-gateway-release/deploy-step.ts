@@ -2,7 +2,7 @@
 // Synthesizes Code's RovaraModelGateway stack at manifest.gateway.codeSha with -c rovaraCodeSha=<codeSha>,
 // previews a change set by name, runs integrity / protected / rollback-floor / source-switch gates on it,
 // executes by name (or discards in adopt/dry-run mode), waits to settle, and tidies old change sets.
-import { MODEL_GATEWAY_STACK_ID, catalogKeysContextValue, changeSetNameFor, modelGatewayCdkContext, modelGatewayStackName } from "./context.js";
+import { MODEL_GATEWAY_STACK_ID, changeSetNameFor, modelGatewayCdkContext, modelGatewayStackName } from "./context.js";
 import { discardChangeSet, executeRecorded, previewGatewayChangeSet, tidyChangeSets } from "./changesets.js";
 import { removeDir } from "./ecr.js";
 import { judgeDigest, judgeGatewayCodeSha, loadFloors } from "./floors.js";
@@ -182,7 +182,7 @@ export async function deployStep(args: DeployStepArgs): Promise<GatewayManifest>
   try {
     const record = await previewGatewayChangeSet({
       ports, dir, changeSetName, stack, stackId: MODEL_GATEWAY_STACK_ID,
-      context: modelGatewayCdkContext(env, args.region, codeSha, await catalogKeysContextValue(ports, env)),
+      context: modelGatewayCdkContext(env, args.region, codeSha),
       parameters: { ImageDigest: digest },
       log,
     });
