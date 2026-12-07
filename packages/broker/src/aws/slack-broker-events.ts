@@ -375,6 +375,8 @@ export interface SlackThreadNoteEvent {
   eventId: string; messageTs: string; text: string; /** L4-U5d: the reply is an @mention of Rovara (as against a plain reply); only a mention answers a core task's questions. */ mention?: true;
   /** Decision 134: the ingress read the reply as small talk; it is saved only when the task waits on this person. */
   smallTalk?: true;
+  /** SLACK-UX-1207: the ingress read the reply as a word of the Quick or Full card (`start`, `quick`, `full`, `answer`), said in a task's thread: the choice is already taken. */
+  choiceWord?: true;
 }
 
 export function isSlackThreadNoteEvent(event: unknown): event is SlackThreadNoteEvent {

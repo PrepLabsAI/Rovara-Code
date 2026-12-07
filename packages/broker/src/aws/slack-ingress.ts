@@ -7,7 +7,7 @@ import { slackWorkspaceRemovalOf, type SlackWorkspaceRemovedEvent } from "./slac
 import { slackChannelSharedOf, type SlackChannelSharedEvent } from "./slack-channel-shared.js";
 import { awsRovaraHandOffRunner, isRovaraHandOff, type RovaraHandOff } from "./slack-rovara-front.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
-import { THREAD_INPUT_WORDS, isThreadInputNotice, type ThreadInputNotice } from "./slack-thread-input-words.js";
+import { THREAD_INPUT_WORDS, alreadyStartedWords, isThreadInputNotice, type ThreadInputNotice } from "./slack-thread-input-words.js";
 import { answerDirectMessage, isOwnSlackMessage, parseDirectMessage, type SlackDirectAnswer, type SlackDirectDependencies, type SlackDirectMessage } from "./slack-direct-front.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
@@ -65,6 +65,8 @@ export { SlackWorkflowStartError, slackWorkflowStartRequestId, startWorkflowThro
 
 const SIGNATURE_WINDOW_SECONDS = 300;
 const EVENT_RETENTION_SECONDS = 14 * 24 * 60 * 60;
+/** How long the one "Already started" notice of a thread and task is remembered, so the words said again after it get nothing more. */
+const STARTED_NOTICE_RETENTION_SECONDS = 7 * 24 * 60 * 60;
 const SECRET_CACHE_MILLISECONDS = 5 * 60 * 1_000;
 
 export interface SlackSecrets {
@@ -170,6 +172,11 @@ export interface SlackIngressDependencies extends SlackCompanyDependencies {
     /** `workflowThread`: the thread of a task started in Slack, which its owner drives from the thread. */
     lookup: (thread: SlackThread) => Promise<{ mode: "view" | "continue"; closed: boolean; taskId?: string; workflowThread?: true } | undefined>;
     claimNotice: (threadSubject: string, nowSeconds: number, kind: "view" | "closed") => Promise<boolean>;
+    /**
+     * SLACK-UX-1207: true for at most one caller per thread and task, for as long as the claim is kept (a week): the one "Already started" notice a repeated Quick, Full, Start or Answer word gets. Absent: that word is told
+     * nothing (never more than once, so never without a claim); a claim that cannot be made throws.
+     */
+    claimStartedNotice?: (threadSubject: string, taskId: string, nowSeconds: number) => Promise<boolean>;
   };
   /**
    * Captures an explicit, signed @AgentX reply only for a task the current owner can access. Used in a shared
@@ -181,7 +188,7 @@ export interface SlackIngressDependencies extends SlackCompanyDependencies {
    * the task's next step. "refused" is an expected answer (the task closed, or its note limit is reached); a
    * throw means the reply could not be saved, and Slack retries it. Absent: such replies are not read.
    */
-  recordThreadNote?: (input: { taskId: string; thread: SlackThread; userId: string; messageTs: string; eventId: string; text: string; smallTalk?: true; mention?: true }) => Promise<ThreadNoteAnswer>;
+  recordThreadNote?: (input: { taskId: string; thread: SlackThread; userId: string; messageTs: string; eventId: string; text: string; smallTalk?: true; mention?: true; choiceWord?: true }) => Promise<ThreadNoteAnswer>;
   /** A message only `user` sees in the thread (chat.postEphemeral). Absent: such acknowledgements are skipped. */
   postEphemeral?: (input: { channel: string; threadTs: string; user: string; text: string; blocks?: Array<Record<string, unknown>> }) => Promise<void>;
   /**
@@ -303,11 +310,11 @@ export async function recordIntakeThroughBroker(invoke: (event: Record<string, u
 /** What the broker did with a task-thread reply; `small_talk` (decision 134): not saved, the reply is small talk. */
 export type ThreadNoteOutcome = "captured" | "duplicate" | "refused" | "small_talk";
 /** L4-U5d: for a task the core owns the broker also names the notice to say back (`notice`: a code, the words are `THREAD_INPUT_WORDS`'s) and says it is the core's (`core`). */
-export interface ThreadNoteAnswer { outcome: ThreadNoteOutcome; notice?: ThreadInputNotice; core?: true }
+export interface ThreadNoteAnswer { outcome: ThreadNoteOutcome; notice?: ThreadInputNotice; core?: true; /** SLACK-UX-1207: with the notice `already_started`, the path the task runs on and its page (each only where the broker knew it). */ started?: { path?: "QUICK" | "FULL"; link?: string } }
 
 export async function recordThreadNoteThroughBroker(
   invoke: (event: Record<string, unknown>) => Promise<BrokerReply>,
-  input: { taskId: string; thread: SlackThread; userId: string; messageTs: string; eventId: string; text: string; smallTalk?: true; mention?: true },
+  input: { taskId: string; thread: SlackThread; userId: string; messageTs: string; eventId: string; text: string; smallTalk?: true; mention?: true; choiceWord?: true },
 ): Promise<ThreadNoteAnswer> {
   const reply = await invoke({ source: "agentx.slack-ingress", action: "thread-note", ...input });
   const status = reply.statusCode ?? 500;
@@ -316,7 +323,14 @@ export async function recordThreadNoteThroughBroker(
   const body = asRecord(JSON.parse(reply.body ?? "{}"));
   if (body.outcome !== "captured" && body.outcome !== "duplicate" && body.outcome !== "refused" && body.outcome !== "small_talk") throw new Error("broker thread note failed");
   // The core's answers also say which fixed words to use; anything that is not one of ours is not a notice.
-  return { outcome: body.outcome, ...(body.core === true && isThreadInputNotice(body.notice) ? { notice: body.notice, core: true as const } : body.core === true ? { core: true as const } : {}) };
+  const started = body.notice === "already_started" ? startedOf(body.started) : undefined;
+  return { outcome: body.outcome, ...(body.core === true && isThreadInputNotice(body.notice) ? { notice: body.notice, core: true as const } : body.core === true ? { core: true as const } : {}), ...(started === undefined ? {} : { started }) };
+}
+
+/** What the broker said of a task that already started: only the path's own two words and a string for the link (`alreadyStartedWords` checks the link again before it is said). */
+function startedOf(value: unknown): { path?: "QUICK" | "FULL"; link?: string } | undefined {
+  const record = asRecord(value);
+  return { ...(record.path === "QUICK" || record.path === "FULL" ? { path: record.path } : {}), ...(typeof record.link === "string" ? { link: record.link } : {}) };
 }
 
 export function createSlackIngressHandler(dependencies: SlackIngressDependencies) {
@@ -876,17 +890,22 @@ async function workflowThreadReply(
     log("workflow_thread.reply_not_run", { eventId });
     return respond(200, { ok: true });
   }
+  // SLACK-UX-1207: `start`, `quick`, `full` or `answer` in a task's own thread is a word of a card whose choice is already taken. It is never input for the task and starts nothing: the person it runs for is told once.
+  const choiceWord = parseWorkflowChoiceReply(replyText) !== undefined;
+  // Slack also delivers an @AgentX reply as a plain message; its app_mention copy is the one handled.
+  if (choiceWord && mention.kind === "message" && mention.botUserId !== undefined && mention.text.includes(`<@${mention.botUserId}>`)) return ignore(log, "choice_word_mention_copy", { eventId });
   let outcome: ThreadNoteOutcome;
   let answer: ThreadNoteAnswer;
   try {
     answer = await dependencies.recordThreadNote({ taskId, thread, userId: mention.userId, messageTs: mention.messageTs, eventId, text: replyText,
-      ...(smallTalk === undefined ? {} : { smallTalk: true as const }), ...(mention.kind === "mention" ? { mention: true as const } : {}) });
+      ...(smallTalk === undefined ? {} : { smallTalk: true as const }), ...(mention.kind === "mention" ? { mention: true as const } : {}), ...(choiceWord ? { choiceWord: true as const } : {}) });
     outcome = answer.outcome;
   } catch (error) {
     await releaseQuietly(dependencies, log, eventId, "thread_note.release_failed");
     log("thread_note.failed", { eventId, errorName: errorName(error) });
     return respond(500, { error: "reply could not be saved" });
   }
+  if (choiceWord && answer.core === true && answer.notice === "already_started") return choiceWordAfterStart(dependencies, log, mention, taskId, answer);
   if (outcome === "small_talk" && smallTalk !== undefined) {
     log("thread_note.small_talk", { eventId, taskId, kind: smallTalk });
     // A mention is answered in the thread; a plain reply only privately, so the thread is not filled with acknowledgements.
@@ -909,6 +928,23 @@ async function workflowThreadReply(
     if (outcome !== "refused" && await routeTaskQuestion(dependencies, log, mention, taskId, replyText)) return respond(200, { ok: true });
     await ephemeral(dependencies, log, thread, mention.userId, outcome === "refused" ? THREAD_NOTE_NOT_SAVED : TASK_NOTE_SAVED_TEXT);
   }
+  return respond(200, { ok: true });
+}
+
+/**
+ * SLACK-UX-1207: a word of the Quick or Full card said again in a task's thread. The broker said the task already started (and for whom: only the person it runs for hears it). One private notice per thread and task: the
+ * claim is made before anything is posted, so a second word, a Slack retry or the mention's other copy says nothing more. A claim that cannot be made says nothing, and the event is not retried. Logs carry ids and a flag only.
+ */
+async function choiceWordAfterStart(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, taskId: string, answer: ThreadNoteAnswer): Promise<HttpResponse> {
+  const { thread, eventId } = mention;
+  let notify = false;
+  try {
+    notify = dependencies.sharedTask?.claimStartedNotice === undefined ? false : await dependencies.sharedTask.claimStartedNotice(slackThreadSubject(thread), taskId, Math.floor((dependencies.now ?? Date.now)() / 1_000));
+  } catch (error) {
+    log("choice_word.notice_claim_failed", { eventId, errorName: errorName(error) });
+  }
+  log("choice_word.already_started", { eventId, taskId, notified: notify });
+  if (notify) await ephemeral(dependencies, log, thread, mention.userId, alreadyStartedWords(answer.started));
   return respond(200, { ok: true });
 }
 
@@ -1558,6 +1594,20 @@ export function awsSlackRouterDependencies(transport: SlackRouterTransport, comp
           const record = SharedTaskRecordSchema.parse(response.Item);
           return { mode: record.mode, closed: record.closedAt !== undefined, taskId: record.taskId,
             ...(record.workflowThread === true ? { workflowThread: true as const } : {}) };
+        },
+        async claimStartedNotice(threadSubject: string, taskId: string, nowSeconds: number) {
+          try {
+            await documentClient.send(new PutCommand({
+              TableName: threadsTableName,
+              Item: { pk: `STARTED_NOTICE#${threadSubject}#${taskId}`, sk: "META", expiresAt: nowSeconds + STARTED_NOTICE_RETENTION_SECONDS },
+              ConditionExpression: "attribute_not_exists(pk) OR expiresAt <= :now",
+              ExpressionAttributeValues: { ":now": nowSeconds },
+            }));
+            return true;
+          } catch (error) {
+            if (error instanceof Error && error.name === "ConditionalCheckFailedException") return false;
+            throw error;
+          }
         },
         async claimNotice(threadSubject: string, nowSeconds: number, kind: "view" | "closed") {
           try {

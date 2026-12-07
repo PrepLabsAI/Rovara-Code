@@ -41,7 +41,7 @@ async function registerProject(world: FakeWorld, companyId: string): Promise<voi
   await world.store.put({ item: { ...orgProjectCatalogKey(companyId, PROJECT.name), entityType: "PROJECT_CATALOG", latestRevision: PROJECT.revision } });
 }
 
-async function world(options: { chatThreads?: boolean } = {}) {
+async function world(options: { chatThreads?: boolean; env?: Record<string, string>; logs?: Array<Record<string, unknown>> } = {}) {
   const fake = createFakeWorld();
   adapters.modules = fake.modules;
   await registerProject(fake, A);
@@ -56,8 +56,8 @@ async function world(options: { chatThreads?: boolean } = {}) {
   const root = createBrokerCoreRoot({
     // This fixture isolates the existing root behavior; core-task-people-hosted/identity tests exercise creation's real identity proof.
     taskRules: () => ({ taskPeopleStart: async () => [] }) as unknown as DeveloperTaskRouteDependencies,
-    env: {}, documentClient: client, stateTableName: STATE, signInTableName: SIGN_IN, callbackSigningKey: secret.toString(), repositoryGrantKey: secret,
-    codeModules: () => ({}) as never, repositoryCredential: async () => { throw new Error("unused"); }, origin: () => "https://api.example", log: () => undefined,
+    env: options.env ?? {}, documentClient: client, stateTableName: STATE, signInTableName: SIGN_IN, callbackSigningKey: secret.toString(), repositoryGrantKey: secret,
+    codeModules: () => ({}) as never, repositoryCredential: async () => { throw new Error("unused"); }, origin: () => "https://api.example", log: (entry: Record<string, unknown>) => { options.logs?.push(entry); },
     now: () => new Date(fake.clock.now), ciReporting: { honest: true, ciMode: async () => "sandbox_only" as const },
     services: () => Object.fromEntries(["merge-tracking", "session-sweep", "notify-deliver", "admission-hold-sweep"].map((name) => [name, { pass: async () => ({}) }])),
     ...(options.chatThreads === false ? {} : { chatThreads: { companyOf: ({ channel, tenant }: { channel: string; tenant: string }) => (channel !== SLACK_CHANNEL ? undefined : tenant === TEAM_A ? A : tenant === TEAM_B ? B : undefined), adapterFor: () => undefined } }),
@@ -109,5 +109,42 @@ describe("the hosted core root takes a Slack thread's later message as the task'
     w.rows.delete(`${STATE}|ORG#${A}#MEMBER#${OWNER}|PROJECT#payments`);
     expect(await w.root.coreTasks!.threadInput!(w.caller(OWNER), w.input(taskId))).toEqual({ outcome: "refused", notice: "not_allowed" });
     expect(await readTaskNotes(w.fake.store, taskId)).toEqual([]);
+  });
+});
+
+// SLACK-UX-1207: the page a task's notices link to is the web app's (WEB_APP_ORIGIN, the CoreAttentionEmailHost setting), never the API's own address (`origin`, which is what the root was given as `https://api.example`). Without the app's
+// address there is no link, and the first time is logged.
+describe("the page a task's notice links to (SLACK-UX-1207)", () => {
+  const word = (w: Awaited<ReturnType<typeof world>>, taskId: string) => w.root.coreTasks!.threadInput!(w.caller(OWNER), w.input(taskId, { text: "start", choiceWord: true, mention: false }));
+  const link = (answer: unknown) => (answer as { started?: { link?: string } }).started?.link;
+
+  it("a repeated card word is told the task already started, with the page on the web app's address and never the API's", async () => {
+    const w = await world({ env: { WEB_APP_ORIGIN: "https://app.beta.example.test" } });
+    const taskId = await w.start();
+    const answer = await word(w, taskId);
+    expect(answer).toMatchObject({ outcome: "refused", notice: "already_started", started: { path: "QUICK" } });
+    expect(link(answer)).toMatch(/^https:\/\/app\.beta\.example\.test\/app\/sessions\/[A-Za-z0-9_-]+$/u);
+    expect(JSON.stringify(answer)).not.toContain("api.example");
+    expect(await readTaskNotes(w.fake.store, taskId)).toEqual([]);
+  });
+
+  it.each([["unset", {}], ["empty", { WEB_APP_ORIGIN: "" }], ["not https", { WEB_APP_ORIGIN: "http://app.beta.example.test" }], ["with a path", { WEB_APP_ORIGIN: "https://app.beta.example.test/app" }], ["with credentials", { WEB_APP_ORIGIN: "https://u:p@app.beta.example.test" }]])("with the app's address %s there is no link, never the API's address, and it is logged once", async (_name, env) => {
+    const logs: Array<Record<string, unknown>> = [];
+    const w = await world({ env, logs });
+    const taskId = await w.start();
+    for (let i = 0; i < 3; i += 1) {
+      const answer = await word(w, taskId);
+      expect(answer).toMatchObject({ outcome: "refused", notice: "already_started" });
+      expect(link(answer)).toBeUndefined();
+      expect(JSON.stringify(answer)).not.toContain("api.example");
+    }
+    expect(logs.filter((entry) => entry["event"] === "core_engine.web_app_origin_missing")).toEqual([{ event: "core_engine.web_app_origin_missing" }]);
+  });
+
+  it("with the address set nothing is logged", async () => {
+    const logs: Array<Record<string, unknown>> = [];
+    const w = await world({ env: { WEB_APP_ORIGIN: "https://app.beta.example.test" }, logs });
+    await word(w, await w.start());
+    expect(logs.filter((entry) => entry["event"] === "core_engine.web_app_origin_missing")).toEqual([]);
   });
 });

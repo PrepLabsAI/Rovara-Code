@@ -119,6 +119,7 @@ import { createCoreTaskRuleRoutes } from "./core-task-rule-routes.js";
 import type { DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import { recordChatThread } from "../core-host/chat-thread-record.js";
 import { taskActionChatOf } from "../core-host/task-action-routes.js";
+import { webAppOriginOf } from "./slack-company-wiring.js";
 import { hostedChannelView, hostedQueueNotice, hostedSeenNotice, hostedThreadHandler, hostedThreadNotification, hostedWorkflowThreadRefresh } from "../core-host/thread-notification.js";
 import { addChatThreadInput } from "../core-host/chat-thread-input.js";
 import { addChatDirectMessage } from "../core-host/chat-direct-message.js";
@@ -842,8 +843,16 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const { env, log } = inputs;
   const { settingsBlocked, hookSettings, hookProblem } = readCoreRootSettings(env, log);
   const now = inputs.now ?? (() => new Date());
-  /** HW5: the web app's own origin for an address in a chat message (a plain https origin, else none: the message then carries no link). A throwing origin reads as none. */
-  const originOf = (): string | undefined => { try { return inputs.origin(); } catch { return undefined; } };
+  /**
+   * SLACK-UX-1207: the web app's own origin (WEB_APP_ORIGIN, the CoreAttentionEmailHost setting) for an address in a chat message, a plain https origin, else none: the message then carries no link, and the first
+   * time that happens is logged. It is never the API's own address (`inputs.origin`, a session's API link): a task link on the raw API host is not a page anyone can open.
+   */
+  let webAppOriginLogged = false;
+  const originOf = (): string | undefined => {
+    const origin = webAppOriginOf(env.WEB_APP_ORIGIN);
+    if (origin === undefined && !webAppOriginLogged) { webAppOriginLogged = true; log({ event: "core_engine.web_app_origin_missing" }); }
+    return origin;
+  };
   const membershipOf = inputs.signInTableName === undefined || inputs.signInTableName === ""
     ? async () => undefined
     : membershipWithRoleFromDynamo(inputs.documentClient, inputs.signInTableName);
@@ -1478,7 +1487,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const chatThreads = inputs.chatThreads;
     const coreTasks = coreTaskEntryFrom(routes, deployedCallerOf, chatThreads === undefined ? undefined : (deployed, input) => recordChatThread({ chatThreads, runtimeFor: (companyId) => app.runtimeFor(companyId), now: () => now().getTime() }, deployed, input),
       // L4-U5d: a later message in that thread is input for the task (one line here; the rule and the routing are core-host/chat-thread-input.ts).
-      chatThreads === undefined ? undefined : (deployed, input) => addChatThreadInput({ chatThreads, runtimeFor: (companyId) => app.runtimeFor(companyId), now: () => now().getTime() }, deployed, input),
+      chatThreads === undefined ? undefined : (deployed, input) => addChatThreadInput({ chatThreads, runtimeFor: (companyId) => app.runtimeFor(companyId), now: () => now().getTime(), origin: originOf }, deployed, input),
       // HW5b: a press of Approve, or the words for Request changes, on the plan card (one line here; the rule is core-host/chat-decision.ts and the approvers' `chat-<channel>` method).
       chatApproval === undefined || chatThreads?.personOf === undefined ? undefined : (deployed, press) => decideFromChat({
         chatThreads, proofKey: approvalProofKeyOf(inputs.callbackSigningKey), now: () => now().getTime(), log: (entry) => log({ ...entry, companyId: deployed.principal.companyId }),

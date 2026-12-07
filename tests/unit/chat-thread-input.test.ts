@@ -292,6 +292,49 @@ describe("the reply goes by what the task waits for", () => {
   });
 });
 
+describe("SLACK-UX-1207: a word of the Quick or Full card said after its choice was taken", () => {
+  const WEB = "https://app.beta.example.test";
+  const sessionOf = async (t: Awaited<ReturnType<typeof world>>) => (await readTask(t.deps, t.task.taskId))!.sessionId ?? taskSessionId(t.task.taskId);
+
+  it("tells the task's owner it already started, with the path and the page in the web app; writes no note and changes nothing", async () => {
+    const t = await world({ state: "running" });
+    const before = await t.rows();
+    const sent = await addChatThreadInput({ ...t.threadDeps, origin: () => WEB }, t.owner, t.reply({ text: "start", choiceWord: true, mention: false }));
+    expect(sent).toEqual({ outcome: "refused", notice: "already_started", started: { path: (await t.workflow()).path, link: `${WEB}/app/sessions/${await sessionOf(t)}` } });
+    expect(await t.rows()).toBe(before);
+    expect(await t.notes()).toEqual([]);
+    expect(await t.noteCount()).toBeUndefined();
+  });
+
+  it("never links to anything but the web app: no app address (or one that is not a plain https origin) is no link, and the notice still says it started", async () => {
+    const t = await world({ state: "running" });
+    for (const origin of [undefined, () => undefined, () => "http://app.example.test", () => "https://user:pw@app.example.test"] as const) {
+      const sent = await addChatThreadInput({ ...t.threadDeps, ...(origin === undefined ? {} : { origin }) }, t.owner, t.reply({ text: "start", choiceWord: true }));
+      expect(sent).toEqual({ outcome: "refused", notice: "already_started", started: { path: (await t.workflow()).path } });
+    }
+  });
+
+  it("a teammate who does not run the task is refused with the usual words, and learns nothing of it", async () => {
+    const t = await world({ state: "running" });
+    const teammate = t.person("person-teammate-00000000001");
+    const sent = await addChatThreadInput({ ...t.threadDeps, origin: () => WEB }, teammate, t.reply({ text: "start", choiceWord: true }));
+    expect(sent).toEqual({ outcome: "refused", notice: "not_allowed" });
+    expect(JSON.stringify(sent)).not.toContain(WEB);
+  });
+
+  it("a task that is closed is not told it started", async () => {
+    const t = await world({ state: "running" });
+    const record = (await t.w.store.get(taskKey(t.task.taskId)))!;
+    await t.w.store.put({ item: { ...record, closedAt: new Date(t.w.clock.now).toISOString() } });
+    expect(await addChatThreadInput({ ...t.threadDeps, origin: () => WEB }, t.owner, t.reply({ text: "start", choiceWord: true }))).toEqual({ outcome: "refused", notice: "not_saved" });
+  });
+
+  it("the same word is an ordinary reply when the adapter did not read it as a card word", async () => {
+    const t = await world({ state: "running" });
+    expect(await t.send(t.owner, { text: "start" })).toEqual({ outcome: "captured", notice: "note_saved" });
+  });
+});
+
 describe("the text is information, never an instruction", () => {
   it("redacts credentials, drops control characters, makes every chat mention the neutral word and cuts to the web's message length", () => {
     const fake = ["sk", "ant", "a".repeat(40)].join("-");
