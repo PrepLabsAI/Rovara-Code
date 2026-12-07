@@ -61,9 +61,14 @@ export interface CandidateRepositoryInput {
   sweep?: () => Promise<void>;
   /** The commit the task started from; it must be an ancestor of HEAD. */
   baseCommitSha?: string;
+  /** The workspace root whose install record (install-baseline.ts) tells which files setup left, so the snapshot leaves them out of the candidate. Absent: every file counts. */
+  installBaselineRoot?: string;
   /** What this snapshot may do beyond the repository's folder when it fails for a repairable cause (a full disk, a file Git was not allowed to read). Absent: those causes go to the person. */
   repair?: CandidateRepair;
 }
+
+/** What a candidate snapshot is told besides the commits: the root its install record is read from, when the caller names one. */
+const snapshotOptions = (input: CandidateRepositoryInput): { installBaselineRoot?: string } => (input.installBaselineRoot === undefined ? {} : { installBaselineRoot: input.installBaselineRoot });
 
 export interface CandidateRepositoryIdentity {
   repositoryId: string;
@@ -189,7 +194,7 @@ export async function readCandidateRepositories(
               throw error;
             });
         }
-        const tree = await snapshotTree(git, commit, input.baseCommitSha);
+        const tree = await snapshotTree(git, commit, input.baseCommitSha, snapshotOptions(input));
         if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error("invalid git object identity");
         return { commit, tree };
       }));
@@ -248,7 +253,7 @@ async function commitRepositoryIn(git: IsolatedGit, gitDirectory: HeldDirectory,
       throw error;
     });
   }
-  const tree = await snapshotTree(git, oldHead, input.baseCommitSha);
+  const tree = await snapshotTree(git, oldHead, input.baseCommitSha, snapshotOptions(input));
   if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error("candidate tree is invalid");
   const oldTree = await run(["rev-parse", `${oldHead}^{tree}`], "none");
   const unmerged = await run(["ls-files", "--unmerged", "-z"], "real");
@@ -286,7 +291,7 @@ async function commitRepositoryIn(git: IsolatedGit, gitDirectory: HeldDirectory,
     if (currentHead !== oldHead || !sameOptionalBytes(indexBefore, currentIndex)) {
       throw agentXError("OPERATION_INTERRUPTED", "the repository changed while Rovara was saving the implementation candidate");
     }
-    if (await snapshotTree(git, oldHead, input.baseCommitSha) !== tree) {
+    if (await snapshotTree(git, oldHead, input.baseCommitSha, snapshotOptions(input)) !== tree) {
       throw agentXError("OPERATION_INTERRUPTED", "the repository files changed while Rovara was saving the implementation candidate");
     }
     // The commit and trees are in the candidate's object directory before HEAD names the commit.
@@ -303,7 +308,7 @@ async function commitRepositoryIn(git: IsolatedGit, gitDirectory: HeldDirectory,
     if (!sameOptionalBytes(candidateIndex, indexAfter)) {
       throw agentXError("OPERATION_INTERRUPTED", "the repository index changed while Rovara was saving the implementation candidate");
     }
-    const worktreeTreeAfter = await snapshotTree(git, newHead, input.baseCommitSha);
+    const worktreeTreeAfter = await snapshotTree(git, newHead, input.baseCommitSha, snapshotOptions(input));
     if (newHead !== commit || newTree !== tree) {
       throw agentXError("OPERATION_INTERRUPTED", "the repository reference changed while Rovara was verifying its implementation snapshot");
     }

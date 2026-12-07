@@ -2,7 +2,7 @@
 // Best effort is for a task's own start only (the invocation's `setupMode: "best_effort"`); the setup check stays strict (prepare.ts, no mode).
 import {
   BEST_EFFORT_SETUP_SECONDS, SETUP_COMMAND_SHOWN_MAX, SETUP_OUTCOME_FAILURES_MAX, redactText, setupOutputTailOf,
-  type PrivateInstallSkip, type ProjectCommand, type SetupFailureReason, type SetupOutcome, type SetupOutcomeFailure, type WorkerInvocation,
+  type PrivateInstallSkip, type ProjectCommand, type SetupFailureReason, type SetupLeftOut, type SetupOutcome, type SetupOutcomeFailure, type WorkerInvocation,
 } from "@agentx/contracts";
 import { describeCommandFailure, shownCommand } from "./command-failure.js";
 import type { CommandResult } from "./readiness.js";
@@ -83,7 +83,7 @@ export const passingReadiness = (commands: readonly ProjectCommand[], results: R
   commands.filter((_command, index) => results?.find((result) => result.index === index)?.ready === true);
 
 /** What a best-effort preparation did: `failed` when a setup step failed (the readiness commands were then not run), `partial` when only readiness commands failed, else `ok`. */
-export function setupOutcomeOf(input: { setupFailure: SetupOutcomeFailure | undefined; commands: readonly ProjectCommand[]; results: ReadinessResults | undefined; savedImageFailed?: true | undefined; /** The private package install was skipped (the registry-token check stopped the first run). It never changes `setup`: no step or command failed because of it that is not listed in `failed`. */ privateInstall?: PrivateInstallSkip | undefined }): SetupOutcome {
+export function setupOutcomeOf(input: { setupFailure: SetupOutcomeFailure | undefined; commands: readonly ProjectCommand[]; results: ReadinessResults | undefined; savedImageFailed?: true | undefined; /** The private package install was skipped (the registry-token check stopped the first run). It never changes `setup`: no step or command failed because of it that is not listed in `failed`. */ privateInstall?: PrivateInstallSkip | undefined; /** What the install and setup steps left in the repositories' files, kept out of the task's change (install-baseline.ts). */ installLeftOut?: SetupLeftOut[] | undefined; /** The workspace keeps a record of what setup left, so the lockfile rule is in force (install-baseline.ts). */ lockfileRule?: boolean | undefined }): SetupOutcome {
   const readinessFailures = (input.results ?? []).filter((result) => !result.ready).map((result) => outcomeFailureOf("readiness", result.index, input.commands[result.index]!, result));
   const failed = [...(input.setupFailure === undefined ? [] : [input.setupFailure]), ...readinessFailures].slice(0, SETUP_OUTCOME_FAILURES_MAX);
   return {
@@ -92,6 +92,8 @@ export function setupOutcomeOf(input: { setupFailure: SetupOutcomeFailure | unde
     ...(input.setupFailure === undefined ? {} : { readinessSkipped: true as const }),
     ...(input.savedImageFailed === true ? { savedImageFailed: true as const } : {}),
     ...(input.privateInstall === undefined ? {} : { privateInstall: input.privateInstall }),
+    ...(input.installLeftOut === undefined || input.installLeftOut.length === 0 ? {} : { installLeftOut: input.installLeftOut }),
+    ...(input.lockfileRule === true ? { lockfileRule: true as const } : {}),
   };
 }
 

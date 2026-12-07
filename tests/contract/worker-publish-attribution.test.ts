@@ -36,7 +36,7 @@ const attribution: ActingAttribution = {
 async function publish(title: string, withAttribution: ActingAttribution | undefined) {
   const r = await repository();
   const commit = await prepareCandidatePublicationCommit({
-    git: repositoryGit(r.directory), preparationCommit: r.base, headBranch: "agentx/branch", title, candidateTreeSha: r.tree, retrying: false, attribution: withAttribution,
+    rootPath: r.directory, git: repositoryGit(r.directory), preparationCommit: r.base, headBranch: "agentx/branch", title, candidateTreeSha: r.tree, retrying: false, attribution: withAttribution,
   });
   return { r, commit, message: await git(r.directory, "log", "-1", "--format=%B", commit), trailers: await git(r.directory, "log", "-1", "--format=%(trailers:only,unfold)", commit) };
 }
