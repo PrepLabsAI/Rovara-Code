@@ -106,7 +106,7 @@ describe("Rovara's AI in the gateway stack (DEC 240)", () => {
     expect(ROVARA_AI_US_CONVERSE_MODELS).toBe(GATEWAY_US_CONVERSE_MODELS);
     expect(serveEnv(t)[GATEWAY_ENV.rovaraAiModels]).toBe(`${GATEWAY_US_MODELS},${GATEWAY_US_CONVERSE_MODELS}`);
     const parsed = [...parseRovaraAiModels(`${GATEWAY_US_MODELS},${GATEWAY_US_CONVERSE_MODELS}`, "us-west-2")];
-    expect(parsed).toHaveLength(24);
+    expect(parsed).toHaveLength(27);
     expect(parsed.map(([name]) => name)).toContain("us.amazon.ergo-1.0");
     // Every built-in model's provider is one the patterns grant, so the grant covers the whole seed list.
     for (const [, id] of parsed) expect(ROVARA_AI_ALLOWED_PROVIDERS).toContain(id.replace(/^us\./u, "").split(".")[0]);

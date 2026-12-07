@@ -102,10 +102,13 @@ describe("Ergo is added, not made a default; every company's choice stays as it 
   it("it is the last name offered; every earlier name keeps its place, so the default (the first name) and each saved model are unchanged", () => {
     const names = (models: ReadonlyMap<string, string>) => { const o = offeredModelsFor("rovara", { models }, new Set()); if (!("models" in o)) throw new Error("no list"); return o.models; };
     const all = names(parseRovaraAiModels(ALL, "us-west-2"));
-    expect(all.at(-1)).toBe(ERGO);
+    // Ergo is followed only by the three GPT-6 Bedrock models, added after it (beta; production holds them back).
+    const GPT6 = ["us.openai.gpt-6.1-terra", "us.openai.gpt-6.2-sol", "us.openai.gpt-6-luna"];
+    expect(all.slice(-3)).toEqual(GPT6);
+    expect(all.at(-4)).toBe(ERGO);
     expect(all[0]).toBe("claude-haiku-4-5");
     const before = ALL.split(",").filter((pair) => !pair.startsWith(`${ERGO}=`)).join(",");
-    expect(all.slice(0, -1)).toEqual(names(parseRovaraAiModels(before, "us-west-2")));
+    expect(all.filter((name) => name !== ERGO)).toEqual(names(parseRovaraAiModels(before, "us-west-2")));
     // A company on its own key sees no Ergo; the Claude list of the default allow-list is as before.
     expect(JSON.stringify(offeredModelsFor("anthropic_key", { models: parseRovaraAiModels(ALL, "us-west-2") }, new Set()))).not.toContain("ergo");
   });
@@ -175,7 +178,9 @@ describe("money is never guessed: a missing US-profile row means no price, never
   it("only the US row: priced at the US row; the guard covers exactly the two Ergo profiles and no other model", async () => {
     const prices = await pricesFrom({ [ERGO]: LITELLM_ERGO[ERGO]! });
     expect(prices.priceFor("bedrock", ERGO)).toMatchObject({ inputMicrosPerMTok: 1_100_000, outputMicrosPerMTok: 3_300_000 });
-    expect([...PROFILE_PRICED_BEDROCK_IDS].sort()).toEqual([GLOBAL, ERGO]);
+    expect([...PROFILE_PRICED_BEDROCK_IDS].filter((id) => id.includes("ergo")).sort()).toEqual([GLOBAL, ERGO]);
+    // The only others are the three GPT-6 models' US and Global profiles (OpenAI on Bedrock: the US profile is 10% dearer), each a profile-priced id like Ergo.
+    expect([...PROFILE_PRICED_BEDROCK_IDS].filter((id) => !id.includes("ergo")).sort()).toEqual(["global.openai.gpt-6-luna", "global.openai.gpt-6.1-terra", "global.openai.gpt-6.2-sol", "us.openai.gpt-6-luna", "us.openai.gpt-6.1-terra", "us.openai.gpt-6.2-sol"]);
   });
 });
 

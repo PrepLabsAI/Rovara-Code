@@ -41,11 +41,17 @@ export const MODEL_GATEWAY_ROVARA_AI: Readonly<Record<PipelineEnv, "on" | "catal
 
 /**
  * Rovara AI models held back from agents (GATEWAY_AGENT_MODELS_DISABLED, via the CDK context key `rovaraModelGatewayRovaraAiDisabled`) per environment.
- * Beta is "" (none held back): Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 are offered there, because the owner accepted the Bedrock Marketplace agreements on beta on 2026-12-06.
- * Production holds those three back, written out here: the gateway no longer carries a typed default list (a model its account cannot call fails its probe and is not offered where the catalog runs), and
- * production runs `on` with no catalog, so nothing else would hold them. Until the same agreements are accepted there and the owner says go, production offers exactly what it offered before.
+ * Both environments hold back OpenAI's GPT 6.1 Terra, GPT 6.2 Sol and GPT 6 Luna (`us.openai.gpt-*`). A model is listed only after a real two-turn tool call on Converse passes, and AWS refuses these three on beta today.
+ * Their seed entries stay in the built-in list (agent-ai.ts, infra/lib/model-gateway.ts), so turning them on later is a one-line change here: take the three ids out of beta's value after a passing two-turn Converse tool call on beta.
+ * Beta also holds back Claude Fable 5.2 (owner, 2026-12-07): it needs an account-wide data-retention opt-in that is not approved. Everything else the built-in lists name is offered where it passes its probe:
+ * Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5, Amazon Ergo 1.0 and Kimi K3.1.
+ * Production also holds back the three Marketplace-gated Claude models, written out here: the gateway no longer carries a typed default list (a model its account cannot call fails its probe and is
+ * not offered where the catalog runs), and production runs `on` with no catalog, so nothing else would hold them. Until the same agreements are accepted there and the owner says go, production offers exactly what it offered before.
  */
-export const MODEL_GATEWAY_ROVARA_AI_DISABLED: Readonly<Record<PipelineEnv, string | undefined>> = Object.freeze({ beta: "", production: "claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2" });
+export const MODEL_GATEWAY_ROVARA_AI_DISABLED: Readonly<Record<PipelineEnv, string | undefined>> = Object.freeze({
+  beta: "claude-fable-5-2,us.openai.gpt-6.1-terra,us.openai.gpt-6.2-sol,us.openai.gpt-6-luna",
+  production: "claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2,us.openai.gpt-6.1-terra,us.openai.gpt-6.2-sol,us.openai.gpt-6-luna",
+});
 
 export function modelGatewayCdkContext(env: PipelineEnv, region: string, codeSha: string): Record<string, string> {
   const disabled = MODEL_GATEWAY_ROVARA_AI_DISABLED[env];
