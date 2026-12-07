@@ -1,7 +1,7 @@
 // TE-R1: a worker-only, candidate-bound execution scope. Nothing here changes the candidate identity or preparation contracts.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readlink, readdir, opendir, rmdir, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readlink, readdir, opendir, rmdir, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { matchTestCommand, MULTI_REPO_FALLBACK_NOTES, parseCommandLine, ProjectCommandSchema, type MultiRepoFallbackNote, type ProjectCommand } from "@agentx/contracts";
 import { createPartWorkingCopy } from "./parallel-parts-git.js";
@@ -138,8 +138,8 @@ export function withMultiRepoChecks(input: MultiRepoChecks, base: CheckRunners, 
           });
           checkTime();
           const copy = await createPartWorkingCopy({ rootPath: root, repositoryDirectory: source, repositoryId: `repo-${copies.size}`, itemId: randomUUID(), treeSha: tree.tree });
-          await mkdir(dirname(destination), { recursive: true });
-          await rename(copy.directory, destination);
+          // Through held directories, never the check root's path: a program the sandbox left running shares the workspace and could swap a folder of the root for a link into the worker's state.
+          await moveIntoRoot(root, relative(root, destination), copy.directory);
           copies.set(source, destination);
           installed.push({ source, destination, ignored: tree.ignored });
           checkTime();
@@ -275,18 +275,41 @@ export async function forwardWorkspaceReports(rootPath: string, plan: CheckPlan,
 }
 
 /** `skip`: mirrored dependency folders, whose links multi-repo-dependencies.ts already re-pointed and verified. */
-async function remapLinks(root: string, copies: ReadonlyMap<string, string>, skip: ReadonlySet<string>, directory = root): Promise<void> {
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
+/** Moves `from` to `relativePath` of the check root, making the folders between through held directories (a link where a folder should be refuses). */
+async function moveIntoRoot(root: string, relativePath: string, from: string): Promise<void> {
+  const names = relativePath.split(sep);
+  let parent = await openDirectory(root);
+  try {
+    for (const name of names.slice(0, -1)) {
+      const next = (await parent.subdirectory(name, true))!;
+      await parent.close(); parent = next;
+    }
+    await rename(from, parent.entry(names.at(-1)!));
+  } finally { await parent.close(); }
+}
+
+async function remapLinks(root: string, copies: ReadonlyMap<string, string>, skip: ReadonlySet<string>): Promise<void> {
+  const held = await openDirectory(root);
+  try { await remapLinksIn(root, copies, skip, held); } finally { await held.close(); }
+}
+
+/** Every read and rewrite goes through the held directory the entry was listed in, so a folder swapped for a link after the listing is never followed. */
+async function remapLinksIn(root: string, copies: ReadonlyMap<string, string>, skip: ReadonlySet<string>, held: HeldDirectory): Promise<void> {
+  const directory = held.path;
+  for (const entry of await readdir(held.descriptorPath ?? directory, { withFileTypes: true })) {
     if (entry.name === ".git") continue;
     const path = join(directory, entry.name);
     if (skip.has(path)) continue;
-    if (entry.isDirectory()) await remapLinks(root, copies, skip, path);
-    else if (entry.isSymbolicLink()) {
-      const target = resolve(directory, await readlink(path));
+    if (entry.isDirectory()) {
+      const child = await held.subdirectory(entry.name, false);
+      if (child === undefined) continue;
+      try { await remapLinksIn(root, copies, skip, child); } finally { await child.close(); }
+    } else if (entry.isSymbolicLink()) {
+      const target = resolve(directory, await readlink(held.entry(entry.name)));
       let mapped = target;
       for (const [source, destination] of copies) if (target === source || target.startsWith(`${source}${sep}`)) mapped = join(destination, relative(source, target));
       if (mapped !== root && !mapped.startsWith(`${root}${sep}`)) throw new Error("multi-repository link leaves the check root");
-      if (mapped !== target) { await unlink(path); await symlink(relative(directory, mapped), path); }
+      if (mapped !== target) { await unlink(held.entry(entry.name)); await symlink(relative(directory, mapped), held.entry(entry.name)); }
       const actual = await realpath(path).catch(() => { throw new Error("multi-repository link target is unavailable"); });
       if (actual !== root && !actual.startsWith(`${root}${sep}`)) throw new Error("multi-repository link leaves the check root");
     }

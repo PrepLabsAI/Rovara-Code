@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import { lstat, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { specLine, type ProjectCommand } from "@agentx/contracts";
@@ -11,6 +12,12 @@ interface Wiring {
   generated: Set<string>;
   link(): Promise<void>;
   command(command: ProjectCommand): ProjectCommand;
+}
+
+/** Writes a file of the check root through its held parent folder, never through a link (a program the sandbox left running could have planted one). */
+async function writeInRoot(path: string, contents: string): Promise<void> {
+  const parent = await openDirectory(dirname(path));
+  try { await writeFile(parent.entry(basename(path)), contents, { flag: constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW }); } finally { await parent.close(); }
 }
 
 /** Wiring is generated only in the disposable root. No package manager runs in the host worker. */
@@ -78,7 +85,7 @@ export async function wireMultiRepoDependencies(input: MultiRepoChecks, root: st
         const file = await lstat(kotlin).then(() => kotlin, (error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; return join(from, "settings.gradle"); });
         const existing = await text(file, true);
         const literal = JSON.stringify(path).replaceAll("$", "\\$");
-        await writeFile(file, `${existing}\nincludeBuild(${literal})\n`);
+        await writeInRoot(file, `${existing}\nincludeBuild(${literal})\n`);
         break;
       }
       case "maven":
@@ -94,7 +101,7 @@ export async function wireMultiRepoDependencies(input: MultiRepoChecks, root: st
   }
   if (maven.size > 0) {
     const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-    await writeFile(join(root, "pom.xml"), `<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>rovara.check</groupId><artifactId>round</artifactId><version>1</version><packaging>pom</packaging><modules>${[...maven].map((path) => `<module>${escape(path)}</module>`).join("")}</modules></project>\n`);
+    await writeInRoot(join(root, "pom.xml"), `<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>rovara.check</groupId><artifactId>round</artifactId><version>1</version><packaging>pom</packaging><modules>${[...maven].map((path) => `<module>${escape(path)}</module>`).join("")}</modules></project>\n`);
   }
   return {
     setup, notes: [...new Set(notes)], generated,

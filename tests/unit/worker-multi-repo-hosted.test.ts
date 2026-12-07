@@ -23,7 +23,7 @@ async function workspace(repos: Record<string, Record<string, string>>) {
   roots.push(root);
   const repositories: { repositoryId: string; path: string; baseCommit: string }[] = [];
   for (const [name, files] of Object.entries(repos)) {
-    const directory = join(root, name); await mkdir(directory);
+    const directory = join(root, name); await mkdir(directory, { recursive: true });
     git(directory, "init", "-q");
     for (const [path, text] of Object.entries(files)) await put(directory, path, text);
     git(directory, "add", "-A"); git(directory, "commit", "-qm", "base");
@@ -136,5 +136,28 @@ describe("C-MULTIREPO: the hosted task sandbox runs the cross-repository checks"
     const supplier = createRepositoryCheckSupplier({ live: true, nightly: true, rootPath: w.root, repositories: w.repositories });
     expect(supplier.scope(runners)).toBe(runners);
     expect(supplier.notes()).toEqual([]);
+  });
+
+  it("a link planted in the check root by a program the sandbox left running is never followed by the worker's own writes", async () => {
+    const w = await workspace({
+      "svc/app": { ".gitignore": "node_modules/\n", "package.json": JSON.stringify({ name: "app", dependencies: { lib: "file:../../lib" } }), "test.js": "console.log(require('lib')());\n" },
+      lib: { ".gitignore": "node_modules/\n", "package.json": JSON.stringify({ name: "lib", main: "index.js" }), "index.js": "module.exports = () => 'from-lib';\n" },
+    });
+    await mkdir(join(w.root, ".agentx"));
+    const real = partCopies.createPartWorkingCopy;
+    let planted = false;
+    vi.spyOn(partCopies, "createPartWorkingCopy").mockImplementation(async (input) => {
+      const copy = await real(input);
+      // After the first copy is made and before the worker moves it into the check root: a folder of the root becomes a link into the worker's state.
+      if (!planted) { planted = true; const [root] = await checkRoots(w.root); await symlink(join(w.root, ".agentx"), join(w.root, root!, "svc")); }
+      return copy;
+    });
+    const { runners } = hosted(w.root, "sandbox");
+    const supplier = createRepositoryCheckSupplier({ live: true, rootPath: w.root, repositories: w.repositories });
+    const plan: CheckPlan = { source: "project", readiness: [{ executable: process.execPath, args: ["test.js"], cwd: "svc/app", timeoutSeconds: 20 }] };
+    await runChecks(plan, supplier.scope(runners), options());
+    expect(planted).toBe(true);
+    expect(await readdir(join(w.root, ".agentx"))).not.toContain("app");
+    expect((await evidenceOf(supplier, "sandbox"))?.notes).toEqual([COPY]);
   });
 });
