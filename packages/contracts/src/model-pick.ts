@@ -1,6 +1,6 @@
 // What a task step runs on, and why (model system slice 4, the kept part): the pick record, its fixed reason codes and the one set of words every surface shows (the task page, the pull request, Slack and Linear).
 //
-// The record names the job, the model and where it runs, ONE reason code, and who decided: a company's pin, a pin kept from before, an owner's accept of a model below the bar, or a person's change for this one task.
+// The record names the job, the model and where it runs, ONE reason code, and who decided: a company's pin, a pin kept from before, or a person's change for this one task.
 // Rovara decides none of it: there is no rule here that picks a model by a change's tier or a model's rating (owner decisions 2026-12-07). It holds no model table and no model id of its own: every model in it is one a
 // person set. It is stored beside the step it is about (the operation's recorded model choice) and read tolerantly: a record from a build that did not write one reads as "no pick recorded", and a record with a code
 // this build does not know reads as no pick.
@@ -18,7 +18,7 @@ export type PickJob = z.infer<typeof PickJobSchema>;
 export const PICK_RULE_VERSION = 1;
 
 /** The ONE reason of a pick. */
-export const PICK_RULE_CODES = ["PINNED", "KEPT_FROM_BEFORE", "CHANGED_FOR_TASK", "BELOW_BAR_ACCEPTED"] as const;
+export const PICK_RULE_CODES = ["PINNED", "KEPT_FROM_BEFORE", "CHANGED_FOR_TASK"] as const;
 export const PickRuleCodeSchema = z.enum(PICK_RULE_CODES);
 export type PickRuleCode = z.infer<typeof PickRuleCodeSchema>;
 
@@ -36,7 +36,7 @@ export const ModelPickSchema = z.object({
   source: Name,
   rule: PickRuleCodeSchema,
   by: z.enum(PICK_DECIDERS),
-  /** The person behind a pin, an accept or a change for this task, and when. */
+  /** The person behind a pin or a change for this task, and when. */
   who: z.object({ by: Person, at: Instant }).strict().optional(),
   ruleVersion: z.number().int().min(1),
 }).strict();
@@ -52,7 +52,6 @@ export function pickWords(pick: Pick<ModelPick, "rule" | "who">): string {
     case "PINNED": return `pinned by ${person}${when}`;
     case "KEPT_FROM_BEFORE": return "kept from your earlier settings";
     case "CHANGED_FOR_TASK": return `changed for this task by ${person}`;
-    case "BELOW_BAR_ACCEPTED": return `below Rovara's bar, accepted by ${person}${when}`;
   }
 }
 

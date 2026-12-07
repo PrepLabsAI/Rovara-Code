@@ -1,5 +1,5 @@
 // A person's change to the models for ONE task (model system design 6.5): one model for one job. It is kept on the task record beside the workflow (`modelChange`) and read only by the model choice of a step of this task
-// (`core/model-selection`), never sent to a worker. Who may: the task's owner, or a company admin (the same standing that may stop the task). A change that is not the person's to make, or on a task that is closed, writes nothing.
+// (`core/model-selection`), never sent to a worker. Who may: the task's owner, or an admin (the same standing that may stop the task). A change that is not the person's to make, or on a task that is closed, writes nothing.
 // The change is recorded in the audit trail with who made it, and the next step of the task reads it; a step that already ran is not undone (the change takes hold at the next step).
 import { agentXError, change as op, TaskModelChangeInputSchema, when, type TaskModelChange } from "@agentx/contracts";
 import { stagedAudit } from "../second-review/mode.js";
@@ -11,7 +11,7 @@ import { stopStandingOf, type StopCaller } from "./stop-request.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { toDocument, type TaskRecord } from "./records.js";
 
-export const MODEL_CHANGE_NOT_YOURS = "Only the task's owner or a company admin can change the models for this task.";
+export const MODEL_CHANGE_NOT_YOURS = "Only the task's owner or an admin can change the models for this task.";
 export const MODEL_CHANGE_NOT_VALID = "That is not a change the model setting offers for a task. Choose a model for one job.";
 export const MODEL_CHANGE_CLOSED = "This task is closed, so its models cannot be changed.";
 

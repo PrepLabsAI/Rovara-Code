@@ -4,7 +4,6 @@ import { PullRequestSummarySchema, redactBlockReason, workflowStopOf, OrgIdSchem
 import { taskStartupView, deriveTaskStatus, taskIndexKey, type DeveloperTaskIndexRecord } from "../../developer/task-records.js";
 import { taskOwnerView, type TaskOwnerView } from "../../developer/task-owner-view.js";
 import { taskNotFound } from "./access.js";
-import { ACCEPTS_MAX_AGE_MS, syncCompanyAccepts } from "../model-selection/company-accepts.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { OPERATION_SK_PREFIX, taskKey } from "./keys.js";
 import { setupOutcomeNotice, setupRecheckLineOf } from "../setup-agent/recheck-rows.js";
@@ -46,8 +45,6 @@ export async function readTask(deps: Pick<TaskFlowDeps, "store">, taskId: string
 
 /** The task, if the caller may act on it; otherwise TASK_NOT_FOUND, the same as for a task that does not exist. */
 export async function loadOwnedTask(deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<TaskRecord> {
-  // The company owners' accepts the review gate honours are re-read from the company's record at most every few seconds: an accept taken away in another process is felt here within that time.
-  await syncCompanyAccepts(deps.store, deps.companyId, { maxAgeMs: ACCEPTS_MAX_AGE_MS });
   const task = await readTask(deps, taskId);
   if (caller.principal.companyId !== deps.companyId || task === undefined || task.companyId !== deps.companyId || !(await deps.access.canAct(caller.principal, task))) throw taskNotFound();
   return task;

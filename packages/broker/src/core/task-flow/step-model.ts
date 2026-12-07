@@ -19,7 +19,7 @@ export interface OperationModelChoice {
   fallback?: ModelFallback;
   /** A checking step on the same model as the step it checks (the install has one model, or nothing else was usable): the plan or the review says so. */
   sameModelAsChecked?: boolean;
-  /** What the step runs on and why, when a person set it (a pin, kept from before, an accept, or a change for this task). Absent on a step nobody set. */
+  /** What the step runs on and why, when a person set it (a pin, kept from before, or a change for this task). Absent on a step nobody set. */
   pick?: ModelPick;
 }
 

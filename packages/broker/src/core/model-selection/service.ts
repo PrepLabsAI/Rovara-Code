@@ -22,7 +22,6 @@ import { DEFAULT_PIN_SOURCE, PolicyUnreadable, pinsToOverrides, policyWrite, rea
 import { newAccepts, viewJson } from "./policy-audit.js";
 import { describeChanges, ruleLessSafe, sameChoice, type RecordView } from "./policy-words.js";
 import { belowTheBar, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
-import { rememberAcceptsOfPins } from "./company-accepts.js";
 import { changeRecordFor, pinRecordFor, taskChangeFor } from "./pick-record.js";
 import { resolveStageModel, type StageDecisionReason, type StageModelInput, type VerifiedStageCandidate } from "./resolver.js";
 import type { UsableModels } from "./usable-models.js";
@@ -88,7 +87,7 @@ export interface StepModel {
   /** A checking step on the same model as the step it checks. */
   sameModelAsChecked: boolean;
   route: InvocationModelRoute;
-  /** What the step runs on and why, when a person set it (a pin, kept from before, an accept, or a change for this task). Absent: nobody set it (the install's one model ran it). */
+  /** What the step runs on and why, when a person set it (a pin, kept from before, or a change for this task). Absent: nobody set it (the install's one model ran it). */
   pick?: ModelPick | undefined;
 }
 
@@ -280,10 +279,10 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     };
     const result = resolveStageModel(input);
     if (result.kind === "refusal") return { ok: false, code: result.code, words: refusalWords(result.code, ctx) };
-    // A model somebody set is recorded with who set it: a person's change for this task, else the company's pin (the pin's own words: pinned by, kept from before, accepted below the bar).
+    // A model somebody set is recorded with who set it: a person's change for this task, else the company's pin (the pin's own words: pinned by, or kept from before).
     const viaPin = result.reason === "COMPANY_DEFAULT" || result.reason === "COMPANY_LOCK";
     const pinRecord = own.change === undefined
-      ? pinRecordFor({ stage, pin: ctx.policy.pins[stage], chosen: result.model, viaPin, belowTheBar: CHECKING.has(stage) && belowTheBar(ratings, result.model, stage as CheckingJob) })
+      ? pinRecordFor({ stage, pin: ctx.policy.pins[stage], chosen: result.model, viaPin })
       : changeRecordFor({ stage, change: own.change, chosen: result.model, source: result.sourceId });
     return routed(result.model, {
       thinkingLevel: result.thinkingLevel, reason: result.reason, ...(result.fallback === undefined ? {} : { fallback: result.fallback }),
@@ -473,8 +472,6 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     ];
     const committed = await deps.store.transact(items);
     if (!committed.applied) return refuse("stale", STALE);
-    // The review gate reads the owner's accepts from this record: what it now holds is what the gate honours, from this moment (a taken-away accept is gone at once).
-    await rememberAcceptsOfPins(orgId, next.pins);
     return { ok: true, revision: policy.revision + 1, lessSafe: [...lessSafe], changes };
   }
 
