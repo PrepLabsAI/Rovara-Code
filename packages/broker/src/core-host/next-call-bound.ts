@@ -43,34 +43,38 @@ async function checkState(store: Pick<DocumentStore, "get">, companyId: string, 
   return typeof validatedAt === "number" && typeof expiresAt === "number" ? [validatedAt, expiresAt <= now] : null;
 }
 
-/** The model names a company's sources offered at its last check (whatever its age), the stand-in's only source of models. Unreadable: none. */
-async function offeredNamesOf(store: DocumentStore, companyId: string): Promise<string[]> {
-  try { return ((await storedOfferedList({ store, companyId: companyId })(companyId)) as { models: Array<{ model: string }> }).models.map((entry) => entry.model); } catch { return []; }
+/** A read the bound depends on that failed (a quote, the company's model setting or its list): never "not priced" and never an empty list; the bound is then unknown. */
+const FAILED = Symbol("read failed");
+
+/** The model names a company's sources offered at its last check (whatever its age), the stand-in's only source of models. No check stored yet: none. A row that cannot be read, or a stored list that does not read: FAILED. */
+async function offeredNamesOf(store: DocumentStore, companyId: string): Promise<string[] | typeof FAILED> {
+  let row: Awaited<ReturnType<DocumentStore["get"]>>;
+  try { row = await store.get(modelSelectionPolicyKey(companyId)); } catch { return FAILED; }
+  if (row === undefined || row["agentModelValidation"] === undefined) return [];
+  try { return ((await storedOfferedList({ store: { get: async () => row }, companyId: companyId })(companyId)) as { models: Array<{ model: string }> }).models.map((entry) => entry.model); } catch { return FAILED; }
 }
 
-/** The names a job may run on by the company's rules: its locked model alone, else the offered models of the AI companies it allows. Unreadable rules: every offered model. */
-async function namesForJob(store: DocumentStore, companyId: string, stage: StageId, offered: readonly string[]): Promise<string[]> {
+/** The names a job may run on by the company's rules: its locked model alone, else the offered models of the AI companies it allows. Unreadable rules: FAILED (a lock cannot be ruled out). */
+async function namesForJob(store: DocumentStore, companyId: string, stage: StageId, offered: readonly string[]): Promise<string[] | typeof FAILED> {
   try {
     const policy = await readModelSelectionPolicy(store, companyId);
     const setting = policy.stepOverrides[stage];
     if (setting?.locked === true && setting.model !== undefined) return [agentModelName(setting.model) ?? setting.model.modelId];
     const allowed = policy.rules.makersAllowed;
     return allowed === "all" ? [...offered] : offered.filter((name) => allowed.includes(modelCompany(agentModelIdentity(name))));
-  } catch { return [...offered]; }
+  } catch { return FAILED; }
 }
-
-/** A quote read that failed (not a model with no price). */
-const FAILED = Symbol("quote read failed");
 
 /**
  * The most one call can cost over every step: the steps' own bounds, and for a step the gateway has no price for ("not priced") the dearest quoted model its job may run on, else the dearest the company's sources offer (and the install's
  * own model). Undefined where a step has no price and nothing at all is quoted, and wherever a quote read for a stand-in FAILED (the dearest of what could be read may be lower than the one that could not: the bound is unknown).
- * (A step's own failed read never reaches here: the reader answers unknown before it.)
+ * The same where the company's model setting or its stored list cannot be read (a lock or a dearer model cannot be ruled out). (A step's own failed read never reaches here: the reader answers unknown before it.)
  */
 async function withStandIns(input: { store: DocumentStore; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined>; rateQuote: PreviewRateReader }, companyId: string, bounds: ReadonlyArray<number | undefined>): Promise<number | undefined> {
   const known = bounds.filter((bound): bound is number => bound !== undefined);
   if (known.length === bounds.length) return Math.max(...known);
   const offered = await offeredNamesOf(input.store, companyId);
+  if (offered === FAILED) return undefined;
   const alias = (await input.defaultRoute(companyId).catch(() => undefined))?.alias;
   // A model's bound: a number (quoted), undefined (the gateway has no price for it), or FAILED (its quote could not be read).
   const quoted = new Map<string, Promise<number | undefined | typeof FAILED>>();
@@ -93,7 +97,8 @@ async function withStandIns(input: { store: DocumentStore; defaultRoute: (compan
   const standIns: number[] = [];
   for (const [index, stage] of STAGE_IDS.entries()) {
     if (bounds[index] !== undefined) continue;
-    const own = await dearest(await namesForJob(input.store, companyId, stage, offered));
+    const names = await namesForJob(input.store, companyId, stage, offered);
+    const own = names === FAILED ? FAILED : await dearest(names);
     const standIn = own === undefined ? await everyDearest() : own;
     if (standIn === undefined || standIn === FAILED) return undefined;
     standIns.push(standIn);
