@@ -1,5 +1,5 @@
 import type { Caps, CapsScope, CapsSource } from "./caps.js";
-import { GATEWAY_COMPANY_BUDGET_FIELDS, GATEWAY_COMPANY_BUDGET_MAX, GATEWAY_COMPANY_LEARNING_BUDGET_FIELD, GATEWAY_COMPANY_LESSONS_GATE, GATEWAY_COMPANY_SETTINGS, GATEWAY_COMPANY_SPEND_LIMITS } from "./deploy.js";
+import { GATEWAY_COMPANY_BUDGET_FIELDS, GATEWAY_COMPANY_BUDGET_MAX, GATEWAY_COMPANY_LEARNING_BUDGET_FIELD, GATEWAY_COMPANY_LESSONS_GATE, GATEWAY_COMPANY_SETTINGS, GATEWAY_COMPANY_SPEND_LIMITS, GATEWAY_COMPANY_TASK_DEFAULT_FIELD } from "./deploy.js";
 import type { Dynamo, Item } from "./dynamo.js";
 import type { LessonsSwitch } from "./learning-route.js";
 import { COMPANY, PERSON, PROJECT, record, whole } from "./model-gateway-token.js";
@@ -101,6 +101,12 @@ export class StaticBudgetCaps implements CapsSource {
   }
 }
 
+/** The company's default task limit (not a cap) as the caps carry it: whole micro-dollars above zero, else nothing (a value that does not read never refuses a call, the broker's ceiling then stands). */
+function taskDefaultOf(budgets: Record<string, unknown>): { taskDefault?: number } {
+  const value = budgets[GATEWAY_COMPANY_TASK_DEFAULT_FIELD];
+  return whole(value) && value > 0 && value <= GATEWAY_COMPANY_BUDGET_MAX ? { taskDefault: value } : {};
+}
+
 export class CompanyBudgetCaps implements CapsSource {
   constructor(private readonly db: Dynamo, private readonly table: string) {}
 
@@ -134,6 +140,7 @@ export class CompanyBudgetCaps implements CapsSource {
       ...(member === null || member === undefined ? {} : { personMonth: member }),
       companyMonth: company,
       ...(learning === undefined ? {} : { learningMonth: learning }),
+      ...taskDefaultOf(budgets),
     };
     ids.forEach(({ def }, index) => { const amount = found[index]; if (typeof amount === "number" && def.caps !== null) caps[def.caps] = amount; });
     return caps;

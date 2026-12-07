@@ -50,21 +50,19 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   /** Immutable advisory range captured before any execution; learning only. */
   usageStartQuote?: RunStartQuote;
   /**
-   * THE task limit in whole micro-dollars, frozen when the plan is APPROVED (pricing review PR 12, owner decision 2) from the approved plan's estimate (2 x up to), under the task's maximum, and never written again.
-   * Every spend check holds the task to the lower of this and its maximum, and the gateway's task row enforces it through the task token. Absent before approval and on a plan with no estimate.
+   * THE task limit in whole micro-dollars (owner decision 2026-12-06, "task ceiling"): the ceiling the task started with (the project's setting, the company's default or the bootstrap), raised when its plan is APPROVED to twice the
+   * plan's up-to figure if that is higher, and by each answer to "Keep going?". Every spend check holds the task to the lower of this and the install's safety net, and the gateway's task row enforces it through the task token.
+   * Absent on a task the start quote did not price (its cap then reads the ceiling live).
    */
   taskLimitMicros?: number;
-  /**
-   * What ONE planning allowance is, in micro-dollars: the limit the task started with (`taskLimitMicros` before its plan is approved). Each rejected plan and each re-plan the plan check asks for adds one more to `taskLimitMicros`, and the
-   * decision "Planning needs more than expected" adds one when planning stops at its limit. Gone once the plan is approved: the limit is then frozen from the plan.
-   */
-  planningAllowanceMicros?: number;
-  /** The workflow revision whose planning stop the card already added an allowance for: pressing the card again for the same stop never adds a second one. */
-  planningMoreRevision?: number;
-  /** What steps past a spending stop have added to `taskLimitMicros` since the plan was approved, in micro-dollars (`task-limit-lift.ts`): the limit without it is the task's first limit, which decides who may add the next step. */
+  /** What answers to "Keep going?" have added to `taskLimitMicros` so far, in micro-dollars: the limit without it is the task's ceiling, which decides who may answer the next one (`keepGoingAnswerer`). */
   keepGoingAddedMicros?: number;
-  /** The workflow revision whose spending stop a step was already added for: pressing again for the same stop never adds a second one. */
+  /** The workflow revision whose stop the card already added an amount for: pressing the card again for the same stop never adds a second one. */
   keepGoingRevision?: number;
+  /** Legacy (before the one ceiling): the planning allowance the task started with. Never written now; read only to end it when the plan is approved. */
+  planningAllowanceMicros?: number;
+  /** Legacy (before the one ceiling): the revision whose planning stop the planning card already answered. */
+  planningMoreRevision?: number;
   /** How big the approved-for-review plan is (files it changes, work items, checks), written with the plan: the size the finished task's tokens are recorded against, so the project's history can be scaled to a new plan (`cost/calibration.ts`). */
   planSize?: { files: number; workItems: number; checks: number };
   /** The plan's estimate is the plan's own price for the work still to do (Full path), so the card says "This plan: ...". Kept beside `runEstimate`, never inside it: an older build's strict estimate has no such key. */

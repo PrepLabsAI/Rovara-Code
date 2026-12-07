@@ -297,10 +297,12 @@ export interface TaskFlowDeps {
    */
   estimateContext?: (project: string) => Promise<Pick<PreviewContext, "stages" | "mutationCheck">>;
   /**
-   * The most a task of this project may be limited to, in dollars: the install's per-task maximum lowered to the project's own (what `taskCapUsd` is before the task has a limit of its own). The plan's limit is derived
-   * under it (estimate.ts `runEstimateOf`). Absent or throwing: the limit is derived without it, and `taskCapUsd` still holds the task to the maximum.
+   * The most any task's limit may be, in dollars: the install's safety net. An approved plan (`limitAfterApproval`) or an answer to "Keep going" (`keep-going.ts`) raises a task's one limit up to it and no further. Absent or
+   * throwing: the limit is derived without it, and `taskCapUsd` still holds the task to the cap it really has.
    */
   taskMaximumUsd?: (task: TaskRecord) => Promise<number | undefined>;
+  /** The task ceiling of this task's project, in dollars, read now (owner decision 2026-12-06): its project's own setting, else the bootstrap, under the install's cap. A queued task starts under it when the project lowered it meanwhile. Absent or throwing: the limit the task queued with stands. */
+  taskCeilingUsd?: (task: Pick<TaskRecord, "companyId" | "project">) => Promise<number | undefined>;
   /** The company this flow serves (a real company, never the placeholder: #1650); every port call carries it. */
   companyId: OrgId;
   store: DocumentStore;

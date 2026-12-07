@@ -21,7 +21,6 @@ import { loadPlanDocument, planFactsOf } from "../core/plan/document.js";
 import { pressedRowItem } from "../core/task-flow/dispatch-rows.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { planFeedbackKey } from "../core/task-flow/stage-machine.js";
-import { planningAddOps } from "../core/task-flow/planning-allowance.js";
 import { taskLimitFreezeOps } from "../core/task-flow/task-limit.js";
 import { breakdownForApproval } from "../core/work-breakdown/plan-graph.js";
 import { confirmPlanFeature } from "../core/report/confirm-plan-feature.js";
@@ -103,7 +102,7 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
     // A design with an open blocker is approved only with a one-line reason.
     // The task's limit is frozen with the approval (pricing review PR 12): from the approved plan's estimate, in the approval's own write.
     // A plan sent back is another planning run, so it adds one planning allowance to the task's limit (owner decision 2026-12-03), in the decision's own write.
-    decidedTaskOps: async (context) => [...await freezeOps(context), ...await planSentBackOps(flow, context)],
+    decidedTaskOps: async (context) => freezeOps(context),
     checkDecision: async ({ task, workflow, attempt, approvers }) => {
       checkDesignApproval(workflow, attempt);
       if (attempt.outcome === "approve" && currentDocumentType(workflow) === "plan") {
@@ -168,8 +167,3 @@ export async function checkPlanConfirmed(task: Record<string, unknown>, approver
   }
 }
 
-/** The writes of a plan that is sent back (a rejection or a request for changes): one more planning allowance. None for any other decision. */
-async function planSentBackOps(flow: TaskFlowDeps, { task, before, after, attempt }: { task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot; attempt: { outcome: string } }) {
-  if (attempt.outcome === "approve" || currentDocumentType(before) !== "plan" || before.stage !== "PLAN_REVIEW" || after.stage !== "PLAN") return [];
-  return planningAddOps(flow, task as unknown as TaskRecord);
-}

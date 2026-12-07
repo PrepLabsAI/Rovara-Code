@@ -139,8 +139,6 @@ export interface AutoFixBudget {
   nowMs?: number;
 }
 
-/** The default per-task cap for automatic fixing, in US dollars (owner decision 6). */
-export const AUTO_FIX_DEFAULT_CAP_USD = 15;
 /** At most this many original-code rounds are requested per approved plan. */
 export const AUTO_FIX_BASELINE_REQUEST_LIMIT = 1;
 

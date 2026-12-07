@@ -10,7 +10,7 @@ import { startEstimates } from "../../packages/broker/src/core/cost/start-estima
 import { stopTaskOnRequest } from "../../packages/broker/src/core/task-flow/stop-request.js";
 import { QUEUE_PER_PERSON_MAX, listQueue } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
 import { queueStoppedWithoutAmounts, LIMIT_BELOW_ESTIMATE_PLAIN, LIMIT_CHANGED_PLAIN, limitLoweredPlainWords } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
-import { limitBelowEstimateWords, limitLoweredCardWords, limitLoweredWords } from "../../packages/broker/src/core/task-flow/task-queue.js";
+import { limitLoweredCardWords, limitLoweredWords } from "../../packages/broker/src/core/task-flow/task-queue.js";
 import { coreTimeline } from "../../packages/broker/src/aws/core-task-rule-routes.js";
 
 const start = (h: Harness, instructions: string, caller = h.owner) => { h.clock.advance(1); return h.flow.start(caller, { requestId: newRequestId(), project: "payments", instructions }); };
@@ -19,13 +19,13 @@ const queueLength = async (h: Harness, who = "local-owner") => (await listQueue(
 const otherPerson = (h: Harness, personId: string): Harness["owner"] => ({ ...h.owner, principal: { ...h.owner.principal, personId, displayName: personId } });
 
 describe("a limit lowered while a task waited", () => {
-  /** A harness whose starts are quoted, and whose per-task maximum can be changed after the task queued. */
+  /** A harness whose starts are quoted, and whose project's task ceiling can be changed after the task queued. */
   function quoted() {
     let maximumUsd: number | undefined;
     const h: Harness = createHarness({
       limits: { member: 1, organization: 5 }, understandFirst: false,
       extra: () => ({
-        taskMaximumUsd: async () => maximumUsd,
+        taskCeilingUsd: async () => maximumUsd,
         captureStartComparison: async ({ project, inputText }: { project: string; inputText: string }) => startEstimates({ store: h.store }, { orgId: h.deps.companyId, project, request: { quoteVersion: 2, inputText }, asOf: new Date(h.clock.now).toISOString(), context: { policyRevision: "policy-1", stages: { build: {
           model: { state: "available", value: { provider: "anthropic", modelId: "claude-test" } },
           source: { state: "available", value: { kind: "company_key", id: "own", name: "Own", provider: "anthropic", connectionRevision: "1" } },
@@ -45,15 +45,16 @@ describe("a limit lowered while a task waited", () => {
     world.h.clock.advance(1);
     const waiting = await world.h.flow.start(world.h.owner, body("waiting"));
     const queued = (await readTask(world.h.deps, waiting.task.taskId))!;
+    // The limit a task queues with is the ceiling its quote carries ($10 here): the estimate does not size it, so a lowered ceiling never depends on what the task was quoted at.
     const limit = queued.taskLimitMicros!;
     const estimate = Math.max(...queued.startComparison!.options.flatMap((option) => (option.range.state === "available" ? [option.range.value.highMicros] : [])));
     return { ...world, running, waiting, limit, estimate };
   }
 
-  it("starts under the new limit when its estimate still fits, and says so", async () => {
+  it("starts under the project's new ceiling when it was lowered meanwhile, and says so", async () => {
     const world = await queuedPair();
-    expect(world.limit).toBeGreaterThan(world.estimate);
-    const lowered = Math.floor((world.estimate + world.limit) / 2);
+    expect(world.limit).toBe(10_000_000);
+    const lowered = Math.floor(world.limit / 2);
     world.setMaximumUsd(lowered / 1_000_000);
     await world.h.flow.close(world.h.owner, world.running.task.taskId);
     const started = (await readTask(world.h.deps, world.waiting.task.taskId))!;
@@ -66,7 +67,7 @@ describe("a limit lowered while a task waited", () => {
 
   it("the task view carries Code's two sentences for it (the page's and the card's), and the served view reads", async () => {
     const world = await queuedPair();
-    const lowered = Math.floor((world.estimate + world.limit) / 2);
+    const lowered = Math.floor(world.limit / 2);
     world.setMaximumUsd(lowered / 1_000_000);
     await world.h.flow.close(world.h.owner, world.running.task.taskId);
     const record = (await readTask(world.h.deps, world.waiting.task.taskId))!;
@@ -99,37 +100,23 @@ describe("a limit lowered while a task waited", () => {
     expect(await developerTaskView(record, plain, {} as never)).not.toHaveProperty("limitLoweredWhileQueued");
   });
 
-  it("is not started, with the reason in words, when its estimate no longer fits", async () => {
+  it("a ceiling lowered below what the task was quoted at no longer refuses it: the estimate does not size the limit, so it starts under the new ceiling", async () => {
     const world = await queuedPair();
     const lowered = Math.floor(world.estimate / 2);
+    expect(lowered).toBeLessThan(world.estimate);
     world.setMaximumUsd(lowered / 1_000_000);
     await world.h.flow.close(world.h.owner, world.running.task.taskId);
-    const stopped = (await readTask(world.h.deps, world.waiting.task.taskId))!;
-    expect(stopped.closedAt).toBeDefined();
-    expect(stopped.queued).toBeUndefined();
-    expect(stopped.queueStopped).toBe(limitBelowEstimateWords(lowered, world.estimate));
-    expect(stopped.queueStopped).toMatch(/^the project's limit is now \$\d+\.\d\d per task, below the \$\d+\.\d\d estimate you queued with$/u);
-    expect(await memberCount(world.h)).toBe(0);
+    const started = (await readTask(world.h.deps, world.waiting.task.taskId))!;
+    expect(started.closedAt).toBeUndefined();
+    expect(started.queued).toBeUndefined();
+    expect(started.queueStopped).toBeUndefined();
+    expect(started.taskLimitMicros).toBe(lowered);
+    expect(started.limitLoweredWhileQueued).toEqual({ at: expect.any(String) as string, limitMicros: lowered });
   });
 
-  it("a reader who may not see the task's money gets the stop reason without the two amounts; one who may gets Code's words", async () => {
-    const world = await queuedPair();
-    const lowered = Math.floor(world.estimate / 2);
-    world.setMaximumUsd(lowered / 1_000_000);
-    await world.h.flow.close(world.h.owner, world.running.task.taskId);
-    const record = (await readTask(world.h.deps, world.waiting.task.taskId))!;
-    const view = await taskViewOf(world.h.deps, record);
-    const full = limitBelowEstimateWords(lowered, world.estimate);
-    expect(full).toMatch(/\$/u);
-    expect((await developerTaskView(record, view, {} as never, undefined, undefined, true))["queueStopped"]).toBe(full);
-    const plain = (await developerTaskView(record, view, {} as never, undefined, undefined, false))["queueStopped"] as string;
-    expect(plain).toBe("the project's limit is now below this task's estimate");
-    expect(plain).toBe(LIMIT_BELOW_ESTIMATE_PLAIN);
-    expect(plain).not.toMatch(/\d/u);
-  });
-
-  it("the amount-free stop reason: the known sentence, any other sentence with an amount, and one with none", () => {
-    expect(queueStoppedWithoutAmounts(limitBelowEstimateWords(1_500_000, 4_000_000))).toBe(LIMIT_BELOW_ESTIMATE_PLAIN);
+  it("a task stopped in the queue before the one ceiling still reads without its amounts; the amount-free stop reason: the known sentence, any other sentence with an amount, and one with none", () => {
+    // The sentence an older build wrote when a lowered limit no longer fit the quote: kept readable for the rows already stored.
+    expect(queueStoppedWithoutAmounts("the project's limit is now $1.50 per task, below the $4.00 estimate you queued with")).toBe(LIMIT_BELOW_ESTIMATE_PLAIN);
     expect(queueStoppedWithoutAmounts("the limit is $2.50 now")).toBe(LIMIT_CHANGED_PLAIN);
     expect(queueStoppedWithoutAmounts("it could not be started")).toBe("it could not be started");
     expect(limitLoweredPlainWords).not.toMatch(/[\d$]/u);
@@ -147,7 +134,7 @@ describe("a limit lowered while a task waited", () => {
 
   it("keeps its place when the limit cannot be read", async () => {
     const world = await queuedPair();
-    world.h.deps.taskMaximumUsd = async () => { throw new Error("settings store unavailable"); };
+    world.h.deps.taskCeilingUsd = async () => { throw new Error("settings store unavailable"); };
     await world.h.flow.close(world.h.owner, world.running.task.taskId);
     const kept = (await readTask(world.h.deps, world.waiting.task.taskId))!;
     expect(kept.queued).toBeDefined();

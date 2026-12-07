@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  REVIEW_GATE_MARKER, GATE_RATINGS_AS_OF, GATE_RATINGS_STATUS, WorkflowReviewReportSchema, WorkflowSnapshotSchema, blockingFindings, createCandidateManifest, createWorkflowSnapshot, findingBlocks, gateRatingFor, reviewCleared, reviewFindingBlocks, reviewGateFor,
+  REVIEW_GATE_MARKER, gateRatingBasisFor, WorkflowReviewReportSchema, WorkflowSnapshotSchema, blockingFindings, createCandidateManifest, createWorkflowSnapshot, findingBlocks, gateRatingFor, reviewCleared, reviewFindingBlocks, reviewGateFor,
   gatedPlanCheck, reviewGateLine, reviewGateOfReport, reviewNoteFindings, submitWorkflowReview, ungatedBlockingFindings, workflowSendBackOffered, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { recordReviewed } from "../../packages/broker/src/core/build-step/results.js";
@@ -78,8 +78,10 @@ describe("the models the pilot and the owner run on keep blocking; weak open mod
       expect(rated(provider, modelId, "code_review")).not.toBe("full");
       expect(rated(provider, modelId, "security_review")).not.toBe("full");
     }
-    expect(GATE_RATINGS_STATUS).toBe("not yet measured");
-    expect(GATE_RATINGS_AS_OF).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
+    // Where the rating comes from is part of the answer: today every rating is the gateway's stop-gap seed, dated, not measured.
+    expect(gateRatingBasisFor({ provider: "amazon-bedrock", modelId: "zai.glm-5" }, "code_review")).toEqual({ rating: "notes only", source: "stop-gap", at: "2026-12-06" });
+    expect(gateRatingBasisFor({ provider: "anthropic", modelId: "claude-opus-5-5" }, "security_review")).toEqual({ rating: "full", source: "stop-gap", at: "2026-12-06" });
+    expect(gateRatingBasisFor({ provider: "x", modelId: "never-rated" }, "code_review")).toEqual({ rating: "unrated" });
   });
 });
 

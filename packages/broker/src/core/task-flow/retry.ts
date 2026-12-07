@@ -11,7 +11,6 @@ import { readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 import { commitWorkflow, runDispatchRow } from "./stage-machine.js";
 import { requireRoomUnderCap } from "./owner-round.js";
-import { liftFrozenLimitOnContinue } from "./task-limit-lift.js";
 import { iso } from "./support.js";
 import { startPublication } from "../build-step/publish.js";
 import { startChecksRerun, startReview } from "../build-step/start.js";
@@ -33,11 +32,9 @@ export const NOTHING_TO_RETRY_STEP = "There is nothing to retry: the task is not
  * LOST-RUN-ACTUAL-SPEND: on a deployed install an owner's Retry reads the SAME spend figure the plan Approve does (settled runs only; a run still owed its figure refuses, never reads as nothing spent) and is held to the
  * task's live cap. A lost run counts what it actually spent, so Retry is open whenever that leaves room. The laptop (no money stop) and an automatic resume (which holds itself to the cap) are unchanged.
  */
-async function requireRoomForOwnerRetry(deps: TaskFlowDeps, task: TaskRecord, automatic: boolean, by?: string): Promise<void> {
+async function requireRoomForOwnerRetry(deps: TaskFlowDeps, task: TaskRecord, automatic: boolean): Promise<void> {
   const { taskCapUsd, taskSpendUsd } = deps;
   if (automatic || deps.moneyStop === undefined || taskSpendUsd === undefined || taskCapUsd === undefined) return;
-  // The owner's Retry (Continue) of a task its own spending limit stopped: the frozen figure is lifted to the task's maximum as it is now, so raising Spending limits lets it go on (`task-limit-lift.ts`).
-  await liftFrozenLimitOnContinue(deps, task, by);
   await requireRoomUnderCap({ roundCap: async (current) => { const limitUsd = await taskCapUsd(current); return limitUsd === undefined ? undefined : { limitUsd, spentUsd: await taskSpendUsd(current.taskId) }; } }, task);
 }
 
@@ -100,7 +97,7 @@ export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expec
   // A blocked design review (a round, or the planner's answer to its findings) resumes through the review's own move; its blocked round's spend is already counted.
   refuseStoppedConflictFix(workflow);
   if (autoResume === undefined && await deps.designReview?.retryBlocked(deps, task, expectedRevision)) return;
-  await requireRoomForOwnerRetry(deps, task, autoResume !== undefined, by);
+  await requireRoomForOwnerRetry(deps, task, autoResume !== undefined);
   const ref = { taskId, workflowRevision: workflow.revision, by };
   const now = iso(deps);
   /** What the owner's Retry started: "STALE" means the step is not one that can be run again from where the task is. */

@@ -1,6 +1,9 @@
 // The gating test runner (MODEL-SYSTEM-FINAL-DESIGN 5 and slice 2). An operator, or the weekly job, measures each model offline on Rovara's own Bedrock account:
 //
-//   npx tsx scripts/gating-test/run.ts --cases <cases.json> --models <models.json> --ratings <ratings.json> --audit <audit.jsonl> [--trigger weekly|new-model|manual] [--only-unmeasured] [--live]
+//   npx tsx scripts/gating-test/run.ts --cases <cases.json> --models <models.json> (--ratings <ratings.json> | --ratings-table <prices table>) --audit <audit.jsonl> [--trigger weekly|new-model|manual] [--only-unmeasured] [--live]
+//
+// Ratings go to the gateway's ratings store (the prices table, `CATALOG#RATING#` items, source "gating-test") when --ratings-table (or GATING_TEST_RATINGS_TABLE) names it, with the AWS credentials of the environment (AWS_REGION and the usual key variables);
+// otherwise to the JSON file, as before.
 //
 // Without --live it only prints the plan (which models would run or be skipped, the calls and the caps) and calls nothing. With --live it needs GATING_TEST_GATEWAY_URL (the gateway's https address) and
 // GATING_TEST_TOKEN_FILE (a file holding a task token for Rovara's own payer) and GATING_TEST_ROVARA_COMPANIES (Rovara's own company ids, the gateway's GATEWAY_ROVARA_AI_EXEMPT value): a token whose company is not
@@ -12,14 +15,18 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   GATING_CAPS_DEFAULT, JsonFileRatingsWriter, JsonLinesAuditWriter, casesDigest, fingerprintOf, parseCasesFile, requestDigest, runGatingTest,
-  type GatingCaps, type GatingEvent, type GatingTrigger, type ModelUnderTest,
+  type GatingCaps, type GatingEvent, type GatingTrigger, type ModelUnderTest, type RatingsWriter,
 } from "../../packages/worker/src/verification/gating-test/index.js";
+import { credentialsFromEnvironment } from "../../packages/model-gateway/src/aws.js";
+import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
+import { RatingRaiser } from "../../packages/model-gateway/src/model-rating-store.js";
 import { gatewayCaller, parseRovaraCompanies, rovaraTokenFromFile } from "./gateway-caller.js";
+import { StoreRatingsWriter } from "./store-writer.js";
 
-const USAGE = "usage: run.ts --cases <file> --models <file> --ratings <file> --audit <file> [--trigger weekly|new-model|manual] [--only-unmeasured] [--cap-model-usd n] [--cap-run-usd n] [--cap-day-usd n] [--live]";
+const USAGE = "usage: run.ts --cases <file> --models <file> (--ratings <file> | --ratings-table <table>) --audit <file> [--trigger weekly|new-model|manual] [--only-unmeasured] [--cap-model-usd n] [--cap-run-usd n] [--cap-day-usd n] [--live]";
 const TRIGGERS: readonly GatingTrigger[] = ["weekly", "new-model", "manual"];
 
-interface Options { cases: string; models: string; ratings: string; audit: string; trigger: GatingTrigger; onlyUnmeasured: boolean; live: boolean; caps: GatingCaps }
+interface Options { cases: string; models: string; ratings: string | undefined; ratingsTable: string | undefined; audit: string; trigger: GatingTrigger; onlyUnmeasured: boolean; live: boolean; caps: GatingCaps }
 
 function valueOf(args: readonly string[], name: string): string | undefined {
   const at = args.indexOf(name);
@@ -40,8 +47,13 @@ export function readOptions(args: readonly string[]): Options {
   const need = (name: string): string => { const value = valueOf(args, name) ?? process.env[`GATING_TEST_${name.slice(2).toUpperCase()}`]; if (value === undefined) throw new Error(`${name} is required\n${USAGE}`); return value; };
   const trigger = (valueOf(args, "--trigger") ?? "manual") as GatingTrigger;
   if (!TRIGGERS.includes(trigger)) throw new Error(`--trigger must be one of ${TRIGGERS.join(", ")}\n${USAGE}`);
+  const [cases, models] = [need("--cases"), need("--models")];
+  const ratingsTable = valueOf(args, "--ratings-table") ?? process.env["GATING_TEST_RATINGS_TABLE"];
+  const ratings = valueOf(args, "--ratings") ?? process.env["GATING_TEST_RATINGS"];
+  if (ratings === undefined && ratingsTable === undefined) throw new Error(`--ratings or --ratings-table is required\n${USAGE}`);
+  if (ratings !== undefined && ratingsTable !== undefined) throw new Error(`give --ratings or --ratings-table, not both\n${USAGE}`);
   return {
-    cases: need("--cases"), models: need("--models"), ratings: need("--ratings"), audit: need("--audit"), trigger,
+    cases, models, ratings, ratingsTable, audit: need("--audit"), trigger,
     onlyUnmeasured: args.includes("--only-unmeasured") || trigger === "new-model", live: args.includes("--live"),
     caps: { perModelMicros: capOf(args, "--cap-model-usd", GATING_CAPS_DEFAULT.perModelMicros), perRunMicros: capOf(args, "--cap-run-usd", GATING_CAPS_DEFAULT.perRunMicros), perDayMicros: capOf(args, "--cap-day-usd", GATING_CAPS_DEFAULT.perDayMicros) },
   };
@@ -59,13 +71,23 @@ export function parseModelsFile(text: string): ModelUnderTest[] {
   });
 }
 
+/** The ratings writer: the gateway's ratings store (through the one writer that may raise a rating) or the JSON file. */
+export function ratingsWriterOf(options: Pick<Options, "ratings" | "ratingsTable">, env: NodeJS.ProcessEnv = process.env): RatingsWriter {
+  if (options.ratingsTable !== undefined) {
+    const region = env["AWS_REGION"] ?? env["AWS_DEFAULT_REGION"];
+    if (region === undefined) throw new Error("--ratings-table needs AWS_REGION and the AWS credentials of the environment");
+    return new StoreRatingsWriter(new RatingRaiser(new Dynamo({ region, credentials: credentialsFromEnvironment(env) }), options.ratingsTable));
+  }
+  return new JsonFileRatingsWriter(options.ratings!);
+}
+
 const logLine = (event: GatingEvent): void => { process.stdout.write(`${JSON.stringify(event)}\n`); };
 
 export async function main(args: readonly string[]): Promise<void> {
   const options = readOptions(args);
   const cases = parseCasesFile(await readFile(options.cases, "utf8"));
   const models = parseModelsFile(await readFile(options.models, "utf8"));
-  const ratings = new JsonFileRatingsWriter(options.ratings);
+  const ratings = ratingsWriterOf(options);
   const [caseDigest, requestDigestNow] = [casesDigest(cases), requestDigest()];
   if (!options.live) {
     for (const model of models) {

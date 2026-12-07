@@ -13,10 +13,14 @@
 //                                enters ONE dated retirement from the vendor's own page, for a provider whose list gives no date (OpenAI's and Anthropic's lists give none; Bedrock's and OpenRouter's do, and
 //                                theirs wins). The date, the vendor's named replacement and the page are kept with the audit row. From 30 days before the date the companies that use the model are told
 //                                (in the app and by the usual notices); from the date it is no longer offered and a call names the replacement. `retire-clear <source> <model>` takes an entry back.
-// Every command needs a reason. hide, unhide, discover, probe, retire and retire-clear each write one CATALOG#AUDIT row.
+//   rating remove <model> <job> ...  takes the model's rating for the job away (band none, source operator-removed): the model may no longer block in that job, and the offered list says so. `model` is its rating name (the canonical name,
+//                                as the offered list's rating carries it), `job` is plan_check, code_review, security_review, build or quick. An operator can only REMOVE a rating: no command writes a band, and none writes "full" (only the gating test and real-task evidence do).
+//   rating list                  every stored rating with its band, source and date.
+// Every command needs a reason. hide, unhide, discover, probe, retire, retire-clear and rating remove each write one CATALOG#AUDIT row.
 import { isCatalogSource, isHideSource, modelState, retirementDay, retirementOf, type CatalogModel, type CatalogSnapshot, type CatalogSource, type HideSource } from "./gateway-model-catalog.js";
 import { overlayKey, validReason, OPERATOR_ARN, type CatalogOverlay, type DynamoCatalogOperatorStore } from "./model-catalog-store.js";
 import { OFFERED_MODEL_NAME } from "./offered-models.js";
+import { isRatingJob, validRatingName, type OperatorRatingRemover, type RatingJob } from "./model-rating-store.js";
 
 export interface OperatorPorts {
   /** Resolved by STS with the SAME credentials as the table client. Never a command-line string. */
@@ -93,4 +97,14 @@ export function describeCatalog(snapshots: readonly CatalogSnapshot[], overlay: 
     source: snapshot.source, name: m.name, id: m.id, state: modelState(m, overlay.entries[overlayKey(snapshot.source, m.name)]?.hidden, now), origin: m.origin,
     ...retiringColumns(m), ...priceColumns(m), ...probeColumns(m),
   })));
+}
+
+/** Take one model's rating for one job away. True when applied; false when the operator did not confirm or the rating moved (read it again). There is no way to give a rating a band here. */
+export async function runOperatorRatingRemove(input: { model: string; job: RatingJob; reason: string }, ports: OperatorPorts & { ratings: Pick<OperatorRatingRemover, "removeRating" | "get"> }): Promise<boolean> {
+  const actor = await acting(ports, "rating remove");
+  if (!validRatingName(input.model) || !isRatingJob(input.job) || !validReason(input.reason)) throw new Error("operator rating remove refused");
+  const before = (await ports.ratings.get(input.model))?.jobs[input.job];
+  ports.preview({ ...input, actor, previous: before === undefined ? "no stored rating (the stop-gap seed, if it has a row, stands until this is written)" : `${before.band} (${before.source}, ${before.at})`, changes: "Rate this model none for this job: it may no longer block in it. Only the gating test or real-task evidence can raise it again." });
+  if (!await ports.confirm(`REMOVE RATING ${input.model} ${input.job}`)) return false;
+  return ports.ratings.removeRating({ model: input.model, job: input.job, reason: input.reason, actor });
 }

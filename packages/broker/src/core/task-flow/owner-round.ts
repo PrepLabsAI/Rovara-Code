@@ -7,8 +7,6 @@
 //     approved is not sent on by a person's move; and `Admission` is asked (`task.round`) before anything is written. Admission is a gate here: a reservation it hands back is given back at once, since the machine
 //     start (`machine.start`) and the model proxy hold the money of the round itself.
 //   - access: the person the task runs for must still be allowed to have it run (`TaskAccess.checkStep`), and an archived project takes no new work.
-import { liftFrozenLimitOnContinue } from "./task-limit-lift.js";
-import { roleMay } from "../../developer/role-may.js";
 import {
   AgentXError,
   WORKFLOW_BLOCK_REASONS,
@@ -26,7 +24,7 @@ import type { ZodType } from "zod";
 import { OWNER_ROLE, taskNotFound } from "./access.js";
 import { admit, releaseAdmission } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
-import { PLANNING_REFUSED_WORDS, inPlanningPhase } from "./planning-allowance.js";
+import { KEEP_GOING_REFUSED_WORDS, waitsForKeepGoing } from "./keep-going.js";
 import { loadOwnedTask, readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 import { newId } from "./support.js";
@@ -148,10 +146,6 @@ export async function requireMayStartWork(deps: TaskFlowDeps, task: TaskRecord):
 export async function admitRound(deps: TaskFlowDeps, options: TaskActionsOptions, input: { task: TaskRecord; caller: TaskCaller; requestId: string }): Promise<void> {
   const { task, caller } = input;
   await requireMayStartWork(deps, task);
-  // A task a spending limit stopped goes on by one step under its maximum as it is now (the person raised Spending limits, then chose to go on): the frozen figure no longer wins over it (`task-limit-lift.ts`). Past twice the
-  // task's first limit only a company owner or admin may (the caller's live company role, where the route read one).
-  const companyRole = (caller as TaskCaller & { companyRole?: unknown }).companyRole;
-  await liftFrozenLimitOnContinue(deps, task, caller.principal.personId, { companyAdmin: roleMay(companyRole, "company.records.set") });
   await requireRoomUnderCap(options, task);
   const admitted = await admit(deps, {
     // Each ask has a key of its own: an adapter answers one key one way for good, so a refusal under the request id would refuse every retry of it. A repeat of a move that was accepted never gets here (it is answered first).
@@ -181,8 +175,8 @@ export async function requireRoomUnderCap(options: Pick<TaskActionsOptions, "rou
   if (cap === undefined) return;
   if (cap.spentUsd === undefined || !Number.isFinite(cap.spentUsd) || !Number.isFinite(cap.limitUsd)) throw spendUnreadable();
   if (cap.spentUsd >= cap.limitUsd) {
-    // A task still in its planning waits on the planning card: it, not a new task, is how more is allowed.
-    const words = inPlanningPhase(task) ? PLANNING_REFUSED_WORDS : "This task has used its run limit, so Rovara will not start more work on it. Start a new task.";
+    // A task that waits on the "Keep going?" card: it, not a new task, is how more is allowed.
+    const words = waitsForKeepGoing(task) ? KEEP_GOING_REFUSED_WORDS : "This task has used its run limit, so Rovara will not start more work on it. Start a new task.";
     throw agentXError("BUDGET_EXCEEDED", words, { reason: "over_limit", writes: "none" });
   }
 }

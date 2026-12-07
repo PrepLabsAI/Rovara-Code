@@ -250,9 +250,39 @@ describe("the company record: Preview and Save on the dev/company routes", () =>
     expect([member?.statusCode, policyBody(member).error?.reason]).toEqual([403, "owner_only"]);
     expect(bodyOf(await t.routes.route(get(), t.person(FAKE_COMPANY, "owner"))).state!.revision).toBe(0);
     expect(t.world.audit.filter((event) => event.action === "model.policy.changed")).toEqual([]);
-    // An owner's accept of a model this install holds no rating data for is not an accept at all (nothing to accept).
+    // The host reads the gate's ratings (GATE_RATINGS): a model nobody rated is below the bar, so an owner's accept of it is a real accept, and is made.
     const owner = await t.routes.route(savePolicy(accept), t.person(FAKE_COMPANY, "owner"));
-    expect([owner?.statusCode, policyBody(owner).error?.code]).toEqual([400, "CONFIG_INVALID"]);
+    expect([owner?.statusCode, policyBody(owner).ok]).toEqual([200, true]);
+  });
+
+  // The hosted service reads the review gate's ratings (the gateway's, else the stop-gap rows), never "no rating data": the words, the accept and the less-safe check agree with the gate.
+  it("a below-the-bar checker (GLM for plan check) is said to give notes only, is less safe, and an owner's accept of it is made and audited", async () => {
+    const t = setup();
+    const owner = t.person(FAKE_COMPANY, "owner");
+    const flagged = policyBody(await t.routes.route(previewAt(draftOf({ plan_check: pin("zai.glm-5") })), owner));
+    const effects = flagged.preview!.changes.find((change) => change.what === "Plan check")!.effects;
+    expect(effects.some((line) => line.includes("is not rated for plan check. Plan check will give notes only and cannot block."))).toBe(true);
+    // Only an owner may accept it.
+    const admin = await t.routes.route(savePolicy(draftOf({ plan_check: pin("zai.glm-5", { accept: true }) })), t.person(FAKE_COMPANY, "admin"));
+    expect([admin?.statusCode, policyBody(admin).error?.reason]).toEqual([403, "owner_only"]);
+    const saved = policyBody(await t.routes.route(savePolicy(draftOf({ plan_check: pin("zai.glm-5", { accept: true }) })), owner));
+    expect(saved.ok).toBe(true);
+    expect(saved.lessSafe).toContain("Moves the company plan_check default to a weaker model");
+    expect(saved.changes!.find((change) => change.what === "Plan check")!.effects.some((line) => line.includes("accepts that GLM"))).toBe(true);
+    const audited = t.world.audit.filter((event) => event.action === "model.policy.changed");
+    expect(audited).toHaveLength(1);
+    expect((audited[0]!.details as { accepts: Array<{ stage: string; model: string; by: string }> }).accepts).toEqual([expect.objectContaining({ stage: "plan_check", by: owner.principal.personId })]);
+  });
+
+  it("a checker rated full (Opus for plan check) needs no accept: no notes-only words, and an accept of it is refused as nothing to accept", async () => {
+    const t = setup();
+    const owner = t.person(FAKE_COMPANY, "owner");
+    const preview = policyBody(await t.routes.route(previewAt(draftOf({ plan_check: pin("claude-opus-5-5") })), owner));
+    expect(preview.preview!.changes.find((change) => change.what === "Plan check")!.effects.some((line) => line.includes("not rated"))).toBe(false);
+    const accepted = await t.routes.route(savePolicy(draftOf({ plan_check: pin("claude-opus-5-5", { accept: true }) })), owner);
+    expect([accepted?.statusCode, policyBody(accepted).error?.code]).toEqual([400, "CONFIG_INVALID"]);
+    const saved = policyBody(await t.routes.route(savePolicy(draftOf({ plan_check: pin("claude-opus-5-5") })), owner));
+    expect(saved.ok).toBe(true);
   });
 
   it("a pin on security review does not move code review, and the old web's one-step `set` of code review does not overwrite a separate security pin", async () => {

@@ -11,7 +11,7 @@
 // three times per task per day, only where Rovara may act (the autonomy is read again; `suggest` asks), the pull request still holds the merged head, and the company's allowance of such starts per
 // ten minutes (an `Admission` decision, never a counter of the core's own) has room; otherwise the owner is asked or the row waits and is looked at again.
 import {
-  AUTO_FIX_DEFAULT_CAP_USD, AgentXError, BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RETRY_REASON, WorkflowTransitionError, agentXError, autoFixDecision, change, returnWorkflowToImplementationAutomatically, wholeTaskSpendUsd, reviewEndOf, settleReviewBlock, when, workflowAutomaticRetryDecision,
+  TASK_CEILING_BOOTSTRAP_USD, AgentXError, BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RETRY_REASON, WorkflowTransitionError, agentXError, autoFixDecision, change, returnWorkflowToImplementationAutomatically, wholeTaskSpendUsd, reviewEndOf, settleReviewBlock, when, workflowAutomaticRetryDecision,
   type AutoFixAskReason, type AutoFixCode, type AutoFixDecision, type AutoFixFacts, type OriginalCodeResult, type WorkflowAutoSpend, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
@@ -107,11 +107,11 @@ async function proposedMustFailBefore(deps: TaskFlowDeps, workflow: WorkflowSnap
 
 /**
  * L4-TA6: the dollar cap one more automatic round is held to. Where the install holds a per-task limit (`deps.taskCapUsd`: the value Admission and the run stop enforce, read now) it is that limit, lowered to the
- * install's own automatic-fixing cap when one is set, never above it; a task with a $1 limit is never held to the $15 default. A limit that cannot be read (a throw, nothing, or not a finite non-negative number)
- * is NaN, which the policy reads as missing money inputs and asks the owner about (fail closed, like an unknown spend). No `taskCapUsd`: the install holds no per-task limit, and the cap is the configured one (default 15).
+ * install's own automatic-fixing cap when one is set, never above it; a task with a $1 limit is never held to a larger default. A limit that cannot be read (a throw, nothing, or not a finite non-negative number)
+ * is NaN, which the policy reads as missing money inputs and asks the owner about (fail closed, like an unknown spend). No `taskCapUsd`: the install holds no per-task limit, and the cap is the configured one (default: the task ceiling's bootstrap).
  */
 async function autofixCapUsd(deps: TaskFlowDeps, task: TaskRecord, configured: number | undefined): Promise<number> {
-  if (deps.taskCapUsd === undefined) return configured ?? AUTO_FIX_DEFAULT_CAP_USD;
+  if (deps.taskCapUsd === undefined) return configured ?? TASK_CEILING_BOOTSTRAP_USD;
   let live: number | undefined;
   try { live = await deps.taskCapUsd(task); } catch { return Number.NaN; }
   if (typeof live !== "number" || !Number.isFinite(live) || live < 0) return Number.NaN;

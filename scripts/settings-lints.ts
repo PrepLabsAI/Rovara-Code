@@ -8,6 +8,11 @@
 // A file may not go above its baseline count and a file with no baseline may not appear: the failure says "add a row" (or read the value through the table). A LOWER count passes, and
 // `shrink` rewrites the baseline down to it (it refuses to raise any count, the way complexity:update only lowers its baseline). The baseline is scripts/settings-lints-baseline.json.
 //
+// A fourth lint keeps model ids out of logic (model system, slice 1): a model id string literal (`claude-opus-5-5`, `gpt-5`, a Bedrock id such as `us.anthropic.claude-...`) in non-test source under packages/*/src is counted per
+// file and held at today's count, which may only fall. What a model is, costs and is good for is data the gateway sends (the offered list); logic reads it and does not name a model. A DATA file is exempt: the stop-gap seed
+// (packages/model-gateway/src/model-rating-seed.ts) and the generated end-to-end model list. A new literal in logic fails with "read it from the offered list, or put it in a data file".
+//   modelIdLiteral a model id literal in packages/*/src outside tests and the data files.
+//
 // The tombstone lint: a retired setting's key may appear only in the tombstone list, a store adapter's tolerant-read code and the stored-document tests (SETTING_TOMBSTONES is empty
 // until the first removal lane, so it finds nothing today).
 //
@@ -16,16 +21,23 @@ import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 export type Counts = Record<string, number>;
-export interface LintScan { cfnParameter: Counts; tryGetContext: Counts; processEnv: Counts }
+export interface LintScan { cfnParameter: Counts; tryGetContext: Counts; processEnv: Counts; modelIdLiteral: Counts }
 export type LintName = keyof LintScan;
 
 export const BASELINE_PATH = "scripts/settings-lints-baseline.json";
-export const LINT_NAMES: readonly LintName[] = ["cfnParameter", "tryGetContext", "processEnv"];
+export const LINT_NAMES: readonly LintName[] = ["cfnParameter", "tryGetContext", "processEnv", "modelIdLiteral"];
 
-const RULES: Record<LintName, { pattern: RegExp; roots: readonly string[]; advice: string }> = {
+/** The files that ARE model data: exempt from the model id lint (the stop-gap seed (the gateway's, and Code's copy of the same rows), and the generated end-to-end model list). */
+export const MODEL_DATA_FILES: readonly string[] = ["packages/model-gateway/src/model-rating-seed.ts", "packages/contracts/src/stop-gap-ratings.ts", "packages/contracts/src/e2e-agent-models.generated.ts"];
+/** A model id as a string literal: Claude, GPT, Bedrock's Claude ids, Gemini, GLM and Kimi names. */
+export const MODEL_ID_LITERAL = /["'`](?:claude-(?:opus|sonnet|haiku|fable)[A-Za-z0-9._:-]*|gpt-\d[A-Za-z0-9._:-]*|(?:us|eu|apac|global)\.anthropic\.[A-Za-z0-9._:-]+|anthropic\.claude[A-Za-z0-9._:-]*|gemini-\d[A-Za-z0-9._-]*|glm-\d[A-Za-z0-9._-]*|kimi-[A-Za-z0-9._-]+)["'`]/gu;
+const inModelLogic = (file: string): boolean => /^packages\/[^/]+\/src\//u.test(file) && !MODEL_DATA_FILES.includes(file);
+
+const RULES: Record<LintName, { pattern: RegExp; roots: readonly string[]; advice: string; only?: (file: string) => boolean }> = {
   cfnParameter: { pattern: /\bnew (?:\w+\.)?CfnParameter\(/gu, roots: ["infra"], advice: "declare the parameter as an install row (packages/contracts/src/settings/install-rows.ts) instead of a new CfnParameter" },
   tryGetContext: { pattern: /\btryGetContext\(/gu, roots: ["infra", "scripts"], advice: "make the flag a parameter row instead of reading CDK context (only the stack selectors in infra/lib/app.ts are context)" },
   processEnv: { pattern: /\bprocess\.env\b/gu, roots: ["packages/broker/src"], advice: "add a row for the setting and read it through the table (an install setting arrives packed in AGENTX_SETTINGS)" },
+  modelIdLiteral: { pattern: MODEL_ID_LITERAL, roots: ["packages"], only: inModelLogic, advice: "read the model's facts from the offered list (maker, cost, ratings, lifecycle, status) instead of naming the model, or put the id in a data file (MODEL_DATA_FILES)" },
 };
 
 const SKIPPED = new Set(["node_modules", "dist", "cdk.out", ".release-synth", ".git"]);
@@ -46,10 +58,11 @@ export function countMatches(text: string, pattern: RegExp): number {
 }
 
 export function scanRepository(root: string): LintScan {
-  const scan: LintScan = { cfnParameter: {}, tryGetContext: {}, processEnv: {} };
+  const scan: LintScan = { cfnParameter: {}, tryGetContext: {}, processEnv: {}, modelIdLiteral: {} };
   for (const name of LINT_NAMES) {
     for (const directory of RULES[name].roots) {
       for (const file of sourceFiles(root, directory)) {
+        if (RULES[name].only?.(file) === false) continue;
         const count = countMatches(readFileSync(join(root, file), "utf8"), RULES[name].pattern);
         if (count > 0) scan[name][file] = count;
       }
@@ -101,7 +114,7 @@ export function compareToBaseline(scan: LintScan, baseline: LintScan): BaselineC
 
 /** The baseline with every lowered count taken down; a raised count is never written. */
 export function shrunkBaseline(scan: LintScan, baseline: LintScan): LintScan {
-  const result: LintScan = { cfnParameter: {}, tryGetContext: {}, processEnv: {} };
+  const result: LintScan = { cfnParameter: {}, tryGetContext: {}, processEnv: {}, modelIdLiteral: {} };
   for (const name of LINT_NAMES) {
     for (const [file, before] of Object.entries(baseline[name])) {
       const now = Math.min(scan[name][file] ?? 0, before);
@@ -112,12 +125,12 @@ export function shrunkBaseline(scan: LintScan, baseline: LintScan): LintScan {
 }
 
 export function readBaseline(root: string): LintScan {
-  return JSON.parse(readFileSync(join(root, BASELINE_PATH), "utf8")) as LintScan;
+  return { modelIdLiteral: {}, ...(JSON.parse(readFileSync(join(root, BASELINE_PATH), "utf8")) as Partial<LintScan>) } as LintScan;
 }
 
 export function formatBaseline(scan: LintScan): string {
   const sorted = (counts: Counts) => Object.fromEntries(Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-  return `${JSON.stringify({ cfnParameter: sorted(scan.cfnParameter), tryGetContext: sorted(scan.tryGetContext), processEnv: sorted(scan.processEnv) }, null, 2)}\n`;
+  return `${JSON.stringify({ cfnParameter: sorted(scan.cfnParameter), tryGetContext: sorted(scan.tryGetContext), processEnv: sorted(scan.processEnv), modelIdLiteral: sorted(scan.modelIdLiteral) }, null, 2)}\n`;
 }
 
 /** Where a retired key may still be named: the tombstone list, a store adapter's tolerant read, and the stored-document tests. */

@@ -5,7 +5,8 @@
 //   GET /v1/service/companies/<companyId>/task-cap/<project>
 //     authorization: Bearer <service token>   typ rovara-service+jwt, aud TASK_CAP_READ_AUDIENCE, cid = the company asked about, signed by the install's TASK key (verified exactly as the upkeep-cap
 //                                             read's token is)
-//   200 exactly {"version":1,"company","project","taskCapMicros": <whole micro-dollars | null>}   null: the company sets no per-task cap
+//   200 exactly {"version":1,"company","project","taskCapMicros": <whole micro-dollars | null>[,"taskDefaultMicros": <whole micro-dollars>]}   null: the company sets no per-task cap; `taskDefaultMicros` (owner decision
+//       2026-12-06) is the company's default task limit and is present ONLY when the company set one, so a reader that does not know it still reads every answer of a company without one
 //
 // The cap is the SAME `CapsSource` the agent route reads on every call, asked for the company and project (the task row's own id is never read), so the answer is what the route's next call is held to.
 // Caps that do not read (the company has no settings row, or an override item that does not read) are NOT an answer: 503, never `null`. Company isolation, rate limiting and fixed answers are the
@@ -47,7 +48,7 @@ export interface TaskCapReadHandlerOptions {
   caps: Pick<CapsSource, "capsFor">;
   now?: () => number;
 }
-export interface TaskCapReadAnswer { version: 1; company: string; project: string; taskCapMicros: number | null }
+export interface TaskCapReadAnswer { version: 1; company: string; project: string; taskCapMicros: number | null; taskDefaultMicros?: number }
 
 const ANSWERS = {
   busy: { status: 429, body: { error: { type: "busy", message: "too many service calls; try again later" } } },
@@ -69,7 +70,7 @@ export async function answerTaskCapRead(options: TaskCapReadHandlerOptions, requ
   try {
     const caps = await options.caps.capsFor({ iss: claims.iss, cid: claims.cid, pid: target[2]!, tid: READ_TASK });
     if (!validCaps(caps)) return ANSWERS.unavailable;
-    const answer: TaskCapReadAnswer = { version: 1, company: claims.cid, project: target[2]!, taskCapMicros: caps.task >= NO_CAP ? null : caps.task };
+    const answer: TaskCapReadAnswer = { version: 1, company: claims.cid, project: target[2]!, taskCapMicros: caps.task >= NO_CAP ? null : caps.task, ...(caps.taskDefault === undefined ? {} : { taskDefaultMicros: caps.taskDefault }) };
     return { status: 200, body: answer };
   } catch { return ANSWERS.unavailable; }
 }

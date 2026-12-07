@@ -8,7 +8,7 @@
 import { AgentXError, agentXError, change, when, type Condition, type DocumentKey, type JsonValue, type TransactItem } from "@agentx/contracts";
 import { recordAudit, stageAudit } from "./admission.js";
 import type { TaskFlowDeps, TaskStartCaller } from "./deps.js";
-import { QUEUE_PER_PERSON_MAX, LINE_READ_MAX, developerOfCharge, listQueue, startsOf, queueCountKey, queueEntryKey, dollars, queuePersonKey, queuePlaceOf, queuedPeopleWalk, readSweepCursor, writeSweepCursor, QUEUE_SWEEP_PAGES_MAX, type QueueEntry } from "./task-queue-read.js";
+import { QUEUE_PER_PERSON_MAX, LINE_READ_MAX, developerOfCharge, listQueue, startsOf, queueCountKey, queueEntryKey, queuePersonKey, queuePlaceOf, queuedPeopleWalk, readSweepCursor, writeSweepCursor, QUEUE_SWEEP_PAGES_MAX, type QueueEntry } from "./task-queue-read.js";
 import { releaseFinishedPlacesOf } from "./finished-slots.js";
 import { syncParkedPlaces } from "./parked-places.js";
 import { grantResume } from "./resume-line.js";
@@ -39,7 +39,7 @@ export interface QueueFacts {
   share: TaskRecord["share"];
   charge: WorkspaceCharge;
   quote: () => Promise<TaskRecord["startComparison"]>;
-  limitFor: (comparison: TaskRecord["startComparison"]) => Pick<TaskRecord, "taskLimitMicros" | "planningAllowanceMicros">;
+  limitFor: (comparison: TaskRecord["startComparison"]) => Pick<TaskRecord, "taskLimitMicros">;
 }
 
 /** An id the queued task already has (a start from the queue), or a new one. */
@@ -298,33 +298,20 @@ export async function startNextQueued(deps: TaskFlowDeps, charge: WorkspaceCharg
 
 // ---- the limit, read again when the task starts
 
-/** The words a queued task is stopped with when the per-task limit fell below what it was quoted at. */
-export const limitBelowEstimateWords = (limitMicros: number, estimateMicros: number): string => `the project's limit is now ${dollars(limitMicros)} per task, below the ${dollars(estimateMicros)} estimate you queued with`;
 /** The Activity line of a task that started under a limit lowered while it waited (the words live in `task-queue-read.ts`, which the task view reads too). */
 export { limitLoweredWords, limitLoweredCardWords } from "./task-queue-read.js";
 
-/** What the quote said the task would cost at most (the up-to figure of the path it was quoted for; the larger of the paths when none was chosen), or undefined when the quote has none. */
-function quotedEstimateMicros(comparison: TaskRecord["startComparison"]): number | undefined {
-  if (comparison === undefined) return undefined;
-  const chosen = comparison.options.filter((option) => option.path === comparison.selectedPath);
-  const highs = (chosen.length > 0 ? chosen : comparison.options).flatMap((option) => (option.range.state === "available" ? [option.range.value.highMicros] : []));
-  return highs.length === 0 ? undefined : Math.max(...highs);
-}
-
 /**
- * The per-task limit read again when a queued task starts, never cut quietly. The limit it queued with stands unless the most a task of this project may now have is lower: then the task starts under the new limit when its quoted
- * estimate fits it (the new limit is the one it runs under, and `limitLoweredWords` says so in its Activity), and is refused in words when the estimate no longer fits. A limit that cannot be read is a passing fault: the task keeps its place.
+ * The task ceiling read again when a queued task starts, never cut quietly. The limit it queued with stands unless its project's ceiling is now lower: then the task starts under the lower ceiling (it is the limit the task runs under, and
+ * `limitLoweredWords` says so in its Activity). A ceiling that cannot be read is a passing fault: the task keeps its place and its limit.
  */
 export async function recheckQueuedLimit(deps: TaskFlowDeps, taskId: string): Promise<{ limitMicros: number } | undefined> {
   const task = await readTask(deps, taskId);
-  if (task?.taskLimitMicros === undefined || deps.taskMaximumUsd === undefined) return undefined;
-  const maximumUsd = await deps.taskMaximumUsd(task);
-  if (maximumUsd === undefined) return undefined;
-  const maximumMicros = Math.floor(maximumUsd * 1_000_000);
-  if (maximumMicros >= task.taskLimitMicros) return undefined;
-  const estimate = quotedEstimateMicros(task.startComparison) ?? task.taskLimitMicros;
-  if (estimate > maximumMicros) throw agentXError("BUDGET_EXCEEDED", limitBelowEstimateWords(maximumMicros, estimate));
-  return { limitMicros: maximumMicros };
+  if (task?.taskLimitMicros === undefined || deps.taskCeilingUsd === undefined) return undefined;
+  const ceilingUsd = await deps.taskCeilingUsd(task);
+  if (ceilingUsd === undefined) return undefined;
+  const ceilingMicros = Math.floor(ceilingUsd * 1_000_000);
+  return ceilingMicros >= task.taskLimitMicros ? undefined : { limitMicros: ceilingMicros };
 }
 
 /** The limit a task from the queue starts under, read again: undefined for any other start, and the refusal (words) thrown through `refuse` when the estimate no longer fits. */
@@ -339,8 +326,8 @@ export async function limitLoweredAtStart(deps: TaskFlowDeps, taskId: string, fr
 }
 
 /** The task's limit fields and the admission's allowance, with the lowered limit in place of the queued one. */
-export function loweredStartLimit<T extends { task: object; admission: object }>(lowered: { limitMicros: number } | undefined, queued: T): T | { task: { taskLimitMicros: number; planningAllowanceMicros: number }; admission: { planningAllowanceMicros: number } } {
-  return lowered === undefined ? queued : { task: { taskLimitMicros: lowered.limitMicros, planningAllowanceMicros: lowered.limitMicros }, admission: { planningAllowanceMicros: lowered.limitMicros } };
+export function loweredStartLimit<T extends { task: object; admission: object }>(lowered: { limitMicros: number } | undefined, queued: T): T | { task: { taskLimitMicros: number }; admission: { planningAllowanceMicros: number } } {
+  return lowered === undefined ? queued : { task: { taskLimitMicros: lowered.limitMicros }, admission: { planningAllowanceMicros: lowered.limitMicros } };
 }
 
 /** What the started task records about a lowered limit, for its Activity. */

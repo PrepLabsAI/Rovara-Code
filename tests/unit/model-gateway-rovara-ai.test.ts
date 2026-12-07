@@ -611,7 +611,7 @@ describe("a saved seed and its tool-calling check (admission, with the live cata
     const g = await rigWith([seed(MODEL, BEDROCK_ID), seed(OTHER, OTHER_ID, { passed: true })]);
     expect((await call(g.deps)).status).toBe(200);
     expect(g.bedrockSent).toHaveLength(1);
-    expect((g.deps.catalog as CatalogLive).checkLabel("rovara", MODEL)).toBe("waiting for check");
+    expect((g.deps.catalog as CatalogLive).status("rovara", MODEL)).toEqual({ state: "waiting_for_check" });
     // Not on the disabled set either, so a company with a saved fallback (where admission checks the model against it) is admitted too.
     expect(g.deps.agentAi!.rovaraDisabled!.has(MODEL)).toBe(false);
   });

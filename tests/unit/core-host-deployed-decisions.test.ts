@@ -24,6 +24,9 @@ import { decisionCardPath, projectDecisionCards } from "../../packages/broker/sr
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
 import { taskIndexKey, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { keepGoingAdminKey, noteKeepGoingForAdmins } from "../../packages/broker/src/core/task-flow/keep-going-admin.js";
+import { KEEP_GOING_AUDIT_ACTION } from "../../packages/broker/src/core/task-flow/keep-going-more.js";
+import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { CompanyReadItemLimit } from "../../packages/broker/src/aws/company-check.js";
 import { environmentRepoRowKey, setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { deleteInvolvedRow, writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
@@ -1000,85 +1003,187 @@ describe("the deployed decision cards: what Get ready still needs (setup asks)",
   });
 });
 
-describe("the planning card: Planning needs more than expected (owner decision 2026-12-03)", () => {
+describe("the card Keep going? (owner decision 2026-12-06)", () => {
   const NOW_ISO = "2026-11-15T10:00:00.000Z";
-  /** A task of this person whose planning stopped at its limit: blocked with the planning stop's own words, with its one allowance and limit on the task. */
-  async function stoppedWorld(options: { limitMicros?: number; allowanceMicros?: number } = {}) {
+  /** A task of this person that stopped at its limit: blocked with the keep-going stop's own words, with its limit (and what earlier answers added) on the task. */
+  async function stoppedWorld(options: { limitMicros?: number; addedMicros?: number; stop?: "keep_going" | "planning" } = {}) {
     const t = await setup();
     const taskId = await t.waitingTask("dev-a", ORG, { notWaiting: true });
     const row = (await t.world.store.get(taskKey(taskId)))!;
-    const stop = { limit: "planning" as const };
+    const stop = { limit: options.stop ?? "keep_going" as const };
     const workflow = blockWorkflow(row["workflow"], stopWords(stop), NOW_ISO, { stop });
-    await t.world.store.put({ item: { ...row, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue, taskLimitMicros: options.limitMicros ?? 1_000_000, planningAllowanceMicros: options.allowanceMicros ?? 1_000_000 } });
-    const planning = async (personId = "dev-a") => (await t.deps.sources.list(cardCaller(personId))).find((entry) => entry.taskId === taskId && entry.kind === "approve_spend" && "planning" in entry && entry.planning !== undefined);
-    return { ...t, taskId, planning };
+    await t.world.store.put({ item: { ...row, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue, taskLimitMicros: options.limitMicros ?? 10_000_000, ...(options.addedMicros === undefined ? {} : { keepGoingAddedMicros: options.addedMicros }) } });
+    const keepGoing = async (personId = "dev-a") => (await t.deps.sources.list(cardCaller(personId))).find((entry) => entry.taskId === taskId && entry.kind === "approve_spend" && "keepGoing" in entry && entry.keepGoing !== undefined);
+    return { ...t, taskId, keepGoing };
   }
   const taskRow = async (t: { world: { store: { get: (key: { pk: string; sk: string }) => Promise<Record<string, unknown> | undefined> } } }, taskId: string) => (await t.world.store.get(taskKey(taskId)))!;
 
-  it("lists the card to the task's own person with the one allowance Approve adds, and to no one else", async () => {
+  it("lists the card to the task's own person with the amount Approve adds (half the ceiling, at least $5), and to no one else", async () => {
     const t = await stoppedWorld();
-    const item = (await t.planning())!;
-    expect(item).toMatchObject({ kind: "approve_spend", amountUsd: 1, planning: { moreUsd: 1 }, taskId: t.taskId, subjectId: t.taskId });
+    const item = (await t.keepGoing())!;
+    expect(item).toMatchObject({ kind: "approve_spend", amountUsd: 5, keepGoing: { moreUsd: 5 }, taskId: t.taskId, subjectId: t.taskId });
+    expect((item as { keepGoing: object }).keepGoing).not.toHaveProperty("needsAdmin");
     const card = projectDecisionCards([item]).cards[0]!;
-    expect(card.question).toBe("Planning needs more than expected: allow up to $1.00 more?");
-    expect(card.actions.map((action) => [action.kind, action.label])).toEqual(expect.arrayContaining([["approve", "Allow more"], ["reject", "Close task"]]));
+    expect(card.question).toBe("Keep going? This task reached its limit. Add $5.00 more?");
+    expect(card.actions.map((action) => [action.kind, action.label])).toEqual(expect.arrayContaining([["approve", "Keep going"], ["reject", "Close task"]]));
     // Another person of the company, and another company's person, are not listed it.
-    expect(await t.planning("dev-b")).toBeUndefined();
+    expect(await t.keepGoing("dev-b")).toBeUndefined();
     expect((await t.otherDeps.sources.list(cardCaller("dev-x", OTHER))).filter((entry) => entry.taskId === t.taskId)).toEqual([]);
   });
 
   it("a member who may not see money gets the question with no dollars anywhere on the card", async () => {
     const t = await stoppedWorld();
-    const item = (await t.planning())!;
+    const item = (await t.keepGoing())!;
     const card = projectDecisionCards([{ ...item, revealMoney: false }]).cards[0]!;
-    expect(card.question).toBe("Planning needs more than expected: allow more?");
+    expect(card.question).toBe("Keep going? This task reached its limit.");
     expect(JSON.stringify(card)).not.toMatch(/\$\d/u);
   });
 
-  it("a task that is not waiting on the planning stop, or whose maximum leaves no room, has no card", async () => {
+  it("a task stopped before the one ceiling (the planning stop) is answered by the same card", async () => {
+    const t = await stoppedWorld({ stop: "planning" });
+    expect(await t.keepGoing()).toMatchObject({ kind: "approve_spend", keepGoing: { moreUsd: 5 } });
+  });
+
+  it("a task that is not waiting on the stop, or whose maximum leaves no room, has no card", async () => {
     const stopped = await stoppedWorld();
     const row = await taskRow(stopped, stopped.taskId);
     await stopped.world.store.put({ item: { ...row, closedAt: NOW_ISO } as never });
-    expect(await stopped.planning()).toBeUndefined();
-    const capped = await stoppedWorld({ limitMicros: 1_000_000_000, allowanceMicros: 1_000_000 });
-    expect(await capped.planning()).toBeUndefined();
+    expect(await stopped.keepGoing()).toBeUndefined();
+    const capped = await stoppedWorld({ limitMicros: 1_000_000_000 });
+    expect(await capped.keepGoing()).toBeUndefined();
   });
 
-  it("Allow more adds one allowance, runs the step again, and acts once for the same stop", async () => {
+  it("past twice the ceiling the card says only an admin may answer, and whether the viewer is one; the member's answer is refused and nothing is raised", async () => {
+    const t = await stoppedWorld({ limitMicros: 20_000_000, addedMicros: 10_000_000 });
+    const item = (await t.keepGoing())!;
+    expect(item).toMatchObject({ keepGoing: { moreUsd: 5, needsAdmin: { viewerMay: false } } });
+    const card = projectDecisionCards([item]).cards[0]!;
+    expect(card.actions.map((action) => action.kind)).not.toContain("approve");
+    expect(await t.deps.performer.approve(cardCaller("dev-a"), { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
+    expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(20_000_000);
+    // A company admin may: the card is theirs to answer, and their answer adds the amount and leaves the audit fact.
+    t.memberships.set("dev-a", { companyId: ORG, role: "admin" });
+    const adminItem = (await t.keepGoing())!;
+    expect(adminItem).toMatchObject({ keepGoing: { needsAdmin: { viewerMay: true } } });
+    const adminCard = projectDecisionCards([adminItem]).cards[0]!;
+    expect(await t.deps.performer.approve(cardCaller("dev-a"), { card: adminCard, item: adminItem, requestId: randomUUID() })).toMatchObject({ kind: "done" });
+    expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(25_000_000);
+  });
+
+  it("Keep going adds the amount, runs the step again, and acts once for the same stop", async () => {
     const t = await stoppedWorld();
-    const item = (await t.planning())!;
+    const item = (await t.keepGoing())!;
     const card = projectDecisionCards([item]).cards[0]!;
     const who = cardCaller("dev-a");
     const outcome = await t.deps.performer.approve(who, { card, item, requestId: randomUUID() });
     expect(outcome).toMatchObject({ kind: "done" });
     const after = await taskRow(t, t.taskId);
-    expect(after["taskLimitMicros"]).toBe(2_000_000);
+    expect(after["taskLimitMicros"]).toBe(15_000_000);
+    expect(after["keepGoingAddedMicros"]).toBe(5_000_000);
     expect((after["workflow"] as WorkflowSnapshot).state).not.toBe("BLOCKED");
     // The same card pressed again: the stop is gone, so it is stale and the limit stays.
     expect(await t.deps.performer.approve(who, { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "stale" });
-    expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(2_000_000);
+    expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(15_000_000);
+  });
+
+  describe("past twice the ceiling an admin answers, whether or not they own the task (MUST FIX 1, owner decision 2026-12-06)", () => {
+    /** dev-a's task past twice its ceiling, pointed to for the company's admins as the flow does when it blocks the step; the audit events the answer stages are kept. */
+    async function beyondWorld() {
+      const t = await stoppedWorld({ limitMicros: 20_000_000, addedMicros: 10_000_000 });
+      const flow = t.runtime.flow.deps;
+      await noteKeepGoingForAdmins(flow, (await readTask(flow, t.taskId))!, { limit: "keep_going" });
+      const events: Array<{ action: string; actor: { id: string }; details?: Record<string, unknown> }> = [];
+      flow.audit = { stage: (event) => { events.push(event); return []; }, async record(event) { events.push(event); } };
+      const answer = async (personId: string) => {
+        const item = await t.keepGoing(personId);
+        return item === undefined ? "not listed" : await t.deps.performer.approve(cardCaller(personId), { card: projectDecisionCards([item]).cards[0]!, item, requestId: randomUUID() });
+      };
+      const lifted = () => events.filter((event) => event.action === KEEP_GOING_AUDIT_ACTION);
+      return { ...t, answer, lifted };
+    }
+
+    it("the task's owner who is a plain member is refused past twice the ceiling and nothing is raised", async () => {
+      const t = await beyondWorld();
+      expect(await t.answer("dev-a")).toEqual({ kind: "refused", reason: "forbidden" });
+      expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(20_000_000);
+      expect(t.lifted()).toEqual([]);
+    });
+
+    it("a company owner who does not own the task is listed the card and may answer it, audited with their role", async () => {
+      const t = await beyondWorld();
+      t.memberships.set("dev-o", { companyId: ORG, role: "owner" });
+      expect(await t.keepGoing("dev-o")).toMatchObject({ keepGoing: { moreUsd: 5, needsAdmin: { viewerMay: true } } });
+      expect(await t.answer("dev-o")).toMatchObject({ kind: "done" });
+      expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(25_000_000);
+      expect(t.lifted()).toHaveLength(1);
+      expect(t.lifted()[0]).toMatchObject({ actor: { id: "dev-o" }, details: { answerer: "company_admin", answeredAs: "org_owner", limitAfterMicros: 25_000_000 } });
+      // Answered: the admins' pointer is gone with it.
+      expect(await t.world.store.get(keepGoingAdminKey(ORG, t.taskId))).toBeUndefined();
+    });
+
+    it("a company admin and the project's administrator who do not own the task may answer, each audited with their role", async () => {
+      const admin = await beyondWorld();
+      expect(await admin.answer("dev-b")).toMatchObject({ kind: "done" });
+      expect(admin.lifted()[0]?.details).toMatchObject({ answeredAs: "org_admin" });
+      const projectAdmin = await beyondWorld();
+      projectAdmin.memberships.set("dev-p", { companyId: ORG, role: "member" });
+      projectAdmin.grants.set("dev-p|payments", "administrator");
+      expect(await projectAdmin.keepGoing("dev-p")).toMatchObject({ keepGoing: { needsAdmin: { viewerMay: true } } });
+      expect(await projectAdmin.answer("dev-p")).toMatchObject({ kind: "done" });
+      expect(projectAdmin.lifted()[0]?.details).toMatchObject({ answeredAs: "project_admin" });
+      expect((await taskRow(projectAdmin, projectAdmin.taskId))["taskLimitMicros"]).toBe(25_000_000);
+    });
+
+    it("a plain member who does not own the task is neither listed the card nor allowed to answer it; a lost admin standing refuses too", async () => {
+      const t = await beyondWorld();
+      t.memberships.set("dev-m", { companyId: ORG, role: "member" });
+      t.grants.set("dev-m|payments", "developer");
+      expect(await t.keepGoing("dev-m")).toBeUndefined();
+      const item = (await t.keepGoing("dev-b"))!;
+      const card = projectDecisionCards([item]).cards[0]!;
+      expect(await t.deps.performer.approve(cardCaller("dev-m"), { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
+      // The company admin's role is read live when they press: demoted since the card was drawn, they are refused.
+      t.memberships.set("dev-b", { companyId: ORG, role: "member" });
+      expect(await t.deps.performer.approve(cardCaller("dev-b"), { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
+      // Another company's owner is never listed it nor allowed.
+      expect((await t.otherDeps.sources.list(cardCaller("dev-x", OTHER))).filter((entry) => entry.taskId === t.taskId)).toEqual([]);
+      expect(await t.otherDeps.performer.approve(cardCaller("dev-x", OTHER), { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
+      expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(20_000_000);
+      expect(t.lifted()).toEqual([]);
+    });
+
+    it("an admin who does not own the task may not close it, and is not listed an ordinary amount (the task's owner answers that)", async () => {
+      const t = await beyondWorld();
+      const item = (await t.keepGoing("dev-b"))!;
+      const card = projectDecisionCards([item]).cards[0]!;
+      expect(await t.deps.performer.reject(cardCaller("dev-b"), { card, item, requestId: randomUUID(), reason: "not_needed" } as never)).toEqual({ kind: "refused", reason: "forbidden" });
+      expect((await taskRow(t, t.taskId))["closedAt"]).toBeUndefined();
+      const ordinary = await stoppedWorld();
+      await noteKeepGoingForAdmins(ordinary.runtime.flow.deps, (await readTask(ordinary.runtime.flow.deps, ordinary.taskId))!, { limit: "keep_going" });
+      expect(await ordinary.keepGoing("dev-b")).toBeUndefined();
+    });
   });
 
   it("Close task ends the task and raises nothing", async () => {
     const t = await stoppedWorld();
-    const item = (await t.planning())!;
+    const item = (await t.keepGoing())!;
     const card = projectDecisionCards([item]).cards[0]!;
     const outcome = await t.deps.performer.reject(cardCaller("dev-a"), { card, item, requestId: randomUUID(), reason: "not_needed" } as never);
     expect(outcome).toMatchObject({ kind: "done" });
     const after = await taskRow(t, t.taskId);
     expect(after["closedAt"]).toBeDefined();
-    expect(after["taskLimitMicros"]).toBe(1_000_000);
+    expect(after["taskLimitMicros"]).toBe(10_000_000);
   });
 
   it("only someone who may decide the task acts: another member, a lost grant and another company are refused, and nothing is raised", async () => {
     const t = await stoppedWorld();
-    const item = (await t.planning())!;
+    const item = (await t.keepGoing())!;
     const card = projectDecisionCards([item]).cards[0]!;
     expect(await t.deps.performer.approve(cardCaller("dev-b"), { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
     t.grants.delete("dev-a|payments");
     expect(await t.deps.performer.approve(cardCaller("dev-a"), { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
     expect(await t.otherDeps.performer.approve(cardCaller("dev-x", OTHER), { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
-    expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(1_000_000);
+    expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(10_000_000);
   });
 });
 

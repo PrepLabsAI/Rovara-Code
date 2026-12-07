@@ -1,8 +1,8 @@
 // The single model-safety classifier; process/company/guardrail writers delegate here.
-import { EMPTY_RECIPE, ResolvedRecipeSchema, canonicalModelName, modelCompany, type ModelIdentifier, type ResolvedRecipe, type ResolvedStep, type StageId, type CompanyStageModelOverrideSchema } from "@agentx/contracts";
+import { EMPTY_RECIPE, ResolvedRecipeSchema, canonicalModelName, modelCompany, strengthOrderFor, type ModelIdentifier, type ResolvedRecipe, type ResolvedStep, type StageId, type CompanyStageModelOverrideSchema } from "@agentx/contracts";
 import type { z } from "zod";
 import { criticCapabilityTier } from "../second-review/model-ranking.js";
-import { ratingRank, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
+import { GATE_RATINGS, ratingRank, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
 type CompanyOverrides = Partial<Record<StageId, z.infer<typeof CompanyStageModelOverrideSchema>>>;
 /** The two company rules about models the classifier reads (the hosted product's guardrails carry more; Code has none, so the rule is stated here by its shape). */
 type GuardrailModels = { forbiddenModels: readonly ModelIdentifier[]; requireCrossCompanyReview: boolean };
@@ -54,13 +54,24 @@ function independent(recipe: ResolvedRecipe, step: ResolvedStep): boolean {
 }
 
 /**
- * Whether `next` is a weaker checker than `prior` for `job`. Where the ratings data rates BOTH for the job, the rating decides (full, then notes only, then unrated); a model the data does not hold falls back to the older
- * comparison by a model's name pattern (`criticCapabilityTier`), which stands until the ratings table is read everywhere. The two scales are never mixed in one comparison.
+ * Whether `next` is a weaker checker than `prior` for `job`, from the same source as the gate, never "not weaker" for want of facts:
+ *   1. the ratings (the host's reader, else the gate's): a lower rating is weaker;
+ *   2. equal ratings: the strength order (the gateway's, else the stop-gap tier); a model with no place is weaker than one with a place;
+ *   3. neither has a place: the name-pattern tier stands in (`criticCapabilityTier`), and an equal tier counts as weaker (nothing shows the new model is as strong).
+ * The same model is never weaker than itself.
  */
 export function weakerChecker(next: ModelIdentifier, prior: ModelIdentifier, job: CheckingJob, ratings: ModelRatingsReader | undefined): boolean {
-  const now = ratings?.ratingFor(next, job), was = ratings?.ratingFor(prior, job);
-  if (now !== undefined && was !== undefined) return ratingRank(now) > ratingRank(was);
-  return criticCapabilityTier(next) > criticCapabilityTier(prior);
+  if (canonicalModelName(next) === canonicalModelName(prior)) return false;
+  const reader = ratings ?? GATE_RATINGS;
+  const now = reader.ratingFor(next, job) ?? GATE_RATINGS.ratingFor(next, job), was = reader.ratingFor(prior, job) ?? GATE_RATINGS.ratingFor(prior, job);
+  if (now !== undefined && was !== undefined && now !== was) return ratingRank(now) > ratingRank(was);
+  return weakerByStrength(next, prior);
+}
+function weakerByStrength(next: ModelIdentifier, prior: ModelIdentifier): boolean {
+  const nextPlace = strengthOrderFor(next), priorPlace = strengthOrderFor(prior);
+  if (nextPlace !== undefined && priorPlace !== undefined) return nextPlace > priorPlace;
+  if (nextPlace !== undefined || priorPlace !== undefined) return nextPlace === undefined;
+  return criticCapabilityTier(next) >= criticCapabilityTier(prior);
 }
 
 /** The checking job a recipe step stands for. */
