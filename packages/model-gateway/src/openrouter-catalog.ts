@@ -19,7 +19,8 @@ export type OpenRouterListPriceKey = typeof OPENROUTER_LIST_PRICE_KEYS[number];
 export type OpenRouterListPrices = Partial<Record<OpenRouterListPriceKey, string>>;
 /** The fewest usable models a list must hold to be believed (OpenRouter lists hundreds). */
 export const MIN_OPENROUTER_MODELS = 50;
-export const OPENROUTER_MAX_BYTES = 16_000_000;
+/** The most of OpenRouter's answer that is read: the list is untrusted input. The real list was 0.93 MB for 476 models on 2026-11-22 (tests/fixtures), so 4 MB is over four times that. */
+export const OPENROUTER_MAX_BYTES = 4_000_000;
 
 export interface OpenRouterCatalogEntry {
   id: string;

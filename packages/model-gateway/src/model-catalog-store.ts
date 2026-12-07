@@ -6,6 +6,10 @@
 //                                        SAME transaction as the change it records, never deleted (no role holds DeleteItem on this table)
 //   CATALOG#SPEND#<yyyy-mm-dd>           Rovara's own probe spend for that UTC day, in micro-dollars
 //   CATALOG#REQUEST#<at>#<id>            an operator's request for a discovery or a probe now; the daily job (or a run-now task) answers it and stamps `doneAt`
+//   CATALOG#RETIRE#<SOURCE>#<name>       an operator's dated retirement from the vendor's own page (the day, the vendor's replacement, the page), for a provider whose list gives no date; written with its audit row
+//   CATALOG#USED#<source>#<name>         the day a company's agent call last used the model (OpenRouter only: one of the two ways a model joins its catalog); one tiny item a model, rewritten at most daily
+//   CATALOG#TEST#...                     one audit row per company's "Test this model" (the confirmed cost, the model, the company; never a key or any text)
+//   CATALOG#TESTUSED#<jti>               the one use of a confirmed test's signed call (a replay finds it and is refused)
 //
 // The serving process reads the catalogs and the overlay (GetItem and Query on the table, which it already holds). The price job writes the catalogs, the spend and the request stamps. An
 // operator writes the overlay, the audit and the requests with their own credentials (docs: the operator's runbook in model-catalog-operator.ts).
@@ -13,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { DynamoChunkedItem, PRICES_PARTITION } from "./dynamo-prices.js";
 import { TransactionRefused, type Dynamo, type Item, type Plain } from "./dynamo.js";
 import { record, whole } from "./model-gateway-token.js";
-import { validCatalogSnapshot, type CatalogSnapshot, type CatalogSource, type HideSource } from "./gateway-model-catalog.js";
+import { isCatalogSource, validCatalogSnapshot, validOperatorRetirement, type CatalogSnapshot, type CatalogSource, type HideSource, type OperatorRetirement } from "./gateway-model-catalog.js";
 import type { ProbeSpend } from "./model-catalog-probe.js";
 import { OFFERED_MODEL_NAME } from "./offered-models.js";
 
@@ -51,7 +55,7 @@ export function readOverlay(item: Item | undefined): CatalogOverlay {
 }
 
 export interface HideInput { source: HideSource; name: string; hidden: boolean; reason: string; actor: string }
-export type AuditAction = "hide" | "unhide" | "request_discover" | "request_probe" | "rating_remove" | "rating_write";
+export type AuditAction = "hide" | "unhide" | "request_discover" | "request_probe" | "retire" | "retire_clear" | "rating_remove" | "rating_write";
 const at12 = (at: number): string => String(at).padStart(13, "0");
 const absent = (e: { name(attribute: string): string }): string => `attribute_not_exists(${e.name("pk")})`;
 
@@ -100,6 +104,27 @@ export class DynamoCatalogOperatorStore {
     return id;
   }
 
+  /**
+   * Enters (or clears) one model's dated retirement from the vendor's own page, with its audit row, in one transaction. The date is data an operator read on the vendor's page, with the page's address kept
+   * beside it; a later entry replaces an earlier one (both are in the audit). A clear is an item that says so (no role may delete rows here).
+   */
+  async setRetirement(input: { source: CatalogSource; name: string; on?: number; replacement?: string; page?: string; clear?: boolean; reason: string; actor: string }): Promise<void> {
+    if (!isCatalogSource(input.source) || !OFFERED_MODEL_NAME.test(input.name) || !validReason(input.reason) || !OPERATOR_ARN.test(input.actor)) throw new Error("catalog retirement refused");
+    const at = this.now();
+    const sk = retireSk(input.source, input.name);
+    let item: Item;
+    if (input.clear === true) item = { pk: PRICES_PARTITION, sk, cleared: true, actor: input.actor, at };
+    else {
+      const retirement: OperatorRetirement = { on: input.on ?? -1, ...(input.replacement === undefined ? {} : { replacement: input.replacement }), page: input.page ?? "", actor: input.actor, at };
+      if (!validOperatorRetirement(retirement)) throw new Error("catalog retirement refused");
+      item = { pk: PRICES_PARTITION, sk, ...retirement };
+    }
+    await this.db.transact([
+      { kind: "Put", table: this.table, item: this.#audit(input.clear === true ? "retire_clear" : "retire", input) },
+      { kind: "Put", table: this.table, item },
+    ], randomUUID());
+  }
+
   /** The newest audit rows, newest first. */
   async audit(limit = 50): Promise<Item[]> { return this.#recent("CATALOG#AUDIT#", limit); }
   async #recent(prefix: string, limit: number): Promise<Item[]> {
@@ -117,8 +142,8 @@ export class DynamoCatalogRequests {
     const rows = await this.db.query(this.table, { key: (e) => `${e.name("pk")} = ${e.value(PRICES_PARTITION)} AND ${e.name("sk")} BETWEEN ${e.value("CATALOG#REQUEST#")} AND ${e.value(prefixEnd("CATALOG#REQUEST#"))}`, limit: 100, descending: true, consistent: true });
     const open: CatalogRequest[] = [];
     for (const row of rows) {
-      if (row.doneAt !== undefined || typeof row.sk !== "string" || (row.kind !== "discover" && row.kind !== "probe") || typeof row.source !== "string" || !["rovara", "openai", "anthropic"].includes(row.source)) continue;
-      open.push({ sk: row.sk, kind: row.kind, source: row.source as CatalogSource, ...(typeof row.name === "string" ? { name: row.name } : {}) });
+      if (row.doneAt !== undefined || typeof row.sk !== "string" || (row.kind !== "discover" && row.kind !== "probe") || typeof row.source !== "string" || !isCatalogSource(row.source)) continue;
+      open.push({ sk: row.sk, kind: row.kind, source: row.source, ...(typeof row.name === "string" ? { name: row.name } : {}) });
     }
     return open;
   }
@@ -146,5 +171,63 @@ export class DynamoProbeSpend implements ProbeSpend {
   async today(): Promise<number> {
     const row = await this.db.get(this.table, this.#key().key, { consistent: true });
     return row !== undefined && whole(row.costMicros) ? row.costMicros : 0;
+  }
+}
+
+const retireSk = (source: CatalogSource, name: string): string => `CATALOG#RETIRE#${source.toUpperCase()}#${name}`;
+const RETIRE_PREFIX = "CATALOG#RETIRE#";
+/** Every operator's dated retirement, keyed `<source>/<name>` (read by the job and by the serving view; a cleared or malformed one is absent). */
+export type OperatorRetirements = Readonly<Record<string, OperatorRetirement>>;
+export class DynamoCatalogRetirements {
+  constructor(private readonly db: Dynamo, private readonly table: string) {}
+  async all(): Promise<OperatorRetirements> {
+    const rows = await this.db.query(this.table, { key: (e) => `${e.name("pk")} = ${e.value(PRICES_PARTITION)} AND ${e.name("sk")} BETWEEN ${e.value(RETIRE_PREFIX)} AND ${e.value(prefixEnd(RETIRE_PREFIX))}`, limit: 512, consistent: true });
+    const out: Record<string, OperatorRetirement> = {};
+    for (const row of rows) {
+      const parts = typeof row.sk === "string" ? /^CATALOG#RETIRE#(ROVARA|OPENAI|ANTHROPIC|OPENROUTER)#(.+)$/u.exec(row.sk) : null;
+      if (parts === null || row.cleared === true) continue;
+      const retirement = { on: row.on, ...(row.replacement === undefined ? {} : { replacement: row.replacement }), page: row.page, actor: row.actor, at: row.at };
+      if (validOperatorRetirement(retirement)) out[`${parts[1]!.toLowerCase()}/${parts[2]!}`] = retirement;
+    }
+    return out;
+  }
+}
+
+const USED_PREFIX = "CATALOG#USED#";
+const DAY = 86_400_000;
+/**
+ * Which models companies actually use (OpenRouter's catalog admits a model that was in use in the last 30 days): the serving gateway notes the day a model was used (one item a model, rewritten at most
+ * once a day, best effort: a refused or failed write changes nothing), and the catalog job reads the recent ones.
+ */
+export class DynamoModelUse {
+  constructor(private readonly db: Dynamo, private readonly table: string, private readonly now: () => number = Date.now) {}
+  /** Notes that `name` was used now. Never throws; true when an item was written. */
+  async note(source: CatalogSource, name: string): Promise<boolean> {
+    if (!isCatalogSource(source) || !OFFERED_MODEL_NAME.test(name)) return false;
+    const at = this.now();
+    try {
+      return await this.db.put(this.table, { pk: PRICES_PARTITION, sk: `${USED_PREFIX}${source}#${name}`, at }, (e) => `attribute_not_exists(${e.name("pk")}) OR ${e.name("at")} < ${e.value(at - DAY)}`);
+    } catch { return false; }
+  }
+  /** The names of `source` used within `days` of now. */
+  async recent(source: CatalogSource, days: number): Promise<ReadonlySet<string>> {
+    const prefix = `${USED_PREFIX}${source}#`;
+    const rows = await this.db.query(this.table, { key: (e) => `${e.name("pk")} = ${e.value(PRICES_PARTITION)} AND ${e.name("sk")} BETWEEN ${e.value(prefix)} AND ${e.value(`${prefix.slice(0, -1)}$`)}`, limit: 1000, consistent: true });
+    const since = this.now() - days * DAY;
+    return new Set(rows.flatMap((row) => typeof row.sk === "string" && whole(row.at) && row.at >= since ? [row.sk.slice(prefix.length)] : []));
+  }
+}
+
+/** The audit of a company's "Test this model" (test-model-route.ts): two rows a test (the request, then the result), fixed fields only; never a key, a prompt or any provider text. */
+export class DynamoModelTestAudit {
+  constructor(private readonly db: Dynamo, private readonly table: string, private readonly now: () => number = Date.now) {}
+  async record(row: { step: "requested" | "result"; companyId: string; provider: string; model: string; costMicros: number; outcome?: string }): Promise<void> {
+    const at = this.now();
+    await this.db.put(this.table, { pk: PRICES_PARTITION, sk: `CATALOG#TEST#${at12(at)}#${randomUUID()}`, step: row.step, companyId: row.companyId, provider: row.provider, model: row.model, costMicros: row.costMicros, ...(row.outcome === undefined ? {} : { outcome: row.outcome }), at });
+  }
+  /** Spends a signed call's one use: true the first time its token id is seen (a conditional write, so another serving task sees it too), false for a replay. Throws when the write cannot be made. */
+  async consume(jti: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9-]{1,64}$/u.test(jti)) return false;
+    return this.db.put(this.table, { pk: PRICES_PARTITION, sk: `CATALOG#TESTUSED#${jti}`, at: this.now() }, (e) => `attribute_not_exists(${e.name("pk")})`);
   }
 }

@@ -41,6 +41,9 @@ import { CompanyRecords } from "./company-records.js";
 import { COMPANY_INSTRUCTIONS_PATH, COMPANY_INSTRUCTIONS_TOKEN_KIND, CompanyStoredInstructions, createCompanyInstructionsHandler, type CompanyInstructionsSource } from "./company-instructions.js";
 import { catalogJobEntry, liveCatalogOf, maxNamesOf, readRovaraAiModelsMax, rovaraSharedModels, runCatalogIfConfigured, type CatalogJobSettings } from "./model-catalog-wiring.js";
 import type { CatalogLive } from "./model-catalog-view.js";
+import { DynamoModelTestAudit, DynamoModelUse } from "./model-catalog-store.js";
+import { createTestModelHandler, TEST_MODEL_PATH, TEST_MODEL_TOKEN_KIND } from "./test-model-route.js";
+import { jsonFetcher } from "./model-catalog-ports.js";
 import { createOfferedModelsHandler, offeredDisplayName, offeredFacts, offeredModelPrice, OFFERED_MODELS_PATH, parseDisabledAgentModels, SERVICE_TOKEN_KIND } from "./offered-models.js";
 import { companyCapReadHandler, createInstallTaskCapReadHandler, isCompanyCapReadPath } from "./task-cap-read.js";
 import { createUpkeepCapReadHandler, UPKEEP_CAP_READ_TOKEN_KIND } from "./upkeep-cap-read.js";
@@ -207,11 +210,28 @@ function readRouteTables(env: GatewayEnv, names: readonly [string, string, strin
   return { meter: table(meter), ledger: table(ledger), markers: table(markers) };
 }
 
+/** The service whose path pattern matches the url (the ones that carry a company id in the path), or undefined when none does or that service is not switched on here. */
+function serviceByPattern(services: ReadonlyArray<readonly [RegExp, ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | undefined]>, url: string): ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | undefined {
+  return services.find(([pattern]) => pattern.test(url))?.[1];
+}
+/** "Test this model": a company's own key tried on one model, only after the cost was shown and confirmed (test-model-route.ts); audited before the call. Only where company keys are served. */
+function testModelService(input: { companyKeys: LearningKeySource | undefined; standalone: boolean; config: ServeConfig; install: ServeConfig["install"]; fetchFn: typeof fetch; db: Dynamo; prices: SnapshotPriceSource; openRouter: OpenRouterRows; now: () => number }): ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | undefined {
+  if (input.companyKeys === undefined || input.standalone) return undefined;
+  const audit = new DynamoModelTestAudit(input.db, input.config.tables.prices, input.now);
+  return createTestModelHandler({
+    verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([input.install]), readJwks: createJwksReader(input.fetchFn), now: input.now }, TEST_MODEL_TOKEN_KIND),
+    keys: input.companyKeys, prices: input.prices, openRouter: input.openRouter, http: jsonFetcher(input.fetchFn), audit: (row) => audit.record(row), consume: (jti) => audit.consume(jti), now: input.now,
+  });
+}
+
 /** The price job's settings: it also fetches OpenRouter's public model list only when the install names the `openrouter` source kind. */
 function priceFetchConfig(env: GatewayEnv, region: string, prices: string): PriceFetchConfig {
   let kinds: ReadonlySet<string>;
   try { kinds = parseAiSourceKinds(env[GATEWAY_ENV.aiSourceKinds]); } catch { throw new GatewayConfigError(GATEWAY_ENV.aiSourceKinds); }
-  return { mode: "price-fetch", region, tables: { prices }, ...(kinds.has("openrouter") ? { openRouterList: true as const } : {}), ...catalogJobEntry(env, region, (variable) => { throw new GatewayConfigError(variable); }) };
+  const catalog = catalogJobEntry(env, region, (variable) => { throw new GatewayConfigError(variable); });
+  // OpenRouter's list is public: the live catalog (which lists OpenRouter with no key) needs it fetched whether or not a company source kind is switched on.
+  const catalogOpenRouter = catalog.catalog?.sources.includes("openrouter") === true;
+  return { mode: "price-fetch", region, tables: { prices }, ...(kinds.has("openrouter") || catalogOpenRouter ? { openRouterList: true as const } : {}), ...catalog };
 }
 
 export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
@@ -633,7 +653,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   const agentAiSources = deps.agentAiSources ?? (standalone ? buildStandaloneSourceReader(config) : new CompanyAgentAiSource(db, config.tables.companies!));
   const switchedOn = buildSwitchedOn(config, standalone);
   // The deploy's disabled list is the seed of the live one: an operator's hide adds to it and an unhide takes a name off it (model-catalog-view.ts).
-  const rovaraDisabled = catalogLive.disabled(standalone ? (config.agentModelsDisabled ?? new Set<string>()) : (config.agentModelsDisabled ?? parseDisabledAgentModels(undefined)));
+  const rovaraDisabled = catalogLive.disabled(config.agentModelsDisabled ?? new Set<string>());
   // The allow-list is the seeds (the deploy's pairs) plus the models the catalog offers; one object the routes all hold, replaced under them on each refresh.
   const rovaraRef = rovaraSharedModels(config.rovaraAi, catalogLive);
   const rovaraModels = rovaraRef?.models;
@@ -661,7 +681,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   // The ended-task record: the server reads it on every agent call; the task-ended notice (task-ended-notice.ts) is the only writer.
   const endedTasks = new DynamoEndedTasks(db, config.tables.markers, now);
   const handlerDeps: GatewayDependencies = {
-    catalog: catalogLive,
+    catalog: catalogLive, modelUse: new DynamoModelUse(db, config.tables.prices, now),
     ...(standalone ? {} : { rovaraAiSetting: new InstallRovaraAi(db, config.tables.companies!, now) }),
     // Only the route's admitted, revision-bound source can produce a receipt. Older adapters
     // without that evidence keep legacy provisional settlement; nothing is inferred from a token.
@@ -745,6 +765,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     ...(rovaraRef === undefined ? {} : { rovara: rovaraRef }),
     ...(handlerDeps.agentAi?.byo === undefined ? {} : { byo: handlerDeps.agentAi.byo }),
   });
+  const testModel = testModelService({ companyKeys, standalone, config, install: config.install, fetchFn: deps.fetch ?? fetch, db, prices, openRouter: openRouterCatalog, now });
   // L4-HW3c: the company's approved rules for Code's hosted broker (company-instructions.ts), from Cloud's Companies table (the same read-only grant as the budgets), signed with the task key.
   const companyInstructions = createCompanyInstructionsHandler({
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, COMPANY_INSTRUCTIONS_TOKEN_KIND),
@@ -774,11 +795,10 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     const service = vertexCheck !== undefined && path === VERTEX_CHECK_PATH ? vertexCheck
       : bedrockCalls !== undefined && (path === BEDROCK_SETUP_PATH || path === BEDROCK_CHECK_PATH) ? bedrockCalls[path]
       : offeredModels !== undefined && OFFERED_MODELS_PATH.test(req.url ?? "") ? offeredModels
-      : rateQuote !== undefined && RATE_QUOTE_PATH.test(req.url ?? "") ? rateQuote
       : isCompanyCapReadPath(req.url ?? "") ? companyCapRead
       : RUN_CHARGES_PATH.test(path ?? "") ? runCharges
       : evalAuthority !== undefined && path === EVAL_AUTHORITY_PATH ? evalAuthority
-      : serviceAt(exactServices, endpointHosts, path ?? "");
+      : serviceByPattern([[RATE_QUOTE_PATH, rateQuote], [TEST_MODEL_PATH, testModel]], req.url ?? "") ?? serviceAt(exactServices, endpointHosts, path ?? "");
     const running = (service !== undefined ? service(req, res) : handler(req, res)).catch(() => { if (!res.headersSent) refuse(res); else res.destroy(); });
     inFlight.add(running); void running.finally(() => inFlight.delete(running));
   });

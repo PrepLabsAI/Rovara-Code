@@ -10,10 +10,11 @@ export const GATEWAY_CONVERSE_MODELS = [
 ] as const;
 export const GATEWAY_OFFERED_MODELS: readonly string[] = [...GATEWAY_CLAUDE_MODELS, ...GATEWAY_CONVERSE_MODELS];
 
-/** The gateway sends each model's list price to a reader that asks for the facts (the pick rule orders models by what a job costs), so the fake does too: a made-up price, higher for a later name. */
-export const offeredAnswer = (names: readonly string[], attestedFor?: OrgId) => ({
-  version: 1, models: names.map((model, at) => ({ model, price: { inputUsdPerMillion: 1 + at, outputUsdPerMillion: 5 + at } })),
-  // The gateway also says who serves the models (attestation of the company's connections): here Rovara's AI serves them all, so a company that has not said otherwise is not "only our own keys".
+/** `retired`: models the gateway reports as shut down by their maker (the provider's own dates, as data); `retiring`: still-offered models with a day. Absent: the answer is as it always was. Every model carries a made-up list price (higher for a later name):
+ * the gateway sends each model's price to a reader that asks for the facts, and the pick rule orders models by what a job costs. `attestedFor`: also attest who serves the models (Rovara's AI serves them), as a gateway with a reviewer row does. */
+export const offeredAnswer = (names: readonly string[], extra: { retired?: ReadonlyArray<{ model: string; on: string; replacement?: string }>; retiring?: Readonly<Record<string, { on: string; replacement?: string }>> } = {}, attestedFor?: OrgId) => ({
+  version: 1, models: names.map((model, at) => ({ model, price: { inputUsdPerMillion: 1 + at, outputUsdPerMillion: 5 + at }, ...(extra.retiring?.[model] === undefined ? {} : { retiring: { ...extra.retiring[model] } }) })), ...(extra.retired === undefined ? {} : { retired: extra.retired.map((row) => ({ ...row })) }),
+  // The gateway also says who serves the models (attestation of the company's connections).
   ...(attestedFor === undefined || !/^org_[0-9a-z]{20}$/u.test(attestedFor) ? {} : { reviewerAccess: { companyId: attestedFor, companyLimitUsd: 100, models: names.slice(0, 1).map((model) => ({ model, provider: agentModelIdentity(model).provider, ...(agentModelIdentity(model).provider === "openai" ? { ownKey: true as const } : {}) })) } }),
 });
 
@@ -49,7 +50,7 @@ export function createFakeOfferedModels(): FakeOfferedModels {
       if (hanging) return new Promise(() => undefined);
       if (failing) throw new Error("connect ECONNREFUSED gateway.internal.example:443");
       if (fixed !== undefined) return fixed.value;
-      return offeredAnswer(lists.get(companyId) ?? GATEWAY_OFFERED_MODELS, attesting ? companyId : undefined);
+      return offeredAnswer(lists.get(companyId) ?? GATEWAY_OFFERED_MODELS, {}, attesting ? companyId : undefined);
     },
   };
 }
