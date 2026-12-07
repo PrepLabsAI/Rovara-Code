@@ -1,6 +1,7 @@
 // The single model-safety classifier; process/company/guardrail writers delegate here.
-import { EMPTY_RECIPE, ResolvedRecipeSchema, canonicalModelName, modelCompany, strengthOrderFor, type ModelIdentifier, type ResolvedRecipe, type ResolvedStep, type StageId, type CompanyStageModelOverrideSchema } from "@agentx/contracts";
+import { EMPTY_RECIPE, ResolvedRecipeSchema, canonicalModelName, gateRatingFor, modelCompany, strengthOrderFor, type ModelIdentifier, type ResolvedRecipe, type ResolvedStep, type StageId, type CompanyStageModelOverrideSchema } from "@agentx/contracts";
 import type { z } from "zod";
+import { criticCapabilityTier } from "../second-review/model-ranking.js";
 import { ratingRank, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
 type CompanyOverrides = Partial<Record<StageId, z.infer<typeof CompanyStageModelOverrideSchema>>>;
 /** The two company rules about models the classifier reads (the hosted product's guardrails carry more; Code has none, so the rule is stated here by its shape). */
@@ -52,20 +53,28 @@ function independent(recipe: ResolvedRecipe, step: ResolvedStep): boolean {
   return theirs.length > 0 && theirs.every((model) => !sameModel(own, model));
 }
 
-/**
- * How weak a model is taken to be when no rating reader holds it: its place in the gateway's strength order (the order of the score on the same test, sent with the offered list; a bigger number is weaker), else the stop-gap tier
- * Code ships for a model the gateway sent nothing for. A model with neither is the weakest: nothing shows it is as strong as a model that has one.
- */
-const weakness = (model: ModelIdentifier): number => strengthOrderFor(model) ?? Number.MAX_SAFE_INTEGER;
+/** The ratings the review gate reads (contracts rating-book.ts: what the gateway sent, else the stop-gap rows Code ships), the reader when the host hands none: less-safe is judged from the gate's own source. */
+const GATE_RATINGS: ModelRatingsReader = { ratingFor: (model, job) => gateRatingFor(model, job) };
 
 /**
- * Whether `next` is a weaker checker than `prior` for `job`. Where the ratings reader rates BOTH for the job, the rating decides (full, then notes only, then unrated); otherwise the strength order decides (`weakness`: the gateway's
- * order, never a model's name). The two scales are never mixed in one comparison.
+ * Whether `next` is a weaker checker than `prior` for `job`, from the same source as the gate, never "not weaker" for want of facts:
+ *   1. the ratings (the host's reader, else the gate's): a lower rating is weaker;
+ *   2. equal ratings: the strength order (the gateway's, else the stop-gap tier); a model with no place is weaker than one with a place;
+ *   3. neither has a place: the name-pattern tier stands in (`criticCapabilityTier`), and an equal tier counts as weaker (nothing shows the new model is as strong).
+ * The same model is never weaker than itself.
  */
 export function weakerChecker(next: ModelIdentifier, prior: ModelIdentifier, job: CheckingJob, ratings: ModelRatingsReader | undefined): boolean {
-  const now = ratings?.ratingFor(next, job), was = ratings?.ratingFor(prior, job);
-  if (now !== undefined && was !== undefined) return ratingRank(now) > ratingRank(was);
-  return weakness(next) > weakness(prior);
+  if (canonicalModelName(next) === canonicalModelName(prior)) return false;
+  const reader = ratings ?? GATE_RATINGS;
+  const now = reader.ratingFor(next, job) ?? GATE_RATINGS.ratingFor(next, job), was = reader.ratingFor(prior, job) ?? GATE_RATINGS.ratingFor(prior, job);
+  if (now !== undefined && was !== undefined && now !== was) return ratingRank(now) > ratingRank(was);
+  return weakerByStrength(next, prior);
+}
+function weakerByStrength(next: ModelIdentifier, prior: ModelIdentifier): boolean {
+  const nextPlace = strengthOrderFor(next), priorPlace = strengthOrderFor(prior);
+  if (nextPlace !== undefined && priorPlace !== undefined) return nextPlace > priorPlace;
+  if (nextPlace !== undefined || priorPlace !== undefined) return nextPlace === undefined;
+  return criticCapabilityTier(next) >= criticCapabilityTier(prior);
 }
 
 /** The checking job a recipe step stands for. */
