@@ -110,7 +110,7 @@ export function offeredModelsReader(input: OfferedModelsHttpInputs): OfferedMode
 
 /**
  * The reader of a deployment: built wherever the model gateway is configured (ROVARA_CORE_MODEL_GATEWAY_URL with its agent model, checked) and the install has a task-token signer and issuer.
- * Only the broker reads the offered list and signs; the dispatcher reads the broker's short-lived validation on the company's existing policy row (ANSWER-3) and gets no signing rights.
+ * The broker reads the offered list and signs; the dispatcher reads the broker's short-lived validation on the company's existing policy row (ANSWER-3), and builds this reader only to redo that check for a step whose check ran out while it waited (where the install gave it the task key).
  * One reader serves every company of the deployment (the company is each call's argument).
  */
 export function offeredModelsReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined, fetchImpl?: typeof fetch): OfferedModelsReader | undefined {

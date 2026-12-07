@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 // ANSWER-3: broker validation lives on the existing company MODEL_SELECTION_POLICY row in State.
-// No signing/HTTP capability or sign-in-table grant is needed by the dispatcher. DocumentStore.get is strongly consistent.
+// The dispatcher reads this row (DocumentStore.get is strongly consistent) and needs no sign-in-table grant; only a check that ran out while a step waited is redone there (`dispatcherStoredAgentModelChoice`'s `refresh`).
 import { z } from "zod";
 import { AGENT_MODEL_NAME, OfferedAgentModelsSchema, StageModelOverridesSchema, agentModelIdentity, agentModelName, canonicalModelName, when,
   type DocumentStore, type InvocationModelRoute, type OrgId, type StoredDocument } from "@agentx/contracts";
@@ -81,7 +81,7 @@ export function storedAgentModelChoice(input: { store: Pick<DocumentStore, "get"
 }
 
 /**
- * The company's list as the broker last validated it (the copy on the policy row, whatever its age): the dispatcher has no way to ask the gateway, and uses it only to say which model a company that chose none runs on
+ * The company's list as the broker last validated it (the copy on the policy row, whatever its age): this copy is only for the install-default question, and the dispatcher uses it only to say which model a company that chose none runs on
  * when its sources do not offer the install default (`companyEngineModelRoute`'s `defaultList`), so both roots resolve the same default. Throws when there is no readable copy (the install default then stands).
  */
 export function storedOfferedList(input: { store: Pick<DocumentStore, "get">; companyId: OrgId }): (companyId: OrgId) => Promise<unknown> {
@@ -102,9 +102,19 @@ async function defaultUnlessSetup(input: { store: Pick<DocumentStore, "get">; co
 }
 
 /** Dispatcher policy: absence or expiry of the broker's check uses the install's configured default ONLY for a company with no saved setup (a saved setup stops the step with MODEL_STALE, so the dispatch retries); malformed and off-list state still refuses. */
-export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentStore, "get">; companyId: OrgId; now: () => number; defaultRoute: () => Promise<InvocationModelRoute | undefined>; log: (entry: Record<string, unknown>) => void }): Pick<ModelSelectionService, "choose"> {
+export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentStore, "get">; companyId: OrgId; now: () => number; defaultRoute: () => Promise<InvocationModelRoute | undefined>; log: (entry: Record<string, unknown>) => void;
+  /** Re-does the broker's check and writes the fresh result (`publishAgentModelChoice` over the company's current list). Absent (the preview, or no list reader here): an expired check is handled as before. */
+  refresh?: () => Promise<void> }): Pick<ModelSelectionService, "choose"> {
   const validated = storedAgentModelChoice(input);
-  return { async choose(request) {
+  /** The check was redone and written (false: no refresh here, or it failed, which leaves the step as it was). */
+  const redone = async (): Promise<boolean> => input.refresh !== undefined && input.refresh().then(() => true, () => false);
+  /** The check ran out while the step waited in the dispatch queue: do the broker's check again (once), then decide on the fresh row exactly as for an unexpired one. Any failure of the refresh leaves the step as it was. */
+  const afterExpiry = async (request: Parameters<ModelSelectionService["choose"]>[0], policy: { setup?: unknown }, refreshed: boolean): Promise<StepChoice> => {
+    input.log({ component: "dispatcher", event: "core_engine.model_choice_expired" });
+    if (!refreshed && await redone()) return decide(request, true);
+    return defaultUnlessSetup(input, request, policy);
+  };
+  const decide = async (request: Parameters<ModelSelectionService["choose"]>[0], refreshed: boolean): Promise<StepChoice> => {
     try {
     const key = modelSelectionPolicyKey(input.companyId);
     const row = await input.store.get(key);
@@ -124,8 +134,7 @@ export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentSt
     if (policy.revision !== choice.revision || !isDeepStrictEqual(left.overrides, choice.stepOverrides)
       || !names.has(choice.defaultModel) || Object.values(choice.stepOverrides).some((setting) => [setting?.model, setting?.fallbackModel].some((model) => model !== undefined && !names.has(agentModelName(model) ?? "")))) return refused();
     if (expiresAt <= now && expiresAt > validatedAt && expiresAt - validatedAt <= VALIDATION_TTL_MS) {
-      input.log({ component: "dispatcher", event: "core_engine.model_choice_expired" });
-      return defaultUnlessSetup(input, request, policy);
+      return await afterExpiry(request, policy, refreshed);
     }
     const chosen = await validated.choose(request);
     // The step's saved model is no longer offered: it ran on the source's default, which is said once in the log (the step's own record carries the fallback note).
@@ -133,7 +142,8 @@ export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentSt
     if (chosen.ok && dropped !== undefined) tellOnce(input.log, input.companyId, dropped, `${chosen.step.model.provider}/${chosen.step.model.modelId}`);
     return chosen;
     } catch { return refused(); }
-  } };
+  };
+  return { choose: (request) => decide(request, false) };
 }
 
 /** The checking steps (as model-selection/service.ts): they compare their model with the one whose work they check. */
