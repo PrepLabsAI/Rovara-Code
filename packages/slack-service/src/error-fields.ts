@@ -13,15 +13,22 @@ export class ServiceRequestError extends Error {
 /** What a member is told when a failure is not one of the control plane's own answers: its message can echo a provider's answer (a rejected key, a model's refusal), so it is never posted. */
 export const GENERIC_FAILURE_TEXT = "something went wrong on Rovara's side. Please try again in a moment.";
 
+/**
+ * The broker's answer (400 CONFIG_INVALID) to any error it did not recognise: a dropped socket to DynamoDB, a failed fetch. It says nothing about the request, so a retry may well succeed.
+ * Kept in step with UNEXPECTED_REQUEST_MESSAGE in packages/broker/src/aws/broker-shared.ts (tests/unit/slack-service-error-fields.test.ts compares them).
+ */
+export const BROKER_UNEXPECTED_ERROR_TEXT = "Rovara could not handle this request; check it and try again, or ask an admin to check the broker logs";
+
 /** The control plane's answers that a retry cannot change: it said no, or the thing asked about is not there. */
 const PERMANENT_CODES: ReadonlySet<string> = new Set(["FORBIDDEN", "CONFIG_INVALID", "NOT_FOUND"]);
 
 /**
  * Whether the control plane itself refused this request for good, so waiting and trying again will not help: a `ServiceRequestError` (an answer of ours, never a provider SDK's or a bare
  * gateway answer, which can carry a 400, 401 or 403 for a key rotation or a clock skew that mends itself) whose code is FORBIDDEN, CONFIG_INVALID or NOT_FOUND, or whose status is 400 and which names a code.
+ * Not the broker's catch-all for an error it did not recognise (BROKER_UNEXPECTED_ERROR_TEXT): that is often transient, so it keeps its retries.
  */
 export function isPermanentRefusal(error: unknown): boolean {
-  if (!(error instanceof ServiceRequestError)) return false;
+  if (!(error instanceof ServiceRequestError) || error.detail === BROKER_UNEXPECTED_ERROR_TEXT) return false;
   const { status, errorCode } = errorFields(error);
   return errorCode !== undefined && (PERMANENT_CODES.has(errorCode) || status === 400);
 }

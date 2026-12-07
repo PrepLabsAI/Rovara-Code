@@ -128,7 +128,7 @@ describe("the Details button on replies (spec 014 FR-024)", () => {
   it("adds the button to a failed turn's reply after a tool call, so the member can see what went wrong", async () => {
     const { dependencies, posts } = harness(turnWithCall(new Error("model down")));
     await processSlackRequest(message, dependencies, { finalAttempt: false });
-    expect(posts.at(-1)?.text).toBe("Rovara could not complete the request: model down");
+    expect(posts.at(-1)?.text).toBe(`Rovara could not complete the request: ${GENERIC_FAILURE_TEXT}`);
     expect(button(posts.at(-1))?.value).toBe(value);
   });
 

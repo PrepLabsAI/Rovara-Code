@@ -1,6 +1,7 @@
 // Which control-plane answers are final (told at once) and which are worth another delivery.
 import { describe, expect, it } from "vitest";
-import { GENERIC_FAILURE_TEXT, ServiceRequestError, abandonmentReport, isPermanentRefusal, leftForRedelivery } from "../../packages/slack-service/src/error-fields.js";
+import { UNEXPECTED_REQUEST_MESSAGE } from "../../packages/broker/src/aws/broker-shared.js";
+import { BROKER_UNEXPECTED_ERROR_TEXT, GENERIC_FAILURE_TEXT, ServiceRequestError, abandonmentReport, isPermanentRefusal, leftForRedelivery } from "../../packages/slack-service/src/error-fields.js";
 
 describe("isPermanentRefusal", () => {
   it("is true for the control plane's own refusals that a retry cannot change", () => {
@@ -8,6 +9,12 @@ describe("isPermanentRefusal", () => {
     expect(isPermanentRefusal(new ServiceRequestError("x", 400, "CONFIG_INVALID"))).toBe(true);
     expect(isPermanentRefusal(new ServiceRequestError("x", 404, "NOT_FOUND"))).toBe(true);
     expect(isPermanentRefusal(new ServiceRequestError("x", 400, "SOME_OTHER_CODE"))).toBe(true);
+  });
+
+  it("is false for the broker's catch-all answer to an error it did not recognise, which is often transient", () => {
+    expect(BROKER_UNEXPECTED_ERROR_TEXT).toBe(UNEXPECTED_REQUEST_MESSAGE);
+    expect(isPermanentRefusal(new ServiceRequestError("x", 400, "CONFIG_INVALID", BROKER_UNEXPECTED_ERROR_TEXT))).toBe(false);
+    expect(leftForRedelivery(new ServiceRequestError("x", 400, "CONFIG_INVALID", BROKER_UNEXPECTED_ERROR_TEXT), false)).toBe(true);
   });
 
   it("is false for a bare 401 or 403 with no code, a transient answer, and anything that is not a ServiceRequestError", () => {

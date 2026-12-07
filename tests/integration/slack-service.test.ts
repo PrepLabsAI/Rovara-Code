@@ -7,7 +7,7 @@ import type {
 } from "../../packages/contracts/src/index.js";
 import { inboundFromSlackRequest } from "../../packages/contracts/src/index.js";
 import { processGroup, runConsumer, type QueueClient, type QueueMessage } from "../../packages/slack-service/src/slack-consumer.js";
-import { GENERIC_FAILURE_TEXT, ServiceRequestError } from "../../packages/slack-service/src/error-fields.js";
+import { BROKER_UNEXPECTED_ERROR_TEXT, GENERIC_FAILURE_TEXT, ServiceRequestError } from "../../packages/slack-service/src/error-fields.js";
 import { deterministicUuid, requestIdSequence } from "../../packages/slack-service/src/ids.js";
 import {
   isCloseWorkspaceRequest,
@@ -439,7 +439,7 @@ describe("Slack request processing", () => {
   it("posts a safe failure when the orchestrator turn fails", async () => {
     const harness = processorHarness({ turn: async () => { throw new Error("RUNTIME_UNAVAILABLE: Bedrock throttled the request"); } });
     await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: false });
-    expect(harness.posts.at(-1)).toBe("Rovara could not complete the request: RUNTIME_UNAVAILABLE: Bedrock throttled the request");
+    expect(harness.posts.at(-1)).toBe(`Rovara could not complete the request: ${GENERIC_FAILURE_TEXT}`);
     expect(harness.finished).toHaveLength(1);
   });
 
@@ -494,6 +494,14 @@ describe("Slack request processing", () => {
       expect(retry.posts).toHaveLength(0);
       expect(retry.finished).toHaveLength(0);
     }
+  });
+
+  it("keeps retrying the broker's catch-all answer (an error it did not recognise, often a dropped connection)", async () => {
+    const unexpected = new ServiceRequestError("thread workspace request failed: CONFIG_INVALID", 400, "CONFIG_INVALID", BROKER_UNEXPECTED_ERROR_TEXT);
+    const retry = processorHarness({ ensureError: unexpected });
+    await expect(processSlackRequest(slackMessage(), retry.dependencies, { finalAttempt: false })).rejects.toBe(unexpected);
+    expect(retry.posts).toHaveLength(0);
+    expect(retry.finished).toHaveLength(0);
   });
 
   it("never posts a provider's message, even on the final attempt", async () => {
@@ -656,9 +664,10 @@ describe("Slack reply formatting in the processor", () => {
     expect(harness.posts.at(-1)).toBe("Created <https://linear.app/x/issue/CHA-6>.\nNothing else changed.");
   });
 
-  it("formats a failed turn's message too, so an error cannot notify the channel", async () => {
+  it("never posts a failed turn's own words (a provider's or a model's text can carry a key or notify the channel)", async () => {
     const harness = processorHarness({ turn: async () => { throw new Error("vendor said <!channel>"); } });
     await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: false });
-    expect(harness.posts.at(-1)).toBe("Rovara could not complete the request: vendor said &lt;!channel&gt;");
+    expect(harness.posts.at(-1)).toBe(`Rovara could not complete the request: ${GENERIC_FAILURE_TEXT}`);
+    expect(harness.posts.join()).not.toContain("vendor said");
   });
 });
