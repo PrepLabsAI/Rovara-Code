@@ -509,7 +509,10 @@ describe("list prices on the offered list", () => {
     expect(await offeredModelPrice(prices, "gpt-5", "openai_key")).toEqual({ inputUsdPerMillion: 1.25, outputUsdPerMillion: 10 });
     // Sources metered on another row than one list price: no price rather than one that could understate.
     asked.length = 0;
-    for (const source of ["bedrock_byo", "openrouter_key", "custom_endpoint"] as const) expect(await offeredModelPrice(prices, "claude-sonnet-5-5", source, rovara)).toBeUndefined();
+    for (const source of ["openrouter_key", "custom_endpoint"] as const) expect(await offeredModelPrice(prices, "claude-sonnet-5-5", source, rovara)).toBeUndefined();
+    expect(asked).toEqual([]);
+    // The company's own Bedrock without its name-to-id map has no price either (nothing to say which Bedrock row it is metered on).
+    expect(await offeredModelPrice(prices, "claude-sonnet-5-5", "bedrock_byo", rovara)).toBeUndefined();
     expect(asked).toEqual([]);
     // A row that waits for an operator's review is never shown as a list price.
     expect(await offeredModelPrice(prices, "claude-review-me", "anthropic_key")).toBeUndefined();
@@ -519,6 +522,62 @@ describe("list prices on the offered list", () => {
     expect((readGatewayConfig({ ...base, [GATEWAY_ENV.offeredPrices]: "on" }) as ServeConfig).offeredPrices).toBe(true);
     expect((readGatewayConfig(base) as ServeConfig).offeredPrices).toBeUndefined();
     for (const value of ["true", "ON", "", "off"]) expect(() => readGatewayConfig({ ...base, [GATEWAY_ENV.offeredPrices]: value })).toThrow(GatewayConfigError);
+  });
+});
+
+describe("list prices for the company's own Bedrock models (display only: metering is unchanged)", () => {
+  const ID = "us.anthropic.claude-sonnet-5-5-v1:0";
+  const OTHER = "us.anthropic.claude-haiku-5-5-v1:0";
+  const exact = (input: number, output: number, extra: Record<string, unknown> = {}) => ({ inputMicrosPerMTok: input, outputMicrosPerMTok: output, ...extra });
+  const source = (rows: Record<string, unknown>) => ({ priceFor: (provider: string, model: string) => rows[`${provider}|${model}`] as never });
+  const map = new Map([["claude-sonnet-5-5", ID], ["claude-haiku-5-5", OTHER]]);
+  const shown = (rows: Record<string, unknown>, byo: ReadonlyMap<string, string> | undefined = map, model = "claude-sonnet-5-5") => offeredModelPrice(source(rows), model, "bedrock_byo", undefined, byo);
+
+  it("shows the dearer rate of each component of the Bedrock row and the Anthropic row, either way round", async () => {
+    // Bedrock dearer on input, Anthropic dearer on output: the maximum of each, as metering takes it.
+    expect(await shown({ [`bedrock|${ID}`]: exact(3_300_000, 15_000_000), "anthropic|claude-sonnet-5-5": exact(3_000_000, 16_000_000) })).toEqual({ inputUsdPerMillion: 3.3, outputUsdPerMillion: 16 });
+    expect(await shown({ [`bedrock|${ID}`]: exact(3_000_000, 16_000_000), "anthropic|claude-sonnet-5-5": exact(3_300_000, 15_000_000) })).toEqual({ inputUsdPerMillion: 3.3, outputUsdPerMillion: 16 });
+  });
+
+  it("shows nothing when either row is missing, an estimate, or waiting for an operator's review", async () => {
+    const good = { [`bedrock|${ID}`]: exact(3_300_000, 15_000_000), "anthropic|claude-sonnet-5-5": exact(3_000_000, 15_000_000) };
+    expect(await shown(good)).toEqual({ inputUsdPerMillion: 3.3, outputUsdPerMillion: 15 });
+    expect(await shown({ "anthropic|claude-sonnet-5-5": good["anthropic|claude-sonnet-5-5"] })).toBeUndefined(); // no Bedrock row
+    expect(await shown({ [`bedrock|${ID}`]: good[`bedrock|${ID}`] })).toBeUndefined(); // no Anthropic row
+    expect(await shown({ ...good, [`bedrock|${ID}`]: exact(1, 1, { operatorReview: true }) })).toBeUndefined();
+    expect(await shown({ ...good, "anthropic|claude-sonnet-5-5": exact(1, 1, { operatorReview: true }) })).toBeUndefined();
+    expect(await shown({ ...good, [`bedrock|${ID}`]: exact(3_300_000, 15_000_000, { estimated: true }) })).toBeUndefined();
+    expect(await shown({ ...good, "anthropic|claude-sonnet-5-5": exact(3_000_000, 15_000_000, { estimated: true }) })).toBeUndefined();
+  });
+
+  it("reads the Anthropic row of every name the company mapped to the same id (as metering does), and shows nothing if one of them has no exact row", async () => {
+    const two = new Map([["claude-sonnet-5-5", ID], ["team-sonnet", ID]]);
+    const rows = { [`bedrock|${ID}`]: exact(3_300_000, 15_000_000), "anthropic|claude-sonnet-5-5": exact(3_000_000, 15_000_000), "anthropic|team-sonnet": exact(4_000_000, 14_000_000) };
+    expect(await shown(rows, two)).toEqual({ inputUsdPerMillion: 4, outputUsdPerMillion: 15 });
+    expect(await shown(rows, two, "team-sonnet")).toEqual({ inputUsdPerMillion: 4, outputUsdPerMillion: 15 });
+    expect(await shown({ ...rows, "anthropic|team-sonnet": undefined }, two)).toBeUndefined();
+  });
+
+  it("shows nothing for a name the company did not map, or one mapped to a non-Claude id", async () => {
+    const rows = { [`bedrock|${ID}`]: exact(1_000_000, 1_000_000), "anthropic|claude-sonnet-5-5": exact(1_000_000, 1_000_000), "bedrock|qwen.qwen3-coder-480b-a35b-v1:0": exact(1, 1), "anthropic|qwen": exact(1, 1) };
+    expect(await shown(rows, map, "claude-unmapped")).toBeUndefined();
+    expect(await shown(rows, new Map([["qwen", "qwen.qwen3-coder-480b-a35b-v1:0"]]), "qwen")).toBeUndefined();
+    expect(await offeredModelPrice(source(rows), "claude-sonnet-5-5", "bedrock_byo")).toBeUndefined(); // no map at all
+  });
+
+  it("the offered list carries the price for each of the company's own models, and none where a row is not exact", async () => {
+    const rows: Record<string, unknown> = {
+      [`bedrock|${ID}`]: exact(3_300_000, 15_000_000), "anthropic|claude-sonnet-5-5": exact(3_000_000, 16_000_000),
+      [`bedrock|${OTHER}`]: exact(1_000_000, 5_000_000), "anthropic|claude-haiku-5-5": exact(1_000_000, 5_000_000, { estimated: true }),
+    };
+    const byo = { connection: async () => ({ row: {} as never, connection: { scheme: "assume_role", roleArn: "arn:aws:iam::111122223333:role/RovaraBedrockInvoke-x", region: "us-west-2", models: Object.fromEntries(map), allowGlobal: false } as const }) };
+    const { opts, choices } = options({ byo, priceOf: async (model, src, ids) => offeredModelPrice(source(rows), model, src, undefined, ids) });
+    choices.saved.set(cidA, "bedrock_byo");
+    const out = await get(opts, cidA, mintService());
+    expect(out.status).toBe(200);
+    const models = (out.body as { models: Array<{ model: string; price?: unknown }> }).models;
+    expect(models).toEqual([{ model: "claude-sonnet-5-5", price: { inputUsdPerMillion: 3.3, outputUsdPerMillion: 16 } }, { model: "claude-haiku-5-5" }]);
+    expect(CodePricedSchema.safeParse(out.body).success).toBe(true);
   });
 });
 
