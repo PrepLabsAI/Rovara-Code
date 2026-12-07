@@ -52,10 +52,10 @@ function withoutClassifier(text: string, classifier: "unavailable" | "failed"): 
   return namesAChange(text) ? { kind: "unknown", classifier, pick: "quick" } : { kind: "unknown", classifier, pick: "answer" };
 }
 
-export function createStartSuggest(deps: StartSuggestDependencies, limiter?: StartSuggestLimiter): StartSuggest {
+export function createStartSuggest(deps: StartSuggestDependencies, limiter?: StartSuggestLimiter, hintLimiter?: StartSuggestLimiter): StartSuggest {
   const take = limiter ?? createStartSuggestLimiter(deps.now, deps.limit ?? START_SUGGESTS_PER_PERSON_PER_HOUR);
-  // Typing hints never take a place from the press of Start. This counter is in this process only: it bounds what typing can cost, it is not the company's allowance.
-  const takeHint = createStartSuggestLimiter(deps.now, deps.hintLimit ?? START_HINTS_PER_PERSON_PER_HOUR);
+  // Typing hints never take a place from the press of Start. Hosted, the hint counter is stored too (a service is built per request, so an in-process counter would never fill); on the laptop it is in this process.
+  const takeHint = hintLimiter ?? createStartSuggestLimiter(deps.now, deps.hintLimit ?? START_HINTS_PER_PERSON_PER_HOUR);
   return {
     async suggest({ personId, project, body }) {
       // A person with no role, and a project that is not there, read the same; the role is read before the body is.
@@ -71,7 +71,7 @@ export function createStartSuggest(deps: StartSuggestDependencies, limiter?: Sta
       if (deps.route === undefined) return withoutClassifier(text, "unavailable");
       // A counter that cannot be written is no place (fail closed): nothing is asked, and the suggestion says the classifier is unavailable.
       let placed: boolean;
-      try { placed = parsed.data.hint === true ? takeHint(personId) : await take(personId); } catch {
+      try { placed = parsed.data.hint === true ? await takeHint(personId) : await take(personId); } catch {
         deps.log?.({ event: "start_suggest.classified", kind: "unknown", outcome: "unavailable" });
         return withoutClassifier(text, "unavailable");
       }

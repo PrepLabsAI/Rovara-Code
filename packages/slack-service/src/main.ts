@@ -31,7 +31,7 @@ import { runConsumer as runQueueConsumer, type QueueClient } from "./consumer.js
 import type { ProcessorMessage, ServiceLog, ThreadStore, TurnInput } from "./processor.js";
 import { runConsumer } from "./slack-consumer.js";
 import { createSlackAdapterClient } from "./slack-adapter-client.js";
-import { slackChannelRequests } from "./slack-channel.js";
+import { adapterMissingWhen, slackChannelRequests } from "./slack-channel.js";
 import { withSlackThreadRoutes, type SlackThreadServiceApi } from "./slack-thread-api.js";
 import { createSignedServiceFetch } from "./signing-fetch.js";
 import { createThreadApi } from "./thread-api.js";
@@ -492,6 +492,8 @@ const channelConsumer = channelRequestQueueUrl === undefined || channelEventQueu
         },
         send: (event) => sendChannelEvent(channelEventQueueUrl, event),
         log,
+        // No adapter commands: nothing can answer, and the chat agent's turn is sure to be refused, so a request is told once and no model runs.
+        ...adapterMissingWhen(slackAdapter, (subject) => threads.finish(subject)),
         // Phase 7c2: what the core's router marked, routed as Slack's own queue routes it, posting through the adapter.
         ...(slackAdapter === undefined ? {} : {
           // #1668: "Just answer", a `chat:` request and a plain thread reply go to the answer service, as on the Slack queue; the thread always hears something and the request is done.
