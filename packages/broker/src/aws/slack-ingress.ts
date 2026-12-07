@@ -1774,7 +1774,7 @@ async function tellPresser(company: SlackCompanyDependencies, message: InboundMe
       await chatPostEphemeral(await slackCompanyToken(company), { channel: thread.channelId, threadTs: thread.threadTs, user: message.actor.userId, text });
     });
   } catch (error) {
-    console.log(JSON.stringify({ component: "slack-ingress", event: "press.refusal_notice_failed", errorName: errorName(error) }));
+    adapterLogLine({ event: "press.refusal_notice_failed", errorName: errorName(error) }); // the shared line: the error's class name only, never its message, the token, or the text
   }
 }
 
