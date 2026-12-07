@@ -1,4 +1,4 @@
-490 record kinds: 159 company-scoped, 21 install-wide, 310 needs-company. 268 routes: 123 company-scoped, 8 install-wide, 137 needs-company.
+491 record kinds: 159 company-scoped, 21 install-wide, 311 needs-company. 268 routes: 123 company-scoped, 8 install-wide, 137 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -139,6 +139,7 @@ The membership-absent path and the seven original golden pairs keep their respon
 | record | pk:SLACK_INTAKE; entity:SLACK_INTAKE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:SLACK_LIMIT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:SLACK_THREAD | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
+| record | pk:STARTED_NOTICE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:TASK_INVITE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:THREAD | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TIER_CHECKS_DUE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. #1650: the unscoped `TIER_CHECKS_DUE` partition is gone; the rows sit under companyScoped(company, TIER_CHECKS_DUE). |
