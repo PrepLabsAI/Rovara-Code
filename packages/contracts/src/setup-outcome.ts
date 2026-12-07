@@ -91,34 +91,34 @@ export const SetupLeftOutSchema = z.object({
   removed: leftOutCount,
   /** Files setup left beyond what Rovara records: they are NOT left out and may be in the pull request. */
   overflow: leftOutCount.optional(),
-  /** The repository has no lockfile, so none is added unless the task asks for it. */
-  noLockfile: z.literal(true).optional(),
 });
 export type SetupLeftOut = z.infer<typeof SetupLeftOutSchema>;
 
 const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
 
-/** The sentence about the files setup created in one repository: the first names, then a count; checks ran with them present. */
+/** The sentence about the files setup created in one repository: the first names, then a count. What is left out is stated as a rule, since the task may edit these files afterwards. */
 function createdSentence(row: SetupLeftOut): string {
   const { created, createdCount: count } = row;
   const more = count > created.length ? ` and ${count - created.length} more` : "";
   const names = created.length === 0 ? `${count} ${plural(count, "file", "files")}` : `${created.join(", ")}${more}`;
-  const noLockfile = row.noLockfile === true ? ` ${row.repo} has no lockfile, so none is added unless the task asks for it.` : "";
-  return `Setup in ${row.repo} created ${names}, which ${plural(count, "is", "are")} not part of this change and ${plural(count, "was", "were")} left out of it. Checks ran with ${plural(count, "it", "them")} present.${noLockfile}`;
+  return `Setup in ${row.repo} created ${names}. ${plural(count, "It is", "They are")} left out of this change unless the change edits ${plural(count, "it", "them")}, and checks ran with ${plural(count, "it", "them")} present.`;
 }
 
 /** The sentences about one repository (none when setup left nothing there). */
 function leftOutSentences(row: SetupLeftOut): string[] {
   return [
     row.createdCount > 0 ? createdSentence(row) : undefined,
-    row.rewritten > 0 ? `Setup changed ${row.rewritten} tracked ${plural(row.rewritten, "file", "files")} in ${row.repo}; this pull request keeps the repository's own ${plural(row.rewritten, "version", "versions")}.` : undefined,
-    row.removed > 0 ? `Setup removed ${row.removed} tracked ${plural(row.removed, "file", "files")} in ${row.repo}; this pull request keeps ${plural(row.removed, "it", "them")}.` : undefined,
+    row.rewritten > 0 ? `Setup changed ${row.rewritten} tracked ${plural(row.rewritten, "file", "files")} in ${row.repo}; this pull request keeps the repository's own ${plural(row.rewritten, "version", "versions")} unless the change edits ${plural(row.rewritten, "it", "them")}.` : undefined,
+    row.removed > 0 ? `Setup removed ${row.removed} tracked ${plural(row.removed, "file", "files")} in ${row.repo}; this pull request keeps ${plural(row.removed, "it", "them")} unless the change edits ${plural(row.removed, "it", "them")}.` : undefined,
     (row.overflow ?? 0) > 0 ? `Setup left more files in ${row.repo} than Rovara can keep out of this change, so ${row.overflow} of them may be in this pull request.` : undefined,
   ].filter((line): line is string => line !== undefined);
 }
 
-/** The plain sentences a pull request carries about the files setup left (none when it left none), fixed words around the names. */
-export const setupLeftOutLines = (rows: readonly SetupLeftOut[] | undefined): string[] => (rows ?? []).flatMap(leftOutSentences);
+/** The rule for a lockfile a repository does not have: it is left out of the change unless the task asks for it, and a pull request that lacks one may be for that reason. */
+export const SETUP_LOCKFILE_RULE_LINE = "A lockfile a repository does not already have, in any folder, is left out of this change unless the task asks for it." as const;
+
+/** The plain sentences a pull request carries about the files setup left and the lockfile rule (none when neither applies), fixed words around the names. */
+export const setupLeftOutLines = (rows: readonly SetupLeftOut[] | undefined, lockfileRule?: boolean): string[] => [...(rows ?? []).flatMap(leftOutSentences), ...(lockfileRule === true ? [SETUP_LOCKFILE_RULE_LINE] : [])];
 
 /**
  * What a best-effort preparation did with the project's own commands.
@@ -137,6 +137,8 @@ export const SetupOutcomeSchema = z.object({
   savedImageFailed: z.literal(true).optional(),
   /** What the install and setup steps left in the repositories' files, kept out of the task's change (see `SetupLeftOutSchema`). Read tolerantly: a value this release cannot read is absent, never an unreadable outcome. */
   installLeftOut: z.array(SetupLeftOutSchema).max(SETUP_LEFT_OUT_REPOSITORIES_MAX).optional().catch(undefined),
+  /** The workspace keeps a record of what setup left, so a lockfile a repository does not have is left out of the change unless the task asks for it (`SETUP_LOCKFILE_RULE_LINE`). */
+  lockfileRule: z.literal(true).optional().catch(undefined),
 });
 export type SetupOutcome = z.infer<typeof SetupOutcomeSchema>;
 
@@ -207,7 +209,7 @@ function failureWords(failure: SetupOutcomeFailure): string {
 export function setupOutcomePullRequestLine(outcome: SetupOutcome | undefined): string | undefined {
   if (outcome === undefined) return undefined;
   const skipped = outcome.privateInstall === undefined ? undefined : privateInstallSkipNote(outcome.privateInstall);
-  return [setupCommandsLine(outcome), skipped, ...setupLeftOutLines(outcome.installLeftOut)].filter((line): line is string => line !== undefined).join(" ") || undefined;
+  return [setupCommandsLine(outcome), skipped, ...setupLeftOutLines(outcome.installLeftOut, outcome.lockfileRule)].filter((line): line is string => line !== undefined).join(" ") || undefined;
 }
 
 /** The part of the pull request line about the project's own setup steps and test commands (undefined when they passed). */

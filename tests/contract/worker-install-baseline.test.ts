@@ -239,7 +239,7 @@ describe("what the install left is not the task's change", () => {
     // The status a publication reads leaves the same lockfile out, so the checked publication is not refused for it.
     const status = (await execFile("git", ["-C", repo.directory, "status", "--porcelain=v1", "--untracked-files=all"], { encoding: "utf8" })).stdout;
     expect(await statusWithoutInstallOnly(repo.directory, root, status)).toBe("");
-    expect(await claimInstallFiles(root, setupFilesKeptOf("All done.\nSetup file kept: package-lock.json :: the task asked for a lockfile"))).toEqual(["package-lock.json"]);
+    expect(await claimInstallFiles(root, setupFilesKeptOf("All done.\nSetup file kept: package-lock.json :: the task asked for a lockfile"))).toEqual(["repo/orders/package-lock.json"]);
     await commitCandidateWorktree(inputs(root, [repo]));
     expect(await published(repo.directory, repo.baseCommitSha)).toEqual(["package-lock.json", "package.json"]);
   });
@@ -266,11 +266,13 @@ describe("what the install left is not the task's change", () => {
     const prompt = await installLeftOutPrompt(root, "IMPLEMENT");
     expect(await installLeftOutPrompt(root, "PLAN")).toBe("");
     expect(prompt).toContain("repo/orders: setup created package-lock.json, changed 1 tracked file");
-    expect(prompt).toContain("Setup file kept: <path from the repository root> :: <why>");
+    expect(prompt).toContain("Setup file kept: <repository path>/<file> :: <why>");
+    expect(prompt).toContain("A lockfile that a repository does not already have");
     const rows = leftOutOutcomeOf([{ name: "orders", path: "repo/orders" }], left);
-    const line = setupOutcomePullRequestLine({ setup: "ok", installLeftOut: rows });
-    expect(line).toContain("Setup in orders created package-lock.json, which is not part of this change and was left out of it. Checks ran with it present.");
-    expect(line).toContain("Setup changed 1 tracked file in orders; this pull request keeps the repository's own version.");
+    const line = setupOutcomePullRequestLine({ setup: "ok", installLeftOut: rows, lockfileRule: true });
+    expect(line).toContain("Setup in orders created package-lock.json. It is left out of this change unless the change edits it, and checks ran with it present.");
+    expect(line).toContain("A lockfile a repository does not already have, in any folder, is left out of this change unless the task asks for it.");
+    expect(line).toContain("Setup changed 1 tracked file in orders; this pull request keeps the repository's own version unless the change edits it.");
     expect(setupOutcomePullRequestLine({ setup: "ok" })).toBeUndefined();
   });
 
@@ -288,5 +290,21 @@ describe("what the install left is not the task's change", () => {
     await prepareWorkspace({ rootPath: root, project, bestEffort: {}, materializer: async (_repository, destination) => { await execFile("git", ["clone", "--quiet", source, destination]); }, commandRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }) });
     const record = JSON.parse(await readFile(join(root, INSTALL_BASELINE_FILE), "utf8")) as { repositories: Record<string, { files: Record<string, string> }> };
     expect(record.repositories["repo/orders"]!.files).toEqual({});
+  });
+
+  it("the outcome of a prepared workspace carries the lockfile rule, and the state taken before the install is kept for a resumed preparation", async () => {
+    const root = await workspace();
+    const source = join(await workspace(), "orders");
+    await mkdir(source, { recursive: true });
+    await execFile("git", ["init", "--quiet", "--initial-branch=main", source]);
+    await writeFile(join(source, "package.json"), "{}\n");
+    await git(source, "add", "-A");
+    await git(source, "-c", "user.name=Rovara", "-c", "user.email=rovara@example.test", "commit", "--quiet", "-m", "fixture");
+    const project: ProjectDefinition = { name: "solo", revision: 1, repositories: [{ name: "orders", url: "http://127.0.0.1/orders.git", path: "repo/orders", defaultBranch: "main", credentialRef: "orders-readwrite" }], setup: [], readiness: [], orchestratorInstructions: "x" };
+    const manifest = await prepareWorkspace({ rootPath: root, project, bestEffort: {}, materializer: async (_repository, destination) => { await execFile("git", ["clone", "--quiet", source, destination]); }, commandRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }) });
+    expect(manifest.setupOutcome?.lockfileRule).toBe(true);
+    expect(setupOutcomePullRequestLine(manifest.setupOutcome)).toContain("A lockfile a repository does not already have, in any folder, is left out of this change unless the task asks for it.");
+    const kept = JSON.parse(await readFile(join(root, ".agentx/install-before.json"), "utf8")) as { repositories: Record<string, unknown> };
+    expect(Object.keys(kept.repositories)).toEqual(["repo/orders"]);
   });
 });

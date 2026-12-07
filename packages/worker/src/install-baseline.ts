@@ -43,7 +43,8 @@ export interface LeftOutSummary {
   overflow: number;
   noLockfile: boolean;
 }
-export interface RepositoryRecord { files: Record<string, FileFingerprint>; claimed: string[]; summary: LeftOutSummary }
+/** `base`: the commit the repository was at when the record was made (the task's base unless the task committed since); absent in a record made before it was kept. */
+export interface RepositoryRecord { files: Record<string, FileFingerprint>; claimed: string[]; summary: LeftOutSummary; base?: string }
 /** The shape of the record: per repository path (relative to the workspace root, `.` for the root itself). */
 export interface InstallBaselineFile { schemaVersion: 1; repositories: Record<string, RepositoryRecord> }
 
@@ -73,7 +74,7 @@ const PLAIN = /^[A-Za-z0-9._/-]{1,200}$/u;
 
 function repositoryRecordOf(value: unknown): RepositoryRecord | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const held = value as { files?: unknown; claimed?: unknown; summary?: unknown };
+  const held = value as { files?: unknown; claimed?: unknown; summary?: unknown; base?: unknown };
   if (typeof held.files !== "object" || held.files === null) return undefined;
   const files: Record<string, FileFingerprint> = Object.create(null) as Record<string, FileFingerprint>;
   let kept = 0;
@@ -84,7 +85,8 @@ function repositoryRecordOf(value: unknown): RepositoryRecord | undefined {
   const claimed = Array.isArray(held.claimed) ? held.claimed.filter((path): path is string => typeof path === "string" && isBaselinePath(path)).slice(0, 1_000) : [];
   const summary = (typeof held.summary === "object" && held.summary !== null ? held.summary : {}) as Record<string, unknown>;
   const created = Array.isArray(summary["created"]) ? summary["created"].filter((path): path is string => typeof path === "string" && PLAIN.test(path)).slice(0, 5) : [];
-  return { files, claimed, summary: { created, createdCount: count(summary["createdCount"]), rewritten: count(summary["rewritten"]), removed: count(summary["removed"]), overflow: count(summary["overflow"]), noLockfile: summary["noLockfile"] === true } };
+  const base = typeof held.base === "string" && /^[0-9a-f]{40,64}$/u.test(held.base) ? held.base : undefined;
+  return { files, claimed, ...(base === undefined ? {} : { base }), summary: { created, createdCount: count(summary["createdCount"]), rewritten: count(summary["rewritten"]), removed: count(summary["removed"]), overflow: count(summary["overflow"]), noLockfile: summary["noLockfile"] === true } };
 }
 
 /** The whole record of a workspace, validated; undefined when absent or not a record. Only `<root>/.agentx/install-baseline.json` is read. */

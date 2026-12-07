@@ -119,8 +119,8 @@ describe("install-baseline record: tampering and edges (PR #1941 review)", () =>
     await git(repo.directory, "commit", "--quiet", "-m", "add lockfile");
     await commitCandidateWorktree([{ ...repo, installBaselineRoot: root }]);
     expect(await published(repo.directory, repo.baseCommitSha)).toEqual([]);
-    expect(setupFilesKeptOf("Done.\nSetup file kept: package-lock.json :: the task asks for a lockfile")).toEqual(["package-lock.json"]);
-    expect(await claimInstallFiles(root, ["package-lock.json"])).toEqual(["package-lock.json"]);
+    expect(setupFilesKeptOf("Done.\nSetup file kept: repo/orders/package-lock.json :: the task asks for a lockfile")).toEqual(["repo/orders/package-lock.json"]);
+    expect(await claimInstallFiles(root, ["repo/orders/package-lock.json"])).toEqual(["repo/orders/package-lock.json"]);
     await commitCandidateWorktree([{ ...repo, installBaselineRoot: root }]);
     expect(await published(repo.directory, repo.baseCommitSha)).toEqual(["package-lock.json"]);
   });

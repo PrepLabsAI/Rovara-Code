@@ -107,7 +107,8 @@ describe("PR #1941 round 2 review probes", () => {
     const prepared = manifest.repositories.map((entry) => ({ repositoryId: entry.name, directory: join(root, entry.path), baseCommitSha: entry.resolvedCommit, installBaselineRoot: root }));
     const committed = await commitCandidateWorktree(prepared);
     expect(Object.keys(record.repositories["repo/orders"]?.files ?? {})).toEqual(["package-lock.json"]);
-    expect(repositoriesNeedingPullRequest(committed).map((entry) => entry.repositoryId)).toEqual([]);
+    // Neither repository changed: each candidate commit is its base, so neither needs a pull request. (`repositoriesNeedingPullRequest` answers with every repository when none changed, so the commits are compared.)
+    expect(committed.filter((entry) => entry.commitSha !== entry.baseCommitSha)).toEqual([]);
   });
 
   // Q8: the "Test setup" line is fixed when the preparation ends. A lockfile the agent then changes on purpose (a new dependency) IS in the pull request, while the line says it was left out.
