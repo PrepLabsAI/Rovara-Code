@@ -6,7 +6,7 @@ import { PATTERN_PRICE_BASIS_WORDS, setupViewWith, slotCandidatesOf } from "../.
 
 const NOW = Date.parse("2026-12-07T12:00:00.000Z");
 /** A model with a list price whose call (on Rovara's mix, no cached price listed) costs `call` dollars. */
-const priced = (model: string, call: number, extra: Partial<OfferedAgentModel> = {}): OfferedAgentModel => ({ model, price: { inputUsdPerMillion: call * 500, outputUsdPerMillion: call * 2_500 }, ...extra } as OfferedAgentModel);
+const priced = (model: string, call: number, extra: Partial<OfferedAgentModel> = {}): OfferedAgentModel => ({ model, price: { inputUsdPerMillion: call * 500, outputUsdPerMillion: call * 2_500 }, ...extra });
 const CLAUDE = [priced("claude-fable-5-2", 0.128), priced("claude-opus-5-5", 0.068), priced("claude-sonnet-5-5", 0.034), priced("claude-haiku-5-5", 0.0019)];
 const OPEN = [priced("openai.gpt-oss-20b-1:0", 0.004), priced("moonshotai.kimi-k2.5", 0.02), priced("zai.glm-5", 0.012), priced("mistral.devstral-2-123b", 0.01), priced("us.amazon.ergo-1-0-v1:0", 0.015)];
 const OPENAI = [priced("gpt-6.2-astra", 0.128), priced("gpt-6.2-sol", 0.032), priced("gpt-6.1-terra", 0.016), priced("gpt-6-luna", 0.0018)];
@@ -51,7 +51,7 @@ describe("the proposal on a list that carries open-weight models", () => {
 
   it("only open-weight models reachable: with no result for any of them there is no proposal; with clean checks the best is Strong and the view says it is the only kind", async () => {
     expect((await setupViewWith({ state, offered: OPEN, nowMs: NOW }))!.proposal).toBeUndefined();
-    const checked = OPEN.map((entry) => ({ ...entry, status: { state: "ok" } }) as OfferedAgentModel);
+    const checked = OPEN.map((entry) => ({ ...entry, status: { state: "ok" as const } }));
     const facts = Object.fromEntries(OPEN.map((entry) => [entry.model, { structured: "tool" as const, launchedOn: "2026-05-01", tasksRun: 40 }]));
     const view = await setupViewWith({ state, offered: checked, nowMs: NOW, facts });
     expect(view!.proposal?.onlyKind).toBe(true);

@@ -75,9 +75,9 @@ describe("the page's read uses the catalog's reference list by itself", () => {
   const offered = (...names: string[]) => names.map((name) => ({ model: name, price: { inputUsdPerMillion: priceOf(name).input, outputUsdPerMillion: priceOf(name).output } }));
 
   it("a company whose list has no Fable is proposed Opus + Sonnet; one whose list has no Astra, Sol + Terra", async () => {
-    const claude = await setupViewWith({ state, offered: offered("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5") as never, nowMs: NOW });
+    const claude = await setupViewWith({ state, offered: offered("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"), nowMs: NOW });
     expect([claude!.proposal!.slots.strong.modelId, claude!.proposal!.slots.fast.modelId]).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
-    const openai = await setupViewWith({ state, offered: offered("gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna") as never, nowMs: NOW });
+    const openai = await setupViewWith({ state, offered: offered("gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"), nowMs: NOW });
     expect([openai!.proposal!.slots.strong.modelId, openai!.proposal!.slots.fast.modelId]).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
   });
 });

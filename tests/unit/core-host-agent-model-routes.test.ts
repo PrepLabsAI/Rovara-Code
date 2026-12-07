@@ -326,7 +326,6 @@ const LIST = [
   priced("gpt-6.2-astra", 0.128), priced("gpt-6.2-sol", 0.032), priced("gpt-6.1-terra", 0.016), priced("gpt-6-luna", 0.0018),
   priced("openai.gpt-oss-20b-1:0", 0.004), priced("moonshotai.kimi-k2.5", 0.02), priced("zai.glm-5", 0.012), priced("mistral.devstral-2-123b", 0.01), priced("us.amazon.ergo-1-0-v1:0", 0.015),
 ];
-const asList = (names: readonly string[]) => ({ version: 1, models: LIST.filter((entry) => names.includes(entry.model)) });
 const setupOf = (answer: { body: string } | undefined) => (JSON.parse(answer!.body) as { setup?: { pattern: string | null; slots?: { strong: { modelId: string }; fast: { modelId: string } }; proposal?: { slots: { strong: { modelId: string }; fast: { modelId: string } }; was?: { strong?: { modelId: string }; fast?: { modelId: string } } }; health?: { proposals: Array<{ slot: string; state: string; instead: { modelId: string }; replacement?: { modelId: string } }>; banner?: string } } }).setup;
 const stateSetupOf = (answer: { body: string } | undefined) => (JSON.parse(answer!.body) as { state: { setup?: ReturnType<typeof setupOf> } }).state.setup;
 const names = (slots: { strong: { modelId: string }; fast: { modelId: string } } | undefined) => slots === undefined ? undefined : [slots.strong.modelId, slots.fast.modelId];
@@ -351,7 +350,8 @@ describe("the setup's proposal follows the company's 'Use AI from' choice", () =
     const anthropic = await t.routes.route(previewAt(sourcesDraft(["anthropic_key"])), member);
     expect(names(setupOf(anthropic)?.proposal?.slots)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
     // The old fields of the answer are still there.
-    expect(policyBody(openai)).toMatchObject({ preview: { revision: 0 }, lessSafe: expect.any(Array) });
+    expect(policyBody(openai)).toMatchObject({ preview: { revision: 0 } });
+    expect(Array.isArray((JSON.parse(openai!.body) as { lessSafe: unknown }).lessSafe)).toBe(true);
   });
 
   it("a slot model the draft's source turns off is marked, the proposal replaces it and says 'Was X'; the same draft with the same source leaves the slots alone", async () => {

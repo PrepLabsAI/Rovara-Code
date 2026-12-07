@@ -840,7 +840,7 @@ function buildPolicyHookAccessor(
 
 /** The project's "test the tests" setting as the pattern prices read it (the same read the Start estimate makes); absent where the root has no code settings. */
 function pricedMutationCheckOf(codeSettings: BrokerCoreRootInputs["codeSettings"]): Parameters<typeof createCompanyModelChoices>[0]["mutationCheck"] {
-  return codeSettings === undefined ? undefined : async (companyId, project) => mutationCheckOf(await codeSettings.read(companyId as OrgId, project));
+  return codeSettings === undefined ? undefined : async (companyId, project) => mutationCheckOf(await codeSettings.read(companyId, project));
 }
 
 export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRoot {

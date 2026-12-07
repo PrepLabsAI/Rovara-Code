@@ -1,7 +1,7 @@
 // The model a task step runs on. Before a workflow step is handed to a worker, the install's model rule (`core/model-selection`) chooses its model; the choice is recorded on the operation in the same transaction that
 // claims the dispatch, so a repeat delivery sends the same model, the model proxy grants a token for exactly that route, a plan check and a review are told which model they checked, and a failure that says the model
 // cannot be used (not enabled for the account, not priced under a limit) teaches the next choice to leave it out.
-import { workflowAutoFixCounts, type InvocationModelRoute, type ModelFallback, type ModelIdentifier, type ModelPick, type ModelSelection, type StageId, type StepUpFacts, type ThinkingLevel } from "@agentx/contracts";
+import { workflowAutoFixCounts, type InvocationModelRoute, type ModelFallback, type ModelIdentifier, type ModelPick, type ModelSelection, type StageId, type StepUpFacts, type TaskModelChange, type ThinkingLevel } from "@agentx/contracts";
 import { riskTierOf } from "../decisions/risk-tier.js";
 import { reportedDiffRead } from "../build-step/changed-files.js";
 import { STAGE_OF_WORKFLOW_MODE, type ModelSelectionService, type StepChoice } from "../model-selection/service.js";
@@ -76,7 +76,6 @@ export function stepUpFactsFor(deps: Pick<TaskFlowDeps, "store" | "companyId" | 
   };
 }
 
-const taskChangeOf = (deps: Pick<TaskFlowDeps, "store" | "companyId">, operation: OperationRecord): Promise<TaskModelChange | undefined> => taskChangeOfWorkspace(deps, operation.workspaceId);
 
 /** What the operation records of the step's choice (the model, its route, why, and the pick record when somebody set the model). */
 function recordedChoice(stage: StageId, step: Extract<StepChoice, { ok: true }>["step"]): OperationModelChoice {
