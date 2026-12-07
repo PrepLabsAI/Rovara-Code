@@ -20,7 +20,8 @@ const ROW = orgSettingsKey(ORG, "MODEL_SELECTION_POLICY");
 
 /** The models the company's OpenAI key serves (what the gateway offers it), and the answer that says every one is served by a key of its own. */
 const offeredOnOwnKey = (names: readonly string[]) => ({
-  version: 1, models: names.map((model) => ({ model })),
+  // The gateway sends each model's list price to the broker, which the pick rule orders by.
+  version: 1, models: names.map((model, at) => ({ model, price: { inputUsdPerMillion: 1 + at, outputUsdPerMillion: 5 + at } })),
   reviewerAccess: { companyId: ORG, companyLimitUsd: 10, models: names.map((model) => ({ model, provider: "openai", ownKey: true })) },
 });
 
@@ -133,9 +134,9 @@ describe.each(COMPANIES)("an own-key company on OpenAI with %s", (_name, company
     await w.jobs();
     await w.choice.service(undefined).state();
     const after = await w.store.get(ROW);
-    // Only the choice's own short-lived validation may be added; the record itself is untouched.
-    const { agentModelValidation: _validation, ...rest } = after!;
-    void _validation;
+    // Only the choice's own short-lived validation and the facts the dispatcher reads beside it may be added; the record itself is untouched.
+    const { agentModelValidation: _validation, agentPickFacts: _facts, ...rest } = after!;
+    void _validation; void _facts;
     expect(rest).toEqual(stored);
     const [first, second] = await Promise.all([w.save(4), w.save(4, { ...DEFAULT_MODEL_RULES, rovaraAi: "never", minimumTier: "risky" })]);
     const outcomes = [first, second].map((result) => (result.ok ? "saved" : result.code));

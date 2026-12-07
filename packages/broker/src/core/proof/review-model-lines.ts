@@ -1,7 +1,7 @@
 // Trust fix A2: what a person reads about the model that reviewed the code, in the task's message and the pull request's Reviews section. The model is the one the review report records (the
 // worker names the model its reviewer sessions ran on); the note says so when review used the build's own model. A model name is a report's text, so each line passes through the caller's
 // inert helper before it is shown.
-import { redactText, reviewGateLine, reviewGateOfReport, type WorkflowSnapshot } from "@agentx/contracts";
+import { redactText, reviewAcceptLine, reviewAcceptOfReport, reviewGateLine, reviewGateOfReport, type WorkflowSnapshot } from "@agentx/contracts";
 
 /**
  * Whether the reviews of the workflow's current code ran on the build's own model. The broker keeps this on the task record beside the workflow (`reviewSameModel`, naming the code it is about), never in the
@@ -11,17 +11,8 @@ export function reviewSameModelOf(task: { reviewSameModel?: { candidateDigest: s
   return task.reviewSameModel !== undefined && (workflow.candidate === undefined || task.reviewSameModel.candidateDigest === workflow.candidate.digest);
 }
 
-/** The model the reviews of the workflow's current code ran on when none of another company than the build's was usable (`reviewNoOtherCompany` on the task record), else undefined. */
-export function reviewNoOtherCompanyOf(task: { reviewNoOtherCompany?: { candidateDigest: string; model: { provider: string; modelId: string } } | undefined }, workflow: Pick<WorkflowSnapshot, "candidate">): { provider: string; modelId: string } | undefined {
-  const flag = task.reviewNoOtherCompany;
-  return flag !== undefined && (workflow.candidate === undefined || flag.candidateDigest === workflow.candidate.digest) ? flag.model : undefined;
-}
-
 /** Said when the project (or the account) offered no model but the build's for the review. */
 export const REVIEW_SAME_MODEL_NOTE = "Review used the same model as Build. Enable another model for an independent review.";
-
-/** Said (owner decision 2026-11-02) when the reviews' default is another company's model than the build's and none was usable, so they ran on the build's own company. Fixed words; the model is a report's text, so the caller makes the line inert. */
-export const reviewNoOtherCompanyLine = (model: { provider: string; modelId: string }): string => `Review uses ${redactText(`${model.provider}/${model.modelId}`).replace(/\s+/gu, " ").trim().slice(0, 80)} (same company as the builder: no other company's model is available)`;
 
 const ROLE_WORD = { CRITIC: "code review", SECURITY: "security review" } as const;
 const MODEL_MAX = 80;
@@ -39,7 +30,7 @@ export function reviewModelLines(workflow: Pick<WorkflowSnapshot, "definitionVer
   const ordered = (["CRITIC", "SECURITY"] as const).flatMap((role) => current.filter((review) => review.role === role));
   const names = new Set(ordered.map(modelName));
   const line = names.size === 1 ? `Reviewed by ${[...names][0]!}` : `Reviewed by ${ordered.map((review) => `${ROLE_WORD[review.role]}: ${modelName(review)}`).join("; ")}`;
-  return [line, ...(sameModel ? [REVIEW_SAME_MODEL_NOTE] : []), ...reviewGateLines(workflow)];
+  return [line, ...(sameModel ? [REVIEW_SAME_MODEL_NOTE] : []), ...reviewGateLines(workflow), ...reviewAcceptLines(workflow)];
 }
 
 /**
@@ -55,3 +46,15 @@ export function reviewGateEntries(workflow: Pick<WorkflowSnapshot, "candidate" |
 }
 
 export const reviewGateLines = (workflow: Pick<WorkflowSnapshot, "candidate" | "reviews">): string[] => reviewGateEntries(workflow).map((entry) => entry.line);
+
+/**
+ * A model below Rovara's bar whose findings BLOCK under a company owner's live accept (the stamp the broker wrote when the review was recorded; the accept must still stand): one plain line for each such review of the
+ * current code, saying whose accept it is. Nothing otherwise. The same words everywhere; each line is for the caller to make inert.
+ */
+export function reviewAcceptLines(workflow: Pick<WorkflowSnapshot, "candidate" | "reviews">): string[] {
+  const current = (workflow.reviews ?? []).filter((review) => workflow.candidate === undefined || review.candidateDigest === workflow.candidate.digest);
+  return (["CRITIC", "SECURITY"] as const).flatMap((role) => current.filter((review) => review.role === role).flatMap((review) => {
+    const accepted = reviewAcceptOfReport(review);
+    return accepted === undefined ? [] : [redactText(reviewAcceptLine(accepted.job, { provider: review.provider, modelId: review.version }, accepted.accept)).replace(/\s+/gu, " ").trim().slice(0, 300)];
+  }));
+}

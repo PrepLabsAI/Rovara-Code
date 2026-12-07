@@ -14,6 +14,7 @@ import { SessionIdSchema } from "./agent-sessions.js";
 import { TestingViewSchema } from "./verification-result.js";
 import { EvidenceViewReadSchema } from "./evidence.js";
 import { PlanOneScreenSchema } from "./plan-one-screen.js";
+import { ModelPickSchema, PickJobSchema, TASK_MODEL_CHANGE_MODES } from "./model-pick.js";
 import { MergeTrackingItemSchema, MergeViewSchema, ProofTableViewSchema, VerificationReportSchema } from "./rovara-code.js";
 import { readsAsUnknown } from "./forward-reader-unknown.js";
 import { ErrorRefSchema } from "./live-interaction.js";
@@ -276,6 +277,14 @@ export const DeveloperTaskViewSchema = z.object({
    * (Trust fix A2's `reviewModelLines`), passed on word for word; absent before any review of the current code. Plain text that every reader escapes for its own markup.
    */
   reviewModelLines: z.array(z.string().min(1).max(300)).min(1).max(4).optional(),
+  /**
+   * What Rovara picked for each job of this task, and why (model system slice 4): one record for each job, the newest, with the one rule code. `modelLines` are the same facts as plain lines ("Code review: Claude Opus 5.5
+   * (strongest rated checker, because this change touches a sensitive path)"), the words every surface shows. `modelChange` is a person's change for this task, when one is set. All additive: a reader older than the
+   * pick rule reads the task without them.
+   */
+  modelPicks: z.array(ModelPickSchema).max(8).optional().catch(undefined),
+  modelLines: z.array(z.string().min(1).max(300)).max(8).optional().catch(undefined),
+  modelChange: z.object({ mode: z.enum(TASK_MODEL_CHANGE_MODES), job: PickJobSchema.optional(), model: z.object({ provider: z.string().min(1).max(64), modelId: z.string().min(1).max(200) }).strict().optional(), by: z.string().min(1).max(200), at: z.string().datetime() }).strict().optional().catch(undefined),
   /**
    * SH34 (version 2 only, only while the install switch `cr` is on): the second review by another AI company, for the code now on the task. `lines` are plain text (an answer's findings, or "Second review did not run: <reason>");
    * `needsAcknowledgement` is true for an `on` review that did not run until the task owner acknowledges it, and `acknowledged` says they have. Absent when there is nothing to show (shadow that did not run is silent).

@@ -33,7 +33,7 @@ describe("the plain lines", () => {
     expect(lines[7]).toBe("Checking steps nobody set use this install's model.");
     expect(lines[8]).toContain("a model with no price can be used");
     expect(modelSelectionLines({ ...state, reviewDefault: "different-company", runLimit: { enforced: true } }).slice(-2)).toEqual([
-      "Checking steps nobody set use the strongest model of a different AI company than the step they check.", "A run limit is held, so a model with no price is not used.",
+      "Rovara picks the model for each step nobody set, by how risky the change is: lower cost where a model is rated for the job, the strongest checker where the change is risky.", "A run limit is held, so a model with no price is not used.",
     ]);
   });
 

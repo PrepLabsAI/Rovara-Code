@@ -65,6 +65,8 @@ import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActio
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
 import type { StandingOptions, TaskStanding } from "../core/task-view/index.js";
 import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
+import { setTaskModelChange } from "../core/task-flow/model-change.js";
+import { modelMembersOf } from "../core/task-flow/model-picks.js";
 import { SECURITY_ACCEPT_ON_THE_PAGE } from "../core/task-flow/security-accept.js";
 import { routeDecisionCards, type DecisionCaller, type DecisionRouteDependencies } from "../core/decisions/routes.js";
 import type { SessionMembers } from "../core/sessions/access.js";
@@ -151,6 +153,10 @@ const TASK_PAGE_FINDINGS = /^\/v1\/app\/tasks\/([0-9a-f-]{36})\/review-findings$
 const TASK_CANCEL = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})\/cancel$/u;
 /** A message to Rovara while it builds (`{ requestId, kind?: "steer", text }` in, `{ message }` out): the task's owner by the company's owner rule, read at Rovara's next step. The same save and delivery Slack and Linear use. */
 const TASK_MESSAGES = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})\/messages$/u;
+/** A person's change to the models for one task (`{ mode: "stronger_checks" | "lower_cost" | "one_job", job?, model? }`, or `{ clear: true }`, in; `{ task }` out): the task's owner or a company admin; read only by the pick rule. */
+const TASK_MODEL_CHANGE = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})\/model-change$/u;
+/** Whether a path is the person's change of the models for one task (the core's route only: the old task router has none). */
+export const isTaskModelChangePath = (path: string): boolean => TASK_MODEL_CHANGE.test(path);
 const TASK_START = "/v1/dev/tasks";
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const DECISIONS = /^\/v1\/app\/decisions(?:\/|$)/u;
@@ -359,7 +365,7 @@ function tokenIdOf(raw: string): string {
 }
 
 const GET_ONLY_PATHS: readonly RegExp[] = [TASK_READ, TASK_EVIDENCE, PLAYBOOK, TEST_ENVIRONMENT, SAVED_ENV_IMAGE];
-const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_CANCEL, TASK_PAGE_FINDINGS, TASK_MESSAGES];
+const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_CANCEL, TASK_PAGE_FINDINGS, TASK_MESSAGES, TASK_MODEL_CHANGE];
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
@@ -590,7 +596,7 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
       const base = await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue));
       return withDecidedByYou(coOwner ? { ...base, money: await timed(timer, "money", () => moneyOf(target, record)) } : base, target, record, caller, membership);
     })();
-  return { ...shown, ...standing, ...messages, ...viewer };
+  return { ...shown, ...standing, ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
 }
 
 /** Whether the task carries a PR-feedback round the card can show: a review in flight or kept in history, or a fix that came from feedback. */
@@ -797,7 +803,7 @@ async function resolveCallerMembership(
 
 function isScriptTokenHiddenTaskRoute(path: string, method: string): boolean {
   return TASK_ANSWERS.test(path) || feedbackOrParity(path, method) || TASK_ACTION.test(path)
-    || TASK_CANCEL.test(path) || TASK_MESSAGES.test(path) || TASK_PAGE_FINDINGS.test(path) || isHostedMergePath(path, method)
+    || TASK_CANCEL.test(path) || TASK_MESSAGES.test(path) || TASK_MODEL_CHANGE.test(path) || TASK_PAGE_FINDINGS.test(path) || isHostedMergePath(path, method)
     || taskEvidenceFileRoute(path, method) !== undefined || coreTaskRuleOf(path, method) !== undefined;
 }
 
@@ -901,6 +907,13 @@ async function handleTaskCancel(ctx: RouteContext, taskId: string): Promise<Brok
   return json(200, { task: await taskViewFor(ctx.target, stopped.task, ctx.caller, ctx.membership) });
 }
 
+async function handleTaskModelChange(ctx: RouteContext, taskId: string): Promise<BrokerResponse | undefined> {
+  // Served only with the company's owner rule, like the stop (the standing it uses): without it the engine boundary answers as it does for the other task moves.
+  if (ctx.target.runtime.flow.deps.access.ownerActing === undefined) return undefined;
+  const changed = await setTaskModelChange(ctx.target.runtime.flow.deps, { ...ctx.taskCaller, companyRole: ctx.membership.role }, taskId, jsonBodyOf(ctx.request));
+  return json(200, { task: await taskViewFor(ctx.target, changed, ctx.caller, ctx.membership) });
+}
+
 async function handleTaskAction(ctx: RouteContext, taskId: string, actionName: string): Promise<BrokerResponse | undefined> {
   // Not wired here: the caller of these routes (the engine boundary) tells a person who may read the task that it is not on the core yet, and anyone else that there is no such task.
   if (ctx.target.actions === undefined) return undefined;
@@ -1000,6 +1013,8 @@ async function handleTaskMessage(ctx: RouteContext, taskId: string): Promise<Bro
 async function handleTaskControlRoute(ctx: RouteContext): Promise<RouteOutcome> {
   const cancel = TASK_CANCEL.exec(ctx.path);
   if (cancel !== null) return await handleTaskCancel(ctx, cancel[1]!);
+  const modelChange = TASK_MODEL_CHANGE.exec(ctx.path);
+  if (modelChange !== null) return await handleTaskModelChange(ctx, modelChange[1]!);
   const action = TASK_ACTION.exec(ctx.path);
   if (action !== null) return await handleTaskAction(ctx, action[1]!, action[2]!);
   const rule = coreTaskRuleOf(ctx.path, ctx.request.method);

@@ -66,7 +66,7 @@ function installReviewer(w: JourneyWorld): Reviewer {
     }
     // The gateway also answers the company's rules (none) and offered models: a task cannot start on this install without those reads.
     if (url.pathname === "/v1/service/company-instructions") return Response.json({ company: (JSON.parse(init?.body as string) as { company: string }).company, version: "1", rules: [] });
-    if (url.pathname === `/v1/service/companies/${JOURNEY_COMPANY}/offered-models`) return Response.json({ version: 1, models: [{ model: AGENT_MODEL }] });
+    if (url.pathname === `/v1/service/companies/${JOURNEY_COMPANY}/offered-models`) return Response.json({ version: 1, models: [{ model: AGENT_MODEL, price: { inputUsdPerMillion: 3, outputUsdPerMillion: 15 } }] });
     if (url.pathname !== "/v1/messages") { reviewer.other.push(url.pathname); return new Response("{}", { status: 404 }); }
     const token = new Headers(init?.headers).get("x-api-key") ?? "";
     const claims = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString() || "{}") as { stp?: string; pay?: { kind?: string }; mdl?: string[]; reviewer?: { kind?: string; ceilingUsd?: number } };

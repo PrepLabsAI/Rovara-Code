@@ -1,5 +1,5 @@
 import type { CloseAcceptance } from "./close-acceptance-record.js";
-import type { MachineReason, MachineUse, PreviewV2, WorkOrigin, RunStartQuote, WorkflowSnapshot } from "@agentx/contracts";
+import type { MachineReason, MachineUse, PreviewV2, WorkOrigin, RunStartQuote, TaskModelChange, WorkflowSnapshot } from "@agentx/contracts";
 // Lane L6a, task flow core: the records the flow keeps in the document store, and the plain-JSON conversion that goes with them.
 import type {
   DesignReviewBinding,
@@ -44,6 +44,11 @@ export interface EnvironmentRunDescriptor {
 export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   /** Server-written on new tasks; absent on records made before task-token support. */
   origin?: WorkOrigin;
+  /**
+   * A person's change to the models for THIS task (stronger checks, lower cost, or one model for one job), written by the change route and read only by the pick rule. A sibling attribute, never inside the workflow:
+   * the workflow's records are strict, and the worker is never sent it, so no worker feature is needed.
+   */
+  modelChange?: TaskModelChange;
   /** The immutable accepted close; closedAt is written only when its effects finish. */
   closeOperationId?: string;
   startComparison?: PreviewV2 & { selectedPath: "QUICK" | "FULL" };

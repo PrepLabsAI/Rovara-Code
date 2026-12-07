@@ -13,9 +13,10 @@ import {
   WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, WorkflowSnapshotSchema, WORKFLOW_MISSING_COMMITTED_SOURCE_EXPORT_REASON,
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
-  REVIEW_GATE_MARKER, ungatedBlockingFindings, change, reviewFindingBlocks, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
+  REVIEW_GATE_MARKER, acceptStampFor, ungatedBlockingFindings, change, reviewFindingBlocks, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
   flakyHoldFactOf, branchConflictStopMessage, type WorkflowTestChanges,
 } from "@agentx/contracts";
+import { syncCompanyAccepts } from "../model-selection/company-accepts.js";
 import { testStrengthFact } from "./mutation-check.js";
 import { failedChecksStop, noteConflictFixFailed } from "../branch-sync/conflict-progress.js";
 import { codeHostForRecord } from "../../plugins/routing.js";
@@ -433,12 +434,18 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
     if (workflow.candidate?.digest !== candidate.digest) throw new Error("review result is stale, incomplete, or came from another operation");
     // What the workflow keeps of a report: neither the same-model flag (the broker's own record of the dispatch, never the worker's say) nor the model-failure sentence. The workflow's review
     // record is strict, so a key a build that does not know it would fail after a rollback.
+    // The company owner's accepts are read fresh from the company's record now (a failed read leaves the book as it was), so a review is stamped only with an accept that is live at this moment.
+    await syncCompanyAccepts(deps.store, deps.companyId);
     const reportsAsGiven = reviews.map((review) => {
-      const { sameModelAsBuild: _reported, modelFailure: _failure, gate: _reportedGate, reviewGate: _reportedMarker, ...report } = recordOf(review);
-      void _reported; void _failure; void _reportedGate; void _reportedMarker;
+      const { sameModelAsBuild: _reported, modelFailure: _failure, gate: _reportedGate, reviewGate: _reportedMarker, reviewAccept: _reportedAccept, ...report } = recordOf(review);
+      void _reported; void _failure; void _reportedGate; void _reportedMarker; void _reportedAccept;
       // No silent weak gate: this broker marks every report it records as made under the gate (`REVIEW_GATE_MARKER`); whether its findings are notes is then read from the model the report records (`reviewGateOfReport`).
       // A report recorded before this build has no marker and keeps its original blocking meaning. A worker's own `gate` or marker is dropped: only the broker writes it.
-      return { ...report, reviewGate: REVIEW_GATE_MARKER };
+      // A company owner's live accept of the report's model for its job is stamped here (only the broker writes it): the gate then lets the model's findings block while the accept stands (`reviewGateOfReport`).
+      const role = report["role"], provider = report["provider"], version = report["version"];
+      const stamp = (role === "CRITIC" || role === "SECURITY") && typeof provider === "string" && typeof version === "string"
+        ? acceptStampFor(deps.companyId, { provider, modelId: version }, role === "SECURITY" ? "security_review" : "code_review") : undefined;
+      return { ...report, reviewGate: REVIEW_GATE_MARKER, ...(stamp === undefined ? {} : { reviewAccept: stamp }) };
     });
     // Plan-checked test changes: when the code review was asked about test changes the plan did not name, its answers are read and its findings set right here (a no, or no answer, is a blocking finding).
     const answered = applyTestChangeAnswers(workflow, candidate.digest, reportsAsGiven);

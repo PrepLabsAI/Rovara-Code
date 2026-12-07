@@ -215,6 +215,15 @@ describe("the status field is on the wire, with the rest of the facts, additivel
     const bare = (without.body as { models: Array<Record<string, unknown>> }).models;
     for (const entry of bare) for (const key of ["maker", "strengthOrder", "ratings", "lifecycle", "status"]) expect(entry[key], `${String(entry["model"])} ${key}`).toBeUndefined();
   });
+  // The pick rule orders models by what a job costs, so a reader that asks for the facts is sent the price even where the list's own price switch (GATEWAY_OFFERED_PRICES) is off; a reader that does not ask is not (an older broker or web reads exactly what it always did).
+  it("the price rides on the answer to a reader that asked for the facts, and to every reader only where the price switch is on", async () => {
+    const priceOf = async () => ({ inputUsdPerMillion: 1, outputUsdPerMillion: 5 });
+    const priced = (result: Awaited<ReturnType<typeof answer>>) => (result.body as { models: Array<{ price?: unknown }> }).models.filter((entry) => entry.price !== undefined).length;
+    expect(priced(await answer({ priceOf, pricesOnlyToFactsReaders: true }, true))).toBeGreaterThan(5);
+    expect(priced(await answer({ priceOf, pricesOnlyToFactsReaders: true }, false))).toBe(0);
+    expect(priced(await answer({ priceOf }, false))).toBeGreaterThan(5);
+    expect(priced(await answer({}, true))).toBe(0);
+  });
   // Mixed versions: the gateway deploys before the broker (beta) and apart from prod Code. The offered entry has always been `.strict()`, so a broker older than the facts refuses a list
   // that carries them (and a refused list makes no model servable). This is the entry as every broker before slice 1 parses it (mainline 40d7d07b7); prod Code (f484578d8) is stricter still.
   const OlderBrokerEntry = z.object({

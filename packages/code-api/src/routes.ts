@@ -182,6 +182,7 @@ export const ROUTES: readonly Route[] = [
   // Tasks: act on a task the person may act on.
   { method: "POST", path: "/v1/dev/tasks/{taskId}/continue", requires: "tasks:act" },
   { method: "POST", path: "/v1/dev/tasks/{taskId}/cancel", requires: "tasks:act" },
+  { method: "POST", path: "/v1/dev/tasks/{taskId}/model-change", requires: "tasks:act" },
   { method: "POST", path: "/v1/dev/tasks/{taskId}/close", requires: "tasks:act" },
   { method: "GET", path: "/v1/dev/tasks/{taskId}/close", requires: "tasks:read" },
   // CORE-PARITY: manual publication, workflow review and share below are mounted by core-host/dev-routes.

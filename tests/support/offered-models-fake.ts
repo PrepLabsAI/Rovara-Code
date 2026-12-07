@@ -1,6 +1,6 @@
 // A fake of the model gateway's offered-models answer (contract: OfferedAgentModels). The list is Cloud's gateway as of 2026-11-16 (Rovara's AI on): the Claude engine names, then
 // ROVARA_AI_US_CONVERSE_MODELS, each named by the exact id that is called. A test changes a company's list with `set`, makes it fail with `fail`, or answers something that is not the contract with `answer`.
-import type { OrgId } from "@agentx/contracts";
+import { agentModelIdentity, type OrgId } from "@agentx/contracts";
 import type { OfferedModelsReader } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 
 export const GATEWAY_CLAUDE_MODELS = ["claude-haiku-4-5", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"] as const;
@@ -10,7 +10,12 @@ export const GATEWAY_CONVERSE_MODELS = [
 ] as const;
 export const GATEWAY_OFFERED_MODELS: readonly string[] = [...GATEWAY_CLAUDE_MODELS, ...GATEWAY_CONVERSE_MODELS];
 
-export const offeredAnswer = (names: readonly string[]) => ({ version: 1, models: names.map((model) => ({ model })) });
+/** The gateway sends each model's list price to a reader that asks for the facts (the pick rule orders models by what a job costs), so the fake does too: a made-up price, higher for a later name. */
+export const offeredAnswer = (names: readonly string[], companyId?: OrgId) => ({
+  version: 1, models: names.map((model, at) => ({ model, price: { inputUsdPerMillion: 1 + at, outputUsdPerMillion: 5 + at } })),
+  // The gateway also says who serves the models (attestation of the company's connections): here Rovara's AI serves them all, so a company that has not said otherwise is not "only our own keys".
+  ...(companyId === undefined || !/^org_[0-9a-z]{20}$/u.test(companyId) ? {} : { reviewerAccess: { companyId, companyLimitUsd: 100, models: names.slice(0, 1).map((model) => ({ model, provider: agentModelIdentity(model).provider, ...(agentModelIdentity(model).provider === "openai" ? { ownKey: true as const } : {}) })) } }),
+});
 
 export interface FakeOfferedModels extends OfferedModelsReader {
   /** The companies asked, in order. */
@@ -41,7 +46,7 @@ export function createFakeOfferedModels(): FakeOfferedModels {
       if (hanging) return new Promise(() => undefined);
       if (failing) throw new Error("connect ECONNREFUSED gateway.internal.example:443");
       if (fixed !== undefined) return fixed.value;
-      return offeredAnswer(lists.get(companyId) ?? GATEWAY_OFFERED_MODELS);
+      return offeredAnswer(lists.get(companyId) ?? GATEWAY_OFFERED_MODELS, companyId);
     },
   };
 }

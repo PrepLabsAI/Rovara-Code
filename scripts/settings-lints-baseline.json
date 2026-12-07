@@ -110,7 +110,6 @@
     "packages/broker/src/chatgpt/task-model.ts": 7,
     "packages/broker/src/core-host/company-learning-source.ts": 4,
     "packages/broker/src/core-host/unoffered-step-models.ts": 1,
-    "packages/broker/src/core/model-selection/review-default-pool.ts": 1,
     "packages/broker/src/core/second-review/model-ranking.ts": 1,
     "packages/broker/src/core/second-review/plan.ts": 1,
     "packages/broker/src/lessons/gateway-learning-wire.ts": 1,

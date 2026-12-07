@@ -17,6 +17,7 @@ import {
 import { createModelSelection, type ModelSelectionSeams, type ModelSelectionService } from "../core/model-selection/service.js";
 import { modelSelectionPolicyKey, policyViewRow, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { GATE_RATINGS } from "../core/model-selection/ratings.js";
+import { pickFactsOf, type OfferedListForPick } from "../core/model-selection/pick-facts.js";
 import { noLongerOfferedNote, pinsWithoutUnofferedModels, tellOnce, type DroppedStepModel } from "./unoffered-step-models.js";
 
 /** Reads the models the gateway offers ONE company's agents, as the contract's `OfferedAgentModels` (a wrong shape is refused here, never trusted). */
@@ -48,14 +49,17 @@ export interface OfferedModelsView {
   list(): Promise<readonly OfferedAgentModel[]>;
   /** Whether the same list says the company is on its own key (`onOwnKeyOf`). Throws as `list` does. Absent: not known. */
   onOwnKey?(): Promise<boolean | "unknown">;
+  /** The list with what it says about who serves each model (the pick rule's facts are built from it). Throws as `list` does. */
+  pickList?(): Promise<OfferedListForPick>;
 }
 
 /** One company's list, read through the reader once per TTL, bounded in time, checked against the contract, and never reused after a failure. */
 export function createOfferedModelsView(input: { reader: OfferedModelsReader; companyId: OrgId; now: () => number; ttlMs?: number; timeoutMs?: number }): OfferedModelsView {
-  let held: { at: number; models: readonly OfferedAgentModel[]; ownKey: boolean | "unknown" } | undefined;
+  let held: { at: number; models: readonly OfferedAgentModel[]; ownKey: boolean | "unknown"; reviewerAccess: OfferedListForPick["reviewerAccess"] } | undefined;
   const ttl = input.ttlMs ?? OFFERED_MODELS_TTL_MS;
   const view: OfferedModelsView = {
     async onOwnKey() { await view.list(); return held?.ownKey ?? "unknown"; },
+    async pickList() { const models = await view.list(); return { models, reviewerAccess: held?.reviewerAccess }; },
     async list() {
       const now = input.now();
       if (held !== undefined && now >= held.at && now - held.at < ttl) return held.models;
@@ -69,7 +73,7 @@ export function createOfferedModelsView(input: { reader: OfferedModelsReader; co
         const parsed = OfferedAgentModelsSchema.safeParse(answer);
         if (!parsed.success) throw new Error("shape");
         // Every offered model has a name people read: the gateway's own (Code API 1.31), else Code's reading of the id (a gateway older than 1.31 sends none).
-        held = { at: now, ownKey: onOwnKeyOf(parsed.data), models: Object.freeze(parsed.data.models.map((entry) => Object.freeze({ ...entry, displayName: modelDisplayName(entry.model, entry.displayName) }))) };
+        held = { at: now, ownKey: onOwnKeyOf(parsed.data), reviewerAccess: parsed.data.reviewerAccess, models: Object.freeze(parsed.data.models.map((entry) => Object.freeze({ ...entry, displayName: modelDisplayName(entry.model, entry.displayName) }))) };
         return held.models;
       } catch { throw new OfferedModelsUnavailable(); }
       finally { if (timer !== undefined) clearTimeout(timer); }
@@ -99,6 +103,8 @@ export function gatewayModelSelectionSeams(input: { offered: OfferedModelsView; 
     async route(model) { try { const name = await onList(model); return name === undefined ? undefined : gatewayRouteOf(name, (await input.offered.list()).find(entry => entry.model === name)); } catch { return undefined; } },
     // Always answered on the hosted core (Rovara's AI exists here): a view that cannot say is "not known", which the migration reads as own key, never as a yes to Rovara's AI.
     async onOwnKey() { return input.offered.onOwnKey === undefined ? "unknown" : input.offered.onOwnKey(); },
+    // The pick rule's facts: absent where the view cannot say who serves each model.
+    ...(input.offered.pickList === undefined ? {} : { async pickFacts() { return pickFactsOf(await input.offered.pickList!()); } }),
   };
 }
 
@@ -211,7 +217,7 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
   });
   let publishing: Promise<void> | undefined;
   const publish = (): Promise<void> => {
-    publishing ??= (async () => publishAgentModelChoice({ store: inputs.store, companyId: inputs.companyId, offered: { version: 1, models: await view.list() }, defaultModel: await inputs.defaultModel(), now: inputs.now }))().finally(() => { publishing = undefined; });
+    publishing ??= (async () => publishAgentModelChoice({ store: inputs.store, companyId: inputs.companyId, offered: { version: 1, models: await view.list() }, defaultModel: await inputs.defaultModel(), now: inputs.now, facts: await seams.pickFacts?.() }))().finally(() => { publishing = undefined; });
     return publishing;
   };
   const service = (audit?: AuditSink): ModelSelectionService => {
