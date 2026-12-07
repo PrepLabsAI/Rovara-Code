@@ -77,17 +77,17 @@ describe("the model a step is handed to a worker with", () => {
     await put(operation({ workflowMode: "PLAN", modelChoice: { ...choice(GPT), stage: "plan" } }));
     // No try since the latest plan: the denied model is still passed, and it is not the last try.
     await chooseStepModel(w.deps, operation({ workflowMode: "PLAN_CRITIQUE" }));
-    expect(w.choose).toHaveBeenLastCalledWith({ stage: "plan_check", reference: GPT, denied: [m("anthropic", "old")], lastAttempt: false });
+    expect(w.choose).toHaveBeenLastCalledWith({ stage: "plan_check", reference: GPT, denied: [m("anthropic", "old")] });
     // A failure for another reason, a design-review round and a check that succeeded are not refused tries.
     await put(operation({ workflowMode: "PLAN_CRITIQUE", status: "FAILED", error: "the model did not answer", modelChoice: choice(m("x", "timeout")) } as never));
     await put(operation({ workflowMode: "PLAN_CRITIQUE", status: "FAILED", error: refused, designReview: {} as never, modelChoice: choice(m("x", "round")) } as never));
     for (let at = 1; at <= 4; at += 1) await put(operation({ workflowMode: "PLAN_CRITIQUE", status: "FAILED", error: refused, modelChoice: choice(m("anthropic", `m${String(at)}`)) } as never));
     await chooseStepModel(w.deps, operation({ workflowMode: "PLAN_CRITIQUE" }));
-    expect(w.choose).toHaveBeenLastCalledWith({ stage: "plan_check", reference: GPT, denied: [m("anthropic", "old"), ...[1, 2, 3, 4].map((at) => m("anthropic", `m${String(at)}`))], lastAttempt: false });
-    // The fifth refused try since the plan: the next is the last.
+    expect(w.choose).toHaveBeenLastCalledWith({ stage: "plan_check", reference: GPT, denied: [m("anthropic", "old"), ...[1, 2, 3, 4].map((at) => m("anthropic", `m${String(at)}`))] });
+    // The fifth refused try since the plan: the next still asks the same way (there is no "last try" default any more).
     await put(operation({ workflowMode: "PLAN_CRITIQUE", status: "FAILED", error: refused } as never));
     await chooseStepModel(w.deps, operation({ workflowMode: "PLAN_CRITIQUE" }));
-    expect(w.choose).toHaveBeenLastCalledWith(expect.objectContaining({ lastAttempt: true }));
+    expect(w.choose.mock.lastCall?.[0]).not.toHaveProperty("lastAttempt");
     // The sixth: nothing is chosen, and the words are never a model failure's (so the check closes instead of trying again).
     await put(operation({ workflowMode: "PLAN_CRITIQUE", status: "FAILED", error: refused } as never));
     const calls = w.choose.mock.calls.length;

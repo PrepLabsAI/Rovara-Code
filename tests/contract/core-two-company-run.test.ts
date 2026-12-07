@@ -29,6 +29,7 @@ import { createAdminBroker } from "../support/admin-broker.js";
 import { createFakeOfferedModels } from "../support/offered-models-fake.js";
 import type { OfferedModelsReader } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { runPriceFor } from "../support/hosted-run-price.js";
+import { rateQuoteBody } from "../support/hosted-rate-quote.js";
 import { seedSavedSetup } from "../support/saved-setup.js";
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -54,6 +55,8 @@ async function world(options: { noSigner?: boolean; offeredModels?: OfferedModel
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     const companyId = [A, B].find(id => url.pathname === `/v1/service/companies/${id}/rate-quote`);
     const model = url.searchParams.get("model");
+    // The rate quote the spending check before each call reads: a price for the models of this world (an unknown bound stops the run as unknown spend).
+    if (url.origin === gateway && companyId !== undefined && url.searchParams.get("runPrice") !== "1" && (model === MODEL || model === "zai.glm-5" || model === "gpt-5")) return Response.json(rateQuoteBody(model, w.clock.now));
     if (url.origin !== gateway || companyId === undefined || url.searchParams.get("runPrice") !== "1"
       || (model !== MODEL && model !== "zai.glm-5" && model !== "gpt-5")) return Response.json({}, { status: 404 });
     if (options.priceState === "unavailable") throw new Error("gateway transport unavailable");
