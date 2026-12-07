@@ -352,6 +352,8 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/dev/company/model-policy", requires: "full" },
   { method: "GET", path: "/v1/dev/company/model-policy/preview", requires: "full" },
   { method: "PUT", path: "/v1/dev/company/model-policy", requires: "full" },
+  // Model system slice 6 (MODEL-SYSTEM-FINAL-DESIGN 4.3): "Test this model" on the company's own key: a live owner or admin previews the cost, then confirms it once (aws/company-test-model-routes.ts). Full access only; carries only `requires`.
+  { method: "POST", path: "/v1/dev/company/test-model", requires: "full" },
   // DEC 254zzz63: the company's own lessons learning model (read: any member; change: live owner/admin, a Claude model the gateway offers the company now).
   { method: "GET", path: "/v1/dev/company/learning-model", requires: "full" },
   { method: "PUT", path: "/v1/dev/company/learning-model", requires: "full" },

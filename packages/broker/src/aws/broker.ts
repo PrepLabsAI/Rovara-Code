@@ -68,6 +68,7 @@ import { companyReadsFromEnvironment, policyHookInstallFromEnvironment } from ".
 import { developerTokenVerifier } from "../developer/verify-token.js";
 import { brokerCoreWorkerMachines } from "./worker-machines/broker-core.js";
 import { adminOfferedModelsFromEnvironment } from "../core-host/offered-models-http.js";
+import { companyModelGatewaysFromEnvironment } from "../core-host/test-model-http.js";
 import { companyRenameThroughLambda } from "./company-details-routes.js"; import { companyPreapprovalListThroughLambda } from "./company-preapproval-list.js"; import { installEngineModel } from "../core-host/company-engine-model.js"; import { installLearningModel } from "../core-host/company-learning-model.js";
 import { createHostedLessonsPeople } from "./hosted-lessons-people.js"; import { hostedLessonsSlack } from "./hosted-slack-thread.js";
 import { hostedLessonsLearning } from "../core-host/hosted-learning.js";
@@ -7186,8 +7187,11 @@ const linear = linearCompanyWiring({ env: process.env, documentClient, tableName
   deliverPrompt: async (companyId, input) => await builtCoreRoot?.intake?.deliverPrompt(companyId, input),
   // R1 + L1 6.2b: a delivery before the root is built is answered 503 so Linear tries again; once it is built, a company with no intake is a quiet skip.
   rootBuilt: () => builtCoreRoot !== undefined });
-// Guided onboarding PR 14 (DEC 254n item 1): the company engine model route's read of the gateway's live list for one company; set only where the gateway's origin is.
-const companyEngineModelOffered = adminOfferedModelsFromEnvironment(process.env, () => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration)));
+// Guided onboarding PR 14 (DEC 254n item 1): the company engine model route's read of the gateway's live list for one company, and (model system slice 6) "Test this model", the broker being the gateway
+// test route's only caller (it signs that route's token); both set only where the gateway's origin is.
+const companyModelGateways = companyModelGatewaysFromEnvironment(process.env, () => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration)));
+const companyEngineModelOffered = companyModelGateways.offered;
+const companyTestModelGateway = companyModelGateways.testModel;
 /** Set only in named environments with developer sign-in (infra/lib/developer-signin.ts). */
 function developerConfiguration(inviteTaskPerson?: DeveloperApiConfiguration["inviteTaskPerson"]): DeveloperApiConfiguration | undefined {
   return createDeveloperApiConfiguration(process.env, (issuer, functionName) => ({
@@ -7223,6 +7227,7 @@ function developerConfiguration(inviteTaskPerson?: DeveloperApiConfiguration["in
       ...(linear?.link === undefined ? {} : { linearLink: linear.link }),
       // Guided onboarding PR 14: the company engine model route, only where the model gateway is configured (its live list is the authority).
       ...(companyEngineModelOffered === undefined ? {} : { companyEngineModel: { offered: companyEngineModelOffered, installModel: () => installEngineModel(process.env), log: brokerLogLine }, companyLearningModel: { offered: companyEngineModelOffered, installModel: () => installLearningModel(process.env), log: brokerLogLine } }),
+      ...(companyTestModelGateway === undefined ? {} : { companyTestModel: { gateway: companyTestModelGateway, log: brokerLogLine } }),
       // L4-EGR: Rovara's outbound addresses (the stack parameter NatEgressAddresses); an empty or absent value reads as an empty list.
       companyEgress: { addresses: () => process.env[EGRESS_ADDRESSES_VARIABLE] },
       // Slack account linking in the app (slack-person-link-routes.ts): the company's own bot token and link store; the web app's origin (WEB_APP_ORIGIN) for the notices and the old pages' redirects.
@@ -7433,6 +7438,8 @@ function buildBrokerHandler(callbackSigningKey: string) {
       settings: companyCodeSettingsReader({ documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME") }, companyId), taskPeople: { documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME") }, ...(wiring.humanEdit === undefined ? {} : { humanEdit: wiring.humanEdit }), ...(wiring.threadMoments === true ? { threadMoments: true } : {}), ...(wiring.ticketMoments === true ? { ticketMoments: true } : {}), ...(wiring.threadRefresh === undefined ? {} : { threadRefresh: wiring.threadRefresh }),
       // The email seams travel with the upkeep notice's (#959); L4-AK1H: a queued admin notice (unusual team knowledge reading) is told only to someone who is an admin now (the core root answers once built; before that: no one).
       notification: { ...(wiring.notification ?? {}), ...(wiring.upkeep === undefined ? {} : { upkeep: wiring.upkeep }), adminNotice: async (orgId, developerId) => (await builtCoreRoot?.adminNotice?.(orgId, developerId)) === true },
+      // Model retirement notices (the provider's own dates from the gateway's offered answer, told to the company's admins 30 days, 7 days and on the day).
+      ...(companyEngineModelOffered === undefined ? {} : { modelRetirement: { offered: companyEngineModelOffered, admins: async (companyId: OrgId) => (await builtCoreRoot?.adminsOf?.(companyId)) ?? [] } }),
     }),
     // L4-LPPL: who approves, who is on a project's roster and who a lesson may name, from the install's own live member and grant records (aws/hosted-lessons-people.ts). Without the sign-in table
     // (no company layer) nothing is given, so lessons stay unbuilt and are reported (core_engine.lessons_not_wired), never built over no people.

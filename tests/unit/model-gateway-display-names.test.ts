@@ -63,7 +63,7 @@ describe("the catalog record keeps the name", () => {
 describe("the offered name of a model", () => {
   const snapshot = (source: "rovara" | "anthropic", displayName: string, name: string): CatalogSnapshot => ({ version: 1, source, savedAt: 1, models: [{ name, id: name, version: name, displayName, origin: "discovered", discoveredAt: 1, seenAt: 1 }] });
   const live = (...snapshots: CatalogSnapshot[]) => new CatalogLive({
-    catalog: { rovara: { load: async () => snapshots.find((s) => s.source === "rovara") }, openai: { load: async () => undefined }, anthropic: { load: async () => snapshots.find((s) => s.source === "anthropic") } },
+    catalog: { rovara: { load: async () => snapshots.find((s) => s.source === "rovara") }, openai: { load: async () => undefined }, anthropic: { load: async () => snapshots.find((s) => s.source === "anthropic") }, openrouter: { load: async () => undefined } },
     overlay: { overlay: async () => ({ version: 0, entries: {} }) },
   });
   it("is the catalog's stored name, OpenRouter's own name for its models, else the prettified id", async () => {

@@ -6,7 +6,7 @@ beforeAll(denyNetwork);
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
-import { DynamoOpenRouterCatalogStore, OpenRouterCatalogSource, catalogFromModels, refreshOpenRouterCatalog, validCatalog, type OpenRouterCatalogSnapshot } from "../../packages/model-gateway/src/openrouter-catalog.js";
+import { DynamoOpenRouterCatalogStore, OPENROUTER_MAX_BYTES, OpenRouterCatalogSource, catalogFromModels, refreshOpenRouterCatalog, validCatalog, type OpenRouterCatalogSnapshot } from "../../packages/model-gateway/src/openrouter-catalog.js";
 import { DynamoPriceSnapshotStore } from "../../packages/model-gateway/src/dynamo-prices.js";
 import { fetchOpenRouterCatalog, fetchTransport, OPENROUTER_MODELS_URL } from "../../packages/model-gateway/src/price-sources.js";
 import { GATEWAY_LOG_EVENTS } from "../../packages/model-gateway/src/deploy.js";
@@ -213,6 +213,66 @@ describe("the fetch", () => {
     for (const answer of [() => new Response("oops", { status: 503 }), () => new Response("<html>", { status: 200 }), () => new Response(JSON.stringify({ data: "no" }), { status: 200 }), () => new Response(Buffer.alloc(2_000, 32), { status: 200 })]) {
       const small = await fetchOpenRouterCatalog(fetchTransport(fetchOf(answer)), { now: NOW, maxBytes: 1_000 });
       expect(small.ok).toBe(false);
+    }
+  });
+
+  // OpenRouter's public list is untrusted input: a size cap, a time limit, and every row checked on its own (a malformed row is dropped, never a reason to trust the rest less or more).
+  it("caps the answer at a few MB: the real list fits with room to spare, an oversized answer is refused whole (the last good list keeps serving)", async () => {
+    expect(OPENROUTER_MAX_BYTES).toBeLessThanOrEqual(4_000_000);
+    const real = Buffer.from(JSON.stringify({ data: live }));
+    expect(real.byteLength * 4).toBeLessThanOrEqual(OPENROUTER_MAX_BYTES);
+    expect((await fetchOpenRouterCatalog(fetchTransport(fetchOf(() => new Response(real, { status: 200 }))), { now: NOW })).ok).toBe(true);
+    // Valid JSON just over the cap (one long name pads it), with no size header to warn first: refused by the default cap, not by a test-only limit.
+    const huge = Buffer.from(JSON.stringify({ data: [...listOf([]), model("vendor/pad", { name: "x".repeat(OPENROUTER_MAX_BYTES) })] }));
+    expect(huge.byteLength).toBeGreaterThan(OPENROUTER_MAX_BYTES);
+    expect(await fetchOpenRouterCatalog(fetchTransport(fetchOf(() => new Response(huge, { status: 200 }))), { now: NOW })).toEqual({ ok: false, reason: "invalid source" });
+  });
+
+  it("gives up on an answer that never comes, within the time limit", async () => {
+    const hanging = fetchTransport(async (_input, init) => await new Promise<Response>((_resolve, reject) => { init?.signal?.addEventListener("abort", () => { reject(new Error("aborted")); }); }));
+    const started = performance.now();
+    expect(await fetchOpenRouterCatalog(hanging, { now: NOW, timeoutMs: 50, deadlineMs: 200 })).toEqual({ ok: false, reason: "invalid source" });
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("drops each malformed row and keeps the good ones: no id, an unsafe id, a row that is not an object, a broken shape", () => {
+    const malformed: unknown[] = [
+      null, "vendor/string-row", 42, [model("vendor/in-array")], {},
+      model("vendor/space id"), model("../etc/passwd"), model("vendor/../up"), model("vendor/ctl\u0007"), model("vendor/semi;rm"), model(`vendor/${"a".repeat(80)}`), model("/vendor-leading"), model("vendor/"),
+      model("vendor/no-tools", { supported_parameters: ["max_tokens"] }), model("vendor/no-text", { architecture: { output_modalities: ["image"] } }), model("vendor/arch-string", { architecture: "text" }),
+      model("vendor/params-object", { supported_parameters: { tools: true } }), { ...model("vendor/no-id"), id: undefined },
+      model("vendor/bad-window", { context_length: -5, top_provider: { context_length: "big" } }), model("vendor/bad-expiry", { expiration_date: "soon" }),
+    ];
+    const result = catalogFromModels([...listOf([model("vendor/good")]), ...malformed], NOW, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const ids = result.entries.map((entry) => entry.id);
+    expect(ids).toContain("vendor/good");
+    expect(ids.filter((id) => !id.startsWith("filler/"))).toEqual(["vendor/good"]);
+    for (const id of ids) expect(id, id).toMatch(/^[a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62}(?::[a-z0-9][a-z0-9._-]{0,31})?$/u);
+    expect(result.skipped).toBe(malformed.length);
+  });
+
+  it("never keeps a negative, non-finite or non-decimal price: such a model is 'price unknown', and every kept price is a finite number of at least zero", () => {
+    const map = entries([
+      model("vendor/neg-prompt", { pricing: { prompt: "-0.000001", completion: "0.000002" } }), model("vendor/neg-completion", { pricing: { prompt: "0.000001", completion: "-0.000002" } }),
+      model("vendor/neg-number", { pricing: { prompt: -1, completion: 0.000002 } }), model("vendor/neg-cache", { pricing: { prompt: "0.000001", completion: "0.000002", input_cache_read: "-0.1" } }),
+      model("vendor/neg-override", { pricing: { prompt: "0.000001", completion: "0.000002", overrides: [{ prompt: "-0.5" }] } }),
+      model("vendor/infinite", { pricing: { prompt: "Infinity", completion: "0.000002" } }), model("vendor/nan", { pricing: { prompt: "NaN", completion: "0.000002" } }),
+      model("vendor/exponent", { pricing: { prompt: "1e-6", completion: "0.000002" } }), model("vendor/hex", { pricing: { prompt: "0x1", completion: "0.000002" } }),
+      model("vendor/huge-digits", { pricing: { prompt: "9".repeat(400), completion: "0.000002" } }), model("vendor/pricing-array", { pricing: ["0.1", "0.2"] }),
+    ]);
+    for (const id of ["vendor/neg-prompt", "vendor/neg-completion", "vendor/neg-number", "vendor/neg-cache", "vendor/neg-override", "vendor/infinite", "vendor/nan", "vendor/exponent", "vendor/hex", "vendor/huge-digits", "vendor/pricing-array"]) {
+      const row = map.get(id);
+      expect(row, id).toMatchObject({ priceKnown: false, isFree: false });
+      expect(row!.pricing, id).toBeUndefined();
+      expect(row!.worstCase, id).toBeUndefined();
+    }
+    for (const entry of map.values()) {
+      for (const amount of [...Object.values(entry.pricing ?? {}), ...Object.values(entry.worstCase ?? {})]) {
+        expect(Number.isFinite(Number(amount)), `${entry.id} ${amount}`).toBe(true);
+        expect(Number(amount), `${entry.id} ${amount}`).toBeGreaterThanOrEqual(0);
+      }
     }
   });
 });

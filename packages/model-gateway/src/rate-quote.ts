@@ -34,7 +34,7 @@ export interface RateQuoteOptions extends AgentSourcePorts {
   region: string;
   disabled?: ReadonlySet<string>;
   /** The live model catalog (model-catalog-view.ts): the own-key sources' offered models beyond their seeds. Absent: the seeds only. */
-  catalog?: Pick<CatalogLive, "keyModelServed">;
+  catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "loaded">>;
   now?: () => number;
   switchedOn: ReadonlySet<string>;
   /** The company's own Bedrock connection (a chosen `bedrock_byo` is quoted from it; never a default, DEC 254zzz525). */
@@ -92,7 +92,7 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
         if (!options.offeredProviders.has(provider)) continue;
         if (provider === "openrouter" && openRouterAdmittedPolicy(options.openRouter, model) === undefined) continue;
         // With a fallback, admission tests whether this source serves this model before moving on.
-        if (order.length > 1 && (provider === "anthropic" ? !keyServed(options, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, model) : provider === "openai" ? !keyServed(options, "openai", openAiKeySeeds(), model) : !model.includes("/"))) continue;
+        if (order.length > 1 && (provider === "anthropic" ? !keyServed(options, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, model) : provider === "openai" ? !keyServed(options, "openai", openAiKeySeeds(Date.now(), options.catalog), model) : !model.includes("/"))) continue;
         if (!await options.keys.connected(claims.iss, claims.cid, provider)) continue;
         const identity = await options.keys.identityFor?.(claims.iss, claims.cid, provider);
         if (identity === undefined || !identity.sourceId || !identity.versionId) return unavailable;

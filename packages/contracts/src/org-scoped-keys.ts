@@ -1033,3 +1033,8 @@ export function projectBrowserEvidenceRecipeKey(orgId: OrgId, name: string): Org
 export function orgProjectNameClaimKey(orgId: OrgId, name: string): OrgKey {
   return { pk: orgScoped(orgId, "PROJECT_NAME"), sk: `NAME#${name}` };
 }
+
+/** "Test this model" (broker aws/company-test-model-routes.ts): the one cost preview a person may confirm next. One row per person (a new preview replaces it; its confirm deletes it). */
+export function orgModelTestConfirmKey(orgId: OrgId, personId: string): OrgKey {
+  return { pk: orgScoped(orgId, "MODEL_TEST_CONFIRM"), sk: `PERSON#${personId}` };
+}

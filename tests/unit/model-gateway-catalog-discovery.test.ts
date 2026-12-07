@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { discoverAnthropic, discoverBedrock, discoverOpenAi, bedrockClaudeName, withoutDatedTwins, ROVARA_AI_ALLOWED_PROVIDERS } from "../../packages/model-gateway/src/model-catalog-discovery.js";
+import { discoverAnthropic, discoverBedrock, discoverOpenAi, discoverOpenRouter, bedrockClaudeName, lifecycleTime, openRouterTwins, sameModelKey, withoutDatedTwins, ROVARA_AI_ALLOWED_PROVIDERS } from "../../packages/model-gateway/src/model-catalog-discovery.js";
+import { catalogFromModels } from "../../packages/model-gateway/src/openrouter-catalog.js";
+import { apiModel } from "./model-gateway-openrouter-rows.js";
 
 const fm = (modelId: string, over: Record<string, unknown> = {}) => ({ modelId, outputModalities: ["TEXT"], inputModalities: ["TEXT"], responseStreamingSupported: true, inferenceTypesSupported: ["ON_DEMAND"], modelLifecycle: { status: "ACTIVE" }, ...over });
 const profile = (id: string, over: Record<string, unknown> = {}) => ({ inferenceProfileId: id, status: "ACTIVE", type: "SYSTEM_DEFINED", ...over });
@@ -70,5 +72,46 @@ describe("OpenAI and Anthropic discovery", () => {
     const found = discoverAnthropic({ data: [{ id: "claude-new-9", created_at: "2026-12-01T00:00:00Z" }, { id: "claude-haiku-4-5-20251001" }, { id: "other" }] });
     expect(found.map((m) => m.id)).toEqual(["claude-haiku-4-5-20251001", "claude-new-9"]);
     expect(withoutDatedTwins(found, new Map([["claude-haiku-4-5", "claude-haiku-4-5"]])).map((m) => m.id)).toEqual(["claude-new-9"]);
+  });
+});
+
+// Lifecycle dates are data from each provider's own list (never typed): Bedrock's modelLifecycle times, OpenRouter's expiration date. The shapes below are recorded list rows; no live call is made.
+describe("lifecycle dates from each provider's list", () => {
+  const DEC_11 = Date.UTC(2026, 11, 11);
+  it("reads a time as epoch seconds (Bedrock's REST answer), epoch ms or an ISO day; nothing else is a date", () => {
+    expect(lifecycleTime(DEC_11 / 1000)).toBe(DEC_11);
+    expect(lifecycleTime(DEC_11)).toBe(DEC_11);
+    expect(lifecycleTime("2026-12-11")).toBe(DEC_11);
+    expect(lifecycleTime("2026-12-11T00:00:00Z")).toBe(DEC_11);
+    for (const bad of [null, undefined, "", "soon", "11/12/2026", -1, 0, Number.NaN, 5, "1999-01-01", "2200-01-01", {}, []]) expect(lifecycleTime(bad), JSON.stringify(bad)).toBeUndefined();
+  });
+  it("Bedrock: legacyTime and endOfLifeTime of a model reach the discovered model as legacyAt and endOfLifeAt; a model with none carries none", () => {
+    const models = { modelSummaries: [
+      fm("qwen.qwen3-old-v1:0", { modelLifecycle: { status: "LEGACY", legacyTime: DEC_11 / 1000 - 86_400 * 90, endOfLifeTime: DEC_11 / 1000 } }),
+      fm("qwen.qwen3-iso-v1:0", { modelLifecycle: { status: "LEGACY", endOfLifeTime: "2027-02-01T00:00:00Z" } }),
+      fm("qwen.qwen3-live-v1:0"),
+    ] };
+    const found = discoverBedrock(models, { inferenceProfileSummaries: [] }, "us-east-1");
+    const by = (name: string) => found.find((m) => m.name === name)!;
+    expect(by("qwen.qwen3-old-v1:0")).toMatchObject({ retiring: true, legacyAt: DEC_11 - 86_400_000 * 90, endOfLifeAt: DEC_11 });
+    expect(by("qwen.qwen3-iso-v1:0")).toMatchObject({ retiring: true, endOfLifeAt: Date.UTC(2027, 1, 1) });
+    expect(by("qwen.qwen3-live-v1:0")).not.toHaveProperty("endOfLifeAt");
+    expect(by("qwen.qwen3-live-v1:0")).not.toHaveProperty("legacyAt");
+  });
+  it("OpenRouter: the public list's rows are parsed (id, canonical slug, display name, its own expiration date), only for the models Rovara chose, sorted", () => {
+    const list = catalogFromModels([apiModel({ id: "vendor/b-model", expiration: "2026-12-31" }), apiModel({ id: "vendor/a-model" }), apiModel({ id: "vendor/unchosen" })], Date.UTC(2026, 11, 6), { minModels: 1 });
+    expect(list.ok).toBe(true);
+    const entries = list.ok ? list.entries : [];
+    const found = discoverOpenRouter(entries, new Set(["vendor/b-model", "vendor/a-model", "vendor/not-in-the-list"]));
+    expect(found.map((m) => [m.name, m.id])).toEqual([["vendor/a-model", "vendor/a-model"], ["vendor/b-model", "vendor/b-model"]]);
+    expect(found[1]).toMatchObject({ endOfLifeAt: Date.UTC(2026, 11, 31) });
+    expect(found[0]).not.toHaveProperty("endOfLifeAt");
+    expect(discoverOpenRouter([], new Set(["vendor/a-model"]))).toEqual([]);
+  });
+  it("one model is one model across sources: geography, vendor words, variants, dates and dots do not make a second one", () => {
+    for (const [a, b] of [["anthropic/claude-sonnet-5.5", "claude-sonnet-5-5"], ["qwen/qwen3-coder-480b-a35b", "qwen.qwen3-coder-480b-a35b-v1:0"], ["openai/gpt-6.2-sol", "gpt-6.2-sol"], ["us.anthropic.claude-opus-5-5", "claude-opus-5-5"], ["vendor/m:free", "vendor/m"]]) expect(sameModelKey(a!), `${a} ${b}`).toBe(sameModelKey(b!));
+    expect(sameModelKey("gpt-6.2-sol")).not.toBe(sameModelKey("gpt-6.1-terra"));
+    const list = catalogFromModels([apiModel({ id: "openai/gpt-6.2-sol" }), apiModel({ id: "vendor/only-here" })], 1_800_000_000_000, { minModels: 1 });
+    expect([...openRouterTwins(list.ok ? list.entries : [], ["gpt-6.2-sol", "claude-opus-5-5"])]).toEqual(["openai/gpt-6.2-sol"]);
   });
 });

@@ -3,7 +3,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, legacyEngineModelKey, type OrgId } from "@agentx/contracts";
 import {
-  COMPANY_ENGINE_MODEL_UNREADABLE, companyEngineModelRoute, companyEngineModelStartCheck, installEngineModel, offeredEngineModels, readCompanyEngineModel,
+  COMPANY_ENGINE_MODEL_UNREADABLE, companyEngineModelRoute, companyEngineModelStartCheck, installEngineModel, offeredEngineModelList, offeredEngineModels, readCompanyEngineModel,
+  type EngineModelOfferedReader,
 } from "../../packages/broker/src/core-host/company-engine-model.js";
 import { storedOfferedList } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
 import { modelSelectionPolicyKey } from "../../packages/broker/src/core/model-selection/policy-store.js";
@@ -17,6 +18,17 @@ import { COMPANY_A_ID, COMPANY_B_ID } from "../../packages/testing/src/isolation
 const A = COMPANY_A_ID as OrgId;
 const B = COMPANY_B_ID as OrgId;
 const row = (companyId: string, model: string, extra: Record<string, unknown> = {}) => ({ ...legacyEngineModelKey(companyId), entityType: "COMPANY_ENGINE_MODEL", orgId: companyId, version: 1, model, updatedAt: "2026-11-17T00:00:00.000Z", updatedBy: "d".repeat(64), ...extra });
+
+describe("the offered list carries the gateway's retirement data", () => {
+  it("keeps the shut-down models and the still-offered models' days as read (never typed in Code), and a list with none has none", async () => {
+    const list = await offeredEngineModelList(async () => offeredAnswer(["gpt-6.2-sol", "gpt-5"], { retired: [{ model: "gpt-4.1", on: "2026-12-03", replacement: "gpt-6.1-terra" }], retiring: { "gpt-5": { on: "2026-12-11", replacement: "gpt-6.2-sol" } } }), A);
+    expect(list.retired).toEqual([{ model: "gpt-4.1", on: "2026-12-03", replacement: "gpt-6.1-terra" }]);
+    expect(list.retiring).toEqual([{ model: "gpt-5", on: "2026-12-11", replacement: "gpt-6.2-sol" }]);
+    const plain = await offeredEngineModelList(async () => offeredAnswer(["gpt-6.2-sol"]), A);
+    expect(plain).not.toHaveProperty("retired"); expect(plain).not.toHaveProperty("retiring");
+    await expect(offeredEngineModelList(async () => ({ version: 1, models: [{ model: "gpt-5", retiring: { on: "soon" } }] }), A)).rejects.toThrow();
+  });
+});
 
 describe("the company's engine model setting", () => {
 
@@ -75,7 +87,7 @@ describe("the start check", () => {
   describe("the model in use when the company chose none (its route, as the start reads it)", () => {
     const installRoute = async () => ({ alias: "zai.glm-5", api: "anthropic-messages" as const, catalog: "zai.glm-5" });
     const install = { route: installRoute } as never;
-    const effective = (store: MemoryDocumentStore, offered: ReturnType<typeof reader> | undefined) => companyEngineModelRoute({ store, companyId: A, install, offered });
+    const effective = (store: MemoryDocumentStore, offered: EngineModelOfferedReader | undefined) => companyEngineModelRoute({ store, companyId: A, install, offered });
     it("an explicit choice the sources do not offer is MODEL_NOT_ALLOWED (the company's words) and is never rewritten", async () => {
       const store = new MemoryDocumentStore();
       await store.put({ item: row(A, "zai.glm-5") });
@@ -87,7 +99,7 @@ describe("the start check", () => {
     it("a saved model its maker has retired and the gateway no longer offers is refused with the replacement named, not the generic words; the row is never rewritten", async () => {
       const store = new MemoryDocumentStore();
       await store.put({ item: row(A, "gpt-5-mini") });
-      const offered = reader({ [A]: ["gpt-6.2-sol", "gpt-6.1-terra"] });
+      const offered = async () => offeredAnswer(["gpt-6.2-sol", "gpt-6.1-terra"], { retired: [{ model: "gpt-5-mini", on: "2026-12-11", replacement: "gpt-6.1-terra" }] });
       const refused = await companyEngineModelStartCheck({ store, companyId: A, offered, effective: effective(store, offered) })();
       expect(refused).toMatchObject({ code: "MODEL_NOT_ALLOWED", message: expect.stringContaining("Switch to gpt-6.1-terra in Company settings, AI and spending.") as string });
       expect(refused?.message).toContain("gpt-5-mini");
