@@ -38,7 +38,7 @@ export function fakeLinear(now: () => number) {
   const apiKeys = new Map<string, FakeWorkspace>();
   /** One change in an issue's history, as Linear's `IssueHistory` has it (R1 + L1 6.2b: who changed the labels or the assignee, and when). */
   interface FakeHistoryEntry { id: string; createdAt: string; actorId?: string; botId?: string; addedLabelIds?: string[]; removedLabelIds?: string[]; toAssigneeId?: string; fromAssigneeId?: string; toDelegateId?: string; fromDelegateId?: string }
-  const issues = new Map<string, { id: string; identifier: string; title: string; description: string; labels: string[]; teamId?: string; assigneeId?: string; delegateId?: string; history?: FakeHistoryEntry[]; historyMore?: boolean }>();
+  const issues = new Map<string, { id: string; identifier: string; title: string; description: string; labels: string[]; teamId?: string; assigneeId?: string; delegateId?: string; creatorId?: string; history?: FakeHistoryEntry[]; historyMore?: boolean }>();
   const askedReads: string[] = [];
   const comments: Array<{ workspace: string; authorization: string; id: string; issueId: string; body: string }> = [];
   /** Linear agent sessions: every `agentActivityCreate` as sent (a repeat of an activity id is refused, as Linear does), and what the next ones answer. */
@@ -135,7 +135,7 @@ export function fakeLinear(now: () => number) {
         const viewerId = grant?.user.id ?? "api-key-user";
         if (found === undefined) return json({ errors: [{ message: "Entity not found: Issue", extensions: { code: "NOT_FOUND" } }] });
         return json({ data: { viewer: { id: viewerId }, issue: { id: found.id, identifier: found.identifier, title: found.title, description: found.description, url: `https://linear.app/${workspace.urlKey}/issue/${found.identifier}/x`,
-          team: { id: found.teamId ?? "team-a-eng" }, project: null, parent: null, creator: { displayName: "Dana" }, assignee: found.assigneeId === undefined ? null : { id: found.assigneeId }, delegate: found.delegateId === undefined ? null : { id: found.delegateId },
+          team: { id: found.teamId ?? "team-a-eng" }, project: null, parent: null, creator: found.creatorId === undefined ? { displayName: "Dana" } : { id: found.creatorId, displayName: "Dana" }, assignee: found.assigneeId === undefined ? null : { id: found.assigneeId }, delegate: found.delegateId === undefined ? null : { id: found.delegateId },
           labels: { nodes: found.labels.map((name) => ({ id: `lbl-${name}`, name })) },
           history: { pageInfo: { hasNextPage: found.historyMore === true, endCursor: found.historyMore === true ? "cursor-1" : null }, nodes: (found.history ?? []).map((entry) => ({ id: entry.id, createdAt: entry.createdAt, actor: entry.actorId === undefined ? null : { id: entry.actorId }, botActor: entry.botId === undefined ? null : { id: entry.botId },
             addedLabelIds: entry.addedLabelIds ?? [], removedLabelIds: entry.removedLabelIds ?? [], toAssigneeId: entry.toAssigneeId ?? null, fromAssigneeId: entry.fromAssigneeId ?? null,
@@ -170,7 +170,7 @@ export function fakeLinear(now: () => number) {
     /** A per-project Linear API key for `workspace` (the path PR 20's goldens compare with). */
     apiKeyFor(workspace: FakeWorkspace): string { const key = ["lin", "api", String(++counter), randomBytes(6).toString("hex")].join("_"); apiKeys.set(key, workspace); return key; },
     /** An issue in `workspace`, readable by its key (`ENG-1`) or its id. */
-    addIssue(workspace: FakeWorkspace, issue: { id: string; identifier: string; title: string; description?: string; labels?: string[]; teamId?: string; assigneeId?: string; delegateId?: string; history?: FakeHistoryEntry[]; historyMore?: boolean }) {
+    addIssue(workspace: FakeWorkspace, issue: { id: string; identifier: string; title: string; description?: string; labels?: string[]; teamId?: string; assigneeId?: string; delegateId?: string; creatorId?: string; history?: FakeHistoryEntry[]; historyMore?: boolean }) {
       const full = { description: "", labels: [], ...issue };
       issues.set(`${workspace.id}:${issue.identifier}`, full); issues.set(`${workspace.id}:${issue.id}`, full);
     },

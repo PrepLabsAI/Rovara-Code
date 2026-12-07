@@ -165,6 +165,8 @@ async function ring(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: Team
   }
   const asked = await readAsk(wiring, ids, { companyId, issueId, workspace: heard.connectedWorkspace, ...(session === undefined ? {} : { session }) });
   if (asked === undefined) return { kind: "skipped", reason: "issue_not_found" };
+  // What Linear's own data looked like for a delegation (flags only, no ids or names), so a live run shows its real shape.
+  if (asked.trace !== undefined) wiring.log({ event: "linear.act_trace", ...ids, ...asked.trace });
   const proven = provenItem(wiring, ids, asked, heard.pick);
   if ("skipped" in proven) return { kind: "skipped", ...proven.skipped };
   const { item } = proven;
@@ -216,6 +218,7 @@ export const AGENT_SKIP_OTHER_TEAM = "Rovara did not start work: this issue is i
 export const AGENT_SKIP_BEFORE_PICK = "Rovara did not start work: this request was made before the team was picked for this project in Rovara. Ask again now.";
 export const AGENT_SKIP_NOT_FOUND = "Rovara could not find this issue in Linear, so it did not start work.";
 export const AGENT_SKIP_UNPROVEN = "Rovara couldn't confirm who delegated this issue, so it did not start work. Delegate it to Rovara again yourself, not through an automation.";
+export const AGENT_SKIP_NOT_ATTRIBUTABLE = "Rovara couldn't confirm who delegated this issue. Delegate it to Rovara yourself.";
 export const AGENT_SKIP_HISTORY = "Rovara couldn't read this issue's whole history in Linear, so it couldn't confirm who delegated it and did not start work.";
 export const AGENT_SKIP_ENDED = "Rovara did not start work: this issue is no longer delegated to Rovara. Delegate it to Rovara again to start.";
 export const AGENT_SKIP_SESSION = "Rovara couldn't confirm in Linear who started this request, so it did not start work. Delegate the issue to Rovara yourself, or ask again.";
@@ -248,7 +251,7 @@ function skippedWords(reason: string, why: string | undefined): string {
     case "other_team": return AGENT_SKIP_OTHER_TEAM;
     case "act_before_pick": return AGENT_SKIP_BEFORE_PICK;
     case "issue_not_found": return AGENT_SKIP_NOT_FOUND;
-    case "act_unproven": return why === "history_incomplete" ? AGENT_SKIP_HISTORY : why === "delegation_ended" ? AGENT_SKIP_ENDED : why === "session_not_confirmed" ? AGENT_SKIP_SESSION : AGENT_SKIP_UNPROVEN;
+    case "act_unproven": return why === "history_incomplete" ? AGENT_SKIP_HISTORY : why === "delegation_ended" ? AGENT_SKIP_ENDED : why === "session_not_confirmed" ? AGENT_SKIP_SESSION : why === "delegation_not_attributable" ? AGENT_SKIP_NOT_ATTRIBUTABLE : AGENT_SKIP_UNPROVEN;
     default: return AGENT_COULD_NOT;
   }
 }
