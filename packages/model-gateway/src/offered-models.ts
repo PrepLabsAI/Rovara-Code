@@ -24,8 +24,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type AgentAiSourceReader, type ByoBedrock } from "./agent-ai.js";
 import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
 import type { LearningKeySource } from "./learning-route.js";
-import { COMPANY, parseAllowedSources, record, whole, type AgentSourceName } from "./model-gateway-token.js";
-import { pinnedOrder } from "./source-pin.js";
+import { COMPANY, record, whole, type AgentSourceName } from "./model-gateway-token.js";
+import { pinsNone, sourceOrderOf } from "./source-pin.js";
 import { serviceCallLimiter } from "./service-call.js";
 import type { SignedTokenKind } from "./token.js";
 import { modelShutDown } from "@preplabsai/rovara-gateway-client/retired-models";
@@ -69,9 +69,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 export function parseServiceClaimsFor<A extends string>(value: unknown, audience: A, options: { sources?: boolean } = {}): (Omit<ServiceClaims, "aud"> & { aud: A }) | undefined {
   const c = record(value);
   // Exactly the seven claims; only a call that picks a source may carry an eighth, `srcs` (a list of distinct known sources), and then it must be one.
-  const pinned = options.sources === true && c !== undefined && Object.hasOwn(c, "srcs");
-  if (c === undefined || Object.keys(c).length !== SERVICE_TOKEN_CLAIMS.length + (pinned ? 1 : 0) || !SERVICE_TOKEN_CLAIMS.every((name) => Object.hasOwn(c, name))) return undefined;
-  if (pinned && parseAllowedSources(c.srcs) === undefined) return undefined;
+  if (c === undefined || Object.keys(c).length !== serviceClaimCount(c, SERVICE_TOKEN_CLAIMS.length, options.sources === true) || !SERVICE_TOKEN_CLAIMS.every((name) => Object.hasOwn(c, name))) return undefined;
   if (typeof c.iss !== "string" || c.iss.length === 0 || c.iss.length > 2048 || c.aud !== audience) return undefined;
   if (typeof c.jti !== "string" || !UUID.test(c.jti) || !whole(c.iat) || !whole(c.nbf) || !whole(c.exp)) return undefined;
   if (typeof c.cid !== "string" || !COMPANY.test(c.cid)) return undefined;
@@ -343,8 +341,8 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   // DEC 254zzz84(4): with a saved fallback, every usable source of the company's order in turn (the agent route admits the first that serves the call's model),
   // its models in order, each once. Without one, the first choice alone, exactly as before. A read that fails anywhere is the fixed 503 (never a partial list).
   // SOURCE-PIN: with the company's allowed sources on the token, the list is of those sources only (a source its "Use AI from" choice left out is never listed, whatever its saved order or the default says).
-  if (claims.srcs !== undefined && claims.srcs.length === 0) return ANSWERS.noSourceAllowed;
-  const order: Array<AgentAiSource | undefined> = claims.srcs === undefined ? [resolved.source, ...(resolved.fallback ?? [])] : pinnedOrder(resolved, claims.srcs);
+  if (pinsNone(claims.srcs)) return ANSWERS.noSourceAllowed;
+  const order = sourceOrderOf(resolved, claims.srcs, undefined);
   const served: Array<{ source: AgentAiSource | undefined; models: string[] }> = [];
   let first: OfferedModelsOutcome | undefined;
   try {

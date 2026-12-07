@@ -23,7 +23,7 @@ import type { CatalogEndpointModel } from "./endpoint-source.js";
 //            LEARNING_PAUSE_HEADER header (one of LEARNING_PAUSE_REASONS). Faults (an unreadable switch or budget) are 503/502,
 //            never a pause.
 import type { ChargeReceiptV1 } from "./charge-receipt.js";
-import { pinnedOrder, allowedSourcesOf } from "./source-pin.js";
+import { pinnedOrder, allowedSourcesOf, providerAllowedByPin } from "./source-pin.js";
 import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSourceReader, type RovaraAi } from "./agent-ai.js";
 import { validCaps, type Caps, type CapsScope, type CapsSource } from "./caps.js";
 import { guardRequest, type GuardFailure, type ModelLimitsSource } from "./guard.js";
@@ -193,6 +193,8 @@ export function createPurposeCaps(companyCaps: CapsSource, monthFor: (company: C
  * never moves a company that chose another source onto it). Gemini, Vertex and the answers flavor's OpenAI path keep their own rule (their connection alone).
  */
 async function sourceServing(rovaraDefault: RovaraDefaultOptions | undefined, keys: LearningKeySource, provider: "anthropic" | "gemini" | "vertex" | "openai", purpose: CompanyKeyFlavor["purpose"], claims: { iss: string; cid: string; srcs?: readonly string[] | undefined }, signal: AbortSignal | undefined): Promise<"rovara" | "own" | "pause"> {
+  // SOURCE-PIN: Gemini and Vertex are no choice of "Use AI from" and the OpenAI key serves only a list that names it, whatever the purpose: a pinned company's call is refused, never sent on a source it left out.
+  if (!providerAllowedByPin(provider, allowedSourcesOf(claims))) return "pause";
   const checked = provider === "anthropic" || (provider === "openai" && purpose === "learning");
   if (!checked || rovaraDefault === undefined) return "own";
   const resolved = await resolveAgentSource({ sources: rovaraDefault.sources, keys }, claims.iss, claims.cid, signal);

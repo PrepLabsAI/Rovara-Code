@@ -76,8 +76,9 @@ import { costUsdOf } from "../core/cost/ledger.js";
 import { estimatePathOf, recordRunCost } from "../core/cost/estimate.js";
 import { calibrationFields } from "../core/cost/stage-tokens.js";
 import { companyTaskReadersFromEnvironment, withCompanyTaskCap } from "../core-host/company-task-cap-read.js";
-import { gatewaySourcePinProbeFromEnvironment, gatewayTaskLimitProbeFromEnvironment } from "../core-host/gateway-capabilities.js";
-import { hostedSourcePin } from "../core-host/gateway-source-pin.js";
+import { gatewayTaskLimitProbeFromEnvironment } from "../core-host/gateway-capabilities.js";
+import { hostedSourcePinFromEnvironment, withSourcePin } from "../core-host/gateway-source-pin.js";
+import type { SourcePinReader } from "../core/model-gateway/token.js";
 import { withSharedMergeRecovery, policyCiReporting } from "./core-job-services.js";
 import type { CoreServiceWiring, CoreRuntimeOptions, CoreService, CoreServiceName } from "../core-host/core-runtime.js";
 import type { CiReporting } from "../core-host/core-wiring-guard.js";
@@ -371,6 +372,11 @@ export interface BrokerCoreRoot {
   readonly adminNotice: ((orgId: string, developerId: string) => Promise<boolean>) | undefined;
   /** The company's owners and admins now (the people an admin notice is told to, such as a model's retirement). Undefined with `adminNotice`. */
   readonly adminsOf?: ((companyId: OrgId) => Promise<string[]>) | undefined;
+  /**
+   * SOURCE-PIN: the reader of a company's allowed AI sources this root signs with (core-host/gateway-source-pin.ts). The broker's own gateway readers outside the root (Slack chat, the offered lists, learning, the model test)
+   * read the same one through `pinnedTaskTokens`, so no token or service call a pinned company's work reaches the gateway by goes unpinned. Undefined where no gateway is configured (nothing to pin).
+   */
+  readonly sourcePin?: SourcePinReader | undefined;
   /** L4-SRC-SL: the person's own "Don't learn from my Slack messages" switch (`core-host/lessons-slack-switch-api.ts`), whenever the core serves. */
   readonly lessonsSlackSwitch?: LessonsSlackSwitchApi | undefined;
   /** L4-JA7: the company's "Knowledge stays in Rovara" and a project's "local coding tools can fetch lessons" (`core-host/knowledge-switch-api.ts`), whenever the core serves; it does not depend on the lessons switch. */
@@ -863,9 +869,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // PRICING PR 12 (F2): the company's per-task budget, asked of the gateway that enforces it, is part of the one per-task maximum (lower of the project's and the company's).
   // SOURCE-PIN: the company's "Use AI from" choice rides on everything this root signs for the gateway (task tokens, reviewer grants, tier reviews, and the offered-list and rate-quote calls that pick a source), read from its own policy
   // row at the moment of each signing, and only where every gateway task says it reads the claim (the deploy order: the gateway first, then Code). Absent a gateway there is nothing to pin.
-  const gatewaySourcePin = gatewaySourcePinProbeFromEnvironment(env);
-  const sourcePinOf = gatewaySourcePin === undefined ? undefined : hostedSourcePin({ store: async () => (await app.registry()).require("storage"), supported: gatewaySourcePin, log });
-  const taskTokens: (() => TaskKeyTokens | undefined) | undefined = inputs.taskTokens === undefined || sourcePinOf === undefined ? inputs.taskTokens : () => { const base = inputs.taskTokens!(); return base === undefined ? undefined : { ...base, sourcePin: sourcePinOf }; };
+  const sourcePinOf = hostedSourcePinFromEnvironment(env, { store: async () => (await app.registry()).require("storage"), log });
+  const taskTokens: (() => TaskKeyTokens | undefined) | undefined = withSourcePin(inputs.taskTokens, sourcePinOf);
   const companyReaders = companyTaskReadersFromEnvironment(env, taskTokens);
   const projectTaskCap: ProjectTaskCap = withCompanyTaskCap(projectTaskCapReader({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, now: () => now().getTime() }, engineHook), companyReaders?.cap, companyReaders?.default);
   // L4-HW3d: one cached, company-scoped source for every company's CI mode (its cache is per company and project).
@@ -1795,6 +1800,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     lessons,
     knowledge,
     adminNotice, adminsOf,
+    sourcePin: sourcePinOf,
     ...buildSwitchApis(),
     intake,
     ...(coreApp === undefined ? {} : { projectArchiveTakesEffect: () => true }),

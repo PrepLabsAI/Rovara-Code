@@ -8,7 +8,8 @@
 import { OrgIdSchema } from "@agentx/contracts";
 import type { TokenSigner } from "../developer/tokens.js";
 import { readGatewayUrl } from "./gateway-model-access.js";
-import { adminOfferedModelsFromEnvironment, boundedText, signServiceToken } from "./offered-models-http.js";
+import { adminOfferedModelsFromEnvironment, boundedText, signServiceToken, type TaskKeyTokens } from "./offered-models-http.js";
+import type { SourcePinReader } from "../core/model-gateway/token.js";
 
 /** The gateway's audience for the test route (model-gateway test-model-route.ts TEST_MODEL_AUDIENCE; a contract test holds the two equal). */
 export const TEST_MODEL_AUDIENCE = "rovara-model-gateway-test-model";
@@ -26,7 +27,14 @@ export type GatewayTestModel = (companyId: string, ask: TestModelAsk) => Promise
 
 const failed = (): Error => new Error(TEST_MODEL_CALL_FAILED);
 
-export interface TestModelHttpInputs { gatewayUrl: string; issuer: string; signer: TokenSigner; fetch?: typeof fetch; now?: () => number; timeoutMs?: number }
+/** The company's "Use AI from" source each test provider stands for (the gateway's own source names). */
+const SOURCE_OF_PROVIDER: Readonly<Record<TestModelProvider, string>> = { openai: "openai_key", anthropic: "anthropic_key", openrouter: "openrouter_key" };
+/** What a pinned company is told when its choice leaves the tested provider's key out (the route turns it into its refused view). */
+export const TEST_MODEL_SOURCE_NOT_ALLOWED = { status: 403, body: { state: "refused", reason: "source_not_allowed" } } as const;
+
+export interface TestModelHttpInputs { gatewayUrl: string; issuer: string; signer: TokenSigner;
+  /** SOURCE-PIN: the company's allowed AI sources. The test sends one small request on the company's own key, so for a pinned company whose list leaves that provider's key out nothing is signed or sent (a pin that cannot be read fails the call, never reads as "no pin"). */
+  sourcePin?: SourcePinReader | undefined; fetch?: typeof fetch; now?: () => number; timeoutMs?: number }
 
 export function gatewayTestModel(input: TestModelHttpInputs): GatewayTestModel {
   const origin = input.gatewayUrl.replace(/\/+$/u, "");
@@ -35,6 +43,11 @@ export function gatewayTestModel(input: TestModelHttpInputs): GatewayTestModel {
     const checked = OrgIdSchema.safeParse(companyId);
     if (!checked.success) throw failed();
     const company: string = checked.data;
+    if (input.sourcePin !== undefined) {
+      let pin: readonly string[] | undefined;
+      try { pin = await input.sourcePin(company); } catch { throw failed(); }
+      if (pin !== undefined && !pin.includes(SOURCE_OF_PROVIDER[ask.provider])) return TEST_MODEL_SOURCE_NOT_ALLOWED;
+    }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(failed()); }, input.timeoutMs ?? TEST_MODEL_HTTP_TIMEOUT_MS); });
@@ -52,14 +65,14 @@ export function gatewayTestModel(input: TestModelHttpInputs): GatewayTestModel {
 }
 
 /** The caller of a deployment: wherever the gateway's origin is configured and the install has a task-token signer and issuer. Absent: the route is not served. */
-export function gatewayTestModelFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: () => { signer: TokenSigner; issuer: string } | undefined, fetchImpl?: typeof fetch): GatewayTestModel | undefined {
+export function gatewayTestModelFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: () => TaskKeyTokens | undefined, fetchImpl?: typeof fetch): GatewayTestModel | undefined {
   const gatewayUrl = readGatewayUrl(env);
   if (typeof gatewayUrl !== "string") return undefined;
   return async (companyId, ask) => {
-    let tokens: { signer: TokenSigner; issuer: string } | undefined;
+    let tokens: TaskKeyTokens | undefined;
     try { tokens = taskTokens(); } catch { throw failed(); }
     if (tokens === undefined || typeof tokens.issuer !== "string" || tokens.issuer === "") throw failed();
-    return await gatewayTestModel({ gatewayUrl, issuer: tokens.issuer, signer: tokens.signer, ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) })(companyId, ask);
+    return await gatewayTestModel({ gatewayUrl, issuer: tokens.issuer, signer: tokens.signer, ...(tokens.sourcePin === undefined ? {} : { sourcePin: tokens.sourcePin }), ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) })(companyId, ask);
   };
 }
 
@@ -67,7 +80,7 @@ export function gatewayTestModelFromEnvironment(env: NodeJS.ProcessEnv, taskToke
  * The company model routes' two gateway calls (its live offered list, and "Test this model") from one read of the install's settings: both are set only where the gateway's origin is, and both sign with the same
  * task-token signer.
  */
-export function companyModelGatewaysFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: () => { signer: TokenSigner; issuer: string } | undefined, fetchImpl?: typeof fetch): {
+export function companyModelGatewaysFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: () => TaskKeyTokens | undefined, fetchImpl?: typeof fetch): {
   offered: ReturnType<typeof adminOfferedModelsFromEnvironment>; testModel: GatewayTestModel | undefined;
 } {
   return { offered: adminOfferedModelsFromEnvironment(env, taskTokens, fetchImpl), testModel: gatewayTestModelFromEnvironment(env, taskTokens, fetchImpl) };

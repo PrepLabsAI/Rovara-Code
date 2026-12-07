@@ -9,8 +9,8 @@ import { resolvePrice, dearerPrice } from "./price.js";
 import { completePrice, type RateKey } from "./price-tiers.js";
 import { STALE_ALARM_MS } from "./price-constants.js";
 import { SERVICE_TOKEN_TYPE, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_CLAIMS, ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
-import { COMPANY, parseAllowedSources, record, whole, type AgentSourceName } from "./model-gateway-token.js";
-import { pinnedOrder } from "./source-pin.js";
+import { COMPANY, record, whole, type AgentSourceName } from "./model-gateway-token.js";
+import { choosingAmong, serviceClaimCount, sourceOrderOf } from "./source-pin.js";
 import type { SignedTokenKind } from "./token.js";
 import type { LearningKeySource } from "./learning-route.js";
 import { serviceCallLimiter } from "./service-call.js";
@@ -23,7 +23,7 @@ export const RATE_QUOTE_TOKEN_KIND: SignedTokenKind<Claims> = {
   typ: SERVICE_TOKEN_TYPE, maxSeconds: SERVICE_TOKEN_SECONDS,
   parse(value) {
     const c = record(value);
-    if (c === undefined || Object.keys(c).length !== SERVICE_TOKEN_CLAIMS.length + (Object.hasOwn(c, "srcs") ? 1 : 0) || (Object.hasOwn(c, "srcs") && parseAllowedSources(c.srcs) === undefined) || !SERVICE_TOKEN_CLAIMS.every((k) => Object.hasOwn(c, k)) || c.aud !== RATE_QUOTE_AUDIENCE || typeof c.iss !== "string" || !c.iss || c.iss.length > 2048 || typeof c.cid !== "string" || !COMPANY.test(c.cid) || typeof c.jti !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu.test(c.jti) || !whole(c.iat) || !whole(c.nbf) || !whole(c.exp)) return undefined;
+    if (c === undefined || Object.keys(c).length !== serviceClaimCount(c, SERVICE_TOKEN_CLAIMS.length) || !SERVICE_TOKEN_CLAIMS.every((k) => Object.hasOwn(c, k)) || c.aud !== RATE_QUOTE_AUDIENCE || typeof c.iss !== "string" || !c.iss || c.iss.length > 2048 || typeof c.cid !== "string" || !COMPANY.test(c.cid) || typeof c.jti !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu.test(c.jti) || !whole(c.iat) || !whole(c.nbf) || !whole(c.exp)) return undefined;
     return c as unknown as Claims;
   },
 };
@@ -81,7 +81,7 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
   try {
     const resolved = await resolveAgentSource({ sources: options.sources, keys: options.keys, ...(options.rovara === undefined ? {} : { exempt: options.rovara.exempt }) }, claims.iss, claims.cid);
     // SOURCE-PIN: only the sources the company's "Use AI from" choice allows are quoted (the same order the call itself is admitted on).
-    const order = claims.srcs === undefined ? [resolved.source ?? "anthropic_key", ...(resolved.fallback ?? [])] : pinnedOrder(resolved, claims.srcs);
+    const order = sourceOrderOf(resolved, claims.srcs, "anthropic_key" as const);
     let selected: { source: string; provider: string; modelId: string; region: string; id: string; revision: string; aliases?: string[] } | undefined;
     for (const source of order) {
       if (!agentSourceSwitchedOn(source, options.switchedOn)) continue;
@@ -95,7 +95,7 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
         if (!options.offeredProviders.has(provider)) continue;
         if (provider === "openrouter" && openRouterAdmittedPolicy(options.openRouter, model) === undefined) continue;
         // With a fallback, admission tests whether this source serves this model before moving on.
-        if ((order.length > 1 || claims.srcs !== undefined) && (provider === "anthropic" ? !keyServed(options, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, model) : provider === "openai" ? !keyServed(options, "openai", openAiKeySeeds(Date.now(), options.catalog), model) : !model.includes("/"))) continue;
+        if (choosingAmong(order, claims.srcs) && (provider === "anthropic" ? !keyServed(options, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, model) : provider === "openai" ? !keyServed(options, "openai", openAiKeySeeds(Date.now(), options.catalog), model) : !model.includes("/"))) continue;
         if (!await options.keys.connected(claims.iss, claims.cid, provider)) continue;
         const identity = await options.keys.identityFor?.(claims.iss, claims.cid, provider);
         if (identity === undefined || !identity.sourceId || !identity.versionId) return unavailable;

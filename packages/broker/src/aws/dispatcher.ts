@@ -1,6 +1,7 @@
 import "./broker-environment-init.js"; import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { KMSClient, SignCommand } from "@aws-sdk/client-kms";
 import { gatewayModelAccessFromEnvironment, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
+import { hostedSourcePinFromEnvironment, withSourcePin } from "../core-host/gateway-source-pin.js";
 import { endpointHostsReader } from "../core-host/endpoint-hosts-http.js";
 import { nextCallReaderFromEnvironment } from "../core-host/next-call-bound.js";
 import { S3Client } from "@aws-sdk/client-s3";
@@ -8,7 +9,7 @@ import { ChangeMessageVisibilityCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { machineSizePicker } from "./worker-machines/machine-size-pick.js";
 import { GetCommand, DynamoDBDocumentClient, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { WORKER_POST_TIMEOUT_MS, CORE_DISPATCH_QUEUE_URL_VARIABLE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, WORKER_PING_FEATURES_FIELD, WorkerInvocationSchema, redactText, DISPATCH_GAVE_UP_WORDS, type DispatchGaveUpCode, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, type WorkerInvocation } from "@agentx/contracts";
+import { WORKER_POST_TIMEOUT_MS, CORE_DISPATCH_QUEUE_URL_VARIABLE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, WORKER_PING_FEATURES_FIELD, WorkerInvocationSchema, redactText, DISPATCH_GAVE_UP_WORDS, type DispatchGaveUpCode, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, type WorkerInvocation, type DocumentStore } from "@agentx/contracts";
 import { requiredEnvironment, type DurableOutboxRecord, type Ec2OutboxRecord } from "./lambda.js";
 import type { Ec2Delivery } from "./ec2-delivery.js";
 import { failOutboxOperation } from "./outbox-failure.js";
@@ -501,7 +502,7 @@ export const handler = withCoreDispatch(workflowHandler, {
           });
         },
         // A dispatch decides nothing for a person, so the identity point names nobody here, and the approvers point (lane L2a) gets no proof key: it refuses every proof.
-        extraModules: [...hostedSecurityModules({ env: process.env, identity: { membershipOf: async () => undefined, displayNameOf: async () => undefined }, runStopWired: runStopWiredFrom(process.env), nextCall: (store, env) => nextCallReaderFromEnvironment(env, () => taskTokensFromEnvironment(env, kms), store, () => new Date()), projectTaskCap: dispatcherProjectTaskCapOf() /* L2-5 (b), CORE-DISPATCH-HOOK-SIGNER-20261117: the project's limit through the company rules service, as the broker resolves it (this function's own signer over the policy hook key); unusable: refused */ }), ...gatewayModelKeysModules(process.env)],
+        extraModules: [...hostedSecurityModules({ env: process.env, identity: { membershipOf: async () => undefined, displayNameOf: async () => undefined }, runStopWired: runStopWiredFrom(process.env), nextCall: (store, env) => nextCallReaderFromEnvironment(env, dispatcherPinnedTokens(env, store), store, () => new Date()), projectTaskCap: dispatcherProjectTaskCapOf() /* L2-5 (b), CORE-DISPATCH-HOOK-SIGNER-20261117: the project's limit through the company rules service, as the broker resolves it (this function's own signer over the policy hook key); unusable: refused */ }), ...gatewayModelKeysModules(process.env)],
         // The per-run stop's dispatch side (core-money-stop): each model run is admitted and goes only to a worker that reports its usage while it runs; a queued cancel is delivered.
         moneyStop: (registry, companyId) => {
           const read = readHostedAdmissionSettings(process.env);
@@ -529,6 +530,18 @@ export const handler = withCoreDispatch(workflowHandler, {
     return coreDispatch;
   },
 });
+
+/**
+ * SOURCE-PIN: the dispatcher's next-call bound reads the gateway's rate quote, which prices only the sources the company's "Use AI from" choice allows, so it signs the same list as the broker's readers (one reader per process, so its
+ * memory of the gateway's answer holds; it reads the company's policy row through the store this dispatch was given). A pin that cannot be read refuses the quote: the bound is then unknown and the check does not run (the post-booking stop stands).
+ */
+let dispatcherPinStore: DocumentStore | undefined;
+let dispatcherSourcePin: ReturnType<typeof hostedSourcePinFromEnvironment>;
+function dispatcherPinnedTokens(env: NodeJS.ProcessEnv, store: DocumentStore) {
+  dispatcherPinStore = store;
+  dispatcherSourcePin ??= hostedSourcePinFromEnvironment(env, { store: async () => dispatcherPinStore!, log: (entry) => { process.stderr.write(`${JSON.stringify({ component: "dispatcher", ...entry })}\n`); } });
+  return withSourcePin(() => taskTokensFromEnvironment(env, kms), dispatcherSourcePin);
+}
 
 /** The worker's /ping, read for the core's machines adapter (any HTTP status: a failed boot answers 503 with its status). Undefined when the worker does not answer. */
 async function pingWorker(url: string): Promise<SessionWorkerPing | undefined> {

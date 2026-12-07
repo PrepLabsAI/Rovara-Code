@@ -7,6 +7,7 @@
 //   - `srcs` present: only those sources are considered, in the company's saved order when that names any of them, else in the order Code signed them. A source outside the list is never tried, never read, never a
 //     fallback, whatever the saved order or the default says. When no allowed source can serve the call the answer is `source_not_allowed`, in plain words, and nothing is held or sent.
 import type { AgentAiSource, ResolvedAgentSource } from "./agent-ai.js";
+import { parseAllowedSources } from "./model-gateway-token.js";
 import type { RouteRefusal } from "./server.js";
 
 /** The refusal code of a call no allowed source can serve (the same on every route). */
@@ -33,4 +34,28 @@ export function pinnedOrder(resolved: Pick<ResolvedAgentSource, "source" | "via"
   if (allowed === undefined) return saved;
   const kept = resolved.via === "chosen" ? saved.filter((source) => allowed.includes(source)) : [];
   return kept.length > 0 ? kept : [...allowed];
+}
+
+/** The audit line's mark of a pinned call (nothing for a call with no pin). */
+export const pinnedLog = (allowed: readonly string[] | undefined): { pinned?: true } => (allowed === undefined ? {} : { pinned: true });
+
+/** Whether a provider the learning and answers routes also serve can serve a pinned call at all: Gemini and Vertex are no source of "Use AI from"; the OpenAI key only when the list names it. No pin: always. */
+export const providerAllowedByPin = (provider: string, allowed: readonly string[] | undefined): boolean =>
+  allowed === undefined || (provider !== "gemini" && provider !== "vertex" && (provider !== "openai" || allowed.includes("openai_key")));
+
+/** A pin that names no source at all (the company allows none): nothing can serve it. */
+export const pinsNone = (allowed: readonly string[] | undefined): boolean => allowed !== undefined && allowed.length === 0;
+
+/** The sources a service call walks, first choice first: the pinned list as `pinnedOrder` makes it, else the saved order as it always was (its first choice, `firstDefault` when none was saved, then its fallbacks). */
+export function sourceOrderOf<D extends AgentAiSource | undefined>(resolved: Pick<ResolvedAgentSource, "source" | "via" | "fallback">, allowed: readonly AgentAiSource[] | undefined, firstDefault: D): Array<AgentAiSource | D> {
+  return allowed === undefined ? [resolved.source ?? firstDefault, ...(resolved.fallback ?? [])] : pinnedOrder(resolved, allowed);
+}
+
+/** Whether a call must test that each source serves its model: more than one source to walk, or any pin (a pinned call is never answered by a source that does not serve it). */
+export const choosingAmong = (order: readonly unknown[], allowed: readonly string[] | undefined): boolean => order.length > 1 || allowed !== undefined;
+
+/** How many claims a service token may carry beyond the seven: one (`srcs`) when it names a pin, and then it must be a valid list. Undefined: the claims are not acceptable. */
+export function serviceClaimCount(claims: Record<string, unknown>, base: number, pinAllowed = true): number | undefined {
+  if (!pinAllowed || !Object.hasOwn(claims, "srcs")) return base;
+  return parseAllowedSources(claims.srcs) === undefined ? undefined : base + 1;
 }

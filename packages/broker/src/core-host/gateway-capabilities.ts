@@ -49,7 +49,7 @@ export function createGatewayTaskLimitProbe(inputs: GatewayProbeInputs): () => P
 
 /**
  * SOURCE-PIN: whether every gateway task reads the company's allowed sources (`srcs`) from the tokens Code signs. Same rules as the task limit's probe (a yes only when several asks in a row all say yes; a yes is kept for a minute, a no for
- * ten seconds), and the same deploy order: the gateway first, then Code. Where it says no, nothing is signed and the gateway behaves as it did before (the rollout gap: such a call is not pinned until every gateway task is new).
+ * ten seconds), and the same deploy order: the gateway first, then Code. Where it says no BEFORE any yes has been seen, nothing is signed and the gateway behaves as it did before (the rollout gap: such a call is not pinned until every gateway task is new). A no or a timeout AFTER a yes never unpins a pinned company: that is decided by the reader of the claim (gateway-source-pin.ts keeps the last yes for a bounded time, then refuses), not by this probe, which only reports what the last asks said.
  */
 export function createGatewaySourcePinProbe(inputs: GatewayProbeInputs): () => Promise<boolean> {
   return createGatewayCapabilityProbe(inputs, "sourcePin");

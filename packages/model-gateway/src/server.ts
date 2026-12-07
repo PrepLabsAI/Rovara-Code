@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { openRouterAdmitted, openRouterAdmittedPolicy, openRouterDecimal, openRouterHold, openRouterPolicyOf, type OpenRouterPolicy, type OpenRouterRows } from "./openrouter-policy.js";
 import { runPriceDenial, type RunPriceDenial } from "./run-price.js";
-import { pinnedOrder, sourceNotAllowed, sourceAllowed, allowedSourcesOf } from "./source-pin.js";
+import { pinnedOrder, pinnedLog, sourceNotAllowed, sourceAllowed, allowedSourcesOf } from "./source-pin.js";
 import { AGENT_AI_SOURCES, agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type ResolvedAgentSource, type AgentSourceVia, type AgentAiSourceReader, type ByoBedrock, type CompanyChatAi, type CompanyEndpointAi, type RovaraAi } from "./agent-ai.js";
 import { endpointTarget, ENDPOINT_ADDRESS_REFUSED, type EndpointTarget } from "./endpoint-guard.js";
 import { parseEndpointConnect, type CatalogEndpointConnection, type CatalogEndpointModel } from "./endpoint-source.js";
@@ -548,6 +548,22 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     const saved = connected;
     return { admit() { bind(saved); } };
   }
+  /**
+   * SOURCE-PIN / DEC 254zzz84(4): tries the sources in order and admits the first that can take this call (its `admit` has run), or answers the refusal to send. A pinned call that no allowed source can serve says so in plain words
+   * (a source that is simply not connected or switched off keeps its own words); a read that fails refuses at once (never guessed onto the next source).
+   */
+  async function admitFirst(choice: NonNullable<GatewayDependencies["agentAi"]>, order: readonly AgentAiSource[], claims: TaskClaims, signal: AbortSignal, pinned: boolean): Promise<{ source: AgentAiSource; index: number } | RouteRefusal> {
+    const fallingBack = order.length > 1 || pinned;
+    const refusals: RouteRefusal[] = [];
+    for (const [index, source] of order.entries()) {
+      const outcome = await candidate(choice, source, claims, signal, fallingBack);
+      if ("admit" in outcome) { outcome.admit(); return { source, index }; }
+      if (outcome.hard || !fallingBack) return outcome.refusal;
+      refusals.push(outcome.refusal);
+    }
+    if (pinned && refusals.every((refusal) => refusal === AGENT_MODEL_NOT_SERVED)) return sourceNotAllowed(claims.mdl);
+    return refusals[0] ?? (pinned ? sourceNotAllowed(claims.mdl) : AGENT_UNAVAILABLE);
+  }
   return {
     ...base,
     reviewerGrants: true as const,
@@ -566,7 +582,6 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       const choice = deps.agentAi;
       // SOURCE-PIN: the sources the company's "Use AI from" choice allows (undefined: the legacy behaviour, as before). Only these are ever considered.
       const allowed = allowedSourcesOf(claims);
-      const pinned = allowed !== undefined;
       let via: AgentSourceVia = "none";
       if (choice !== undefined) {
         let resolved: ResolvedAgentSource;
@@ -579,24 +594,12 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
           // does not serve the token's model); a read that fails refuses the call at once (never guessed onto the next source). Decided before any
           // hold or send: one call goes out on one source, and a provider's answer never moves it to another.
           // SOURCE-PIN: a pinned call tries only the allowed sources (source-pin.ts), each checked for the token's model, and is never answered by any other source.
-          const order = pinnedOrder(resolved, allowed);
-          const fallingBack = order.length > 1 || pinned;
-          const refusals: RouteRefusal[] = [];
-          for (const [index, source] of order.entries()) {
-            const outcome = await candidate(choice, source, claims, signal, fallingBack);
-            if ("admit" in outcome) {
-              outcome.admit();
-              admitted = true;
-              // The source this call is admitted on, once, for the audit: ids and words only.
-              deps.log({ event: "agent_source", company: claims.cid, source: source === "anthropic_key" ? "company_key" : source, via: index === 0 ? via : "fallback", ...(pinned ? { pinned: true as const } : {}) });
-              return undefined;
-            }
-            if (outcome.hard || !fallingBack) return outcome.refusal;
-            refusals.push(outcome.refusal);
-          }
-          // No allowed source serves the model: say so in plain words (a source that is simply not connected or switched off keeps its own words).
-          if (pinned && refusals.every((refusal) => refusal === AGENT_MODEL_NOT_SERVED)) return sourceNotAllowed(claims.mdl);
-          return refusals[0] ?? (pinned ? sourceNotAllowed(claims.mdl) : AGENT_UNAVAILABLE);
+          const tried = await admitFirst(choice, pinnedOrder(resolved, allowed), claims, signal, allowed !== undefined);
+          if ("code" in tried) return tried;
+          admitted = true;
+          // The source this call is admitted on, once, for the audit: ids and words only.
+          deps.log({ event: "agent_source", company: claims.cid, source: tried.source === "anthropic_key" ? "company_key" : tried.source, via: tried.index === 0 ? via : "fallback", ...pinnedLog(allowed) });
+          return undefined;
         }
       }
       // The company's own Anthropic key alone (no source order read): a pinned call may use it only when its choice allows it.
@@ -607,7 +610,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         bind(connected);
       } catch { return AGENT_UNAVAILABLE; }
       admitted = true;
-      deps.log({ event: "agent_source", company: claims.cid, source: "company_key", via, ...(pinned ? { pinned: true as const } : {}) });
+      deps.log({ event: "agent_source", company: claims.cid, source: "company_key", via, ...pinnedLog(allowed) });
       return undefined;
     },
     guard(bytes, headers, claims) {

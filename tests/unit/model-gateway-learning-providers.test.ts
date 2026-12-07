@@ -5,6 +5,7 @@ beforeAll(denyNetwork);
 import { beforeAll, describe, expect, it } from "vitest";
 import { FixedCapsSource, type CapsSource } from "../../packages/model-gateway/src/caps.js";
 import { guardOpenAi, OPENAI_DEFAULT_MAX_OUTPUT_TOKENS, OpenAiUsageCollector, openAiUsage } from "../../packages/model-gateway/src/learning-openai.js";
+import { ANSWERS_PATH_PREFIX, ANSWERS_STEP, createAnswersRoutes } from "../../packages/model-gateway/src/answers-route.js";
 import { createLearningRoutes, LEARNING_PATH, LEARNING_PAUSE_HEADER, LEARNING_PAUSE_MESSAGES, LEARNING_STEP, parseLearningPath, type LearningKeySource, type LearningProvider } from "../../packages/model-gateway/src/learning-route.js";
 import { InMemoryMeter, type MeterScope } from "../../packages/model-gateway/src/meter.js";
 import type { ProviderRequest, ProviderTransport } from "../../packages/model-gateway/src/provider.js";
@@ -387,5 +388,61 @@ describe("OpenAiUsageCollector", () => {
   it("openAiUsage reads counts only and refuses anything else", () => {
     expect(openAiUsage({ prompt_tokens: 1, completion_tokens: 2 })).toEqual({ input: 1, output: 2, cacheRead: 0, cacheWrite: 0 });
     for (const bad of [undefined, null, [], { prompt_tokens: 1 }, { prompt_tokens: -1, completion_tokens: 1 }, { prompt_tokens: 2e9, completion_tokens: 1 }, { prompt_tokens: 1, completion_tokens: 1, prompt_tokens_details: [] }]) expect(openAiUsage(bad)).toBeUndefined();
+  });
+});
+
+// SOURCE-PIN (#1954): a company's "Use AI from" list (`srcs`) holds on every provider path of the learning and answers routes, not only Anthropic. Gemini and Vertex are no choice of it, so a pinned call is
+// never sent there; the OpenAI key serves a pinned call only when the list names it. A token without the list behaves as before (the cases above).
+describe("source pin: the learning and answers provider paths honour the company's list", () => {
+  const pinned = ["anthropic_key"];
+  for (const [provider, path, body] of CASES) {
+    it(`${provider} (learning): a list that does not name it is paused (no provider), nothing is read, held or sent`, async () => {
+      const g = gateway();
+      const sink = await learn(g.deps, path, body, { srcs: pinned });
+      expectPaused(sink, "no_provider");
+      expect(g.keys.used).toEqual([]);
+      await nothingMoved(g);
+    });
+  }
+  it("openai (learning): a list that names the OpenAI key lets the company's own OpenAI key serve", async () => {
+    const g = gateway();
+    expect((await learn(g.deps, OPENAI_PATH, openAiBody, { srcs: ["openai_key"] })).status).toBe(200);
+    expect(g.sent.openai).toHaveLength(1);
+  });
+  it("gemini and vertex (learning): even a list of every source never sends them (they are no source of Use AI from)", async () => {
+    const all = ["rovara", "anthropic_key", "bedrock_byo", "openai_key", "openrouter_key", "custom_endpoint"];
+    const g = gateway();
+    expectPaused(await learn(g.deps, GEMINI_PATH, geminiBody, { srcs: all }), "no_provider");
+    expectPaused(await learn(g.deps, VERTEX_PATH(), geminiBody, { srcs: all }), "no_provider");
+    await nothingMoved(g);
+  });
+  const answersOver = () => {
+    const g = gateway();
+    const agentMeter = g.agentMeter;
+    const answers = createAnswersRoutes({
+      keys: g.keys, meter: new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agentMeter }), companyCaps: new FixedCapsSource({ ...agentCaps, companyMonth: 1_000_000_000 }),
+      limits: { limitFor: async () => undefined }, modelLimits: { maxOutputTokens: () => 8192 }, transport: async () => ({ status: 200, body: geminiAnswer() }),
+      transports: { openai: async (r) => { g.sent.openai.push(r); return { status: 200, body: openAiStream() }; } },
+    });
+    const base = setup({ meter: agentMeter, caps: new FixedCapsSource({ ...agentCaps, companyMonth: 1_000_000_000 }), keys: { keyFor: async () => { throw new Error("install key must not be read"); } }, answers });
+    return { ...base, g };
+  };
+  const answer = async (deps: GatewayDependencies, changes: Record<string, unknown>) => {
+    const sink = new MemorySink();
+    await handleGateway(deps, { method: "POST", url: `${ANSWERS_PATH_PREFIX}openai/chat/completions`, headers: { "content-type": "application/json", "x-api-key": mint({ stp: ANSWERS_STEP, mdl, ...changes }) }, body: (async function* () { yield Buffer.from(JSON.stringify(openAiBody)); })() }, sink);
+    return sink;
+  };
+  it("openai (answers): without a list the connected OpenAI key serves as before; a list that leaves it out is paused and nothing is sent", async () => {
+    const open = answersOver();
+    expect((await answer(open.deps, {})).status).toBe(200);
+    expect(open.g.sent.openai).toHaveLength(1);
+    const closed = answersOver();
+    const sink = await answer(closed.deps, { srcs: pinned });
+    expect(sink.status).toBe(403);
+    expect(sink.headers["x-rovara-answers-pause"]).toBe("no_provider");
+    expect(closed.g.sent.openai).toEqual([]);
+    expect(closed.g.keys.used).toEqual([]);
+    const named = answersOver();
+    expect((await answer(named.deps, { srcs: ["openai_key"] })).status).toBe(200);
   });
 });

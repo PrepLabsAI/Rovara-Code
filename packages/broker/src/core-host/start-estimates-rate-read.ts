@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { RateQuoteV1Schema, OrgIdSchema, type QuoteModel, type QuoteSource, type QuotePrice } from "@agentx/contracts";
-import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./offered-models-http.js";
+import { boundedText, signServiceToken, type OfferedModelsHttpInputs, type TaskKeyTokens } from "./offered-models-http.js";
 import { readGatewayUrl } from "./gateway-model-access.js";
-import type { TokenSigner } from "../developer/tokens.js";
 import type { StageRates } from "../core/cost/token-profile.js";
 const envelope = z.object({ state: z.literal("available"), value: RateQuoteV1Schema }).strict();
 /** `rates`: the quote's own per-million-token rates (the estimate service prices a token profile at them); the 5-minute cache write is the write rate an estimate assumes. */
@@ -32,7 +31,7 @@ export function previewRateQuoteReader(input: OfferedModelsHttpInputs): PreviewR
   finally { clearTimeout(timer); }
  };
 }
-export function previewRateReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined): PreviewRateReader | undefined {
+export function previewRateReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => TaskKeyTokens | undefined) | undefined): PreviewRateReader | undefined {
  const gatewayUrl = readGatewayUrl(env);
  if (typeof gatewayUrl !== "string" || taskTokens === undefined) return undefined;
  return async (companyId, model) => {
