@@ -265,7 +265,8 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
     const words = stopWords({ limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 });
     expect(words).toContain("(about $4.98 spent of $5.00)");
-    expect(words).toContain("A project admin, or a company owner or admin, can raise it on Spending limits");
+    // This world has no limit stored on the task to add to, so the stop stays the plain task stop (nobody can raise it).
+    expect(words).toContain("Close it, or start a new task");
     expect(await eventLines(h, run)).toEqual([words]);
     const view = await h.flow.get(h.owner, run.taskId);
     expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: words, stop: { limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 } });

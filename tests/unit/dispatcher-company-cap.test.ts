@@ -70,9 +70,9 @@ function world(locks: Record<string, number | Error>, options: { env?: NodeJS.Pr
   const kms = options.kms ?? fakeKms();
   const projectTaskCap = dispatcherProjectTaskCap(options.env ?? ENV, { documentClient: db, tableName: "state", now: () => NOW.getTime() }, kms, fetch);
   const admission = createHostedAdmission({ settings: SETTINGS, store, ledger, now, runStopWired: true, projectTaskCap });
-  const task = async (companyId: string, project: string, spentMicros = 0) => {
+  const task = async (companyId: string, project: string, spentMicros = 0, taskLimitMicros?: number) => {
     const taskId = randomUUID();
-    await store.put({ item: { ...taskKey(taskId), entityType: "DEVELOPER_TASK", taskId, companyId, project } });
+    await store.put({ item: { ...taskKey(taskId), entityType: "DEVELOPER_TASK", taskId, companyId, project, ...(taskLimitMicros === undefined ? {} : { taskLimitMicros }) } });
     if (spentMicros > 0) await book(companyId, taskId, spentMicros);
     return taskId;
   };
@@ -109,9 +109,13 @@ describe("the dispatcher's run.start gate applies the company's limit (the rules
     expect(plain.kms.sent).toEqual([]);
   });
 
-  it("the install's task cap still applies above every limit", async () => {
+  it("the install's task cap still applies above every limit, and a task with no limit of its own has the $10 ceiling", async () => {
     const w = world({});
-    expect(await w.runStart(A, await w.task(A, "web", 25_000_000))).toEqual(atCap("task_cap", 25_000_000, 25_000_000));
+    // A limit raised on the task (a plan, a Keep going answer) is capped by the install's cap alone.
+    expect(await w.runStart(A, await w.task(A, "web", 25_000_000, 40_000_000))).toEqual(atCap("task_cap", 25_000_000, 25_000_000));
+    expect(await w.runStart(A, await w.task(A, "web", 24_000_000, 40_000_000))).toEqual({ allowed: true });
+    // With none stored the ceiling is the limit.
+    expect(await w.runStart(A, await w.task(A, "web", 25_000_000))).toEqual(atCap("task_cap", 25_000_000, 10_000_000));
   });
 
   it("a company-day-cap breach is refused at dispatch", async () => {

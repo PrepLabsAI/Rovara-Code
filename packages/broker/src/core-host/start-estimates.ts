@@ -1,4 +1,4 @@
-import { agentModelName, type MutationCheckSetting } from "@agentx/contracts";
+import { TASK_CEILING_BOOTSTRAP_USD, agentModelName, type MutationCheckSetting } from "@agentx/contracts";
 import { mutationQuoteExtra } from "../core/cost/mutation-quote.js";
 import type { PreviewRateReader } from "./start-estimates-rate-read.js";
 import { createHash } from "node:crypto";
@@ -41,20 +41,31 @@ export async function hostedPreviewContext(input: { store: DocumentStore; compan
   }));
  }
  stages.designReview = { model: un, source: un, price: un }; stages.secondReview = { model: un, source: un, price: un }; stages.eval = { model: un, source: un, price: un };
- let ceiling: number | undefined;
+ let ceiling: number | undefined, taskCeilingMicros: number | undefined;
  const limits: PreviewContext["limits"] = [];
  if (settings !== undefined) {
   let projectCap: number | undefined, projectReadable = true;
   try { projectCap = await input.projectTaskCap?.(companyId, project); if (projectCap !== undefined && (!Number.isSafeInteger(projectCap) || projectCap < 0)) projectReadable = false; } catch { projectReadable = false; }
-  if (projectReadable) ceiling = Math.min(settings.taskCapMicros, settings.companyDayCapMicros > 0 ? settings.companyDayCapMicros : Number.MAX_SAFE_INTEGER, projectCap ?? settings.taskCapMicros);
+  if (projectReadable) ({ ceiling, taskCeilingMicros } = ceilingsOf(settings, projectCap));
   // The staff emergency stop is the only daily limit: a quote lists it (and reads the day) only while an operator has it on; with it off there is no daily limit to show.
   if (settings.companyDayCapMicros > 0) limits.push(await engineDayLimit(store, companyId, settings.companyDayCapMicros, input.now()));
   limits.push({ scope: "engine_task", maximumMicros: av(settings.taskCapMicros), availableMicros: av(settings.taskCapMicros), heldMicros: av(0), resetAt: { state: "unavailable", reason: "not_applicable" } });
   if (!projectReadable || projectCap !== undefined) limits.push({ scope: "project_task", maximumMicros: !projectReadable ? unreadable : av(projectCap!), availableMicros: !projectReadable ? unreadable : av(projectCap!), heldMicros: av(0), resetAt: { state: "unavailable", reason: "not_applicable" } });
  }
  const mutation = await mutationQuoteExtra(input.mutationCheck, project);
- return { ...mutation, ...(input.workflowVersion === undefined ? {} : { workflowVersion: input.workflowVersion }), ...(expiresAt === undefined ? {} : { expiresAt }), policyRevision: createHash("sha256").update(JSON.stringify({ policy, settings: settings ?? null, stages, ...mutation })).digest("hex"), stages, limits, ...(ceiling === undefined ? {} : { initialHoldCeilingMicros: ceiling }) };
+ return { ...mutation, ...(input.workflowVersion === undefined ? {} : { workflowVersion: input.workflowVersion }), ...(expiresAt === undefined ? {} : { expiresAt }), policyRevision: createHash("sha256").update(JSON.stringify({ policy, settings: settings ?? null, stages, ...mutation })).digest("hex"), stages, limits, ...definedOnly({ taskCeilingMicros, initialHoldCeilingMicros: ceiling }) };
 }
+
+/**
+ * The two figures a quote reads from the install's settings and a project's own per-task setting: the most a start may hold (the lowest of the task cap, the day's cap and the project's setting), and the task ceiling a task of this project
+ * starts with (owner decision 2026-12-06): the project's setting (which folds in the company's default), else the bootstrap, never above the install's task cap.
+ */
+function ceilingsOf(settings: { taskCapMicros: number; companyDayCapMicros: number }, projectCap: number | undefined): { ceiling: number; taskCeilingMicros: number } {
+  const day = settings.companyDayCapMicros > 0 ? settings.companyDayCapMicros : Number.MAX_SAFE_INTEGER;
+  return { ceiling: Math.min(settings.taskCapMicros, day, projectCap ?? settings.taskCapMicros), taskCeilingMicros: Math.min(settings.taskCapMicros, projectCap ?? TASK_CEILING_BOOTSTRAP_USD * 1_000_000) };
+}
+
+const definedOnly = <T extends object>(fields: T): { [K in keyof T]?: Exclude<T[K], undefined> } => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
 
 /** The emergency stop's day, as a quote lists it: what is left of its amount, what open holds keep, and when the UTC day ends. A day that cannot be read is listed as unreadable, never as room. */
 async function engineDayLimit(store: DocumentStore, companyId: OrgId, capMicros: number, at: Date): Promise<PreviewContext["limits"][number]> {

@@ -80,7 +80,9 @@ describe("a stop that was passed by a call checked after it ran", () => {
   });
 
   it("the task's own words say the task went over (rounded up to the cent); the others say the limit was passed by the last call; both say the cost was not known in advance and what to do", () => {
-    expect(stopWords({ limit: "task", overMicros: 4_200_001 })).toBe("Stopped: this task went $4.21 over its limit because the last call's cost wasn't known in advance. A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.");
+    // The install's own task maximum cannot be raised by anyone: its words say to close it. The limit a task starts with can be answered with "Keep going?".
+    expect(stopWords({ limit: "task", overMicros: 4_200_001 })).toBe("Stopped: this task went $4.21 over its limit because the last call's cost wasn't known in advance. Close it, or start a new task.");
+    expect(stopWords({ limit: "keep_going", overMicros: 4_200_001 })).toBe("Stopped: this task went $4.21 over its limit because the last call's cost wasn't known in advance. Open the decision \"Keep going?\" to add more, or close the task.");
     for (const limit of ["project", "org", "member"] as const) {
       expect(stopWords({ limit, overMicros: 50_000 })).toBe("Stopped: your limit was passed by $0.05 by the last call, whose cost wasn't known in advance. A company owner or admin can raise it on Spending limits; then choose Continue to resume.");
     }

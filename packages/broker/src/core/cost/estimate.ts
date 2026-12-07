@@ -2,7 +2,7 @@
 // configured for each stage. This file keeps the estimate PATH words, the dollars a task's plan carries (`runEstimateOf`), and the record of what a finished run cost (`recordRunCost`, the close mark).
 // Budgets, approval thresholds, top-ups and payers stay in Cloud (decision 41); in Code the allowance is the Admission seam's.
 import {
-  INDEX_EXPIRY_ATTRIBUTE, MAX_RUN_LIMIT_USD, ROVARA_CODE_AGENT_ID, RUN_LIMIT_MULTIPLIER, TASK_LIMIT_FLOOR_USD, runCostKey, when,
+  INDEX_EXPIRY_ATTRIBUTE, ROVARA_CODE_AGENT_ID, TASK_CEILING_BOOTSTRAP_USD, limitAfterPlanApproval, runCostKey, when,
   type AgentId, type DocumentStore, type OrgId, type RunEstimate, type TransactItem,
 } from "@agentx/contracts";
 import type { PreviewV2, PathQuote, QuoteField, RestrictedPathQuote, StageQuote } from "@agentx/contracts";
@@ -18,25 +18,26 @@ export const cleanUsd = (value: number): number => Math.round(value * 1e6) / 1e6
 
 const isCost = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
+/** What a plan's limit is derived from (decision 3): the limit the task has now (`current`: what its cap is right now, the task ceiling and whatever answers added to it) and the most a limit may be (`maximum`: the install's safety net). */
+export interface PlanLimitBasis { currentLimitUsd?: number | undefined; maximumUsd?: number | undefined }
+
 /**
- * What a task's plan carries from the estimate service: the typical figure (`lowUsd`) and the up-to figure (`highUsd`), whole cents, and the limit the task WILL have (`runLimitUsd`, and `stopAtUsd`, the same figure):
- * twice the up-to figure, never below the floor, never above the task's maximum (`maximumUsd`) nor the hard ceiling. The plan card and the plan tab show it; approving the plan FREEZES it on the task (`frozenTaskLimit`,
- * `taskLimitMicros`), and from then on every spend check and the gateway's task row enforce that same figure (owner decision 2), so the limit shown is the limit enforced. `basis` and `samples` say whether
- * the profiles were the project's own.
+ * What a task's plan carries from the estimate service: the typical figure (`lowUsd`) and the up-to figure (`highUsd`), whole cents, and the limit the task WILL have once the plan is approved (`runLimitUsd`, and `stopAtUsd`, the same
+ * figure): the limit it has now, or twice the up-to figure when that is higher (`limitAfterPlanApproval`, owner decision 2026-12-06), never above the task's maximum. The plan card and the plan tab show it; approving the plan writes it on the
+ * task (`taskLimitMicros`), and from then on every spend check and the gateway's task row enforce that same figure, so the limit shown is the limit enforced. `basis` and `samples` say whether the profiles were the project's own.
  */
-export function runEstimateOf(estimate: TaskEstimate, maximumUsd?: number): RunEstimate {
+export function runEstimateOf(estimate: TaskEstimate, basis?: PlanLimitBasis): RunEstimate {
   const lowUsd = cleanUsd(estimate.typicalMicros / 1_000_000), highUsd = cleanUsd(estimate.upToMicros / 1_000_000);
-  const runLimitUsd = frozenTaskLimit({ highUsd }, maximumUsd)?.usd ?? 0;
+  const runLimitUsd = limitAfterApproval({ highUsd }, basis)?.usd ?? 0;
   return { lowUsd, highUsd, runLimitUsd, stopAtUsd: runLimitUsd, basis: estimate.basis.kind, samples: estimate.basis.samples };
 }
 
 /**
- * The plan's estimate taken from the quote the task STARTED with (`task.startComparison`), so the plan card says the figure the start box said and the limit follows it (owner decision 2: the limit follows the estimate,
- * frozen at approval). Undefined when there is no usable quote for this path (none was kept, the path changed after planning, the quote has no range, or `today`'s pricing of a stage differs from the quote's):
+ * The plan's estimate taken from the quote the task STARTED with (`task.startComparison`), so the plan card says the figure the start box said and the limit follows it (the start figure is the estimate; the limit is the ceiling or twice its up-to figure). Undefined when there is no usable quote for this path (none was kept, the path changed after planning, the quote has no range, or `today`'s pricing of a stage differs from the quote's):
  * the caller then prices the plan afresh and says it was updated. `today` is the estimate service's stages priced now: a stage whose model or price table (its hash) has changed since Start makes the start figure
  * stale, so a limit is never frozen from rates that no longer hold. A stage `today` could not read (the rate read failed) does not count as a change: the start figure was priced at real rates.
  */
-export function runEstimateFromStart(comparison: (PreviewV2 & { selectedPath: "QUICK" | "FULL" }) | undefined, path: EstimatePath, maximumUsd?: number, today?: ReadonlyArray<Pick<StageQuote, "stage" | "included" | "model" | "price">>): RunEstimate | undefined {
+export function runEstimateFromStart(comparison: (PreviewV2 & { selectedPath: "QUICK" | "FULL" }) | undefined, path: EstimatePath, limits?: PlanLimitBasis, today?: ReadonlyArray<Pick<StageQuote, "stage" | "included" | "model" | "price">>): RunEstimate | undefined {
   // A Full task's Start prices its planning alone: the plan is priced from its own size, never taken from the start figure (`plan-pricing.ts`).
   if (comparison === undefined || comparison.selectedPath !== path || path === "FULL") return undefined;
   const option: PathQuote | RestrictedPathQuote | undefined = comparison.options.find((candidate) => candidate.path === path);
@@ -44,7 +45,7 @@ export function runEstimateFromStart(comparison: (PreviewV2 & { selectedPath: "Q
   if (today !== undefined && !pricedAlike("stages" in option ? option.stages : undefined, today)) return undefined;
   const { lowMicros, highMicros } = option.range.value;
   const highUsd = cleanUsd(highMicros / 1_000_000);
-  const runLimitUsd = frozenTaskLimit({ highUsd }, maximumUsd)?.usd ?? 0;
+  const runLimitUsd = limitAfterApproval({ highUsd }, limits)?.usd ?? 0;
   const basis = "basis" in option ? option.basis : undefined;
   return { lowUsd: cleanUsd(lowMicros / 1_000_000), highUsd, runLimitUsd, stopAtUsd: runLimitUsd, basis: basis?.kind === "default" || basis === undefined ? "default" : "history", samples: basis?.samples ?? 0 };
 }
@@ -61,43 +62,31 @@ function pricedAlike(started: ReadonlyArray<Pick<StageQuote, "stage" | "included
 }
 
 /**
- * The limit a task is frozen at when its plan is APPROVED, in whole micro-dollars: from the approved plan's own up-to figure (`runEstimate.highUsd`), twice that, at least the floor, never above the task's maximum
- * at that moment. Undefined when the plan carries no estimate: the task then has its maximum and nothing is frozen. The caller writes the figure once, with the approval.
+ * The limit a task has when its plan is APPROVED, in whole micro-dollars (owner decision 2026-12-06): the limit it has now, or twice the approved plan's up-to figure (`runEstimate.highUsd`) when that is higher, never above the task's maximum
+ * (the install's safety net) nor the hard maximum. Undefined when the plan carries no estimate: the limit then stays what it is. The caller writes the figure once, with the approval.
  */
-export function frozenTaskLimit(estimate: { highUsd: number } | undefined, maximumUsd: number | undefined): { micros: number; usd: number } | undefined {
+export function limitAfterApproval(estimate: { highUsd: number } | undefined, basis: PlanLimitBasis | undefined): { micros: number; usd: number } | undefined {
   if (estimate === undefined || !isCost(estimate.highUsd)) return undefined;
-  const usd = cleanUsd(Math.min(MAX_RUN_LIMIT_USD, Math.max(TASK_LIMIT_FLOOR_USD, Math.ceil(cleanUsd(estimate.highUsd * RUN_LIMIT_MULTIPLIER) * 100) / 100), maximumUsd ?? Infinity));
+  const usd = cleanUsd(limitAfterPlanApproval({ currentLimitUsd: basis?.currentLimitUsd ?? TASK_CEILING_BOOTSTRAP_USD, upToUsd: estimate.highUsd, maximumUsd: basis?.maximumUsd }));
   const micros = Math.round(usd * 1_000_000);
   return Number.isSafeInteger(micros) && micros > 0 ? { micros, usd } : undefined;
 }
 
 /**
- * The limit a Full task is frozen at when its plan is approved, in whole micro-dollars (owner decision 2026-12-03): what the task has ALREADY SPENT plus the plan's up-to figure for the work still to do, never below the floor, never
- * above the task's maximum at that moment (the install's $50 safety net, or the lower company or project figure) nor the hard ceiling. A Quick task keeps the 2x rule (`frozenTaskLimit`): its limit is sized once, at Start.
- * Undefined when a figure is not a finite amount of dollars, not less than nothing.
+ * What a Full plan carries once it is priced from its own size (`plan-pricing.ts`): the typical and up-to figures for the work still to do (`lowUsd`, `highUsd`), and the limit the task WILL have, by the same rule as any plan
+ * (`limitAfterApproval`: what it has now, or twice the up-to figure). The task keeps that these figures are the plan's own beside the estimate (`runEstimateFromPlan`, never inside it: an older build's strict estimate has no
+ * such key), and the card then says "This plan: ..." instead of a whole-task figure.
  */
-export function planLimit(input: { upToUsd: number; spentUsd: number; maximumUsd?: number | undefined }): { micros: number; usd: number } | undefined {
-  if (!isCost(input.upToUsd) || !isCost(input.spentUsd)) return undefined;
-  const usd = cleanUsd(Math.min(MAX_RUN_LIMIT_USD, Math.max(TASK_LIMIT_FLOOR_USD, Math.ceil(cleanUsd(input.spentUsd + input.upToUsd) * 100 - 1e-9) / 100), input.maximumUsd ?? Infinity));
-  const micros = Math.round(usd * 1_000_000);
-  return Number.isSafeInteger(micros) && micros > 0 ? { micros, usd } : undefined;
-}
-
-/**
- * What a Full plan carries once it is priced from its own size (`plan-pricing.ts`): the typical and up-to figures for the work still to do (`lowUsd`, `highUsd`), and the limit the task WILL have, what is already spent plus the up-to figure
- * (`runLimitUsd`, `stopAtUsd`). Approving the plan freezes it again with the spend of that moment (`task-limit.ts`), so what is shown is the limit enforced to within what planning spent in between. The task keeps that these figures are
- * the plan's own beside the estimate (`runEstimateFromPlan`, never inside it: an older build's strict estimate has no such key), and the card then says "This plan: ..." instead of a whole-task figure.
- */
-export function planEstimateOf(estimate: TaskEstimate, input: { spentUsd: number; maximumUsd?: number | undefined }): RunEstimate {
+export function planEstimateOf(estimate: TaskEstimate, limits?: PlanLimitBasis): RunEstimate {
   const lowUsd = cleanUsd(estimate.typicalMicros / 1_000_000), highUsd = cleanUsd(estimate.upToMicros / 1_000_000);
-  const runLimitUsd = planLimit({ upToUsd: highUsd, spentUsd: input.spentUsd, maximumUsd: input.maximumUsd })?.usd ?? 0;
+  const runLimitUsd = limitAfterApproval({ highUsd }, limits)?.usd ?? 0;
   return { lowUsd, highUsd, runLimitUsd, stopAtUsd: runLimitUsd, basis: estimate.basis.kind, samples: estimate.basis.samples };
 }
 
 /**
- * The limit a task starts with, in whole micro-dollars, from the quote it started with (owner decision 2026-12-03): a Full task's planning stages (twice the planning up-to figure, never below the floor), a Quick task's whole run. The
- * quote's own `planningAllowanceMicros`, so the figure a person is told at Start is the one enforced. A task whose path Understand has yet to choose (`path` undefined) starts with the larger of the two. Undefined when no usable quote
- * was kept (the host's own default then stands) or the quote is a member's restricted copy.
+ * The limit a task starts with, in whole micro-dollars, from the quote it started with (owner decision 2026-12-06): the task ceiling the quote carries as its `planningAllowanceMicros` (the field keeps its wire name; it is the one
+ * limit a task starts with, whatever its path), so the figure a person is told at Start is the one enforced. A task whose path Understand has yet to choose (`path` undefined) starts with the larger of the quoted figures (they are the same
+ * ceiling). Undefined when no usable quote was kept (the task's cap then reads the ceiling live) or the quote is a member's restricted copy.
  */
 export function startAllowanceMicros(comparison: PreviewV2 | undefined, path: "QUICK" | "FULL" | undefined): number | undefined {
   if (comparison === undefined) return undefined;

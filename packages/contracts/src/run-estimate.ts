@@ -1,14 +1,10 @@
 // What one task costs, as Rovara Code needs to say it (inventory 2.4, decision 41 "per-task cost"): the estimate a task shows before it starts, the run limit
-// that follows from it and the words a blocked plan uses. This is the part of Cloud's spend.ts that the task flow reads. Budgets, approval thresholds, top-ups,
+// the task has and the words a blocked plan uses. This is the part of Cloud's spend.ts that the task flow reads. Budgets, approval thresholds, top-ups,
 // payers, spend requests and the pause and counter keys stay in Cloud's spend.ts (decision 41), which imports from here.
 import { z } from "zod";
 import { estimateWords } from "./money-words.js";
 
-/** A run's limit is its estimate's high end times this. */
-export const RUN_LIMIT_MULTIPLIER = 2;
-/** The least a task's limit is, in dollars, whatever its estimate says: a tiny estimate never leaves a task a limit it cannot finish a retry under. */
-export const TASK_LIMIT_FLOOR_USD = 1;
-/** The most a single run may be limited to, whoever approves it. */
+/** The most a single run may be limited to, whoever approves it. (The limit itself is the task ceiling, `task-ceiling.ts`; it is no longer derived from the estimate.) */
 export const MAX_RUN_LIMIT_USD = 1000;
 export interface RunEstimateRange {
   lowUsd: number;
@@ -102,10 +98,6 @@ export const runLimitBlockText = (runLimitUsd: number, needs: "maintainer" | "ad
  * request, which resumes nothing. The broker makes it, and the task view looks for the open one by it.
  */
 export const planRunLimitSubject = (taskId: string): string => `TASK#${taskId}#IMPLEMENT`;
-
-
-/** The limit on a workflow task's planning phase, before a plan is approved. */
-export const DEFAULT_PLANNING_LIMIT_USD = { QUICK: 2, FULL: 6 } as const;
 
 
 /** Estimates come from the last `ESTIMATE_HISTORY_SIZE` runs once there are `ESTIMATE_MIN_SAMPLES` of them. */

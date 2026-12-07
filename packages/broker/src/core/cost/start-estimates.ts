@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
-import type { DocumentStore, OrgId } from "@agentx/contracts";
+import { TASK_CEILING_BOOTSTRAP_USD, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { parsePreviewV2, type EstimateBasis, type PathQuote, type PreviewRequestV2, type PreviewV2, type QuoteField, type QuoteLimit, type StageQuote } from "@agentx/contracts";
 import { calibratedProfiles } from "./calibration.js";
-import { frozenTaskLimit } from "./estimate.js";
 import { estimateTask, type EstimateStages, type TaskEstimate } from "./estimate-service.js";
 import { requestFilesNamed } from "./plan-pricing.js";
 import { startSizeOf } from "./token-profile.js";
@@ -12,13 +11,13 @@ const un = { state: "unavailable", reason: "not_measured" } as const;
 export const DEFAULT_PROFILE_VERSION = "token-profile-v1";
 /** What Start prices of each path: a Full task's planning alone, a Quick task's whole run. */
 const startScopeOf = (path: "QUICK" | "FULL"): "planning" | "all" => (path === "FULL" ? "planning" : "all");
-/** What a task may spend before its plan is approved (a Quick task in all): twice the up-to figure, never below the floor. */
-const allowanceOf = (estimate: TaskEstimate): number => frozenTaskLimit({ highUsd: estimate.upToMicros / 1_000_000 }, undefined)?.micros ?? 0;
+/** What a task may spend before anyone is asked for more (owner decision 2026-12-06): the task ceiling, the project's own setting or the company's default or the bootstrap, whatever the estimate says. */
+const allowanceOf = (context: Pick<PreviewContext, "taskCeilingMicros">): number => context.taskCeilingMicros ?? TASK_CEILING_BOOTSTRAP_USD * 1_000_000;
 /** What a path's range is called to a caller: a Full range prices planning alone, said only to a caller that asked for the labels (any other reads the option as it always did, the whole task). */
 const scopeOf = (path: "QUICK" | "FULL", request: PreviewRequestV2): PathQuote["scope"] => (path === "FULL" && request.scopeLabels === true ? "planning" : "whole_task");
 /** The labelled quote is another answer to the same words, so it is another quote (another digest). */
 const scopeLabelKey = (request: PreviewRequestV2): { scopeLabels?: true } => (request.scopeLabels === true ? { scopeLabels: true } : {});
-export interface PreviewContext { /** The project's "test the tests" setting is Auto or Always: the quotes' "up to" include its extra builder turn. */ mutationCheck?: boolean; expiresAt?: string; workflowVersion?: string; policyRevision: string; stages: EstimateStages; limits: QuoteLimit[]; initialHoldCeilingMicros?: number }
+export interface PreviewContext { /** The task ceiling a task of this project starts with, in micro-dollars (the project's setting, else the company's default, else the bootstrap), already under the install's task cap. Absent: the bootstrap. */ taskCeilingMicros?: number; /** The project's "test the tests" setting is Auto or Always: the quotes' "up to" include its extra builder turn. */ mutationCheck?: boolean; expiresAt?: string; workflowVersion?: string; policyRevision: string; stages: EstimateStages; limits: QuoteLimit[]; initialHoldCeilingMicros?: number }
 const digest = (v: unknown): string => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 
 /** How sure the figure is: a default is low; a project's own history is medium, and high once it has the full window. */
@@ -53,8 +52,8 @@ export async function startEstimates(deps: { store: Pick<DocumentStore, "query">
   const basis = basisOf(estimate);
   const range: PathQuote["range"] = av({ lowMicros: estimate.typicalMicros, highMicros: estimate.upToMicros });
   const stages = stagesOf(estimate, basis);
-  // What the task may spend before its plan is approved (and a Quick task in all): twice the up-to figure, never below the floor (the 2x rule), so the limit a person is told at Start is the limit the task starts with.
-  const allowance = allowanceOf(estimate);
+  // What the task may spend before anyone is asked for more: the ceiling, whatever the estimate says, so the limit a person is told at Start is the limit the task starts with.
+  const allowance = allowanceOf(context);
   const initialHoldMicros = context.initialHoldCeilingMicros === undefined ? un : av(Math.min(allowance, context.initialHoldCeilingMicros));
   const limits = structuredClone(context.limits);
   const candidates = limits.filter(l => l.availableMicros.state === "available");

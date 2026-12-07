@@ -19,9 +19,10 @@ describe("the estimate path and what a plan carries", () => {
     expect(estimatePathOf({})).toBe("TASK");
   });
 
-  it("a plan carries the typical and up-to figures in dollars, the limit that follows (twice up to, in cents, never past the ceiling; the task limit tests are in task-limit.test.ts) and where the profiles came from", () => {
+  it("a plan carries the typical and up-to figures in dollars, the limit that follows (the $10 ceiling, or twice up to when that is higher, in cents, never past the hard maximum; the task limit tests are in task-limit.test.ts) and where the profiles came from", () => {
     const estimate = { path: "FULL" as const, stages: [], typicalMicros: 1_230_000, upToMicros: 2_800_000, modelPriced: true, basis: { kind: "default" as const, samples: 0 } };
-    expect(runEstimateOf(estimate)).toEqual({ lowUsd: 1.23, highUsd: 2.8, runLimitUsd: 5.6, stopAtUsd: 5.6, basis: "default", samples: 0 });
+    expect(runEstimateOf(estimate)).toEqual({ lowUsd: 1.23, highUsd: 2.8, runLimitUsd: 10, stopAtUsd: 10, basis: "default", samples: 0 });
+    expect(runEstimateOf({ ...estimate, upToMicros: 7_000_000 })).toMatchObject({ runLimitUsd: 14, stopAtUsd: 14 });
     expect(runEstimateOf({ ...estimate, upToMicros: 900_000_000_000, basis: { kind: "history", samples: 7 } })).toMatchObject({ highUsd: 900_000, runLimitUsd: 1000, basis: "history", samples: 7 });
   });
 });

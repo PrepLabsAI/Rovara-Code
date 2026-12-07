@@ -4,7 +4,7 @@ import { HostedPolicyHookSettingsSchema, type HostedPolicyHookSettings } from "@
 import type { PolicyHookInstall } from "../core/policy-hook/index.js";
 import type { ProjectTaskCap } from "../core-host/hosted-modules.js";
 import { policyHookInstallFromEnvironment } from "./hosted-wiring.js";
-import { companyTaskCapReaderFromEnvironment, withCompanyTaskCap } from "../core-host/company-task-cap-read.js";
+import { companyTaskReadersFromEnvironment, withCompanyTaskCap } from "../core-host/company-task-cap-read.js";
 import { taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
 import { projectTaskCapReader, type ProjectSettingsHook } from "./project-settings.js";
 
@@ -50,5 +50,6 @@ export function dispatcherProjectTaskCap(env: NodeJS.ProcessEnv, deps: Parameter
   const install = settings === undefined && !problem ? undefined : policyHookInstallFromEnvironment(env, kms);
   // PRICING PR 12 (F2): the company's per-task budget (the gateway's) lowers the maximum here as in the broker, so a run is never dispatched against a limit the broker's stop would not hold. Read from the
   // environment this function is given (no new environment read in the dispatcher): without the task key or the gateway's address there is none.
-  return withCompanyTaskCap(projectTaskCapReader(deps, () => enginePolicyHook(settings, problem, () => install, fetch)), companyTaskCapReaderFromEnvironment(env, () => taskTokensFromEnvironment(env, kms)));
+  const company = companyTaskReadersFromEnvironment(env, () => taskTokensFromEnvironment(env, kms));
+  return withCompanyTaskCap(projectTaskCapReader(deps, () => enginePolicyHook(settings, problem, () => install, fetch)), company?.cap, company?.default);
 }

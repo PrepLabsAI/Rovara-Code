@@ -8,7 +8,7 @@
 //   - a Full-path requirements and design pair is ONE card with two tabs that still records two approvals (owner Q1).
 // Anything an item says in words (a title, a question, a path) is flattened to plain text and cut; fixed words come from this file.
 import {
-  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, planningMoreQuestion, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanFeatureSchema, decisionFriction, canonicalJson,
+  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, keepGoingQuestion, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanFeatureSchema, decisionFriction, canonicalJson,
   isValidTestId, type CardAction, type PlanCheckPoint, type PlanFeature, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
 } from "@agentx/contracts";
 import { SESSION_ASK_WORDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
@@ -122,10 +122,11 @@ export type DecisionItem =
      */
     design?: { why: "over_cap" | "cost_unavailable"; capUsd: number; estimateUsd?: number | undefined; choices: ReadonlyArray<{ label: string; href: string }> } | undefined;
     /**
-     * Planning hit its limit before the plan was approved ("Planning needs more than expected: allow up to $X more?"): `amountUsd` is the one planning allowance Approve adds (`Allow more`), and the card's reject is `Close task`, which ends
-     * the task. `subjectId` and `taskId` are the task's; the card is bound to the workflow revision the task is blocked at. Members' cards carry no figure (`revealMoney`). Absent: the ordinary spend request.
+     * The task reached its limit ("Keep going? This task reached its limit. Add $X more?", owner decision 2026-12-06): `amountUsd` is the amount Approve adds (`Keep going`), and the card's reject is `Close task`, which ends the task.
+     * `subjectId` and `taskId` are the task's; the card is bound to the workflow revision the task is blocked at. `needsAdmin` is present when the amount would take the task past twice its limit: only a company owner or admin may then
+     * answer (`viewerMay`: the person the card is drawn for is one). Members' cards carry no figure (`revealMoney`). Absent: the ordinary spend request. The shape is the one the Ask card takes over: a stop, an amount, who answers.
      */
-    planning?: { moreUsd: number } | undefined;
+    keepGoing?: { moreUsd: number; needsAdmin?: { viewerMay: boolean } | undefined } | undefined;
   })
   | (ItemBase & { kind: "approve_test_env"; risk: DecisionRisk; riskReasons: readonly string[]; tier: string; /** The revision of the approved environment the person looked at (0: none yet): the approval is bound to it. */ expectedRevision: number })
   | (ItemBase & { kind: "confirm_env_change"; what: "accounts" | "selection" | "environment" })
@@ -253,17 +254,21 @@ function approvePlanWhy(item: Extract<DecisionItem, { kind: "approve_plan" }>): 
   return item.untestedClaims === 0 ? "Every claim in the plan has a planned check." : "Some claims have no planned check; look before you approve.";
 }
 
-/** What a spend card says: the planning card (planning needs more than expected), a design review's cost gate, or the ordinary request to raise the limit. A member's copy carries no figure. */
+/** What the keep-going card says (the task reached its limit): the question, who answers when the amount is past twice the limit, and the one chip. A member's copy carries no figure. */
+function keepGoingWords(asked: NonNullable<Extract<DecisionItem, { kind: "approve_spend" }>["keepGoing"]>, shown: boolean): ReturnType<typeof wordsOf> {
+  const waitsForAdmin = asked.needsAdmin?.viewerMay === false;
+  return {
+    question: plainLine(keepGoingQuestion(shown ? asked.moreUsd : undefined), 160),
+    next: waitsForAdmin ? "This would take the task past twice its limit, so a company owner or admin has to answer. Close the task instead to end it." : "The task goes on from where it stopped. Close the task instead to end it.",
+    ...(shown ? { costUsd: asked.moreUsd } : {}),
+    evidence: [chip("cost", "Task limit", shown ? `Reached; ${usd(asked.moreUsd)} more asked` : "Reached", "warning"), ...(asked.needsAdmin === undefined ? [] : [chip("other", "Who answers", "A company owner or admin", "warning")])],
+    why: "The task is paused until a person decides. The install's maximum still holds.",
+  };
+}
+
+/** What a spend card says: the keep-going card (the task reached its limit), a design review's cost gate, or the ordinary request to raise the limit. A member's copy carries no figure. */
 function spendWords(item: Extract<DecisionItem, { kind: "approve_spend" }>): ReturnType<typeof wordsOf> {
-  if (item.planning !== undefined) {
-    return {
-      question: plainLine(planningMoreQuestion(item.revealMoney === true ? item.planning.moreUsd : undefined), 160),
-      next: "Planning goes on from where it stopped. Close the task instead to end it.",
-      ...(item.revealMoney === true ? { costUsd: item.planning.moreUsd } : {}),
-      evidence: [chip("cost", "Planning", item.revealMoney === true ? `Used what was expected; ${usd(item.planning.moreUsd)} more asked` : "Used what was expected", "warning")],
-      why: "The task is paused until a person decides. The task's maximum still holds.",
-    };
-  }
+  if (item.keepGoing !== undefined) return keepGoingWords(item.keepGoing, item.revealMoney === true);
   if (item.revealMoney !== true) return {
     question: item.design === undefined ? plainLine(`Raise the limit for ${item.scopeLabel}?`, 160) : item.design.why === "cost_unavailable" ? "Run the design review without a price?" : "The design review is blocked by its limit. What now?",
     next: item.design === undefined ? "The limit is raised so the task can continue." : "Nothing runs until you choose. The design review stays within its limit.",
@@ -444,7 +449,7 @@ const designChoiceActions = (item: Extract<DecisionItem, { kind: "approve_spend"
 
 /**
  * The actions of the cards whose kind sets them apart; undefined for every other card. A HIGH design cost card keeps its choices (decided on its task page behind the evidence, each under the decide-grade sign-in): it opens first. A lower one
- * offers the choices the gate allowed (none allowed: it only opens the page). Planning that needs more than expected (owner decision 2026-12-03): Allow more adds one planning allowance and goes on, Close task ends the task; both are decided
+ * offers the choices the gate allowed (none allowed: it only opens the page). A task that reached its limit (owner decision 2026-12-06): Keep going adds half the ceiling and goes on, Close task ends the task; both are decided
  * on the card, never from a high card (that is decided behind its confirmation). A plan above $25 for a person who is not a company owner or admin has nothing to approve: it opens or is sent back (the decision refuses them in words anyway).
  */
 function spendActions(item: DecisionItem, { base, open, risk, changes }: { base: string; open: CardAction; risk: DecisionRisk; changes: CardAction | undefined }): CardActions | undefined {
@@ -455,8 +460,11 @@ function spendActions(item: DecisionItem, { base, open, risk, changes }: { base:
     if (risk === "high") return { actions: [open, ...choices], recommended: "open" };
     return choices.length === 0 ? { actions: [open], recommended: "open" } : { actions: [...choices, open], recommended: "choose" };
   }
-  if (item.planning === undefined || risk === "high") return undefined;
-  return { actions: [{ kind: "approve", label: DECISION_LABELS.allowMore, href: `${base}/approve`, method: "POST" }, { kind: "reject", label: DECISION_LABELS.closeTask, href: `${base}/reject`, method: "POST" }, open], recommended: "approve" };
+  if (item.keepGoing === undefined || risk === "high") return undefined;
+  const close: CardAction = { kind: "reject", label: DECISION_LABELS.closeTask, href: `${base}/reject`, method: "POST" };
+  // An amount past twice the limit is answered by a company owner or admin: anyone else sees the card and may close the task, never add to it.
+  if (item.keepGoing.needsAdmin?.viewerMay === false) return { actions: [close, open], recommended: "open" };
+  return { actions: [{ kind: "approve", label: DECISION_LABELS.keepGoing, href: `${base}/approve`, method: "POST" }, close, open], recommended: "approve" };
 }
 
 function actionsOf(item: DecisionItem, cardId: string, risk: DecisionRisk): { actions: CardAction[]; recommended: CardAction["kind"] } {

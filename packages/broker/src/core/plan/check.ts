@@ -23,7 +23,6 @@ import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
 
 import { readTask, workspaceOperations } from "../task-flow/reads.js";
 import { baseOf, type OperationRecord, type TaskRecord } from "../task-flow/records.js";
-import { planningAddOps } from "../task-flow/planning-allowance.js";
 import { acceptStep, blockTaskWorkflow, commitWorkflow, planFeedbackOf, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { DEFAULT_PROMPTS, iso, log } from "../task-flow/support.js";
 import { planDocumentKindOf } from "./answer.js";
@@ -166,14 +165,14 @@ async function criticAnswerOf(deps: TaskFlowDeps, operation: OperationRecord): P
 }
 
 /**
- * Commits the plan check's verdict. A blocking point sends the plan back to the planner once, by a row of its own; anything else is the person's now. A re-plan the check asked for is another planning run: it adds one planning
- * allowance to the task's limit (owner decision 2026-12-03), under the task's maximum, in the same write.
+ * Commits the plan check's verdict. A blocking point sends the plan back to the planner once, by a row of its own; anything else is the person's now. A re-plan the check asked for is another planning run, paid from the
+ * task's one limit like any other step (the ceiling is flat: nothing is added for it).
  */
 async function commitVerdict(deps: TaskFlowDeps, task: TaskRecord, next: WorkflowSnapshot, now: string): Promise<void> {
   const revise = next.stage === "PLAN" && next.state === "READY";
   if (!revise) { await commitWorkflow(deps, task, next, []); return; }
   const rows = [dispatchRowItem(deps, task.taskId, next.revision, "CRITIC_REPLAN", now)];
-  if (await commitWorkflow(deps, task, next, rows, await planningAddOps(deps, task))) await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "CRITIC_REPLAN" });
+  if (await commitWorkflow(deps, task, next, rows)) await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "CRITIC_REPLAN" });
 }
 
 /**

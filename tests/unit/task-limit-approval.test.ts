@@ -1,5 +1,5 @@
 // PRICING PR 12 review: the task limit freezes through the REAL plan decision (the workflow subject the decision service builds, the engine's own approve move), not only through hand-made stage pairs.
-// The decision's task write carries `taskLimitMicros` and the plan's figures rewritten to it; a request for changes carries neither; a plan with no estimate freezes nothing.
+// The decision's task write carries `taskLimitMicros` (the ceiling, or twice a larger plan's up-to figure) and the plan's figures rewritten to it; a request for changes carries neither; a plan with no estimate writes no limit.
 import { describe, expect, it } from "vitest";
 import { createWorkflowSnapshot, submitWorkflowArtifact, type JsonValue, type WorkflowSnapshot } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -32,15 +32,22 @@ async function decide(runEstimate: Record<string, unknown> | undefined, outcome:
 
 const PLANNED = { lowUsd: 0.97, highUsd: 2.98, runLimitUsd: 5.96, stopAtUsd: 5.96, basis: "default", samples: 0 };
 
-describe("the task limit freezes in the plan approval's own task write", () => {
+describe("the task limit an approved plan sets is written in the approval's own task write", () => {
   it("the engine's approve move is the transition the freeze waits for: the write carries the limit and the plan's figures say the same", async () => {
     const { after, taskLimitMicros, runEstimate } = await decide(PLANNED, "approve");
     expect(after).toMatchObject({ stage: "IMPLEMENT", state: "READY" });
-    expect(taskLimitMicros).toBe(5_960_000);
-    expect(runEstimate).toMatchObject({ lowUsd: 0.97, highUsd: 2.98, runLimitUsd: 5.96, stopAtUsd: 5.96 });
+    // A small plan leaves the task the $10 ceiling it started with: the estimate no longer sets the limit.
+    expect(taskLimitMicros).toBe(10_000_000);
+    expect(runEstimate).toMatchObject({ lowUsd: 0.97, highUsd: 2.98, runLimitUsd: 10, stopAtUsd: 10 });
   });
 
-  it("the maximum read AT approval binds: a project limit lowered since the plan was written lowers the frozen limit", async () => {
+  it("a plan whose up-to figure is above half the ceiling raises the limit to twice that figure, in the same write", async () => {
+    const { taskLimitMicros, runEstimate } = await decide({ lowUsd: 6, highUsd: 12, runLimitUsd: 24, stopAtUsd: 24, basis: "default", samples: 0 }, "approve", 50);
+    expect(taskLimitMicros).toBe(24_000_000);
+    expect(runEstimate).toMatchObject({ highUsd: 12, runLimitUsd: 24, stopAtUsd: 24 });
+  });
+
+  it("the maximum read AT approval binds: the install's safety net lowered since the plan was written lowers the limit", async () => {
     const { taskLimitMicros, runEstimate } = await decide(PLANNED, "approve", 4);
     expect(taskLimitMicros).toBe(4_000_000);
     expect(runEstimate).toMatchObject({ runLimitUsd: 4, stopAtUsd: 4 });
