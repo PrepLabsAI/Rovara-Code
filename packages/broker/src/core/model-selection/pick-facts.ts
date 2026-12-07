@@ -25,6 +25,16 @@ function mixOf(profile: TokenProfile): { input: number; output: number } {
 /** What the offered list says about who serves a model: the reviewer attestation names the models a company's own key serves. */
 export interface OfferedListForPick { models: readonly OfferedAgentModel[]; reviewerAccess?: { models: ReadonlyArray<{ model: string; ownKey?: true | undefined }> } | undefined }
 
+/** The ratings book's rating of a model for each job it is rated for. */
+function ratingsOf(model: ReturnType<typeof agentModelIdentity>): Partial<Record<RatingJob, PickRating>> {
+  const ratings: Partial<Record<RatingJob, PickRating>> = {};
+  for (const job of RATING_JOBS) {
+    const found = ratingFor(model, job);
+    if (found !== undefined) ratings[job] = { band: found.band, source: found.source, ...(found.score === undefined ? {} : { score: found.score }) };
+  }
+  return ratings;
+}
+
 export function pickFactsOf(list: OfferedListForPick, refused: ReadonlySet<string> = new Set()): PickFact[] {
   const profiles = defaultProfiles("TASK");
   const mixes = { doing: mixOf(profiles.build.typical), checking: mixOf(profiles.code_review.typical) };
@@ -40,11 +50,7 @@ export function pickFactsOf(list: OfferedListForPick, refused: ReadonlySet<strin
   return list.models.map((entry) => {
     const model = agentModelIdentity(entry.model);
     const ownKey = ownKeyNames.has(entry.model) || OWN_KEY_PROVIDERS.has(model.provider);
-    const ratings: Partial<Record<RatingJob, PickRating>> = {};
-    for (const job of RATING_JOBS) {
-      const found = ratingFor(model, job);
-      if (found !== undefined) ratings[job] = { band: found.band, source: found.source, ...(found.score === undefined ? {} : { score: found.score }) };
-    }
+    const ratings = ratingsOf(model);
     const order = strengthOrderFor(model);
     const status = entry.status;
     const lifecycle = entry.lifecycle;

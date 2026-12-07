@@ -84,16 +84,18 @@ const versionOf = (model: ModelIdentifier): number[] => (canonicalModelName(mode
 /** Negative when `a` is the stronger checker for the job: a higher score wins (more caught, then fewer wrong blocks); without scores the gateway's order; a scored model beats an unscored one; then the band. */
 export function strongerFirst(a: PickFact, b: PickFact, job: PickJob): number {
   const left = ratingOf(a, job)?.score, right = ratingOf(b, job)?.score;
-  if (left !== undefined && right !== undefined) {
-    const caught = right.caught * left.of - left.caught * right.of;
-    if (caught !== 0) return caught < 0 ? -1 : 1;
-    const wrong = left.wrongBlocks * right.ofCorrect - right.wrongBlocks * left.ofCorrect;
-    if (wrong !== 0) return wrong < 0 ? -1 : 1;
-    return 0;
-  }
+  if (left !== undefined && right !== undefined) return byScore(left, right);
   if (left !== undefined || right !== undefined) return left !== undefined ? -1 : 1;
   if (a.strengthOrder !== undefined && b.strengthOrder !== undefined && a.strengthOrder !== b.strengthOrder) return a.strengthOrder - b.strengthOrder;
   return BAND_RANK[bandOf(a, job)] - BAND_RANK[bandOf(b, job)];
+}
+
+/** Two scores compared as fractions (no division): more caught of what they were asked wins, then fewer wrong blocks of the correct ones. */
+function byScore(left: Score, right: Score): number {
+  const caught = right.caught * left.of - left.caught * right.of;
+  if (caught !== 0) return caught < 0 ? -1 : 1;
+  const wrong = left.wrongBlocks * right.ofCorrect - right.wrongBlocks * left.ofCorrect;
+  return wrong === 0 ? 0 : wrong < 0 ? -1 : 1;
 }
 
 /** The strongest group: every model within one case of the best score (ten cases cannot rank two strong models finer than that). Models with scores lead; without any, the gateway's first place; without either, all. */
@@ -154,75 +156,102 @@ function tierFor(input: PickInput, changed: boolean): PickTier {
   return tier;
 }
 
+/** Step 1: keep what the task started with, while the model can still be called. A check that has not started, on a task whose tier went up, is picked again; so is a job a person has since named another model for. */
+function keptPick(input: PickInput): PickOutcome | undefined {
+  const { earlier, change, job } = input;
+  if (earlier === undefined || earlier.job !== job) return undefined;
+  const renamed = change?.mode === "one_job" && change.job === job && change.model !== undefined && !same(change.model, earlier.model);
+  if (renamed || (isCheckJob(job) && TIER_RANK[input.tier] > TIER_RANK[earlier.tier])) return undefined;
+  const kept = input.candidates.find((fact) => same(fact.model, earlier.model) && fact.works && fact.refused !== true);
+  return kept === undefined ? undefined : { ok: true, fact: kept, pick: earlier };
+}
+
+/** Step 2: the model a person named for this job of this task, when it may be used. */
+function namedPick(input: PickInput): PickOutcome | undefined {
+  const { change, job } = input;
+  if (change?.mode !== "one_job" || change.job !== job || change.model === undefined) return undefined;
+  const named = input.candidates.find((fact) => same(fact.model, change.model!));
+  if (named === undefined || !usable(named, input.rules, input.now)) return undefined;
+  return { ok: true, fact: named, pick: record({ ...input, tier: tierFor(input, false) }, named, "CHANGED_FOR_TASK", { by: "task_override", who: { by: change.by, at: change.at } }) };
+}
+
+/** The pool a check chooses from: a model other than the builder's when there is one (else the builder's own, and the pick says so), at least as strong as the builder when any is. */
+function checkPool(input: PickInput, meets: readonly PickFact[]): { pool: PickFact[]; sameAsBuilder: boolean } {
+  let pool = [...meets];
+  if (input.builder === undefined) return { pool, sameAsBuilder: false };
+  const others = pool.filter((fact) => !same(fact.model, input.builder!));
+  const sameAsBuilder = others.length === 0;
+  if (!sameAsBuilder) pool = others;
+  const builderFact = input.candidates.find((fact) => same(fact.model, input.builder!));
+  if (builderFact !== undefined && !sameAsBuilder) {
+    const atLeast = pool.filter((fact) => strongerFirst(builderFact, fact, input.job) <= 0);
+    if (atLeast.length > 0) pool = atLeast;
+  }
+  return { pool, sameAsBuilder };
+}
+
+/** The ONE rule code of a pick made among models that meet the bar. */
+function ruleOfMet(input: PickInput, chosen: PickFact, how: { fallback: boolean; sameAsBuilder: boolean; tier: PickTier }): PickRuleCode {
+  const checking = isCheckJob(input.job);
+  const builderFact = input.builder === undefined ? undefined : input.candidates.find((fact) => same(fact.model, input.builder!));
+  if (how.fallback) return "ROVARA_AI_FALLBACK";
+  if (checking && how.sameAsBuilder) return "SAME_AS_BUILDER";
+  if (checking && how.tier === "risky") return "STRONGEST_RISKY";
+  if (checking && builderFact !== undefined && strongerFirst(chosen, builderFact, input.job) < 0) return "STRONGER_THAN_BUILDER";
+  if (input.job === "build" && how.tier === "small" && input.docsOnly) return "LOWER_COST_SMALL";
+  return "LOWEST_COST_RATED";
+}
+
+/** Step 8: nothing meets the bar. A check runs as notes only on the best model left; a doing job takes the next band down. */
+function belowBarPick(input: PickInput, withTier: PickInput, eligible: readonly PickFact[], finish: (pick: ModelPick) => ModelPick): PickOutcome {
+  const { job } = input;
+  const order = choiceOrder(job);
+  const byBand = (a: PickFact, b: PickFact): number => BAND_RANK[bandOf(a, job)] - BAND_RANK[bandOf(b, job)];
+  if (!isCheckJob(job)) {
+    const next = [...eligible].sort((a, b) => byBand(a, b) || order(a, b))[0]!;
+    return { ok: true, fact: next, pick: finish(record(withTier, next, "NEXT_BEST_DOING")) };
+  }
+  // The best model left runs as notes only (the gate reads its rating; an owner's accept is the one way it may block).
+  const others = input.builder === undefined ? [...eligible] : eligible.filter((fact) => !same(fact.model, input.builder!));
+  const left = others.length > 0 ? others : [...eligible];
+  const best = left.sort((a, b) => byBand(a, b) || strongerFirst(a, b, job) || order(a, b))[0]!;
+  return { ok: true, fact: best, pick: finish(record(withTier, best, "NOTES_ONLY_NO_RATED")) };
+}
+
 export function pickModel(input: PickInput): PickOutcome {
-  const { job, candidates, rules, now } = input;
+  const { job, candidates, rules, now, change } = input;
   const checking = isCheckJob(job);
-  // 1. Keep what the task started with: while the model can still be called. A check that has not started, on a task whose tier went up, is picked again; so is a job a person has since named another model for.
-  const renamed = input.change?.mode === "one_job" && input.change.job === job && input.change.model !== undefined && input.earlier !== undefined && !same(input.change.model, input.earlier.model);
-  if (input.earlier !== undefined && input.earlier.job === job && !renamed && !(checking && TIER_RANK[input.tier] > TIER_RANK[input.earlier.tier])) {
-    const kept = candidates.find((fact) => same(fact.model, input.earlier!.model) && fact.works && fact.refused !== true);
-    if (kept !== undefined) return { ok: true, fact: kept, pick: input.earlier };
-  }
-  // 2. A person's change for this task.
-  const change = input.change;
-  const mark = (pick: ModelPick): ModelPick => (change === undefined ? pick : { ...pick, rule: "CHANGED_FOR_TASK", by: "task_override", who: { by: change.by, at: change.at } });
-  if (change?.mode === "one_job" && change.job === job && change.model !== undefined) {
-    const named = candidates.find((fact) => same(fact.model, change.model!));
-    if (named !== undefined && usable(named, rules, now)) return { ok: true, fact: named, pick: record({ ...input, tier: tierFor(input, false) }, named, "CHANGED_FOR_TASK", { by: "task_override", who: { by: change.by, at: change.at } }) };
-  }
-  const applied = change !== undefined && ((change.mode === "stronger_checks" && checking) || (change.mode === "lower_cost" && job === "build"));
-  const lowerCost = change?.mode === "lower_cost" && job === "build";
+  const settled = keptPick(input) ?? namedPick(input);
+  if (settled !== undefined) return settled;
   // 4. The company's minimum tier, and "stronger checks" for this task.
-  const withTier: PickInput = { ...input, tier: job === "quick" ? input.tier : tierFor(input, applied && change?.mode === "stronger_checks") };
+  const mode = change?.mode;
+  const lowerCost = mode === "lower_cost" && job === "build";
+  const applied = change !== undefined && ((mode === "stronger_checks" && checking) || lowerCost);
+  const withTier: PickInput = { ...input, tier: job === "quick" ? input.tier : tierFor(input, applied && mode === "stronger_checks") };
   const tier = withTier.tier;
-  const finish = (pick: ModelPick): ModelPick => (applied ? mark(pick) : pick);
+  const finish = (pick: ModelPick): ModelPick => (!applied ? pick : { ...pick, rule: "CHANGED_FOR_TASK", by: "task_override", who: { by: change.by, at: change.at } });
   // 5. Remove what may not be used.
   const eligible = candidates.filter((fact) => usable(fact, rules, now));
   if (eligible.length === 0) return { ok: false };
   // 6. The models that meet the job's bar: a check needs "full"; a doing job needs "full" too, except the one place the builder scales down (a documents-only small change, a quick answer, a person's lower-cost change).
   const lightOk = job === "quick" || (job === "build" && ((tier === "small" && input.docsOnly) || lowerCost));
-  const needed = lightOk ? 1 : 0;
-  const meets = eligible.filter((fact) => BAND_RANK[bandOf(fact, job)] <= needed);
-  const builderFact = input.builder === undefined ? undefined : candidates.find((fact) => same(fact.model, input.builder!));
-  const order = choiceOrder(job);
-  const ownEligible = eligible.filter((fact) => fact.ownKey);
-  const ownMeets = meets.some((fact) => fact.ownKey);
-  if (meets.length > 0) {
-    let pool = [...meets];
-    let sameAsBuilder = false;
-    if (checking && input.builder !== undefined) {
-      const others = pool.filter((fact) => !same(fact.model, input.builder!));
-      if (others.length > 0) pool = others; else sameAsBuilder = true;
-      if (builderFact !== undefined && !sameAsBuilder) {
-        const atLeast = pool.filter((fact) => strongerFirst(builderFact, fact, job) <= 0);
-        if (atLeast.length > 0) pool = atLeast;
-      }
-    }
-    if (checking && tier === "risky") pool = strongestGroup(pool, job);
-    const chosen = [...pool].sort(order)[0]!;
-    // The company has working models of its own but none is rated for this job: Rovara's AI stands in, and the pick says so.
-    const fallback = !chosen.ownKey && ownEligible.length > 0 && !ownMeets;
-    let rule: PickRuleCode;
-    if (fallback) rule = "ROVARA_AI_FALLBACK";
-    else if (checking && sameAsBuilder) rule = "SAME_AS_BUILDER";
-    else if (checking && tier === "risky") rule = "STRONGEST_RISKY";
-    else if (checking && builderFact !== undefined && strongerFirst(chosen, builderFact, job) < 0) rule = "STRONGER_THAN_BUILDER";
-    else if (job === "build" && tier === "small" && input.docsOnly) rule = "LOWER_COST_SMALL";
-    else rule = "LOWEST_COST_RATED";
-    return { ok: true, fact: chosen, pick: finish(record(withTier, chosen, rule, fallback ? { ownSource: ownEligible[0]!.source } : {})) };
-  }
-  // 8. Nothing meets the bar.
-  const byBand = (a: PickFact, b: PickFact): number => BAND_RANK[bandOf(a, job)] - BAND_RANK[bandOf(b, job)];
-  if (checking) {
-    // The best model left runs as notes only (the gate reads its rating; an owner's accept is the one way it may block).
-    let left = [...eligible];
-    const others = input.builder === undefined ? left : left.filter((fact) => !same(fact.model, input.builder!));
-    if (others.length > 0) left = others;
-    const best = left.sort((a, b) => byBand(a, b) || strongerFirst(a, b, job) || order(a, b))[0]!;
-    return { ok: true, fact: best, pick: finish(record(withTier, best, "NOTES_ONLY_NO_RATED")) };
-  }
-  const next = [...eligible].sort((a, b) => byBand(a, b) || order(a, b))[0]!;
-  return { ok: true, fact: next, pick: finish(record(withTier, next, "NEXT_BEST_DOING")) };
+  const meets = eligible.filter((fact) => BAND_RANK[bandOf(fact, job)] <= (lightOk ? 1 : 0));
+  if (meets.length === 0) return belowBarPick(input, withTier, eligible, finish);
+  return pickAmongMeets(input, withTier, { eligible, meets }, finish);
+}
+
+/** Step 7: among the models that meet the bar, the pick (the pool a check chooses from, the strongest group when risky, then the order of choice) and its one rule code. */
+function pickAmongMeets(input: PickInput, withTier: PickInput, models: { eligible: readonly PickFact[]; meets: readonly PickFact[] }, finish: (pick: ModelPick) => ModelPick): PickOutcome {
+  const { tier, job } = withTier;
+  const checking = isCheckJob(job);
+  const { pool: candidatesPool, sameAsBuilder } = checking ? checkPool(input, models.meets) : { pool: [...models.meets], sameAsBuilder: false };
+  const pool = checking && tier === "risky" ? strongestGroup(candidatesPool, job) : candidatesPool;
+  const chosen = [...pool].sort(choiceOrder(job))[0]!;
+  // The company has working models of its own but none is rated for this job: Rovara's AI stands in, and the pick says so.
+  const ownEligible = models.eligible.filter((fact) => fact.ownKey);
+  const fallback = !chosen.ownKey && ownEligible.length > 0 && !models.meets.some((fact) => fact.ownKey);
+  const rule = ruleOfMet(input, chosen, { fallback, sameAsBuilder, tier });
+  return { ok: true, fact: chosen, pick: finish(record(withTier, chosen, rule, fallback ? { ownSource: ownEligible[0]!.source } : {})) };
 }
 
 /**
