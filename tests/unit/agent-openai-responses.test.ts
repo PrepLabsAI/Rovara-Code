@@ -15,7 +15,7 @@ import {
 } from "../../packages/model-gateway/src/agent-openai-responses.js";
 import type { AgentAiSource } from "../../packages/model-gateway/src/agent-ai.js";
 import type { CompanyKeyProvider, LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
-import { answerOfferedModels, OPENAI_KEY_AGENT_MODELS } from "../../packages/model-gateway/src/offered-models.js";
+import { answerOfferedModels, OPENAI_KEY_AGENT_MODELS, openAiKeySeeds } from "../../packages/model-gateway/src/offered-models.js";
 import { NotSentError, type ProviderResponse } from "../../packages/model-gateway/src/provider.js";
 import { AGENT_CHAT_FEATURE, AGENT_KEY_REFUSED, AGENT_MODEL_NOT_ON_KEY, retiredModelRefusal } from "../../packages/model-gateway/src/server.js";
 import { UsageCollector } from "../../packages/model-gateway/src/usage.js";
@@ -316,7 +316,7 @@ describe("which models use which API", () => {
       verify: async () => ({ iss: claims.iss, aud: "rovara-model-gateway-offered-models", jti: "00000000-0000-4000-8000-000000000000", iat: 0, nbf: 0, exp: 60, cid: cidA }),
       sources: { sourceFor: async (): Promise<AgentAiSource> => "openai_key" }, disabled: new Set(), switchedOn: new Set(["openai"]), chat: { openai: true },
     }, { method: "GET", url: `/v1/service/companies/${cidA}/offered-models`, headers: { authorization: "Bearer t" } });
-    expect(out).toMatchObject({ status: 200, body: { models: OPENAI_KEY_AGENT_MODELS.map((model) => ({ model })) } });
+    expect(out).toMatchObject({ status: 200, body: { models: openAiKeySeeds().map((model) => ({ model })) } });
     expect(OPENAI_KEY_AGENT_MODELS.map((model) => usesResponsesApi(model))).toEqual([true, true]);
   });
 });

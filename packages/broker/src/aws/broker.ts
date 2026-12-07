@@ -68,6 +68,7 @@ import { companyReadsFromEnvironment, policyHookInstallFromEnvironment } from ".
 import { developerTokenVerifier } from "../developer/verify-token.js";
 import { brokerCoreWorkerMachines } from "./worker-machines/broker-core.js";
 import { adminOfferedModelsFromEnvironment } from "../core-host/offered-models-http.js";
+import { gatewayTestModelFromEnvironment } from "../core-host/test-model-http.js";
 import { companyRenameThroughLambda } from "./company-details-routes.js"; import { companyPreapprovalListThroughLambda } from "./company-preapproval-list.js"; import { installEngineModel } from "../core-host/company-engine-model.js"; import { installLearningModel } from "../core-host/company-learning-model.js";
 import { createHostedLessonsPeople } from "./hosted-lessons-people.js"; import { hostedLessonsSlack } from "./hosted-slack-thread.js";
 import { hostedLessonsLearning } from "../core-host/hosted-learning.js";
@@ -7188,6 +7189,8 @@ const linear = linearCompanyWiring({ env: process.env, documentClient, tableName
   rootBuilt: () => builtCoreRoot !== undefined });
 // Guided onboarding PR 14 (DEC 254n item 1): the company engine model route's read of the gateway's live list for one company; set only where the gateway's origin is.
 const companyEngineModelOffered = adminOfferedModelsFromEnvironment(process.env, () => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration)));
+// Model system slice 6: "Test this model", the broker being the gateway test route's only caller (it signs that route's token); set only where the gateway's origin is.
+const companyTestModelGateway = gatewayTestModelFromEnvironment(process.env, () => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration)));
 /** Set only in named environments with developer sign-in (infra/lib/developer-signin.ts). */
 function developerConfiguration(inviteTaskPerson?: DeveloperApiConfiguration["inviteTaskPerson"]): DeveloperApiConfiguration | undefined {
   return createDeveloperApiConfiguration(process.env, (issuer, functionName) => ({
@@ -7223,6 +7226,7 @@ function developerConfiguration(inviteTaskPerson?: DeveloperApiConfiguration["in
       ...(linear?.link === undefined ? {} : { linearLink: linear.link }),
       // Guided onboarding PR 14: the company engine model route, only where the model gateway is configured (its live list is the authority).
       ...(companyEngineModelOffered === undefined ? {} : { companyEngineModel: { offered: companyEngineModelOffered, installModel: () => installEngineModel(process.env), log: brokerLogLine }, companyLearningModel: { offered: companyEngineModelOffered, installModel: () => installLearningModel(process.env), log: brokerLogLine } }),
+      ...(companyTestModelGateway === undefined ? {} : { companyTestModel: { gateway: companyTestModelGateway, log: brokerLogLine } }),
       // L4-EGR: Rovara's outbound addresses (the stack parameter NatEgressAddresses); an empty or absent value reads as an empty list.
       companyEgress: { addresses: () => process.env[EGRESS_ADDRESSES_VARIABLE] },
       // Slack account linking in the app (slack-person-link-routes.ts): the company's own bot token and link store; the web app's origin (WEB_APP_ORIGIN) for the notices and the old pages' redirects.

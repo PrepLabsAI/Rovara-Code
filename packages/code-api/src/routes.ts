@@ -348,6 +348,8 @@ export const ROUTES: readonly Route[] = [
   // Guided onboarding PR 14 (DEC 254n item 1): the company's own engine model (read: any member; change: live owner/admin, checked against the gateway's live list for the company).
   { method: "GET", path: "/v1/dev/company/engine-model", requires: "full" },
   { method: "PUT", path: "/v1/dev/company/engine-model", requires: "full" },
+  // Model system slice 6 (MODEL-SYSTEM-FINAL-DESIGN 4.3): "Test this model" on the company's own key: a live owner or admin previews the cost, then confirms it once (aws/company-test-model-routes.ts). Full access only; carries only `requires`.
+  { method: "POST", path: "/v1/dev/company/test-model", requires: "full" },
   // DEC 254zzz63: the company's own lessons learning model (read: any member; change: live owner/admin, a Claude model the gateway offers the company now).
   { method: "GET", path: "/v1/dev/company/learning-model", requires: "full" },
   { method: "PUT", path: "/v1/dev/company/learning-model", requires: "full" },

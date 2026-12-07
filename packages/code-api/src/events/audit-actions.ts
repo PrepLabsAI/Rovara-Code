@@ -44,6 +44,7 @@ export const CODE_AUDIT_ACTIONS = [
   "company.learning_switch_set",
   "company.limits_set",
   "company.members_listed",
+  "company.model_test_confirmed",
   "company.preapproval_resent",
   "company.preapproval_withdrawn",
   "company.preapprovals_listed",

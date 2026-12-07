@@ -2,7 +2,7 @@
 // Nothing is deployed: these read the synthesized template only.
 import { App, type Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
 import { offeredModelsFor, parseDisabledAgentModels } from "../../packages/model-gateway/src/offered-models.js";
 import { ROVARA_AI_ALLOWED_PROVIDERS as PROCESS_PROVIDERS } from "../../packages/model-gateway/src/model-catalog-discovery.js";
@@ -221,6 +221,23 @@ describe("the release pipeline turns the catalog on for beta only", () => {
       "moonshotai.kimi-k2.5", "zai.glm-5", "zai.glm-4.7", "us.amazon.nova-2-lite-v1:0", "openai.gpt-oss-120b-1:0", "openai.gpt-oss-20b-1:0", "us.amazon.nova-pro-v1:0", "moonshot.kimi-k2-thinking",
       "minimax.minimax-m2.5", "us.moonshotai.kimi-k3", "us.moonshotai.kimi-k3.1", "us.amazon.ergo-1.0",
     ]);
+  });
+  // The own-key sources on production (no catalog there), derived from mainline de663e6e8 before this change at the same two clocks: OpenAI still serves gpt-5 and gpt-5-mini until its 2026-12-11
+  // shutdown, so an own-OpenAI-key company keeps them until that day; Anthropic's key (and no saved source) lists the five Claude models. Same names, same order.
+  it("production's offered list for own-key companies is today's, before and after OpenAI's 2026-12-11 shutdown", () => {
+    const env = taskEnv(pipelineSynth("production"), "ServeTask");
+    const disabled = parseDisabledAgentModels(String(env[GATEWAY_ENV.agentModelsDisabled]));
+    const claude = ["claude-haiku-4-5", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"];
+    const at = (iso: string, source: "openai_key" | "anthropic_key" | undefined) => {
+      vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(Date.parse(iso));
+      try { const offered = offeredModelsFor(source, undefined, disabled); return offered.ok && offered.models; } finally { vi.useRealTimers(); }
+    };
+    expect(at("2026-12-06T12:00:00Z", "openai_key")).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-5", "gpt-5-mini"]);
+    expect(at("2026-12-12T12:00:00Z", "openai_key")).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    for (const iso of ["2026-12-06T12:00:00Z", "2026-12-12T12:00:00Z"]) {
+      expect(at(iso, "anthropic_key"), iso).toEqual(claude);
+      expect(at(iso, undefined), iso).toEqual(claude);
+    }
   });
   it("beta's price job gets the catalog (list, probe, settings, run-now outputs); production's gets none of it; both serve the same built-in list", () => {
     const beta = pipelineSynth("beta");

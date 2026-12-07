@@ -100,6 +100,11 @@ export function orgSettingsKey(orgId: OrgId, name: OrgSettingName): OrgKey {
   return { pk: orgScoped(orgId, "SETTINGS"), sk: name };
 }
 
+/** "Test this model" (broker aws/company-test-model-routes.ts): the one cost preview a person may confirm next. One row per person (a new preview replaces it; its confirm deletes it). */
+export function orgModelTestConfirmKey(orgId: OrgId, personId: string): OrgKey {
+  return { pk: orgScoped(orgId, "MODEL_TEST_CONFIRM"), sk: `PERSON#${personId}` };
+}
+
 /** The org-wide open-workspace counter; it replaces `DEVELOPER_LIMIT#ORGANIZATION`. */
 export function orgLimitKey(orgId: OrgId): OrgKey {
   return { pk: orgScoped(orgId, "DEVELOPER_LIMIT#ORGANIZATION"), sk: "ORGANIZATION" };

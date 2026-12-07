@@ -27,6 +27,7 @@ import type { LearningKeySource } from "./learning-route.js";
 import { COMPANY, record, whole } from "./model-gateway-token.js";
 import { serviceCallLimiter } from "./service-call.js";
 import type { SignedTokenKind } from "./token.js";
+import { modelShutDown } from "@preplabsai/rovara-gateway-client/retired-models";
 import { validPrice, type PriceSource } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
 import { CHECK_WAITING_LABEL, type CatalogSource } from "./gateway-model-catalog.js";
@@ -102,6 +103,17 @@ export const OFFERED_CHAT_OFF = refusal(403, "no_ai_key", "Choose AI for your ag
  * as their replacements. Prices: https://developers.openai.com/api/docs/pricing (gpt-6.2-sol $2 in / $10 out, gpt-6.1-terra $1 / $5 per million tokens).
  */
 export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-6.2-sol", "gpt-6.1-terra"]);
+/**
+ * PROD MUST NOT CHANGE before its go: OpenAI still serves gpt-5 and gpt-5-mini until its own shutdown day, and production runs no catalog to carry that day as data, so the own-OpenAI-key list keeps
+ * them (after the current models, never the default) until that day, exactly as before. After 2026-12-11 this is OPENAI_KEY_AGENT_MODELS and the rows can go. The day is OpenAI's
+ * (https://developers.openai.com/api/docs/deprecations, checked 2026-12-06); where the catalog runs, the same day reaches people as data (an operator's `retire` row).
+ */
+const OPENAI_KEY_SERVED_UNTIL: ReadonlyArray<{ model: string; on: string }> = Object.freeze([{ model: "gpt-5", on: "2026-12-11" }, { model: "gpt-5-mini", on: "2026-12-11" }]);
+/** The own-OpenAI-key seeds at `nowMs`: the current models, then the ones OpenAI still serves until its shutdown day. */
+export function openAiKeySeeds(nowMs: number = Date.now()): readonly string[] {
+  const live = OPENAI_KEY_SERVED_UNTIL.filter((row) => !modelShutDown(row, nowMs)).map((row) => row.model);
+  return live.length === 0 ? OPENAI_KEY_AGENT_MODELS : [...OPENAI_KEY_AGENT_MODELS, ...live];
+}
 /**
  * What the agent route accepts for a company with this source, now. rovara: every name the gateway's allow-list calls (one name per
  * Bedrock id; a dated alias of the same profile is not a second model), minus the disabled ones. anthropic_key, or nothing saved:
@@ -279,7 +291,7 @@ function rovaraNames(models: ReadonlyMap<string, string>, disabled: ReadonlySet<
 }
 /** An own-key source's names: its seeds, and with the live catalog the models it offers beyond them (minus the operator's hides). */
 function keyNames(source: "openai" | "anthropic", catalog: Pick<CatalogLive, "keyModelNames"> | undefined): string[] {
-  const seeds = source === "openai" ? OPENAI_KEY_AGENT_MODELS : ANTHROPIC_KEY_AGENT_MODELS;
+  const seeds = source === "openai" ? openAiKeySeeds() : ANTHROPIC_KEY_AGENT_MODELS;
   return catalog === undefined ? [...seeds] : catalog.keyModelNames(source, seeds);
 }
 /** The live-catalog options of the handler, as `offeredModelsFor` takes them. */
