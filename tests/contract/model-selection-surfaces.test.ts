@@ -46,13 +46,12 @@ describe("the plain lines", () => {
 });
 
 describe("what a page may send", () => {
-  it("is a set, a clear or the review default, each naming the revision it was drawn at, and nothing else", () => {
+  it("is a set or a clear, each naming the revision it was drawn at, and nothing else (the review default is the host's rule now, not a setting)", () => {
     expect(ModelSelectionBodySchema.safeParse({ action: "set", stage: "plan", choice: { model: ref("openai", "gpt-5"), thinkingLevel: "low" }, expectedRevision: 2 }).success).toBe(true);
     expect(ModelSelectionBodySchema.safeParse({ action: "clear", stage: "build", expectedRevision: 0 }).success).toBe(true);
-    expect(ModelSelectionBodySchema.safeParse({ action: "review-default", value: "different-company", expectedRevision: 1 }).success).toBe(true);
     for (const bad of [
       { action: "set", stage: "plan", choice: {}, expectedRevision: -1 }, { action: "set", stage: "plan", choice: { locked: true }, expectedRevision: 0 }, { action: "set", stage: "deploy", choice: {}, expectedRevision: 0 },
-      { action: "clear", stage: "plan" }, { action: "review-default", value: "anything", expectedRevision: 0 }, { action: "set", stage: "plan", choice: { thinkingLevel: "xhigh" }, expectedRevision: 0 },
+      { action: "clear", stage: "plan" }, { action: "review-default", value: "different-company", expectedRevision: 0 }, { action: "set", stage: "plan", choice: { thinkingLevel: "xhigh" }, expectedRevision: 0 },
       { action: "set", stage: "plan", choice: { model: ref("openai", "gpt-5") }, expectedRevision: 0, extra: true },
     ]) expect(ModelSelectionBodySchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
   });

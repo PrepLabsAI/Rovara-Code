@@ -4,7 +4,7 @@ import { modelSelectionPolicyKey } from "../../packages/broker/src/core/model-se
 // (a step already holding its choice keeps it); every route is the gateway's agent route under the model's own name; the default is the install's model while nothing is chosen. Two companies never see each other's list or choice.
 import { describe, expect, it } from "vitest";
 import {
-  OFFERED_AGENT_MODELS_MAX, OfferedAgentModelsSchema, agentModelIdentity, agentModelName,
+  OFFERED_AGENT_MODELS_MAX, OfferedAgentModelsSchema, agentModelIdentity, agentModelName, legacyEngineModelKey,
   type Approvers, type AuditEvent, type AuditSink, type OrgId, type Principal,
 } from "@agentx/contracts";
 import { chooseStepModel } from "../../packages/broker/src/core/task-flow/step-model.js";
@@ -13,7 +13,7 @@ import {
   OFFERED_MODELS_TTL_MS, OFFERED_MODELS_UNAVAILABLE, agentModelChoiceFromRegistry, createAgentModelChoice, createCompanyModelChoices, gatewayModelSelectionSeams, createOfferedModelsView, gatewayRouteOf,
 } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { COMPANY_ENGINE_MODEL_ENTITY, companyEngineModelKey, companyEngineModelRoute } from "../../packages/broker/src/core-host/company-engine-model.js";
+import { companyEngineModelRoute } from "../../packages/broker/src/core-host/company-engine-model.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
 import { GATEWAY_OFFERED_MODELS, createFakeOfferedModels, offeredAnswer } from "../support/offered-models-fake.js";
 
@@ -213,7 +213,7 @@ describe("the step rule over a registry", () => {
       understand: `${DEFAULT} BUILTIN_DEFAULT`, plan: `${DEFAULT} BUILTIN_DEFAULT`, plan_check: `${DEFAULT} INSTALL_MODEL`, build: `${DEFAULT} BUILTIN_DEFAULT`,
       code_review: `${DEFAULT} INSTALL_MODEL`, security_review: `${DEFAULT} INSTALL_MODEL`, pull_request: `${DEFAULT} BUILTIN_DEFAULT`,
     } });
-    await w.store.put({ item: { ...companyEngineModelKey(company), entityType: COMPANY_ENGINE_MODEL_ENTITY, orgId: company, version: 1, model: "claude-haiku-5-5", updatedAt: new Date(1).toISOString(), updatedBy: "b".repeat(64) } });
+    await w.store.put({ item: { ...legacyEngineModelKey(company), entityType: "COMPANY_ENGINE_MODEL", orgId: company, version: 1, model: "claude-haiku-5-5", updatedAt: new Date(1).toISOString(), updatedBy: "b".repeat(64) } });
     expect(await reasons()).toEqual({ install: agentModelIdentity("claude-haiku-5-5"), steps: {
       understand: "claude-haiku-5-5 INSTALL_MODEL", plan: "claude-haiku-5-5 INSTALL_MODEL", plan_check: "claude-haiku-5-5 INSTALL_MODEL", build: "claude-haiku-5-5 INSTALL_MODEL",
       code_review: "claude-haiku-5-5 INSTALL_MODEL", security_review: "claude-haiku-5-5 INSTALL_MODEL", pull_request: "claude-haiku-5-5 INSTALL_MODEL",

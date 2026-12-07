@@ -1,9 +1,9 @@
 // Guided onboarding PR 14 (DEC 254n item 1): the per-company engine model in the core (core-host/company-engine-model.ts) and its task-start refusal (TaskFlowDeps.startModelCheck).
 // Two companies on one store throughout: A sets its own model; B's tasks still resolve the install default and B's start never reads the gateway for A.
 import { describe, expect, it, vi } from "vitest";
-import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, type OrgId } from "@agentx/contracts";
+import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, legacyEngineModelKey, type OrgId } from "@agentx/contracts";
 import {
-  COMPANY_ENGINE_MODEL_UNREADABLE, companyEngineModelKey, companyEngineModelRoute, companyEngineModelStartCheck, installEngineModel, offeredEngineModelList, offeredEngineModels, readCompanyEngineModel,
+  COMPANY_ENGINE_MODEL_UNREADABLE, companyEngineModelRoute, companyEngineModelStartCheck, installEngineModel, offeredEngineModelList, offeredEngineModels, readCompanyEngineModel,
   type EngineModelOfferedReader,
 } from "../../packages/broker/src/core-host/company-engine-model.js";
 import { storedOfferedList } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
@@ -17,7 +17,7 @@ import { COMPANY_A_ID, COMPANY_B_ID } from "../../packages/testing/src/isolation
 
 const A = COMPANY_A_ID as OrgId;
 const B = COMPANY_B_ID as OrgId;
-const row = (companyId: string, model: string, extra: Record<string, unknown> = {}) => ({ ...companyEngineModelKey(companyId), entityType: "COMPANY_ENGINE_MODEL", orgId: companyId, version: 1, model, updatedAt: "2026-11-17T00:00:00.000Z", updatedBy: "d".repeat(64), ...extra });
+const row = (companyId: string, model: string, extra: Record<string, unknown> = {}) => ({ ...legacyEngineModelKey(companyId), entityType: "COMPANY_ENGINE_MODEL", orgId: companyId, version: 1, model, updatedAt: "2026-11-17T00:00:00.000Z", updatedBy: "d".repeat(64), ...extra });
 
 describe("the offered list carries the gateway's retirement data", () => {
   it("keeps the shut-down models and the still-offered models' days as read (never typed in Code), and a list with none has none", async () => {
@@ -142,7 +142,7 @@ describe("the start check", () => {
     });
     it("the dispatcher, which cannot ask the gateway, resolves the same default from the list the broker last validated (whatever its age)", async () => {
       const store = new MemoryDocumentStore();
-      const policy = { ...modelSelectionPolicyKey(A), entityType: "MODEL_SELECTION_POLICY", orgId: A, agentModelValidation: { choice: { revision: 0, stepOverrides: {}, reviewDefault: "install-model", defaultModel: "gpt-5" }, offered: offeredAnswer(["gpt-5", "gpt-5-mini"]), validatedAt: 1, expiresAt: 2 } };
+      const policy = { ...modelSelectionPolicyKey(A), entityType: "MODEL_SELECTION_POLICY", orgId: A, version: 1, revision: 0, rankingVersion: "g3-v1", stepOverrides: {}, agentModelValidation: { choice: { revision: 0, stepOverrides: {}, reviewDefault: "install-model", defaultModel: "gpt-5" }, offered: offeredAnswer(["gpt-5", "gpt-5-mini"]), validatedAt: 1, expiresAt: 2 } };
       await store.put({ item: policy });
       const route = companyEngineModelRoute({ store, companyId: A, install, defaultList: storedOfferedList({ store, companyId: A }) });
       expect((await route.route())?.alias).toBe("gpt-5");

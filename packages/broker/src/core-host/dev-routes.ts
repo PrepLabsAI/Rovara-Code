@@ -96,7 +96,7 @@ import { testServicesSwitchedOn } from "../core/test-env/test-services-switch.js
 import { savedEnvPanel } from "../core/test-env/saved-env-panel.js";
 import { documentSavedEnvStore } from "../core/test-env/saved-env-store.js";
 import type { CoreRuntime } from "./core-runtime.js";
-import { AGENT_MODELS_PATH, agentModelRoute } from "./agent-model-routes.js";
+import { AGENT_MODELS_PATH, MODEL_POLICY_PATH, MODEL_POLICY_PREVIEW_PATH, agentModelRoute, modelPolicyRoute } from "./agent-model-routes.js";
 import type { AgentModelChoice } from "./gateway-model-selection.js";
 import { type HostedSetupRunWiring } from "./standing.js";
 import { isHostDecidePath, routeHostedHostDecide } from "./host-decide-routes.js";
@@ -375,6 +375,8 @@ function owns(path: string, method: string, query: string): boolean {
   if (GET_ONLY_PATHS.some((pattern) => pattern.test(path))) return method === "GET";
   if (INBOX_PATH.test(path)) return inboxOwns(path, method);
   if (path === AGENT_MODELS_PATH) return method === "GET" || method === "POST";
+  if (path === MODEL_POLICY_PREVIEW_PATH) return method === "GET";
+  if (path === MODEL_POLICY_PATH) return method === "GET" || method === "PUT";
   if (HOSTED_ROUTE_MATCHERS.some((matches) => matches(path, method))) return true;
   return SESSIONS.test(path) || DECISIONS.test(path) || SCRIPT_TOKENS.test(path) || coreTaskRuleOf(path, method) !== undefined || parityTaskRoute(path, method) !== undefined || taskScreenRoute(path, method) !== undefined || taskEvidenceFileRoute(path, method) !== undefined;
 }
@@ -1014,6 +1016,13 @@ async function handleDecisionsAndModelsRoute(ctx: RouteContext): Promise<RouteOu
       method: ctx.request.method, body: ctx.request.body, principal: ctx.caller.principal, role: ctx.membership.role, choice,
       audit: ctx.target.wiring.auditFor === undefined ? undefined : ctx.target.wiring.auditFor(ctx.caller, ctx.target.runtime.flow.deps.audit),
     });
+  }
+  if (ctx.path === MODEL_POLICY_PATH || ctx.path === MODEL_POLICY_PREVIEW_PATH) {
+    const choice = requireWired(ctx.target.wiring.modelChoice);
+    return await modelPolicyRoute({
+      method: ctx.request.method, body: ctx.request.body, query: ctx.request.path.split("?")[1], principal: ctx.caller.principal, role: ctx.membership.role, choice,
+      audit: ctx.target.wiring.auditFor === undefined ? undefined : ctx.target.wiring.auditFor(ctx.caller, ctx.target.runtime.flow.deps.audit),
+    }, ctx.path === MODEL_POLICY_PREVIEW_PATH ? "preview" : ctx.request.method === "PUT" ? "save" : "record");
   }
   return UNMATCHED;
 }

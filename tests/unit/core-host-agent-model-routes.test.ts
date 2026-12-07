@@ -1,12 +1,12 @@
 
 import { describe, expect, it } from "vitest";
-import { agentModelIdentity, type OrgRole } from "@agentx/contracts";
+import { DEFAULT_MODEL_RULES, agentModelIdentity, type OrgRole } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
-import { AGENT_MODELS_PATH, AGENT_MODEL_CHANGE_NOT_ALLOWED } from "../../packages/broker/src/core-host/agent-model-routes.js";
+import { AGENT_MODELS_PATH, AGENT_MODEL_CHANGE_NOT_ALLOWED, MODEL_POLICY_NOT_ALLOWED, MODEL_POLICY_PATH, MODEL_POLICY_PREVIEW_PATH } from "../../packages/broker/src/core-host/agent-model-routes.js";
 import { HOSTED_MODEL_WORDS, OFFERED_MODELS_UNAVAILABLE, createAgentModelChoice, type AgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 import { createFakeOfferedModels } from "../support/offered-models-fake.js";
@@ -130,5 +130,158 @@ describe("changing the company's agent model choice (an owner or administrator; 
     const unread = await t.routes.route(post(SET_BUILD("claude-opus-5-5")), owner);
     expect([unread?.statusCode, bodyOf(unread).error?.code, bodyOf(unread).error?.reason]).toEqual([400, "CONFIG_INVALID", "models_unavailable"]);
     expect(bodyOf(unread).error?.message).toContain("could not be read just now");
+  });
+});
+
+// ---- The company record's own routes: Preview (any member) and Save (owner or admin), on the dev/company family ----
+const previewAt = (draft: unknown) => ({ method: "GET", path: `${MODEL_POLICY_PREVIEW_PATH}?draft=${encodeURIComponent(typeof draft === "string" ? draft : JSON.stringify(draft))}`, headers: {}, body: "" });
+const savePolicy = (body: unknown) => ({ method: "PUT", path: MODEL_POLICY_PATH, headers: {}, body: typeof body === "string" ? body : JSON.stringify(body) });
+const draftOf = (pins: Record<string, unknown>, expectedRevision = 0) => ({ expectedRevision, rules: DEFAULT_MODEL_RULES, pins });
+const pin = (name: string, extra: Record<string, unknown> = {}) => ({ model: agentModelIdentity(name), ...extra });
+type PolicyAnswer = { error?: { code: string; message: string; reason?: string }; ok?: boolean; revision?: number; changes?: Array<{ what: string; before: string; after: string; effects: string[] }>; lessSafe?: string[];
+  preview?: { revision: number; before: { revision: number; pins: Record<string, { model?: unknown; by: string; keptFromBefore?: boolean }> }; after: { revision: number; pins: Record<string, { model?: { modelId: string }; by: string }> }; changes: Array<{ what: string; before: string; after: string; effects: string[] }> } };
+const policyBody = (answer: { body: string } | undefined) => JSON.parse(answer!.body) as PolicyAnswer;
+
+describe("the company record: Preview and Save on the dev/company routes", () => {
+  it("owns exactly GET preview, GET record and PUT save, and leaves every other method to the old broker", async () => {
+    const t = setup();
+    const owner = t.person(FAKE_COMPANY, "owner");
+    for (const method of ["PUT", "POST", "DELETE"]) expect(await t.routes.route({ ...previewAt(draftOf({})), method }, owner)).toBeUndefined();
+    for (const method of ["POST", "DELETE", "PATCH"]) expect(await t.routes.route({ ...savePolicy({}), method }, owner)).toBeUndefined();
+  });
+
+  it("GET record is any member's, writes nothing, and before the first Save shows what that Save's migration would write (an unknown own key on never)", async () => {
+    const t = setup();
+    const member = t.person(FAKE_COMPANY, "member");
+    const answer = await t.routes.route({ method: "GET", path: MODEL_POLICY_PATH, headers: {}, body: "" }, member);
+    expect(answer?.statusCode).toBe(200);
+    const record = (JSON.parse(answer!.body) as { record: { revision: number; migratesOnSave: boolean; rules: { rovaraAi: string }; pins: Record<string, { keptFromBefore?: boolean; by: string }> } }).record;
+    expect(record).toMatchObject({ revision: 0, migratesOnSave: true, rules: { rovaraAi: "never" } });
+    expect(record.pins["build"]).toMatchObject({ keptFromBefore: true, by: "migration" });
+    expect(t.world.audit.filter((event) => event.action === "model.policy.changed")).toEqual([]);
+    expect(bodyOf(await t.routes.route(get(), t.person(FAKE_COMPANY, "owner"))).state!.revision).toBe(0);
+    // After a Save the read is the stored record, and a Save that names one job keeps every other pin (the draft is a merge).
+    const owner = t.person(FAKE_COMPANY, "owner");
+    expect(policyBody(await t.routes.route(savePolicy({ expectedRevision: 0, pins: { code_review: pin("claude-opus-5-5") } }), owner)).revision).toBe(1);
+    expect(policyBody(await t.routes.route(savePolicy({ expectedRevision: 1, pins: { security_review: pin("claude-opus-5-5") } }), owner)).revision).toBe(2);
+    const after = (JSON.parse((await t.routes.route({ method: "GET", path: MODEL_POLICY_PATH, headers: {}, body: "" }, member))!.body) as { record: { revision: number; migratesOnSave: boolean; pins: Record<string, { model?: unknown; keptFromBefore?: boolean }> } }).record;
+    expect(after).toMatchObject({ revision: 2, migratesOnSave: false });
+    expect(after.pins["code_review"]?.model).toEqual(agentModelIdentity("claude-opus-5-5"));
+    expect(after.pins["build"]).toMatchObject({ keptFromBefore: true });
+  });
+
+  it("Preview is any member's, changes nothing (no revision, no audit), and shows before, after and each change in fixed words", async () => {
+    const t = setup();
+    const answer = await t.routes.route(previewAt(draftOf({ build: pin("claude-opus-5-5") })), t.person(FAKE_COMPANY, "member"));
+    expect(answer?.statusCode).toBe(200);
+    const body = policyBody(answer);
+    expect(body.preview!.revision).toBe(0);
+    expect(body.preview!.after.pins["build"]?.model).toEqual(agentModelIdentity("claude-opus-5-5"));
+    expect(body.preview!.changes.find((change) => change.what === "Build")?.effects.length).toBeGreaterThan(0);
+    expect(t.world.audit.filter((event) => event.action === "model.policy.changed")).toEqual([]);
+    expect(policyBody(await t.routes.route(get(), t.person(FAKE_COMPANY, "owner")) ).error).toBeUndefined();
+    expect(bodyOf(await t.routes.route(get(), t.person(FAKE_COMPANY, "owner"))).state!.revision).toBe(0);
+  });
+
+  it("Preview refuses a missing, oversized or malformed draft in fixed words that echo nothing", async () => {
+    const t = setup();
+    const member = t.person(FAKE_COMPANY, "member");
+    for (const draft of ["", "not json", "[]", "null", JSON.stringify({ ...draftOf({}), companyId: OTHER }), "x".repeat(20_000)]) {
+      const answer = await t.routes.route(previewAt(draft), member);
+      expect(answer?.statusCode, draft.slice(0, 40)).toBe(400);
+      expect(answer!.body).not.toContain("not json");
+      expect(answer!.body).not.toContain(OTHER);
+    }
+    expect((await t.routes.route({ method: "GET", path: MODEL_POLICY_PREVIEW_PATH, headers: {}, body: "" }, member))?.statusCode).toBe(400);
+  });
+
+  it("Save is an owner's or an administrator's, never a member's (the live role), with the same rule as the engine-model PUT", async () => {
+    const t = setup();
+    const refused = await t.routes.route(savePolicy(draftOf({ build: pin("claude-opus-5-5") })), t.person(FAKE_COMPANY, "member"));
+    expect(refused?.statusCode).toBe(403);
+    expect(policyBody(refused).error).toEqual({ code: "FORBIDDEN", message: MODEL_POLICY_NOT_ALLOWED, reason: "not_admin" });
+    for (const role of ["admin", "owner"] as const) {
+      const fresh = setup();
+      const answer = await fresh.routes.route(savePolicy(draftOf({ build: pin("claude-opus-5-5") })), fresh.person(FAKE_COMPANY, role));
+      expect([role, answer?.statusCode, policyBody(answer).revision]).toEqual([role, 200, 1]);
+    }
+    expect(bodyOf(await t.routes.route(get(), t.person(FAKE_COMPANY, "owner"))).state!.revision).toBe(0);
+  });
+
+  it("Save agrees with Preview, writes the revision, and is audited with before and after naming the person", async () => {
+    const t = setup();
+    const admin = t.person(FAKE_COMPANY, "admin");
+    const draft = draftOf({ build: pin("claude-opus-5-5") });
+    const previewed = policyBody(await t.routes.route(previewAt(draft), admin)).preview!;
+    const saved = policyBody(await t.routes.route(savePolicy(draft), admin));
+    expect(saved).toMatchObject({ ok: true, revision: 1 });
+    expect(saved.changes).toEqual(previewed.changes);
+    const events = t.world.audit.filter((event) => event.action === "model.policy.changed");
+    expect(events).toHaveLength(1);
+    const details = events[0]!.details as { revision: number; before: unknown; after: { pins: Record<string, unknown> }; migrated: boolean };
+    expect(details).toMatchObject({ revision: 1, migrated: true });
+    expect(Object.keys(details.after.pins)).toContain("build");
+    expect(JSON.stringify(events[0])).toContain(admin.principal.personId);
+    // The row now at revision 1 is the one the choice reads.
+    expect(bodyOf(await t.routes.route(get(), admin)).state!.steps.find((step) => step.stage === "build")?.setting?.model).toEqual(agentModelIdentity("claude-opus-5-5"));
+  });
+
+  it("a Save against a stale revision is refused (409) and writes nothing; a draft that is not a draft is 400", async () => {
+    const t = setup();
+    const owner = t.person(FAKE_COMPANY, "owner");
+    expect((await t.routes.route(savePolicy(draftOf({ build: pin("claude-opus-5-5") })), owner))?.statusCode).toBe(200);
+    const stale = await t.routes.route(savePolicy(draftOf({ build: pin("claude-sonnet-5-5") }, 0)), owner);
+    expect(stale?.statusCode).toBe(409);
+    expect(bodyOf(await t.routes.route(get(), owner)).state!.revision).toBe(1);
+    for (const body of ["", "not json", "[]", { expectedRevision: 1 }, { ...draftOf({}, 1), companyId: OTHER }]) {
+      const answer = await t.routes.route(savePolicy(body), owner);
+      expect(answer?.statusCode, JSON.stringify(body)).toBe(400);
+      expect(answer!.body).not.toContain(OTHER);
+    }
+    expect(t.world.audit.filter((event) => event.action === "model.policy.changed")).toHaveLength(1);
+  });
+
+  it("an accept of an unrated blocker is an owner's: an administrator is refused by reason, a Preview as a member too, and nothing is written", async () => {
+    const t = setup();
+    const accept = draftOf({ plan_check: pin("claude-haiku-4-5", { accept: true }) });
+    const admin = await t.routes.route(savePolicy(accept), t.person(FAKE_COMPANY, "admin"));
+    expect([admin?.statusCode, policyBody(admin).error?.code, policyBody(admin).error?.reason]).toEqual([403, "FORBIDDEN", "owner_only"]);
+    const member = await t.routes.route(previewAt(accept), t.person(FAKE_COMPANY, "member"));
+    expect([member?.statusCode, policyBody(member).error?.reason]).toEqual([403, "owner_only"]);
+    expect(bodyOf(await t.routes.route(get(), t.person(FAKE_COMPANY, "owner"))).state!.revision).toBe(0);
+    expect(t.world.audit.filter((event) => event.action === "model.policy.changed")).toEqual([]);
+    // An owner's accept of a model this install holds no rating data for is not an accept at all (nothing to accept).
+    const owner = await t.routes.route(savePolicy(accept), t.person(FAKE_COMPANY, "owner"));
+    expect([owner?.statusCode, policyBody(owner).error?.code]).toEqual([400, "CONFIG_INVALID"]);
+  });
+
+  it("a pin on security review does not move code review, and the old web's one-step `set` of code review does not overwrite a separate security pin", async () => {
+    const t = setup();
+    const owner = t.person(FAKE_COMPANY, "owner");
+    const saved = policyBody(await t.routes.route(savePolicy(draftOf({ build: pin("claude-sonnet-5-5"), security_review: pin("claude-opus-5-5") })), owner));
+    expect(saved.ok).toBe(true);
+    const effects = saved.changes!.find((change) => change.what === "Security review")!.effects;
+    expect(effects).toContain("Code review is not changed.");
+    const read = async () => bodyOf(await t.routes.route(get(), owner)).state!.steps;
+    const before = await read();
+    expect(before.find((step) => step.stage === "security_review")?.setting?.model).toEqual(agentModelIdentity("claude-opus-5-5"));
+    expect(before.find((step) => step.stage === "code_review")?.setting).toBeNull();
+    // The old web saves a "code review" pair through the one-step route: only code review moves.
+    const old = await t.routes.route(post({ action: "set", stage: "code_review", choice: { model: agentModelIdentity("claude-fable-5-2") }, expectedRevision: 1 }), owner);
+    expect(old?.statusCode).toBe(200);
+    const after = await read();
+    expect(after.find((step) => step.stage === "code_review")?.setting?.model).toEqual(agentModelIdentity("claude-fable-5-2"));
+    expect(after.find((step) => step.stage === "security_review")?.setting?.model).toEqual(agentModelIdentity("claude-opus-5-5"));
+    // And clearing code review leaves the security pin.
+    expect((await t.routes.route(post({ action: "clear", stage: "code_review", expectedRevision: 2 }), owner))?.statusCode).toBe(200);
+    expect((await read()).find((step) => step.stage === "security_review")?.setting?.model).toEqual(agentModelIdentity("claude-opus-5-5"));
+  });
+
+  it("a script token is refused all three routes", async () => {
+    const t = setup();
+    const token = t.person(FAKE_COMPANY, "owner", { scriptToken: { tokenId: "tok_1" } });
+    expect((await t.routes.route(previewAt(draftOf({})), token))?.statusCode).toBe(403);
+    expect((await t.routes.route(savePolicy(draftOf({})), token))?.statusCode).toBe(403);
+    expect((await t.routes.route({ method: "GET", path: MODEL_POLICY_PATH, headers: {}, body: "" }, token))?.statusCode).toBe(403);
   });
 });

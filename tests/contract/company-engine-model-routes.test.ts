@@ -1,14 +1,16 @@
 // Guided onboarding PR 14 (DEC 254n item 1): GET/PUT /v1/dev/company/engine-model through the real developer dispatcher, the real membership reader and the SDK double.
+// DEPRECATED route (model system slice 3): it is an adapter over the company record, and these tests hold that the answers are the ones the prod web and the CLI always read, with no engine-model row of its own.
 // Two companies throughout: the company is always the caller's live membership; the list is the gateway's for THAT company; refusals are fixed words with no echo.
 import { eventsOf } from "../support/staged-events.js";
 import { describe, expect, it, vi } from "vitest";
-import { CompanyEngineModelViewSchema, type OrgId } from "@agentx/contracts";
+import { CompanyEngineModelViewSchema, legacyEngineModelKey, orgSettingsKey, type OrgId } from "@agentx/contracts";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import {
   ENGINE_MODEL_ADMIN_ONLY, ENGINE_MODEL_BODY_INVALID, ENGINE_MODEL_LIST_UNAVAILABLE, ENGINE_MODEL_NOT_OFFERED_TO_COMPANY, ENGINE_MODEL_SETTING_UNAVAILABLE,
 } from "../../packages/broker/src/aws/company-engine-model-routes.js";
-import { companyEngineModelKey, readCompanyEngineModel } from "../../packages/broker/src/core-host/company-engine-model.js";
+import { readCompanyEngineModel } from "../../packages/broker/src/core-host/company-engine-model.js";
+import { readModelSelectionPolicy } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { offeredAnswer } from "../support/offered-models-fake.js";
 import { COMPANY_A_ID as A, COMPANY_B_ID as B } from "../../packages/testing/src/isolation/two-company.js";
 
@@ -40,7 +42,7 @@ function world(options: { lists?: Record<string, string[] | "fail" | "malformed"
     return { status: answer.statusCode, body: JSON.parse(answer.body) as Answer, raw: answer.body };
   };
   /** The audit events of the model setting (an outbox row each, in the setting's own transaction). */
-  const audits = () => eventsOf(h.db).filter((event) => event.action.startsWith("company.engine_model_"));
+  const audits = () => eventsOf(h.db).filter((event) => event.action === "model.policy.changed");
   const settingOf = (companyId: string) => readCompanyEngineModel({ get: async (key) => h.db.get(key.pk, key.sk) }, companyId);
   return { h, as, call, offered, logs, audits, settingOf };
 }
@@ -74,7 +76,7 @@ describe("GET /v1/dev/company/engine-model", () => {
   it("a company whose saved model its maker has retired (and the gateway no longer offers) is told what happened and which model to switch to; any other unoffered model, and an offered one, carry no note", async () => {
     // The shutdown days and replacements are the gateway's data (the provider's own list, or an operator's entry from the vendor's page), not a table in Code.
     const w = world({ lists: { [A]: ["gpt-6.2-sol", "gpt-6.1-terra"] }, retired: [{ model: "gpt-5", on: "2026-12-11", replacement: "gpt-6.2-sol" }] });
-    const save = (model: string) => w.h.db.set({ ...companyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model, updatedAt: TIME, updatedBy: PERSON });
+    const save = (model: string) => w.h.db.set({ ...legacyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model, updatedAt: TIME, updatedBy: PERSON });
     save("gpt-5");
     const retired = viewOf((await w.call("GET")).body);
     expect(retired).toMatchObject({ model: "gpt-5", source: "company", offered: ["gpt-6.2-sol", "gpt-6.1-terra"], preselect: "gpt-6.2-sol" });
@@ -98,7 +100,7 @@ describe("GET /v1/dev/company/engine-model", () => {
 
   it("an unreadable setting row (not exactly this company's) is a fixed 503", async () => {
     const w = world();
-    w.h.db.set({ ...companyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: B, version: 1, model: "zai.glm-5", updatedAt: TIME, updatedBy: PERSON });
+    w.h.db.set({ ...legacyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: B, version: 1, model: "zai.glm-5", updatedAt: TIME, updatedBy: PERSON });
     const read = await w.call("GET");
     expect(read.status).toBe(503);
     expect(read.body.error.message).toBe(ENGINE_MODEL_SETTING_UNAVAILABLE);
@@ -186,36 +188,139 @@ describe("two companies", () => {
     // Every gateway read named the caller's own company.
     expect(w.offered.mock.calls.map(([company]) => company)).toEqual([A, B, B, A, A]);
     expect(w.audits().map((event) => event.company)).toEqual(expect.arrayContaining([A, B]));
-    expect(w.audits().every((event) => event.action === "company.engine_model_set" || event.action === "company.engine_model_cleared")).toBe(true);
+    expect(w.audits().every((event) => event.action === "model.policy.changed")).toBe(true);
   });
 });
 
-it("a change drops the per-step choice's stored validation of THIS company only (DEC 243c), so no step keeps the previous model", async () => {
-  const w = world();
-  const validation = { choice: { defaultModel: "claude-sonnet-5-5" } };
-  w.h.db.set({ pk: `ORG#${A}#SETTINGS`, sk: "MODEL_SELECTION_POLICY", entityType: "MODEL_SELECTION_POLICY", orgId: A, revision: 1, agentModelValidation: validation });
-  w.h.db.set({ pk: `ORG#${B}#SETTINGS`, sk: "MODEL_SELECTION_POLICY", entityType: "MODEL_SELECTION_POLICY", orgId: B, revision: 1, agentModelValidation: validation });
-  expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
-  expect(w.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")).toMatchObject({ orgId: A, revision: 1 });
-  expect(w.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")?.["agentModelValidation"]).toBeUndefined();
-  expect(w.h.db.get(`ORG#${B}#SETTINGS`, "MODEL_SELECTION_POLICY")?.["agentModelValidation"]).toEqual(validation);
-  // No policy row: none is created.
-  const fresh = world();
-  expect((await fresh.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
-  expect(fresh.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")).toBeUndefined();
+describe("the company record is the one source of truth", () => {
+  const recordOf = (w: ReturnType<typeof world>, company: string) => readModelSelectionPolicy({ get: async (key: { pk: string; sk: string }) => w.h.db.get(key.pk, key.sk) } as never, company);
+
+  it("the first write folds the old ENGINE_MODEL row into pins by the person who set it, deletes the row, and records before and after in one audit event", async () => {
+    const w = world();
+    w.h.db.set({ ...legacyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model: "zai.glm-5", updatedAt: TIME, updatedBy: PERSON_B });
+    // Before any write the old row still answers (nothing moves) and reads as pins by that person.
+    expect(viewOf((await w.call("GET")).body)).toMatchObject({ model: "zai.glm-5", source: "company" });
+    expect((await w.call("PUT", { model: "claude-sonnet-5-5" })).status).toBe(200);
+    expect(w.h.db.get(legacyEngineModelKey(A).pk, legacyEngineModelKey(A).sk)).toBeUndefined();
+    const record = await recordOf(w, A);
+    expect(record).toMatchObject({ stored: "v2", revision: 1 });
+    for (const stage of ["understand", "plan", "build", "pull_request"] as const) expect(record.pins[stage]).toMatchObject({ model: { provider: "anthropic", modelId: "claude-sonnet-5-5" }, by: PERSON });
+    expect(await w.settingOf(A)).toBe("claude-sonnet-5-5");
+    expect(w.audits()).toHaveLength(1);
+    expect(w.audits()[0]).toMatchObject({ action: "model.policy.changed", company: A, changes: [{ key: "model", before: "zai.glm-5", after: "claude-sonnet-5-5" }] });
+  });
+
+  it("the row has the record's key and version 2; a company known to run on Rovara's AI starts on fallback, an own-key one, or one the gateway says nothing about, on never", async () => {
+    // The gateway attests nothing about the company's key (no reviewer row): not known, so never (an own-key company is never moved onto Rovara's AI by a missing field).
+    const w = world();
+    expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    expect(w.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")).toMatchObject({
+      entityType: "MODEL_SELECTION_POLICY", orgId: A, version: 2, revision: 1, rules: { sources: "all", rovaraAi: "never", makersAllowed: "all", minimumTier: "small" },
+    });
+    const rovara = world();
+    rovara.h.deps.developer.companyEngineModel!.offered = async () => ({ ...offeredAnswer(["claude-sonnet-5-5", "zai.glm-5"]), reviewerAccess: { companyId: A, companyLimitUsd: 10, models: [{ model: "zai.glm-5", provider: "bedrock" }, { model: "claude-sonnet-5-5", provider: "bedrock" }] } });
+    expect((await rovara.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    expect(rovara.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")).toMatchObject({ rules: { sources: "all", rovaraAi: "fallback", makersAllowed: "all", minimumTier: "small" } });
+    const own = world();
+    own.h.deps.developer.companyEngineModel!.offered = async () => ({ ...offeredAnswer(["claude-sonnet-5-5", "zai.glm-5"]), reviewerAccess: { companyId: A, companyLimitUsd: 10, models: [{ model: "zai.glm-5", provider: "openai", ownKey: true }, { model: "claude-sonnet-5-5", provider: "anthropic", ownKey: true }] } });
+    expect((await own.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    expect(own.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")).toMatchObject({ rules: { rovaraAi: "never" } });
+  });
+
+  it("clearing removes the pins the engine model stood for and leaves a step the company pinned on its own; setting the same model again writes nothing", async () => {
+    const w = world();
+    await w.call("PUT", { model: "zai.glm-5" });
+    const row = w.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")!;
+    const pins = row["pins"] as Record<string, unknown>;
+    w.h.db.set({ ...row, revision: 2, pins: { ...pins, plan: { source: "rovara", by: PERSON_B, at: TIME, model: { provider: "anthropic", modelId: "claude-haiku-5-5" } } } });
+    const before = w.audits().length;
+    expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    expect(w.audits()).toHaveLength(before);
+    expect((await w.call("PUT", { model: null })).status).toBe(200);
+    const record = await recordOf(w, A);
+    expect(Object.keys(record.pins)).toEqual(["plan"]);
+    expect(await w.settingOf(A)).toBeUndefined();
+    expect(record.revision).toBe(3);
+  });
+
+  it("the old web's engine-model PUT never overwrites a separate pin: a person's security-review and code-review pins survive it, and a pin a person made on build is not the engine model (the view reads 'install', safe)", async () => {
+    const w = world();
+    const pin = (modelId: string) => ({ source: "rovara", by: PERSON_B, at: TIME, model: { provider: "anthropic", modelId } });
+    const row = { ...orgSettingsKey(A, "MODEL_SELECTION_POLICY"), entityType: "MODEL_SELECTION_POLICY", orgId: A, version: 2, revision: 3, rankingVersion: "g3-v1",
+      rules: { sources: "all", rovaraAi: "never", makersAllowed: "all", minimumTier: "small" }, updatedAt: TIME, updatedBy: PERSON_B,
+      pins: { build: pin("claude-haiku-5-5"), security_review: pin("claude-opus-5-5"), code_review: pin("claude-fable-5-2") } };
+    w.h.db.set(row);
+    // The record's own pin on build is a setting of that step, not "the company's model": the old view reads the install default.
+    expect(viewOf((await w.call("GET")).body)).toMatchObject({ model: "claude-sonnet-5-5", source: "install" });
+    expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    const record = await recordOf(w, A);
+    expect(record).toMatchObject({ revision: 4, rules: { rovaraAi: "never" } });
+    expect(record.pins.build).toMatchObject({ model: { modelId: "claude-haiku-5-5" }, by: PERSON_B });
+    expect(record.pins.security_review).toMatchObject({ model: { modelId: "claude-opus-5-5" }, by: PERSON_B });
+    expect(record.pins.code_review).toMatchObject({ model: { modelId: "claude-fable-5-2" }, by: PERSON_B });
+    expect(record.pins.understand).toMatchObject({ model: { modelId: "zai.glm-5" }, via: "engine-model" });
+    expect(record.pins.plan_check).toBeUndefined();
+    // Clearing it takes back only what it stood for.
+    expect((await w.call("PUT", { model: null })).status).toBe(200);
+    expect(Object.keys((await recordOf(w, A)).pins).sort()).toEqual(["build", "code_review", "security_review"]);
+  });
+
+  it("a row under the company's key that names another company is unreadable: a fixed 503, nothing echoed, the row untouched", async () => {
+    const w = world();
+    const foreign = { pk: `ORG#${A}#SETTINGS`, sk: "MODEL_SELECTION_POLICY", entityType: "MODEL_SELECTION_POLICY", orgId: B, revision: 1, agentModelValidation: { choice: {} } };
+    w.h.db.set(foreign);
+    const refused = await w.call("PUT", { model: "zai.glm-5" });
+    expect(refused.status).toBe(503);
+    expect(refused.body.error.message).toBe(ENGINE_MODEL_SETTING_UNAVAILABLE);
+    expect(w.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")).toEqual(foreign);
+  });
+
+  it("a write that fails is a fixed 503 that echoes nothing, and nothing is half written", async () => {
+    const failing = world();
+    failing.h.db.injectFault({ command: "TransactWriteCommand", error: { name: "InternalServerError", message: "https://dynamodb.internal down" } });
+    const failed = await failing.call("PUT", { model: "zai.glm-5" });
+    expect(failed.status).toBe(503);
+    expect(failed.body.error.message).toBe(ENGINE_MODEL_SETTING_UNAVAILABLE);
+    expect(failed.raw).not.toContain("dynamodb.internal");
+    expect(await failing.settingOf(A)).toBeUndefined();
+    expect(failing.audits()).toEqual([]);
+  });
 });
 
-it("the validation drop never touches a row under the company's key that names another company, and its failure neither fails the change nor echoes anything", async () => {
-  const w = world();
-  const foreign = { pk: `ORG#${A}#SETTINGS`, sk: "MODEL_SELECTION_POLICY", entityType: "MODEL_SELECTION_POLICY", orgId: B, revision: 1, agentModelValidation: { choice: {} } };
-  w.h.db.set(foreign);
-  expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
-  expect(w.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")).toEqual(foreign);
-  const failing = world();
-  failing.h.db.set({ pk: `ORG#${A}#SETTINGS`, sk: "MODEL_SELECTION_POLICY", entityType: "MODEL_SELECTION_POLICY", orgId: A, revision: 1, agentModelValidation: { choice: {} } });
-  failing.h.db.injectFault({ command: "UpdateCommand", error: { name: "InternalServerError", message: "https://dynamodb.internal down" } });
-  const cleared = await failing.call("PUT", { model: null });
-  expect(cleared.status).toBe(200);
-  expect(cleared.raw).not.toContain("dynamodb.internal");
-  expect(failing.logs).toContainEqual({ companyId: A, event: "company.engine_model_validation_not_cleared" });
+// ---- Final review (Opus): the adapter's first write is the same migration as the Save; the old row with no updatedAt is still deleted ----
+describe("the engine-model adapter's first write", () => {
+  const recordOf = (w: ReturnType<typeof world>, company: string) => readModelSelectionPolicy({ get: async (key: { pk: string; sk: string }) => w.h.db.get(key.pk, key.sk) } as never, company);
+  it("runs the 2.4 migration: a job it does not set that runs on the default today is pinned keptFromBefore on that model, so the pick rule cannot move it", async () => {
+    const w = world();
+    // A company that saved its build step on its own (the hosted version 1 shape), and nothing else.
+    w.h.db.set({ ...orgSettingsKey(A, "MODEL_SELECTION_POLICY"), entityType: "MODEL_SELECTION_POLICY", orgId: A, version: 1, revision: 3, rankingVersion: "g3-v1",
+      stepOverrides: { build: { model: { provider: "amazon-bedrock", modelId: "zai.glm-5" }, locked: false } }, updatedAt: TIME, updatedBy: PERSON_B });
+    const saved = await readModelSelectionPolicy({ get: async (key: { pk: string; sk: string }) => w.h.db.get(key.pk, key.sk) } as never, A);
+    const buildModel = saved.pins.build!.model!;
+    expect((await w.call("PUT", { model: "claude-sonnet-5-5" })).status).toBe(200);
+    const record = await recordOf(w, A);
+    expect(record.revision).toBe(4);
+    // The steps the engine model stands for that were not set on their own: the engine model, by the person.
+    for (const stage of ["understand", "plan", "pull_request"] as const) expect(record.pins[stage], stage).toMatchObject({ via: "engine-model", by: PERSON });
+    // The build step stays the person's own.
+    expect(record.pins.build).toMatchObject({ model: buildModel, by: PERSON_B });
+    // The reviews checked a build on another model and ran on the default (the install's, offered): kept from before, on that model, by the migration.
+    for (const stage of ["code_review", "security_review"] as const) expect(record.pins[stage], stage).toMatchObject({ model: { modelId: "claude-sonnet-5-5" }, keptFromBefore: true, by: "migration" });
+    // The plan check follows the plan step's model (a rule, not a default), exactly as the Save's migration treats it.
+    expect(record.pins.plan_check).toBeUndefined();
+    // A second write is not a migration: nothing more is kept.
+    expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    const again = await recordOf(w, A);
+    expect(again.pins.code_review).toEqual(record.pins.code_review);
+    expect(again.pins.plan_check).toBeUndefined();
+  });
+
+  it("deletes an old engine-model row that has no updatedAt (attribute_not_exists), instead of refusing every write forever", async () => {
+    const w = world();
+    w.h.db.set({ ...legacyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model: "claude-sonnet-5-5", updatedBy: PERSON });
+    expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    expect(w.h.db.get(legacyEngineModelKey(A).pk, legacyEngineModelKey(A).sk)).toBeUndefined();
+    expect(await w.settingOf(A)).toBe("zai.glm-5");
+    expect((await recordOf(w, A)).revision).toBe(1);
+  });
 });
