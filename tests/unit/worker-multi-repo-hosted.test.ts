@@ -52,7 +52,7 @@ const pythonPlan: CheckPlan = { source: "project", readiness: [{ executable: "py
 function hosted(root: string, kind: CheckRunners["kind"], options: { pip?: "copy" | "fail" } = {}) {
   const real = createCheckRunners({ rootPath: root, local: true });
   const cwds: string[] = [];
-  const runners: CheckRunners = { ...real, kind, async runProjectCommand(command, signal, session) {
+  const runners: CheckRunners = { ...real, ...(kind === undefined ? {} : { kind }), async runProjectCommand(command, signal, session) {
     cwds.push(command.cwd);
     if (options.pip !== undefined && command.executable === "python3" && command.args.slice(0, 3).join(" ") === "-m pip install") {
       if (options.pip === "fail") return { exitCode: 1, timedOut: false, stdout: "", stderr: "ModuleNotFoundError: No module named 'setuptools'" };
