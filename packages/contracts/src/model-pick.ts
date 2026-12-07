@@ -44,6 +44,12 @@ export type PickTierReason = z.infer<typeof Reason>;
 /** Who decided: Rovara's rule, a pin of the company, or a person's change for this one task. */
 export const PICK_DECIDERS = ["rovara", "pin", "task_override"] as const;
 
+/** Why a model somebody set or named was not used. `weaker_than_builder`: a checker that would block, weaker than the model it checks, with no owner's accept (owner decision 2026-12-06: checkers are stronger than the builder). */
+export const INSTEAD_OF_WHY = ["refused", "retiring", "not_offered", "failed", "weaker_than_builder"] as const;
+const INSTEAD_OF_WORDS: Readonly<Record<(typeof INSTEAD_OF_WHY)[number], string>> = {
+  refused: "this company's account refused it", retiring: "it is being retired", not_offered: "it is not offered now", failed: "it failed", weaker_than_builder: "it is a weaker checker than the model it checks",
+};
+
 export const ModelPickSchema = z.object({
   job: PickJobSchema,
   model: z.object({ provider: Name, modelId: z.string().min(1).max(200) }).strict(),
@@ -60,7 +66,7 @@ export const ModelPickSchema = z.object({
   /** The person behind a pin, an accept or a change for this task, and when. */
   who: z.object({ by: Person, at: Instant }).strict().optional(),
   /** The model this one stands in for, and why (a refusal, a retirement, a model that is no longer offered). */
-  insteadOf: z.object({ model: z.string().min(1).max(200), why: z.enum(["refused", "retiring", "not_offered", "failed"]) }).strict().optional(),
+  insteadOf: z.object({ model: z.string().min(1).max(200), why: z.enum(INSTEAD_OF_WHY) }).strict().optional(),
   /** The company's own source that had no rated model, when Rovara's AI stood in (`ROVARA_AI_FALLBACK`). */
   ownSource: Name.optional(),
   ruleVersion: z.number().int().min(1),
@@ -105,9 +111,10 @@ export function pickWords(pick: Pick<ModelPick, "rule" | "reasons" | "who" | "ow
 const JOB_WORDS: Readonly<Record<PickJob, string>> = { plan: "Plan", build: "Build", plan_check: "Plan check", code_review: "Code review", security_review: "Security review", quick: "Quick answers" };
 export const pickJobWords = (job: PickJob): string => JOB_WORDS[job];
 
-/** One line for a pick: "Code review: Claude Opus 5.5 (strongest rated checker, because ...)". The model name is the pretty name of its id. */
+/** One line for a pick: "Code review: Claude Opus 5.5 (strongest rated checker, because ...)", and the model it stands in for and why, when it does. The model name is the pretty name of its id. */
 export function pickLine(pick: ModelPick): string {
-  return `${JOB_WORDS[pick.job]}: ${prettyModelName(pick.model.modelId).slice(0, 60)} (${pickWords(pick)})`;
+  const instead = pick.insteadOf === undefined ? "" : `; ${prettyModelName(pick.insteadOf.model.slice(pick.insteadOf.model.indexOf("/") + 1)).slice(0, 60)} was not used: ${INSTEAD_OF_WORDS[pick.insteadOf.why]}`;
+  return `${JOB_WORDS[pick.job]}: ${prettyModelName(pick.model.modelId).slice(0, 60)} (${pickWords(pick)}${instead})`;
 }
 
 /** The maker word a company's rules name: the provider's own word when the list gave one, else the company Rovara recognises the model as. */

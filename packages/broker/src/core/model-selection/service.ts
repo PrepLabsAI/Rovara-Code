@@ -23,8 +23,8 @@ import { newAccepts, viewJson } from "./policy-audit.js";
 import { describeChanges, ruleLessSafe, sameChoice, type RecordView } from "./policy-words.js";
 import { belowTheBar, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
 import { rememberAcceptsOfPins } from "./company-accepts.js";
-import type { PickFact } from "./pick.js";
-import { pickForStep, pinRecordFor, picksStep, type StepPickRequest } from "./pick-step.js";
+import { weakerThanBuilder, type PickFact } from "./pick.js";
+import { PICK_JOB_OF, pickForStep, pinRecordFor, picksStep, type StepPickRequest } from "./pick-step.js";
 export type { StepPickRequest } from "./pick-step.js";
 import { resolveStageModel, type StageDecisionReason, type StageModelInput, type VerifiedStageCandidate } from "./resolver.js";
 import type { UsableModels } from "./usable-models.js";
@@ -101,7 +101,7 @@ export interface StepModel {
 
 export type StepChoice = { ok: true; step: StepModel } | { ok: false; code: StageModelRefusalCode | "NO_MODEL"; words: string };
 
-export type ChangeFailure = "reauth_required" | "stale" | "invalid" | "model_unavailable" | "same_model" | "second_person_required" | "approval_unavailable" | "settings_unreadable" | "accept_needs_owner" | "maker_not_allowed";
+export type ChangeFailure = "reauth_required" | "stale" | "invalid" | "model_unavailable" | "same_model" | "second_person_required" | "approval_unavailable" | "settings_unreadable" | "accept_needs_owner" | "maker_not_allowed" | "weaker_checker";
 /** `cause` (only on `model_unavailable`, and only when the model could not be called at all): `not_offered` (the list was read and the model is not on it) or `list_unreadable` (it could not be read). */
 export type ModelUnavailableCause = "not_offered" | "list_unreadable";
 /** Said once `canServe` has said no: the list could not be read, or it was read and the model is not on it (a seam that cannot tell says the latter). */
@@ -220,6 +220,8 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
   }
 
   const settingOf = (policy: ModelSelectionPolicy, stage: StageId): StepOverrides[StageId] => policy.stepOverrides[stage];
+  /** What the pick rule knows of a model (its facts on this host), or undefined. */
+  const factOf = (ctx: { facts: readonly PickFact[] }, model: ModelIdentifier): PickFact | undefined => ctx.facts.find((fact) => same(fact.model, model));
   /** What a view shows of a stored setting: the owner's choice without the lock flag (an install of one owner holds no locks). */
   const choiceOf = (setting: StepOverrides[StageId]): StageModelChoice | null => {
     if (setting === undefined) return null;
@@ -264,17 +266,21 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     // Rovara PICKS a job nobody pinned (design 3): from the models on offer and their facts, by the change's tier. A pin that cannot be called for this company is stepped over, and the pick says so.
     const pinned = setting?.model;
     const pinRefused = pinned !== undefined && ctx.candidates.some((entry) => same(entry.model, pinned) && entry.accountCannotUse === true);
-    const asked = { stage, setting, facts: ctx.facts, picking: ctx.picking, rules: ctx.policy.rules, pinRefused, referenceModel, denied, request: tries.pick, now: deps.now() };
-    if (picksStep(asked)) return pickedStep(ctx, asked, pinRefused ? pinned : undefined);
+    // Checkers are stronger than the builder (owner decision 2026-12-06), for a pin too: a pinned checker that would block and is weaker than the model it checks runs only under the owner's live accept on that pin;
+    // without one the rule picks instead, and the task says which model was not used and why.
+    const pinWeaker = !pinRefused && pinned !== undefined && ctx.picking && checking && referenceModel !== undefined && ctx.policy.pins[stage]?.accept?.wordsVersion !== ACCEPT_WORDS_VERSION
+      && weakerThanBuilder(factOf(ctx, pinned), factOf(ctx, referenceModel), PICK_JOB_OF[stage]);
+    const asked = { stage, setting, facts: ctx.facts, picking: ctx.picking, rules: ctx.policy.rules, pinRefused: pinRefused || pinWeaker, referenceModel, denied, request: tries.pick, now: deps.now() };
+    if (picksStep(asked)) return pickedStep(ctx, asked, pinRefused || pinWeaker ? { model: pinned, why: pinWeaker ? "weaker_than_builder" : "refused" } : undefined);
     // A checking step nobody set, on an install that keeps one model for everything: the install's model.
     if (checking && setting?.model === undefined && setting?.differentFrom === undefined) return installOnly(ctx, denied, referenceModel);
     return resolvedStep(ctx, { stage, setting, referenceModel, denied, request: tries.pick });
   }
 
-  async function pickedStep(ctx: Context, asked: Parameters<typeof pickForStep>[0], steppedOver: ModelIdentifier | undefined): Promise<StepChoice> {
+  async function pickedStep(ctx: Context, asked: Parameters<typeof pickForStep>[0], steppedOver: { model: ModelIdentifier; why: "refused" | "weaker_than_builder" } | undefined): Promise<StepChoice> {
     const outcome = pickForStep(asked);
     if (!outcome.ok) return { ok: false, code: "NO_VERIFIED_CANDIDATE", words: refusalWords("NO_VERIFIED_CANDIDATE", ctx) };
-    const pick: ModelPick = steppedOver === undefined ? outcome.pick : { ...outcome.pick, insteadOf: { model: label(steppedOver), why: "refused" } };
+    const pick: ModelPick = steppedOver === undefined || same(outcome.fact.model, steppedOver.model) ? outcome.pick : { ...outcome.pick, insteadOf: { model: label(steppedOver.model).slice(0, 200), why: steppedOver.why } };
     const sameModelAsChecked = CHECKING.has(asked.stage) && asked.referenceModel !== undefined && same(outcome.fact.model, asked.referenceModel);
     return routed(outcome.fact.model, { thinkingLevel: asked.setting?.thinkingLevel ?? null, reason: "BUILTIN_DEFAULT", sameModelAsChecked, pick });
   }
@@ -339,6 +345,8 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
   }
 
   const ratings = deps.ratings;
+  const ACCEPT_NOT_FOR_THIS = "An accept is for a checking job's model that Rovara has not rated for it.";
+  const WEAKER_CHECKER = "A checking step must use a model at least as strong as the model that writes what it checks. Choose a stronger model, or a company owner can accept this one for the step.";
   const refuse = (code: ChangeFailure, words: string): ChangeRefused => ({ ok: false, code, words });
   const STALE = "The model setting changed since this page was drawn. Reload it and try again.";
   const makerAllowed = (rules: ModelRules, model: ModelIdentifier): boolean => rules.makersAllowed === "all" || rules.makersAllowed.includes(modelCompany(model));
@@ -374,9 +382,36 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     const kept = prior !== undefined && sameChoice(prior, candidate) ? prior : candidate;
     if (accept === undefined) return kept;
     if (!owner.roles.includes("owner")) return refuse("accept_needs_owner", "Only an owner can let a model that is not rated for a job block in it.");
-    if (kept.model === undefined || !CHECKING.has(stage) || !belowTheBar(ratings, kept.model, stage as CheckingJob)) return refuse("invalid", "An accept is for a checking job's model that Rovara has not rated for it.");
+    // An accept is for a checker below the bar, or (checked in `plan`, where the model it checks is known) one weaker than the model it checks.
+    if (kept.model === undefined || !CHECKING.has(stage)) return refuse("invalid", ACCEPT_NOT_FOR_THIS);
     if (kept === prior && kept.accept !== undefined) return kept;
     return { ...kept, accept: { by: owner.personId, at, wordsVersion: ACCEPT_WORDS_VERSION } };
+  }
+
+  /**
+   * A checking step is set to a model other than the one that writes what it checks (the plan check against the plan, the reviews against the build), and at least as strong. The step it checks is read as it would run
+   * under the new setting (an unset step runs on the install's model, or Rovara's pick), so a check cannot be saved that the dispatch would refuse every time. Only a step whose pin, or whose checked step, changed.
+   */
+  async function checkedStepRefusal(nextCtx: Context, stage: (typeof CHECKING_STAGES)[number], change: { pins: ModelPins; base: RecordView; changed: ReadonlySet<StageId> }): Promise<ChangeRefused | undefined> {
+    const { pins, base, changed } = change;
+    const pin = pins[stage];
+    const named = [pin?.model, pin?.fallbackModel].filter((model): model is ModelIdentifier => model !== undefined);
+    if (pin === undefined || named.length === 0 || (!changed.has(stage) && !changed.has(STAGE_REFERENCE[stage]))) return undefined;
+    const checked = await choose(nextCtx, STAGE_REFERENCE[stage], undefined, 1);
+    const reference = checked.ok ? checked.step.model : pins[STAGE_REFERENCE[stage]]?.model;
+    if (reference !== undefined && named.some((model) => sameModelOrUnrecognised(model, reference))) return refuse("same_model", "A checking step must use a different model than the step it checks. Choose another model.");
+    return checkerStrength(nextCtx, stage, pin, reference, pin.accept !== undefined && pin.accept !== base.pins[stage]?.accept);
+  }
+
+  /**
+   * Checkers are stronger than the builder (owner decision 2026-12-06), for a pin as for the rule's own pick: a pinned checker that would block (rated "full") and is weaker than the model it checks is refused, unless
+   * the pin carries a company owner's accept. An accept made in this change must be one an accept is for: a checker below the bar, or one weaker than the model it checks.
+   */
+  function checkerStrength(nextCtx: Context, stage: StageId, pin: ModelPin, reference: ModelIdentifier | undefined, acceptMadeNow: boolean): ChangeRefused | undefined {
+    if (pin.model === undefined) return undefined;
+    const weaker = reference !== undefined && weakerThanBuilder(factOf(nextCtx, pin.model), factOf(nextCtx, reference), PICK_JOB_OF[stage]);
+    if (pin.accept !== undefined && acceptMadeNow && !weaker && !belowTheBar(ratings, pin.model, stage as CheckingJob)) return refuse("invalid", ACCEPT_NOT_FOR_THIS);
+    return weaker && pin.accept === undefined ? refuse("weaker_checker", WEAKER_CHECKER) : undefined;
   }
 
   /** Everything one change is checked against and says, made once so `preview` and `save` agree word for word. */
@@ -433,15 +468,11 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     const checkedOverrides = StageModelOverridesSchema.safeParse(pinsToOverrides(pins));
     if (!checkedOverrides.success) return refuse("invalid", "That setting is not valid for these steps.");
     const nextOverrides: StepOverrides = checkedOverrides.data;
-    // A checking step is set to a model other than the one that writes what it checks: the plan check against the plan, the reviews against the build. The step it checks is read as it would run under the new
-    // setting (an unset step runs on the install's model), so a check cannot be saved that the dispatch would refuse every time.
+    // Each checking step: another model than the step it checks, and at least as strong (`checkedStepRefusal`).
     const nextCtx: Context = { ...ctx, policy: { ...policy, rules: next.rules, pins, stepOverrides: nextOverrides } };
     for (const stage of CHECKING_STAGES) {
-      const named = [pins[stage]?.model, pins[stage]?.fallbackModel].filter((model): model is ModelIdentifier => model !== undefined);
-      if (named.length === 0 || (!changed.has(stage) && !changed.has(STAGE_REFERENCE[stage]))) continue;
-      const checked = await choose(nextCtx, STAGE_REFERENCE[stage], undefined, 1);
-      const reference = checked.ok ? checked.step.model : pins[STAGE_REFERENCE[stage]]?.model;
-      if (reference !== undefined && named.some((model) => sameModelOrUnrecognised(model, reference))) return refuse("same_model", "A checking step must use a different model than the step it checks. Choose another model.");
+      const refused = await checkedStepRefusal(nextCtx, stage, { pins, base, changed });
+      if (refused !== undefined) return refused;
     }
     const lessSafe = new Set(classifyStageChoiceChange({ kind: "company", before: pinsToOverrides(personPins(base.pins)), after: nextOverrides }, ratings));
     // A weaker model for a check that had none set (it ran on whatever the default chose), which the classifier cannot see from the settings alone.

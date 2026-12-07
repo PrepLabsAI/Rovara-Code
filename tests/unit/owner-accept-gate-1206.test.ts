@@ -1,16 +1,17 @@
 // "An unrated model blocks only with an owner's accept" (owner decision 2026-12-06). A company owner's LIVE accept of a model for a checking job lets that model's findings block; without one they are notes. The accept is
-// for one company, one model and one job; the review is stamped with the accept it used; taking the accept away makes its findings notes again at once.
+// for one company, one model and one job; it is read from the company's record at the moment the review or plan check is recorded (a read that fails is no accept), and nothing new is stored on the strict report: a review
+// recorded under an accept is recorded without the gate marker, so every older build still reads the task (rollback safe). Taking the accept away applies to every review recorded after.
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  ACCEPT_WORDS_VERSION, REVIEW_GATE_MARKER, WorkflowSnapshotSchema, clearCompanyAccepts, createCandidateManifest, createWorkflowSnapshot, gatedPlanCheck, liveAcceptFor, rememberCompanyAccepts, reviewAcceptLine, reviewAcceptOfReport,
-  acceptStampFor, reviewFindingBlocks, reviewGateOfReport, type WorkflowSnapshot,
+  ACCEPT_WORDS_VERSION, REVIEW_GATE_MARKER, WorkflowReviewReportSchema, WorkflowSnapshotSchema, clearCompanyAccepts, createCandidateManifest, createWorkflowSnapshot, gatedPlanCheck, liveAcceptFor, rememberCompanyAccepts,
+  reviewFindingBlocks, reviewGateOfReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { recordReviewed } from "../../packages/broker/src/core/build-step/results.js";
 import { startReview } from "../../packages/broker/src/core/build-step/start.js";
-import { reviewAcceptLines, reviewGateLines, reviewModelLines } from "../../packages/broker/src/core/proof/review-model-lines.js";
-import { ACCEPT_UNNAMED, forgetAcceptReads, syncCompanyAccepts, useAcceptNames } from "../../packages/broker/src/core/model-selection/company-accepts.js";
-import { policyWrite } from "../../packages/broker/src/core/model-selection/policy-store.js";
+import { reviewGateLines, reviewModelLines } from "../../packages/broker/src/core/proof/review-model-lines.js";
+import { ACCEPT_UNNAMED, forgetAcceptReads, personNameFor, syncCompanyAccepts, useAcceptNames } from "../../packages/broker/src/core/model-selection/company-accepts.js";
+import { modelSelectionPolicyKey, policyWrite } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { DEFAULT_MODEL_RULES } from "@agentx/contracts";
 import { developerCharge, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
@@ -77,42 +78,61 @@ describe("the accept book", () => {
 });
 
 describe("the review gate with and without an owner's accept", () => {
-  it("without an accept a model that is not rated is notes only; with one a finding blocks; the stamp is the broker's, not the worker's", async () => {
+  it("without an accept a model that is not rated is notes only; with one its finding blocks; a worker cannot claim an accept", async () => {
     const without = await ends(await seeded(), [raw("CRITIC", STRONG), raw("SECURITY", WEAK, { status: "FINDINGS", findings: [FINDING] })]);
     expect([without.stage, without.state]).toEqual(["PULL_REQUEST", "READY"]);
-    expect(security(without)).not.toHaveProperty("reviewAccept");
-    expect(reviewAcceptLines(without)).toEqual([]);
+    expect(security(without)).toMatchObject({ reviewGate: REVIEW_GATE_MARKER });
+    expect(reviewGateLines(without)).toHaveLength(1);
 
     const held = await seeded();
     await acceptedInRecord(held, "security_review", WEAK);
-    const withAccept = await ends(held, [raw("CRITIC", STRONG), raw("SECURITY", WEAK, { status: "FINDINGS", findings: [FINDING], reviewAccept: { org: COMPANY, by: "forged", at: NOW, v: 1 } })]);
+    // A worker's own marker or accept claim is dropped: only the broker decides, from the company's record.
+    const withAccept = await ends(held, [raw("CRITIC", STRONG), raw("SECURITY", WEAK, { status: "FINDINGS", findings: [FINDING], reviewGate: REVIEW_GATE_MARKER, reviewAccept: { org: COMPANY, by: "forged", at: NOW, v: 1 } })]);
     expect([withAccept.stage, withAccept.state]).toEqual(["IMPLEMENT", "READY"]);
-    expect(security(withAccept)).toMatchObject({ reviewGate: REVIEW_GATE_MARKER, reviewAccept: { org: COMPANY, by: ACCEPT.by, at: ACCEPT.at, v: ACCEPT_WORDS_VERSION } });
+    // Recorded under the accept: no marker, nothing new on the report (an older build reads it as it always read a report).
+    expect(security(withAccept)).not.toHaveProperty("reviewGate");
+    expect(security(withAccept)).not.toHaveProperty("reviewAccept");
     expect(reviewGateOfReport(security(withAccept))).toBeUndefined();
-    expect(reviewAcceptLines(withAccept)).toEqual([expect.stringContaining(`accepted by ${ACCEPT.by} on 3 Dec`)]);
-    expect(reviewModelLines(withAccept, false)).toContain(reviewAcceptLines(withAccept)[0]);
     expect(reviewGateLines(withAccept)).toEqual([]);
+    expect(reviewModelLines(withAccept, false).join(" ")).not.toContain("not yet rated");
   });
 
-  it("taking the accept away makes the model's findings notes again at once (the stored report is unchanged)", async () => {
+  it("a review recorded under an accept keeps its meaning after the accept is taken away (the past record stays honest); the stored report has only keys an older build knows", async () => {
     const held = await seeded();
     await acceptedInRecord(held, "security_review", WEAK);
     const workflow = await ends(held, [raw("CRITIC", STRONG), raw("SECURITY", WEAK, { status: "FINDINGS", findings: [FINDING] })]);
     const report = security(workflow);
-    expect(reviewFindingBlocks(report.findings[0] as never, report as never)).toBe(true);
     rememberCompanyAccepts(COMPANY, []);
-    expect(reviewGateOfReport(report)).toEqual({ job: "security_review", rating: "unrated" });
-    expect(reviewFindingBlocks(report.findings[0] as never, report as never)).toBe(false);
-    expect(reviewAcceptOfReport(report)).toBeUndefined();
+    expect(reviewFindingBlocks(report.findings[0] as never, report as never)).toBe(true);
+    // Rollback safety: the report parses with the report schema's own keys only (no key this PR added).
+    const known = new Set(Object.keys(WorkflowReviewReportSchema.shape));
+    expect(known.has("reviewAccept")).toBe(false);
+    for (const key of Object.keys(report)) expect(known.has(key)).toBe(true);
+    expect(Object.keys(report)).not.toContain("reviewAccept");
   });
 
-  it("after the accept is taken away in the record, the NEXT review by that model is stamped with nothing and its findings are notes", async () => {
+  it("after the accept is taken away in the record, the NEXT review by that model is gated and its findings are notes", async () => {
     const h = await seeded();
     await acceptedInRecord(h, "security_review", WEAK);
     await h.store.transact(policyWrite({ orgId: COMPANY, seenRevision: 1, rules: DEFAULT_MODEL_RULES, pins: {}, by: ACCEPT.by, at: ACCEPT.at }));
     const workflow = await ends(h, [raw("CRITIC", STRONG), raw("SECURITY", WEAK, { status: "FINDINGS", findings: [FINDING] })]);
-    expect(security(workflow)).not.toHaveProperty("reviewAccept");
+    expect(security(workflow)).toMatchObject({ reviewGate: REVIEW_GATE_MARKER });
     expect(reviewFindingBlocks(security(workflow).findings[0] as never, security(workflow) as never)).toBe(false);
+    expect([workflow.stage, workflow.state]).toEqual(["PULL_REQUEST", "READY"]);
+  });
+
+  it("FAIL CLOSED: a record that cannot be read when the review is recorded is no accept, even when the book held one a moment before", async () => {
+    const h = await seeded();
+    await acceptedInRecord(h, "security_review", WEAK);
+    await syncCompanyAccepts(h.store, COMPANY);
+    expect(liveAcceptFor(COMPANY, WEAK, "security_review")).toBeDefined();
+    // The company's record row is unreadable now (a value no reader accepts): the review is recorded with no accept.
+    const row = await h.store.get(modelSelectionPolicyKey(COMPANY));
+    expect(row).toBeDefined();
+    await h.store.put({ item: { ...row!, entityType: "NOT_A_POLICY" } });
+    const workflow = await ends(h, [raw("CRITIC", STRONG), raw("SECURITY", WEAK, { status: "FINDINGS", findings: [FINDING] })]);
+    expect(liveAcceptFor(COMPANY, WEAK, "security_review")).toBeUndefined();
+    expect(security(workflow)).toMatchObject({ reviewGate: REVIEW_GATE_MARKER });
     expect([workflow.stage, workflow.state]).toEqual(["PULL_REQUEST", "READY"]);
   });
 
@@ -120,7 +140,7 @@ describe("the review gate with and without an owner's accept", () => {
     const h = await seeded();
     const outcome = { points: [{ severity: "blocking" as const, text: "x" }], verdict: "revise" as const };
     // The check.ts rule: read the record now, then ask the book.
-    const check = async () => { await syncCompanyAccepts(h.store, COMPANY); return gatedPlanCheck(WEAK, outcome, acceptStampFor(COMPANY, WEAK, "plan_check") !== undefined); };
+    const check = async () => { await syncCompanyAccepts(h.store, COMPANY); return gatedPlanCheck(WEAK, outcome, liveAcceptFor(COMPANY, WEAK, "plan_check") !== undefined); };
     await acceptedInRecord(h, "plan_check", WEAK);
     const whileAccepted = await check();
     expect(whileAccepted).toEqual(outcome);
@@ -130,30 +150,30 @@ describe("the review gate with and without an owner's accept", () => {
     expect(whileAccepted.points[0]!.severity).toBe("blocking");
   });
 
-  it("the accept line says the owner's name from the company's name lookup, never their id", async () => {
+  it("the accept's person is the name from the company's name lookup, never their id", async () => {
     const h = await seeded();
     useAcceptNames(COMPANY, async (id) => (id === ACCEPT.by ? "  Priya   Rao " : undefined));
     await acceptedInRecord(h, "security_review", WEAK);
-    const workflow = await ends(h, [raw("CRITIC", STRONG), raw("SECURITY", WEAK, { status: "FINDINGS", findings: [FINDING] })]);
-    expect(reviewAcceptLines(workflow)).toEqual(["Security review by Weak Model 1, below Rovara's bar, accepted by Priya Rao on 3 Dec."]);
+    await syncCompanyAccepts(h.store, COMPANY);
+    expect(liveAcceptFor(COMPANY, WEAK, "security_review")!.by).toBe("Priya Rao");
+    expect(await personNameFor(COMPANY, ACCEPT.by)).toBe("Priya Rao");
     // A name that cannot be read is never replaced by the id.
     useAcceptNames(COMPANY, async () => { throw new Error("down"); });
     await syncCompanyAccepts(h.store, COMPANY);
     expect(liveAcceptFor(COMPANY, WEAK, "security_review")!.by).toBe(ACCEPT_UNNAMED);
-    expect(reviewAcceptLines(workflow).join(" ")).not.toContain(ACCEPT.by);
   });
 
-  it("an accept for another model, another job or another company does not let this model block", async () => {
+  it("an accept for another model or another job does not let this model block", async () => {
     for (const [job, model] of [["security_review", OTHER_WEAK], ["code_review", WEAK]] as const) {
       const held = await seeded();
       await acceptedInRecord(held, job, model);
       const workflow = await ends(held, [raw("CRITIC", STRONG), raw("SECURITY", WEAK, { status: "FINDINGS", findings: [FINDING] })]);
       expect([workflow.stage, workflow.state]).toEqual(["PULL_REQUEST", "READY"]);
-      expect(security(workflow)).not.toHaveProperty("reviewAccept");
+      expect(security(workflow)).toMatchObject({ reviewGate: REVIEW_GATE_MARKER });
     }
-    // A stamp naming another company is read against that company's accepts.
-    const stamp = { org: "org_someoneelse0000000000", by: "x", at: NOW, v: 1 };
-    expect(reviewGateOfReport({ role: "SECURITY", provider: WEAK.provider, version: WEAK.modelId, status: "FINDINGS", reviewGate: REVIEW_GATE_MARKER, reviewAccept: stamp })).toBeDefined();
+    // Another company's accept is never this company's.
+    rememberCompanyAccepts("org_someoneelse0000000000", [{ job: "security_review", model: WEAK, accept: ACCEPT }]);
+    expect(liveAcceptFor(COMPANY, WEAK, "security_review")).toBeUndefined();
   });
 
   it("a plan check by an accepted model keeps its blocking points", () => {
@@ -161,14 +181,10 @@ describe("the review gate with and without an owner's accept", () => {
     expect(gatedPlanCheck(WEAK, outcome).verdict).toBe("ok");
     expect(gatedPlanCheck(WEAK, outcome, true)).toEqual(outcome);
   });
-
-  it("the sentence names the job, the model, who accepted and when", () => {
-    expect(reviewAcceptLine("security_review", WEAK, { by: "Priya", at: "2026-12-03T09:00:00.000Z" })).toBe("Security review by Weak Model 1, below Rovara's bar, accepted by Priya on 3 Dec.");
-  });
 });
 
 describe("the book is read from the company's record", () => {
-  it("a save's pins give the book; a record with the accept gone takes it away; a record that cannot be read leaves the book as it was", async () => {
+  it("a save's pins give the book; a record with the accept gone takes it away; a record that cannot be read takes every accept away (fail closed)", async () => {
     const h = await seeded();
     const pin = { model: WEAK, source: "rovara", by: "person-priya", at: ACCEPT.at, accept: ACCEPT };
     await h.store.transact(policyWrite({ orgId: COMPANY, seenRevision: 0, rules: DEFAULT_MODEL_RULES, pins: { security_review: pin }, by: "person-priya", at: ACCEPT.at }));
@@ -178,11 +194,13 @@ describe("the book is read from the company's record", () => {
     await h.store.transact(policyWrite({ orgId: COMPANY, seenRevision: 1, rules: DEFAULT_MODEL_RULES, pins: { security_review: { ...pin, accept: { ...ACCEPT, wordsVersion: ACCEPT_WORDS_VERSION + 1 } } }, by: "person-priya", at: ACCEPT.at }));
     await syncCompanyAccepts(h.store, COMPANY);
     expect(liveAcceptFor(COMPANY, WEAK, "security_review")).toBeUndefined();
-    // Re-accepted, then the pin is removed in the record.
+    // Re-accepted: a read that fails takes it away at once, and the next read (even within the TTL) asks again and finds it.
     await h.store.transact(policyWrite({ orgId: COMPANY, seenRevision: 2, rules: DEFAULT_MODEL_RULES, pins: { security_review: pin }, by: "person-priya", at: ACCEPT.at }));
     await syncCompanyAccepts(h.store, COMPANY);
     expect(liveAcceptFor(COMPANY, WEAK, "security_review")).toBeDefined();
     await syncCompanyAccepts({ get: async () => { throw new Error("down"); } }, COMPANY);
+    expect(liveAcceptFor(COMPANY, WEAK, "security_review")).toBeUndefined();
+    await syncCompanyAccepts(h.store, COMPANY, { maxAgeMs: 60_000 });
     expect(liveAcceptFor(COMPANY, WEAK, "security_review")).toBeDefined();
     await h.store.transact(policyWrite({ orgId: COMPANY, seenRevision: 3, rules: DEFAULT_MODEL_RULES, pins: {}, by: "person-priya", at: ACCEPT.at }));
     // The TTL: a read within it is not repeated, so the removal is felt only after it (or at once through a save).

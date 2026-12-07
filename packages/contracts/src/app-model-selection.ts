@@ -28,8 +28,11 @@ export const ModelStepViewSchema = z.object({
     sameModelAsChecked: z.boolean(),
     /** A fallback was used: the model that was asked for was not usable (the words are Rovara's). */
     fallback: ModelFallbackSchema.optional(),
-    /** What Rovara picked for the job and why (the pick rule's record, or the pin's own words). Additive: a reader older than the pick rule reads the answer without it. */
-    pick: ModelPickSchema.optional(),
+    /**
+     * What Rovara picked for the job and why (the pick rule's record, or the pin's own words). Additive and tolerant both ways: every older reader ignores it (the CLI reads through `ModelSelectionStateReaderSchema`, the
+     * Cloud projects `effective` by the keys it knows), and a record this build cannot read (a later rule's code or reason) reads as no pick rather than failing the whole answer.
+     */
+    pick: ModelPickSchema.optional().catch(undefined),
     /** The step's price per million tokens in US dollars, when it has one. */
     priceUsdPerMillion: z.object({ input: z.number().min(0), output: z.number().min(0), source: z.enum(["provider", "catalog", "built-in"]) }).strict().optional(),
   }).strict().optional(),

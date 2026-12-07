@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import {
-  DEFAULT_MODEL_RULES, ModelSelectionStateSchema, agentModelIdentity, canonicalModelName, legacyEngineModelKey, modelSelectionLines, orgSettingsKey, when,
+  DEFAULT_MODEL_RULES, ModelSelectionStateSchema, agentModelIdentity, pickLine, canonicalModelName, legacyEngineModelKey, modelSelectionLines, orgSettingsKey, when,
   type Approvers, type AuditEvent, type ModelProviderAdapter, type AuditSink, type InvocationModelRoute, type ModelIdentifier, type OrgId, type Principal,
 } from "@agentx/contracts";
 import { createModelPrices, type CatalogPrices } from "../../packages/broker/src/core/cost/price-table.js";
@@ -607,5 +607,52 @@ describe("the company record: what the final review fixed", () => {
     store.transact = async (items) => { await store.put({ item: legacy({ updatedAt: "2026-12-06T00:00:00.000Z" }) }); return transact(items); };
     expect(await raced.selection.save(owner, { expectedRevision: 0, pins: { code_review: { model: ref(OPUS) } } }, { fresh: true })).toMatchObject({ ok: false, code: "stale" });
     expect(await store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"))).toBeUndefined();
+  });
+});
+
+describe("checkers stronger than the builder: a company pin (final review)", () => {
+  const AT = "2026-12-06T00:00:00.000Z";
+  const pinsOf = async (w: ReturnType<typeof world>, pins: Record<string, unknown>, seen: number) =>
+    w.store.transact(policyWrite({ orgId: ORG, seenRevision: seen, rules: DEFAULT_MODEL_RULES, pins, by: "local-owner", at: AT }));
+
+  it("a Save that pins a checker WEAKER than the model it checks is refused in plain words; a company owner's accept lets it stand", async () => {
+    const w = world({ picks: PICK_FACTS });
+    await w.saved();
+    // Build on Opus (the strongest); code review pinned to Sonnet (rated full, weaker by the gateway's order).
+    const asked = draft(1, { build: { model: ref(OPUS) }, code_review: { model: ref(SONNET) } });
+    const refused = await w.selection.save(owner, asked, { fresh: true });
+    expect(refused).toMatchObject({ ok: false, code: "weaker_checker" });
+    expect((refused as { words: string }).words).toBe("A checking step must use a model at least as strong as the model that writes what it checks. Choose a stronger model, or a company owner can accept this one for the step.");
+    expect(await w.selection.preview(asked, owner)).toMatchObject({ ok: false, code: "weaker_checker" });
+    // Only an owner may accept it; with the accept the Save stands and the accept is recorded.
+    const accepted = draft(1, { build: { model: ref(OPUS) }, code_review: { model: ref(SONNET), accept: true } });
+    expect(await w.selection.save(admin, accepted, { fresh: true })).toMatchObject({ ok: false, code: "accept_needs_owner" });
+    expect(await w.selection.save(owner, accepted, { fresh: true })).toMatchObject({ ok: true, revision: 2 });
+    expect((await readModelSelectionPolicy(w.store, ORG)).pins.code_review).toMatchObject({ model: ref(SONNET), accept: { by: "local-owner" } });
+    // A checker at least as strong as the builder needs nothing; an accept on it is not one an accept is for.
+    expect(await w.selection.save(owner, draft(2, { code_review: { model: ref(GPT) }, build: { model: ref(SONNET) } }), { fresh: true })).toMatchObject({ ok: true });
+    expect(await w.selection.save(owner, draft(3, { security_review: { model: ref(OPUS), accept: true } }), { fresh: true })).toMatchObject({ ok: false, code: "invalid" });
+  });
+
+  it("at run time a pinned checker weaker than the actual builder, with no owner's accept, is stepped over: the rule picks and the task says why; with the accept the pin runs", async () => {
+    const w = world({ picks: PICK_FACTS });
+    await w.saved();
+    // Built on GPT (second in the order): Sonnet (third) is a weaker checker; the rule picks one at least as strong (Gemini, level with GPT and cheaper than Opus).
+    await pinsOf(w, { code_review: { model: ref(SONNET), source: "rovara", by: "local-owner", at: AT } }, 1);
+    const over = await w.selection.choose({ stage: "code_review", reference: GPT });
+    expect(over.ok && over.step.model).toEqual(GEMINI);
+    expect(over.ok && over.step.pick).toMatchObject({ by: "rovara", insteadOf: { model: "anthropic/claude-sonnet-4-5", why: "weaker_than_builder" } });
+    expect(over.ok && pickLine(over.step.pick!)).toContain("was not used: it is a weaker checker than the model it checks");
+    // The same pin over a builder it is at least as strong as runs as pinned.
+    const fine = await w.selection.choose({ stage: "code_review", reference: HAIKU });
+    expect(fine.ok && fine.step).toMatchObject({ model: SONNET, pick: { rule: "PINNED", by: "pin" } });
+    // The owner's accept on the pin (current words) lets it run over the stronger builder.
+    await pinsOf(w, { code_review: { model: ref(SONNET), source: "rovara", by: "local-owner", at: AT, accept: { by: "local-owner", at: AT, wordsVersion: 1 } } }, 2);
+    const accepted = await w.selection.choose({ stage: "code_review", reference: GPT });
+    expect(accepted.ok && accepted.step).toMatchObject({ model: SONNET, pick: { by: "pin" } });
+    // A pin below the bar (light) is not stepped over: it runs and the gate makes it notes only (design row 8).
+    await pinsOf(w, { security_review: { model: ref(HAIKU), source: "rovara", by: "local-owner", at: AT } }, 3);
+    const notes = await w.selection.choose({ stage: "security_review", reference: OPUS });
+    expect(notes.ok && notes.step.model).toEqual(HAIKU);
   });
 });

@@ -1,13 +1,13 @@
 // No silent weak gate (owner decision 2026-12-06). A checking step (plan check, code review, security review) may BLOCK only when the model that ran it is rated "full" for that job: the rating the gateway sent with its offered list (rating-book.ts).
 // Any other model, and any model nobody has rated, still runs and its findings are still shown, but as notes: they never send the work back and never stop the task, and the task and the pull request say so in plain words.
-// ONE way past it (owner decision 2026-12-06, "an unrated model blocks only with an owner's accept"): a company OWNER's accept of that model for that job, kept on the job's pin in the company's record. The accept is read LIVE
-// (accept-book.ts): a report stamped with the accept it was recorded under blocks only while the company still holds that accept for the report's model and job, so taking the accept away makes the model's findings notes again
-// at once. Without a live accept, "not full" means notes only.
+// ONE way past it (owner decision 2026-12-06, "an unrated model blocks only with an owner's accept"): a company OWNER's accept of that model for that job, kept on the job's pin in the company's record and read fresh
+// (accept-book.ts) at the moment the broker records the review or plan check. A review recorded while the accept stands is recorded WITHOUT the gate marker, so it keeps its blocking meaning; a plan check keeps its
+// blocking points. Nothing new is stored: the task record stays readable by every older build (rollback safe). The past record stays honest about what applied when it was made; taking the accept away applies to every
+// review and plan check recorded after (the record is read again each time, and a read that fails is no accept). Without an accept, "not full" means notes only.
 import { z } from "zod";
 import { type ModelIdentifier } from "./models-node.js";
 import { prettyModelName } from "./model-display-name.js";
 import { ratingFor, rememberRatingsForTests } from "./rating-book.js";
-import { liveAcceptFor, type LiveAccept, type ReviewAcceptStamp } from "./accept-book.js";
 import type { OfferedJobRating, OfferedRatings, RatingSource } from "./model-ratings.js";
 
 /** The jobs a model may be a gatekeeper in (the first three of the rating jobs). */
@@ -65,42 +65,11 @@ export const REVIEW_GATE_MARKER = "v1" as const;
  * gated: one that could not finish blocks as it always did, and is not shown as a weak gate. A report without `REVIEW_GATE_MARKER` (recorded by a build without the gate) is not gated: it keeps its original
  * blocking meaning. Anything that is not a readable report is not gated. Read each time, from the report as stored, never stored itself.
  */
-export function reviewGateOfReport(report: { role?: unknown; provider?: unknown; version?: unknown; status?: unknown; reviewGate?: unknown; reviewAccept?: unknown }): ReviewGate | undefined {
+export function reviewGateOfReport(report: { role?: unknown; provider?: unknown; version?: unknown; status?: unknown; reviewGate?: unknown }): ReviewGate | undefined {
   const { role, provider, version, status, reviewGate } = report;
   if ((role !== "CRITIC" && role !== "SECURITY") || typeof provider !== "string" || typeof version !== "string" || (status !== "PASS" && status !== "FINDINGS")) return undefined;
   if (reviewGate !== REVIEW_GATE_MARKER) return undefined;
-  const model = { provider, modelId: version }, job = GATE_JOB_OF_ROLE[role];
-  const gate = reviewGateFor(model, job);
-  // A company owner's live accept of THIS model for THIS job lets its findings block (the stamp names the company; the book says whether the accept still stands).
-  return gate !== undefined && liveAcceptOfStamp(report.reviewAccept, model, job) !== undefined ? undefined : gate;
-}
-
-/** The live accept a stamp stands on: the stamp's company still holds an accept for this model and job, under the words the company accepted. Undefined for no stamp, a stamp that is not readable, or an accept taken away. */
-function liveAcceptOfStamp(stamp: unknown, model: ModelIdentifier, job: GateJob): LiveAccept | undefined {
-  if (typeof stamp !== "object" || stamp === null || typeof (stamp as { org?: unknown }).org !== "string") return undefined;
-  return liveAcceptFor((stamp as ReviewAcceptStamp).org, model, job);
-}
-
-/**
- * The accept a review blocks under: set when the report's model is below the bar for its job and a company owner's accept for that model and job is live. Read each time from the report's own model and its stamp, never stored
- * itself (the stamp is the broker's record that an accept was used; this is whether it still stands and who made it).
- */
-export function reviewAcceptOfReport(report: { role?: unknown; provider?: unknown; version?: unknown; status?: unknown; reviewGate?: unknown; reviewAccept?: unknown }): { job: GateJob; accept: LiveAccept } | undefined {
-  const { role, provider, version, status, reviewGate } = report;
-  if ((role !== "CRITIC" && role !== "SECURITY") || typeof provider !== "string" || typeof version !== "string" || (status !== "PASS" && status !== "FINDINGS") || reviewGate !== REVIEW_GATE_MARKER) return undefined;
-  const model = { provider, modelId: version }, job = GATE_JOB_OF_ROLE[role];
-  if (reviewGateFor(model, job) === undefined) return undefined;
-  const accept = liveAcceptOfStamp(report.reviewAccept, model, job);
-  return accept === undefined ? undefined : { job, accept };
-}
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
-const shortDay = (at: string): string => `${String(Number(at.slice(8, 10)))} ${MONTHS[Math.max(0, Math.min(11, Number(at.slice(5, 7)) - 1))]!}`;
-
-/** The plain sentence for a review that blocks under an owner's accept ("Security review by GLM 5, below Rovara's bar, accepted by Priya on 3 Dec."), the same words on every surface. `model` and `by` are text from records: the caller makes the line inert. */
-export function reviewAcceptLine(job: GateJob, model: ModelIdentifier, accept: Pick<LiveAccept, "by" | "at">): string {
-  const subject = job === "plan_check" ? "Plan check" : job === "code_review" ? "Code review" : "Security review";
-  return `${subject} by ${prettyModelName(model.modelId).slice(0, 60)}, below Rovara's bar, accepted by ${accept.by.slice(0, 80)} on ${shortDay(accept.at)}.`;
+  return reviewGateFor({ provider, modelId: version }, GATE_JOB_OF_ROLE[role]);
 }
 
 /**

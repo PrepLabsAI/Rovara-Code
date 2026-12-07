@@ -2,7 +2,8 @@
 // for it. An accept lives on a job's pin (`ModelPin.accept`): one company, one model, one job, under the words the owner accepted (`ACCEPT_WORDS_VERSION`: an accept given under older words is no accept).
 //
 // The book is refreshed (a) by every Save of the record, straight from the pins just written, so a revoke in this process is felt at once; (b) before a task is read, at most every few seconds, so another process's
-// Save is felt within that; (c) at the moment a review is recorded, always. A record that cannot be read leaves the book as it was (never a made-up accept).
+// Save is felt within that; (c) at the moment a review or plan check is recorded, always. FAIL CLOSED: a record that cannot be read empties the book for the company (no accept stands on a read that failed), and the next
+// read asks again.
 import { ACCEPT_WORDS_VERSION, rememberCompanyAccepts, type AcceptJob, type DocumentStore, type LiveAccept, type ModelIdentifier, type ModelPins, type OrgId } from "@agentx/contracts";
 import { readModelSelectionPolicy } from "./policy-store.js";
 
@@ -56,7 +57,7 @@ export async function rememberAcceptsOfPins(orgId: string, pins: ModelPins): Pro
 const lastRead = new Map<string, number>();
 const LAST_READ_MAX = 4096;
 
-/** Reads the company's record from the store and hands the book what it holds. `maxAgeMs` 0 always reads. Never throws: a record that cannot be read leaves the book as it was. */
+/** Reads the company's record from the store and hands the book what it holds. `maxAgeMs` 0 always reads. Never throws: a record that cannot be read takes every accept of the company out of the book (fail closed). */
 export async function syncCompanyAccepts(store: Pick<DocumentStore, "get">, orgId: OrgId, options: { maxAgeMs?: number; now?: () => number } = {}): Promise<void> {
   const now = (options.now ?? Date.now)();
   const maxAge = options.maxAgeMs ?? 0;
@@ -67,7 +68,12 @@ export async function syncCompanyAccepts(store: Pick<DocumentStore, "get">, orgI
     await rememberAcceptsOfPins(orgId, policy.pins);
     if (lastRead.size >= LAST_READ_MAX) lastRead.clear();
     lastRead.set(orgId, now);
-  } catch { /* the record could not be read: the book is as it was */ }
+  } catch {
+    // The record could not be read: no accept is known to stand, so none does (an unrated checker gives notes only). A hand-over still waiting for names is superseded, and the next read asks again.
+    generations.set(orgId, (generations.get(orgId) ?? 0) + 1);
+    rememberCompanyAccepts(orgId, []);
+    lastRead.delete(orgId);
+  }
 }
 
 /** TESTS ONLY: forgets when each company's record was last read. */

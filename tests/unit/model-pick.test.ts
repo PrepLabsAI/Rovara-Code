@@ -1,7 +1,7 @@
 // The pick rule (model system design 3.6): the 18 rows that define it. Every model here has a plainly fake id; the rule names none.
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MODEL_RULES, type ModelRules, type RatingBand } from "@agentx/contracts";
-import { pickModel, pinPick, type PickFact, type PickInput } from "../../packages/broker/src/core/model-selection/pick.js";
+import { DEFAULT_MODEL_RULES, latestPicks, modelPickLines, pickLine, type ModelRules, type RatingBand } from "@agentx/contracts";
+import { pickModel, pinPick, weakerThanBuilder, type PickFact, type PickInput } from "../../packages/broker/src/core/model-selection/pick.js";
 
 const NOW = Date.parse("2026-12-06T12:00:00Z");
 const DAY = 86_400_000;
@@ -193,5 +193,70 @@ describe("the pick rule, the 18 rows of the design", () => {
     expect(pinPick({ ...base, pin: { by: "Ana", at: "2026-12-01T00:00:00.000Z" } }).rule).toBe("PINNED");
     expect(pinPick({ ...base, pin: { by: "Ana", at: "2026-12-01T00:00:00.000Z", keptFromBefore: true } }).rule).toBe("KEPT_FROM_BEFORE");
     expect(pinPick({ ...base, pin: { by: "Ana", at: "2026-12-01T00:00:00.000Z", accept: { by: "Priya", at: "2026-12-02T00:00:00.000Z", wordsVersion: 1 } } })).toMatchObject({ rule: "BELOW_BAR_ACCEPTED", who: { by: "Priya" } });
+  });
+});
+
+describe("checkers stronger than the builder, everywhere; a person's lower cost; a documents-only builder (final review)", () => {
+  const by = { by: "Priya", at: "2026-12-06T10:00:00.000Z" };
+  const builder = fact({ id: "strong-builder", bands: FULL, cost: 6, score: { caught: 9, wrongBlocks: 0 } });
+  const weaker = fact({ id: "weaker-full", bands: FULL, cost: 1, score: { caught: 5, wrongBlocks: 1 } });
+  const stronger = fact({ id: "stronger-full", bands: FULL, cost: 8, score: { caught: 10, wrongBlocks: 0 } });
+  const unrated = fact({ id: "unrated-one", bands: {}, cost: 1 });
+
+  it("a person's one-job change that names a checker WEAKER than the builder is not taken: the rule picks, and the task says which model was not used and why", () => {
+    const candidates = [builder, weaker, stronger, unrated];
+    const named = pick({ job: "code_review", candidates, builder: builder.model, change: { mode: "one_job", job: "code_review", model: weaker.model, ...by } });
+    expect(idOf(named)).toBe("stronger-full");
+    expect(named.ok && named.pick).toMatchObject({ by: "rovara", insteadOf: { model: "fakeco/weaker-full", why: "weaker_than_builder" } });
+    expect(named.ok && pickLine(named.pick)).toMatch(/was not used: it is a weaker checker than the model it checks\)$/u);
+    // One at least as strong as the builder is taken as named.
+    const fine = pick({ job: "code_review", candidates, builder: builder.model, change: { mode: "one_job", job: "code_review", model: stronger.model, ...by } });
+    expect(fine.ok && fine.pick).toMatchObject({ rule: "CHANGED_FOR_TASK", by: "task_override" });
+    // A named checker below the bar is not "weaker": it runs, and the gate makes it notes only (an owner's accept is the one way it blocks).
+    const notes = pick({ job: "security_review", candidates, builder: builder.model, change: { mode: "one_job", job: "security_review", model: unrated.model, ...by } });
+    expect(idOf(notes)).toBe("unrated-one");
+    expect(weakerThanBuilder(unrated, builder, "security_review")).toBe(false);
+    expect(weakerThanBuilder(weaker, builder, "code_review")).toBe(true);
+    expect(weakerThanBuilder(weaker, builder, "build")).toBe(false);
+    expect(weakerThanBuilder(builder, builder, "code_review")).toBe(false);
+  });
+
+  it("lower cost for one task: the build may take a light model at ANY tier and says it was the person's choice; every check stays at full strength", () => {
+    const light = fact({ id: "light-cheap", bands: LIGHT, cost: 0 });
+    const full = fact({ id: "full-mid", bands: FULL, cost: 3, score: { caught: 8, wrongBlocks: 0 } });
+    const best = fact({ id: "full-best", bands: FULL, cost: 7, score: { caught: 10, wrongBlocks: 0 } });
+    const candidates = [light, full, best];
+    const change = { mode: "lower_cost" as const, ...by };
+    const reasons = [{ code: "sensitive_path", path: "billing/charge.ts" }];
+    const built = pick({ job: "build", tier: "risky", reasons, candidates, change });
+    expect(idOf(built)).toBe("light-cheap");
+    expect(built.ok && built.pick).toMatchObject({ rule: "CHANGED_FOR_TASK", by: "task_override", who: by, tier: "risky", band: "light" });
+    expect(built.ok && pickLine(built.pick)).toContain("changed for this task by Priya");
+    for (const job of ["plan_check", "code_review", "security_review"] as const) {
+      const check = pick({ job, tier: "risky", reasons, candidates, change, builder: light.model });
+      expect(check.ok && check.pick).toMatchObject({ band: "full", by: "rovara", rule: "STRONGEST_RISKY" });
+      // The strongest group by score where the job has scores (code review here), else every full model: never the light one.
+      expect(idOf(check)).toBe(job === "code_review" ? "full-best" : "full-mid");
+    }
+    // At a standard tier too: the checks are full, never the light model.
+    expect(idOf(pick({ job: "code_review", candidates, change, builder: light.model }))).not.toBe("light-cheap");
+  });
+
+  it("documents only, read from the plan: the builder scales down; when the final diff is not documents only the checks are full and the task still says the build was scaled down", () => {
+    const light = fact({ id: "light-cheap", bands: LIGHT, cost: 0 });
+    const full = fact({ id: "full-mid", bands: FULL, cost: 3, score: { caught: 8, wrongBlocks: 0 } });
+    const best = fact({ id: "full-best", bands: FULL, cost: 7, score: { caught: 10, wrongBlocks: 0 } });
+    const candidates = [light, full, best];
+    const build = pick({ job: "build", tier: "small", docsOnly: true, candidates });
+    expect(build.ok && build.pick).toMatchObject({ rule: "LOWER_COST_SMALL", band: "light" });
+    // The diff touches code: the change is standard now. The build is not redone (step 1 keeps it); the reviews are full.
+    const kept = pick({ job: "build", tier: "standard", docsOnly: false, candidates, earlier: build.ok ? build.pick : undefined });
+    expect(idOf(kept)).toBe("light-cheap");
+    const review = pick({ job: "code_review", tier: "standard", docsOnly: false, candidates, builder: light.model });
+    const security = pick({ job: "security_review", tier: "standard", docsOnly: false, candidates, builder: light.model });
+    for (const check of [review, security]) expect(check.ok && check.pick.band).toBe("full");
+    const lines = modelPickLines(latestPicks([build.ok && build.pick, review.ok && review.pick, security.ok && security.pick]));
+    expect(lines[0]).toMatch(/^Build: .+ \(lower-cost model; this change is documents only\)$/u);
+    expect(lines).toHaveLength(3);
   });
 });

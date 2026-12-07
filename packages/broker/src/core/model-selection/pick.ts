@@ -166,12 +166,23 @@ function keptPick(input: PickInput): PickOutcome | undefined {
   return kept === undefined ? undefined : { ok: true, fact: kept, pick: earlier };
 }
 
-/** Step 2: the model a person named for this job of this task, when it may be used. */
-function namedPick(input: PickInput): PickOutcome | undefined {
+/**
+ * Whether `checker`, rated "full" for a checking job (so it would block), is a WEAKER checker than the model that built or planned what it checks (owner decision 2026-12-06: checkers are stronger than the builder, everywhere:
+ * the rule's own pick, a company pin and a person's change for one task). A checker below the bar is not "weaker" here: it runs as notes only anyway (the gate), unless an owner accepts it. Unknown facts are not weaker.
+ */
+export function weakerThanBuilder(checker: PickFact | undefined, builder: PickFact | undefined, job: PickJob): boolean {
+  if (!isCheckJob(job) || checker === undefined || builder === undefined || same(checker.model, builder.model) || bandOf(checker, job) !== "full") return false;
+  return strongerFirst(checker, builder, job) > 0;
+}
+
+/** Step 2: the model a person named for this job of this task, when it may be used. A check named on a model weaker than the builder is not taken: `weaker` names it, and the rule picks instead and says so. */
+function namedPick(input: PickInput): PickOutcome | { weaker: ModelIdentifier } | undefined {
   const { change, job } = input;
   if (change?.mode !== "one_job" || change.job !== job || change.model === undefined) return undefined;
   const named = input.candidates.find((fact) => same(fact.model, change.model!));
   if (named === undefined || !usable(named, input.rules, input.now)) return undefined;
+  const builderFact = input.builder === undefined ? undefined : input.candidates.find((fact) => same(fact.model, input.builder!));
+  if (weakerThanBuilder(named, builderFact, job)) return { weaker: named.model };
   return { ok: true, fact: named, pick: record({ ...input, tier: tierFor(input, false) }, named, "CHANGED_FOR_TASK", { by: "task_override", who: { by: change.by, at: change.at } }) };
 }
 
@@ -219,10 +230,19 @@ function belowBarPick(input: PickInput, withTier: PickInput, eligible: readonly 
 }
 
 export function pickModel(input: PickInput): PickOutcome {
+  const kept = keptPick(input);
+  if (kept !== undefined) return kept;
+  const named = namedPick(input);
+  if (named !== undefined && "ok" in named) return named;
+  const outcome = ruledPick(input);
+  // A person named a checker weaker than the builder: the rule's own pick stands in, and the task says which model was not used and why (unless the rule's own pick is that very model: no other is left).
+  return named === undefined || !outcome.ok || same(outcome.fact.model, named.weaker) ? outcome : { ...outcome, pick: { ...outcome.pick, insteadOf: { model: `${named.weaker.provider}/${named.weaker.modelId}`.slice(0, 200), why: "weaker_than_builder" } } };
+}
+
+/** Steps 4 to 8: the rule's own pick (with a person's "stronger checks" or "lower cost" for the task). */
+function ruledPick(input: PickInput): PickOutcome {
   const { job, candidates, rules, now, change } = input;
   const checking = isCheckJob(job);
-  const settled = keptPick(input) ?? namedPick(input);
-  if (settled !== undefined) return settled;
   // 4. The company's minimum tier, and "stronger checks" for this task.
   const mode = change?.mode;
   const lowerCost = mode === "lower_cost" && job === "build";

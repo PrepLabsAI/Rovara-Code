@@ -27,7 +27,7 @@ import type { LoadedDocument } from "../../developer/plan-document-reader.js";
 import { documentSummaryLines } from "../../developer/workflow-messages.js";
 import { breakLinearKeys, normalizeIssueKey, sealLinearText } from "./linear-close.js";
 import { inertPlanLine, publicSummaryLine } from "./inert-text.js";
-import { reviewAcceptLines, reviewGateLines, reviewSameModelOf } from "./review-model-lines.js";
+import { reviewGateLines, reviewSameModelOf } from "./review-model-lines.js";
 import { ROVARA_PULL_REQUEST_CLOSING, ROVARA_PULL_REQUEST_CLOSING_NO_APPROVAL, lessonsUsedLines, requiredReviewDidNotClear, rovaraPullRequestBody, rovaraPullRequestVerdict, rovaraStatusLines, type PullRequestBodyContext } from "./pull-request-body.js";
 
 /** The task as the description needs it. */
@@ -246,7 +246,6 @@ function workflowReviewLines(workflow: WorkflowSnapshot, listed: number, accepte
     `Reviews: code review ${reviewWord("CRITIC")}; security review ${reviewWord("SECURITY")}${noted > 0 ? `; ${noted} earlier issue${noted === 1 ? "" : "s"} noted` : ""}`,
     ...(reviewDidNotClear ? ["The required reviews did not finish. Nothing was sent to GitHub. See the task page for review results."] : []),
     ...reviewGateLines(workflow).map((line) => inertPlanLine(line)),
-    ...reviewAcceptLines(workflow).map((line) => inertPlanLine(line)),
     ...reviewerNoteLines(workflow),
     ...(accepted.length === 0 ? [] : [
       `Owner accepted ${accepted.length} review finding${accepted.length === 1 ? "" : "s"}:`,

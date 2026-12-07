@@ -17,7 +17,6 @@ import { FindingScaleSchema, WorkflowFlowSchema } from "./task-flow-tier.js";
 import { SecurityFindingKindSchema, effectiveSecurityKind, securityKindMayBlock } from "./security-review-tier.js";
 import { customerErrorWords, readStepEnd, stepEndedWords } from "./failure-words.js";
 import { reviewGateOfReport } from "./review-gate.js";
-import { ReviewAcceptStampSchema } from "./accept-book.js";
 
 const DigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -363,11 +362,6 @@ export const WorkflowReviewReportSchema = z.object({
    * only); a report without it was recorded by a build without the gate and keeps its original blocking meaning. Optional, so every report stored before it parses.
    */
   reviewGate: z.literal("v1").optional(),
-  /**
-   * A company owner's accept this report's model was blocking under when the broker recorded it (accept-book.ts): the company and the accept used. Written by the broker only, and only when the model is below the bar for the
-   * job and the company's record held a live accept for that model and job; whether it STILL stands is read live, so taking the accept away makes the findings notes again at once. Optional, so every report stored before it parses.
-   */
-  reviewAccept: ReviewAcceptStampSchema.optional(),
 }).strict().superRefine((report, context) => {
   if (report.risk !== undefined && report.role !== "CRITIC") context.addIssue({ code: "custom", path: ["risk"], message: "only the code review states a risk level" });
   const introduced = report.findings.some((finding) => findingBlocks(finding, report.role));
@@ -440,7 +434,7 @@ export function ungatedBlockingFindings(report: WorkflowReviewReport, accepted?:
 }
 
 /** Whether one finding of `report` blocks: it does by `findingBlocks`, unless the report's model is not rated "full" for its job, when nothing in it blocks. */
-export function reviewFindingBlocks(finding: Parameters<typeof findingBlocks>[0], report: { role?: string | undefined; provider?: string | undefined; version?: string | undefined; status?: string | undefined; reviewGate?: string | undefined; reviewAccept?: unknown }): boolean {
+export function reviewFindingBlocks(finding: Parameters<typeof findingBlocks>[0], report: { role?: string | undefined; provider?: string | undefined; version?: string | undefined; status?: string | undefined; reviewGate?: string | undefined }): boolean {
   return reviewGateOfReport(report) === undefined && findingBlocks(finding, report.role);
 }
 
@@ -448,7 +442,7 @@ export function reviewFindingBlocks(finding: Parameters<typeof findingBlocks>[0]
  * The findings of `report` shown as notes: those the reviewer marked not blocking and `findingBlocks` lets be notes; for a review by a model that is not rated "full" for its job, also every finding that would have
  * blocked. A pre-existing or advisory remark is not a note here, as before.
  */
-export function reviewNoteFindings(report: Pick<WorkflowReviewReport, "role" | "findings" | "provider" | "version" | "status" | "reviewGate" | "reviewAccept">): WorkflowReviewFinding[] {
+export function reviewNoteFindings(report: Pick<WorkflowReviewReport, "role" | "findings" | "provider" | "version" | "status" | "reviewGate">): WorkflowReviewFinding[] {
   const gated = reviewGateOfReport(report) !== undefined;
   return report.findings.filter((finding) => !gated ? finding.blocking === false && !findingBlocks(finding, report.role) : finding.blocking === false || findingBlocks(finding, report.role));
 }
