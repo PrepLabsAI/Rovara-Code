@@ -323,8 +323,11 @@ function lintOf(check: WorkflowCheck, wording: string): PlanQualityLint | undefi
 /** `check-command-lint`: one finding per proposed check whose command has a known-bad form. */
 function commandLintFindings(plan: PlanDocument): PlanQualityFinding[] {
   const claimText = new Map<string, string>();
-  const visit = (claims: PlanDocument["claims"]) => { for (const claim of claims) { claimText.set(claim.id, claim.text); visit(claim.children ?? []); } };
+  const claimParent = new Map<string, string>();
+  const visit = (claims: PlanDocument["claims"], parent?: string) => { for (const claim of claims) { claimText.set(claim.id, claim.text); if (parent !== undefined) claimParent.set(claim.id, parent); visit(claim.children ?? [], claim.id); } };
   visit(plan.claims);
+  /** The texts of the claims above one, nearest first: a sub-claim of a docstring claim is about the same text. */
+  const ancestorsOf = (id: string): string[] => { const found: string[] = []; for (let up = claimParent.get(id); up !== undefined && found.length < 16; up = claimParent.get(up)) found.push(claimText.get(up) ?? ""); return found; };
   const textOf = (id: string): string => {
     const position = notChangingReference(id);
     return position === undefined ? (claimText.get(id) ?? "") : (plan.notChanging[position - 1] ?? "");
@@ -333,7 +336,7 @@ function commandLintFindings(plan: PlanDocument): PlanQualityFinding[] {
     const proved = plan.checks?.proves[check.id] ?? [];
     const wording = [check.label, ...proved.map(textOf)].join(" ");
     // D1: a check that only reads a code file may not prove what the code does (a built-in file check is no exception: its meaning is fixed, but what it can prove is not). It is reported beside any other lint of the command.
-    const readsCode = claimsProvedByReadingCode({ reads: isStaticReaderCommand(check.command) || inlineScriptReadsFile(check.command), codeFiles: codeFilesReadBy(check.command, builtinFileCheckOf(check.command)?.path), claims: proved.map((id) => ({ id, text: textOf(id) })) }).length > 0;
+    const readsCode = claimsProvedByReadingCode({ reads: isStaticReaderCommand(check.command) || inlineScriptReadsFile(check.command), codeFiles: codeFilesReadBy(check.command, builtinFileCheckOf(check.command)?.path), claims: proved.map((id) => ({ id, text: textOf(id), ancestors: ancestorsOf(id) })) }).length > 0;
     const other = lintOf(check, wording);
     const lints: PlanQualityLint[] = [...(readsCode ? ["reads-code-text" as const] : []), ...(other === undefined ? [] : [other])];
     return lints.map((lint) => planQualityFinding({ code: "check-command-lint", checkIds: [check.id], lint }));

@@ -24,14 +24,23 @@ const NAMED_FILE = /(?:^|[\s'"`(])((?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][\w]{0,7}
  * of file it is (G1206, owner 2026-12-06: "A comment 'x' is at the top of app/calc.py"). Empty when the requirement does not say comment, docstring, constant or documentation line, or names no file: a requirement about
  * behaviour ("users can add a comment") still needs a run.
  */
-export function textRequirementFiles(text: string): string[] {
+export function textRequirementFiles(text: string, ancestors: readonly string[] = []): string[] {
   // The words outside any quoted text decide: a requirement that also says what the code DOES (a user, a return value, a request, a "when") is behaviour, whatever file it names, and needs a run.
   const outsideQuotes = text.replace(/(['"`])[^'"`]*\1/gu, " ");
   // A claim about what a comment says is about the comment: what the comment talks about ("skips auth", "the endpoint") is its text, not a behaviour the claim asks for.
   const says = COMMENT_SAYS.exec(outsideQuotes);
   const subject = says === null ? outsideQuotes : outsideQuotes.slice(0, says.index + says[0].length);
-  if (!(TEXT_REQUIREMENT_WORDS.test(outsideQuotes) || CONSTANT_NAME.test(outsideQuotes)) || BEHAVIOUR_WORDS.test(subject)) return [];
-  return [...new Set([...text.matchAll(NAMED_FILE)].map((match) => match[1]!.replace(/^\.\//u, "")).filter((file) => !/^\d/u.test(file)))];
+  if (BEHAVIOUR_WORDS.test(subject)) return [];
+  if (TEXT_REQUIREMENT_WORDS.test(outsideQuotes) || CONSTANT_NAME.test(outsideQuotes)) {
+    const named = [...new Set([...text.matchAll(NAMED_FILE)].map((match) => match[1]!.replace(/^\.\//u, "")).filter((file) => !/^\d/u.test(file)))];
+    if (named.length > 0) return named;
+  }
+  // A part of a text requirement (its sub-claim: "the first statement is a docstring", "in agent.py line 1") that says nothing of behaviour is about the same text: it takes the files of the nearest claim above it that is one. `ancestors` is nearest first.
+  for (let index = 0; index < ancestors.length; index += 1) {
+    const inherited = textRequirementFiles(ancestors[index]!, ancestors.slice(index + 1));
+    if (inherited.length > 0) return inherited;
+  }
+  return [];
 }
 
 /** Whether two paths name the same file (one may be written with more leading folders than the other). */
@@ -98,7 +107,7 @@ export function inlineScriptReadsFile(command: { executable: string; args: reado
 }
 
 /** One claim a check is listed under. */
-export interface ProvedClaim { id: string; text: string }
+export interface ProvedClaim { id: string; text: string; /** The texts of the claims above this one in the plan, nearest first. */ ancestors?: readonly string[] }
 
 /**
  * The claims a check that only reads code files may NOT prove: those that are not about a comment, a docstring or a constant in a file it reads. Empty when the check reads no code file, when it is not a reader, or when it
@@ -106,5 +115,5 @@ export interface ProvedClaim { id: string; text: string }
  */
 export function claimsProvedByReadingCode(input: { reads: boolean; codeFiles: readonly string[]; claims: readonly ProvedClaim[] }): ProvedClaim[] {
   if (!input.reads || input.codeFiles.length === 0) return [];
-  return input.claims.filter((claim) => /^nc[1-9][0-9]*$/u.test(claim.id) ? false : !textRequirementFiles(claim.text).some((file) => input.codeFiles.some((code) => samePathEnd(file, code))));
+  return input.claims.filter((claim) => /^nc[1-9][0-9]*$/u.test(claim.id) ? false : !textRequirementFiles(claim.text, claim.ancestors).some((file) => input.codeFiles.some((code) => samePathEnd(file, code))));
 }

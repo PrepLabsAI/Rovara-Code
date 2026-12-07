@@ -50,4 +50,14 @@ describe("the shared rule (contracts), which the broker's lint also asks", () =>
     expect(claimsProvedByReadingCode({ reads: true, codeFiles: ["src/a.ts"], claims }).map((claim) => claim.id)).toEqual(["1"]);
     expect(claimsProvedByReadingCode({ reads: false, codeFiles: ["src/a.ts"], claims })).toEqual([]);
   });
+
+  // Found on the plan corpus (#1939 CI): the planner splits "agent.py has a one-line module docstring" into sub-claims that do not repeat the word or the file. They are the same text.
+  it("a sub-claim of a text requirement is about the same text, and a sub-claim of a behaviour claim is not", () => {
+    const docstring = "agent.py has a one-line module docstring at the top.";
+    const parts = [{ id: "2.1", text: "First statement is a single-line triple-quoted docstring.", ancestors: [docstring] }, { id: "2.1.1", text: "In src/pkg/agent.py line 1.", ancestors: ["First statement is a single-line triple-quoted docstring.", docstring] }];
+    expect(claimsProvedByReadingCode({ reads: true, codeFiles: ["src/pkg/agent.py"], claims: parts })).toEqual([]);
+    expect(claimsProvedByReadingCode({ reads: true, codeFiles: ["src/pkg/other.py"], claims: parts }).map((claim) => claim.id)).toEqual(["2.1", "2.1.1"]);
+    const behaviour = [{ id: "1.1", text: "In src/pkg/agent.py line 1.", ancestors: ["The agent returns the docstring to a user."] }, { id: "1.2", text: "The docstring is shown when a user asks.", ancestors: [docstring] }];
+    expect(claimsProvedByReadingCode({ reads: true, codeFiles: ["src/pkg/agent.py"], claims: behaviour }).map((claim) => claim.id)).toEqual(["1.1", "1.2"]);
+  });
 });
