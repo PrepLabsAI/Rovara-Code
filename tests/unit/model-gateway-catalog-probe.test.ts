@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type CatalogModel } from "../../packages/model-gateway/src/gateway-model-catalog.js";
-import { classifyProbe, probeCostMicros, probeDue, probeRequest, probeWorstCaseMicros, PROBE_MAX_OUTPUT_TOKENS, PROBE_TOOL, runProbes, tokensCostMicros, type ProbeSpend } from "../../packages/model-gateway/src/model-catalog-probe.js";
+import { classifyProbe, probeCostMicros, probeDue, probeRequest, probeWorstCaseMicros, PROBE_MAX_OUTPUT_TOKENS, PROBE_MAX_PER_RUN, PROBE_TOOL, runProbes, tokensCostMicros, type ProbeSpend } from "../../packages/model-gateway/src/model-catalog-probe.js";
 
 const T = 1_800_000_000_000;
 const price = { inputMicrosPerMTok: 1_100_000, outputMicrosPerMTok: 3_300_000, origin: "litellm" as const, fetchedAt: T, pricedAt: T };
@@ -101,13 +101,15 @@ describe("cost", () => {
 
 describe("runProbes", () => {
   const passing = { content: [{ type: "tool_use", name: "probe_ok" }], stop_reason: "tool_use", usage: { input_tokens: 90, output_tokens: 30 } };
-  it("probes only priced, listed, non-seed models without a probe for their current version", async () => {
+  it("probes only priced models without a probe for their current version, listed or (for a seed) not", async () => {
     const models = [model("a"), model("unpriced", { price: undefined }), model("seed", { origin: "seed" }), model("gone", { goneAt: T }), model("done", { probe: { version: "done", at: T, passed: true, by: "auto", inputTokens: 1, outputTokens: 1, costMicros: 1, reasoning: "none" } }), model("newer", { version: "newer@2", probe: { version: "newer@1", at: T, passed: true, by: "auto", inputTokens: 1, outputTokens: 1, costMicros: 1, reasoning: "none" } })];
-    expect(models.filter((m) => probeDue(m)).map((m) => m.name)).toEqual(["a", "newer"]);
+    // A seed is probed like any model (no waiver), and a seed the list does not show is still probed; a discovered model that is gone is not.
+    expect(models.filter((m) => probeDue(m)).map((m) => m.name)).toEqual(["a", "seed", "newer"]);
+    expect(probeDue(model("gone-seed", { origin: "seed", goneAt: T }))).toBe(true);
     const sent: string[] = [];
     const out = await runProbes(models, { source: "anthropic", send: async (r) => { sent.push((JSON.parse(r.body.toString()) as { model: string }).model); return ok(passing); }, spend: spend(), now: () => T, dailyCapMicros: 1_000_000 });
-    expect(sent).toEqual(["a", "newer"]);
-    expect(out).toMatchObject({ ran: 2, passed: 2, failed: 0 });
+    expect(sent).toEqual(["seed", "a", "newer"]);
+    expect(out).toMatchObject({ ran: 3, passed: 3, failed: 0 });
     expect(out.models.find((m) => m.name === "a")?.probe).toMatchObject({ passed: true, version: "a", by: "auto", costMicros: probeCostMicros({ inputTokens: 90, outputTokens: 30 }, price) });
   });
   it("runs once per version: a second run sends nothing, and an operator's request runs it again and says so", async () => {
@@ -154,8 +156,16 @@ describe("runProbes", () => {
     }
   });
   it("at most the per-run number of probes", async () => {
-    const many = Array.from({ length: 15 }, (_, i) => model(`m${String(i)}`));
+    const many = Array.from({ length: PROBE_MAX_PER_RUN + 5 }, (_, i) => model(`m${String(i)}`));
     const out = await runProbes(many, { source: "anthropic", send: async () => ok(passing), spend: spend(), now: () => T, dailyCapMicros: 100_000_000 });
-    expect(out).toMatchObject({ ran: 10, skipped: 5 });
+    expect(out).toMatchObject({ ran: PROBE_MAX_PER_RUN, skipped: 5 });
+  });
+  it("seeds are probed before any discovered model, so a full run never leaves a held-back seed waiting behind new names", async () => {
+    const found = Array.from({ length: PROBE_MAX_PER_RUN }, (_, i) => model(`m${String(i)}`));
+    const seed = model("seed-a", { origin: "seed" });
+    const out = await runProbes([...found, seed], { source: "anthropic", send: async () => ok(passing), spend: spend(), now: () => T, dailyCapMicros: 100_000_000 });
+    expect(out).toMatchObject({ ran: PROBE_MAX_PER_RUN, skipped: 1 });
+    expect(out.models.find((m) => m.name === "seed-a")?.probe?.passed).toBe(true);
+    expect(out.models.find((m) => m.name === `m${String(PROBE_MAX_PER_RUN - 1)}`)?.probe).toBeUndefined();
   });
 });

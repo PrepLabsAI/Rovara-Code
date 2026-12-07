@@ -15,8 +15,8 @@ import {
   type AuditSink, type Approvers, type DocumentStore, type InvocationModelRoute, type ModelIdentifier, type ModelSelectionState, type OfferedAgentModel, type OrgId,
 } from "@agentx/contracts";
 import { createModelSelection, type ModelSelectionSeams, type ModelSelectionService } from "../core/model-selection/service.js";
-import { modelSelectionPolicyKey, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
-import { noLongerOfferedNote, tellOnce, withoutUnofferedModels, type DroppedStepModel } from "./unoffered-step-models.js";
+import { modelSelectionPolicyKey, policyViewRow, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
+import { noLongerOfferedNote, pinsWithoutUnofferedModels, tellOnce, type DroppedStepModel } from "./unoffered-step-models.js";
 
 /** Reads the models the gateway offers ONE company's agents, as the contract's `OfferedAgentModels` (a wrong shape is refused here, never trusted). */
 export interface OfferedModelsReader {
@@ -34,16 +34,27 @@ export class OfferedModelsUnavailable extends Error {
   constructor() { super(OFFERED_MODELS_UNAVAILABLE); this.name = "OfferedModelsUnavailable"; }
 }
 
+/**
+ * Whether a gateway list says the company is on its own key: true when it attests at least one model it may use for a review and every one is served by a key of its own; false when it attests one served by Rovara;
+ * "unknown" when it attests none (an older gateway, or no reviewer row). The migration reads "unknown" as own key ("never"): an own-key company is never moved onto Rovara's AI by a missing field (design 2.4).
+ * The company's source order is the real signal; the record reads it when the pick rule lands (slice 4).
+ */
+export const onOwnKeyOf = (list: { reviewerAccess?: { models: ReadonlyArray<{ ownKey?: true | undefined }> } | undefined }): boolean | "unknown" =>
+  list.reviewerAccess === undefined || list.reviewerAccess.models.length === 0 ? "unknown" : list.reviewerAccess.models.every((entry) => entry.ownKey === true);
+
 export interface OfferedModelsView {
   /** The list now. Throws OfferedModelsUnavailable (fixed words) when it cannot be read. */
   list(): Promise<readonly OfferedAgentModel[]>;
+  /** Whether the same list says the company is on its own key (`onOwnKeyOf`). Throws as `list` does. Absent: not known. */
+  onOwnKey?(): Promise<boolean | "unknown">;
 }
 
 /** One company's list, read through the reader once per TTL, bounded in time, checked against the contract, and never reused after a failure. */
 export function createOfferedModelsView(input: { reader: OfferedModelsReader; companyId: OrgId; now: () => number; ttlMs?: number; timeoutMs?: number }): OfferedModelsView {
-  let held: { at: number; models: readonly OfferedAgentModel[] } | undefined;
+  let held: { at: number; models: readonly OfferedAgentModel[]; ownKey: boolean | "unknown" } | undefined;
   const ttl = input.ttlMs ?? OFFERED_MODELS_TTL_MS;
-  return {
+  const view: OfferedModelsView = {
+    async onOwnKey() { await view.list(); return held?.ownKey ?? "unknown"; },
     async list() {
       const now = input.now();
       if (held !== undefined && now >= held.at && now - held.at < ttl) return held.models;
@@ -57,12 +68,13 @@ export function createOfferedModelsView(input: { reader: OfferedModelsReader; co
         const parsed = OfferedAgentModelsSchema.safeParse(answer);
         if (!parsed.success) throw new Error("shape");
         // Every offered model has a name people read: the gateway's own (Code API 1.31), else Code's reading of the id (a gateway older than 1.31 sends none).
-        held = { at: now, models: Object.freeze(parsed.data.models.map((entry) => Object.freeze({ ...entry, displayName: modelDisplayName(entry.model, entry.displayName) }))) };
+        held = { at: now, ownKey: onOwnKeyOf(parsed.data), models: Object.freeze(parsed.data.models.map((entry) => Object.freeze({ ...entry, displayName: modelDisplayName(entry.model, entry.displayName) }))) };
         return held.models;
       } catch { throw new OfferedModelsUnavailable(); }
       finally { if (timer !== undefined) clearTimeout(timer); }
     },
   };
+  return view;
 }
 
 /** The route of a model the gateway offers: its agent route (Anthropic Messages), the model's own name as the alias and as the catalog entry its limits and usage are read from. */
@@ -84,6 +96,8 @@ export function gatewayModelSelectionSeams(input: { offered: OfferedModelsView; 
     async listUnreadable() { try { await input.offered.list(); return false; } catch { return true; } },
     async installModel() { return agentModelIdentity(await input.defaultModel()); },
     async route(model) { try { const name = await onList(model); return name === undefined ? undefined : gatewayRouteOf(name, (await input.offered.list()).find(entry => entry.model === name)); } catch { return undefined; } },
+    // Always answered on the hosted core (Rovara's AI exists here): a view that cannot say is "not known", which the migration reads as own key, never as a yes to Rovara's AI.
+    async onOwnKey() { return input.offered.onOwnKey === undefined ? "unknown" : input.offered.onOwnKey(); },
   };
 }
 
@@ -177,17 +191,20 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
   const unoffered = async (): Promise<DroppedStepModel[]> => {
     try {
       const names = new Set((await view.list()).map((entry) => entry.model));
-      return withoutUnofferedModels((await readModelSelectionPolicy(inputs.store, inputs.companyId)).stepOverrides, names).dropped;
+      return pinsWithoutUnofferedModels((await readModelSelectionPolicy(inputs.store, inputs.companyId)).pins, names).dropped;
     } catch { return []; }
   };
   /** The rule READ through the list: the saved policy row with the models no longer offered left out. Only for choosing and showing; a change is always made on the real row (`base`). */
   const throughList: ModelSelectionService = createModelSelection({
     store: { get: async (key) => {
       const row = await inputs.store.get(key);
-      if (row === undefined || key.pk !== policyKey.pk || key.sk !== policyKey.sk || row["orgId"] !== inputs.companyId || row["entityType"] !== "MODEL_SELECTION_POLICY") return row;
+      if (key.pk !== policyKey.pk || key.sk !== policyKey.sk || (row !== undefined && (row["orgId"] !== inputs.companyId || row["entityType"] !== "MODEL_SELECTION_POLICY"))) return row;
       let names: Set<string>;
       try { names = new Set((await view.list()).map((entry) => entry.model)); } catch { return row; }
-      return { ...row, stepOverrides: withoutUnofferedModels(row["stepOverrides"], names).overrides } as typeof row;
+      // The record read through the list: its pins with the models no longer offered left out, as a version 2 copy (which never looks for the old engine-model row again).
+      const policy = await readModelSelectionPolicy({ get: async (at) => (at.pk === policyKey.pk && at.sk === policyKey.sk ? row : inputs.store.get(at)) }, inputs.companyId);
+      if (policy.stored === "none") return row;
+      return policyViewRow(inputs.companyId, policy, pinsWithoutUnofferedModels(policy.pins, names).pins);
     }, put: async (...args) => inputs.store.put(...args), transact: async (...args) => inputs.store.transact(...args) },
     companyId: inputs.companyId, audit: inputs.audit, approvers: inputs.approvers, seams, prices: NO_PRICES, usable: NO_USABILITY, capApplies: () => false, now: inputs.now, words: HOSTED_MODEL_WORDS,
   });
@@ -220,6 +237,7 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
         return hostedStateView(state, { offered, companyModelSet });
       },
       async apply(...args) { const result = await underlying.apply(...args); if (result.ok) await publish(); return result; },
+      async save(...args) { const result = await underlying.save(...args); if (result.ok) await publish(); return result; },
     };
   };
   /** The step's model: the rule read through the list picks it, and the validated choice is published (a choice that cannot be published is stale). */

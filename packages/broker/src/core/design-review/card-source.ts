@@ -2,12 +2,10 @@
 // projector (`decisions/project.ts`) to make a card from. Two sources:
 //   - `designApproveItem`: the existing `approve_design` card, now with the evidence chips (reviewers verified, open blockers, disagreements, cost) and the Disagreements group. Its tier is NOT set here: the
 //     projector asks `riskTierOf`, which reads the facts below. Model text never sets it.
-//   - `designQuestionsItem`: ONE `answer_question` card per round with up to three questions, each with what is unclear, short cited evidence, the options with consequences, and the recommendation with why.
 // Every line a model wrote (a finding's text, a question) is passed through `plainLine` by the projector; nothing here is executed or followed.
 import { createHash } from "node:crypto";
-import { CODE_CITATION_UNCHECKED, DESIGN_REVIEW_QUESTIONS_MAX, codeCitationInPacket, designFindingIsSourceOnly, designReviewDisagreements, type CitablePacketItem, type DesignCitation, type DesignFinding, type DesignQuestion, type DesignReason, type WorkflowDesignReview } from "@agentx/contracts";
+import { designFindingIsSourceOnly, designReviewDisagreements, type DesignFinding, type DesignReason, type WorkflowDesignReview } from "@agentx/contracts";
 import type { DecisionItem, ItemBase } from "../decisions/project.js";
-import { plainLine } from "../decisions/text.js";
 import { TIER_REVIEWERS, reviewersForRound } from "./estimate.js";
 import type { DesignCardFacts } from "./risk.js";
 
@@ -67,32 +65,4 @@ export function designContentVersion(sourceVersion: string, review: DesignCardFa
   const facts = createHash("sha256").update(JSON.stringify([review.blockers, review.majors, review.reviewers, review.disagreements, review.reasons, review.touches])).digest("hex").slice(0, 16);
   const head = sourceVersion.length > 80 ? createHash("sha256").update(sourceVersion).digest("hex").slice(0, 32) : sourceVersion;
   return `${head}:b${String(review.blockers.length)}:${facts}`;
-}
-
-/** A code citation that matched a repository file the reviewer was given reads as a path; any other is "a path at the pinned commit, not checked": Rovara never looked it up (N5). */
-export function citationText(citation: DesignCitation, packetItems: readonly CitablePacketItem[] = []): string {
-  switch (citation.kind) {
-    case "design": return `design ${citation.section}`;
-    case "code": return `${citation.path}:${String(citation.startLine)}${codeCitationInPacket(citation, packetItems) ? "" : ` (${CODE_CITATION_UNCHECKED})`}`;
-    case "source": return `source ${citation.ref}`;
-  }
-}
-
-/**
- * ONE card for a round's questions: the item is an `answer_question` with a batch of up to three, each question one detail group the person reads. Zero questions, or more than three, make no card
- * (undefined): the batch is bounded and a broken one is dropped, never trimmed to something the reviewers did not ask.
- */
-export function designQuestionsItem(base: CardBase & { designTitle: string; questions: readonly DesignQuestion[]; /** The round's packet items: a code citation that matches one is shown plainly, every other as not checked. */ packetItems?: readonly CitablePacketItem[] }): DecisionItem | undefined {
-  const { designTitle, questions, packetItems, ...rest } = base;
-  if (questions.length === 0 || questions.length > DESIGN_REVIEW_QUESTIONS_MAX) return undefined;
-  const details = questions.map((question, index) => ({
-    title: plainLine(`${String(index + 1)}. ${question.unclear}`, 60),
-    lines: [
-      plainLine(`Unclear because: ${question.unclear}`, 200),
-      ...(question.evidence.length === 0 ? [] : [plainLine(`Evidence: ${question.evidence.map((citation) => citationText(citation, packetItems)).join("; ")}`, 200)]),
-      ...question.options.map((option) => plainLine(`${option.id}) ${option.label}: ${option.consequence}`, 200)),
-      plainLine(`Recommended: ${question.recommended}. Why: ${question.why}`, 200),
-    ],
-  }));
-  return { ...rest, kind: "answer_question", question: plainLine(`Design questions for "${designTitle}" (${String(questions.length)})`, 160), index: 1, of: 1, batch: { count: questions.length }, details };
 }

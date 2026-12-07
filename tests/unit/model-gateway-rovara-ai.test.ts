@@ -18,9 +18,11 @@ import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway,
 import type { LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import type { ProviderRequest, ProviderTransport } from "../../packages/model-gateway/src/provider.js";
-import { AGENT_KEY_MISSING, AGENT_MODEL_NOT_SERVED, AGENT_SOURCE_NOT_OFFERED, BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_MODEL_UNPRICED, ROVARA_AI_OFF, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { agentModelCheckFailed, AGENT_KEY_MISSING, AGENT_MODEL_NOT_SERVED, AGENT_SOURCE_NOT_OFFERED, BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_MODEL_UNPRICED, ROVARA_AI_OFF, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
+import { CatalogLive } from "../../packages/model-gateway/src/model-catalog-view.js";
+import type { CatalogModel, CatalogSnapshot } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 
 const cidA = claims.cid;
 const cidB = `org_${"b".repeat(20)}`;
@@ -583,6 +585,61 @@ describe("a chosen model that loses its exact price is refused, never guessed (a
     expect(await committed(g.meter)).toBe(0);
     hidden = false;
     expect((await call(g.deps)).status).toBe(200);
+  });
+});
+
+// PR #1920 Opus review: a company's saved step model that is a seed must keep working while its tool-calling check has not run (a throttled provider, a quota of 0, the first day), and a seed
+// whose check FAILED is refused with the model, the reason and a model that passed named: never the generic "none of the AI sources serves this model", never a silent switch.
+describe("a saved seed and its tool-calling check (admission, with the live catalog)", () => {
+  const OTHER = "claude-opus-5-5", OTHER_ID = "us.anthropic.claude-opus-5-5";
+  const price = { inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000, origin: "litellm" as const, fetchedAt: 1, pricedAt: 1 };
+  const seed = (name: string, id: string, probe?: { passed: boolean; reason?: "no_tool_call" }): CatalogModel => ({
+    name, id, version: id, origin: "seed", discoveredAt: 1, seenAt: 1, price,
+    ...(probe === undefined ? {} : { probe: { version: id, at: 1, passed: probe.passed, by: "auto" as const, inputTokens: 1, outputTokens: 1, costMicros: 1, reasoning: "none" as const, ...(probe.reason === undefined ? {} : { reason: probe.reason }) } }),
+  });
+  const rigWith = async (models: CatalogModel[]) => {
+    const g = gateway({ rovara: { models: new Map([[MODEL, BEDROCK_ID], [OTHER, OTHER_ID]]) } });
+    g.choices.saved.set(cidA, "rovara");
+    const snapshot: CatalogSnapshot = { version: 1, source: "rovara", savedAt: 1, models };
+    const view = new CatalogLive({ catalog: { rovara: { load: async () => snapshot }, openai: { load: async () => undefined }, anthropic: { load: async () => undefined } }, overlay: { overlay: async () => ({ version: 0, entries: {} }) } });
+    await view.reload();
+    g.deps.catalog = view;
+    g.deps.agentAi!.rovaraDisabled = view.disabled(new Set());
+    return g;
+  };
+  it("never probed: the saved seed is usable (the call runs), and it reads waiting for check", async () => {
+    const g = await rigWith([seed(MODEL, BEDROCK_ID), seed(OTHER, OTHER_ID, { passed: true })]);
+    expect((await call(g.deps)).status).toBe(200);
+    expect(g.bedrockSent).toHaveLength(1);
+    expect((g.deps.catalog as CatalogLive).checkLabel("rovara", MODEL)).toBe("waiting for check");
+    // Not on the disabled set either, so a company with a saved fallback (where admission checks the model against it) is admitted too.
+    expect(g.deps.agentAi!.rovaraDisabled!.has(MODEL)).toBe(false);
+  });
+  it("passed: the saved seed runs", async () => {
+    const g = await rigWith([seed(MODEL, BEDROCK_ID, { passed: true })]);
+    expect((await call(g.deps)).status).toBe(200);
+  });
+  it("failed: refused free, naming the model and the reason, suggesting a model that passed; the saved choice is kept and nothing is switched", async () => {
+    const g = await rigWith([seed(MODEL, BEDROCK_ID, { passed: false, reason: "no_tool_call" }), seed(OTHER, OTHER_ID, { passed: true })]);
+    const reserve = vi.spyOn(g.meter, "reserve");
+    const refused = await call(g.deps);
+    const expected = agentModelCheckFailed(MODEL, "no_tool_call", OTHER);
+    expect(refused.status).toBe(403);
+    expect(error(refused)).toEqual({ type: expected.code, message: expected.message });
+    expect(expected.message).toContain(`${MODEL} failed check: no_tool_call`);
+    expect(expected.message).toContain(`A model that passed its check: ${OTHER}.`);
+    expect(expected.message).not.toBe(AGENT_MODEL_NOT_SERVED.message);
+    expect(reserve).not.toHaveBeenCalled();
+    expect(g.bedrockSent).toEqual([]);
+    expect(await committed(g.meter)).toBe(0);
+    expect(g.choices.saved.get(cidA)).toBe("rovara");
+  });
+  it("failed with no model that passed: the refusal still names the model and the reason, and suggests nothing it cannot stand behind", async () => {
+    const g = await rigWith([seed(MODEL, BEDROCK_ID, { passed: false }), seed(OTHER, OTHER_ID)]);
+    const refused = await call(g.deps);
+    expect(error(refused).message).toBe(agentModelCheckFailed(MODEL, "unknown", undefined).message);
+    expect(error(refused).message).not.toMatch(/passed its check/u);
+    expect(g.bedrockSent).toEqual([]);
   });
 });
 

@@ -107,7 +107,7 @@ export async function companyStepModels(deps: DeveloperSessionDeps, env: string 
   const lines = [
     `The model each step of your company's tasks runs on (setting revision ${state.revision}):`,
     ...state.steps.map(stepLine),
-    "Understand and plan share one setting, and so do code review and security review.",
+    "Understand and plan share one setting. Code review and security review are each their own.",
     state.reviewDefault === "different-company"
       ? "Checking steps nobody set use the strongest model of a different AI company than the step they check."
       : "Checking steps nobody set use your company's model.",

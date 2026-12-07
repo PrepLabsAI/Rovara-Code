@@ -113,7 +113,7 @@ export async function startReviewStep(h: Harness): Promise<{ result: Awaited<Ret
   return { result, operation };
 }
 
-const review = (role: "CRITIC" | "SECURITY", operationId: string) => ({ operationId, candidateDigest: CODE.digest, role, provider: "first-co", version: "first-v1", status: "PASS", findings: [], readOnly: true, recordedAt: NOW });
+const review = (role: "CRITIC" | "SECURITY", operationId: string) => ({ operationId, candidateDigest: CODE.digest, role, provider: "anthropic", version: "claude-opus-5-5", status: "PASS", findings: [], readOnly: true, recordedAt: NOW });
 
 /** The REVIEW operation ends with two passing first reviews (and any extra result keys), through the review step's own result handler. */
 export async function endReview(h: Harness, operation: OperationRecord, result: Record<string, unknown> = {}) {

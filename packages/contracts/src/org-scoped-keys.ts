@@ -94,10 +94,18 @@ export function orgLearningSettingsKey(orgId: OrgId): OrgKey {
   return { pk: orgPk(orgId), sk: "LEARNING_SETTINGS" };
 }
 
-export type OrgSettingName = "WORKSPACE_LIMITS" | "MODEL_SELECTION_POLICY" | "REVIEW_DEFAULT_NOTICE" | "ENGINE_MODEL" | "LEARNING_MODEL" | "COMPANY_RULES";
+export type OrgSettingName = "WORKSPACE_LIMITS" | "MODEL_SELECTION_POLICY" | "LEARNING_MODEL" | "COMPANY_RULES";
 
 export function orgSettingsKey(orgId: OrgId, name: OrgSettingName): OrgKey {
   return { pk: orgScoped(orgId, "SETTINGS"), sk: name };
+}
+
+/**
+ * The company's old engine-model row, `ORG#<org>#SETTINGS` / `ENGINE_MODEL`. DEPRECATED (model system slice 3): nothing writes it any more. The company record (`MODEL_SELECTION_POLICY`, version 2) holds the same choice as pins;
+ * the one reader is that record's migration, which folds a row still there into pins and deletes it in the same write. Delete this key with the migration once every company has been written at version 2.
+ */
+export function legacyEngineModelKey(orgId: OrgId): OrgKey {
+  return { pk: orgScoped(orgId, "SETTINGS"), sk: "ENGINE_MODEL" };
 }
 
 /** The org-wide open-workspace counter; it replaces `DEVELOPER_LIMIT#ORGANIZATION`. */

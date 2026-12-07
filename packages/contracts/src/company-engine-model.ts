@@ -1,3 +1,6 @@
+// DEPRECATED (model system slice 3, "one company record"): this is only the SHAPE of the old route's answer, kept so the prod web (v0.13.109), the CLI and Cloud's contract-drift check keep reading what they read. There is no
+// engine-model setting any more: the company's choice is a pin in the company record (`app-model-selection.ts`), and `aws/company-engine-model-routes.ts` adapts this answer from it. Cloud follow-up: the web model dialog moves to
+// the record's preview and save; then this file and that route are deleted.
 // Per-company engine model (DEC 254n item 1, guided onboarding PR 14). The install-wide core engine agent model (ROVARA_CORE_AGENT_MODEL, `coreEngine.agentModel`) is the DEFAULT;
 // a company may set its own, chosen from the models the model gateway offers THAT company now (OfferedAgentModels; the gateway stays the authority, Code holds no list).
 //

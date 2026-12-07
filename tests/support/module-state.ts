@@ -9,6 +9,7 @@ import { uninstallCiFixDecider } from "../../packages/broker/src/core/ci-fix/ci-
 import { currentAutoApplyGate, currentLearnedLessonsGate, setAutoApplyGate, setLearnedLessonsGate } from "../../packages/broker/src/lessons/policy.js";
 import { currentLessonsUsedReader, setLessonsUsedReader } from "../../packages/broker/src/lessons/used-in-pr.js";
 import { assumeDrivingTestsPassed } from "./fake-dynamodb.js";
+import "./gate-stand-ins.js";
 
 let found: { lessonsGate: () => boolean; autoApplyGate: () => boolean; lessonsUsedReader: ReturnType<typeof currentLessonsUsedReader> } | undefined;
 

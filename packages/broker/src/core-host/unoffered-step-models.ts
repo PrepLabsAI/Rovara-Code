@@ -1,7 +1,8 @@
 // A company's saved step model that its sources no longer offer (for example an OpenAI model the gateway stopped offering) must not keep failing every step. The saved setting is never rewritten:
 // it is read through this view, which leaves the model out, so the step runs on the source's default (the install default as the company can run it: the gateway's first offered model, `gpt-6.2-sol` on an OpenAI key)
 // and says so with the contract's own fallback note (`effective.fallback`: wanted, used, DEFAULT_MODEL_UNAVAILABLE) that the models screen shows. A LOCKED setting is a company rule and stays as it is (it refuses).
-import { agentModelName, type ModelFallback, type ModelIdentifier, type StageId } from "@agentx/contracts";
+import { pinToSetting } from "../core/model-selection/policy-store.js";
+import { agentModelName, type ModelFallback, type ModelIdentifier, type ModelPins, type StageId } from "@agentx/contracts";
 
 export interface DroppedStepModel { stage: string; wanted: ModelIdentifier }
 
@@ -40,6 +41,26 @@ export function withoutUnofferedModels<T>(overrides: T, offered: ReadonlySet<str
     if (kept !== undefined) next[stage] = kept;
   }
   return { overrides: next as T, dropped };
+}
+
+/**
+ * The same view for the company record's pins: every model the sources do not offer left out, the pin kept (with its author and settings) where a model or a backup stands, dropped where nothing is left of it. The record
+ * itself is never changed.
+ */
+export function pinsWithoutUnofferedModels(pins: ModelPins, offered: ReadonlySet<string>): { pins: ModelPins; dropped: DroppedStepModel[] } {
+  // The settings a pin asks of the choice (its model, effort, backup and rule), not who made it: a pin with nothing of those left is dropped whole.
+  const settings: Record<string, Setting> = {};
+  for (const [stage, pin] of Object.entries(pins) as Array<[StageId, NonNullable<ModelPins[StageId]>]>) settings[stage] = pinToSetting(pin);
+  const left = withoutUnofferedModels<Record<string, Setting>>(settings, offered);
+  const out: ModelPins = {};
+  for (const [stage, pin] of Object.entries(pins) as Array<[StageId, NonNullable<ModelPins[StageId]>]>) {
+    const kept = left.overrides[stage];
+    if (kept === undefined) continue;
+    const { model: _model, fallbackModel: _backup, ...rest } = pin;
+    void _model; void _backup;
+    out[stage] = { ...rest, ...(kept["model"] === undefined ? {} : { model: kept["model"] as ModelIdentifier }), ...(kept["fallbackModel"] === undefined ? {} : { fallbackModel: kept["fallbackModel"] as ModelIdentifier }) };
+  }
+  return { pins: out, dropped: left.dropped };
 }
 
 /** The note a step carries when it ran on another model than the one saved for it: the contract's fallback (`DEFAULT_MODEL_UNAVAILABLE`), which the models screen words as "no longer available, using <model>". */

@@ -8,7 +8,7 @@
 //  - Stored comments are read tolerantly (arch rule 8): by the few members read here, never through the strict schema, so a field a later version adds cannot make a comment vanish from the count.
 //  - No comparison against error message text (arch rule 6): what failed is told from the stored snapshot (the artifact's own `format`), not from the words of an error.
 // The mount has already asked the one read rule (`decideTaskRead`, core/task-flow/read-rule.ts); nothing here checks who is asking.
-import { TASK_COMMENT_ITEMS_MAX, planHasSetupChanges, redactText, type DocumentStore, type PlanClaim, type PlanDocument, type WorkflowArtifact, type WorkflowSnapshot } from "@agentx/contracts";
+import { TASK_COMMENT_ITEMS_MAX, openAskOf, planHasSetupChanges, redactText, type DocumentStore, type PlanClaim, type PlanDocument, type WorkflowArtifact, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskSpecRead } from "@preplabsai/rovara-code-api";
 import { redactedPlan } from "../../aws/task-plan-document.js";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
@@ -88,12 +88,11 @@ function decisionsOf(plan: PlanDocument, layer: string, state: SpecLayerState, a
   });
 }
 
-/** The design review's questions that wait for a person's answer: the latest round asked and nobody has answered. */
+/** The design review's questions that wait for a person's answer: the task's open Ask (`openAskOf`) when it is the design review's. */
 function openQuestionsOf(workflow: WorkflowSnapshot): Decision[] {
-  const review = workflow.designReview;
-  const round = review?.rounds.at(-1);
-  if (review === undefined || review.status !== "waiting_answers" || round === undefined || round.answers !== undefined) return [];
-  return (round.questions ?? []).map((question) => ({
+  const asked = openAskOf(workflow);
+  if (asked?.family !== "design") return [];
+  return asked.questions.map((question) => ({
     id: redactText(question.id), question: redactText(question.unclear), recommended: redactText(question.recommended), layer: "approach", status: "needs_you",
     options: question.options.map((option) => ({ id: redactText(option.id), label: redactText(option.label), consequence: redactText(option.consequence) })),
   }));

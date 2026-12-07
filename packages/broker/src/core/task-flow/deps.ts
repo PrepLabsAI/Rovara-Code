@@ -56,7 +56,7 @@ import type { UsableModels } from "../model-selection/usable-models.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { E2EVerificationDeps } from "../e2e/authority.js";
 import type { ApplicationE2ESeams } from "../e2e/application-seams.js";
-import type { KnowledgeContext, LearnedContext, RovaraSkillFile, WikiContext } from "@agentx/contracts";
+import type { AskSurface, KnowledgeContext, LearnedContext, RovaraSkillFile, WikiContext } from "@agentx/contracts";
 import type { LessonsUsedSection } from "../proof/pull-request-body.js";
 
 /** Who is acting, as the identity adapter vouched for them. `client` is the surface's own name for itself (an AI tool, the CLI). */
@@ -236,6 +236,9 @@ export interface StandingInstructionsSeam {
  * The design review stage: a fresh-context review of a Full task's design document, run in the plan-check stage (PLAN_CRITIQUE) with its own rows (`CRITIQUE`, `CRITIC_REPLAN`). Kept behind this seam so the
  * stage machine does not import the review that imports it; `createDesignReviewSteps` (core/design-review/steps.ts) fills it, and a flow without it never enters the stage.
  */
+/** What `answerQuestions` makes: the workflow after the answers, the planner row now due (run it after the commit), and the items that commit with it. */
+export interface DesignAnswerMove { next: WorkflowSnapshot; row: "CRITIQUE" | "CRITIC_REPLAN" | undefined; items: TransactItem[] }
+
 export interface DesignReviewSteps {
   /** Starts the step a `CRITIQUE` or `CRITIC_REPLAN` row stands for. Same answers as the stage machine's own runner. */
   runRow(deps: TaskFlowDeps, row: Pick<DispatchRowRecord, "taskId" | "workflowRevision" | "kind">): Promise<"STARTED" | "DUPLICATE" | "STALE" | "WAITING">;
@@ -259,6 +262,8 @@ export interface DesignReviewSteps {
   planInstructions(workflow: WorkflowSnapshot): string | undefined;
   /** The owner's Retry of a blocked review step. True when it was the review's (a round, or the planner's answer to the findings); false: not this review's, the ordinary retry applies. */
   retryBlocked(deps: TaskFlowDeps, task: TaskRecord, expectedRevision: number | undefined): Promise<boolean>;
+  /** The answers to the design question card, as the move the one answer path (`answerTaskOnRequest`) commits: the workflow after the answers, the planner row now due, and the items that commit with it. Throws `WorkflowTransitionError` for answers that cannot be taken. */
+  answerQuestions(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnapshot }, input: { answers: readonly unknown[]; by: { actorId: string; name: string }; surface: AskSurface }): DesignAnswerMove;
   /** The `design first:` prefix of a request, read only while the stage exists for the company. `rest` is the request without it. */
   designFirst(text: string): Promise<{ designFirst: boolean; rest: string }>;
   /** Whether this operation is the planner's answer to the reviewers' findings (a PLAN run while the review is resolving): its saved file is read by `onEnded`, not as a plan. */

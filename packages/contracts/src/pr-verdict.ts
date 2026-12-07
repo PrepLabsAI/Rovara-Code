@@ -115,6 +115,8 @@ export interface PrVerdictInput {
   reviews: {
     code: "passed" | "passed_after_accepted"; security: "passed" | "passed_after_accepted";
     accepted: readonly VerdictAcceptedFinding[]; partialDiff: boolean; sameModel: boolean;
+    /** No silent weak gate: the reviews whose model is not rated "full" for its job, each with its plain sentence (already inert). Their findings were notes and nothing blocked; absent when every review's model may block. */
+    notesOnly?: readonly { role: "code" | "security"; line: string }[] | undefined;
   };
   secondReview?: VerdictSecondReview | undefined;
   evalCheck?: VerdictEval | undefined;
@@ -136,7 +138,7 @@ export const PR_EXCEPTION_KINDS = [
   "requirements_pending", "other_not_tested", "requirement_failed", "requirement_partly_tested", "requirement_not_tested", "requirement_not_proven", "code_without_tests",
   "service_not_available", "service_made_by_rovara", "service_hand_written", "service_made_up_answers", "service_fell_back", "service_emulated", "service_old_fake", "service_spec_check",
   "tests_weaker", "weakening_not_compared", "flagged_files",
-  "finding_accepted", "second_review_blocking", "second_review_not_run", "reviews_partial", "review_same_model",
+  "finding_accepted", "second_review_blocking", "second_review_not_run", "reviews_partial", "review_same_model", "review_notes_only",
   "flaky_rerun", "browser_problem", "eval_worse", "eval_prompt_without_run", "eval_no_run", "files_incomplete", "files_not_read", "merge_order",
 ] as const;
 export type PrExceptionKind = (typeof PR_EXCEPTION_KINDS)[number];
@@ -490,6 +492,8 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
     add("second_review_not_run", "The second review did not run.", safeLine(second.reasonLine, 200));
   }
   if (input.reviews.partialDiff) add("reviews_partial", "The reviews saw only part of the change.", "The change was too large to show the reviewers in full. Review the rest by hand.");
+  const notesOnly = input.reviews.notesOnly ?? [];
+  if (notesOnly.length > 0) add("review_notes_only", notesOnly.length === 1 ? `The ${notesOnly[0]!.role} review gave notes only.` : "The reviews gave notes only.", "The model that ran it is not rated to block for that job, so its findings are notes. No blocking review ran for it.", notesOnly.map((entry) => safeLine(entry.line, 300)));
   if (input.reviews.sameModel) add("review_same_model", "The review used the same model as the build.", "It is not an independent review. Enable another model for one.");
 
   // Failures set aside, and browser evidence that did not fully run
@@ -557,7 +561,10 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
 
   const reviewsLine = ((): string => {
     const code = input.reviews.code; const security = input.reviews.security;
-    const first = code === security ? `Code review and security review ${code === "passed" ? "passed" : "passed after the owner accepted their findings"}.`
+    const noted = new Set((input.reviews.notesOnly ?? []).map((entry) => entry.role));
+    // A review that gave notes only never reads as passed: it did not block, so it is not a blocking review.
+    const word = (role: "code" | "security", state: typeof code): string => noted.has(role) ? "gave notes only (not blocking)" : state === "passed" ? "passed" : "passed after the owner accepted its findings";
+    const first = noted.size > 0 ? `Code review ${word("code", code)}. Security review ${word("security", security)}.` : code === security ? `Code review and security review ${code === "passed" ? "passed" : "passed after the owner accepted their findings"}.`
       : `Code review ${code === "passed" ? "passed" : "passed after the owner accepted its findings"}. Security review ${security === "passed" ? "passed" : "passed after the owner accepted its findings"}.`;
     const parts = [first];
     if (accepted.length > 0) parts.push(`**The owner accepted ${plural(accepted.length, "review finding")}.**`);
@@ -610,7 +617,8 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
   }).filter((detail): detail is string => detail !== undefined);
   const setupSummary = `Test setup: ${[...(input.testedIn !== undefined && EVIDENCE_TIERS.includes(input.testedIn) ? [input.testedIn] : []), ...setupParts, ...setupDetails].join(", ") || "where the checks ran"}`;
 
-  const reviewsSummary = `Reviews: ${input.reviews.code === "passed" && input.reviews.security === "passed" ? "2 passed" : "2 passed after accepted findings"}, ${plural(accepted.length, "finding")} accepted${second === undefined ? "" : second.state === "agreed" ? ", second review found no blocking finding" : second.state === "blocking" ? `, second review has ${plural(second.count, "blocking finding")}` : ", second review did not run"}${input.reviews.partialDiff ? ", saw only part of the change" : ""}${input.reviews.sameModel ? ", same model as the build" : ""}`;
+  const reviewsNotesOnly = (input.reviews.notesOnly ?? []).length;
+  const reviewsSummary = `Reviews: ${reviewsNotesOnly > 0 ? `${2 - reviewsNotesOnly} passed, ${reviewsNotesOnly} notes only (not blocking)` : input.reviews.code === "passed" && input.reviews.security === "passed" ? "2 passed" : "2 passed after accepted findings"}, ${plural(accepted.length, "finding")} accepted${second === undefined ? "" : second.state === "agreed" ? ", second review found no blocking finding" : second.state === "blocking" ? `, second review has ${plural(second.count, "blocking finding")}` : ", second review did not run"}${input.reviews.partialDiff ? ", saw only part of the change" : ""}${input.reviews.sameModel ? ", same model as the build" : ""}`;
 
   const drawers: PrVerdict["drawers"] = {
     ...(requirementsSummary === undefined ? {} : { requirements: requirementsSummary }), checks: checksSummary, setup: setupSummary, reviews: reviewsSummary,

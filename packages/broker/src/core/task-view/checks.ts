@@ -8,7 +8,7 @@
 // shows for a state, a scenario, a review and a missing part are fixed here (`CHECKS_WORDS`). Counts and lists are bounded. Anything that is source code or about source code (failing test names and causes, review findings' files and text,
 // the security scan's items, the output and screenshot links) is shown only when `codeDetails` says the reader may read code.
 import {
-  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, findingBlocks, securityScopeSentence, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
+  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, reviewFindingBlocks, reviewNoteFindings, reviewGateLine, reviewGateOfReport, securityScopeSentence, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
   type EvidencePack, type EvidenceView, type PlanDocument, type WorkflowReviewReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { proofWords, reviewDidNotFinish } from "../../core-host/app/proof-report.js";
@@ -59,6 +59,11 @@ export interface ReviewRowView {
   role: "code" | "security"; state: ReviewState; findings: Array<{ file?: string; line?: number; severity?: string; text?: string; accepted: boolean }>;
   /** What the reviewer marked as not blocking: listed beside the findings, never a reason to send the work back. Absent when there are none. */
   notes?: Array<{ file?: string; line?: number; severity?: string; text?: string }>;
+  /**
+   * No silent weak gate: present when this review's model is not rated "full" for its job (or is not rated), so its findings are `notes`, not `findings`, and nothing in it blocked. Additive like `notes`: `model` is
+   * the model's own id as the review recorded it, `rating` the rating used, `line` the plain sentence every surface shows. `state` is then what the review said ("passed" with notes), never a blocking review.
+   */
+  gate?: { model: string; rating: "notes only" | "unrated"; line: string };
   /** The security row only: how deep the review went and why, as the sentence to show ("Light security check: docs-only change"). Absent when the review ran before the tiers. */
   scope?: { level: "light" | "normal" | "full"; text: string };
 }
@@ -266,6 +271,8 @@ const ROLES = [["CRITIC", "code"], ["SECURITY", "security"]] as const;
 /** Findings that block and are all accepted read "findings accepted"; a review that saw only part of the diff and found nothing reads "partial"; a failure marker beats a nominal pass. */
 function reviewStateOf(report: WorkflowReviewReport, accepted: WorkflowSnapshot["acceptedFindings"]): ReviewState {
   if (reviewDidNotFinish(report)) return "unfinished";
+  // A review by a model that is not rated "full" cannot block: its findings are notes (`gate`), so it reads as passed, with the gate line beside it.
+  if (report.status === "FINDINGS" && reviewGateOfReport(report) !== undefined) return report.partialDiff === true ? "partial" : "passed";
   if (report.status === "FINDINGS") return blockingFindings(report, accepted).length > 0 ? "findings" : "findings_accepted";
   if (report.status === "PASS") return report.partialDiff === true ? "partial" : "passed";
   return "unfinished";
@@ -279,18 +286,23 @@ function reviewRowOf(workflow: WorkflowSnapshot, role: "CRITIC" | "SECURITY", na
     return { role: name, state: workflow.stage === "REVIEW" && workflow.state === "RUNNING" ? "running" : "not_run", findings: [], ...(planned === undefined ? {} : { scope: { level: planned.level, text: securityScopeSentence(planned) } }) };
   }
   // The findings that can block (the change introduced them; a security finding is never advisory); a pre-existing or advisory remark never blocks and is not a finding here.
-  const findings = report.findings.filter((finding) => findingBlocks(finding, role)).slice(0, CHECKS_VIEW_LIMITS.reviewFindings).map((finding) => ({
+  const findings = report.findings.filter((finding) => reviewFindingBlocks(finding, report)).slice(0, CHECKS_VIEW_LIMITS.reviewFindings).map((finding) => ({
     ...(codeDetails ? { ...opt("file", mapped(finding.file, (file) => words(file, 500))), ...opt("line", finding.line), text: words(finding.text, 600) } : {}),
     ...opt("severity", mapped(finding.severity, (severity) => severity.toLowerCase())),
     accepted: findingAccepted(finding, role, digest, workflow.acceptedFindings),
   }));
   // The reviewer's notes: findings it marked as not blocking (it called them minor), shown apart so they are read and never counted as problems.
-  const notes = report.findings.filter((finding) => finding.blocking === false && !findingBlocks(finding, role)).slice(0, CHECKS_VIEW_LIMITS.reviewFindings).map((finding) => ({
+  const notes = reviewNoteFindings(report).slice(0, CHECKS_VIEW_LIMITS.reviewFindings).map((finding) => ({
     ...(codeDetails ? { ...opt("file", mapped(finding.file, (file) => words(file, 500))), ...opt("line", finding.line), text: words(finding.text, 600) } : {}),
     ...opt("severity", mapped(finding.severity, (severity) => severity.toLowerCase())),
   }));
+  const reviewGate = reviewGateOfReport(report);
+  const gate = reviewGate === undefined ? undefined : { model: words(`${report.provider}/${report.version}`, 120), rating: reviewGate.rating, line: words(reviewGateLine(reviewGate, { provider: report.provider, modelId: report.version }), 300) };
   const scope = role === "SECURITY" ? securityRecordFor(workflow.flow, digest) : undefined;
-  return { role: name, state: reviewStateOf(report, workflow.acceptedFindings), findings, ...(notes.length === 0 ? {} : { notes }), ...(scope === undefined ? {} : { scope: { level: scope.level, text: securityScopeSentence(scope) } }) };
+  return {
+    role: name, state: reviewStateOf(report, workflow.acceptedFindings), findings, ...(notes.length === 0 ? {} : { notes }), ...(gate === undefined ? {} : { gate }),
+    ...(scope === undefined ? {} : { scope: { level: scope.level, text: securityScopeSentence(scope) } }),
+  };
 }
 
 // ---- the rows

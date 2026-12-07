@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
-import { LEARNED_CONTEXT_FEATURE, ROVARA_CODE_AGENT_ID, WorkflowSnapshotSchema, change, companyScoped, createCandidateManifest, createWorkflowSnapshot, orgProjectCatalogKey, projectRevisionKey, runCostKey, sessionBindingKey, type OrgId, type WorkerMachines, type StoredDocument, type WorkerInvocation } from "@agentx/contracts";
+import { LEARNED_CONTEXT_FEATURE, ROVARA_CODE_AGENT_ID, legacyEngineModelKey, WorkflowSnapshotSchema, change, companyScoped, createCandidateManifest, createWorkflowSnapshot, orgProjectCatalogKey, projectRevisionKey, runCostKey, sessionBindingKey, type OrgId, type WorkerMachines, type StoredDocument, type WorkerInvocation } from "@agentx/contracts";
 import { createBrokerCoreRoot } from "../../packages/broker/src/aws/core-engine-root.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { createCoreDispatchHost } from "../../packages/broker/src/aws/worker-machines/core-dispatch-host.js";
@@ -27,7 +27,6 @@ import { taskKeySigner } from "../../packages/broker/src/core-host/gateway-model
 import { makeKey, signerOf } from "../unit/policy-hook-fixture.js";
 import { createAdminBroker } from "../support/admin-broker.js";
 import { createFakeOfferedModels } from "../support/offered-models-fake.js";
-import { companyEngineModelKey } from "../../packages/broker/src/core-host/company-engine-model.js";
 import type { OfferedModelsReader } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { runPriceFor } from "../support/hosted-run-price.js";
 import { seedSavedSetup } from "../support/saved-setup.js";
@@ -174,7 +173,7 @@ it.each(["missing", "unavailable"] as const)("refuses unauthorized hosted starts
 
 // Beta 2026-11-29: the company's saved AI order held one own key (OpenAI) that cannot serve the model in use (zai.glm-5), so the gateway had no price for it and the start said "signed-price model gateway is not ready"
 // (an operator sentence, wrong cause). The person must hear that the company's model is not available; a gateway that is really down stays RUNTIME_UNAVAILABLE.
-const companyModel = (h: Awaited<ReturnType<typeof world>>) => h.w.store.put({ item: { ...companyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model: "zai.glm-5", updatedAt: new Date(h.w.clock.now).toISOString(), updatedBy: personA } });
+const companyModel = (h: Awaited<ReturnType<typeof world>>) => h.w.store.put({ item: { ...legacyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model: "zai.glm-5", updatedAt: new Date(h.w.clock.now).toISOString(), updatedBy: personA } });
 const NOT_AVAILABLE = "This company's AI model isn't available. Pick another model in Company settings, AI and spending.";
 it("the company's own model that no source in the saved order serves is MODEL_NOT_ALLOWED with the company words, refused before any task, machine or spend, and never rewritten", async () => {
   const offered = createFakeOfferedModels();
@@ -196,7 +195,7 @@ it("the company's own model that no source in the saved order serves is MODEL_NO
   expect((await flow.list({ principal: { companyId: A, personId: personA, displayName: "Member", roles: ["member"], provider: "hosted" }, origin: "app" })).tasks).toEqual([]);
   expect(h.w.spend).toEqual([]);
   expect(await (await h.w.queues.queue("task-dispatch")).receive()).toEqual([]);
-  expect(await h.w.store.get(companyEngineModelKey(A))).toMatchObject({ model: "zai.glm-5" });
+  expect(await h.w.store.get(legacyEngineModelKey(A))).toMatchObject({ model: "zai.glm-5" });
 });
 
 it("a company that chose no model, whose sources do not offer the install default, starts on the best offered model; the company's own setting is not written", async () => {
@@ -220,7 +219,7 @@ it("a company that chose no model, whose sources do not offer the install defaul
   expect(access.statusCode, access.body).toBe(200);
   const body = z.object({ apiKey: z.string() }).parse(JSON.parse(access.body));
   expect(JSON.parse(Buffer.from(body.apiKey.split(".")[1]!, "base64url").toString())).toMatchObject({ cid: A, mdl: ["gpt-5"] });
-  expect(await h.w.store.get(companyEngineModelKey(A))).toBeUndefined();
+  expect(await h.w.store.get(legacyEngineModelKey(A))).toBeUndefined();
 });
 
 it("a gateway that is really not ready stays RUNTIME_UNAVAILABLE: the model in use IS offered and the gateway still has no price, or the install's model has no list to check against", async () => {
@@ -426,7 +425,7 @@ it("DEC 254n (1): A's own engine model is A's step route and A's task token mode
   offered.set(B, [MODEL]);
   const h = await world({ offeredModels: offered });
   const broker = await createAdminBroker({ core: h.root });
-  await h.w.store.put({ item: { ...companyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model: "zai.glm-5", updatedAt: new Date(h.w.clock.now).toISOString(), updatedBy: personA } });
+  await h.w.store.put({ item: { ...legacyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model: "zai.glm-5", updatedAt: new Date(h.w.clock.now).toISOString(), updatedBy: personA } });
   for (const [companyId, person, model] of [[A, personA, "zai.glm-5"], [B, personB, MODEL]] as const) {
     const answer = await h.start(person);
     expect(answer?.statusCode, answer?.body).toBe(200);

@@ -1,7 +1,7 @@
 // The tool-calling probe (Gate B): ONE tiny request per newly priced model, with one tool declared and a plain instruction to call it. It is the same request shape the agent route sends
 // (the Anthropic body through toConverse / toChatCompletions, so a model that passes here takes the route's own translation), held to a few hundred output tokens and a cost cap.
 //
-// Rules: run once per model VERSION (a probe stands for the version it ran against; a new version is probed again; the same one is not unless an operator asks); never for a model
+// Rules: seeds are probed like any model (a seed stays offered while it waits and is held back only when its probe fails; gateway-model-catalog.ts); run once per model VERSION (a probe stands for the version it ran against; a new version is probed again; the same one is not unless an operator asks); never for a model
 // without an exact price (the cost cap needs the price); never above PROBE_MAX_COST_MICROS for one request or the day's cap for all of them; the spend is Rovara's own and is written
 // to the catalog record and the day's spend row (model-catalog-overlay.ts) before the next probe starts. A reasoning model may answer with reasoning blocks, readable or redacted: they
 // are read for what they are (recorded as a fact) and never make the probe fail. A throttled or unreachable provider leaves the model unprobed for the next run (nothing recorded).
@@ -23,8 +23,8 @@ export const PROBE_INPUT_TOKENS_BOUND = 400;
 /** The dearest one probe may cost in the worst case, in micro-dollars ($0.25), and the default for all of a day's probes ($2). */
 export const PROBE_MAX_COST_MICROS = 250_000;
 export const PROBE_DAILY_CAP_MICROS_DEFAULT = 2_000_000;
-/** At most this many probes in one run (newly priced models, a few at a time). */
-export const PROBE_MAX_PER_RUN = 10;
+/** At most this many probes in one run (newly priced models and seeds, a few dozen at a time; the day's cap still bounds the spend). */
+export const PROBE_MAX_PER_RUN = 30;
 
 export type ProbeKind = "invoke" | "converse" | "openai" | "openai-responses" | "anthropic";
 export interface ProbeRequest { kind: ProbeKind; /** The bedrock-runtime path (Bedrock kinds only), or the OpenAI path (Chat Completions or Responses, as the agent route would send the model). */ path?: string; body: Buffer }
@@ -167,9 +167,12 @@ export interface ProbeOptions {
 }
 export interface ProbeOutcome { models: CatalogModel[]; ran: number; passed: number; failed: number; spentMicros: number; skipped: number }
 
-/** Whether a model is waiting for a probe: priced, still listed, not a seed, and no probe for its current version (or an operator asked again). */
+/**
+ * Whether a model is waiting for a probe: priced, no probe for its current version (or an operator asked again), and either still listed or a seed (a seed the list does not show may still be
+ * served by name, so its check still matters).
+ */
 export function probeDue(model: CatalogModel, forced?: ReadonlySet<string>): boolean {
-  if (model.origin === "seed" || model.price === undefined || model.goneAt !== undefined) return false;
+  if (model.price === undefined || (model.goneAt !== undefined && model.origin !== "seed")) return false;
   return forced?.has(model.name) === true || model.probe === undefined || model.probe.version !== model.version;
 }
 const recordOf = (model: CatalogModel, read: ProbeRead, cost: number, options: Pick<ProbeOptions, "now" | "forced">): CatalogProbe => ({
@@ -197,7 +200,9 @@ async function probeOne(model: CatalogModel, options: ProbeOptions): Promise<{ p
 export async function runProbes(models: readonly CatalogModel[], options: ProbeOptions): Promise<ProbeOutcome> {
   const out = new Map(models.map((m) => [m.name, m]));
   const outcome = { ran: 0, passed: 0, failed: 0, spentMicros: 0, skipped: 0 };
-  for (const model of models) {
+  // Seeds first: a seed is what companies already use (offered while it waits for its check), so a run's limited probes settle those names before any newly discovered model.
+  const order = [...models.filter((m) => m.origin === "seed"), ...models.filter((m) => m.origin !== "seed")];
+  for (const model of order) {
     if (!probeDue(model, options.forced)) continue;
     if (outcome.ran >= (options.maxProbes ?? PROBE_MAX_PER_RUN)) { outcome.skipped++; continue; }
     const result = await probeOne(model, options);

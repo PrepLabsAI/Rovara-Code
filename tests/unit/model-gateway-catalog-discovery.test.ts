@@ -15,27 +15,37 @@ describe("Bedrock discovery", () => {
     fm("meta.llama4-v1:0"),
     fm("mistral.nostream-v1:0", { responseStreamingSupported: false }),
     fm("mistral.legacy-v1:0", { modelLifecycle: { status: "LEGACY" } }),
+    fm("mistral.retired-v1:0", { modelLifecycle: { status: "EOL" } }),
+    fm("anthropic.claude-sonnet-4-0", { inferenceTypesSupported: ["INFERENCE_PROFILE"], modelLifecycle: { status: "LEGACY" } }),
     fm("zai.profile-missing", { inferenceTypesSupported: ["INFERENCE_PROFILE"] }),
     fm("qwen.qwen3-ctx-v1:0:200k"),
     fm("deepseek.v4-v1:0", { inferenceTypesSupported: ["ON_DEMAND", "INFERENCE_PROFILE"] }),
   ] };
   const profiles = { inferenceProfileSummaries: [
     profile("us.amazon.ergo-1.0"), profile("us.anthropic.claude-opus-9-0"), profile("us.anthropic.claude-haiku-4-5-20251001-v1:0"),
-    profile("global.amazon.ergo-1.0"), profile("eu.amazon.ergo-1.0"), profile("us.zai.profile-missing", { status: "INACTIVE" }),
+    profile("us.anthropic.claude-sonnet-4-0"), profile("global.amazon.ergo-1.0"), profile("eu.amazon.ergo-1.0"), profile("us.zai.profile-missing", { status: "INACTIVE" }),
   ] };
   it("finds Ergo through its us. profile (it has no on-demand id) and Claude only through us. profiles, named as the agents name them", () => {
     const found = discoverBedrock(models, profiles, "us-east-1");
     expect(found.map((m) => [m.name, m.id])).toEqual([
       ["deepseek.v4-v1:0", "deepseek.v4-v1:0"],
+      ["mistral.legacy-v1:0", "mistral.legacy-v1:0"],
       ["qwen.qwen3-new-v1:0", "qwen.qwen3-new-v1:0"],
       ["us.amazon.ergo-1.0", "us.amazon.ergo-1.0"],
       ["claude-haiku-4-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0"],
       ["claude-opus-9-0", "us.anthropic.claude-opus-9-0"],
+      ["claude-sonnet-4-0", "us.anthropic.claude-sonnet-4-0"],
     ]);
   });
-  it("keeps out embedding, image, non-streaming, legacy, unlisted-provider, profile-less and context-variant models", () => {
+  it("a LEGACY model is kept and marked retiring (still offered, never a new default); an ACTIVE one is not marked; an end-of-life one is dropped", () => {
+    const found = discoverBedrock(models, profiles, "us-east-1");
+    expect(found.filter((m) => m.retiring === true).map((m) => m.name)).toEqual(["mistral.legacy-v1:0", "claude-sonnet-4-0"]);
+    expect(found.find((m) => m.name === "deepseek.v4-v1:0")).not.toHaveProperty("retiring");
+    expect(found.map((m) => m.name)).not.toContain("mistral.retired-v1:0");
+  });
+  it("keeps out embedding, image, non-streaming, end-of-life, unlisted-provider, profile-less and context-variant models", () => {
     const names = discoverBedrock(models, profiles, "us-east-1").map((m) => m.name).join(" ");
-    for (const out of ["titan", "canvas", "llama", "nostream", "legacy", "profile-missing", "200k"]) expect(names).not.toContain(out);
+    for (const out of ["titan", "canvas", "llama", "nostream", "retired", "profile-missing", "200k"]) expect(names).not.toContain(out);
   });
   it("is empty for a Region with no known geography, and tolerates any garbage answer", () => {
     expect(discoverBedrock(models, profiles, "xx-nowhere-1")).toEqual([]);

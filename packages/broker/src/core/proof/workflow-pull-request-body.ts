@@ -18,7 +18,8 @@ import {
   planSummaryLines,
   workflowFindingAccepted,
   reviewCleared,
-  findingBlocks,
+  reviewNoteFindings,
+  reviewGateOfReport,
 } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE, ROVARA_TITLE_PREFIX } from "@agentx/contracts";
 import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST_STATUS_START, ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
@@ -26,7 +27,7 @@ import type { LoadedDocument } from "../../developer/plan-document-reader.js";
 import { documentSummaryLines } from "../../developer/workflow-messages.js";
 import { breakLinearKeys, normalizeIssueKey, sealLinearText } from "./linear-close.js";
 import { inertPlanLine, publicSummaryLine } from "./inert-text.js";
-import { reviewSameModelOf } from "./review-model-lines.js";
+import { reviewGateLines, reviewSameModelOf } from "./review-model-lines.js";
 import { ROVARA_PULL_REQUEST_CLOSING, ROVARA_PULL_REQUEST_CLOSING_NO_APPROVAL, lessonsUsedLines, requiredReviewDidNotClear, rovaraPullRequestBody, rovaraPullRequestVerdict, rovaraStatusLines, type PullRequestBodyContext } from "./pull-request-body.js";
 
 /** The task as the description needs it. */
@@ -215,7 +216,7 @@ export function workflowPullRequestStatusLines(workflow: WorkflowSnapshot, conte
 /** The reviewer notes (findings marked not blocking) of the current code, as description lines: a count, then the first few by their words and place. Nothing when there are none. They never cost a review round. */
 function reviewerNoteLines(workflow: WorkflowSnapshot): string[] {
   const notes = (workflow.reviews ?? []).filter((review) => review.candidateDigest === workflow.candidate?.digest)
-    .flatMap((review) => review.findings.filter((finding) => finding.blocking === false && !findingBlocks(finding, review.role)).map((finding) => ({ role: review.role, finding })));
+    .flatMap((review) => reviewNoteFindings(review).map((finding) => ({ role: review.role, finding })));
   if (notes.length === 0) return [];
   const where = (finding: { file?: string | undefined; line?: number | undefined }) => finding.file === undefined ? "" : ` (${inertPlanLine(redactText(finding.file))}${finding.line === undefined ? "" : `:${String(finding.line)}`})`;
   return [
@@ -235,6 +236,7 @@ function workflowReviewLines(workflow: WorkflowSnapshot, listed: number, accepte
   const reviewWord = (role: "CRITIC" | "SECURITY") => {
     const review = (workflow.reviews ?? []).find((entry) => entry.role === role && entry.candidateDigest === workflow.candidate?.digest);
     if (review === undefined || !reviewCleared(review, workflow.acceptedFindings)) return review?.status === "FINDINGS" ? "did not pass" : "could not finish";
+    if (reviewGateOfReport(review) !== undefined) return "gave notes only (not blocking)";
     return review.status === "FINDINGS" ? "passed after the owner accepted its findings" : "passed";
   };
   const accepted = (workflow.acceptedFindings ?? []).filter((finding) => finding.candidateDigest === workflow.candidate?.digest);
@@ -243,6 +245,7 @@ function workflowReviewLines(workflow: WorkflowSnapshot, listed: number, accepte
   return [
     `Reviews: code review ${reviewWord("CRITIC")}; security review ${reviewWord("SECURITY")}${noted > 0 ? `; ${noted} earlier issue${noted === 1 ? "" : "s"} noted` : ""}`,
     ...(reviewDidNotClear ? ["The required reviews did not finish. Nothing was sent to GitHub. See the task page for review results."] : []),
+    ...reviewGateLines(workflow).map((line) => inertPlanLine(line)),
     ...reviewerNoteLines(workflow),
     ...(accepted.length === 0 ? [] : [
       `Owner accepted ${accepted.length} review finding${accepted.length === 1 ? "" : "s"}:`,

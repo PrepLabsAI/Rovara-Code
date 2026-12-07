@@ -30,7 +30,8 @@ import type { SignedTokenKind } from "./token.js";
 import { agentModelShutDown } from "@preplabsai/rovara-gateway-client/retired-models";
 import { validPrice, type PriceSource } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
-import { gatewayDisplayName } from "./model-display-name.js";
+import { CHECK_WAITING_LABEL } from "./gateway-model-catalog.js";
+import { gatewayDisplayName, MODEL_DISPLAY_NAME_MAX } from "./model-display-name.js";
 
 export const SERVICE_TOKEN_TYPE = "rovara-service+jwt";
 export const SERVICE_TOKEN_AUDIENCE = "rovara-model-gateway-offered-models";
@@ -363,12 +364,18 @@ function named(displayNameOf: NonNullable<OfferedModelsHandlerOptions["displayNa
 /**
  * The display name of an offered model by the source that serves it: the catalog's stored name for Rovara's AI and the own-key sources (`seeds` that no list has named are prettified), OpenRouter's own
  * `name` for an OpenRouter model, else the prettified id. `catalog` is the live view; a gateway that has read no catalog names nothing (undefined), so its answer stays as an older reader takes it.
+ * A catalog model still waiting for its tool-calling check (a seed, offered and usable meanwhile) carries " (waiting for check)" after its name, so the step models card and the task say so; the
+ * name is shortened to keep the whole within the display name's limit.
  */
-export function offeredDisplayName(catalog: Pick<CatalogLive, "loaded" | "displayName">, openRouter: Pick<OpenRouterRows, "entry"> | undefined, model: string, source: AgentAiSource | undefined): string | undefined {
+export function offeredDisplayName(catalog: Pick<CatalogLive, "loaded" | "displayName"> & Partial<Pick<CatalogLive, "checkLabel">>, openRouter: Pick<OpenRouterRows, "entry"> | undefined, model: string, source: AgentAiSource | undefined): string | undefined {
   if (!catalog.loaded()) return undefined;
   if (source === "openrouter_key") return gatewayDisplayName(model, openRouter?.entry(model)?.name);
   const from = source === "rovara" ? "rovara" : source === "openai_key" ? "openai" : source === undefined || source === "anthropic_key" ? "anthropic" : undefined;
-  return gatewayDisplayName(model, from === undefined ? undefined : catalog.displayName(from, model));
+  const name = gatewayDisplayName(model, from === undefined ? undefined : catalog.displayName(from, model));
+  const label = from === undefined ? undefined : catalog.checkLabel?.(from, model);
+  if (label !== CHECK_WAITING_LABEL) return name;
+  const suffix = ` (${CHECK_WAITING_LABEL})`;
+  return `${name.slice(0, MODEL_DISPLAY_NAME_MAX - suffix.length).trimEnd()}${suffix}`;
 }
 
 /** A model's list price in US dollars per million tokens (Code's OfferedModelPriceSchema: each 0 to OFFERED_PRICE_USD_MAX). */
