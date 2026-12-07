@@ -1,7 +1,8 @@
 // Which control-plane answers are final (told at once) and which are worth another delivery.
 import { describe, expect, it } from "vitest";
 import { UNEXPECTED_REQUEST_MESSAGE } from "../../packages/broker/src/aws/broker-shared.js";
-import { BROKER_UNEXPECTED_ERROR_TEXT, GENERIC_FAILURE_TEXT, ServiceRequestError, abandonmentReport, isPermanentRefusal, leftForRedelivery } from "../../packages/slack-service/src/error-fields.js";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
+import { BROKER_UNEXPECTED_ERROR_TEXT, GENERIC_FAILURE_TEXT, NO_PROJECT_TEXT, ServiceRequestError, abandonmentReport, isPermanentRefusal, leftForRedelivery } from "../../packages/slack-service/src/error-fields.js";
 
 describe("isPermanentRefusal", () => {
   it("is true for the control plane's own refusals that a retry cannot change", () => {
@@ -44,6 +45,14 @@ describe("abandonmentReport", () => {
   it("says a refusal with its status and code and the control plane's own words", () => {
     expect(abandonmentReport(new ServiceRequestError("call failed: FORBIDDEN no company", 403, "FORBIDDEN", "no company"))).toEqual({
       event: "request.refused", fields: { errorName: "ServiceRequestError", status: 403, errorCode: "FORBIDDEN" }, text: "no company" });
+  });
+
+  it("never posts the broker's no-company refusal: a Slack member is told the channel is not connected (live beta 2026-12-07)", () => {
+    const refused = new ServiceRequestError(`control plane call failed: ${NO_COMPANY_REFUSED}`, 403, "FORBIDDEN", NO_COMPANY_REFUSED);
+    expect(abandonmentReport(refused)).toEqual({ event: "request.refused", fields: { errorName: "ServiceRequestError", status: 403, errorCode: "FORBIDDEN" }, text: NO_PROJECT_TEXT });
+    // Even when the broker's sentence is only in the message.
+    expect(abandonmentReport(new ServiceRequestError(NO_COMPANY_REFUSED, 403, "FORBIDDEN")).text).toBe(NO_PROJECT_TEXT);
+    expect(NO_PROJECT_TEXT).not.toMatch(/company/i);
   });
 
   it("keeps the control plane's own message for its transient answers, and never posts any other error's message", () => {

@@ -36,6 +36,7 @@ import {
   WORKFLOW_CHOICE_WAITING_NOTICE,
   answerChosenRequest,
   WorkflowChoiceWaitingError,
+  choiceWordsNotice,
   createDynamoWorkflowChoiceStore,
   isHandedOffWorkflowStart,
   offerWorkflowChoice,
@@ -43,6 +44,7 @@ import {
   parseWorkflowPathReply,
   parseWorkflowStartRequest,
   startChosenWorkflow,
+  startPathOf,
   startWorkflowThroughBroker,
   workflowChoiceRefusal,
   workflowStartFailureNotice,
@@ -50,8 +52,10 @@ import {
   type BrokerReply,
   type HandedOffWorkflowStart,
   type SlackWorkflowStartInput,
+  type WaitingChoice,
   type WorkflowChoice,
   type WorkflowChoiceOutcome,
+  type WorkflowChoiceReply,
   type WorkflowPath,
 } from "./slack-workflow-choice.js";
 
@@ -136,7 +140,7 @@ export interface SlackIngressDependencies extends SlackCompanyDependencies {
   /** Starts the request waiting in the thread on the requester's chosen path. A refused start throws SlackWorkflowStartError. */
   chooseWorkflowPath?: (input: { thread: SlackThread; userId: string; workflowPath: WorkflowPath }) => Promise<WorkflowChoiceOutcome>;
   /** Who a Quick or Full choice waiting in the thread belongs to, so their plain `quick` or `full` reply is read. */
-  pendingWorkflowChoice?: (thread: SlackThread) => Promise<{ choiceId: string; userId: string; suggested?: true } | undefined>;
+  pendingWorkflowChoice?: (thread: SlackThread) => Promise<WaitingChoice | undefined>;
   /**
    * Task 21: queues a plain top-level request (no `quick:`, `full:`, `workflow…:` or `chat:`) for the Slack service to
    * route after Slack has its answer: a question goes to the chat agent, a change gets a card suggesting Quick or Full.
@@ -706,23 +710,10 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
       }
       // Nothing is running: the request goes to the orchestrator like any other.
     }
-    // Gap 3: in a thread with a Quick or Full question waiting, a loose `quick` or `full` answers it (Task 21: and
-    // `answer` sends it to the chat agent). Anywhere else (an ordinary chat thread) such a reply is the chat agent's.
-    const pathAnswer = mention.isThreadReply ? choiceReply(dependencies, text) : undefined;
-    if (pathAnswer !== undefined && dependencies.chooseWorkflowPath && dependencies.pendingWorkflowChoice) {
-      // A plain message got here only as its requester's answer to a waiting choice (checked before the claim).
-      let waiting = mention.kind === "message";
-      if (!waiting) {
-        try {
-          waiting = answers(pathAnswer, await dependencies.pendingWorkflowChoice(thread));
-        } catch (error) {
-          await releaseQuietly(dependencies, log, mention.eventId, "workflow.choice_release_failed");
-          log("workflow.choice_lookup_failed", { eventId: mention.eventId, errorName: errorName(error) });
-          return respond(500, { error: "thread could not be checked" });
-        }
-      }
-      if (waiting) return chooseFromThread(dependencies, log, mention, pathAnswer);
-    }
+    // Gap 3: in a thread with a Quick or Full question waiting, a loose `quick` or `full` answers it (Task 21: `answer` sends it to
+    // the answer service; `start` is the card's own Start button). Anywhere else (an ordinary chat thread) such a reply is an ordinary request.
+    const waitingReply = await replyToWaitingChoice(dependencies, log, mention, text);
+    if (waitingReply !== undefined) return waitingReply;
     let chatText = text;
     if (dependencies.startWorkflow) {
       const request = parseWorkflowStartRequest(text);
@@ -984,20 +975,28 @@ async function isChoiceAnswer(dependencies: SlackRouterDependencies, mention: Sl
  * Whether `reply` answers the choice waiting in the thread. Task 21: `answer` answers only a routed card (one that
  * carries a suggestion); the plain Quick or Full question (`workflow:`) is answered by a path alone.
  */
-function answers(reply: WorkflowChoice, pending: { suggested?: true } | undefined): boolean {
+function answers(reply: WorkflowChoiceReply, pending: { suggested?: true } | undefined): boolean {
   return pending !== undefined && (reply !== "ANSWER" || pending.suggested === true);
 }
 
 /** A loose answer to a waiting choice: `quick` or `full`, and (Task 21) `answer` where this ingress can send it to the chat agent. */
-function choiceReply(dependencies: SlackRouterDependencies, text: string): WorkflowChoice | undefined {
+function choiceReply(dependencies: SlackRouterDependencies, text: string): WorkflowChoiceReply | undefined {
   const reply = parseWorkflowChoiceReply(text);
   return reply === "ANSWER" && dependencies.answerWorkflowChoice === undefined ? undefined : reply;
 }
 
 /** Gap 3: a Quick or Full answer in a thread. Only the requester's answer starts the request waiting there. */
-async function chooseFromThread(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, workflowPath: WorkflowChoice): Promise<HttpResponse> {
+async function chooseFromThread(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, reply: WorkflowChoiceReply, waiting: WaitingChoice | undefined): Promise<HttpResponse> {
   const { thread, eventId } = mention;
   if (dependencies.sharedTask === undefined) return threadsOff(dependencies, log, thread, eventId);
+  let workflowPath: WorkflowChoice;
+  if (reply === "START") {
+    const started = await startPathOfReply(dependencies, log, mention, waiting);
+    if ("response" in started) return started.response;
+    workflowPath = started.path;
+  } else {
+    workflowPath = reply;
+  }
   let outcome: WorkflowChoiceOutcome;
   try {
     // Task 21: `answer` sends the waiting request to the chat agent, whose reply is the answer; nothing is posted here.
@@ -1016,6 +1015,62 @@ async function chooseFromThread(dependencies: SlackRouterDependencies, log: Slac
     await ephemeral(dependencies, log, thread, mention.userId, workflowChoiceRefusal(outcome));
   }
   return respond(200, { ok: true });
+}
+
+/**
+ * A thread reply to a Quick or Full card waiting in its thread: `quick`, `full`, `answer` or `start` acts as the matching button for the person who may press it, through the same
+ * choice the button uses (the saved card names the thread's request and path; nothing comes from the message). Any other unprefixed reply from that person is told the words that
+ * work. Undefined: the reply is no business of a waiting card, and goes on as any other.
+ */
+async function replyToWaitingChoice(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, text: string): Promise<HttpResponse | undefined> {
+  if (!mention.isThreadReply || !dependencies.chooseWorkflowPath || !dependencies.pendingWorkflowChoice) return undefined;
+  const { thread } = mention;
+  const pathAnswer = choiceReply(dependencies, text);
+  let pending: WaitingChoice | undefined;
+  try {
+    // A plain message got here only as its requester's answer to a waiting choice (checked before the claim), so it never falls through.
+    if (pathAnswer === undefined || mention.kind !== "message") pending = await dependencies.pendingWorkflowChoice(thread);
+  } catch (error) {
+    await releaseQuietly(dependencies, log, mention.eventId, "workflow.choice_release_failed");
+    log("workflow.choice_lookup_failed", { eventId: mention.eventId, errorName: errorName(error) });
+    return respond(500, { error: "thread could not be checked" });
+  }
+  if (pathAnswer !== undefined && (mention.kind === "message" || answers(pathAnswer, pending))) return chooseFromThread(dependencies, log, mention, pathAnswer, pending);
+  // Any other plain reply to a waiting card from the person who may press it: say what words work, and nothing else. A prefixed request (`quick:`, `full:`, `chat:`, `workflow:`) is a new
+  // request, not a reply to the card; and so is a follow-up after an answer, whose card is a lasting offer, not a question.
+  if (pending === undefined || pending.userId !== mention.userId || pending.fromAnswer === true || !isPlainRequest(text)) return undefined;
+  log("workflow.choice_words_said", { eventId: mention.eventId });
+  await post(dependencies, log, thread, choiceWordsNotice(pending), "workflow.choice_words_notice_failed");
+  return respond(200, { ok: true });
+}
+
+/**
+ * `start` is the card's Start button: the path the card itself suggested (read from the saved card, never from the message). The same checks follow as for the button. A card with no
+ * Start button (the plain question, or one that could not tell) is told the words that do work.
+ */
+async function startPathOfReply(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, waiting: WaitingChoice | undefined): Promise<{ path: WorkflowPath } | { response: HttpResponse }> {
+  const { thread, eventId, userId } = mention;
+  let pending = waiting;
+  if (pending === undefined && dependencies.pendingWorkflowChoice !== undefined) {
+    try { pending = await dependencies.pendingWorkflowChoice(thread); } catch (error) {
+      await releaseQuietly(dependencies, log, eventId, "workflow.choice_release_failed");
+      log("workflow.choice_lookup_failed", { eventId, errorName: errorName(error) });
+      return { response: respond(500, { error: "thread could not be checked" }) };
+    }
+  }
+  // An answer's own card has one button, Start a Quick task: `start` is that button.
+  const path = pending === undefined ? undefined : pending.fromAnswer === true ? "QUICK" : startPathOf(pending.suggestion);
+  if (path !== undefined) return { path };
+  if (pending === undefined) await ephemeral(dependencies, log, thread, userId, workflowChoiceRefusal("none"));
+  else if (pending.userId === userId) await post(dependencies, log, thread, choiceWordsNotice(pending), "workflow.choice_words_notice_failed");
+  else await ephemeral(dependencies, log, thread, userId, workflowChoiceRefusal("not_requester"));
+  return { response: respond(200, { ok: true }) };
+}
+
+/** Whether `text` is an unprefixed request: no `quick:`, `full:`, `workflow:` or `chat:` in front, so nothing in it asks for anything but itself. */
+function isPlainRequest(text: string): boolean {
+  const request = parseWorkflowStartRequest(text);
+  return request.kind === "start" && request.path === undefined && request.instructions === text.trim();
 }
 
 /** Gap 3: starts a task from a mention: on the path its prefix names, or by asking Quick or Full. */
@@ -1708,6 +1763,21 @@ export function createAwsSlackAdapterFront(company: SlackCompanyDependencies = {
   });
 }
 
+/** Tells the person who pressed a button, privately in its thread, why the press did nothing. Best effort: a failure is logged, never thrown (a throw would only run the press again). */
+async function tellPresser(company: SlackCompanyDependencies, message: InboundMessage | ChannelAction, text: string): Promise<void> {
+  if (!("actionId" in message) || message.conversation === undefined || company.workspaces === undefined) return;
+  const thread = slackThreadOf(message.conversation);
+  try {
+    const checked = await companyChecks(company.workspaces, thread.teamId, () => undefined);
+    if ("ignored" in checked) return;
+    await slackRequestWorkspace.run(checked.workspace, async () => {
+      await chatPostEphemeral(await slackCompanyToken(company), { channel: thread.channelId, threadTs: thread.threadTs, user: message.actor.userId, text });
+    });
+  } catch (error) {
+    adapterLogLine({ event: "press.refusal_notice_failed", errorName: errorName(error) }); // the shared line: the error's class name only, never its message, the token, or the text
+  }
+}
+
 /** The bot token for the Slack adapter's posts, read as the ingress reads it. */
 function awsBotToken(): () => Promise<string> {
   const clientConfiguration = process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION };
@@ -1738,7 +1808,7 @@ let awsChannelEventsHandler: ReturnType<typeof createAwsSlackChannelEventsHandle
 let awsChannelCommandsHandler: ReturnType<typeof createAwsSlackChannelCommandsHandler> | undefined;
 let awsAdapterBotToken: (() => Promise<string>) | undefined;
 let awsAdapterFront: ReturnType<typeof createSlackAdapterFront> | undefined;
-let awsForward: ((message: InboundMessage | ChannelAction) => Promise<void>) | undefined;
+let awsForward: ((message: InboundMessage | ChannelAction) => Promise<string | undefined>) | undefined;
 let awsRovara: ((handOff: RovaraHandOff) => Promise<void>) | undefined;
 
 return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptFinish | HandedOffSlackMessage | RovaraHandOff): Promise<HttpResponse> => {
@@ -1759,10 +1829,12 @@ return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptF
     try {
       // The conversation's workspace is the company's; an actor from another workspace is an outsider before anything is read for them.
       const person = await slackCompanyPerson(company, conversationTeamOf(message), message.actor.userId, message.actor.tenant);
-      if (person.kind !== "linked") return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
-      if (message.conversation !== undefined && message.conversation.tenant !== message.actor.tenant) return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
+      if (person.kind !== "linked") { await tellPresser(company, message, SLACK_WEB_SIGNIN_NOTICE); return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE }); }
+      if (message.conversation !== undefined && message.conversation.tenant !== message.actor.tenant) { await tellPresser(company, message, SLACK_WEB_SIGNIN_NOTICE); return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE }); }
     } catch { return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE }); }
-    await awsForward(message);
+    // A press the core refused in plain words is told to the presser privately; it is never thrown, which would run the press again.
+    const refusal = await awsForward(message);
+    if (refusal !== undefined) await tellPresser(company, message, refusal);
     return respond(200, { ok: true });
   }
   // Spec 062 Phase 7b: the core's events for Slack, when Slack goes through the channel API.
