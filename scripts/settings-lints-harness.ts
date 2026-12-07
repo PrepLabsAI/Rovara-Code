@@ -130,11 +130,16 @@ export function capturedBoundaryProblems(root: string, boundaries: readonly stri
 // ---------- the three counted lints ----------
 
 /** What marks a test body as a provider's payload: Slack event and signature names, Linear's agent session names and signature header, GitHub's delivery headers. */
-export const PROVIDER_PAYLOAD_MARKER = /\bevent_callback\b|\bapp_mention\b|\bAgentSessionEvent\b|\bagentSession\b|\bagentActivity\b|x-hub-signature|x-github-event|linear-signature|x-slack-signature/giu;
+export const PROVIDER_PAYLOAD_MARKER = /\bevent_callback\b|\bapp_mention\b|\bAgentSessionEvent\b|\bagentSession\b|\bagentActivity\b|x-hub-signature|x-github-event|linear-signature/giu;
+/** Slack's signature header counts only beside a Slack body marker: a request header to Rovara's own core-host (a thread API or a dev answer test) is not a hand-made Slack delivery. */
+export const SLACK_SIGNATURE_MARKER = /x-slack-signature/giu;
+const SLACK_BODY_MARKER = /\bevent_callback\b|\bapp_mention\b|\burl_verification\b|\bblock_actions\b/u;
 /** A test that loads a captured fixture: through the helper, or by the path. */
 export const LOADS_CAPTURED = /support\/captured(?:-readers)?\.js|fixtures\/captured\//u;
 export function countHandmadePayloads(text: string): number {
-  return LOADS_CAPTURED.test(text) ? 0 : [...text.matchAll(PROVIDER_PAYLOAD_MARKER)].length;
+  if (LOADS_CAPTURED.test(text)) return 0;
+  const signatures = SLACK_BODY_MARKER.test(text) ? [...text.matchAll(SLACK_SIGNATURE_MARKER)].length : 0;
+  return [...text.matchAll(PROVIDER_PAYLOAD_MARKER)].length + signatures;
 }
 
 /** The Slack service's client calls to the broker: stubbing one with a function is a mocked success across the seam. */

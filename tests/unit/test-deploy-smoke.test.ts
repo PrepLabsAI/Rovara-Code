@@ -6,14 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  classifyLinear, classifySlackReplies, classifyWebTask, formatSmoke, guardProblems, parseSmokeArgs, parseSmokeConfig, resultIsGreen, runSmoke, runWeb, verifySmokeResult,
+  classifyLinear, allowedRefusalsOf, nameSaysTest, smokeMain, classifySlackReplies, classifyWebTask, formatSmoke, guardProblems, parseSmokeArgs, parseSmokeConfig, resultIsGreen, runSmoke, runWeb, verifySmokeResult,
   type SmokeConfig, type SmokeDeps, type SmokeReport,
 } from "../../scripts/test-deploy-smoke.js";
 
 const TOKENS = { WEB_TOKEN: "fake-web-credential-one", SLACK_TOKEN: "fake-slack-credential-two", LINEAR_TOKEN: "fake-linear-credential-three" };
 /** A beta config; an override of `undefined` removes that section. */
 const config = (overrides: { [K in keyof SmokeConfig]?: SmokeConfig[K] | undefined } = {}): SmokeConfig => ({
-  environment: "beta", betaHosts: ["beta-api.example.test"],
+  environment: "beta", betaHosts: ["beta-api.example.test"], prodHosts: ["prod-api.example.test"],
   web: { apiUrl: "https://beta-api.example.test", tokenEnv: "WEB_TOKEN", project: "smoke-project", timeoutSeconds: 60 },
   slack: { channel: "C0TESTCHAN1", botUserId: "U0BOT00001", userTokenEnv: "SLACK_TOKEN", timeoutSeconds: 30, slowSeconds: 10 },
   linear: { teamKey: "TST", delegateId: "agent-user-1", tokenEnv: "LINEAR_TOKEN", taskLinkHost: "beta-app.example.test", timeoutSeconds: 30 },
@@ -46,7 +46,7 @@ describe("the beta-only guard", () => {
 
   it("refuses a host not listed as beta, a prod host listed as beta, and a plain http address", () => {
     const web = (apiUrl: string) => config({ web: { apiUrl, tokenEnv: "WEB_TOKEN", project: "p" } });
-    expect(guardProblems(web("https://prod-api.example.test")).join("\n")).toContain("not in betaHosts");
+    expect(guardProblems(web("https://elsewhere.example.test")).join("\n")).toContain("not in betaHosts");
     expect(guardProblems({ ...web("https://prod-api.example.test"), prodHosts: ["prod-api.example.test"] }).join("\n")).toContain("which is prod");
     expect(guardProblems({ ...web("https://prod-api.example.test"), betaHosts: ["prod-api.example.test"], prodHosts: ["PROD-api.example.test"] }).join("\n")).toContain("is a prod host and is in betaHosts");
     expect(guardProblems(config({ prodHosts: ["beta-api.example.test"] })).join("\n")).toContain("prod");
@@ -55,8 +55,8 @@ describe("the beta-only guard", () => {
 
   it("allows the chat and tracker vendors' own API hosts, and nothing else outside betaHosts", () => {
     expect(guardProblems(config())).toEqual([]);
-    expect(guardProblems(config({ slack: { channel: "C1", botUserId: "U1", userTokenEnv: "SLACK_TOKEN", apiUrl: "https://slack.com/api" } }))).toEqual([]);
-    expect(guardProblems(config({ slack: { channel: "C1", botUserId: "U1", userTokenEnv: "SLACK_TOKEN", apiUrl: "https://hooks.example.test/api" } })).join("\n")).toContain("slack.apiUrl");
+    expect(guardProblems(config({ slack: { channel: "C0TESTCHAN1", botUserId: "U1", userTokenEnv: "SLACK_TOKEN", apiUrl: "https://slack.com/api" } }))).toEqual([]);
+    expect(guardProblems(config({ slack: { channel: "C0TESTCHAN1", botUserId: "U1", userTokenEnv: "SLACK_TOKEN", apiUrl: "https://hooks.example.test/api" } })).join("\n")).toContain("slack.apiUrl");
     expect(guardProblems({ environment: "beta", betaHosts: ["beta-api.example.test"] }).join("\n")).toContain("names no source");
   });
 
@@ -147,7 +147,7 @@ describe("the web smoke", () => {
 describe("the Slack smoke", () => {
   const slackFlow = (channelName: string, replies: (elapsedSeconds: number) => Array<Record<string, unknown>>) =>
     world((call, _calls, clock) => {
-      if (call.url.includes("conversations.info")) return { body: { ok: true, channel: { name: channelName } } };
+      if (call.url.includes("conversations.info")) return { body: { ok: true, channel: { id: "C0TESTCHAN1", name: channelName } } };
       if (call.url.includes("chat.postMessage")) return { body: { ok: true, ts: "100.000" } };
       if (call.url.includes("conversations.replies")) return { body: { ok: true, messages: [{ user: "UME", text: "root", ts: "100.000" }, ...replies(Math.round((clock.now - Date.parse("2026-12-07T12:00:00.000Z")) / 1000))] } };
       return { status: 404 };
@@ -157,7 +157,7 @@ describe("the Slack smoke", () => {
   it("never posts to a channel whose name does not say test", async () => {
     const { deps, calls } = slackFlow("general", () => []);
     const result = await runSmoke(config({ web: undefined, linear: undefined }), deps, { only: ["slack"] });
-    expect(result.results[0]).toMatchObject({ verdict: "fail", reason: containing('does not contain "test"') });
+    expect(result.results[0]).toMatchObject({ verdict: "fail", reason: containing("does not say test") });
     expect(calls.some((call) => call.url.includes("chat.postMessage"))).toBe(false);
   });
 
@@ -200,7 +200,7 @@ describe("the Linear smoke", () => {
   it("never creates an issue in a team whose name does not say test", async () => {
     const { deps, calls } = linearFlow("Engineering", []);
     const result = await runSmoke(config({ web: undefined, slack: undefined }), deps, { only: ["linear"] });
-    expect(result.results[0]).toMatchObject({ verdict: "fail", reason: containing('does not contain "test"') });
+    expect(result.results[0]).toMatchObject({ verdict: "fail", reason: containing("does not say test") });
     expect(calls.some((call) => String((call.body as { query?: string }).query).includes("issueCreate"))).toBe(false);
   });
 
@@ -272,7 +272,7 @@ describe("the whole run", () => {
 describe("the command line", () => {
   it("takes a config for a run and a result and a deploy for the promote check, and nothing else", () => {
     expect(parseSmokeArgs(["--smoke", "--smoke-config", "smoke.json", "--smoke-only", "web,slack", "--allow-refusal", "slack"])).toMatchObject({ verify: false, configPath: "smoke.json", only: ["web", "slack"], allowRefusal: ["slack"], out: "smoke-result.json" });
-    expect(parseSmokeArgs(["--smoke-verify", "smoke-result.json", "--deploy-sha", "abc", "--max-age-minutes", "60"])).toMatchObject({ verify: true, verifyPath: "smoke-result.json", deploySha: "abc", maxAgeMinutes: 60 });
+    expect(parseSmokeArgs(["--smoke-verify", "smoke-result.json", "--deploy-sha", "abc1234", "--max-age-minutes", "60"])).toMatchObject({ verify: true, verifyPath: "smoke-result.json", deploySha: "abc1234", maxAgeMinutes: 60 });
     expect(() => parseSmokeArgs(["--smoke"])).toThrow("needs --smoke-config");
     expect(() => parseSmokeArgs(["--smoke-verify", "r.json"])).toThrow("needs --deploy-sha");
     expect(() => parseSmokeArgs(["--smoke", "--smoke-config", "a", "--env", "x"])).toThrow('does not take "--env"');
@@ -283,15 +283,201 @@ describe("the command line", () => {
     const { main } = await import("../../scripts/test-deploy.js");
     const directory = mkdtempSync(join(tmpdir(), "smoke-"));
     const file = join(directory, "result.json");
-    writeFileSync(file, JSON.stringify({ schemaVersion: 1, environment: "beta", deploySha: "abc", finishedAt: new Date().toISOString(), allowRefusal: [], ok: false, results: [] }));
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, environment: "beta", deploySha: "abc1234", finishedAt: new Date().toISOString(), allowRefusal: [], ok: false, results: [] }));
     const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     const before = process.exitCode;
     try {
-      await main(["--smoke-verify", file, "--deploy-sha", "abc"]);
+      await main(["--smoke-verify", file, "--deploy-sha", "abc1234"]);
       expect(process.exitCode).toBe(1);
       expect(write.mock.calls.join("")).toContain("does NOT let the promote go on");
     } finally {
       process.exitCode = before;
     }
+  });
+});
+
+// ---------- Opus review of #1932: each fix has a test that fails on the code before it ----------
+
+describe("the web task is cancelled whatever happens while waiting", () => {
+  it("cancels when the wait breaks on a network error, and says so", async () => {
+    let reads = 0;
+    const { deps, calls } = world((call) => {
+      if (call.method === "POST" && call.url.endsWith("/v1/dev/tasks")) return { status: 201, body: { task: { taskId: "t-1" } } };
+      if (call.url.endsWith("/cancel")) return { body: {} };
+      reads += 1;
+      throw new Error("socket hang up");
+    });
+    const result = await runWeb(config().web!, "r", deps);
+    expect(reads).toBe(1);
+    expect(result).toMatchObject({ verdict: "fail", reason: containing("socket hang up") });
+    expect(calls.at(-1)!.url).toMatch(/\/t-1\/cancel$/u);
+    expect(result.evidence).toContain("cancel -> 200");
+  });
+
+  it("says in the output when the cancel did not go through, and that Slack and Linear tasks are not cancelled", () => {
+    const report: SmokeReport = {
+      schemaVersion: 1, environment: "beta", runId: "r", startedAt: "", finishedAt: "", allowRefusal: [], ok: false,
+      results: [
+        { source: "web", verdict: "pass", reason: "a card", seconds: 1, evidence: ["cancel -> 0"] },
+        { source: "slack", verdict: "pass", reason: "an answer", seconds: 1, evidence: ["chat.postMessage ok"] },
+        { source: "linear", verdict: "skipped", reason: "no section", seconds: 0, evidence: [] },
+      ],
+    };
+    const text = formatSmoke(report);
+    expect(text).toContain("WARNING the web task may still be running");
+    expect(text).toContain("slack task this run started is not cancelled");
+    expect(formatSmoke({ ...report, results: [{ ...report.results[0]!, evidence: ["cancel -> 200"] }] })).not.toContain("WARNING");
+  });
+});
+
+describe("a source named twice, and the name lock", () => {
+  it("refuses a source named twice on the command line and runs it once in a run", async () => {
+    expect(() => parseSmokeArgs(["--smoke", "--smoke-config", "c.json", "--smoke-only", "web,web"])).toThrow("names a source twice");
+    expect(() => parseSmokeArgs(["--smoke", "--smoke-config", "c.json", "--allow-refusal", "slack,slack"])).toThrow("names a source twice");
+    const { deps, calls } = world((call) => (call.method === "POST" && call.url.endsWith("/v1/dev/tasks") ? { status: 201, body: { task: { taskId: "t" } } } : { body: { task: { statusView: { state: "needs_you" } } } }));
+    const report = await runSmoke(config({ slack: undefined, linear: undefined }), deps, { only: ["web", "web"] });
+    expect(report.results).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "POST" && call.url.endsWith("/v1/dev/tasks"))).toHaveLength(1);
+  });
+
+  it("takes test only as a whole word", () => {
+    for (const name of ["rovara-beta-test", "Beta Test Team", "test", "smoke_tests", "qa.test.channel"]) expect(nameSaysTest(name), name).toBe(true);
+    for (const name of ["latest", "contest", "attestations", "protest-room", "greatest", "", "testimonials"]) expect(nameSaysTest(name), name).toBe(false);
+  });
+
+  it("refuses a channel whose name only contains the letters, and a channel id that is not the configured one", async () => {
+    const flow = (name: string, id = "C0TESTCHAN1") => world((call) => {
+      if (call.url.includes("conversations.info")) return { body: { ok: true, channel: { id, name } } };
+      return { body: { ok: true, ts: "1.0", messages: [] } };
+    });
+    for (const name of ["latest-news", "contest"]) {
+      const { deps, calls } = flow(name);
+      expect((await runSmoke(config({ web: undefined, linear: undefined }), deps, { only: ["slack"] })).results[0]).toMatchObject({ verdict: "fail", reason: containing("does not say test") });
+      expect(calls.some((call) => call.url.includes("chat.postMessage"))).toBe(false);
+    }
+    const other = flow("rovara-beta-test", "C0OTHERCHAN");
+    expect((await runSmoke(config({ web: undefined, linear: undefined }), other.deps, { only: ["slack"] })).results[0]).toMatchObject({ verdict: "fail", reason: containing("not the channel id in the config") });
+    expect(other.calls.some((call) => call.url.includes("chat.postMessage"))).toBe(false);
+  });
+
+  it("pins the Linear team id, and refuses a team name that only contains the letters", async () => {
+    const flow = (name: string) => world((call) => {
+      const query = String((call.body as { query?: string } | undefined)?.query ?? "");
+      if (query.includes("teams(")) return { body: { data: { viewer: { id: "me" }, teams: { nodes: [{ id: "team-1", name }] } } } };
+      return { body: { data: {} } };
+    });
+    const linear = config().linear!;
+    const pinned = flow("beta test team");
+    expect((await runSmoke(config({ web: undefined, slack: undefined, linear: { ...linear, teamId: "team-2" } }), pinned.deps, { only: ["linear"] })).results[0]).toMatchObject({ reason: containing("not the team id in the config") });
+    const latest = flow("The latest team");
+    expect((await runSmoke(config({ web: undefined, slack: undefined }), latest.deps, { only: ["linear"] })).results[0]).toMatchObject({ reason: containing("does not say test") });
+    expect(latest.calls.some((call) => String((call.body as { query?: string }).query).includes("issueCreate"))).toBe(false);
+  });
+
+  it("does not let the config change the word or add a setting the smoke does not know", () => {
+    expect(guardProblems(config({ slack: { ...config().slack!, requireNameIncludes: "" } as never })).join("\n")).toContain("slack.requireNameIncludes is not a setting");
+    expect(guardProblems({ ...config(), somethingNew: true }).join("\n")).toContain("somethingNew is not a setting");
+    expect(guardProblems(config({ slack: { ...config().slack!, channel: "general" } })).join("\n")).toContain("slack.channel must be the channel's id");
+  });
+});
+
+describe("the prod lock", () => {
+  it("refuses a config of the wrong shape with sentences, never an exception", () => {
+    for (const bad of [null, [], "x", 3, {}, { environment: "beta" }, { ...config(), betaHosts: "beta-api.example.test" }, { ...config(), betaHosts: [1] }, { ...config(), web: "x" }]) {
+      expect(guardProblems(bad).length, JSON.stringify(bad)).toBeGreaterThan(0);
+    }
+    expect(guardProblems({ ...config(), prodHosts: undefined }).join("\n")).toContain("prodHosts must be a list with at least one host");
+    expect(guardProblems({ ...config(), prodHosts: [] }).join("\n")).toContain("prodHosts must be a list with at least one host");
+    expect(guardProblems({ ...config(), betaHosts: ["https://beta-api.example.test/x"] }).join("\n")).toContain("host names only");
+    expect(() => parseSmokeConfig("{")).toThrow("not readable JSON");
+  });
+
+  it("compares hosts without case, trailing dots, a user name or a plain-http scheme, for the vendors too", () => {
+    const web = (apiUrl: string, extra: Record<string, unknown> = {}) => ({ ...config({ web: { apiUrl, tokenEnv: "WEB_TOKEN", project: "p" } }), ...extra });
+    expect(guardProblems(web("https://PROD-api.example.test./"))).toEqual(expect.arrayContaining([containing("which is prod")]));
+    expect(guardProblems(web("https://beta-api.example.test.")).join("\n")).toBe("");
+    expect(guardProblems(web("https://beta-api.example.test./", { betaHosts: ["beta-api.example.test."], prodHosts: ["BETA-API.example.test"] })).join("\n")).toContain("is a prod host and is in betaHosts");
+    expect(guardProblems(web("https://user:pass@beta-api.example.test")).join("\n")).toContain("must not carry a user name");
+    expect(guardProblems(config({ slack: { ...config().slack!, apiUrl: "http://slack.com/api" } })).join("\n")).toContain("slack.apiUrl must be https");
+    expect(guardProblems(config({ linear: { ...config().linear!, apiUrl: "http://api.linear.app/graphql" } })).join("\n")).toContain("linear.apiUrl must be https");
+    expect(guardProblems(web("http://localhost:3000")).join("\n")).toContain("must be https");
+  });
+
+  it("refuses redirects on every request it makes", async () => {
+    const { deps, calls } = world((call) => {
+      if (call.url.includes("conversations.info")) return { body: { ok: true, channel: { id: "C0TESTCHAN1", name: "beta-test" } } };
+      if (call.url.includes("chat.postMessage")) return { body: { ok: true, ts: "100.000" } };
+      if (call.url.includes("conversations.replies")) return { body: { ok: true, messages: [{ user: "U0BOT00001", text: "Here is the answer.", ts: "101.000" }] } };
+      const query = String((call.body as { query?: string } | undefined)?.query ?? "");
+      if (query.includes("teams(")) return { body: { data: { viewer: { id: "me" }, teams: { nodes: [{ id: "team-1", name: "beta test" }] } } } };
+      if (query.includes("issueCreate")) return { body: { data: { issueCreate: { issue: { id: "i-1" } } } } };
+      if (query.includes("issue(id")) return { body: { data: { issue: { comments: { nodes: [{ body: "Rovara started a task.", botActor: { id: "a" } }] }, attachments: { nodes: [] } } } } };
+      if (call.method === "POST" && call.url.endsWith("/v1/dev/tasks")) return { status: 201, body: { task: { taskId: "t" } } };
+      return { body: { task: { statusView: { state: "needs_you" } } } };
+    });
+    const report = await runSmoke(config(), deps);
+    expect(report.ok).toBe(true);
+    expect(calls.length).toBeGreaterThan(8);
+    const redirects = new Set<string>();
+    const recording = { ...deps, fetch: (async (input: string | URL | Request, init?: RequestInit) => { redirects.add(String(init?.redirect)); return deps.fetch(input, init); }) as typeof fetch };
+    await runSmoke(config(), recording);
+    expect([...redirects]).toEqual(["error"]);
+  });
+});
+
+describe("token names", () => {
+  it("accepts only plain environment variable names and never shows a bad one", () => {
+    const secretLooking = ["xoxp", "1234", "secret value"].join("-");
+    const problems = guardProblems(config({ web: { apiUrl: "https://beta-api.example.test", tokenEnv: secretLooking, project: "p" } })).join("\n");
+    expect(problems).toContain("web.tokenEnv must be the NAME of an environment variable");
+    expect(problems).not.toContain("xoxp");
+    expect(guardProblems(config({ web: { apiUrl: "https://beta-api.example.test", tokenEnv: "lower_case", project: "p" } })).join("\n")).toContain("web.tokenEnv");
+    expect(guardProblems(config({ linear: { ...config().linear!, tokenEnv: "{{resolve:secretsmanager:x:SecretString:k}}" } })).join("\n")).not.toContain("secretsmanager:x");
+  });
+
+  it("refuses a secret reference anywhere in the config, without repeating it", () => {
+    const problems = guardProblems(config({ web: { apiUrl: "https://beta-api.example.test", tokenEnv: "WEB_TOKEN", project: "p", instructions: "use {{resolve:secretsmanager:abc:SecretString:k}}" } })).join("\n");
+    expect(problems).toContain("holds a secret reference");
+    expect(problems).not.toContain("abc:SecretString");
+  });
+
+  it("caps the waits", () => {
+    expect(guardProblems(config({ web: { apiUrl: "https://beta-api.example.test", tokenEnv: "WEB_TOKEN", project: "p", timeoutSeconds: 100_000 } })).join("\n")).toContain("web.timeoutSeconds must be a whole number from 1 to 1800");
+    expect(guardProblems(config({ slack: { ...config().slack!, timeoutSeconds: 301 } })).join("\n")).toContain("slack.timeoutSeconds");
+    expect(guardProblems(config({ linear: { ...config().linear!, slowSeconds: 0 } })).join("\n")).toContain("linear.slowSeconds");
+  });
+});
+
+describe("the promote check reads a bad result without an exception", () => {
+  const now = Date.parse("2026-12-07T12:30:00.000Z");
+  const check = (text: string) => verifySmokeResult(text, { deploySha: "abc1234", now });
+
+  it("lists problems for null, a list, an empty object and a report with no results list", () => {
+    for (const text of ["null", "[]", "{}", "3", '{"environment":"beta","results":"x"}', '{"results":[null],"finishedAt":"x"}', '{"results":[],"allowRefusal":"slack","finishedAt":"2026-12-07T12:00:00Z"}']) {
+      const problems = check(text);
+      expect(problems.length, text).toBeGreaterThan(0);
+      expect(problems.join(" "), text).toMatch(/smoke result/u);
+    }
+  });
+
+  it("takes only a whole positive number of minutes and a commit id", () => {
+    expect(() => parseSmokeArgs(["--smoke-verify", "r.json", "--deploy-sha", "abc1234", "--max-age-minutes", "1.5"])).toThrow("whole number of minutes");
+    for (const age of ["0", "-5", "abc", "Infinity", "NaN", ""]) expect(() => parseSmokeArgs(["--smoke-verify", "r.json", "--deploy-sha", "abc1234", "--max-age-minutes", age]), age).toThrow();
+    for (const sha of ["abc", "ABCDEF1", "zzzzzzz", "abc1234; rm", "a".repeat(41)]) expect(() => parseSmokeArgs(["--smoke-verify", "r.json", "--deploy-sha", sha]), sha).toThrow("--deploy-sha");
+    expect(parseSmokeArgs(["--smoke-verify", "r.json", "--deploy-sha", "a".repeat(40), "--max-age-minutes", "30"])).toMatchObject({ maxAgeMinutes: 30 });
+    expect(() => parseSmokeArgs(["--smoke", "--smoke-config", "c.json", "--deploy-sha", "xyz"])).toThrow("--deploy-sha");
+  });
+
+  it("prints which refusals the result counted as green", async () => {
+    expect(allowedRefusalsOf('{"allowRefusal":["slack","linear"]}')).toBe("slack, linear");
+    expect(allowedRefusalsOf('{"allowRefusal":[]}')).toBe("none");
+    expect(allowedRefusalsOf("nonsense")).toBe("unreadable");
+    const directory = mkdtempSync(join(tmpdir(), "smoke-allow-"));
+    const file = join(directory, "result.json");
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, environment: "beta", deploySha: "abc1234", finishedAt: "2026-12-07T11:55:00.000Z", allowRefusal: ["slack"], ok: true, results: ["web", "slack", "linear"].map((source) => ({ source, verdict: source === "slack" ? "refused" : "pass", reason: "x", seconds: 1, evidence: [] })) }));
+    const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const code = await smokeMain(["--smoke-verify", file, "--deploy-sha", "abc1234"], world(() => ({})).deps);
+    expect(write.mock.calls.join("")).toContain("(allowRefusal): slack");
+    expect(code).toBe(0);
   });
 });

@@ -21,15 +21,19 @@ import { pathToFileURL } from "node:url";
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 const SECRET_KEY = /token|secret|signature|signing|password|authorization|api[_-]?key|credential|verification|cookie/iu;
-const NAME_KEY = /^(?:name|real_name|display_name|displayName|username|user_name|login|first_name|last_name|full_name)$/u;
+const NAME_KEY = /^(?:name|real_name|display_name|displayName|username|user_name|login|first_name|last_name|full_name|team_domain|enterprise_name|enterprise_domain|urlKey|url_key|workspace_name|organizationName)$/u;
 const FREE_TEXT_KEY = /^(?:text|body|title|description|comment|message|prompt|bodyData|content)$/u;
-const TOKEN_TEXT = /\b(?:xox[abprs]-[A-Za-z0-9-]+|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|lin_(?:api|oauth|wh)_[A-Za-z0-9]+|sk-[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16})\b/gu;
+const TOKEN_TEXT = /\b(?:xox[abeoprs](?:\.xox[bp])?-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|lin_(?:api|oauth|wh)_[A-Za-z0-9]+|sk-[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*)\b|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/giu;
+/** A Linear issue identifier: the team's key and a number (ACME-12). The key names the customer's team; the number is kept. */
+const ISSUE_IDENTIFIER = /(?<![A-Za-z0-9_-])([A-Z][A-Z0-9]{1,9})-(\d{1,6})(?![A-Za-z0-9_])/gu;
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/giu;
 const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu;
 /** A Slack id: a leading letter for what it names, then capitals and at least one digit (so a word in capitals is not an id). */
 const SLACK_ID = /(?<![A-Za-z0-9_])([TUWCGDBAEFZ])(?=[A-Z0-9]{8,12}(?![A-Za-z0-9_]))(?=[A-Z0-9]*\d)([A-Z0-9]{8,12})/gu;
+const UUID_ONLY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"')]+/giu;
-const VENDOR_HOSTS = /(?:^|\.)(?:linear\.app|slack\.com|github\.com|githubusercontent\.com|openrouter\.ai|amazonaws\.com|anthropic\.com|openai\.com)$/iu;
+/** The vendors' apex domains: the one part of a link kept. Every label before it (a workspace, an organization) and every path segment is replaced. */
+const VENDOR_APEX = ["linear.app", "slack.com", "github.com", "githubusercontent.com", "openrouter.ai", "amazonaws.com", "anthropic.com", "openai.com"];
 
 export interface RedactionNotes { redacted: number; freeTextPaths: string[] }
 
@@ -51,21 +55,27 @@ function slackIdLike(prefix: string, rest: string): string {
   return `${prefix}${/\d/u.test(replaced) ? replaced : `${replaced.slice(0, -1)}7`}`;
 }
 
+/** A link with only the vendor's apex domain kept: subdomains, path segments and query values are pseudonyms of the same length (a UUID stays a UUID), so a workspace, an organization or an issue slug is never kept. */
 function urlOf(match: string, notes: RedactionNotes): string {
   let url: URL;
   try { url = new URL(match); } catch { return match; }
-  const host = VENDOR_HOSTS.test(url.hostname) ? url.hostname : `${pseudonym(url.hostname, "host", "abcdefghijklmnopqrstuvwxyz")}.example.test`;
-  if (host !== url.hostname) notes.redacted += 1;
-  const path = url.pathname.replace(UUID, (id) => uuidLike(id));
+  const host = url.hostname.toLowerCase().replace(/\.+$/u, "");
+  const apex = VENDOR_APEX.find((candidate) => host === candidate || host.endsWith(`.${candidate}`));
+  const labels = apex === undefined ? [] : host.slice(0, host.length - apex.length).split(".").filter((label) => label !== "");
+  const newHost = apex === undefined ? `${pseudonym(host, "host", "abcdefghijklmnopqrstuvwxyz")}.example.test` : [...labels.map((label) => pseudonym(label, "label", "abcdefghijklmnopqrstuvwxyz")), apex].join(".");
+  if (newHost !== host) notes.redacted += 1;
+  const path = url.pathname.split("/").map((segment) => (segment === "" ? segment : (UUID_ONLY.test(segment) ? uuidLike(segment) : pseudonym(segment, "segment", "abcdefghijklmnopqrstuvwxyz0123456789")))).join("/");
+  if (path !== url.pathname) notes.redacted += 1;
   const query = [...url.searchParams.keys()].length === 0 ? "" : `?${[...url.searchParams.keys()].map((key) => `${key}=redacted`).join("&")}`;
   if (query !== "") notes.redacted += 1;
-  return `${url.protocol}//${host}${path}${query}`;
+  return `${url.protocol}//${newHost}${path}${query}`;
 }
 
 /** Text with its tokens, addresses, ids and links replaced; what a person wrote is otherwise kept. */
 export function redactText(text: string, notes: RedactionNotes): string {
   return text
     .replace(TOKEN_TEXT, () => { notes.redacted += 1; return "[redacted-token]"; })
+    .replace(ISSUE_IDENTIFIER, (_whole, key: string, number: string) => { notes.redacted += 1; return `${pseudonym(key, "team-key", "ABCDEFGHJKLMNPQRSTUVWXYZ")}-${number}`; })
     .replace(EMAIL, (address) => { notes.redacted += 1; return `person-${digest(address.toLowerCase(), "email").toString("hex").slice(0, 6)}@example.test`; })
     .replace(URL_IN_TEXT, (link) => urlOf(link, notes))
     .replace(UUID, (id) => { notes.redacted += 1; return uuidLike(id); })
@@ -75,6 +85,7 @@ export function redactText(text: string, notes: RedactionNotes): string {
 /** A string member: a secret by its key is hidden, a name is pseudonymized, a person's words are kept with their ids and addresses replaced (and listed to be read). */
 function redactString(node: string, at: string, name: string, notes: RedactionNotes): string {
   if (SECRET_KEY.test(name)) { notes.redacted += 1; return "[redacted]"; }
+  if (/\.team\.key$/u.test(at) || name === "teamKey") { notes.redacted += 1; return pseudonym(node, "team-key", "ABCDEFGHJKLMNPQRSTUVWXYZ"); }
   if (NAME_KEY.test(name)) { notes.redacted += 1; return `person-${digest(node, "name").toString("hex").slice(0, 6)}`; }
   if (FREE_TEXT_KEY.test(name) && node.trim() !== "") notes.freeTextPaths.push(at);
   return redactText(node, notes);

@@ -11,10 +11,14 @@
 //
 // BETA ONLY, TEST ONLY. The config names the environment ("beta"), the hosts every call may go to (`betaHosts`: Rovara's API address; a host on the prod list, or one not in betaHosts, is refused before any
 // request) and the test project, Slack channel and Linear team. Before it posts to Slack it reads the channel's name, and before it creates a Linear issue it reads the team's name; neither is used unless
-// the name contains `requireNameIncludes` (default "test"). Nothing is read from or written to prod, a pilot project or a customer's workspace; no customer name is in this file or its config.
+// the name says "test" as a whole word (never "latest" or "contest"; the word is fixed here, not configurable) and the id matches the config's channel or team id. `prodHosts` is required (hosts it must never reach), every
+// request refuses redirects, and every URL must be https. Nothing is read from or written to prod, a pilot project or a customer's workspace; no customer name is in this file or its config.
 //
 // SECRETS: the config holds the NAMES of environment variables (`tokenEnv`), never a value. Run the command under `asm-exec` with those variables set to `{{resolve:secretsmanager:...}}` references so each secret resolves at
 // run time and never enters a session; this file never calls Secrets Manager and never prints a token (the report holds a source's verdict and the words the customer saw, nothing from a header).
+//
+// SLACK AND LINEAR TASKS ARE NOT CANCELLED by this run (it holds no task id for them and the chat and tracker APIs have no cancel for a Rovara task): close the test issue and the test thread's task by hand. Only the
+// web task is cancelled, and a failed cancel is printed as a warning.
 //
 // COST: each run starts one paid web task (a Quick task on the test project) and, with Slack and Linear, one more task each. The web task is cancelled when the verdict is in (`cancelAfter`, on by default; the
 // verdict does not depend on it). Review: Opus (it posts to Slack and Linear and starts paid tasks).
@@ -22,28 +26,11 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-export const SMOKE_SOURCES = ["web", "slack", "linear"] as const;
-export type SmokeSource = (typeof SMOKE_SOURCES)[number];
+import { SMOKE_SOURCES, VENDOR_HOSTS, guardProblems, nameSaysTest, parseSmokeConfig, type LinearSmokeConfig, type SlackSmokeConfig, type SmokeConfig, type SmokeSource, type WebSmokeConfig } from "./test-deploy-smoke-config.js";
+
+export { PROD_HOSTS, SMOKE_SOURCES, VENDOR_HOSTS, guardProblems, nameSaysTest, parseSmokeConfig } from "./test-deploy-smoke-config.js";
+export type { LinearSmokeConfig, SlackSmokeConfig, SmokeConfig, SmokeSource, WebSmokeConfig } from "./test-deploy-smoke-config.js";
 export type SmokeVerdict = "pass" | "refused" | "fail" | "skipped";
-
-export interface WebSmokeConfig { apiUrl: string; tokenEnv: string; project: string; instructions?: string; timeoutSeconds?: number; cancelAfter?: boolean }
-export interface SlackSmokeConfig { channel: string; botUserId: string; userTokenEnv: string; apiUrl?: string; message?: string; timeoutSeconds?: number; slowSeconds?: number; requireNameIncludes?: string }
-export interface LinearSmokeConfig { teamKey: string; delegateId: string; tokenEnv: string; apiUrl?: string; title?: string; description?: string; taskLinkHost?: string; timeoutSeconds?: number; slowSeconds?: number; requireNameIncludes?: string }
-export interface SmokeConfig {
-  environment: "beta";
-  /** Every host a request may go to besides the chat and tracker vendors' own API hosts. */
-  betaHosts: string[];
-  /** Hosts that are prod (or a customer's): refused even if listed in betaHosts (a second lock beside the allowlist). */
-  prodHosts?: string[];
-  web?: WebSmokeConfig;
-  slack?: SlackSmokeConfig;
-  linear?: LinearSmokeConfig;
-}
-
-/** No prod host is written in this public file. The protection is the allowlist: a request goes only to a host listed in `betaHosts` (or a chat or tracker vendor's own API host); `prodHosts` in the config lists hosts that are refused even if `betaHosts` names them. */
-export const PROD_HOSTS: readonly string[] = [];
-/** The vendors' API hosts the smoke may call (the chat and tracker services themselves; which workspace is decided by the token and the test channel or team). */
-export const VENDOR_HOSTS: Readonly<Record<"slack" | "linear", string>> = { slack: "slack.com", linear: "api.linear.app" };
 
 export interface SourceResult { source: SmokeSource; verdict: SmokeVerdict; /** One plain sentence: what the customer saw, or why there is no verdict. */ reason: string; seconds: number; slow?: true; evidence: string[] }
 export interface SmokeReport { schemaVersion: 1; environment: "beta"; runId: string; startedAt: string; finishedAt: string; deploySha?: string; allowRefusal: SmokeSource[]; results: SourceResult[]; ok: boolean }
@@ -57,42 +44,8 @@ export interface SmokeDeps {
   runId?: string;
 }
 
-// ---------- the beta-only guard ----------
-
-const hostOf = (url: string): string => {
-  try { return new URL(url).hostname.toLowerCase(); } catch { throw new Error(`"${url}" is not a web address`); }
-};
-
-/** The problems with where this config would send requests: empty when every host is a listed beta host and none is prod. */
-export function guardProblems(config: SmokeConfig): string[] {
-  const problems: string[] = [];
-  if (config.environment !== "beta") problems.push(`environment must be "beta" (it is "${String(config.environment)}"): the smoke never runs against anything else`);
-  if (!Array.isArray(config.betaHosts) || config.betaHosts.length === 0) problems.push("betaHosts is empty: list the host of the beta API address");
-  const prod = new Set([...PROD_HOSTS, ...(config.prodHosts ?? [])].map((host) => host.toLowerCase()));
-  const beta = new Set((config.betaHosts ?? []).map((host) => host.toLowerCase()));
-  for (const host of beta) if (prod.has(host)) problems.push(`${host} is a prod host and is in betaHosts`);
-  const check = (name: string, url: string | undefined, vendor: string | undefined): void => {
-    if (url === undefined) return;
-    let host: string;
-    try { host = hostOf(url); } catch (error) { problems.push(`${name}: ${error instanceof Error ? error.message : String(error)}`); return; }
-    if (prod.has(host)) problems.push(`${name} points at ${host}, which is prod`);
-    else if (vendor !== undefined && (host === vendor || host.endsWith(`.${vendor}`))) return;
-    else if (!beta.has(host)) problems.push(`${name} points at ${host}, which is not in betaHosts`);
-    if (url.startsWith("http://") && !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::|\/|$)/u.test(url)) problems.push(`${name} must be https`);
-  };
-  check("web.apiUrl", config.web?.apiUrl, undefined);
-  check("slack.apiUrl", config.slack?.apiUrl ?? `https://${VENDOR_HOSTS.slack}/api`, VENDOR_HOSTS.slack);
-  check("linear.apiUrl", config.linear?.apiUrl ?? `https://${VENDOR_HOSTS.linear}/graphql`, VENDOR_HOSTS.linear);
-  if (config.web === undefined && config.slack === undefined && config.linear === undefined) problems.push("the config names no source (web, slack, linear)");
-  return problems;
-}
-
-export function parseSmokeConfig(text: string): SmokeConfig {
-  const config = JSON.parse(text) as SmokeConfig;
-  const problems = guardProblems(config);
-  if (problems.length > 0) throw new Error(`the smoke config is refused:\n- ${problems.join("\n- ")}`);
-  return config;
-}
+/** Every request goes through here: a redirect is an error (a token must never follow a redirect to another host). */
+const send = (deps: SmokeDeps, url: string, init: RequestInit = {}): Promise<Response> => deps.fetch(url, { ...init, redirect: "error" });
 
 // ---------- what a customer saw, in words the verdicts read ----------
 
@@ -182,7 +135,7 @@ type StartBody = { task?: { taskId?: string }; error?: { message?: string } } | 
 const REFUSED_STARTS = new Set([400, 403, 404, 409]);
 
 async function cancelWebTask(base: string, taskId: string, headers: Record<string, string>, deps: SmokeDeps): Promise<number> {
-  return deps.fetch(`${base}/v1/dev/tasks/${taskId}/cancel`, { method: "POST", headers, body: JSON.stringify({ requestId: randomUUID() }) }).then((answer) => answer.status, () => 0);
+  return send(deps, `${base}/v1/dev/tasks/${taskId}/cancel`, { method: "POST", headers, body: JSON.stringify({ requestId: randomUUID() }) }).then((answer) => answer.status, () => 0);
 }
 
 /** Polls the task until a card, a pull request or a stop; a timeout is a fail naming the last state. */
@@ -192,7 +145,7 @@ async function waitForWebTask(config: WebSmokeConfig, base: string, taskId: stri
   let last = "unknown";
   while (deps.now() <= deadline) {
     await deps.sleep(5000);
-    const read = await deps.fetch(`${base}/v1/dev/tasks/${taskId}`, { headers });
+    const read = await send(deps, `${base}/v1/dev/tasks/${taskId}`, { headers });
     if (!read.ok) { evidence.push(`GET task -> ${read.status}`); continue; }
     const task = ((await json(read)) as { task?: WebRead } | undefined)?.task ?? {};
     const state = classifyWebTask(task);
@@ -209,14 +162,22 @@ export async function runWeb(config: WebSmokeConfig, runId: string, deps: SmokeD
   const headers = { authorization: `Bearer ${secretOf(deps, config.tokenEnv)}`, "content-type": "application/json" };
   const base = config.apiUrl.replace(/\/+$/u, "");
   const instructions = `[rovara-smoke ${runId}] ${config.instructions ?? "Add one line to the end of the README that says this is a smoke test."}`;
-  const start = await deps.fetch(`${base}/v1/dev/tasks`, { method: "POST", headers, body: JSON.stringify({ requestId: randomUUID(), project: config.project, instructions }) });
+  const start = await send(deps, `${base}/v1/dev/tasks`, { method: "POST", headers, body: JSON.stringify({ requestId: randomUUID(), project: config.project, instructions }) });
   const startBody = (await json(start)) as StartBody;
   const evidence = [`POST /v1/dev/tasks -> ${start.status}`];
   if (REFUSED_STARTS.has(start.status)) return { source: "web", verdict: "refused", reason: startBody?.error?.message ?? `the start was refused (HTTP ${start.status})`, seconds: seconds(), evidence };
   const taskId = startBody?.task?.taskId;
   if (!start.ok || taskId === undefined) return failure("web", `the task did not start (HTTP ${start.status})`, seconds(), evidence);
-  const result = await waitForWebTask(config, base, taskId, headers, deps, started, evidence);
-  if (config.cancelAfter !== false) result.evidence.push(`cancel -> ${await cancelWebTask(base, taskId, headers, deps)}`);
+  let result: SourceResult;
+  try {
+    result = await waitForWebTask(config, base, taskId, headers, deps, started, evidence);
+  } catch (error) {
+    result = failure("web", `the wait for the task broke: ${error instanceof Error ? error.message : String(error)}`, seconds(), evidence);
+  } finally {
+    // Whatever happened while waiting (a network error included), the task this run started must not keep running and spending.
+    if (config.cancelAfter !== false) evidence.push(`cancel -> ${await cancelWebTask(base, taskId, headers, deps)}`);
+    else evidence.push("cancel -> not asked (cancelAfter is off); the task is left running");
+  }
   return result;
 }
 
@@ -226,18 +187,18 @@ const errorWords = (value: unknown): string => (typeof value === "string" ? valu
 async function slackCall(deps: SmokeDeps, config: SlackSmokeConfig, token: string, method: string, params: Record<string, string>, post = false): Promise<Record<string, unknown>> {
   const base = (config.apiUrl ?? `https://${VENDOR_HOSTS.slack}/api`).replace(/\/+$/u, "");
   const response = post
-    ? await deps.fetch(`${base}/${method}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(params) })
-    : await deps.fetch(`${base}/${method}?${new URLSearchParams(params).toString()}`, { headers: { authorization: `Bearer ${token}` } });
+    ? await send(deps, `${base}/${method}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(params) })
+    : await send(deps, `${base}/${method}?${new URLSearchParams(params).toString()}`, { headers: { authorization: `Bearer ${token}` } });
   return ((await json(response)) as Record<string, unknown> | undefined) ?? { ok: false, error: `HTTP ${response.status}` };
 }
 
 /** Reads the channel's name and refuses (a fail, nothing posted) unless it says test. Returns the problem, or undefined when the channel may be used. */
 async function slackChannelProblem(config: SlackSmokeConfig, token: string, deps: SmokeDeps): Promise<string | undefined> {
-  const needle = (config.requireNameIncludes ?? "test").toLowerCase();
   const info = await slackCall(deps, config, token, "conversations.info", { channel: config.channel });
   if (info["ok"] !== true) return `could not read the test channel (${errorWords(info["error"])})`;
-  const name = String((info["channel"] as { name?: string } | undefined)?.name ?? "");
-  return name.toLowerCase().includes(needle) ? undefined : `the channel's name does not contain "${needle}", so it is not used as a test channel`;
+  const channel = info["channel"] as { id?: string; name?: string } | undefined;
+  if (channel?.id !== config.channel) return "the channel Slack returned is not the channel id in the config, so it is not used";
+  return nameSaysTest(channel.name ?? "") ? undefined : "the channel's name does not say test (as a whole word), so it is not used as a test channel";
 }
 
 export async function runSlack(config: SlackSmokeConfig, runId: string, deps: SmokeDeps): Promise<SourceResult> {
@@ -275,7 +236,7 @@ function answered(source: SmokeSource, state: { kind: "pass" | "refused"; words:
 }
 
 async function linearCall(deps: SmokeDeps, config: LinearSmokeConfig, token: string, query: string, variables: Record<string, unknown>): Promise<{ data?: Record<string, unknown>; errors?: unknown[] }> {
-  const response = await deps.fetch(config.apiUrl ?? `https://${VENDOR_HOSTS.linear}/graphql`, { method: "POST", headers: { authorization: token, "content-type": "application/json" }, body: JSON.stringify({ query, variables }) });
+  const response = await send(deps, config.apiUrl ?? `https://${VENDOR_HOSTS.linear}/graphql`, { method: "POST", headers: { authorization: token, "content-type": "application/json" }, body: JSON.stringify({ query, variables }) });
   return ((await json(response)) as { data?: Record<string, unknown>; errors?: unknown[] } | undefined) ?? { errors: [`HTTP ${response.status}`] };
 }
 
@@ -283,13 +244,13 @@ interface LinearTeam { teamId: string; viewerId: string }
 
 /** Reads the team and refuses unless its name says test. */
 async function linearTeam(config: LinearSmokeConfig, token: string, deps: SmokeDeps): Promise<LinearTeam | string> {
-  const needle = (config.requireNameIncludes ?? "test").toLowerCase();
   const team = await linearCall(deps, config, token, "query($key: String!) { viewer { id } teams(filter: { key: { eq: $key } }) { nodes { id name } } }", { key: config.teamKey });
   const nodes = ((team.data?.["teams"] as { nodes?: Array<{ id: string; name: string }> } | undefined)?.nodes) ?? [];
   const viewerId = (team.data?.["viewer"] as { id?: string } | undefined)?.id;
   const only = nodes[0];
   if (team.errors !== undefined || nodes.length !== 1 || only === undefined || viewerId === undefined) return "could not read the test team";
-  return only.name.toLowerCase().includes(needle) ? { teamId: only.id, viewerId } : `the team's name does not contain "${needle}", so it is not used as a test team`;
+  if (config.teamId !== undefined && config.teamId !== only.id) return "the team found by its key is not the team id in the config, so it is not used";
+  return nameSaysTest(only.name) ? { teamId: only.id, viewerId } : "the team's name does not say test (as a whole word), so it is not used as a test team";
 }
 
 type LinearComment = { body?: string; user?: { id?: string }; botActor?: { id?: string } | null };
@@ -346,9 +307,10 @@ export async function runSmoke(config: SmokeConfig, deps: SmokeDeps, options: { 
   if (problems.length > 0) throw new Error(`the smoke config is refused:\n- ${problems.join("\n- ")}`);
   const runId = deps.runId ?? randomUUID().slice(0, 8);
   const startedAt = new Date(deps.now()).toISOString();
-  const sources = (options.only ?? SMOKE_SOURCES).filter((source) => config[source] !== undefined);
+  const wanted = [...new Set(options.only ?? SMOKE_SOURCES)];
+  const sources = wanted.filter((source) => config[source] !== undefined);
   const results: SourceResult[] = [];
-  for (const source of options.only ?? SMOKE_SOURCES) {
+  for (const source of wanted) {
     if (!sources.includes(source)) { results.push({ source, verdict: "skipped", reason: `the config has no ${source} section`, seconds: 0, evidence: [] }); continue; }
     const began = deps.now();
     try {
@@ -364,10 +326,23 @@ export async function runSmoke(config: SmokeConfig, deps: SmokeDeps, options: { 
   };
 }
 
-/** One line per source for a person, then the verdict line. */
+/** Spend a person must see: a web task that is still running because its cancel did not go through, and the Slack and Linear tasks this run never cancels. */
+function spendWarnings(report: SmokeReport): string[] {
+  const warnings: string[] = [];
+  for (const result of report.results) {
+    const cancel = result.evidence.find((line) => line.startsWith("cancel -> "));
+    if (result.source === "web" && cancel !== undefined && !/^cancel -> 2\d\d$/u.test(cancel)) warnings.push(`WARNING the web task may still be running and spending (${cancel}): cancel it in the beta web app`);
+  }
+  const started = report.results.filter((result) => (result.source === "slack" || result.source === "linear") && result.verdict !== "skipped" && result.evidence.length > 0).map((result) => result.source);
+  if (started.length > 0) warnings.push(`NOTE the ${started.join(" and ")} task${started.length > 1 ? "s" : ""} this run started ${started.length > 1 ? "are" : "is"} not cancelled by the smoke: close the test thread's task and the test issue by hand`);
+  return warnings;
+}
+
+/** One line per source for a person, the spend warnings, then the verdict line. */
 export function formatSmoke(report: SmokeReport): string {
   const lines = report.results.map((result) => `${result.verdict.toUpperCase().padEnd(7)} ${result.source.padEnd(6)} ${String(result.seconds).padStart(4)} s${result.slow === true ? " SLOW" : ""}  ${result.reason}`);
-  return `${lines.join("\n")}\nbeta smoke ${report.runId}: ${report.ok ? "GREEN, the promote may go on" : "RED, do not promote"}${report.deploySha === undefined ? "" : ` (deploy ${report.deploySha})`}`;
+  const verdict = `beta smoke ${report.runId}: ${report.ok ? "GREEN, the promote may go on" : "RED, do not promote"}${report.deploySha === undefined ? "" : ` (deploy ${report.deploySha})`}`;
+  return [...lines, ...spendWarnings(report), verdict].join("\n");
 }
 
 function ageProblem(finishedAt: string, now: number, maxAgeMinutes: number): string | undefined {
@@ -384,16 +359,40 @@ function sourceProblem(report: SmokeReport, source: SmokeSource): string | undef
   return resultIsGreen(result, report.allowRefusal ?? []) ? undefined : `${source} is ${result.verdict}: ${result.reason}`;
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** What a result file must look like before it is read as a report: an object with a results list of objects, and sources named from the known three. */
+function shapeProblems(report: unknown): string[] {
+  if (!isObject(report)) return ["the smoke result is not readable (it is not one object)"];
+  const problems: string[] = [];
+  if (!Array.isArray(report["results"]) || !report["results"].every((result) => isObject(result) && typeof result["source"] === "string" && typeof result["verdict"] === "string")) problems.push("the smoke result has no readable results list");
+  const allowed = report["allowRefusal"];
+  if (allowed !== undefined && !(Array.isArray(allowed) && allowed.every((source) => (SMOKE_SOURCES as readonly unknown[]).includes(source)))) problems.push("the smoke result's allowRefusal is not a list of sources");
+  if (typeof report["finishedAt"] !== "string") problems.push("the smoke result has no finish time");
+  return problems;
+}
+
+/** The refusals a result file says it allowed, for the verify output: a refusal counted as green is the approver's to know about. */
+export function allowedRefusalsOf(text: string): string {
+  try {
+    const allowed = (JSON.parse(text) as { allowRefusal?: unknown }).allowRefusal;
+    return Array.isArray(allowed) && allowed.length > 0 ? allowed.map(String).join(", ") : "none";
+  } catch { return "unreadable"; }
+}
+
 /**
  * The promote check: reads a result file and says whether it lets the prod promote go. It is green only for a beta run of THIS deploy (the sha matches), recent, with every required source present and green.
- * It calls nothing and needs no secret, so the approver (or the promote script) can run it anywhere.
+ * It calls nothing and needs no secret, so the approver (or the promote script) can run it anywhere. A file that is not a report (null, a list, `{}`) gives problems, never an exception.
  */
 export function verifySmokeResult(text: string, input: { deploySha: string; now: number; maxAgeMinutes?: number; sources?: readonly SmokeSource[] }): string[] {
-  let report: SmokeReport;
-  try { report = JSON.parse(text) as SmokeReport; } catch { return ["the smoke result is not readable"]; }
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return ["the smoke result is not readable"]; }
+  const shape = shapeProblems(parsed);
+  if (shape.length > 0) return shape;
+  const report = parsed as SmokeReport;
   const problems = [
     report.environment === "beta" ? undefined : `the result is for "${String(report.environment)}", not beta`,
-    report.deploySha === input.deploySha ? undefined : `the result is for deploy ${report.deploySha ?? "(none named)"}, not ${input.deploySha}`,
+    report.deploySha === input.deploySha ? undefined : `the result is for deploy ${String(report.deploySha ?? "(none named)")}, not ${input.deploySha}`,
     ageProblem(report.finishedAt, input.now, input.maxAgeMinutes ?? 240),
     ...(input.sources ?? SMOKE_SOURCES).map((source) => sourceProblem(report, source)),
     report.ok === true ? undefined : "the run was not green",
@@ -414,6 +413,7 @@ function sourcesOf(value: string | undefined, option: string): SmokeSource[] | u
   const names = value.split(",").map((name) => name.trim()).filter((name) => name !== "");
   const unknown = names.filter((name) => !(SMOKE_SOURCES as readonly string[]).includes(name));
   if (unknown.length > 0 || names.length === 0) throw new Error(`${option} takes some of ${SMOKE_SOURCES.join(", ")}`);
+  if (new Set(names).size !== names.length) throw new Error(`${option} names a source twice`);
   return names as SmokeSource[];
 }
 
@@ -440,8 +440,19 @@ function checkSmokeMode(values: Map<string, string>): boolean {
   return verify;
 }
 
+const DEPLOY_SHA = /^[0-9a-f]{7,40}$/u;
+const MAX_AGE = /^[1-9][0-9]{0,5}$/u;
+
+function checkSmokeValues(values: Map<string, string>): void {
+  const sha = values.get("--deploy-sha");
+  if (sha !== undefined && !DEPLOY_SHA.test(sha)) throw new Error("--deploy-sha must be 7 to 40 lowercase hex characters (a commit id)");
+  const age = values.get("--max-age-minutes");
+  if (age !== undefined && !MAX_AGE.test(age)) throw new Error("--max-age-minutes must be a whole number of minutes, 1 or more");
+}
+
 export function parseSmokeArgs(argv: readonly string[]): SmokeArgs {
   const values = smokeOptionValues(argv);
+  checkSmokeValues(values);
   const verify = checkSmokeMode(values);
   const only = sourcesOf(values.get("--smoke-only"), "--smoke-only");
   const age = values.get("--max-age-minutes");
@@ -457,8 +468,10 @@ export function parseSmokeArgs(argv: readonly string[]): SmokeArgs {
 export async function smokeMain(argv: readonly string[], deps: SmokeDeps = { fetch, env: process.env, now: Date.now, sleep: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)) }): Promise<number> {
   const args = parseSmokeArgs(argv);
   if (args.verify) {
-    const problems = verifySmokeResult(readFileSync(args.verifyPath!, "utf8"), { deploySha: args.deploySha!, now: deps.now(), ...(args.maxAgeMinutes === undefined ? {} : { maxAgeMinutes: args.maxAgeMinutes }), ...(args.only === undefined ? {} : { sources: args.only }) });
+    const text = readFileSync(args.verifyPath!, "utf8");
+    const problems = verifySmokeResult(text, { deploySha: args.deploySha!, now: deps.now(), ...(args.maxAgeMinutes === undefined ? {} : { maxAgeMinutes: args.maxAgeMinutes }), ...(args.only === undefined ? {} : { sources: args.only }) });
     process.stdout.write(problems.length === 0 ? "the beta smoke lets the promote go on\n" : `the beta smoke does NOT let the promote go on:\n- ${problems.join("\n- ")}\n`);
+    process.stdout.write(`refusals counted as green in this result (allowRefusal): ${allowedRefusalsOf(text)}\n`);
     return problems.length === 0 ? 0 : 1;
   }
   const config = parseSmokeConfig(readFileSync(args.configPath!, "utf8"));
