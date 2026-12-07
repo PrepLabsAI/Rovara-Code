@@ -9,6 +9,7 @@ import { ROVARA_NEVER_COMMIT_EXCLUDE, agentXError } from "@agentx/contracts";
 import { unstageRovaraWorkingFiles } from "./never-commit-guard.js";
 import { candidateWriteStep, commitLock, kindIn, lockIn, openDirectory, readFileIn, releaseLock, workTreeByDescriptor, type DirectoryLock, type HeldDirectory } from "./candidate-fs.js";
 import { makeWorkerScratch } from "./worker-scratch.js";
+import { dropInstallOnlyEntries } from "./install-baseline.js";
 import { assertNoEmbeddedRepositories, assertNoLfsFiles, isolatedGitEnvironment } from "./git.js";
 
 const execFile = promisify(execFileCallback);
@@ -387,6 +388,8 @@ export async function snapshotTree(git: IsolatedGit, commit: string, base?: stri
     await unstageRovaraWorkingFiles((args) => git.text(args, { index: "temporary", maxBuffer: 1024 * 1024 }), base);
     await dropCommittedReports(git, commit, base);
   }
+  // What the preparation's install and setup steps left in the files, and the task has not touched since, is not the task's change (install-baseline.ts): it goes back to what the base (else this commit) holds.
+  await dropInstallOnlyEntries(git, base ?? commit);
   return (await git.text(["write-tree"])).trim();
 }
 

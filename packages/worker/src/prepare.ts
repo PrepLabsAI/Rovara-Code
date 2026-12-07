@@ -61,6 +61,7 @@ import type {
 import { openRegistrySession, removeLeftoverRegistryConfigs, type RegistrySession } from "./registry-config.js";
 import { RegistryTokenLeakError, wipeWorkspaceForTaint } from "./registry-guard.js";
 import { pruneHomeCache } from "./home-cache-prune.js";
+import { recordInstallBaseline } from "./install-baseline-record.js";
 import type { RegistryCredentialProvider } from "./registry-credentials.js";
 import { savedEnvMaterializer, type SavedEnvUseOptions } from "./saved-env/use.js";
 import { runPrivateInstallStep, splitRegistries, type PrivateInstallEntry, type PrivateInstallOptions } from "./private-install.js";
@@ -644,6 +645,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     // process of the repository's can swap a folder on the link's path between the check and the removal. A devcontainer outlives the preparation, so with one the link is refused as before.
     if (budget !== undefined && target === undefined) await removeEscapingLinks(canonicalRoot, options);
     else await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
+    // Everything the install, the setup steps and the readiness commands left in the files is Rovara's own, not the task's change: record it now, so a snapshot of the task's change leaves it out (install-baseline.ts).
+    await recordInstallBaseline(canonicalRoot, project.repositories.map((repository) => repository.path), options.onDiagnostic ?? logPreparationDiagnostic);
     if (budget !== undefined) {
       // After the saved environment was used, a failure may be the image's: the preparation is reported to start over fresh (`prepareWorkspace`), and only that fresh run's outcome is recorded.
       if (savedEnv?.used() === true && (setupFailure !== undefined || readiness?.ready === false)) throw new Error(setupFailure?.summary ?? "a readiness check failed on the saved environment");

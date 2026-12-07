@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import type { PreparationManifest } from "./prepare.js";
 import { redactCredentials } from "./events.js";
 import { runIsolatedGit } from "./isolated-repository.js";
+import { installOnlyPathsOf, withoutInstallOnlyLines } from "./install-baseline-record.js";
 
 const MAX_GIT_OUTPUT_BYTES = 67_108_864;
 // The control plane accepts artifacts up to 5 MB. Leave room for the
@@ -39,8 +40,11 @@ export async function publishWorkspaceDiff(rootPath: string, sink: ArtifactSink)
     // Every Git call here runs in a throwaway repository that never reads the workspace repository's config (isolated-repository.ts).
     const head = await gitHead(directory);
     const base = await startingCommit(directory, repository.resolvedCommit);
-    const stdout = await runIsolatedGit(directory, ["diff", ...SAFE_DIFF_OPTIONS, "--binary", base ?? "HEAD", "--"], { timeout: 60_000, maxBuffer: MAX_GIT_OUTPUT_BYTES });
-    const status = await runIsolatedGit(directory, ["status", "--short", "--untracked-files=all", "--ignore-submodules=dirty"], { timeout: 30_000, maxBuffer: MAX_GIT_OUTPUT_BYTES });
+    // What the preparation's install left in the files (a lockfile it created or rewrote) and the task has not touched since is not the task's change: it is in neither the diff nor the status (install-baseline.ts).
+    const installOnly = await installOnlyPathsOf(directory);
+    const left = installOnly.length === 0 ? [] : [".", ...installOnly.map((path) => `:(top,exclude,literal)${path}`)];
+    const stdout = await runIsolatedGit(directory, ["diff", ...SAFE_DIFF_OPTIONS, "--binary", base ?? "HEAD", "--", ...left], { timeout: 60_000, maxBuffer: MAX_GIT_OUTPUT_BYTES });
+    const status = withoutInstallOnlyLines(await runIsolatedGit(directory, ["status", "--short", "--untracked-files=all", "--ignore-submodules=dirty"], { timeout: 30_000, maxBuffer: MAX_GIT_OUTPUT_BYTES }), installOnly);
     // The same rule as publication: a HEAD that is not the recorded commit is a change.
     if (status.trim() !== "" || head !== repository.resolvedCommit) changed = true;
     // Never silent: a diff that cannot show committed changes says so, before the sections diffStat reads.

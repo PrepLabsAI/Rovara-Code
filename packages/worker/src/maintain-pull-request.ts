@@ -21,6 +21,7 @@ import type { PullRequestUpdateSink } from "./callback-client.js";
 import { runCodeBuildGates, type CodeBuildSink } from "./codebuild.js";
 import type { RepositoryCredentialProvider } from "./repository-credentials.js";
 import { CANDIDATE_EXCLUDE_PYTHON_USER_SITE_PATHSPEC } from "./isolated-git.js";
+import { statusWithoutInstallOnly } from "./install-baseline-record.js";
 import { fetchContainedCredential, runReadinessChecks, temporaryIndexTree, type OtherOperationWait } from "./publish.js";
 import type { TaskShellSelection } from "./task-sandbox.js";
 import { storedCommandOutput } from "./command-failure.js";
@@ -349,7 +350,7 @@ export async function maintainPullRequest(options: {
     if (!(await isAncestor(repositoryPath, remoteHead, currentHead))) {
       throw agentXError("STALE_FENCE", "workspace history is not a fast-forward of the pull request head");
     }
-    const status = await git(repositoryPath, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]);
+    const status = await statusWithoutInstallOnly(repositoryPath, await git(repositoryPath, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]));
     if (currentHead === remoteHead && !status.trim() && mergeBase === undefined) {
       throw agentXError("CONFIG_INVALID", "repository has no new changes to append");
     }
@@ -445,7 +446,7 @@ export async function maintainPullRequest(options: {
     });
   }
 
-  const status = await git(repositoryPath, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]);
+  const status = await statusWithoutInstallOnly(repositoryPath, await git(repositoryPath, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]));
   if (status.trim() && invocation.payload.workflowSync === undefined) throw agentXError("CONFIG_INVALID", "sync requires a clean repository");
   // A workflow task's merge starts only while the task waits for the merge, when nothing of Rovara's is in flight: whatever an abandoned conflict round left (markers, half a resolution, files) goes, so the
   // merge starts from the recorded head and is not refused for it every time.

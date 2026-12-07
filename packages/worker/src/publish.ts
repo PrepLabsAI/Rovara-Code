@@ -21,6 +21,7 @@ import {
 import { AGENTX_GIT_EMAIL, AGENTX_GIT_NAME } from "./git.js";
 import { assertCredentialFreeRemote, pushCommitFromIsolatedRepository, type CredentialedGitRunner } from "./git-auth.js";
 import { CANDIDATE_EXCLUDE_PYTHON_USER_SITE_PATHSPEC, candidateLayout, snapshotTree, withIsolatedGit } from "./isolated-git.js";
+import { installOnlyPathsOf, statusWithoutInstallOnly } from "./install-baseline-record.js";
 import { assertNoRovaraWorkingFiles, unstageRovaraWorkingFiles } from "./never-commit-guard.js";
 import { assertWorkspaceIsPlain, runIsolatedGit, withIsolatedRepository } from "./isolated-repository.js";
 import { stopWorkspaceProcesses } from "./workspace-processes.js";
@@ -188,7 +189,8 @@ export async function publishWorkspace(
 
   const currentBranch = await git(["branch", "--show-current"]);
   const currentCommit = (await git(["rev-parse", "HEAD"])).trim();
-  const status = await git(["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]);
+  // The files the preparation's install left (a lockfile it created) are not the task's change: they neither make a publication of unchanged code look changed nor stop a checked one (install-baseline.ts).
+  const status = await statusWithoutInstallOnly(repositoryPath, await git(["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"]));
   const retryingCommittedPublication =
     currentBranch.trim() === invocation.payload.headBranch && status.trim().length === 0;
   const hasCommittedChanges = currentCommit !== manifestRepository.resolvedCommit;
@@ -509,6 +511,9 @@ async function prepareCleanPublicationCommit(input: {
   await input.git(["add", "--all", "--", ".", CANDIDATE_EXCLUDE_PYTHON_USER_SITE_PATHSPEC, ...ROVARA_NEVER_COMMIT_EXCLUDE]);
   // A working file the task force-added is in the index already (an exclude keeps `add` from staging new changes; it does not remove an entry): take it out, so the pull request holds none (TE-B9).
   await unstageRovaraWorkingFiles(input.git, input.preparationCommit);
+  // What the preparation's install left and the task has not touched goes back to what the task started from (install-baseline.ts).
+  const installOnly = await installOnlyPathsOf(input.git.directory);
+  for (let at = 0; at < installOnly.length; at += 200) await input.git(["reset", "--quiet", input.preparationCommit, "--", ...installOnly.slice(at, at + 200).map((path) => `:(top,literal)${path}`)]);
   const workspaceTree = (await input.git(["write-tree"])).trim();
   const workspaceCommit = (await input.git([
     "-c",
