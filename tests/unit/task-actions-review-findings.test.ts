@@ -16,8 +16,9 @@ import { acceptedByOf, findingAcceptItem } from "../../packages/broker/src/core/
 import { ownerNoteItem, readOwnerFindingNotes } from "../../packages/broker/src/core/task-flow/owner-note.js";
 import { LESSONS_TELL_LIMIT_MS } from "../../packages/broker/src/core/task-flow/lessons-tell.js";
 import { createTaskActions } from "../../packages/broker/src/core/task-flow/task-actions.js";
-import type { TaskActionsOptions } from "../../packages/broker/src/core/task-flow/owner-round.js";
+import { FINDINGS_ACCEPT_PEOPLE_ONLY, type TaskActionsOptions } from "../../packages/broker/src/core/task-flow/owner-round.js";
 import { SECURITY_ACCEPT_ON_THE_PAGE } from "../../packages/broker/src/core/task-flow/security-accept.js";
+import { COMPANY } from "../support/task-flow-harness.js";
 import { createAllowAllAdmission } from "../../packages/broker/src/ports/policy-defaults.js";
 import {
   NOW, OWNER_KEY, PARSER, REQUEST_A, REQUEST_B, TASK_ID, TOKEN, accessWithoutOwners, blockedReview, code, codingOperations, dispatchRows, operationsOf, parserId, promptOf, report, seed, stateOf, taskOf, tokenId,
@@ -51,7 +52,8 @@ describe("review findings", () => {
     await expect(pageActions(guest.h.deps).resolveFindings(guest.h.guest, TASK_ID, acceptAll())).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     expect(await stateOf(guest.h)).toEqual(before);
     const viewer = await seed({ workflow: both(), access: accessWithoutOwners() });
-    await expect(pageActions(viewer.h.deps).resolveFindings(viewer.h.guest, TASK_ID, acceptAll())).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    // Someone who may read the task but is not its owner or a People co-owner is told why (G1206-256), and nothing is written.
+    await expect(pageActions(viewer.h.deps).resolveFindings(viewer.h.guest, TASK_ID, acceptAll())).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining(FINDINGS_ACCEPT_PEOPLE_ONLY) as string, detail: { writes: "none" } });
     expect((await taskOf(viewer.h)).workflow!.acceptedFindings).toBeUndefined();
     const token = await seed({ workflow: both() });
     await expect(pageActions(token.h.deps).resolveFindings({ ...token.h.owner, scriptToken: { tokenId: "t", name: "CI", permissions: ["read", "start"], projects: ["payments"] } }, TASK_ID, acceptAll())).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
@@ -289,5 +291,54 @@ describe("the lessons hook after a findings fix", () => {
     const racing = pageActions(race.h.deps);
     await Promise.all([racing.resolveFindings(race.caller, TASK_ID, mixed()), racing.resolveFindings(race.caller, TASK_ID, mixed())]);
     expect(raceCalls).toEqual([TASK_ID]);
+  });
+});
+
+describe("who may accept a review block's findings (owner decision G1206-256: only the people on the task)", () => {
+  // A hosted-like rule: the person the task runs for is its owner, "cora" is a co-owner on its People list (read live, with the owners' authority), "cora", "pat" and "olga" may see it (`canAct`); "pat" administers the
+  // task's project and "olga" owns the company, and neither is on People.
+  const CO_OWNER = "c".repeat(64);
+  const hostedAccess = (): TaskFlowDeps["access"] => ({
+    ...createOwnerTaskAccess(),
+    canAct: async (principal, task) => principal.personId === task.developerId || ["cora", "pat", "olga"].includes(principal.personId),
+    ownerActing: async (principal, task) => principal.personId === task.developerId ? { actorId: task.ownerKey }
+      : principal.personId === "cora" ? { actorId: CO_OWNER, authority: { actorId: CO_OWNER, ownerIds: [task.ownerKey, CO_OWNER] } } : undefined,
+    projectAdministers: async (principal, project) => project === "payments" && principal.personId === "pat",
+  });
+  const person = (personId: string, role: "owner" | "admin" | "member"): TaskCaller => ({ principal: { companyId: COMPANY, personId, displayName: personId, roles: [role], provider: "test-idp" }, origin: "app" });
+  const row = (h: Awaited<ReturnType<typeof seed>>["h"]) => h.store.get({ pk: `DEVTASK#${TASK_ID}`, sk: `FINDING_ACCEPT#${REQUEST_A}` });
+
+  it.each([["an org owner not on People", person("olga", "owner")], ["a project admin not on People", person("pat", "member")]] as const)(
+    "%s is refused in fixed words (accept, fix and the token route alike), and nothing is written", async (_name, caller) => {
+      const { h } = await seed({ workflow: both(), access: hostedAccess() });
+      const before = await stateOf(h);
+      const refused = { code: "FORBIDDEN", message: expect.stringContaining(FINDINGS_ACCEPT_PEOPLE_ONLY) as string, detail: { writes: "none" } };
+      await expect(pageActions(h.deps).resolveFindings(caller, TASK_ID, acceptAll())).rejects.toMatchObject(refused);
+      await expect(pageActions(h.deps).resolveFindings(caller, TASK_ID, mixed())).rejects.toMatchObject(refused);
+      await expect(createTaskActions(h.deps).resolveFindings(caller, TASK_ID, acceptAll(), "api-token")).rejects.toMatchObject(refused);
+      expect(await stateOf(h)).toEqual(before);
+      expect(await row(h)).toBeUndefined();
+      expect(h.audit).toHaveLength(0);
+    });
+
+  it("a co-owner on the task's People list may accept, recorded under their own actor id as an owner", async () => {
+    const { h } = await seed({ workflow: both(), access: hostedAccess() });
+    await pageActions(h.deps).resolveFindings(person("cora", "member"), TASK_ID, acceptAll());
+    const workflow = (await taskOf(h)).workflow!;
+    expect(workflow).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+    expect(workflow.decisions.at(-1)).toMatchObject({ source: "FINDINGS", actorRole: "TASK_OWNER", actorId: CO_OWNER });
+    expect(await row(h)).toMatchObject({ personId: "cora", method: "page", fingerprints: [parserId, tokenId] });
+    expect(h.audit[0]).toMatchObject({ action: "task.findings_resolved", actor: { id: "cora" } });
+  });
+
+  it("the task owner may accept; anyone who may not read the task, and a script token, still read 'no such task'", async () => {
+    const { h, caller } = await seed({ workflow: both(), access: hostedAccess() });
+    const strangers: TaskCaller[] = [person("mia", "member"), { ...caller, scriptToken: { tokenId: "t", name: "CI", permissions: ["read", "start"], projects: ["payments"] } }];
+    for (const stranger of strangers) {
+      await expect(pageActions(h.deps).resolveFindings(stranger, TASK_ID, acceptAll())).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    }
+    await pageActions(h.deps).resolveFindings(caller, TASK_ID, acceptAll());
+    expect(await row(h)).toMatchObject({ personId: caller.principal.personId });
+    expect((await taskOf(h)).workflow!.decisions.at(-1)).toMatchObject({ source: "FINDINGS", actorRole: "TASK_OWNER", actorId: OWNER_KEY });
   });
 });

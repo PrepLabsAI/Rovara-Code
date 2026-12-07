@@ -520,8 +520,8 @@ function cleanText(text: string): string {
 
 /**
  * A person answered the question card. Every question needs one answer (an option of that question, words, or both), the answers are cleaned (credentials redacted, control characters made
- * spaces) and kept with who gave them and from which surface, and the planner runs again to resolve the findings (PLAN/READY). `by` is the person the broker authenticated and allowed (the task's owner, or a project
- * administrator for a high-risk question, by the Ask's rule `askMayAnswer`); nothing from the answer's own words says who they are.
+ * spaces) and kept with who gave them and from which surface, and the planner runs again to resolve the findings (PLAN/READY). `by` is the person the broker authenticated and allowed (the task's owner or a People
+ * co-owner, by the Ask's rule `askMayAnswer`; owner decision G1206-256); nothing from the answer's own words says who they are.
  */
 export function answerDesignQuestions(
   currentInput: unknown,

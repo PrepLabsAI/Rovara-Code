@@ -31,6 +31,7 @@ import { approvedCodingPlan, reviewPlanOf } from "./plan-input.js";
 import { reviewContextField, reviewContextFor } from "./review-context.js";
 import { securityStartFor } from "./security-review-tier.js";
 import { mutationDispatchPart } from "./mutation-check.js";
+import { detectedChecksPart } from "./detected-checks.js";
 import { fakesFor } from "../plan/plan-setup.js";
 import {
   AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands,
@@ -257,9 +258,12 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   const baselineSource = await requestImplementationBaseline(deps, task);
   // "Test the tests" (mutation on the changed lines): its payload, or nothing; a worker without the feature is sent it without (mutation-check.ts).
   const mutation = await mutationDispatchPart(deps, task, workflow, readiness);
+  // No check is selected and the plan did not say none applies: the test commands Rovara detected stand in when the builder's own cannot be replayed (detected-checks.ts).
+  const detectedChecks = await detectedChecksPart(deps, task, workflow, readiness);
   const payload = jsonOf({
     ...(baselineSource ? { workflowE2EBaselineSource: true } : {}),
     ...(readiness === undefined ? {} : { readiness }),
+    ...detectedChecks,
     ...mutation.payload,
     ...(generalFakes === undefined ? {} : { generalFakes }),
     ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }),
