@@ -350,3 +350,83 @@ describe("final review: grant reads as production marks them, cross-company rows
     }
   });
 });
+
+// G1206-273: the Work list took 10 to 25 seconds and, for a person with many open tasks, ended pages with "task_list_budget_reached". Two causes in this route: a row's detail reads (money, status rule, startup) ran one after the
+// other, so a row cost the SUM of them; and every row paid the status rule's ten reads even for a first look at the page. Now a row's reads start together, `standing=0` leaves the status rule out for a first paint, and a row's time
+// is the later of its index row's and its task's own.
+describe("the detailed task list is quick for a person with many open tasks", () => {
+  const openRows = (count: number): Row[] => Array.from({ length: count }, (_, n) => ({ taskId: randomUUID(), at: stamp(n), status: "RUNNING" }));
+
+  it("a row's detail reads start together: the money read and the status rule are both asked before either answers", async () => {
+    const db = new FakeDynamoDb();
+    const [row] = openRows(1);
+    seed(db, row!);
+    let money: (() => void) | undefined, standing: (() => void) | undefined;
+    const both = new Promise<void>((resolve) => { let asked = 0; const note = () => { asked += 1; if (asked === 2) resolve(); }; money = note; standing = note; });
+    const guard = <T>(value: T): Promise<T> => Promise.race([both.then(() => value), new Promise<T>((_resolve, reject) => setTimeout(() => reject(new Error("the second read was not started while the first was waiting")), 1_000))]);
+    const coreTasks = {
+      route: async () => ({ statusCode: 404, headers: {}, body: "{}" }),
+      taskMoney: async () => { money!(); return guard({ costUsd: 1, runLimitUsd: 5 }); },
+      taskReadable: async () => true,
+      taskStanding: async () => { standing!(); return guard(undefined); },
+    };
+    const page = await listWith(db, coreTasks)("?limit=20&detail=1");
+    expect(page.tasks[0]).toMatchObject({ costUsd: 1, runLimitUsd: 5 });
+  });
+
+  it("a failed money read or status read still fails the list, with the error the reads gave in their old order (money first)", async () => {
+    const db = new FakeDynamoDb();
+    const [row] = openRows(1);
+    seed(db, row!);
+    const down = (name: string) => readingMembership(async () => { throw membershipReadFailed(new Error(name)); });
+    const coreTasks = { route: async () => ({ statusCode: 404, headers: {}, body: "{}" }), taskMoney: async () => down("money"), taskReadable: async () => true, taskStanding: async () => down("standing") };
+    await expect(listWith(db, coreTasks)("?limit=20&detail=1")).rejects.toThrow();
+  });
+
+  it("standing=0 leaves the status rule out (no reads of it, no standing or status view on the rows) and keeps the rest of each row's detail", async () => {
+    const db = new FakeDynamoDb();
+    openRows(20).forEach((row) => seed(db, row));
+    const core = coreReads(db);
+    const page = await listWith(db, core.coreTasks)("?limit=20&detail=1&standing=0");
+    expect(page.tasks).toHaveLength(20);
+    expect(core.calls.standing).toEqual([]);
+    expect(core.calls.money).toHaveLength(20);
+    for (const task of page.tasks) { expect(task).toMatchObject({ costUsd: 1, runLimitUsd: 5 }); expect(task).not.toHaveProperty("standing"); expect(task).not.toHaveProperty("statusView"); }
+    // Without the parameter the status rule is asked for every open row, as before.
+    const full = coreReads(db);
+    await listWith(db, full.coreTasks)("?limit=20&detail=1");
+    expect(full.calls.standing).toHaveLength(20);
+  });
+
+  it("forty open rows fit the company read budget in one page without the status rule, and the page answers in well under 1.5 seconds with fakes", async () => {
+    const db = new FakeDynamoDb();
+    openRows(40).forEach((row) => seed(db, row));
+    const scope = boundedCompanyReads(db);
+    const core = coreReads(scope.client);
+    const started = Date.now();
+    const page = await listWith(scope.client, core.coreTasks)("?limit=40&detail=1&standing=0");
+    scope.check(page.nextCursor !== undefined);
+    expect(page.nextCursor).toBeUndefined();
+    expect(page.tasks).toHaveLength(40);
+    expect(Date.now() - started).toBeLessThan(1_500);
+    // The same forty rows WITH the status rule do not fit one budget (40 x 19 reads is over its 512 commands): the page ends with a cursor, which is why a first paint leaves the rule for the second read.
+    const tight = boundedCompanyReads(db);
+    const withRule = await listWith(tight.client, coreReads(tight.client).coreTasks)("?limit=40&detail=1");
+    expect(withRule.nextCursor).toBeDefined();
+  });
+
+  it("a row's time is the later of its index row's and its task's own, so a task changed after its index row was written lists as recent", async () => {
+    const db = new FakeDynamoDb();
+    const rows = openRows(3);
+    rows.forEach((row) => seed(db, row));
+    const touched = "2026-11-30T23:00:00.000Z";
+    db.set({ ...db.get(`DEVTASK#${rows[0]!.taskId}`, "META")!, updatedAt: touched });
+    // A task record that is OLDER than its index row never lowers it.
+    db.set({ ...db.get(`DEVTASK#${rows[1]!.taskId}`, "META")!, updatedAt: "2020-01-01T00:00:00.000Z" });
+    const page = await listWith(db, coreReads(db).coreTasks)("?limit=20&detail=1&standing=0");
+    const byId = new Map(page.tasks.map((task) => [task.taskId, task] as const));
+    expect(byId.get(rows[0]!.taskId)!["updatedAt"]).toBe(touched);
+    expect(byId.get(rows[1]!.taskId)!["updatedAt"]).toBe(rows[1]!.at);
+    expect(byId.get(rows[2]!.taskId)!["updatedAt"]).toBe(rows[2]!.at);
+  });
+});

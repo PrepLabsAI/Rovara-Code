@@ -589,6 +589,11 @@ export const MULTI_REPO_FALLBACK_NOTES = [
   "multi-repo check not run: the check copy could not be made",
 ] as const;
 export type MultiRepoFallbackNote = (typeof MULTI_REPO_FALLBACK_NOTES)[number];
+/**
+ * What a task with several repositories says when the checks could only run on each repository alone (the devcontainer and sealed runners have no cross-repository wiring yet): plain words for the person who reads the task's progress (G1206-287;
+ * the old note named a "local runner", a word nobody outside Rovara uses). The old note is still read, so evidence written before this change still parses.
+ */
+export const MULTI_REPO_NOT_TOGETHER_NOTE = "Each repository's checks ran on their own. Changes that depend on each other across repositories were not tested together.";
 /** Repository facts only. MR3/MR2b must NEVER use absence from the candidate to skip or narrow tests. */
 export const RepositoryEdgesSchema = z.object({
   edges: z.array(z.object({
@@ -600,6 +605,7 @@ export const RepositoryEdgesSchema = z.object({
     "ambiguous", "dependency manifest unreadable", "too many repositories or dependencies; tested separately",
     "tested separately: no cross-repo wiring for maven", "tested separately: no cross-repo wiring for gradle",
     "tested separately: multi-repository checks run only on the local runner for now",
+    MULTI_REPO_NOT_TOGETHER_NOTE,
     ...MULTI_REPO_FALLBACK_NOTES,
   ])).max(8),
 }).strict().superRefine((record, context) => {

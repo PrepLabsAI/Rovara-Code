@@ -43,7 +43,7 @@ export type DecisionLocks = Partial<Record<DecisionKind, DecisionRisk>>;
 
 /** What each kind's rules read. Every field is plain data the projector got from a pending item; none is model text. */
 export interface TierInputs {
-  plan?: { files: readonly string[]; untestedClaims: number; costHighUsd?: number | undefined; /** The files or the checks could not be read from the plan (slice 2 review fix): at least medium. */ unread?: boolean | undefined; /** L4-SC (DEC 254z c): the plan changes the test setup; the tier goes up one level after every other rule. */ setupChange?: boolean | undefined; /** Problems Rovara's own checks left standing in the plan (`DecisionItem.planProblems`): at least medium. */ planProblems?: number | undefined };
+  plan?: { files: readonly string[]; untestedClaims: number; costHighUsd?: number | undefined; /** The files or the checks could not be read from the plan (slice 2 review fix): at least medium. */ unread?: boolean | undefined; /** L4-SC (DEC 254z c): the plan changes the test setup; the tier goes up one level after every other rule. */ setupChange?: boolean | undefined; /** Problems Rovara's own checks left standing in the plan (`DecisionItem.planProblems`): at least medium. */ planProblems?: number | undefined; /** Owner decision D5 (G1206-285): the plan removes or skips an access check, or exposes other customers' or personal data (`opensAccessOrData`): high. */ accessChange?: boolean | undefined };
   /**
    * `review` is present when the design went through design review (DR9): the tier then also reads its reasons, its `touches[]`, how the review went and what it found. Absent (a design with no review, or one
    * from before the stage): the older rule, infrastructure or sensitive paths make it medium.
@@ -102,6 +102,11 @@ function designRules(tally: Tally, files: readonly string[], review: DesignCardF
   else if (coverage === "partial") tally.raise("medium", "Design review ran only in part.");
 }
 
+/** Owner decision D5 (G1206-285): opening a door or letting data out is High, not Medium, so the High approval rules (who may approve, from where) follow the label. Said first, so the reason is never cut. */
+function raiseForAccessChange(tally: Tally, accessChange: boolean | undefined): void {
+  if (accessChange === true) tally.raise("high", "Removes or skips an access check, or exposes other customers' or personal data.");
+}
+
 /** Its own predictions about the unchanged code were wrong, or a blocking point of the plan check is still open: not a plan to approve in one tap. */
 function raiseForPlanProblems(tally: Tally, count: number | undefined): void {
   if (count !== undefined && count > 0) tally.raise("medium", `${plural(count, "problem was", "problems were")} found by Rovara's own checks and left standing.`);
@@ -117,6 +122,7 @@ export function riskTierOf(kind: DecisionKind, inputs: TierInputs, locks: Decisi
     case "approve_plan": {
       const plan = inputs.plan;
       if (plan === undefined) throw new Error("plan inputs missing");
+      raiseForAccessChange(tally, plan.accessChange);
       planRules(tally, plan.files);
       if (plan.untestedClaims > 0) tally.raise("medium", `${plural(plan.untestedClaims, "claim has", "claims have")} no planned proof.`);
       // What a plan changes or how it is proved, when it cannot be read from the plan, is never assumed to be nothing.

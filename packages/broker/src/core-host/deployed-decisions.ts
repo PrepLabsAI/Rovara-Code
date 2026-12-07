@@ -31,7 +31,7 @@ import { CARD_REFUSAL_OF_GATE } from "../core/decisions/performer.js";
 import type { Credential, DecisionOutcome } from "../core/decisions/approval-gate.js";
 import { WORKFLOW_DOCUMENT_CARD_KINDS, createDecisionPerformer, workflowDocumentHandler, type KindHandler, type ProvingCaller } from "../core/decisions/performer.js";
 import type { DecisionItem } from "../core/decisions/project.js";
-import { planChangeFilesOf, planFactsOf } from "../core/decisions/plan-risk.js";
+import { planChangeFilesOf, planFactsOf, planOpensAccess } from "../core/decisions/plan-risk.js";
 import type { DecisionPerformer, DecisionRouteDependencies, DecisionSources, PerformInput, PerformOutcome } from "../core/decisions/routes.js";
 import { documentDecisionStore } from "../core/decisions/store.js";
 import { WORKFLOW_DOCUMENT_KIND, currentDocumentType } from "../core/decisions/workflow-subject.js";
@@ -423,6 +423,8 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         ...(await planProblemsOf(blobs, artifact, workflow)),
         ...planPointsOfLoaded(workflow, loaded),
         ...base, kind: "approve_plan", path: workflow.path === "FULL" ? "full" : "quick", files: facts.files, changeFiles: planChangeFilesOf(loaded), claims, untestedClaims: facts.untestedClaims,
+        // D5: the card's label is the approval gate's (`gradePlanRisk` reads the same texts), so a plan that opens a door is never shown as Medium and then refused as High.
+        ...(planOpensAccess({ loaded, workflow, requestText: typeof task["requestText"] === "string" ? task["requestText"] : undefined }) ? { accessChange: true } : {}),
         ...(facts.unread ? { unread: true } : {}), ...(facts.setupChange === true && loaded?.format === "structured" && loaded.plan.setupChanges !== undefined ? { setupChange: true, details: [{ title: `Setup change (${String(loaded.plan.setupChanges.length)})`, lines: [...setupChangeLines(loaded.plan.setupChanges), SETUP_CHANGE_CARD_WORDS] }] } : {}), ...(typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? { cost: planCostOf(runEstimate, estimate, (task as { runEstimateFromPlan?: unknown }).runEstimateFromPlan === true) } : {}),
         ...notInPlanOf(loaded),
       };
