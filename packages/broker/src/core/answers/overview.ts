@@ -17,6 +17,9 @@ export const OVERVIEW_LIMITS = {
   manifestLines: 80,
   readmeLines: 50,
   childLines: 40,
+  /** How far into a package.json its `scripts` block is looked for, and the most lines of that block shown when it lies past the first lines. */
+  scriptsScanLines: 400,
+  scriptsLines: 40,
   /** Workspace folders listed, and package manifests read from them in all (per repository). */
   workspaceFolders: 3,
   childManifests: 6,
@@ -30,9 +33,9 @@ export const OVERVIEW_LIMITS = {
 } as const;
 
 /** Top-level files that say what a repository is and how it is built and tested, in the order shown. */
-export const OVERVIEW_ROOT_FILES = ["package.json", "pnpm-workspace.yaml", "lerna.json", "nx.json", "turbo.json", "README.md", "README", "README.rst", "pyproject.toml", "Cargo.toml", "go.mod", "go.work", "pom.xml", "settings.gradle", "build.gradle", "composer.json", "Makefile"] as const;
+export const OVERVIEW_ROOT_FILES = ["package.json", "pnpm-workspace.yaml", "lerna.json", "nx.json", "turbo.json", "deno.json", "Makefile", "justfile", "Taskfile.yml", "pyproject.toml", "tox.ini", "pytest.ini", "setup.cfg", "Pipfile", "Cargo.toml", "go.mod", "go.work", "pom.xml", "settings.gradle", "build.gradle", "composer.json", "Gemfile", "Rakefile", "README.md", "README", "README.rst"] as const;
 /** Tried when the host cannot list a folder: only the names most repositories have. */
-const BLIND_ROOT_FILES: readonly string[] = ["package.json", "pnpm-workspace.yaml", "README.md", "pyproject.toml", "Cargo.toml", "go.mod"];
+const BLIND_ROOT_FILES: readonly string[] = ["package.json", "pnpm-workspace.yaml", "Makefile", "pyproject.toml", "Cargo.toml", "go.mod", "README.md"];
 const WORKSPACE_FOLDERS: readonly string[] = ["packages", "apps", "libs", "services", "modules", "crates"];
 const MANIFESTS_WITH_WORKSPACES: readonly string[] = ["package.json", "pnpm-workspace.yaml"];
 
@@ -47,6 +50,18 @@ const NOTHING: RepositoryOverview = { text: undefined, answered: false };
 type Entry = { name: string; kind: "file" | "dir" | "other" };
 
 const isReadmeName = (path: string): boolean => /^readme/iu.test(path);
+
+/** The line indexes (0-based, end exclusive) of the `"scripts": {` block of a package.json's lines, or undefined when there is none. */
+function scriptsBlock(all: readonly string[]): { from: number; end: number } | undefined {
+  const from = all.findIndex((line) => /^\s*"scripts"\s*:\s*\{/u.test(line));
+  if (from < 0) return undefined;
+  let depth = 0;
+  for (let index = from; index < all.length; index += 1) {
+    for (const character of all[index]!) { if (character === "{") depth += 1; else if (character === "}") depth -= 1; }
+    if (depth <= 0) return { from, end: index + 1 };
+  }
+  return { from, end: all.length };
+}
 
 /** The folder names and file names of a listing, files plain and folders with a slash. */
 const shownNames = (entries: readonly Entry[]): string => {
@@ -67,14 +82,26 @@ function readersOf(code: AnswerCodeSource, name: string, commit: string, seen: {
       return read === undefined ? undefined : read.filter((entry) => !secretShapedPath(entry.name));
     } catch { return undefined; }
   };
-  /** The numbered lines of one file as a lookup would show them, or undefined when it is not there, not text, or refused. */
+  /**
+   * The numbered lines of one file as a lookup would show them, or undefined when it is not there, not text, or refused. A package.json whose `scripts` block lies past the lines shown also shows that block (its own
+   * line numbers, so a citation of it is checked at the right line): the test command is in `scripts`, and a long manifest can put it far down.
+   */
   const lines = async (path: string, count: number): Promise<string | undefined> => {
     if (secretShapedPath(path) || !isSafeCitedPath(path)) return undefined;
+    const isPackageJson = path === "package.json" || path.endsWith("/package.json");
     let text: string | undefined;
-    try { text = await code.read(name, path, commit, { untilLine: count, timeoutMs }); seen.answered = true; } catch { return undefined; }
+    try { text = await code.read(name, path, commit, { untilLine: isPackageJson ? Math.max(count, OVERVIEW_LIMITS.scriptsScanLines) : count, timeoutMs }); seen.answered = true; } catch { return undefined; }
     if (typeof text !== "string" || text.includes("\u0000") || holdsPrivateKey(text)) return undefined;
-    const all = redactedLines(text).split("\n").slice(0, count);
-    return all.map((line, index) => `${String(index + 1).padStart(5)}: ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`).join("\n");
+    const all = redactedLines(text).split("\n");
+    const numbered = (from: number, to: number): string => all.slice(from, to).map((line, index) => `${String(from + index + 1).padStart(5)}: ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`).join("\n");
+    const first = numbered(0, count);
+    if (!isPackageJson || all.length <= count) return first;
+    const block = scriptsBlock(all);
+    if (block === undefined) return first;
+    // The part of the block the first lines did not show, from where they stopped (or where the block starts, when that is later).
+    const start = Math.max(block.from, count);
+    const end = Math.min(block.end, start + OVERVIEW_LIMITS.scriptsLines);
+    return end <= start ? first : `${first}\n    …\n${numbered(start, end)}`;
   };
   return { folder, lines };
 }
@@ -109,13 +136,28 @@ async function repositoryPart(code: AnswerCodeSource, name: string, commit: stri
   return parts.join("\n");
 }
 
+/** The text cut to whole lines within `maxBytes` (UTF-8). */
+function cutToBytes(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of text.split("\n")) {
+    used += Buffer.byteLength(line, "utf8") + 1;
+    if (used > maxBytes) break;
+    kept.push(line);
+  }
+  return kept.join("\n");
+}
+
 /** The overview of the project's readable repositories at the commits bound for this answer. Never throws and never reads more than the limits above. */
 export async function repositoryOverview(code: AnswerCodeSource, heads: ReadonlyMap<string, string>): Promise<RepositoryOverview> {
   try {
     const seen = { answered: false };
     const readable = code.repositories.filter((name) => heads.has(name)).slice(0, OVERVIEW_LIMITS.repositories);
     if (readable.length === 0) return NOTHING;
-    const parts = await Promise.all(readable.map((name) => repositoryPart(code, name, heads.get(name)!, seen)));
+    // Each repository gets its own share of the frame, so a long first repository can never push a later one's manifests out of what the model is shown.
+    const share = Math.floor((OVERVIEW_LIMITS.frameBytes - 600) / readable.length);
+    const parts = await Promise.all(readable.map(async (name) => cutToBytes(await repositoryPart(code, name, heads.get(name)!, seen), share)));
     const body = parts.join("\n\n");
     const text = frameUntrusted({ from: "the project's code", item: "repository-overview", text: body, maxBytes: OVERVIEW_LIMITS.frameBytes });
     return { text, answered: seen.answered };

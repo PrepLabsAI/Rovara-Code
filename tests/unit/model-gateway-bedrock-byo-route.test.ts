@@ -9,6 +9,7 @@ import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
+import { offeredModelPrice } from "../../packages/model-gateway/src/offered-models.js";
 import { DynamoPriceSnapshotStore } from "../../packages/model-gateway/src/dynamo-prices.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
@@ -117,6 +118,19 @@ describe("agent route: the company's own Bedrock (DEC 238)", () => {
     expect(g.priced).toEqual([["bedrock", ID_A], ["anthropic", MODEL]]);
     // input at max(3.3, 4.0) = $4/M, output $15/M: 100 x 4 + 10 x 15 = 550 micro-dollars.
     expect(await committed(g.meter)).toBe(550);
+  });
+
+  it.each([
+    ["the Bedrock row dearer", 3_000_000],
+    ["the Anthropic row dearer", 4_000_000],
+  ])("the price the offered list shows is what metering charges for the same model (%s)", async (_name, anthropicPrice) => {
+    const g = gateway({ anthropicPrice, bedrock: () => async () => ({ status: 200, body: (async function* () { yield Buffer.from(JSON.stringify({ type: "message", content: [], usage: { input_tokens: 100, output_tokens: 10 } })); })() }) });
+    g.choices.saved.set(cidA, "bedrock_byo");
+    const shown = await offeredModelPrice(g.deps.prices!, MODEL, "bedrock_byo", undefined, new Map(Object.entries(conn(cidA).models)));
+    expect(shown).toBeDefined();
+    expect((await call(g.deps, { ...requestBody, stream: false })).status).toBe(200);
+    // The call used 100 input and 10 output tokens: micro-dollars are tokens times dollars per million tokens.
+    expect(await committed(g.meter)).toBe(Math.round(100 * shown!.inputUsdPerMillion + 10 * shown!.outputUsdPerMillion));
   });
 
   it("two companies on their own Bedrock never meet: each its own connection, Region, role and session; B's key company unaffected", async () => {
