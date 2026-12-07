@@ -2385,7 +2385,7 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
   // Only this ending's value: runTask's error path builds its own (UNKNOWN) one.
   let workflowDependenciesResult: WorkflowDependencyResult | undefined;
   // A file setup left that the coder says is part of its task is part of the change from here on, in every snapshot (install-baseline.ts).
-  await claimInstallFiles(canonicalRoot, setupFilesKept);
+  await claimInstallFiles(canonicalRoot, setupFilesKept, manifest.repositories.length);
   const { changed: dirty } = await publishWorkspaceDiff(dependencies.rootPath, artifactSink);
   await publishEvidence();
   await publishChecks();

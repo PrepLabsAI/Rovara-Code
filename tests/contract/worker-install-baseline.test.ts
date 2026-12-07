@@ -267,7 +267,7 @@ describe("what the install left is not the task's change", () => {
     expect(await installLeftOutPrompt(root, "PLAN")).toBe("");
     expect(prompt).toContain("repo/orders: setup created package-lock.json, changed 1 tracked file");
     expect(prompt).toContain("Setup file kept: <repository path>/<file> :: <why>");
-    expect(prompt).toContain("A lockfile that a repository does not already have");
+    expect(prompt).toContain("A lockfile the repository does not have yet");
     expect(prompt).toContain("add a claim");
     const rows = leftOutOutcomeOf([{ name: "orders", path: "repo/orders" }], left);
     const line = setupOutcomePullRequestLine({ setup: "ok", installLeftOut: rows, lockfileRule: true });

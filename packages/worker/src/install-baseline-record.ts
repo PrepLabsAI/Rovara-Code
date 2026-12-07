@@ -215,9 +215,9 @@ async function claimBelieved(root: string, key: string, record: RepositoryRecord
 /**
  * Takes the files the coder claimed out of the record for good: they are part of its change from now on, in every snapshot, even a lockfile the repository did not have. A bare claim reaches a repository only when the
  * task changed it (or made or changed that very file there): a repository the task never touched does not get a pull request for the install's file, whatever the claim says. `<repository path>/<file>` names one
- * repository. Never throws. Returns the claimed paths (with their repository) that were left out until now.
+ * repository. `repositoryCount` is how many repositories the project has (the record may hold fewer, one that could not be recorded having no key); "one repository" is decided from it. Never throws. Returns the claimed paths (with their repository) that were left out until now.
  */
-export async function claimInstallFiles(rootPath: string, paths: readonly string[]): Promise<string[]> {
+export async function claimInstallFiles(rootPath: string, paths: readonly string[], repositoryCount?: number): Promise<string[]> {
   if (paths.length === 0) return [];
   try {
     const root = await realpath(rootPath);
@@ -231,7 +231,7 @@ export async function claimInstallFiles(rootPath: string, paths: readonly string
       for (const key of target.key === undefined ? keys : [target.key]) {
         const repository = record.repositories[key]!;
         const known = repository.files[target.path] !== undefined || isLockfilePath(target.path);
-        if (repository.claimed.includes(target.path) || !known || !(await claimBelieved(root, key, repository, target.path, target.key !== undefined, keys.length === 1, changed))) continue;
+        if (repository.claimed.includes(target.path) || !known || !(await claimBelieved(root, key, repository, target.path, target.key !== undefined, (repositoryCount ?? keys.length) === 1, changed))) continue;
         delete repository.files[target.path];
         repository.claimed.push(target.path);
         taken.push(`${key}/${target.path}`);
@@ -265,9 +265,9 @@ export async function installLeftOutPrompt(rootPath: string, mode: string): Prom
   });
   const example = `${entries[0]![0]}/package-lock.json`;
   return "\n\n" + [
-    ...(lines.length === 0 ? [] : ["Rovara's setup ran the project's install steps before you started. It left these files behind; they are not part of your change. A lockfile among them stays out of the pull request unless the task asks for it, even if you edit it; any other file stays out unless you edit it:", ...lines]),
-    "A lockfile that a repository does not already have (a new package-lock.json, yarn.lock or pnpm-lock.yaml, in any folder) is left out of the pull request unless the task asks for it, even when you create it by adding a dependency.",
-    `If the task needs a lockfile that is left out (you were asked to add or update it, or the change cannot work without it), add a claim: end your final message with a line like "${SETUP_FILE_KEPT_PREFIX} <repository path>/<file> :: <why>", for example "${SETUP_FILE_KEPT_PREFIX} ${example} :: the task asks for a lockfile".`,
+    ...(lines.length === 0 ? [] : ["Rovara's setup ran the project's install steps before you started. It left these files behind; they are not part of your change. A file listed here stays out of the pull request while you leave it as setup left it. If you edit a tracked file, your edit ships, a lockfile the repository already has included, so revert accidental churn such as a lockfile an install you ran rewrote:", ...lines]),
+    "A lockfile the repository does not have yet (a new package-lock.json, yarn.lock or pnpm-lock.yaml, in any folder) is left out of the pull request unless the task asks for it, even when you create it by adding a dependency.",
+    `If the task needs a left-out file kept (a new lockfile it asks for, or setup's version of a file it changed or removed), add a claim: end your final message with a line like "${SETUP_FILE_KEPT_PREFIX} <repository path>/<file> :: <why>", for example "${SETUP_FILE_KEPT_PREFIX} ${example} :: the task asks for a lockfile". Without a claim, a file setup left stays out of the pull request.`,
   ].join("\n");
 }
 
@@ -316,7 +316,10 @@ export function leftOutOutcomeOf(repositories: ReadonlyArray<{ name: string; pat
   return rows.slice(0, 10);
 }
 
-/** Whether the lockfile rule matters in this workspace: some repository has no lockfile of its own to keep (install-baseline.ts). */
+/**
+ * Whether the lockfile rule is in force in this workspace: whenever it holds a record. The snapshot leaves out every lockfile the base lacks, in any folder (a new `api/package-lock.json` in a repository that tracks
+ * `web/package-lock.json` included), and the pull request line is written before the task runs, when it cannot know which one will be left out.
+ */
 export async function lockfileRuleApplies(rootPath: string): Promise<boolean> {
-  return Object.values((await readInstallRecord(rootPath))?.repositories ?? {}).some((repository) => repository.summary.noLockfile);
+  return Object.keys((await readInstallRecord(rootPath))?.repositories ?? {}).length > 0;
 }
