@@ -80,6 +80,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.38": "fa27e2da8f80466833bbfe98808fa06ddb007ff05dd412c7785036db32c995e9",
   // 1.39 (REVIEW-BLOCK-FINDINGS, G1206): a task held back by a code or security review names the blocking findings in the task read's `blocked` member: optional `findings` ([{ title, role, file?, line? }], at most 5) and `moreFindings`, with the new `blocked.actions` ids `findings.accept` and `task.send_back` beside `task.close`. Additive and tolerant: an older client ignores them. The digest moves because `blocked` is part of the task read's response schema; the findings carry `risk` and the member names `acceptBy` (who can accept them).
   "1.39": "edbcb98049bcd58d45434fe7dba42639d5027a032dd14004b95158ccb0927c49",
+  // 1.40 (C-STOP, G1206-281/284/269): the task read's `blocked` member is the one stop record: optional `kind` (plan_format, checks_failed, check_disputed, review_block, paused_at_limit, step_failed, setup, needs_reapproval), `primary` (the action to offer first), `detail` ([{ label, output }]) and `keepGoing` ({ answerer, cardId }); the action id `keep_going` joins the closed list; the decision card for a task paused at its limit carries the optional `keepGoing` ({ limitUsd?, moreUsd, answerer, companyMaxUsd? }). All optional and read tolerantly. Code first.
+  "1.40": "8a98c83a3188c2f3311152f9e6c0fbfd4906799e54a393c925eca3fc416b29c5",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

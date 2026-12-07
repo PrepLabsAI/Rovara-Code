@@ -180,7 +180,8 @@ describe("the company's per-task cap, from the gateway that enforces it (finding
     expect(withTaskLimit(gatewayCaps, { tlim: 60_000_000 }).task).toBe(hardCap);
     const flow = (limitMicros: number) => ({ taskMaximumUsd: async () => maximumUsd({ companyId: COMPANY, taskId: "t2", project: "web" }), taskCapUsd: async () => limitMicros / 1_000_000 });
     const task = (limitMicros: number) => ({ companyId: COMPANY, taskId: "t2", project: "web", taskLimitMicros: limitMicros, keepGoingAddedMicros: limitMicros - 10_000_000 }) as never;
-    expect(await keepGoingOf(flow(25_000_000), task(25_000_000))).toMatchObject({ moreMicros: 5_000_000, answerer: "company_admin" });
+    // D4 (2026-12-07): the task owner answers any amount inside the company's budget, so $25 -> $30 under a $50 hard cap is still the owner's.
+    expect(await keepGoingOf(flow(25_000_000), task(25_000_000))).toMatchObject({ moreMicros: 5_000_000, answerer: "task_owner" });
     expect(await keepGoingOf(flow(48_000_000), task(48_000_000))).toMatchObject({ moreMicros: 2_000_000 });
     expect(await keepGoingOf(flow(50_000_000), task(50_000_000))).toBeUndefined();
     // A hard cap the broker cannot read (an older gateway, a gateway that does not answer) leaves the install's net: the gateway still enforces its own cap on every call, so nothing can spend past it.

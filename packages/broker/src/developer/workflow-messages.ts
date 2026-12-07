@@ -6,7 +6,7 @@ import {
   CI_FIX_ROUNDS_MAX, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, rovaraWords, readStepEnd, stepEndStoredReasons, type StepEndStep, isPlanUnreadableBlockReason, workflowFixRounds, isCiFixBlockReason, isBranchSyncBlockReason, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_KEEP_PULL_REQUESTS_NOTE, WORKFLOW_RESOLVE_FINDINGS_MAX, openReviewFindings, redactText, workflowKeepPullRequestsOffered, sendBackProblems, workflowIsReviewOnly, workflowReviewsSawPartialDiff, workflowCheckResultBroken, workflowSelectedChecks, workflowSendBackOffered, workflowApplicationEvidenceCodes, workflowReadmitsApplicationRound, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { PLAN_UNREADABLE_SENTENCES, splitTextAtLines, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
+import { PLAN_UNREADABLE_NEXT, planUnreadableWords, splitTextAtLines, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { WORKFLOW_ACTION_IDS } from "./workflow-actions.js";
@@ -175,11 +175,10 @@ export function plainBlockReason(blockReason: string | undefined): string {
 
 /** PLANREADMSG: an unreadable plan says why in a fixed category sentence (never the validator's words) and what to do. */
 function planUnreadableText(context: WorkflowMessageContext): string {
-  const name = workflowDocumentName(context.workflow);
   const category = context.planUnreadableCategory;
-  const again = context.planUnreadableAutoRetried === true ? " It tried once more by itself and got the same problem." : "";
-  if (category === undefined) return `Rovara couldn't read the ${name} it wrote.${again}`;
-  return `Rovara couldn't read the ${name} it wrote: ${PLAN_UNREADABLE_SENTENCES[category]}.${again} Choose Retry planning (it gets the problems found), or Close.`;
+  // One sentence, shared with the stop record the task read carries (`planUnreadableWords`), so Slack, Linear and the web card never say different things.
+  const words = planUnreadableWords({ name: workflowDocumentName(context.workflow), category, autoRetried: context.planUnreadableAutoRetried });
+  return category === undefined ? words : `${words} ${PLAN_UNREADABLE_NEXT}`;
 }
 
 /** A review-only task's blocked verification, without advice to rerun checks it does not have. */

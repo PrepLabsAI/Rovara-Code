@@ -6,6 +6,7 @@ import {
 } from "@agentx/contracts";
 import { runParityTaskAction } from "../../../core-host/parity-task-actions.js";
 import { keepPrFeedback } from "../../pr-feedback/keep.js";
+import { pausedAtLimit } from "../../task-flow/keep-going.js";
 import { startManualPublication } from "../../task-flow/manual-publication.js";
 import { reviewTaskOnRequest } from "../../task-flow/manual-review.js";
 import { stopTaskOnRequest } from "../../task-flow/stop-request.js";
@@ -20,8 +21,8 @@ export const SEND_BACK_DEFAULT = "Fix the review findings.";
 
 /** A task still open (closed tasks offer nothing but their own record). */
 export const taskIsOpen = (task: TaskRecord): boolean => task.closedAt === undefined;
-/** A workflow task the person's retry is not held back for (a run limit or a budget pause is lifted only by its own approval). */
-export const spendIsNotBlocking = (workflow: WorkflowSnapshot): boolean => !(workflow.state === "BLOCKED" && (workflow.blockReason === WORKFLOW_BLOCK_REASONS.budgetPaused || isRunLimitBlockReason(workflow.blockReason)));
+/** A workflow task the person's retry is not held back for (a run limit or a budget pause is lifted only by its own approval, and a task paused at its limit only by "Keep going": nothing is retried while it waits). */
+export const spendIsNotBlocking = (workflow: WorkflowSnapshot): boolean => !(workflow.state === "BLOCKED" && (workflow.blockReason === WORKFLOW_BLOCK_REASONS.budgetPaused || isRunLimitBlockReason(workflow.blockReason) || pausedAtLimit(workflow)));
 
 const bindingOf = (workflow: WorkflowSnapshot, digest?: string): ActionBinding => ({ revision: workflow.revision, ...(digest === undefined ? {} : { digest }) });
 

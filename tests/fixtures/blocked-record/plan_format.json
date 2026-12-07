@@ -1,0 +1,10 @@
+{
+  "kind": "plan_format",
+  "reason": "Rovara couldn't read the requirements it wrote: the checks it proposed did not match the required format. It tried once more by itself and got the same problem.",
+  "next": "Retry planning (it gets the problems found), or close the task.",
+  "actions": [
+    "step.retry",
+    "task.close"
+  ],
+  "primary": "step.retry"
+}

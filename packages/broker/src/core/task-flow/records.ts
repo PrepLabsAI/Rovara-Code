@@ -55,7 +55,7 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
    * Absent on a task the start quote did not price (its cap then reads the ceiling live).
    */
   taskLimitMicros?: number;
-  /** What answers to "Keep going?" have added to `taskLimitMicros` so far, in micro-dollars: the limit without it is the task's ceiling, which decides who may answer the next one (`keepGoingAnswerer`). */
+  /** What answers to "Keep going?" have added to `taskLimitMicros` so far, in micro-dollars: the limit without it is the task's ceiling, from which the next answer's amount is worked out (half of it, at least $5, `keepGoingMoreUsd`). Nobody's answer goes past the company's per-task maximum. */
   keepGoingAddedMicros?: number;
   /** The workflow revision whose stop the card already added an amount for: pressing the card again for the same stop never adds a second one. */
   keepGoingRevision?: number;

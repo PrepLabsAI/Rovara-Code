@@ -10,8 +10,6 @@ export const PLAN_CEILING_MULTIPLE = 2;
 /** "Keep going" adds this share of the task's ceiling, never less than `KEEP_GOING_MIN_USD` (decision 4). */
 export const KEEP_GOING_SHARE = 0.5;
 export const KEEP_GOING_MIN_USD = 5;
-/** The task's owner may keep going until the task's limit reaches this many times its ceiling; past it only an admin may: a company owner or admin, or the project's administrator (decision 4). */
-export const KEEP_GOING_OWNER_MULTIPLE = 2;
 
 /** Dollars rounded UP to a whole cent, with float noise taken off (a limit never says less than it is). */
 export const ceilCents = (usd: number): number => Math.ceil(Math.round(usd * 1e8) / 1e6) / 100;
@@ -38,18 +36,30 @@ export function limitAfterPlanApproval(input: { currentLimitUsd: number; upToUsd
 /** What "Keep going" adds, in dollars: half the task's ceiling, at least $5 (decision 4). */
 export const keepGoingMoreUsd = (ceilingUsd: number): number => Math.max(KEEP_GOING_MIN_USD, ceilCents(ceilingUsd * KEEP_GOING_SHARE));
 
-/** Who has to answer "Keep going": the task's owner until the task's limit would pass twice its ceiling, an admin (company owner or admin, or the project's administrator) beyond that. `addedUsd` is what earlier answers already added: the ceiling is the limit without them. */
+/**
+ * Who answers "Keep going" (owner decision D4, 2026-12-07, final): the task's owner, or a co-owner on its People list, may approve it up to the company's per-task maximum (`taskMaximumUsd`), and nobody else, an admin included, takes a
+ * task's limit past it: the card offers only what is left under that maximum, and at the maximum it offers only Close. The month's budget still blocks new starts. Code now only ever answers with `task_owner`; the type keeps
+ * `company_admin` for one version because Cloud still imports it.
+ * @deprecated The `company_admin` member and `keepGoingAnswerer` below are gone from the rule; they stay as exports for one version (Cloud imports them) and no Code path uses them. Remove at the next contract bump.
+ */
 export type KeepGoingAnswerer = "task_owner" | "company_admin";
+/** The only answerer Code gives now (D4 final). */
+export type KeepGoingAnswererNow = "task_owner";
+/** @deprecated Part of the withdrawn admin rule (D4 final); kept for one version, Cloud imports it. */
+export const KEEP_GOING_OWNER_MULTIPLE = 2;
+/**
+ * @deprecated Withdrawn by D4 (final): nobody past the company's per-task maximum, and no admin path. Kept unchanged for one version because Cloud imports it (`company-settings.ts`, `ai-spend-routes.ts`); no Code path calls it.
+ * Remove at the next contract bump.
+ */
 export function keepGoingAnswerer(input: { limitUsd: number; addedUsd: number; moreUsd: number }): KeepGoingAnswerer {
   const ceiling = input.limitUsd - input.addedUsd;
   return input.limitUsd + input.moreUsd <= ceiling * KEEP_GOING_OWNER_MULTIPLE + 1e-9 ? "task_owner" : "company_admin";
 }
-
 /**
- * The standing under which a person gave an answer, read live when they pressed: the task's owner (an ordinary answer only), or, for an answer past twice the ceiling, a company owner, a company admin or an administrator of the
- * task's project (who need not be the task's owner). Recorded with every answer.
+ * The standing an answer was given under, recorded with it: `task_owner` (the task's own person) or `task_co_owner` (a co-owner on its People list). The other members are the withdrawn admin rule's and are never written now.
+ * @deprecated `org_owner`, `org_admin` and `project_admin` stay for one version (Cloud imports the type); no Code path writes them.
  */
-export type KeepGoingAnswerRole = "task_owner" | "org_owner" | "org_admin" | "project_admin";
+export type KeepGoingAnswerRole = "task_owner" | "task_co_owner" | "org_owner" | "org_admin" | "project_admin";
 /** What one answer to "Keep going" is for the audit trail: the facts a reader needs to see who allowed how much, under which rule (`answerer`) and with which standing (`answeredAs`). */
 export interface KeepGoingAuditFacts { revision: number; limitBeforeMicros: number; limitAfterMicros: number; addedMicros: number; answerer: KeepGoingAnswerer; answeredAs: KeepGoingAnswerRole }
 /** What a change of the ceiling setting is for the audit trail, at either scope. */
