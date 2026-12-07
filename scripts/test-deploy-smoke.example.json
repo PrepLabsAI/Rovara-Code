@@ -1,0 +1,27 @@
+{
+  "environment": "beta",
+  "betaHosts": ["beta.example.test"],
+  "web": {
+    "apiUrl": "https://beta.example.test",
+    "tokenEnv": "SMOKE_WEB_TOKEN",
+    "project": "the-beta-test-project",
+    "timeoutSeconds": 1200
+  },
+  "slack": {
+    "channel": "C0000000000",
+    "botUserId": "U0000000000",
+    "userTokenEnv": "SMOKE_SLACK_USER_TOKEN",
+    "slowSeconds": 10,
+    "timeoutSeconds": 90,
+    "requireNameIncludes": "test"
+  },
+  "linear": {
+    "teamKey": "TST",
+    "delegateId": "the-app-user-id-in-linear",
+    "tokenEnv": "SMOKE_LINEAR_TOKEN",
+    "taskLinkHost": "beta.example.test",
+    "slowSeconds": 10,
+    "timeoutSeconds": 120,
+    "requireNameIncludes": "test"
+  }
+}

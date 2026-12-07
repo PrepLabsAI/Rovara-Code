@@ -1,0 +1,63 @@
+{
+  "fixtures": [
+    {
+      "id": "bedrock-converse-stream-16",
+      "path": "tests/fixtures/model-gateway-bedrock/converse",
+      "provider": "bedrock",
+      "kind": "captured",
+      "source": "Ten real ConverseStream answers to one tiny tool call (maxTokens 16, tool ping), run by the owner against Bedrock in the staging account (us-west-2); DEC 243c",
+      "capturedAt": "2026-11-15",
+      "redaction": "None needed: model output for a fixed prompt, request ids only"
+    },
+    {
+      "id": "bedrock-converse-stream-256",
+      "path": "tests/fixtures/model-gateway-bedrock/converse-256",
+      "provider": "bedrock",
+      "kind": "captured",
+      "source": "Eight real ConverseStream answers from the reasoning-first models to one tool, maxTokens 256, run by the owner (staging us-west-2); DEC 243c",
+      "capturedAt": "2026-11-15",
+      "redaction": "None needed: model output for a fixed prompt, request ids only"
+    },
+    {
+      "id": "bedrock-converse-two-turn",
+      "path": "tests/fixtures/model-gateway-bedrock/two-turn-real",
+      "provider": "bedrock",
+      "kind": "captured",
+      "source": "Real two-turn ConverseStream calls (a tool result sent back) for the models listed after the real two-turn run; DEC 243c",
+      "capturedAt": "2026-11-16",
+      "redaction": "None needed: model output for a fixed prompt, request ids only"
+    },
+    {
+      "id": "bedrock-invoke-max-tokens-0",
+      "path": "tests/fixtures/model-gateway-bedrock/invoke-max-tokens-0-haiku-4-5.json",
+      "provider": "bedrock",
+      "kind": "captured",
+      "source": "One real InvokeModel answer for Claude Haiku 4.5 with max tokens 0 (the refusal shape) (staging, 2026-11-15)",
+      "capturedAt": "2026-11-15",
+      "redaction": "None needed"
+    },
+    {
+      "id": "bedrock-invoke-with-response-stream",
+      "path": "tests/fixtures/model-gateway-bedrock/invoke-with-response-stream-haiku-4-5.bin",
+      "provider": "bedrock",
+      "kind": "captured",
+      "source": "One real InvokeModelWithResponseStream answer for Claude Haiku 4.5 (the binary event stream) (staging, 2026-11-15)",
+      "capturedAt": "2026-11-15",
+      "redaction": "None needed"
+    },
+    {
+      "id": "openrouter-model-list",
+      "path": "tests/fixtures/openrouter-catalogue-20261122.json",
+      "provider": "openrouter",
+      "kind": "captured",
+      "source": "OpenRouter's public model list (GET /api/v1/models, no key), saved whole",
+      "capturedAt": "2026-11-22",
+      "redaction": "None needed: public data"
+    }
+  ],
+  "boundaries": {},
+  "notProviderBodies": {
+    "packages/broker/src/core-host/app/intake.ts": "Rovara's own laptop intake rule and ticket-start routes: bodies come from Rovara's web app and its own tracker adapters, not from a provider's delivery.",
+    "packages/contracts/src/ports/outbound-events.ts": "The envelope Rovara itself sends to an adapter (outbound), so Rovara defines the body; no provider sends it."
+  }
+}

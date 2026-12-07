@@ -3,44 +3,17 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
-import { parseSlackThreadSubject } from "../../packages/contracts/src/slack.js";
-import { createSignedServiceFetch } from "../../packages/slack-service/src/signing-fetch.js";
-import { createThreadApi } from "../../packages/slack-service/src/thread-api.js";
-import { brokerFetch } from "../support/broker-fetch.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "../../packages/broker/src/aws/slack-action-classes.js";
-import { SLACK_CHANNEL, SLACK_TEAM, createBroker, loadSlackBroker, seedCompanyProject, type Handler } from "../support/slack-broker.js";
-import { slackCompanyFake } from "../support/slack-company-fake.js";
-
-const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
-const pratik = "U0123456789";
+import { realThreadApi, brokerWithBoundChannel as realBrokerWithBoundChannel } from "../support/real-seam.js";
+import { loadSlackBroker, type Handler } from "../support/slack-broker.js";
 
 beforeAll(async () => {
   await loadSlackBroker();
 });
 
-function threadApi(handler: Handler, sent: unknown[] = []) {
-  const toBroker = brokerFetch(handler);
-  const baseFetch: typeof fetch = async (input, init) => {
-    if (typeof init?.body === "string") sent.push(JSON.parse(init.body));
-    return toBroker(input, init);
-  };
-  const signedFetch = createSignedServiceFetch({
-    region: "us-east-1", credentials: { accessKeyId: "test-key", secretAccessKey: "test-secret" },
-    thread: parseSlackThreadSubject(thread), userId: pratik, baseFetch,
-  });
-  return createThreadApi({ controlPlaneUrl: "https://agentx.example.test", signedFetch });
-}
-
-/**
- * A company's project and its channel binding (in the company's partition), with the team bound to that company: #1650 makes every Slack caller its team's company's
- * member or nobody (a team with no company is refused before any thread route, with the web sign-in notice), so the refusal here is the route's own project lookup.
- */
-function brokerWithBoundChannel() {
-  const { workspaces, companies } = slackCompanyFake({ teams: [SLACK_TEAM] });
-  const broker = createBroker({ extra: { workspaces, companies } });
-  seedCompanyProject(broker.db);
-  return broker;
-}
+// The thread client over the real broker handler, and the bound channel's broker, are tests/support/real-seam.ts (shared with the journey tests that join the Slack service to the broker).
+const threadApi = (handler: Handler, sent: unknown[] = []) => realThreadApi(handler, { sent });
+const brokerWithBoundChannel = realBrokerWithBoundChannel;
 
 describe("the Slack service's thread client", () => {
   it("sends explicit discard authorization only when requested", async () => {
