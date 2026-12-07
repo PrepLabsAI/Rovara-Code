@@ -143,7 +143,10 @@ export function formAnswerOf(response: Record<string, unknown>): ChannelActionAn
 
 const answer = (body: ChannelActionAnswer) => ({ statusCode: 200, body: JSON.stringify(body) });
 
-/** This runs after the channel queue as well as on synchronous form requests. */
+/**
+ * This runs after the channel queue as well as on synchronous form requests. A refusal (not a member, not this company's project, not linked) is a final 200 { error } the forwarder tells the presser.
+ * Anything unexpected (a throttled read, a dropped socket, the press itself failing) is a 503, which the channel API answers as 5xx so the press is tried again; it is never told to the presser as a refusal.
+ */
 export function slackCompanyActionSurface(deps: SlackCompanyDependencies, next: ChannelActionSurface): ChannelActionSurface {
   return async (action, context) => {
     const refuse = (text: string) => ({ statusCode: 200, body: JSON.stringify({ error: text }) });
@@ -156,9 +159,13 @@ export function slackCompanyActionSurface(deps: SlackCompanyDependencies, next: 
       if (person.kind === "outsider") throw new SlackWorkspaceRefused();
       if (person.kind !== "linked") return refuse(SLACK_LINK_ACCOUNT_WORDS);
       if (slackActionClass(action.actionId) !== "member") return refuse(SLACK_WEB_SIGNIN_NOTICE);
-      if (context.projectName === undefined || !await slackCompanyProject(deps, team, context.projectName)) throw new SlackWorkspaceRefused();
+      if (context.projectName === undefined || !await slackCompanyProject(deps, team, context.projectName, { readErrors: "throw" })) throw new SlackWorkspaceRefused();
       return await next(action, context);
-    } catch { return refuse(new SlackWorkspaceRefused().message); }
+    } catch (error) {
+      if (error instanceof SlackWorkspaceRefused) return refuse(error.message);
+      console.log(JSON.stringify({ component: "slack-channel-presses", event: "press.check_failed", errorName: error instanceof Error ? error.name : "unknown" }));
+      return { statusCode: 503, body: JSON.stringify({ error: "try_again" }) };
+    }
   };
 }
 

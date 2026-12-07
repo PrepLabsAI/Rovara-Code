@@ -1,4 +1,5 @@
-import { slackBindingCompany, slackBindingInCompany, slackCompanyPerson, slackCompanyToken, slackLinkNotice, slackOutsiderNotice, slackRequestWorkspace, type SlackCompanyDependencies, type SlackWorkspaceAccess } from "./slack-person.js";
+import { slackBindingCompany, slackBindingInCompany, slackCompanyPerson, slackCompanyToken, slackLinkNotice, SLACK_LINK_ACCOUNT_WORDS, slackOutsiderNotice, slackRequestWorkspace, type SlackCompanyDependencies, type SlackWorkspaceAccess } from "./slack-person.js";
+import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { brokerNoticeInvoker, slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
 import { slackWorkspaceToken, type SlackWorkspaceDelivery } from "./slack-workspace-tokens.js";
@@ -1829,9 +1830,14 @@ return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptF
     try {
       // The conversation's workspace is the company's; an actor from another workspace is an outsider before anything is read for them.
       const person = await slackCompanyPerson(company, conversationTeamOf(message), message.actor.userId, message.actor.tenant);
-      if (person.kind !== "linked") { await tellPresser(company, message, SLACK_WEB_SIGNIN_NOTICE); return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE }); }
+      // Someone who has not linked their account is told how to link it; the web sign-in words are for an admin's press and for an outsider.
+      if (person.kind !== "linked") { const words = person.kind === "unlinked" ? SLACK_LINK_ACCOUNT_WORDS : SLACK_WEB_SIGNIN_NOTICE; await tellPresser(company, message, words); return respond(200, { error: words }); }
       if (message.conversation !== undefined && message.conversation.tenant !== message.actor.tenant) { await tellPresser(company, message, SLACK_WEB_SIGNIN_NOTICE); return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE }); }
-    } catch { return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE }); }
+    } catch (error) {
+      // A refusal is final. A check that could not be made (a throttled read) is thrown, so Lambda tries the press again; it is never told to the presser as a refusal.
+      if (error instanceof SlackWorkspaceRefused) return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
+      throw error;
+    }
     // A press the core refused in plain words is told to the presser privately; it is never thrown, which would run the press again.
     const refusal = await awsForward(message);
     if (refusal !== undefined) await tellPresser(company, message, refusal);
