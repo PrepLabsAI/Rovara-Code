@@ -16,7 +16,7 @@ describe("retirement as data", () => {
     for (const file of ["packages/model-gateway/src/server.ts", "packages/broker/src/core-host/company-engine-model.ts"]) expect(readFileSync(file, "utf8"), file).toContain('from "@preplabsai/rovara-gateway-client/retired-models"');
     for (const twin of ["packages/model-gateway/src/retired-models.ts", "packages/contracts/src/retired-models.ts"]) expect(() => readFileSync(twin), twin).toThrow();
     for (const file of ["packages/model-gateway/src/offered-models.ts"]) expect(readFileSync(file, "utf8"), file).not.toMatch(/OPENAI_KEY_RETIRING_MODELS|AGENT_MODELS_DISABLED_DEFAULT/u);
-    expect(OPENAI_KEY_AGENT_MODELS).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    expect(OPENAI_KEY_AGENT_MODELS).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6-luna"]);
   });
   it("a day is a real UTC day: it parses, words and counts down; anything else is nothing", () => {
     expect(retirementDayMs("2026-12-11")).toBe(DAY);
@@ -46,21 +46,21 @@ describe("retirement as data", () => {
 });
 
 describe("the GPT-6 price rows (OpenAI's pricing page, https://developers.openai.com/api/docs/pricing, 2026-12-06)", () => {
-  const NOW = Date.parse("2026-12-06T12:00:00Z");
+  const NOW = Date.parse("2026-12-07T12:00:00Z");
   const book = (now: number, extra: Parameters<typeof priceBook>[0] = undefined) => {
     const overrides = validOverrides(PRICE_OVERRIDES, now).map((e) => ({ ...e, origin: { source: "override" as const, fetchedAt: e.verifiedAt } }));
     return priceBook(extra, overrides);
   };
-  it("gpt-6.2-sol $2 / $10, gpt-6.1-terra $1 / $5, gpt-6-luna $0.10 / $0.50 per million tokens, known (not estimated)", () => {
+  it("gpt-6.2-sol $2 / $10, gpt-6.2-astra $8 / $40, gpt-6.1-terra $1 / $5, gpt-6-luna $0.10 / $0.50 per million tokens, known (not estimated)", () => {
     const rows = book(NOW);
-    for (const [model, input, output] of [["gpt-6.2-sol", 2_000_000, 10_000_000], ["gpt-6.1-terra", 1_000_000, 5_000_000], ["gpt-6-luna", 100_000, 500_000]] as const) {
+    for (const [model, input, output] of [["gpt-6.2-sol", 2_000_000, 10_000_000], ["gpt-6.1-terra", 1_000_000, 5_000_000], ["gpt-6-luna", 100_000, 500_000], ["gpt-6.2-astra", 8_000_000, 40_000_000]] as const) {
       const price = lookupPrice(rows, "openai", model, "chat");
       expect(price, model).toMatchObject({ inputMicrosPerMTok: input, outputMicrosPerMTok: output, estimated: false });
     }
   });
   it("each row expires within 90 days (a gap is renewed, never left to age), and after that the model is priced cautiously, not at the row", () => {
     const rows = validOverrides(PRICE_OVERRIDES, NOW);
-    expect(rows.map((r) => r.model)).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]);
+    expect(rows.map((r) => r.model)).toEqual(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna"]);
     for (const row of rows) expect(row.expiresAt - row.verifiedAt).toBeLessThanOrEqual(90 * 86_400_000);
     expect(validOverrides(PRICE_OVERRIDES, Date.parse("2027-03-05T00:00:00Z"))).toEqual([]);
   });
