@@ -2,7 +2,7 @@
 // (`AnswerModel`: on hosted, the answers gateway adapter with its answers token, company binding and the company's own key). No second copy of the sorting, no second gateway path, no key in Code.
 //
 //  - The person's words arrive only inside the fenced `<message>` the prompt builds; the whole reply must be exactly one route object; the model's reason is dropped here.
-//  - One call, a fixed 120-token cap, a fixed small ceiling. Every call is opened and closed once (the adapter's own bookkeeping), whatever happened.
+//  - One call, a fixed small token cap (`START_ROUTER_MAX_OUTPUT_TOKENS`), a fixed small ceiling. Every call is opened and closed once (the adapter's own bookkeeping), whatever happened.
 //  - ANY refusal (no connected key, the month's limit, over budget, a gateway fault, a missing gateway) is the outcome `unavailable`: the suggestion says the classifier is unavailable and the page falls back to its
 //    one-press Quick. A reply that is not a route is `invalid`; a deadline that passed is `timeout`. Nothing the gateway, the model or the caller sent is echoed or logged. It never throws.
 //  - The company is bound ONCE, where the router is made (`createModelStartRouter` for one company, from a model made for that company): the call cannot name another.
@@ -11,10 +11,18 @@ import { AGENTX_NAME_PATTERN, REQUEST_ROUTER_SYSTEM_PROMPT, parseRequestRoute, r
 import { AnswerModelRefused, type AnswerModel } from "./ports.js";
 import type { StartRouter } from "./start-suggest.js";
 
-/** The most the router may write (a route object is about 40 tokens). */
-export const START_ROUTER_MAX_OUTPUT_TOKENS = 120;
-/** The NOMINAL ceiling of one classification, in cents (the adapter only refuses a call whose remaining ceiling is spent; the real bounds are the 4,000-character text cap, 120 output tokens, 60 calls an hour, the company's own key and the gateway's monthly limit). */
-export const START_ROUTER_CEILING_CENTS = 2;
+/**
+ * The most the router may write. The route object is about 40 tokens, but a reasoning model writes its thinking first and the gateway counts that against the cap: at 120 the answer was cut off before the object on
+ * 12-06 and every suggestion "failed" (G1206-278). Room for the thinking and the object; the reply is still read only if it is exactly one route.
+ */
+export const START_ROUTER_MAX_OUTPUT_TOKENS = 800;
+/**
+ * The NOMINAL ceiling of one classification, in cents. The adapter refuses a call whose worst case at the answers model's price is above it, and the answers model is whatever the install has (ROVARA_CORE_ANSWERS_MODEL, else
+ * its agent model), so the ceiling must hold the dearest Claude model's worst case for the longest allowed text: at the older Opus rates (15 / 75 / 18.75 dollars per million) that is about 16 cents (the adapter counts every
+ * request byte at the dearest input rate, plus the whole output cap at the output rate). At 4 cents every suggestion on such an install was refused as "unavailable". This is a refusal threshold, not what a call costs:
+ * the real bounds are the 4,000-character text cap, the output cap above, the hourly allowance, the company's own key and the gateway's monthly limit; a call on a Sonnet-class model costs a fraction of a cent.
+ */
+export const START_ROUTER_CEILING_CENTS = 20;
 const PERSON_MAX = 100;
 
 /** An id of the shape the gateway adapter's reservation takes (`answer:` + this). Fresh for every call, so a classification never shares a reservation or a meter key with an answer. */
