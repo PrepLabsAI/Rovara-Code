@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import { CANCEL_REASON_FEATURE, USAGE_CHECKPOINTS_FEATURE, budgetExhaustedWords, stopWords, type Admission, type OrgId, type WorkerInvocation } from "@agentx/contracts";
 import * as services from "../../packages/broker/src/services/index.js";
 import { cancelTask } from "../../packages/broker/src/core/task-flow/cancel.js";
+import { allowKeepGoing } from "../../packages/broker/src/core/task-flow/keep-going-more.js";
+import { PAUSED_AT_LIMIT_REFUSAL } from "../../packages/broker/src/core/task-flow/owner-round.js";
 import { operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { RUN_START_ACTION, SPEND_UNKNOWN_STOP_REASON, spendStopReason, USAGE_FLUSH_WAIT_MS, recordSpendStopLine, requestSpendStop, type MoneyStop } from "../../packages/broker/src/core/task-flow/money-stop.js";
 import { RUN_LOST_GRACE_SECONDS, RUN_LOST_MESSAGE } from "../../packages/broker/src/core/task-flow/run-watch.js";
@@ -218,8 +220,8 @@ describe("dispatching a model run on a deployed install", () => {
     for (let round = 0; round < 12; round += 1) { if ((await h.flow.dispatchOnce({ maxMessages: 10 })).received === 0) break; h.clock.advance(70); }
     expect(h.machines.delivered(workspace.machine!.machineId).filter((invocation) => invocation.kind === "task")).toEqual([]);
     const view = await h.flow.get(h.owner, started.task.taskId);
-    // Ended as a spend stop (CANCELLED with the reason), not as a failure a retry policy would repeat.
-    expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: spendStopReason("task_cap") });
+    // Ended as a spend stop (CANCELLED with the reason), not as a failure a retry policy would repeat. The task is paused at its own limit, waiting on "Keep going?" (C-STOP: that is the stop of every task's own limit, whether or not there is room to add).
+    expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: budgetExhaustedWords("keep_going"), stop: { limit: "keep_going" } });
     const operations = (await h.store.query({ pk: workspaceKey(workspace.companyId, workspace.id).pk, sk: { op: "beginsWith", prefix: "OPERATION#" } })).items as unknown as OperationRecord[];
     expect(operations.filter((operation) => operation.kind === "task")).toEqual([expect.objectContaining({ status: "CANCELLED", stopReason: "task_cap", error: spendStopReason("task_cap") })]);
   });
@@ -245,16 +247,17 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     return rows.items.flatMap((row) => { const message = (row["payload"] as { message?: unknown } | null | undefined)?.message; return typeof message === "string" ? [message] : []; });
   };
 
-  it("the stop's words are on the task's own activity, and the task carries the limit beside the unchanged words", async () => {
+  it("the stop's words are on the task's own activity, and the task carries the stop beside the words (a project's per-task limit pauses the task for Keep going)", async () => {
     const { h } = world();
     const run = await runningPlan(h);
     await requestSpendStop(h.deps, await operationOf(h, run), "project_task_cap");
     // The worker's end says nothing of why (as the backstop's does not).
     await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
-    const words = budgetExhaustedWords("project_task");
+    // The task's own limit, a project's setting or the task's cap alike, pauses the task at "Keep going?" (the owner's rule: paused, not failed); the run itself still names the limit it hit.
+    const words = budgetExhaustedWords("keep_going");
     expect(await eventLines(h, run)).toEqual([words]);
     const view = await h.flow.get(h.owner, run.taskId);
-    expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: words, stop: { limit: "project_task" } });
+    expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: words, stop: { limit: "keep_going" } });
     expect(view.operations.find((operation) => operation.id === run.operationId)).toMatchObject({ status: "CANCELLED", stopLimit: "project_task" });
   });
 
@@ -263,13 +266,13 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     const run = await runningPlan(h);
     await requestSpendStop(h.deps, await operationOf(h, run), "task_cap", { spentMicros: 4_980_000, limitMicros: 5_000_000 });
     await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
-    const words = stopWords({ limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 });
+    const words = stopWords({ limit: "keep_going", spentMicros: 4_980_000, limitMicros: 5_000_000 });
     expect(words).toContain("(about $4.98 spent of $5.00)");
-    // This world has no limit stored on the task to add to, so the stop stays the plain task stop (nobody can raise it).
-    expect(words).toContain("Close it, or start a new task");
+    // The task is paused at "Keep going?" even in a world with no limit stored on it: the card, not this line, says whether anything can be added (live), so the words never go stale.
+    expect(words).toContain("Keep going?");
     expect(await eventLines(h, run)).toEqual([words]);
     const view = await h.flow.get(h.owner, run.taskId);
-    expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: words, stop: { limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 } });
+    expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: words, stop: { limit: "keep_going", spentMicros: 4_980_000, limitMicros: 5_000_000 } });
     expect(view.operations.find((operation) => operation.id === run.operationId)).toMatchObject({ status: "CANCELLED", stopLimit: "task" });
   });
 
@@ -300,7 +303,8 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     const { h } = world();
     const run = await runningPlan(h);
     await requestSpendStop(h.deps, await operationOf(h, run), "task_cap");
-    const words = budgetExhaustedWords("task");
+    // The words the task's own limit ends with now: the task pauses at "Keep going?".
+    const words = budgetExhaustedWords("keep_going");
     // The two ends race: both read the run's lines before either wrote.
     const operation = await operationOf(h, run);
     await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
@@ -354,16 +358,21 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     expect(await eventLines(h, run)).toEqual([]);
   });
 
-  it("Retry after the limit is raised clears the stop, and a late or repeated end of the old run never blocks the new run's step with it", async () => {
+  it("Keep going after the limit is hit clears the stop (Retry is refused meanwhile), and a late or repeated end of the old run never blocks the new run's step with it", async () => {
     const { h } = world();
     const run = await runningPlan(h);
     await requestSpendStop(h.deps, await operationOf(h, run), "project_task_cap");
     await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
     const blocked = (await h.flow.get(h.owner, run.taskId)).workflow!;
-    expect(blocked).toMatchObject({ state: "BLOCKED", stop: { limit: "project_task" } });
+    expect(blocked).toMatchObject({ state: "BLOCKED", stop: { limit: "keep_going" } });
 
-    // The owner raises the limit and presses Retry: the step runs again, and nothing of the stop is left on it.
-    await services.createSessionActionsService(h.deps).retryBlockedStep(run.taskId, blocked.revision);
+    // The task is paused at its limit, not failed: Retry is not offered on it, and refuses in words while it waits on "Keep going?".
+    await expect(services.createSessionActionsService(h.deps).retryBlockedStep(run.taskId, blocked.revision)).rejects.toThrow(PAUSED_AT_LIMIT_REFUSAL);
+    expect((await h.flow.get(h.owner, run.taskId)).workflow).toMatchObject({ state: "BLOCKED", revision: blocked.revision });
+
+    // The task's owner answers "Keep going" (the limit is raised and the step runs again): nothing of the stop is left on it. This world reads the task's limit and the company's per-task maximum like a deployed install does.
+    h.deps.taskCapUsd = async () => 5; h.deps.taskMaximumUsd = async () => 100;
+    await allowKeepGoing(h.deps, run.taskId, { personId: "person-1" });
     await run.drain();
     const retried = (await h.flow.get(h.owner, run.taskId)).workflow!;
     expect(retried.state).toBe("RUNNING");

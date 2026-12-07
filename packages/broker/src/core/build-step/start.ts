@@ -7,7 +7,7 @@ import { planApprovalSkipped } from "../task-flow/stage-selection.js";
 import { testChangeQuestionFor } from "./test-change-gate.js";
 import { createHash } from "node:crypto";
 import {
-  AgentXError, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVAL_PLAN_DELIVERY_ACTION, EVIDENCE_CAPTURE_FEATURE, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
+  AgentXError, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVAL_PLAN_DELIVERY_ACTION, EVIDENCE_CAPTURE_FEATURE, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanNote, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
   WORKFLOW_PLAN_MAX_BYTES, ownerPlanInstructions, type GeneralFakesPayload, type JsonValue, type ProjectCommand, type ProjectDefinition, type PromptLocation, type WorkflowApprovedPlan, type WorkflowDependencyInvocation, type WorkflowReviewChecks, type WorkflowSnapshot, type TransactItem,
 } from "@agentx/contracts";
 import { evalRequestForChecks } from "../proof/eval-round-reader.js";
@@ -499,7 +499,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
     ...(second.field === undefined ? {} : { workflowSecondReviewer: jsonOf(second.field) }),
   });
   const accepted = await acceptStep(deps, {
-    ...byOf(row), task, workspace, requestId: request.requestId, prompt: reviewPrompt({ candidateDigest: candidate.digest, roles, testChangeQuestion }), workflowMode: "REVIEW",
+    ...byOf(row), task, workspace, requestId: request.requestId, prompt: reviewPrompt({ candidateDigest: candidate.digest, roles, testChangeQuestion, outsidePlanNote: outsidePlanNote(workflow.flow) }), workflowMode: "REVIEW",
     workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, row.workflowRevision), ...request.extra], payload, ...(second.record === undefined ? {} : { secondReviewPlan: second.record }), ...(second.firstEvent === undefined ? {} : { firstEvent: second.firstEvent }),
     requires: ["task.workflowMode", "task.workflowReview", ...(checks === undefined ? [] : ["task.workflowReviewChecks"]), ...(plan === undefined ? [] : ["task.workflowReviewPlan"]), ...(payload["workflowReviewRisk"] === undefined ? [] : ["task.workflowReviewRisk"]), ...(roles.length === 2 ? [] : ["task.workflowReviewers"])],
   }).catch(async (error: unknown) => {

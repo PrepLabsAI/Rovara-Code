@@ -38,7 +38,7 @@ export interface PlanHost {
   facts(caller: ActionCaller, task: TaskRecord): Promise<PlanFacts | undefined>;
   decide(input: {
     caller: ActionCaller; task: TaskRecord; outcome: "approve" | "reject" | "request_changes"; binding: ActionBinding; requestId: string; reason?: string;
-    selectedOptionalCheckIds?: readonly string[]; acknowledgedRunLimitUsd?: number; acknowledgedNotInPlan?: true;
+    selectedOptionalCheckIds?: readonly string[]; acknowledgedRunLimitUsd?: number; acknowledgedNotInPlan?: true; trustedCheckIds?: readonly string[];
   }): Promise<{ status: "decided" | "replayed" } | { status: "refused"; reason: string }>;
 }
 

@@ -186,8 +186,16 @@ describe("mock-missing-for-target", () => {
 describe("check-command-lint", () => {
   const lintOf = (label: string, executable: string, args: string[]) => {
     const plan = withChecks([check("proposed-1", label, executable, args)], { "proposed-1": ["1.1"] });
-    return quality(plan).filter((finding) => finding.code === "check-command-lint");
+    // The reads-code-text rule (owner D1) has its own cases below and in plan-check-behaviour-rule.test.ts; the lints under test here are about how a command is written.
+    return quality(plan).filter((finding) => finding.code === "check-command-lint" && (finding as { lint?: string }).lint !== "reads-code-text");
   };
+
+  it("flags a check that only reads a code file for a claim about behaviour (D1), and keeps one that reads a comment's text", () => {
+    const behaviour = withChecks([check("proposed-1", "Retry is there", "grep", ["-q", "retry", "public/app.js"])], { "proposed-1": ["1.1"] });
+    expect(quality(behaviour).filter((finding) => finding.code === "check-command-lint")).toMatchObject([{ lint: "reads-code-text", checkIds: ["proposed-1"], revisable: true }]);
+    const comment = withChecks([check("proposed-1", "Comment is there", "grep", ["-q", "retry", "public/app.js"])], { "proposed-1": ["1"] }, { claims: [{ id: "1", text: "A comment 'retry up to three times' is at the top of public/app.js." }], decisions: [] });
+    expect(quality(comment).filter((finding) => finding.code === "check-command-lint")).toEqual([]);
+  });
 
   it("flags ecf67d6a's grep -cL, in any spelling, and a shell script that runs it", () => {
     for (const args of [["-cL", "export-csv", "public/app.js"], ["-Lc", "export-csv", "public/app.js"], ["-c", "-L", "export-csv", "public/app.js"], ["--count", "--files-without-match", "export-csv", "public/app.js"]]) {
@@ -420,7 +428,7 @@ describe("fix round 1: reading scripts", () => {
   });
 
   it("flags a check that ends in a command whose exit code ignores the match (sed, awk, wc), unless it decides on purpose", () => {
-    const lint = (executable: string, args: string[]) => quality(withChecks([check("proposed-1", "Route present", executable, args)], { "proposed-1": ["1.1"] })).filter((finding) => finding.code === "check-command-lint");
+    const lint = (executable: string, args: string[]) => quality(withChecks([check("proposed-1", "Route present", executable, args)], { "proposed-1": ["1.1"] })).filter((finding) => finding.code === "check-command-lint" && (finding as { lint?: string }).lint !== "reads-code-text");
     expect(lint("sed", ["-n", "/x/p", "public/app.js"])).toMatchObject([{ lint: "exit-ignores-match" }]);
     expect(lint("awk", ["/x/", "public/app.js"])).toMatchObject([{ lint: "exit-ignores-match" }]);
     expect(lint("sh", ["-c", "grep -q x public/app.js | wc -l"])).toMatchObject([{ lint: "exit-ignores-match" }]);
@@ -432,7 +440,7 @@ describe("fix round 1: reading scripts", () => {
 });
 
 describe("fix round 1: absence lint reads semantics, the wording is a hint", () => {
-  const lint = (label: string, executable: string, args: string[], proves = ["1.1"]) => quality(withChecks([check("proposed-1", label, executable, args)], { "proposed-1": proves })).filter((finding) => finding.code === "check-command-lint");
+  const lint = (label: string, executable: string, args: string[], proves = ["1.1"]) => quality(withChecks([check("proposed-1", label, executable, args)], { "proposed-1": proves })).filter((finding) => finding.code === "check-command-lint" && (finding as { lint?: string }).lint !== "reads-code-text");
 
   it("flags grep -v whatever the label says (it passes whenever any other line exists)", () => {
     expect(lint("No default port remains", "grep", ["-v", "3000", "server.js"])).toMatchObject([{ lint: "grep-invert-match" }]);

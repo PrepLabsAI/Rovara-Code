@@ -79,7 +79,7 @@ describe("the plan check and the planner are told what a usable check is", () =>
     expect(planChecksInstructions(["repo"])).toContain(CHECK_RUNNABLE_GUIDANCE);
     const instructions = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true });
     expect(instructions).toContain(CHECK_RUNNABLE_GUIDANCE);
-    for (const phrase of ["never a sentence", "ONE argument", "grep", "-qxF", "uv run pytest", "no commit", "$ROVARA_BASE_SHA", "never by typing a commit id"]) expect(CHECK_RUNNABLE_GUIDANCE).toContain(phrase);
+    for (const phrase of ["never a sentence", "ONE argument", "grep", "-qxF", "uv run pytest", "$ROVARA_BASE_SHA", "never by typing a commit id"]) expect(CHECK_RUNNABLE_GUIDANCE).toContain(phrase);
   });
 
   it("the guidance's own examples are valid: the python check is one argument and passes the plan lint, and it really runs", () => {
@@ -113,7 +113,7 @@ describe("a plan that cannot be read is sent back with the part that was wrong a
     expect(parsePlanDocument(answerOf(BODY), { kind: "plan" })).toMatchObject({ ok: true });
     const withChecks = parsePlanDocument(answerOf({ ...BODY, checks: PLAN_REPAIR_CHECKS_EXAMPLE }), codingInput);
     expect(withChecks).toMatchObject({ ok: true });
-    expect(withChecks.ok && withChecks.plan.checks?.proposed).toHaveLength(2);
+    expect(withChecks.ok && withChecks.plan.checks?.proposed).toHaveLength(3);
     expect(parsePlanDocument(answerOf({ ...BODY, e2e: PLAN_REPAIR_E2E_EXAMPLE }), { kind: "plan" })).toMatchObject({ ok: true });
   });
 

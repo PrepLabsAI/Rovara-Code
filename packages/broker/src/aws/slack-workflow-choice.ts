@@ -44,9 +44,34 @@ export function parseWorkflowPathReply(text: string): WorkflowPath | undefined {
 
 const ANSWER_REPLY = /^(?:just\s+)?answer(?:\s+(?:please|pls|it|me))?[\s.!]*$/i;
 
-/** Task 21: a requester's loose answer to a waiting choice: a path, or `answer` / `just answer` for the chat agent. */
-export function parseWorkflowChoiceReply(text: string): WorkflowChoice | undefined {
-  return parseWorkflowPathReply(text) ?? (ANSWER_REPLY.test(text.trim()) ? "ANSWER" : undefined);
+const START_REPLY = /^(?:please\s+)?(?:start|go\s+ahead)(?:\s+(?:it|this|please|pls|now))?[\s.!]*$/i;
+
+/** A reply to a waiting choice: a path, an answer, or `start` (the card's own Start button: the path the card suggested). */
+export type WorkflowChoiceReply = WorkflowChoice | "START";
+
+/**
+ * Task 21: a requester's loose answer to a waiting choice: a path, `answer` / `just answer` for an answer, or `start`
+ * (any case, with or without the mention) for the path the routed card suggested.
+ */
+export function parseWorkflowChoiceReply(text: string): WorkflowChoiceReply | undefined {
+  return parseWorkflowPathReply(text) ?? (ANSWER_REPLY.test(text.trim()) ? "ANSWER" : START_REPLY.test(text.trim()) ? "START" : undefined);
+}
+
+/** The path a routed card's Start button takes: Quick for a small change, Full for a large one. A card with no Start button (unclear, or the plain question) has none. */
+export function startPathOf(suggestion: RequestSuggestion | undefined): WorkflowPath | undefined {
+  return suggestion === "small_change" ? "QUICK" : suggestion === "large_change" ? "FULL" : undefined;
+}
+
+/** What `pending` (a choice waiting in a thread) lets a person reply, for the thread's own "what words work" line. */
+export interface WaitingChoice { choiceId: string; userId: string; suggested?: true; suggestion?: RequestSuggestion; fromAnswer?: true }
+
+/** What a thread is told when a reply to its waiting card is not one of the words that work: the words, and nothing else changes. */
+export function choiceWordsNotice(pending: WaitingChoice): string {
+  if (pending.fromAnswer === true) return "This request is waiting for your choice. Press Start a Quick task, or reply `start` or `quick`.";
+  const words = pending.suggestion === "small_change" ? "`start`, `full` or `answer`"
+    : pending.suggestion === "large_change" ? "`start`, `quick` or `answer`"
+      : pending.suggestion === "unclear" ? "`answer`, `quick` or `full`" : "`quick` or `full`";
+  return `This request is waiting for your choice. Press a button, or reply ${words}.`;
 }
 
 export type WorkflowStartRequest = { kind: "start"; path?: WorkflowPath; instructions: string } | { kind: "chat"; text: string };
@@ -234,7 +259,7 @@ export interface WorkflowChoiceStore {
   /** Throws WorkflowChoiceWaitingError when a choice is already waiting in the thread. */
   save(input: { thread: SlackThread; userId: string; instructions: string }): Promise<{ choiceId: string }>;
   /** `suggested`: Task 21's routed card, which (unlike the plain Quick or Full question) also takes `answer`. */
-  pending(thread: SlackThread): Promise<{ choiceId: string; userId: string; suggested?: true } | undefined>;
+  pending(thread: SlackThread): Promise<WaitingChoice | undefined>;
   /**
    * Fixes the path for the waiting request and holds it while it starts (a short lease), returning it to start. The
    * same path again, once `release`d, returns it again, so a start that failed can be retried.
@@ -296,8 +321,11 @@ export function createDynamoWorkflowChoiceStore(input: { documentClient: Documen
     },
     async pending(thread) {
       const item = await read(thread);
-      return item === undefined ? undefined : { choiceId: item.choiceId as string, userId: item.userId as string,
-        ...(chosenRequest(item).suggestion === undefined ? {} : { suggested: true as const }) };
+      if (item === undefined) return undefined;
+      const { suggestion } = chosenRequest(item);
+      return { choiceId: item.choiceId as string, userId: item.userId as string,
+        ...(suggestion === undefined ? {} : { suggested: true as const, suggestion }),
+        ...(item.fromAnswer === true ? { fromAnswer: true as const } : {}) };
     },
     async choose({ thread, userId, workflowPath, choiceId }) {
       const refusal = (item: Record<string, unknown> | undefined): Exclude<WorkflowChoiceOutcome, "started" | "queued"> | undefined => {

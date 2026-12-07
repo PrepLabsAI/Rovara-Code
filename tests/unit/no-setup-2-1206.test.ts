@@ -206,7 +206,7 @@ describe("2 and 3. a working check is kept, and a proposed test-suite check that
   it("a regression stays a failure: a suite that passed on the unchanged code and fails now, or one whose failure lines the original code did not have, is blocked (the worker's class `regression`)", () => {
     const selected = [{ id: pytest.id, command: pytest.command }];
     const [result] = verificationResultsOf(selected, [entry({ before: "passed", class: "regression", output: "FAILED test_new" })], new Set([pytest.id]), excusableProposedIds([pytest], undefined));
-    expect(result).toEqual({ checkId: pytest.id, status: "FAILED" });
+    expect(result).toMatchObject({ checkId: pytest.id, status: "FAILED" });
     expect(workflowCheckResultCleared(result!)).toBe(false);
   });
 

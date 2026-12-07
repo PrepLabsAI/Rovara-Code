@@ -9,10 +9,10 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 //     nothing that must be fixed. A failed or unanswered review is recorded for the head and never asked again for it (no shopping for a clean review); a new push gets a new review.
 // The record is written under `flowIs` (the record read), re-applied to the newer record when another writer got in first, so a yes is never lost to a race. It reads the record, never the switch: a task that
 // skipped steps owes these checks whether or not the lighter flow is still on.
-import { GROWTH_WORDS, change, hostRateLimitRetryAt, promptLocationsOf, when, type FlowQuickCheck, type FlowTierKind, type HostScope, type WorkflowFlow, type WorkflowSnapshot } from "@agentx/contracts";
+import { GROWTH_WORDS, OUTSIDE_PLAN_FILES_MAX, change, hostRateLimitRetryAt, promptLocationsOf, when, type FlowQuickCheck, type FlowTierKind, type HostScope, type WorkflowFlow, type WorkflowSnapshot } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
 import {
-  DOCS_ROUTE_LINES_MAX, capReasons, higherLevel, raiseTier, tierGrowthPhrase, type TierReason, plannedPathsExceeded, planningLevelOf, recordGrowth, recordTier, recordTierReview, skippedPlanning, tierFromDiff, tierGrowthSentence, tierRank, tierReviewRecorded, type ChangeTier, type TierFile, type TierLevel,
+  DOCS_ROUTE_LINES_MAX, TIER_RULES_VERSION, capReasons, higherLevel, raiseTier, tierGrowthPhrase, type TierReason, plannedPathsExceeded, planningLevelOf, recordGrowth, recordTier, recordTierReview, skippedPlanning, tierFromDiff, tierGrowthSentence, tierRank, tierReviewRecorded, type ChangeTier, type TierFile, type TierLevel,
 } from "../decisions/change-tier.js";
 import { floorOwed, reviewTextOf, withoutTierReviews } from "../decisions/tier-floor-state.js";
 import { applyReviewerFloor, recordReviewerFloor, type ReviewerFloorResult } from "../decisions/tier-reviewer.js";
@@ -243,9 +243,8 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     // The plan's own files: a code file the plan (or the request and Understand) did not name is at least standard; in a change planned as documents only, it is risky (and so asks the scope question).
     where.phase = "read_plan";
     const plannedFiles = await plannedPathsOf(deps, workflow, task.requestText);
-    const firstEstimate = [...(flow?.tierHistory ?? []), ...(flow?.tier === undefined ? [] : [flow.tier])].find((tier) => tier.source === "estimate");
-    const docsPlan = firstEstimate !== undefined && firstEstimate.kinds.length > 0 && firstEstimate.kinds.every((kind) => kind === "docs");
-    const outside = plannedFiles === undefined ? [] : plannedPathsExceeded(plannedFiles, read.diff.files).filter((path) => fileTypeOf(path) !== "prose" && read.diff.files.some((file) => file.path === path) && !(!docsPlan && testOfPlannedFile(path, plannedFiles)));
+    const docsPlan = docsPlanOf(flow);
+    const outside = plannedFiles === undefined ? [] : outsidePlanCodeFiles(plannedFiles, read.diff.files, docsPlan);
     const withPlanScope = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => {
       const tier = current?.tier;
       if (current === undefined || tier === undefined || tier.headSha !== head || outside.length === 0) return current;
@@ -255,7 +254,9 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
       return tierRank(recorded.tier.level) > tierRank(planned) ? recordGrowth(recorded.flow, planned, recorded.tier.level, at) : recorded.flow;
     };
     // The lighter flow's other checks (the docs total, the plan's files) are its own; a task that ran its whole plan has only its tier kept up to date for this head.
-    const tierOf = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => (lighter ? withPlanScope(withDocsTotal(withTier(current))) : withTier(current));
+    // 2.3: on every flow the finished change's unplanned code files are a note (never a block, never a raise by itself): the reviewers and the proof read it. The lighter flow also raises its tier above.
+    const withOutsideNote = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => (current === undefined || plannedFiles === undefined ? current : withOutsidePlanFiles(current, outside));
+    const tierOf = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => withOutsideNote(lighter ? withPlanScope(withDocsTotal(withTier(current))) : withTier(current));
     let draft = tierOf(flow);
     where.phase = "choose_model";
     const checking = await checkingModelOf(deps, task.workspaceId);
@@ -413,8 +414,46 @@ async function scopeNotice(deps: TaskFlowDeps, task: TaskRecord, input: { flow: 
   }
 }
 
+/** Whether the task was planned as documents only (the first estimate's kinds are all documents). */
+export function docsPlanOf(flow: WorkflowFlow | undefined): boolean {
+  const firstEstimate = [...(flow?.tierHistory ?? []), ...(flow?.tier === undefined ? [] : [flow.tier])].find((tier) => tier.source === "estimate");
+  return firstEstimate !== undefined && firstEstimate.kinds.length > 0 && firstEstimate.kinds.every((kind) => kind === "docs");
+}
+
+/** The code files a change touched that the plan did not name (never a document, never a test beside a planned file unless the task was planned as documents only). */
+export function outsidePlanCodeFiles(plannedFiles: readonly string[], files: ReadonlyArray<{ path: string; previousPath?: string | undefined }>, docsPlan: boolean): string[] {
+  return plannedPathsExceeded(plannedFiles, files).filter((path) => fileTypeOf(path) !== "prose" && files.some((file) => file.path === path) && !(!docsPlan && testOfPlannedFile(path, plannedFiles)));
+}
+
+/** The flow with the unplanned files as the note the reviewers and the proof read (bounded; the field is left out when there are none). Unchanged when it already says the same. */
+export function withOutsidePlanFiles(current: WorkflowFlow | undefined, outside: readonly string[]): WorkflowFlow | undefined {
+  const names = outside.slice(0, OUTSIDE_PLAN_FILES_MAX).map((path) => path.slice(0, 200));
+  const had = current?.outsidePlanFiles ?? [];
+  if (names.length === had.length && names.every((name, index) => name === had[index])) return current;
+  const { outsidePlanFiles: _old, ...rest } = current ?? { rulesVersion: TIER_RULES_VERSION };
+  void _old;
+  return names.length === 0 ? (current === undefined ? undefined : rest) : { ...rest, outsidePlanFiles: names };
+}
+
+/**
+ * The unplanned code files of a build that has just finished, read from the worker's own diff, before any pull request exists (so the reviewers and the first pull request description already carry the note).
+ * Undefined when the plan or the diff cannot be read: then nothing is said (the note is never guessed).
+ */
+export async function outsidePlanFilesOfBuild(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, read: { files: ReadonlyArray<{ path: string; previousPath?: string | undefined }> } | undefined): Promise<string[] | undefined> {
+  if (read === undefined) return undefined;
+  const plannedFiles = await plannedPathsOf(deps, workflow, task.requestText);
+  return plannedFiles === undefined ? undefined : outsidePlanCodeFiles(plannedFiles, read.files, docsPlanOf(workflow.flow));
+}
+
+/** The workflow with the unplanned-files note of a build that has just finished (see `outsidePlanFilesOfBuild`); the workflow itself when nothing can be said. Never blocks. */
+export async function withBuildOutsidePlanNote(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, read: Parameters<typeof outsidePlanFilesOfBuild>[3]): Promise<WorkflowSnapshot> {
+  const unplanned = await outsidePlanFilesOfBuild(deps, task, workflow, read);
+  const flow = unplanned === undefined ? undefined : withOutsidePlanFiles(workflow.flow, unplanned);
+  return flow === undefined ? workflow : { ...workflow, flow };
+}
+
 /** The files the plan names (a structured plan's cited files, the paths a Markdown plan's words name) and the files the request and Understand's reading name. Undefined: the plan cannot be read (nothing is judged by it). */
-async function plannedPathsOf(deps: TaskFlowDeps, workflow: WorkflowSnapshot, requestText: string | undefined): Promise<string[] | undefined> {
+export async function plannedPathsOf(deps: TaskFlowDeps, workflow: WorkflowSnapshot, requestText: string | undefined): Promise<string[] | undefined> {
   const artifact = workflow.artifacts.filter((entry) => entry.type === "plan").at(-1);
   if (artifact === undefined) return undefined;
   const loaded = await loadWorkflowDocument(textReaderOf(deps.artifacts), artifact, {}).catch(() => undefined);
