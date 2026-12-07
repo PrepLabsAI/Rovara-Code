@@ -117,6 +117,15 @@ describe("the stop-gap seed reads correctly", () => {
     expect(all.get("never-rated")).toBeUndefined();
     expect(Object.keys(STOP_GAP_ROWS)).toHaveLength(all.size);
   });
+  it("2026-12-07: every model offered to a company on its own key or Rovara's AI has a row, and the small ones are notes only (never blocking), equal in both copies", () => {
+    for (const name of ["gpt-6-luna", "claude-haiku-4-5", "kimi-k3-1", "gpt-6-1-terra", "claude-haiku-5-5", "kimi-k3"]) {
+      for (const job of ["plan_check", "code_review", "security_review"] as const) expect(all.get(name)?.jobs[job], `${name} ${job}`).toEqual({ band: "light", source: "stop-gap", at: STOP_GAP_AS_OF });
+    }
+    expect(CODE_STOP_GAP_ROWS["gpt-6-luna"]).toEqual(STOP_GAP_ROWS["gpt-6-luna"]);
+    expect(CODE_STOP_GAP_ROWS["claude-haiku-4-5"]).toEqual(STOP_GAP_ROWS["claude-haiku-4-5"]);
+    expect(CODE_STOP_GAP_ROWS["kimi-k3-1"]).toEqual(STOP_GAP_ROWS["kimi-k3-1"]);
+    expect(STOP_GAP_ROWS["gpt-6-2-astra"]?.jobs.security_review).toBe("full");
+  });
   it("a stored rating replaces the seed's for its job only, and an operator's removal makes it none", () => {
     const merged = mergedRatings([{ model: "claude-opus-5-5", version: 1, jobs: { code_review: { band: "none", source: "operator-removed", at: "2026-12-07T00:00:00.000Z", reason: "r", actor: ACTOR } } }, { model: "brand-new-9", version: 1, jobs: { build: { band: "full", source: "real-tasks", at: "2026-12-07T00:00:00.000Z", score: SCORE } } }]);
     expect(merged.get("claude-opus-5-5")?.jobs.code_review).toMatchObject({ band: "none", source: "operator-removed" });

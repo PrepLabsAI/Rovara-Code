@@ -109,9 +109,10 @@ export const OFFERED_CHAT_OFF = refusal(403, "no_ai_key", "Choose AI for your ag
  * agent-openai-responses.ts names, the Responses API (`/v1/responses`): `gpt-5-codex` is served on the Responses API only and answered 404 on Chat Completions,
  * so it is not here (a test holds that). The first name is the source's default (what a saved step model that is no longer offered falls back to).
  * 2026-12-06: gpt-5 and gpt-5-mini shut down on 2026-12-11 (https://developers.openai.com/api/docs/deprecations); OpenAI names gpt-6.2-sol and gpt-6.1-terra
- * as their replacements. Prices: https://developers.openai.com/api/docs/pricing (gpt-6.2-sol $2 in / $10 out, gpt-6.1-terra $1 / $5 per million tokens).
+ * as their replacements. 2026-12-07: gpt-6.2-astra and gpt-6-luna added (both live on the Responses route; gpt-6-luna is also the named replacement for gpt-5-nano).
+ * Prices: https://developers.openai.com/api/docs/pricing (gpt-6.2-sol $2 in / $10 out, gpt-6.1-terra $1 / $5, gpt-6.2-astra $8 / $40, gpt-6-luna $0.10 / $0.50 per million tokens).
  */
-export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-6.2-sol", "gpt-6.1-terra"]);
+export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6-luna"]);
 /**
  * PROD MUST NOT CHANGE before its go: OpenAI still serves gpt-5 and gpt-5-mini until its own shutdown day, and production runs no catalog to carry that day as data, so the own-OpenAI-key list keeps
  * them (after the current models, never the default) until that day, exactly as before. After 2026-12-11 this is OPENAI_KEY_AGENT_MODELS and the rows can go. The day is OpenAI's
