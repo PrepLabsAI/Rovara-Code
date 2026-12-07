@@ -439,7 +439,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         const task = await readTask(deps, taskId);
         // A task that is neither blocked nor waiting on a document answers nothing for anyone, so it never pays the grant and owner checks (a People list's live proof of each person is several reads).
         if (task === undefined || task.companyId !== companyId || !mayDrawCard(task)) return undefined;
-        // Not the task's own person: no card (D4: "Keep going?" is the task owner's alone, an admin included).
+        // Not the task's owner or a People co-owner (the plan's rule): no card (D4: nobody else answers "Keep going?", an admin included).
         if (!(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return undefined;
         if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
         if (waitsForKeepGoing(task)) return await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer));
