@@ -590,7 +590,7 @@ export const MULTI_REPO_FALLBACK_NOTES = [
 ] as const;
 export type MultiRepoFallbackNote = (typeof MULTI_REPO_FALLBACK_NOTES)[number];
 /**
- * What a task with several repositories says when the checks could only run on each repository alone (a hosted runner has no cross-repository wiring yet): plain words for the person who reads the task's progress (G1206-287;
+ * What a task with several repositories says when the checks could only run on each repository alone (the devcontainer and sealed runners have no cross-repository wiring yet): plain words for the person who reads the task's progress (G1206-287;
  * the old note named a "local runner", a word nobody outside Rovara uses). The old note is still read, so evidence written before this change still parses.
  */
 export const MULTI_REPO_NOT_TOGETHER_NOTE = "Each repository's checks ran on their own. Changes that depend on each other across repositories were not tested together.";

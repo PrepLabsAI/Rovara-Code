@@ -512,7 +512,7 @@ describe("MR1-LIVE: a hosted runner says plainly that the repositories were chec
   it("a task with several repositories on a runner that is not the local one gets the plain sentence, not words about a 'local runner' (G1206-287)", async () => {
     const w = await nodeWorkspace();
     const base = createCheckRunners({ rootPath: w.root, local: true });
-    const hosted = { ...base, kind: "sandbox" as const };
+    const hosted = { ...base, kind: "devcontainer" as const };
     const supplier = createRepositoryCheckSupplier({ live: true, rootPath: w.root, repositories: w.repositories });
     expect(supplier.scope(hosted)).toBe(hosted);
     expect(supplier.notes()).toEqual(["Each repository's checks ran on their own. Changes that depend on each other across repositories were not tested together."]);
