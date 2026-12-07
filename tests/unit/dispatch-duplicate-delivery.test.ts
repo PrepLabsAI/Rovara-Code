@@ -3,7 +3,7 @@ import { CORE_DISPATCH_CLAIM_STALE_MS, change, MachineError, type ReceivedMessag
 import { CORE_DISPATCH_VISIBILITY_TIMEOUT } from "../../infra/lib/core-engine.js";
 import { operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { CallbackCapabilities } from "../../packages/broker/src/callbacks.js";
-import { runDispatchOnce } from "../../packages/broker/src/core/task-flow/dispatch.js";
+import { DISPATCH_ATTEMPTS_MAX, runDispatchOnce } from "../../packages/broker/src/core/task-flow/dispatch.js";
 import { LambdaBatchQueue } from "../../packages/broker/src/aws/worker-machines/core-dispatch-host.js";
 import type { OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { COMPANY, createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
@@ -332,13 +332,13 @@ describe("dispatch ownership", () => {
     const { h, op } = await setup();
     let posts = 0;
     h.machines.deliver = async () => { posts += 1; throw new MachineError("unavailable", "worker unreachable"); };
-    for (let pass = 0; pass < 45; pass += 1) {
+    for (let pass = 0; pass < DISPATCH_ATTEMPTS_MAX * 2; pass += 1) {
       await h.flow.dispatchOnce();
       if ((await op()).status === "FAILED") break;
       h.clock.advance(pass % 2 === 0 ? 70 : 151);
     }
     expect(await op()).toMatchObject({ status: "FAILED", error: "the worker machine did not become ready in time" });
-    expect(posts).toBe(10);
+    expect(posts).toBe(Math.ceil(DISPATCH_ATTEMPTS_MAX / 2)); // every second receive posts (was 10 of 20)
   });
 
   it("ignores removed private recovery metadata and uses the native receive count", async () => {

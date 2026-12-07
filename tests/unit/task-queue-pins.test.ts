@@ -7,7 +7,7 @@ import { chargeMarkerKey } from "../../packages/broker/src/core/task-flow/keys.j
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { readOperation, recordOperationResult } from "../../packages/broker/src/core/task-flow/results.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
-import { DISPATCH_EXHAUSTED_ERROR } from "../../packages/broker/src/core/task-flow/dispatch.js";
+import { DISPATCH_ATTEMPTS_MAX, DISPATCH_EXHAUSTED_ERROR } from "../../packages/broker/src/core/task-flow/dispatch.js";
 import { COMPANY, createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { seedPlain, TASK_ID as SEEDED_TASK, WORKSPACE_ID } from "../support/task-actions-world.js";
 
@@ -76,7 +76,7 @@ describe("machines today", () => {
     const h = createHarness({ machines: { startingChecks: 0 } });
     const { workspaceId, prepareId } = await started(h);
     h.machines.start = async () => { throw new MachineError("unavailable", "the install has no capacity for another machine"); };
-    for (let pass = 0; pass < 60; pass += 1) {
+    for (let pass = 0; pass < DISPATCH_ATTEMPTS_MAX + 10; pass += 1) {
       await h.flow.dispatchOnce();
       if ((await readOperation(h.deps, workspaceId, prepareId))!.status === "FAILED") break;
       h.clock.advance(70);

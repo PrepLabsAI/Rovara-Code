@@ -106,8 +106,65 @@ describe("machine-image.sh verify", () => {
     expect(ran.stderr).toContain("a registry login or AWS credential is left in the image");
     const n = baked(settings);
     mkdirSync(join(n.home, ".docker"), { recursive: true });
-    writeFileSync(join(n.home, ".docker", "config.json"), "{}");
+    writeFileSync(join(n.home, ".docker", "config.json"), '{"auths":{"registry.example":{"auth":"c2VjcmV0"}}}');
     expect(n.run("verify").status).not.toBe(0);
+  });
+
+  describe("what counts as a leftover credential", () => {
+    const SECRET = "wJalrXUtnFEMI-K7MDENG-bPxRfiCYEXAMPLEKEY";
+    // Key-shaped values are built here, so no key-shaped literal sits in the file for the secret scanners.
+    const KEY_ID = `${"AK"}${"IA"}ABCDEFGHIJKLMNOP`;
+    const TEMP_KEY_ID = `${"AS"}${"IA"}ABCDEFGHIJKLMNOP`;
+    const put = (m: ReturnType<typeof machine>, rel: string, body: string) => {
+      const file = join(m.home, rel);
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, body);
+      return file;
+    };
+
+    it("passes an empty ~/.aws, a config with a region only, and a docker config with no auth entry", () => {
+      const m = baked(settings);
+      mkdirSync(join(m.home, ".aws"), { recursive: true });
+      put(m, ".aws/config", "[default]\nregion = us-east-1\n");
+      put(m, ".docker/config.json", '{"auths":{}}');
+      const ran = m.run("verify");
+      expect(ran.status, ran.stderr).toBe(0);
+    });
+
+    it("passes the aws CLI's own cache (session.db with no key in it) left by an earlier run", () => {
+      const m = baked(settings);
+      put(m, ".aws/cli/cache/session.db", "SQLite format 3\0");
+      const ran = m.run("verify");
+      expect(ran.status, ran.stderr).toBe(0);
+    });
+
+    it.each([
+      ["a credentials file", ".aws/credentials", `[default]\naws_secret_access_key = ${"x"}\n`],
+      ["a config holding keys", ".aws/config", `[default]\naws_access_key_id = ${KEY_ID}\naws_secret_access_key = ${SECRET}\n`],
+      ["an SSO token cache file", ".aws/sso/cache/abc123.json", `{"accessToken":"${SECRET}"}`],
+      ["a CLI credential cache file", ".aws/cli/cache/1a2b3c.json", `{"Credentials":{"SessionToken":"${SECRET}"}}`],
+      ["a key inside an unexpected file", ".aws/notes.txt", `key ${TEMP_KEY_ID}`],
+      ["a docker config with an auth entry", ".docker/config.json", `{"auths":{"registry.example":{"auth":"${SECRET}"}}}`],
+    ])("fails on %s, names its path, and never prints its contents", (_name, rel, body) => {
+      const m = baked(settings);
+      const file = put(m, rel, body);
+      const ran = m.run("verify");
+      expect(ran.status).not.toBe(0);
+      expect(ran.stderr).toContain("a registry login or AWS credential is left in the image");
+      expect(ran.stderr).toContain(file);
+      expect(ran.stderr).not.toContain(SECRET);
+      expect(ran.stderr).not.toContain(KEY_ID);
+      expect(ran.stderr).not.toContain(TEMP_KEY_ID);
+    });
+
+    it("lists every offending path in one message", () => {
+      const m = baked(settings);
+      const a = put(m, ".aws/credentials", "[default]\n");
+      const b = put(m, ".docker/config.json", '{"auths":{"r":{"auth":"x"}}}');
+      const ran = m.run("verify");
+      expect(ran.stderr).toContain(a);
+      expect(ran.stderr).toContain(b);
+    });
   });
 
   it("refuses an image whose seed is older than the settings (a release landed during the bake)", () => {
