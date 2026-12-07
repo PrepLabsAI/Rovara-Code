@@ -126,6 +126,8 @@ export function openRouterEndpointFacts(answer: unknown): { prices?: ReachablePr
     // A rate over the wire's ceiling is no price at all: the dearest endpoint is the price a call may be billed at, so one absurd endpoint leaves the model unpriced.
     const cost = (key: string): number => {
       const v = p[key]; const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : Number.NaN;
+      // A rate that overflows to Infinity ("1e400") is as absurd as one over the ceiling, never a zero that lets the cheaper list price stand.
+      if (n === Number.POSITIVE_INFINITY) { absurd = true; return 0; }
       if (!Number.isFinite(n) || n < 0) return 0;
       const micros = Math.ceil(n * 1e12);
       if (micros > RATE_MAX_MICROS_PER_MTOK) absurd = true;
