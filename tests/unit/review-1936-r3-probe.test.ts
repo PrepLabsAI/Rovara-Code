@@ -95,12 +95,13 @@ describe("the next-call bound across the broker's 60 second check", () => {
     return { store, choice, w, bound };
   }
 
-  it("a bound read while the check is out of date is unknown (the changed job is refused, never left out), and it is not served again once the check is made: the dearer model is counted", async () => {
+  it("a bound read while the check is out of date still counts the dearer model (the changed job is bounded at the dearest quoted model, never left out), and it is not served again once the check is made: the dearer model is counted", async () => {
     const { store, choice, w, bound } = await world();
     const fresh = (await bound(ORG, "web", change))!;
     expect(fresh).toBeGreaterThan(210_000 * 4);
     w.clock += 61_000; // the broker's check is out of date
-    expect(await bound(ORG, "web", change)).toBeUndefined();
+    // The step the change names has no answer now: it is bounded at the dearest quoted model the company can use, so the dearer model is counted even while the check is out of date.
+    expect(await bound(ORG, "web", change)).toBeGreaterThan(210_000 * 4);
     w.clock += 1_000;
     await choice.stepModels.choose({ stage: "build" }); // the broker checks again before its next hand-off
     const dispatcher = dispatcherStoredAgentModelChoice({ store, companyId: ORG, now: () => w.clock, defaultRoute, log: () => undefined });
@@ -109,10 +110,10 @@ describe("the next-call bound across the broker's 60 second check", () => {
     expect(await bound(ORG, "web", change)).toBeGreaterThan(210_000 * 4);
   });
 
-  it("a step whose model has no quote makes the bound unknown: it never drops out of the dearest", async () => {
+  it("a step whose model has no quote is bounded at the dearest quoted model the company can use: it never drops out of the dearest (round 4: the bound is no longer unknown)", async () => {
     const { bound } = await world((alias) => (alias === "claude-opus-5-5" ? undefined : 1));
     expect(await bound(ORG, "web")).toBe(210_000);
-    expect(await bound(ORG, "web", change)).toBeUndefined();
+    expect(await bound(ORG, "web", change)).toBe(210_000);
   });
 });
 
@@ -129,18 +130,18 @@ describe("a model change the company has locked the step against", () => {
 });
 
 describe("a step whose model could not be checked just now is tried again, and ends only when the tries run out", () => {
-  async function dispatchWorld(code: "MODEL_STALE" | "MODEL_NOT_VERIFIED") {
+  async function dispatchWorld(code: "MODEL_STALE" | "MODEL_NOT_VERIFIED", retry?: true) {
     const w = await reviewedFeedbackWorld();
     await decidePrFeedback(w.h.deps, w.h.owner, w.task.taskId, w.request);
     const approved = (await readTask(w.h.deps, w.task.taskId))!;
     expect(await startImplementation(w.h.deps, { taskId: w.task.taskId, workflowRevision: approved.workflow!.revision })).toBe("STARTED");
     const operation = (await workspaceOperations(w.h.deps, w.task.workspaceId)).find((op) => op.workflowMode === "IMPLEMENT")!;
-    w.h.deps.stepModels = { choose: async () => ({ ok: false, code, words: "could not be checked" }) };
+    w.h.deps.stepModels = { choose: async () => ({ ok: false, code, words: "could not be checked", ...(retry === undefined ? {} : { retry }) }) };
     return { w, status: async () => (await workspaceOperations(w.h.deps, w.task.workspaceId)).find((op) => op.id === operation.id)! };
   }
 
-  it("a model that could not be checked is not a failed step on the first tries; one the company cannot use ends the step at once, with the words", async () => {
-    const stale = await dispatchWorld("MODEL_STALE");
+  it("a change that could not be checked is not a failed step on the first tries; one the company cannot use ends the step at once, with the words", async () => {
+    const stale = await dispatchWorld("MODEL_STALE", true);
     expect(await runDispatchOnce(stale.w.h.deps)).toMatchObject({ retried: 1, failed: 0 });
     expect((await stale.status()).status).not.toBe("FAILED");
     const refused = await dispatchWorld("MODEL_NOT_VERIFIED");
@@ -148,8 +149,14 @@ describe("a step whose model could not be checked just now is tried again, and e
     expect(await refused.status()).toMatchObject({ status: "FAILED", error: "could not be checked" });
   });
 
+  it("a stored choice that cannot be read (a malformed row, a revision that does not match) is not tried again: the step ends at once, as it did before a person could change a task's model", async () => {
+    const generic = await dispatchWorld("MODEL_STALE");
+    expect(await runDispatchOnce(generic.w.h.deps)).toMatchObject({ failed: 1 });
+    expect(await generic.status()).toMatchObject({ status: "FAILED", error: "could not be checked" });
+  });
+
   it("the tries are bounded: after the last the step ends with the sentence", async () => {
-    const stale = await dispatchWorld("MODEL_STALE");
+    const stale = await dispatchWorld("MODEL_STALE", true);
     for (let attempt = 0; attempt < 40 && (await stale.status()).status !== "FAILED"; attempt += 1) { stale.w.h.clock.advance(3600); await runDispatchOnce(stale.w.h.deps); }
     expect(await stale.status()).toMatchObject({ status: "FAILED", error: "could not be checked" });
   });

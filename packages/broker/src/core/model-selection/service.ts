@@ -93,7 +93,8 @@ export interface StepModel {
 
 /** Why a person's change for one task is refused: the model is of an AI company the company does not allow, or is not offered to the company. */
 export type TaskChangeRefusalCode = "maker_not_allowed" | "model_not_offered";
-export type StepChoice = { ok: true; step: StepModel } | { ok: false; code: StageModelRefusalCode | "NO_MODEL" | TaskChangeRefusalCode; words: string };
+/** `retry`: the refusal is only that a person's change for the task could not be checked just now (waiting may mend it); every other refusal is final for the step. */
+export type StepChoice = { ok: true; step: StepModel } | { ok: false; code: StageModelRefusalCode | "NO_MODEL" | TaskChangeRefusalCode; words: string; retry?: true };
 
 export type ChangeFailure = "reauth_required" | "stale" | "invalid" | "model_unavailable" | "same_model" | "second_person_required" | "approval_unavailable" | "settings_unreadable" | "accept_needs_owner" | "maker_not_allowed";
 /** `cause` (only on `model_unavailable`, and only when the model could not be called at all): `not_offered` (the list was read and the model is not on it) or `list_unreadable` (it could not be read). */
@@ -260,7 +261,7 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     if (ctx.policy.rules.makersAllowed !== "all" && !ctx.policy.rules.makersAllowed.includes(modelCompany(change.model))) return { ok: false, code: "maker_not_allowed", words: TASK_CHANGE_MAKER_NOT_ALLOWED };
     if (await deps.seams.canServe(change.model).catch(() => false)) return undefined;
     // The list could not be read: it may well be offered, so the step says it could not be checked (never "not offered").
-    if ((await whyNotCallable(deps.seams)) === "list_unreadable") return { ok: false, code: "MODEL_STALE", words: wordsFor("MODEL_STALE") };
+    if ((await whyNotCallable(deps.seams)) === "list_unreadable") return { ok: false, code: "MODEL_STALE", words: wordsFor("MODEL_STALE"), retry: true };
     return { ok: false, code: "model_not_offered", words: TASK_CHANGE_NOT_OFFERED };
   }
 

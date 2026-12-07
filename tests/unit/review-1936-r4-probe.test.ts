@@ -1,8 +1,8 @@
-// Re-review probe (round 4) for #1936. `it.fails` marks a probe that shows a gap in the code as it is.
+// Re-review probe (round 4) for #1936: the two gaps the review showed, now closed (they were `it.fails` before the fixes).
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MODEL_RULES, WorkflowSnapshotSchema, createWorkflowSnapshot, agentModelIdentity, type MeterEntry, type OrgId, type Principal } from "@agentx/contracts";
-import { setTaskModelChange } from "../../packages/broker/src/core/task-flow/model-change.js";
+import { DEFAULT_MODEL_RULES, modelDisplayName, WorkflowSnapshotSchema, createWorkflowSnapshot, agentModelIdentity, type MeterEntry, type OrgId, type Principal } from "@agentx/contracts";
+import { MODEL_CHANGE_LOCKED, setTaskModelChange } from "../../packages/broker/src/core/task-flow/model-change.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { developerCharge, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
@@ -45,7 +45,7 @@ describe("R4-A: an unknown next-call bound must fail closed where it is read", (
     rates: { input: 3_000_000 * scale, output: 15_000_000 * scale, cacheRead: 300_000 * scale, cacheWrite: 3_750_000 * scale } });
   const defaultRoute = async () => ({ alias: "claude-sonnet-5-5", api: "anthropic-messages" as const, catalog: "claude-sonnet-5-5" });
 
-  it.fails("a person's change to an unquoted model, with the task 1 cent under its limit: the pre-call check must stop (or ask), not run the call", async () => {
+  it("a person's change to an unquoted model, with the task 1 cent under its limit: the pre-call check must stop (or ask), not run the call", async () => {
     const store = new MemoryDocumentStore();
     const reader = createFakeOfferedModels();
     reader.set(ORG, ["claude-sonnet-5-5", "claude-opus-5-5"]);
@@ -54,22 +54,25 @@ describe("R4-A: an unknown next-call bound must fail closed where it is read", (
     await store.transact(policyWrite({ orgId: ORG, seenRevision: 0, rules: DEFAULT_MODEL_RULES, pins: {}, by: "person-priya", at: "2026-12-06T00:00:00.000Z" }));
     await choice.stepModels.choose({ stage: "build" });
     const bound = nextCallReaderOver({ store, now: () => new Date(clock), rateQuote: async (_c, alias) => (alias === "claude-opus-5-5" ? undefined : quote(1)), defaultRoute })!;
-    expect(await bound(ORG, "web", change)).toBeUndefined();
+    // The unquoted model is bounded at the dearest quoted model the company can use (never left out, never unknown).
+    expect(await bound(ORG, "web", change)).toBe(210_000);
     const ledger = createHostedLedger({ store, metering: { async price() { return null; }, async record(e: MeterEntry) { return { cost: { micros: e.usage.tokens.input, currency: "USD" }, source: "price-table" as const }; } }, now: () => new Date(clock) });
     const id = randomUUID();
     await store.put({ item: { ...taskKey(id), entityType: "DEVELOPER_TASK", taskId: id, companyId: ORG, project: "web", modelChange: change } });
     await ledger.recordUsage({ companyId: ORG, entryId: randomUUID(), at: new Date(clock).toISOString(), taskId: id, usage: { provider: "anthropic", modelId: "m", tokens: { input: 4_990_000, output: 0, cacheRead: 0, cacheWrite: 0 } } });
     const reading = await runSpendReading({ store, ledger, settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 0 }, now: () => new Date(clock), projectTaskCap: async () => undefined, nextCallMicros: bound }, ORG, id);
-    // Today: "within" (the unknown bound skips the pre-call check). Required by the review brief: not "within".
+    // The bound stands in for the unquoted model, so the pre-call check stops the call (it is not "within").
     expect(reading.state).not.toBe("within");
   });
 });
 
 describe("R4-B: the lock refusal at change time", () => {
-  it.fails("a rule that cannot be read when the change is made (MODEL_STALE) still lets the change be written, so a locked step's change is accepted and later overridden", async () => {
+  it("a rule that cannot be read when the change is made (MODEL_STALE) no longer lets a locked step's change be written: the lock is read from the company's setting itself", async () => {
     const h = await seeded();
+    const sonnet = agentModelIdentity("claude-sonnet-5-5");
+    await h.store.transact(policyWrite({ orgId: COMPANY as OrgId, seenRevision: 0, rules: DEFAULT_MODEL_RULES, pins: { code_review: { model: sonnet, source: "rovara", by: "person-priya", at: "2026-12-06T00:00:00.000Z", locked: true } }, by: "person-priya", at: "2026-12-06T00:00:00.000Z" }));
     h.deps.stepModels = { choose: async () => ({ ok: false, code: "MODEL_STALE", words: "could not be checked" }) };
-    await setTaskModelChange(h.deps, { principal: person("task-owner", "Tara Owner"), companyRole: "member" } as never, taskId, { mode: "one_job", job: "code_review", model: { provider: "anthropic", modelId: "claude-opus-5-5" } });
+    await expect(setTaskModelChange(h.deps, { principal: person("task-owner", "Tara Owner"), companyRole: "member" } as never, taskId, { mode: "one_job", job: "code_review", model: { provider: "anthropic", modelId: "claude-opus-5-5" } })).rejects.toThrow(MODEL_CHANGE_LOCKED(modelDisplayName("claude-sonnet-5-5")));
     expect((await readTask(h.deps, taskId))!.modelChange).toBeUndefined();
   });
 });

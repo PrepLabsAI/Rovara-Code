@@ -129,7 +129,7 @@ describe("a per-task change on the hosted (gateway) path never goes past the com
     expect(await w.dispatcher.choose({ stage: "build", change: change("build", GLM) })).toEqual({ ok: false, code: "maker_not_allowed", words: TASK_CHANGE_MAKER_NOT_ALLOWED });
     const later = dispatcherStoredAgentModelChoice({ store: w.store, companyId: ORG, now: () => w.clock + 61_000, defaultRoute: async () => ({ alias: "claude-sonnet-5-5", api: "anthropic-messages", catalog: "claude-sonnet-5-5" }), log: () => undefined });
     for (const model of [OPUS, GLM]) {
-      expect(await later.choose({ stage: "build", change: change("build", model) })).toEqual({ ok: false, code: "MODEL_STALE", words: STORED_TASK_CHANGE_UNCHECKED });
+      expect(await later.choose({ stage: "build", change: change("build", model) })).toEqual({ ok: false, code: "MODEL_STALE", words: STORED_TASK_CHANGE_UNCHECKED, retry: true });
     }
     // A change for another job does not stop this step; a step with no change still runs on the install default after the 60 seconds, as it did.
     expect(await later.choose({ stage: "build", change: change("code_review", OPUS) })).toMatchObject({ ok: true, step: { model: { modelId: "claude-sonnet-5-5" }, reason: "INSTALL_MODEL" } });

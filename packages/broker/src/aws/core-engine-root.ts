@@ -6,7 +6,7 @@ import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
 import { wireHostedApplicationE2E } from "./core-application-e2e.js";
 import { composeHostedPrFeedbackRoutes } from "../core-host/pr-feedback-routes.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
-import { errorBody, developerTaskPolicy, mutationCheckOf } from "@agentx/contracts";
+import { agentModelName, errorBody, developerTaskPolicy, mutationCheckOf, type ModelIdentifier } from "@agentx/contracts";
 import { prepareCoreShare } from "./core-task-sharing.js";
 import { runPriceReader } from "../core-host/run-price-http.js";
 import { withFeedbackMergeReads } from "../core/pr-feedback/service.js";
@@ -903,7 +903,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const modelCheck = companyEngineModelStartCheck({ store, companyId, offered: engineOffered, effective: modelAccess });
     // A task's end reaches the gateway, which then refuses (and cuts) the task's calls: sent at once and sent again by the notify-deliver pass (`withTaskEndReconcile`) when it did not get through.
     const taskEnded = taskEndedSender({ gatewayUrl, tokens: () => inputs.taskTokens?.(), now: () => now().getTime(), log: (entry) => log({ ...entry, companyId }) });
-    return { ...modelChoices.flowOptionsFor(registry, companyId, { ...gateway, modelAccess }), taskEnded, startModelCheck: async () => {
+    // A person's change of a task's model is refused for a model the gateway has no quote for (its calls could not be bounded against the task's limit).
+    const quoted = previewRates === undefined ? undefined : async (model: ModelIdentifier): Promise<boolean> => { const name = agentModelName(model); return name !== undefined && (await previewRates(companyId, name).catch(() => undefined)) !== undefined; };
+    return { ...modelChoices.flowOptionsFor(registry, companyId, { ...gateway, modelAccess }), ...(quoted === undefined ? {} : { modelQuoted: quoted }), taskEnded, startModelCheck: async () => {
       // First: the model in use (the company's own or the install's) must be one this company's sources offer; that refusal is the company's to fix. Then read THIS company's effective model and signed price on every start:
       // what fails there is the gateway's. A readiness fault throws before the start can mark in-use or audit a refusal.
       const refusal = await modelCheck();

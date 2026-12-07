@@ -439,14 +439,17 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     const reached = (): RunSpendReading => ({ state: taskCap.project ? "project_task_cap" : "task_cap", figures: { spentMicros: spent.micros, limitMicros: taskCap.micros } });
     // The backstop: the booked spend is already at or past the limit.
     if (spent.micros >= taskCap.micros) return reached();
-    // LIMIT-001, the pre-call check: the spend so far plus the most the NEXT call can cost would pass the limit, so the call is not made (a limit smaller than one call makes none). A bound that cannot be had skips this
-    // check only; the backstop above still holds.
+    // LIMIT-001, the pre-call check: the spend so far plus the most the NEXT call can cost would pass the limit, so the call is not made (a limit smaller than one call makes none). A bound that cannot be had (the reader fails, or
+    // nothing is priced, or the task's project cannot be told) is unknown spend and fails closed: the run stops with `spend_unknown`, it is never admitted on a guess. An install with no bound reader wired has no pre-call check (the backstop above holds).
     // The bound is read for the task's own project (the one it runs in), so that project's model choice and rates apply.
     // The task's own change of its models (a person's choice for it) is read with it: the next call is bounded on the model that change names.
-    const record = deps.nextCallMicros === undefined ? undefined : await readTask({ store: deps.store }, taskId);
-    const project = deps.nextCallMicros === undefined ? undefined : projectName ?? record?.project;
-    const next = project === undefined ? undefined : await deps.nextCallMicros?.(companyId, project, record?.modelChange).catch(() => undefined);
-    if (next !== undefined && spent.micros + next > taskCap.micros) return reached();
+    if (deps.nextCallMicros !== undefined) {
+      const record = await readTask({ store: deps.store }, taskId);
+      const project = projectName ?? record?.project;
+      const next = project === undefined ? undefined : await deps.nextCallMicros(companyId, project, record?.modelChange).catch(() => undefined);
+      if (next === undefined) return state("spend_unknown");
+      if (spent.micros + next > taskCap.micros) return reached();
+    }
     // No daily limit exists for a customer; the staff emergency stop stops every run. Off (the default), the day is not read at all.
     if (installStopped(deps.settings)) return state("company_day_cap");
     if (!emergencyStopOn(deps.settings)) return state("within");

@@ -1,7 +1,9 @@
 // A person's change to the models for ONE task (model system design 6.5): one model for one job. It is kept on the task record beside the workflow (`modelChange`) and read only by the model choice of a step of this task
 // (`core/model-selection`), never sent to a worker. Who may: the task's owner, or an admin (the same standing that may stop the task). A change that is not the person's to make, or on a task that is closed, writes nothing.
 // The change is recorded in the audit trail with who made it, and the next step of the task reads it; a step that already ran is not undone (the change takes hold at the next step).
-import { agentXError, change as op, modelDisplayName, TaskModelChangeInputSchema, when, type TaskModelChange } from "@agentx/contracts";
+import { agentModelName, agentXError, change as op, modelDisplayName, TaskModelChangeInputSchema, when, type OrgId, type StageId, type TaskModelChange } from "@agentx/contracts";
+import { skippedPlanning } from "../decisions/change-tier.js";
+import { readModelSelectionPolicy } from "../model-selection/policy-store.js";
 import { stagedAudit } from "../second-review/mode.js";
 import { taskNotFound } from "./access.js";
 import { taskKey } from "./keys.js";
@@ -26,16 +28,45 @@ export function readModelChangeBody(body: unknown): { clear: true } | { change: 
   return { change: parsed.data };
 }
 
-/** The step a job's model runs, for the check at the time of a change (the understand and plan steps share the job "plan"). */
+/** The step a job's model runs, for the check at the time of a change. */
 const STAGE_OF_JOB = { plan: "plan", plan_check: "plan_check", build: "build", code_review: "code_review", security_review: "security_review" } as const;
+/** Every step a job's model runs on: the understand and plan steps share the job "plan", so a lock on either holds the change back. */
+const STAGES_OF_JOB: Readonly<Record<keyof typeof STAGE_OF_JOB, readonly StageId[]>> = { plan: ["plan", "understand"], plan_check: ["plan_check"], build: ["build"], code_review: ["code_review"], security_review: ["security_review"] };
 
-/** A model the company does not allow, or its sources do not offer, is refused when the person makes the change, not at the next step. Where the rule cannot be asked (an install with no per-step rule), nothing is refused here. */
-async function refuseUnusable(deps: TaskFlowDeps, change: TaskModelChange): Promise<void> {
+/** Said when a model has no price from the model gateway: a call on it could not be counted against the task's limit, so it is not chosen. */
+export const MODEL_CHANGE_NOT_QUOTED = (model: string): string => `${model} has no price from the model gateway right now, so what a call on it would cost cannot be counted against this task's limit. Choose another model, or try again in a moment.`;
+/** Said for the security review on the lighter flow, where its checks run on the code review's model. */
+export const MODEL_CHANGE_SECURITY_SHARES_REVIEW = "On the lighter flow the security review runs on the code review's model, so a different model cannot be chosen for it. Choose the model for the code review instead.";
+
+/**
+ * The company's lock on the step(s) of the job, read from its model setting itself (never through a choice, which can fail for other reasons and then says nothing of the lock). Unreadable: no lock is claimed here (the step's
+ * own choice still gives a lock the last word). The locked model's name, or undefined when the job is not locked.
+ */
+async function lockedModelOf(deps: TaskFlowDeps, job: keyof typeof STAGE_OF_JOB): Promise<string | undefined> {
+  let policy: Awaited<ReturnType<typeof readModelSelectionPolicy>>;
+  try { policy = await readModelSelectionPolicy(deps.store, deps.companyId as OrgId); } catch { return undefined; }
+  for (const stage of STAGES_OF_JOB[job]) {
+    const setting = policy.stepOverrides[stage];
+    if (setting?.locked === true) return setting.model === undefined ? "its own model" : modelDisplayName(agentModelName(setting.model) ?? setting.model.modelId);
+  }
+  return undefined;
+}
+
+/**
+ * A model the company does not allow, or its sources do not offer, or the gateway has no price for, is refused when the person makes the change, not at the next step. A job whose step the company has locked, and the security review of a task
+ * on the lighter flow (it runs on the code review's model), are refused too: said now, never accepted and then quietly ignored. Where the rule cannot be asked (an install with no per-step rule), nothing is refused here.
+ */
+async function refuseUnusable(deps: TaskFlowDeps, change: TaskModelChange, task: TaskRecord): Promise<void> {
+  if (change.job === "security_review" && (deps.lighterFlow === true || skippedPlanning(task.workflow?.flow))) throw agentXError("CONFIG_INVALID", MODEL_CHANGE_SECURITY_SHARES_REVIEW, { writes: "none" });
+  const locked = await lockedModelOf(deps, change.job);
+  if (locked !== undefined) throw agentXError("CONFIG_INVALID", MODEL_CHANGE_LOCKED(locked), { writes: "none" });
   const outcome = await deps.stepModels?.choose({ stage: STAGE_OF_JOB[change.job], change });
-  if (outcome === undefined) return;
-  if (!outcome.ok && (outcome.code === "maker_not_allowed" || outcome.code === "model_not_offered")) throw agentXError("CONFIG_INVALID", outcome.words, { writes: "none" });
-  // A step the company has locked to a model runs on it whatever a person names for one task: said now, never accepted and then quietly overridden.
-  if (outcome.ok && outcome.step.reason === "COMPANY_LOCK") throw agentXError("CONFIG_INVALID", MODEL_CHANGE_LOCKED(modelDisplayName(outcome.step.model.modelId)), { writes: "none" });
+  if (outcome !== undefined) {
+    if (!outcome.ok && (outcome.code === "maker_not_allowed" || outcome.code === "model_not_offered")) throw agentXError("CONFIG_INVALID", outcome.words, { writes: "none" });
+    if (outcome.ok && outcome.step.reason === "COMPANY_LOCK") throw agentXError("CONFIG_INVALID", MODEL_CHANGE_LOCKED(modelDisplayName(outcome.step.model.modelId)), { writes: "none" });
+  }
+  // Where the install prices calls at the gateway: a model with no quote cannot be bounded for the task's limit, so it is not chosen.
+  if (await deps.modelQuoted?.(change.model).catch(() => false) === false) throw agentXError("CONFIG_INVALID", MODEL_CHANGE_NOT_QUOTED(modelDisplayName(change.model.modelId)), { writes: "none" });
 }
 
 /** The most times a change is read again when another change for the task lands between the read and the write. */
@@ -68,7 +99,7 @@ export async function setTaskModelChange(deps: TaskFlowDeps, caller: StopCaller,
   if (task.closedAt !== undefined) throw agentXError("CONFIG_INVALID", MODEL_CHANGE_CLOSED, { writes: "none" });
   const at = iso(deps);
   const made: TaskModelChange | undefined = "clear" in asked ? undefined : { ...asked.change, by: caller.principal.displayName.trim().slice(0, 200) || caller.principal.personId, at };
-  if (made !== undefined) await refuseUnusable(deps, made);
+  if (made !== undefined) await refuseUnusable(deps, made, task);
   for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt += 1) {
     if (await writeChange(deps, caller, task, made, Date.parse(at))) return (await readTask(deps, taskId)) ?? task;
     // Not applied: the task was closed, or another change landed after this one read it. Read again; a closed task is refused, a changed one is tried against what it says now.

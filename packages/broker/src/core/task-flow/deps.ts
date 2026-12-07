@@ -513,6 +513,11 @@ export interface TaskFlowDeps {
    * Where it answers, its route replaces `modelAccess.route()` for that step (the worker is told that route, and the model proxy's grant names it).
    */
   stepModels?: Pick<ModelSelectionService, "choose">;
+  /**
+   * Whether the model gateway quotes a price for a model (true), or does not (false), so what a call on it costs can be bounded against a task's limit. A person's change of a task's model is refused for a model with no quote.
+   * Absent: this install does not price calls at a gateway, and nothing is refused for it.
+   */
+  modelQuoted?: (model: ModelIdentifier) => Promise<boolean>;
   /** Called once after a task was closed (its machine and allowances went back): the install records what the run cost, for the estimates of the next runs. Never throws into the close. */
   onTaskClosed?: (task: TaskRecord, closedAt: string) => Promise<void>;
   /** The record of models a call to which was refused: told when a step fails for its model, so the next choice leaves it out. Absent: nothing is learned. */
