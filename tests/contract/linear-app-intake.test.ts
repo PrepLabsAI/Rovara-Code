@@ -895,6 +895,25 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(w.intake.started).toEqual([]);
   });
 
+  it("S-10e an `oauthClientId` that is null names no other app (read as absent: the event is Rovara's), while a named foreign client is still ignored", async () => {
+    const w = await world();
+    const id = w.issue("ENG-63", { delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000)] });
+    expect(await w.appHook({ ...realCreated(id), oauthClientId: null })).toEqual(OK);
+    expect(w.intake.started).toHaveLength(1);
+    expect(w.logs.filter((entry) => entry.reason === "other_app")).toEqual([]);
+    expect(await w.appHook({ ...realCreated(id), webhookId: "wh-null-4", oauthClientId: "someone-elses-client" })).toEqual(OK);
+    expect(w.intake.started).toHaveLength(1);
+    expect(w.logs).toContainEqual({ companyId: A, event: "linear.webhook_ignored", type: "AgentSessionEvent", action: "created", reason: "other_app" });
+  });
+
+  it("S-10f an Issue event whose `teamId` and `team` are both null names no team: it is ignored (no_team), never routed to a project", async () => {
+    const w = await world();
+    const id = w.issue("ENG-64", { delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000)] });
+    expect(await w.ring(id, { data: { id, teamId: null, team: null } })).toEqual(OK);
+    expect(w.intake.started).toEqual([]);
+    expect(w.logs).toContainEqual({ companyId: A, event: "linear.webhook_ignored", type: "Issue", action: "update", reason: "no_team" });
+  });
+
   it("S-9 an agent event for another app's OAuth client is not Rovara's: ignored, by name", async () => {
     const w = await world();
     const id = w.issue("ENG-46", { delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000)] });
