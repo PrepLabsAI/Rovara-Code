@@ -23,7 +23,7 @@ export function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefine
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => reject(abortError());
     signal.addEventListener("abort", onAbort, { once: true });
-    work.then((value) => { signal.removeEventListener("abort", onAbort); resolve(value); }, (error: unknown) => { signal.removeEventListener("abort", onAbort); reject(error); });
+    work.then((value) => { signal.removeEventListener("abort", onAbort); resolve(value); }, (error: unknown) => { signal.removeEventListener("abort", onAbort); reject(error instanceof Error ? error : new Error("check failed")); });
   });
 }
 
@@ -105,35 +105,55 @@ export function checkDue(model: ReachableModel, version: string, nowMs: number):
 }
 
 const maxOf = (rows: readonly { m: ReachableModel; i: number }[]): number => callPriceMicros(rows[0]!.m.prices!);
+type Entry = { m: ReachableModel; i: number };
+/** One maker's due models in the order they are taken when only some can be: dearest, cheapest, the rule's Strong band pick, its Fast band pick (`first`), then the rest dearest first. */
+function makerPicks(rows: readonly Entry[]): { first: Entry[]; rest: Entry[] } {
+  const dear = [...rows].sort((a, b) => callPriceMicros(b.m.prices!) - callPriceMicros(a.m.prices!) || a.i - b.i);
+  const top = dear[0]!;
+  const band = (limit: number, of: number): Entry | undefined => dear.find((r) => callPriceMicros(r.m.prices!) * 100 <= of * limit);
+  const strong = band(60, maxOf(dear)) ?? top;
+  const fast = band(50, callPriceMicros(strong.m.prices!));
+  const picks = [top, dear[dear.length - 1]!, strong, ...(fast === undefined ? [] : [fast])];
+  const first = picks.filter((r, at) => picks.indexOf(r) === at);
+  return { first, rest: dear.filter((r) => !first.includes(r)) };
+}
 /**
  * The order the due models are checked in, when only some can be (the run's cap). Per maker (a model with no maker is grouped with its source): the dearest first (the Strong end), then the cheapest, then the model the
  * proposal rule would pick as Strong (the dearest at most 60% of the dearest) and as Fast (the dearest at most 50% of that), then the rest dearest first. The makers take turns, the one with the dearest model first, so a
  * run that can check only a few still checks a cheap model of each maker and not only the dearest of the first. A model the source's own list says takes no tools is left out (nothing to learn, a slot to waste).
  */
-export function probeOrder(due: readonly { m: ReachableModel; i: number }[]): Array<{ m: ReachableModel; i: number }> {
-  const groups = new Map<string, Array<{ m: ReachableModel; i: number }>>();
+export function probeOrder(due: readonly Entry[]): Entry[] {
+  const groups = new Map<string, Entry[]>();
   for (const entry of due) {
     if (entry.m.toolUse === "failed") continue;
     const key = entry.m.maker ?? `source:${entry.m.source}`;
     groups.set(key, [...(groups.get(key) ?? []), entry]);
   }
-  const lists = [...groups.entries()].map(([key, rows]) => {
-    const dear = [...rows].sort((a, b) => callPriceMicros(b.m.prices!) - callPriceMicros(a.m.prices!) || a.i - b.i);
-    const top = dear[0]!;
-    const band = (limit: number, of: number): { m: ReachableModel; i: number } | undefined => dear.find((r) => callPriceMicros(r.m.prices!) * 100 <= of * limit);
-    const strong = band(60, maxOf(dear)) ?? top;
-    const fast = band(50, callPriceMicros(strong.m.prices!));
-    const picks = [top, dear[dear.length - 1]!, strong, ...(fast === undefined ? [] : [fast])];
-    const first = picks.filter((r, at) => picks.indexOf(r) === at);
-    return { key, first, rest: dear.filter((r) => !first.includes(r)) };
-  }).sort((a, b) => maxOf(b.first) - maxOf(a.first) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const lists = [...groups.entries()].map(([key, rows]) => ({ key, ...makerPicks(rows) })).sort((a, b) => maxOf(b.first) - maxOf(a.first) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // Rounds: every maker's first pick, then every maker's second, and so on; the rest of each maker's models follow, dearest first.
-  const ordered: Array<{ m: ReachableModel; i: number }> = [];
-  const depth = Math.max(0, ...lists.map((l) => l.first.length));
-  for (let at = 0; at < depth; at++) for (const l of lists) if (l.first[at] !== undefined) ordered.push(l.first[at]!);
-  const restDepth = Math.max(0, ...lists.map((l) => l.rest.length));
-  for (let at = 0; at < restDepth; at++) for (const l of lists) if (l.rest[at] !== undefined) ordered.push(l.rest[at]!);
+  const ordered: Entry[] = [];
+  for (const part of ["first", "rest"] as const) {
+    const depth = Math.max(0, ...lists.map((l) => l[part].length));
+    for (let at = 0; at < depth; at++) for (const l of lists) if (l[part][at] !== undefined) ordered.push(l[part][at]!);
+  }
   return ordered;
+}
+
+/** The request for one model, or undefined when it must not be sent: a worst case over the cost cap, or a model the source cannot build a request for. */
+function requestFor(m: ReachableModel, options: CompanyProbeOptions): ProbeRequest | undefined {
+  if (probeWorstCaseMicros(m.prices!) > (options.maxCostMicros ?? PROBE_MAX_COST_MICROS)) return undefined;
+  return options.request(m);
+}
+
+/** The model after one check: a refused one unavailable to this company, a 400 still unchecked (with the time, for the short retry), else the facts the answer showed. */
+function recordRead(m: ReachableModel, read: StructuredRead, answer: JsonAnswer, options: CompanyProbeOptions): ReachableModel {
+  const stamp = { checkedAt: options.now(), checkedVersion: versionOf(options, m) };
+  if (read.refused === true) {
+    const reason = options.refusedReason?.(m, answer) ?? "key_cannot_use";
+    return { ...m, availability: { state: "unavailable", reason, message: reachableMessage(reason, { model: m.displayName ?? m.name }) }, toolUse: "unchecked", structuredOutput: "unchecked", ...stamp };
+  }
+  if (read.badRequest === true) return { ...m, toolUse: "unchecked", structuredOutput: m.structuredOutput === "strict" ? "strict" : "unchecked", ...stamp };
+  return { ...m, availability: m.availability.state === "unchecked" ? { state: "ready" } : m.availability, toolUse: read.toolUse, structuredOutput: m.structuredOutput === "strict" && read.structuredOutput !== "none" ? "strict" : read.structuredOutput, ...stamp };
 }
 
 /** Checks the models that are due, one at a time, in `probeOrder`, at most `max`, and none after the abort signal fires. Returns every model, the checked ones with their facts (a refused one marked unavailable to this company). */
@@ -142,23 +162,14 @@ export async function runCompanyProbes(models: readonly ReachableModel[], option
   const order = probeOrder(models.map((m, i) => ({ m, i })).filter(({ m }) => checkDue(m, versionOf(options, m), options.now())));
   let ran = 0; let spent = 0; let skipped = 0;
   for (const { m, i } of order) {
-    if (options.signal?.aborted === true) { skipped++; continue; }
-    if (ran >= (options.max ?? PROBE_MAX_PER_RUN)) { skipped++; continue; }
-    const price = m.prices!;
-    if (probeWorstCaseMicros(price) > (options.maxCostMicros ?? PROBE_MAX_COST_MICROS)) { skipped++; continue; }
-    const request = options.request(m);
+    const request = options.signal?.aborted === true || ran >= (options.max ?? PROBE_MAX_PER_RUN) ? undefined : requestFor(m, options);
     if (request === undefined) { skipped++; continue; }
+    const price = m.prices!;
     let read: StructuredRead; let answer: JsonAnswer;
     try { answer = await untilAborted(options.send(m, request), options.signal); read = classifyStructuredProbe(request.kind, answer); } catch { skipped++; continue; }
     if (read.retry === true) { skipped++; continue; }
     ran++; spent += read.refused === true || read.badRequest === true ? 0 : probeCostMicros(read, price);
-    const at = options.now();
-    if (read.refused === true) {
-      const reason = options.refusedReason?.(m, answer) ?? "key_cannot_use";
-      out.set(i, { ...m, availability: { state: "unavailable", reason, message: reachableMessage(reason, { model: m.displayName ?? m.name }) }, toolUse: "unchecked", structuredOutput: "unchecked", checkedAt: at, checkedVersion: versionOf(options, m) });
-    }
-    else if (read.badRequest === true) out.set(i, { ...m, toolUse: "unchecked", structuredOutput: m.structuredOutput === "strict" ? "strict" : "unchecked", checkedAt: at, checkedVersion: versionOf(options, m) });
-    else out.set(i, { ...m, availability: m.availability.state === "unchecked" ? { state: "ready" } : m.availability, toolUse: read.toolUse, structuredOutput: m.structuredOutput === "strict" && read.structuredOutput !== "none" ? "strict" : read.structuredOutput, checkedAt: at, checkedVersion: versionOf(options, m) });
+    out.set(i, recordRead(m, read, answer, options));
   }
   return { models: [...out.values()], ran, spentMicros: spent, skipped };
 }

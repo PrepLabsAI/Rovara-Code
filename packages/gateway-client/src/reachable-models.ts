@@ -147,6 +147,15 @@ const whyNot = (model: ReachableModel, nowMs: number): DropWhy | undefined => {
   if (model.contextTokens !== undefined && model.contextTokens < PROPOSAL_MIN_CONTEXT_TOKENS) return "context_too_small";
   return undefined;
 };
+/** A model that passed the facts, as a candidate with its price on Rovara's call mix. */
+function candidateOf(model: ReachableModel & { prices: ReachablePrices }): ProposalCandidate {
+  return {
+    source: model.source, name: model.name, id: model.id, identity: model.identity, prices: model.prices, callPriceMicros: callPriceMicros(model.prices), structuredOutput: model.structuredOutput as "strict" | "tool",
+    ...(model.displayName === undefined ? {} : { displayName: model.displayName }), ...(model.maker === undefined ? {} : { maker: model.maker }),
+    ...(model.launchedAt === undefined ? {} : { launchedAt: model.launchedAt }), ...(model.contextTokens === undefined ? {} : { contextTokens: model.contextTokens }),
+    ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }), ...(model.routing === undefined ? {} : { routing: model.routing }),
+  };
+}
 /**
  * The models the proposal rule may choose from, from facts only (steps A and B of the design): a model is dropped when the company cannot call it now, it has no exact price, it failed the tool-call check
  * or did not fill a required shape, it shuts down within 60 days, or its context is under 200K tokens. One price per model on Rovara's call mix; a model reached through two sources keeps the cheaper.
@@ -158,12 +167,7 @@ export function proposalInput(snapshot: Pick<ReachableSnapshot, "models">, nowMs
   for (const model of snapshot.models) {
     const why = whyNot(model, nowMs);
     if (why !== undefined || model.prices === undefined) { dropped.push({ source: model.source, name: model.name, why: why ?? "no_price" }); continue; }
-    const candidate: ProposalCandidate = {
-      source: model.source, name: model.name, id: model.id, identity: model.identity, prices: model.prices, callPriceMicros: callPriceMicros(model.prices), structuredOutput: model.structuredOutput as "strict" | "tool",
-      ...(model.displayName === undefined ? {} : { displayName: model.displayName }), ...(model.maker === undefined ? {} : { maker: model.maker }),
-      ...(model.launchedAt === undefined ? {} : { launchedAt: model.launchedAt }), ...(model.contextTokens === undefined ? {} : { contextTokens: model.contextTokens }),
-      ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }), ...(model.routing === undefined ? {} : { routing: model.routing }),
-    };
+    const candidate = candidateOf({ ...model, prices: model.prices });
     const twin = best.get(model.identity);
     if (twin === undefined || candidate.callPriceMicros < twin.callPriceMicros) {
       if (twin !== undefined) dropped.push({ source: twin.source, name: twin.name, why: "dearer_twin" });
@@ -190,28 +194,35 @@ function pricesOf(value: unknown): ReachablePrices | undefined | false {
   return { inputMicrosPerMTok: p.inputMicrosPerMTok, outputMicrosPerMTok: p.outputMicrosPerMTok, basis: p.basis as PriceBasis,
     ...(p.cacheReadMicrosPerMTok === undefined ? {} : { cacheReadMicrosPerMTok: p.cacheReadMicrosPerMTok }), ...(p.cacheWriteMicrosPerMTok === undefined ? {} : { cacheWriteMicrosPerMTok: p.cacheWriteMicrosPerMTok }) };
 }
+const TEXT_KEYS = ["displayName", "maker", "checkedVersion", "routing"] as const;
+const WHOLE_KEYS = ["contextTokens", "maxOutputTokens", "launchedAt", "shutsDownAt", "checkedAt"] as const;
+/** A stored availability, or undefined when it is not one this release can read. */
+function availabilityOf(value: unknown): ReachableAvailability | undefined {
+  const availability = record(value);
+  if (availability === undefined || !["ready", "unavailable", "unchecked"].includes(availability.state as string)) return undefined;
+  if (availability.reason !== undefined && !(REACHABLE_REASONS as readonly unknown[]).includes(availability.reason)) return undefined;
+  if (availability.message !== undefined && !text(availability.message, 800)) return undefined;
+  return { state: availability.state as ReachableState, ...(availability.reason === undefined ? {} : { reason: availability.reason as ReachableReason }), ...(availability.message === undefined ? {} : { message: availability.message }) };
+}
+/** The optional text and whole-number fields a stored model carries, each only when present and well formed; undefined when one present is not. */
+function optionalFieldsOf(m: Record<string, unknown>): Partial<ReachableModel> | undefined {
+  const out: Partial<ReachableModel> & Record<string, unknown> = {};
+  for (const key of TEXT_KEYS) if (m[key] !== undefined) { if (!text(m[key], 300)) return undefined; out[key] = m[key]; }
+  for (const key of WHOLE_KEYS) if (m[key] !== undefined) { if (!whole(m[key])) return undefined; out[key] = m[key]; }
+  return out;
+}
 /** One model as stored, or undefined when it is not a model this release can read (the whole snapshot is then not read: never a partial list that looks complete). */
 export function parseReachableModel(value: unknown): ReachableModel | undefined {
   const m = record(value);
   if (m === undefined || !isReachableSource(m.source) || !text(m.name, 200) || !text(m.id, 300) || !text(m.identity, 300)) return undefined;
-  const availability = record(m.availability);
-  if (availability === undefined || !["ready", "unavailable", "unchecked"].includes(availability.state as string)) return undefined;
-  if (availability.reason !== undefined && !(REACHABLE_REASONS as readonly unknown[]).includes(availability.reason)) return undefined;
-  if (availability.message !== undefined && !text(availability.message, 800)) return undefined;
+  const availability = availabilityOf(m.availability);
   const prices = pricesOf(m.prices);
-  if (prices === false || !FACT.has(m.toolUse as string) || !STRUCTURED.has(m.structuredOutput as string)) return undefined;
-  for (const key of ["displayName", "maker", "checkedVersion", "routing"] as const) if (m[key] !== undefined && !text(m[key], 300)) return undefined;
-  for (const key of ["contextTokens", "maxOutputTokens", "launchedAt", "shutsDownAt", "checkedAt"] as const) if (m[key] !== undefined && !whole(m[key])) return undefined;
+  if (availability === undefined || prices === false || !FACT.has(m.toolUse as string) || !STRUCTURED.has(m.structuredOutput as string)) return undefined;
+  const optional = optionalFieldsOf(m);
+  if (optional === undefined) return undefined;
   return {
-    source: m.source, name: m.name, id: m.id, identity: m.identity,
-    availability: { state: availability.state as ReachableState, ...(availability.reason === undefined ? {} : { reason: availability.reason as ReachableReason }), ...(availability.message === undefined ? {} : { message: availability.message }) },
-    toolUse: m.toolUse as ToolUseFact, structuredOutput: m.structuredOutput as StructuredFact,
-    ...(prices === undefined ? {} : { prices }),
-    ...(m.displayName === undefined ? {} : { displayName: m.displayName as string }), ...(m.maker === undefined ? {} : { maker: m.maker as string }),
-    ...(m.contextTokens === undefined ? {} : { contextTokens: m.contextTokens as number }), ...(m.maxOutputTokens === undefined ? {} : { maxOutputTokens: m.maxOutputTokens as number }),
-    ...(m.launchedAt === undefined ? {} : { launchedAt: m.launchedAt as number }), ...(m.shutsDownAt === undefined ? {} : { shutsDownAt: m.shutsDownAt as number }),
-    ...(m.checkedAt === undefined ? {} : { checkedAt: m.checkedAt as number }), ...(m.checkedVersion === undefined ? {} : { checkedVersion: m.checkedVersion as string }),
-    ...(m.routing === undefined ? {} : { routing: m.routing as string }),
+    source: m.source, name: m.name, id: m.id, identity: m.identity, availability, toolUse: m.toolUse as ToolUseFact, structuredOutput: m.structuredOutput as StructuredFact,
+    ...(prices === undefined ? {} : { prices }), ...optional,
   };
 }
 function parseStatus(value: unknown): ReachableSourceStatus | undefined {

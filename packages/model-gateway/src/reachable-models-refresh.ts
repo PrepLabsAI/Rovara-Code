@@ -93,6 +93,32 @@ export function refreshReachable(options: RefreshOptions, iss: string, cid: stri
   return run;
 }
 
+/** One source read, or what a failed read leaves: a provider that refused the key or role reaches nothing; one that merely did not answer (or a refresh that ran out of time) keeps its last list. */
+async function readSource(adapter: SourceAdapter, nowMs: number, signal: AbortSignal, previous: ReachableSnapshot | undefined): Promise<{ adapter: SourceAdapter; read: SourceRead }> {
+  try { return { adapter, read: await untilAborted(adapter.read(nowMs, signal), signal) }; } catch (error) {
+    const { reason, denied } = sourceFailureOf(error, adapter.source === "bedrock" ? "role_refused" : "key_refused");
+    const kept = denied ? [] : (previous?.models ?? []).filter((m) => m.source === adapter.source);
+    return { adapter, read: { models: kept, state: "failed", reason } };
+  }
+}
+
+/**
+ * One source's rows with the checks carried over and the checks that are due run. A person's press (`fresh`) carries nothing over before the checks, so a refused model is asked again; what a run cannot get to
+ * check keeps its earlier facts after.
+ */
+async function checkSource(options: RefreshOptions, adapter: SourceAdapter, read: SourceRead, run: { previous: ReachableSnapshot | undefined; nowMs: number; checks: boolean; fresh: boolean; signal: AbortSignal; left: number }): Promise<{ rows: ReachableModel[]; ran: number; spent: number }> {
+  const versionOf = (m: ReachableModel): string => adapter.probe?.versionOf?.(m) ?? m.id;
+  const earlier = run.previous?.models ?? [];
+  let rows = run.fresh ? read.models : carryChecks(read.models, earlier, run.nowMs, versionOf);
+  let ran = 0; let spent = 0;
+  if (run.checks && adapter.probe !== undefined && read.state !== "failed" && !run.signal.aborted) {
+    const outcome = await runCompanyProbes(rows, { ...adapter.probe, now: () => options.now(), signal: run.signal, max: run.left });
+    rows = outcome.models; ran = outcome.ran; spent = outcome.spentMicros;
+  }
+  if (run.fresh && read.state !== "failed") { const carried = carryChecks(rows, earlier, run.nowMs, versionOf); rows = rows.map((m, i) => (m.checkedAt === undefined ? carried[i]! : m)); }
+  return { rows, ran, spent };
+}
+
 /** An error's class as a fixed-shape word (its name), never its message. */
 const errorClass = (error: unknown): string => (error instanceof Error && /^[A-Za-z]{1,40}$/u.test(error.name) ? error.name : "unknown");
 
@@ -108,30 +134,16 @@ async function refreshOnce(options: RefreshOptions, iss: string, cid: string, ch
     stage = "sources";
     const adapters = await options.adapters(iss, cid);
     sourceCount = adapters.length;
-    const reads = await Promise.all(adapters.map(async (adapter): Promise<{ adapter: SourceAdapter; read: SourceRead }> => {
-      try { return { adapter, read: await untilAborted(adapter.read(nowMs, abort.signal), abort.signal) }; } catch (error) {
-        const { reason, denied } = sourceFailureOf(error, adapter.source === "bedrock" ? "role_refused" : "key_refused");
-        // A provider that refused the key or role reaches nothing; one that merely did not answer (or a store that could not be read, or a refresh that ran out of time) keeps its last list.
-        const kept = denied ? [] : (previous?.models ?? []).filter((m) => m.source === adapter.source);
-        return { adapter, read: { models: kept, state: "failed", reason } };
-      }
-    }));
+    const reads = await Promise.all(adapters.map((adapter) => readSource(adapter, nowMs, abort.signal, previous)));
     stage = "checks";
     const statuses: ReachableSourceStatus[] = [];
     let models: ReachableModel[] = [];
     let ran = 0; let spent = 0;
     for (const { adapter, read } of reads) {
-      const versionOf = (m: ReachableModel): string => adapter.probe?.versionOf?.(m) ?? m.id;
-      // A person's press carries nothing over before the checks, so a refused model is asked again; what a run cannot get to check keeps its earlier facts after.
-      let rows = fresh ? read.models : carryChecks(read.models, previous?.models ?? [], nowMs, versionOf);
-      if (checks && adapter.probe !== undefined && read.state !== "failed" && !abort.signal.aborted) {
-        const outcome = await runCompanyProbes(rows, { ...adapter.probe, now: () => options.now(), signal: abort.signal, max: Math.max(0, (options.maxChecks ?? REFRESH_CHECKS_DEFAULT) - ran) });
-        rows = outcome.models; ran += outcome.ran; spent += outcome.spentMicros;
-      }
-      if (fresh && read.state !== "failed") { const carried = carryChecks(rows, previous?.models ?? [], nowMs, versionOf); rows = rows.map((m, i) => (m.checkedAt === undefined ? carried[i]! : m)); }
-      models = models.concat(rows);
+      const made = await checkSource(options, adapter, read, { previous, nowMs, checks, fresh, signal: abort.signal, left: Math.max(0, (options.maxChecks ?? REFRESH_CHECKS_DEFAULT) - ran) });
+      models = models.concat(made.rows); ran += made.ran; spent += made.spent;
       const reason = read.reason;
-      statuses.push({ source: adapter.source, state: read.state, checkedAt: nowMs, models: rows.length, ...(reason === undefined ? {} : { reason, message: sourceMessage(reason) }), ...(read.region === undefined ? {} : { region: read.region }) });
+      statuses.push({ source: adapter.source, state: read.state, checkedAt: nowMs, models: made.rows.length, ...(reason === undefined ? {} : { reason, message: sourceMessage(reason) }), ...(read.region === undefined ? {} : { region: read.region }) });
     }
     const snapshot: ReachableSnapshot = { v: REACHABLE_VERSION, companyId: cid, takenAt: nowMs, sources: statuses, models: boundedModels(models) };
     stage = "write";
@@ -170,7 +182,8 @@ export async function markDenied(options: Pick<RefreshOptions, "store" | "now" |
     if (m.source !== source || m.id !== id) return m;
     if (why !== "recheck" && m.availability.state === "unavailable" && m.checkedAt === undefined) return m;
     changed = true;
-    const { checkedAt: _at, checkedVersion: _version, ...rest } = m;
+    const rest: ReachableModel = { ...m };
+    delete rest.checkedAt; delete rest.checkedVersion;
     return why === "recheck" ? rest : { ...rest, availability: { state: "unavailable" as const, reason: why, message: reachableMessage(why, { model: m.displayName ?? m.name }) } };
   });
   if (!changed) return false;

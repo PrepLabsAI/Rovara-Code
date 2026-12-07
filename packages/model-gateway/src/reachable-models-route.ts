@@ -31,17 +31,21 @@ const answerOf = (snapshot: ReachableSnapshot | undefined, nowMs: number, refres
   ? { status: 200, body: { state: "none" } }
   : { status: 200, body: { state: "available", refreshed, stale: nowMs - snapshot.takenAt >= REACHABLE_REFRESH_AFTER_MS, snapshot } };
 
+/** The claims of a call that is signed for THIS company: a bearer token only (never an API key header), and the token's company is the path's (a path naming another says nothing about either company). */
+async function signedClaims(options: ReachableRouteOptions, headers: Readonly<Record<string, string | string[] | undefined>>, cid: string): Promise<Claims | undefined> {
+  const auth = headers.authorization;
+  if (typeof auth !== "string" || !auth.startsWith("Bearer ") || headers["x-api-key"] !== undefined) return undefined;
+  const claims = await options.verify(auth.slice(7));
+  return claims !== undefined && claims.cid === cid ? claims : undefined;
+}
+
 const lastPress = new Map<string, number>();
 /** The answer to one request. Exported for tests; the handler writes it. */
 export async function answerReachableModels(options: ReachableRouteOptions, request: { method: string; url: string; headers: Readonly<Record<string, string | string[] | undefined>> }): Promise<{ status: number; body: unknown }> {
   const target = REACHABLE_MODELS_PATH.exec(request.url);
-  if (target === null) return ANSWERS.notFound;
-  if (request.method !== "GET" && request.method !== "POST") return ANSWERS.notFound;
-  const auth = request.headers.authorization;
-  if (typeof auth !== "string" || !auth.startsWith("Bearer ") || request.headers["x-api-key"] !== undefined) return ANSWERS.refused;
-  const claims = await options.verify(auth.slice(7));
-  // The token's company is THE company: a path naming another is an unsigned call (nothing about either company is said).
-  if (claims === undefined || claims.cid !== target[1]) return ANSWERS.refused;
+  if (target === null || (request.method !== "GET" && request.method !== "POST")) return ANSWERS.notFound;
+  const claims = await signedClaims(options, request.headers, target[1]!);
+  if (claims === undefined) return ANSWERS.refused;
   const nowMs = options.now();
   try {
     if (request.method === "GET") {

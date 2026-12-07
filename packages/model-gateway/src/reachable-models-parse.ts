@@ -16,7 +16,7 @@ import { BEDROCK_CONVERSE_ID } from "./bedrock-converse.js";
 import { bedrockClaudeName, discoverAnthropic, discoverOpenAi, lifecycleTime, sameModelKey } from "./model-catalog-discovery.js";
 import type { DiscoveredModel } from "./gateway-model-catalog.js";
 import { record, whole } from "./model-gateway-token.js";
-import { catalogFromModels } from "./openrouter-catalog.js";
+import { catalogFromModels, type OpenRouterCatalogEntry } from "./openrouter-catalog.js";
 import { openRouterEntryPolicy, openRouterRates, type OpenRouterPolicy } from "./openrouter-policy.js";
 import { gatewayDisplayName } from "./model-display-name.js";
 
@@ -76,6 +76,21 @@ function listPrices(entry: Parameters<typeof openRouterEntryPolicy>[0]): Reachab
   const read = perMTok(rates.cacheReadMicrosPerMTok); const write = perMTok(rates.cacheWrite5mMicrosPerMTok);
   return { inputMicrosPerMTok: input, outputMicrosPerMTok: output, basis: "list", ...(read === undefined ? {} : { cacheReadMicrosPerMTok: read }), ...(write === undefined ? {} : { cacheWriteMicrosPerMTok: write }) };
 }
+/** One OpenRouter list entry as a row, or undefined when it is not one (a variant, not text-out, unpriced). */
+function openRouterRow(entry: OpenRouterCatalogEntry, raw: Record<string, unknown> | undefined): ReachableModel | undefined {
+  if (entry.id.includes(":")) return undefined;
+  const facts = parameterFacts(raw);
+  if (facts?.textOnly === false) return undefined;
+  const prices = listPrices(entry);
+  if (prices === undefined) return undefined;
+  const maker = makerKey(entry.id.slice(0, entry.id.indexOf("/")));
+  const shuts = entry.expirationDate === null ? undefined : lifecycleTime(entry.expirationDate);
+  return row({
+    source: "openrouter", name: entry.id, id: entry.id, displayName: gatewayDisplayName(entry.id, entry.name), prices, contextTokens: entry.contextLength,
+    ...(entry.maxCompletion === null ? {} : { maxOutputTokens: entry.maxCompletion }), ...(maker === undefined ? {} : { maker }), ...(shuts === undefined ? {} : { shutsDownAt: shuts }),
+    ...(facts?.tools === false ? { toolUse: "failed" as const } : {}), ...(facts?.structured === true ? { structuredOutput: "strict" as const } : {}),
+  });
+}
 /**
  * The models OpenRouter's per-key list (`/models/user`) shows, text out, priced, with no variant suffix: each with its dearest listed price (the list's own worst case over its conditions). A model the list says
  * takes no tools is marked `failed` (its maker says so: nothing is spent to find out); one that lists `structured_outputs` starts as `strict`. A router, a free model and an unpriced one are left out (no price, no proposal).
@@ -87,21 +102,11 @@ export function openRouterReachable(answer: unknown, nowMs: number): { models: R
   const raws = new Map(rowsOf(answer).flatMap((r): Array<[string, Record<string, unknown>]> => (typeof r.id === "string" ? [[r.id, r]] : [])));
   const out: ReachableModel[] = [];
   for (const entry of made.entries) {
-    if (entry.id.includes(":")) continue;
-    const facts = parameterFacts(raws.get(entry.id));
-    if (facts?.textOnly === false) continue;
-    const prices = listPrices(entry);
-    if (prices === undefined) continue;
+    const made1 = openRouterRow(entry, raws.get(entry.id));
+    if (made1 === undefined) continue;
     const policy = openRouterEntryPolicy(entry);
     if (policy !== undefined) policies.set(entry.id, policy);
-    const vendor = entry.id.slice(0, entry.id.indexOf("/"));
-    const maker = makerKey(vendor);
-    const shuts = entry.expirationDate === null ? undefined : lifecycleTime(entry.expirationDate);
-    out.push(row({
-      source: "openrouter", name: entry.id, id: entry.id, displayName: gatewayDisplayName(entry.id, entry.name), prices, contextTokens: entry.contextLength,
-      ...(entry.maxCompletion === null ? {} : { maxOutputTokens: entry.maxCompletion }), ...(maker === undefined ? {} : { maker }), ...(shuts === undefined ? {} : { shutsDownAt: shuts }),
-      ...(facts?.tools === false ? { toolUse: "failed" as const } : {}), ...(facts?.structured === true ? { structuredOutput: "strict" as const } : {}),
-    }));
+    out.push(made1);
   }
   return { models: out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)), policies };
 }
@@ -142,6 +147,36 @@ function listed(answer: unknown, key: string): Record<string, unknown>[] {
   return Array.isArray(rows) ? rows.map(record).filter((r): r is Record<string, unknown> => r !== undefined) : [];
 }
 export const BEDROCK_CANDIDATES_MAX = 120;
+/** The ids a call may use for one foundation model in the company's Region, best first: the geography's profile, the direct id when it is on demand, a `global.` profile only when allowed. */
+function routesOf(id: string, summary: Record<string, unknown>, profiles: ReadonlyMap<string, string>, geo: string | undefined, allowGlobal: boolean): { routes: string[]; hasGlobal: boolean } {
+  const routes: string[] = [];
+  if (geo !== undefined && profiles.has(`${geo}.${id}`)) routes.push(`${geo}.${id}`);
+  if (strings(summary.inferenceTypesSupported).includes("ON_DEMAND")) routes.push(id);
+  const hasGlobal = profiles.has(`global.${id}`);
+  if (allowGlobal && hasGlobal) routes.push(`global.${id}`);
+  return { routes, hasGlobal };
+}
+/** One ListFoundationModels summary as a candidate, or undefined when it is not a text model a call may use here. */
+function bedrockCandidateOf(summary: Record<string, unknown>, profiles: ReadonlyMap<string, string>, geo: string | undefined, allowGlobal: boolean): BedrockCandidate | undefined {
+  const id = summary.modelId;
+  if (typeof id !== "string" || !FOUNDATION_ID.test(id)) return undefined;
+  const out = strings(summary.outputModalities);
+  if (out.length !== 1 || out[0] !== "TEXT" || summary.responseStreamingSupported !== true) return undefined;
+  const life = record(summary.modelLifecycle);
+  if (life?.status !== "ACTIVE" && life?.status !== "LEGACY") return undefined;
+  const provider = FOUNDATION_ID.exec(id)![1]!;
+  const claude = provider === "anthropic";
+  const { routes, hasGlobal } = routesOf(id, summary, profiles, geo, allowGlobal);
+  const usable = routes.filter((r) => (claude ? BEDROCK_CLAUDE_ID.test(r) : BEDROCK_CONVERSE_ID.test(r) || BEDROCK_GLOBAL_CONVERSE_ID.test(r)));
+  if (usable.length === 0 && !(hasGlobal && !allowGlobal)) return undefined;
+  const modelName = typeof summary.modelName === "string" && summary.modelName.trim() !== "" ? summary.modelName : undefined;
+  const maker = makerKey(summary.providerName) ?? makerKey(provider);
+  const end = lifecycleTime(life?.endOfLifeTime);
+  return {
+    foundationId: id, displayName: gatewayDisplayName(usable[0] ?? id, modelName), claude, routes: usable, globalOnly: usable.length === 0, retiring: life?.status === "LEGACY",
+    ...(maker === undefined ? {} : { maker }), ...(end === undefined ? {} : { shutsDownAt: end }),
+  };
+}
 /**
  * The most capable-looking order is not guessed: candidates are sorted by id so a run is repeatable. A model the company's role already allows (`roleIds`: the ids it may call) comes first, so the cut at
  * BEDROCK_CANDIDATES_MAX can never drop a model the company chose in favour of one it has not.
@@ -151,30 +186,8 @@ export function bedrockCandidates(modelsAnswer: unknown, profilesAnswer: unknown
   const profiles = new Map(listed(profilesAnswer, "inferenceProfileSummaries").filter((p) => p.status === "ACTIVE" && p.type === "SYSTEM_DEFINED").flatMap((p): Array<[string, string]> => (typeof p.inferenceProfileId === "string" ? [[p.inferenceProfileId, typeof p.inferenceProfileName === "string" ? p.inferenceProfileName : ""]] : [])));
   const found = new Map<string, BedrockCandidate>();
   for (const summary of listed(modelsAnswer, "modelSummaries")) {
-    const id = summary.modelId;
-    if (typeof id !== "string" || !FOUNDATION_ID.test(id) || found.has(id)) continue;
-    const out = strings(summary.outputModalities);
-    if (out.length !== 1 || out[0] !== "TEXT" || summary.responseStreamingSupported !== true) continue;
-    const life = record(summary.modelLifecycle);
-    if (life?.status !== "ACTIVE" && life?.status !== "LEGACY") continue;
-    const provider = FOUNDATION_ID.exec(id)![1]!;
-    const claude = provider === "anthropic";
-    const onDemand = strings(summary.inferenceTypesSupported).includes("ON_DEMAND");
-    const routes: string[] = [];
-    if (geo !== undefined && profiles.has(`${geo}.${id}`)) routes.push(`${geo}.${id}`);
-    if (onDemand) routes.push(id);
-    const globalId = `global.${id}`;
-    const hasGlobal = profiles.has(globalId);
-    if (allowGlobal && hasGlobal) routes.push(globalId);
-    const usable = routes.filter((r) => (claude ? BEDROCK_CLAUDE_ID.test(r) : BEDROCK_CONVERSE_ID.test(r) || BEDROCK_GLOBAL_CONVERSE_ID.test(r)));
-    if (usable.length === 0 && !(hasGlobal && !allowGlobal)) continue;
-    const modelName = typeof summary.modelName === "string" && summary.modelName.trim() !== "" ? summary.modelName : undefined;
-    const maker = makerKey(summary.providerName) ?? makerKey(provider);
-    const end = lifecycleTime(life?.endOfLifeTime);
-    found.set(id, {
-      foundationId: id, displayName: gatewayDisplayName(usable[0] ?? id, modelName), claude, routes: usable, globalOnly: usable.length === 0, retiring: life?.status === "LEGACY",
-      ...(maker === undefined ? {} : { maker }), ...(end === undefined ? {} : { shutsDownAt: end }),
-    });
+    const candidate = bedrockCandidateOf(summary, profiles, geo, allowGlobal);
+    if (candidate !== undefined && !found.has(candidate.foundationId)) found.set(candidate.foundationId, candidate);
   }
   const allowed = (c: BedrockCandidate): number => (roleIds !== undefined && c.routes.some((r) => roleIds.has(r)) ? 0 : 1);
   return [...found.values()].sort((a, b) => allowed(a) - allowed(b) || (a.foundationId < b.foundationId ? -1 : a.foundationId > b.foundationId ? 1 : 0)).slice(0, BEDROCK_CANDIDATES_MAX);
@@ -213,22 +226,22 @@ const lowerName = (candidate: BedrockCandidate, route: string): string => (candi
  * allows an id for it; the role's own list decides the name (the connection's agent name), else Claude's agent name or the id. A model the account has but the role does not allow is `not_in_role`.
  */
 export function bedrockReachable(input: BedrockReachableInput): ReachableModel[] {
-  const out: ReachableModel[] = [];
-  for (const c of input.candidates) {
-    const allowedRoute = input.roleIds === undefined ? undefined : c.routes.find((r) => input.roleIds!.has(r));
-    const route = allowedRoute ?? c.routes[0] ?? `global.${c.foundationId}`;
-    const name = allowedRoute === undefined ? lowerName(c, route) : input.roleIds!.get(allowedRoute) ?? lowerName(c, route);
-    const access = input.access.get(c.foundationId);
-    // The routing the id carries: `global`, a geography (`us`), or none for the direct id.
-    const routing = route === c.foundationId ? {} : { routing: route.slice(0, route.indexOf(".")) };
-    const base = { source: "bedrock" as const, name, id: route, identity: sameModelKey(c.foundationId), displayName: c.displayName, ...(c.maker === undefined ? {} : { maker: c.maker }), ...(c.shutsDownAt === undefined ? {} : { shutsDownAt: c.shutsDownAt }) };
-    const unusable = (reason: ReachableReason): ReachableModel => row({ ...base, ...routing, availability: { state: "unavailable", reason, message: reachableMessage(reason, { model: c.displayName, region: input.region }) } });
-    if (c.globalOnly) { out.push(unusable("not_in_region")); continue; }
-    if (access !== undefined && "ready" in access && !access.ready) { out.push(unusable(access.reason)); continue; }
-    if (input.roleIds !== undefined && allowedRoute === undefined) { out.push(unusable("not_in_role")); continue; }
-    out.push(row({ ...base, ...routing, availability: (access !== undefined && "ready" in access) || input.roleIds !== undefined ? READY : { state: "unchecked" } }));
-  }
-  return out;
+  return input.candidates.map((c) => bedrockRow(c, input));
+}
+/** One candidate as a row: unavailable with its reason when the Region, the account or the role stops it, else ready (or unchecked when nothing says so). */
+function bedrockRow(c: BedrockCandidate, input: BedrockReachableInput): ReachableModel {
+  const allowedRoute = input.roleIds === undefined ? undefined : c.routes.find((r) => input.roleIds!.has(r));
+  const route = allowedRoute ?? c.routes[0] ?? `global.${c.foundationId}`;
+  const name = allowedRoute === undefined ? lowerName(c, route) : input.roleIds!.get(allowedRoute) ?? lowerName(c, route);
+  const access = input.access.get(c.foundationId);
+  // The routing the id carries: `global`, a geography (`us`), or none for the direct id.
+  const routing = route === c.foundationId ? {} : { routing: route.slice(0, route.indexOf(".")) };
+  const base = { source: "bedrock" as const, name, id: route, identity: sameModelKey(c.foundationId), displayName: c.displayName, ...(c.maker === undefined ? {} : { maker: c.maker }), ...(c.shutsDownAt === undefined ? {} : { shutsDownAt: c.shutsDownAt }) };
+  const unusable = (reason: ReachableReason): ReachableModel => row({ ...base, ...routing, availability: { state: "unavailable", reason, message: reachableMessage(reason, { model: c.displayName, region: input.region }) } });
+  if (c.globalOnly) return unusable("not_in_region");
+  if (access !== undefined && "ready" in access && !access.ready) return unusable(access.reason);
+  if (input.roleIds !== undefined && allowedRoute === undefined) return unusable("not_in_role");
+  return row({ ...base, ...routing, availability: (access !== undefined && "ready" in access) || input.roleIds !== undefined ? READY : { state: "unchecked" } });
 }
 /** Whether a name the connection gives an id is the one the BYO connection parser accepts for it (Claude: the same model, any other: the id itself). Kept here so the snapshot never offers a name the route would refuse. */
 export function connectionNameFits(name: string, id: string): boolean {
