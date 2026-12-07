@@ -1,7 +1,7 @@
 // The answers to the question round a core task waits on (the ONE answer path of every Ask: Understand's questions, and the design review's question card), for a host that serves them (the deployed developer route `POST /v1/dev/tasks/{id}/answers`). The workflow takes the answers
 // and Understand runs again with them (the same move as the laptop's session route, `core-host/app/answers.ts`); this adds the host's checks, in one place.
 //
-// Who may answer (D5: only owners answer the agent, and an Ask whose rule says so, `AskWho`, also its project's administrators): the task's owner by the company's owner rule (`TaskAccess.ownerActing`: on a deployed install the person the task runs for, or a People
+// Who may answer (D5: only owners answer the agent; owner decision G1206-256: only the people on the task, so no project administrator answers an Ask of any risk): the task's owner by the company's owner rule (`TaskAccess.ownerActing`: on a deployed install the person the task runs for, or a People
 // owner where the task has People). A company owner or administrator who is not the task's owner may not; nor may a People commenter or viewer.
 // Anyone who may not read the task (another company, a revoked member, a script token, someone the read rule does not name) is told exactly what a missing task tells them. A person who may
 // read the task but is not its owner is told so in fixed words.
@@ -14,7 +14,7 @@
 // who, which Ask and why, never the words. Its event id is made of those four, and its facts carry no time or request id, so a replayed refusal names the same event and the trail keeps it once.
 import { z } from "zod";
 import {
-  INTENT_ANSWER_MAX_CHARS, INTENT_NOT_WAITING_MESSAGE, INTENT_QUESTIONS_MAX, ASK_OPTION_IDS, AskOptionIdSchema, IntentAnswerRefusal, WorkflowTransitionError, agentXError, answerIntentQuestions, askAuditFact, askMayAnswer, openAskOf, when,
+  INTENT_ANSWER_MAX_CHARS, INTENT_NOT_WAITING_MESSAGE, INTENT_QUESTIONS_MAX, ASK_OPTION_IDS, AskOptionIdSchema, IntentAnswerRefusal, WorkflowTransitionError, agentXError, answerIntentQuestions, askAuditFact, openAskOf, when,
   type AskSurface, type OpenAsk, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { developerIdOf } from "../sessions/create.js";
@@ -57,7 +57,7 @@ export type TaskAnswersRequest = z.infer<typeof TaskAnswersRequestSchema>;
 export interface AnswerResult { task: TaskRecord; repeated: boolean }
 
 /** Who this caller is to the task: its owner (with the actor the workflow records and the owner's live access fence), a reader, or undefined (may not read it: a missing task's answer). */
-type AnswerStanding = { authority: "owner"; actorId: string; fence: readonly TransactItem[] } | { authority: "admin"; actorId: string; fence: readonly TransactItem[] } | { authority: "reader" };
+type AnswerStanding = { authority: "owner"; actorId: string; fence: readonly TransactItem[] } | { authority: "reader" };
 
 async function answerStandingOf(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord | undefined): Promise<AnswerStanding | undefined> {
   // The task must be of the company this runtime serves AND of the caller's company: a task row is found by its id alone, so the company is checked on both sides.
@@ -68,11 +68,7 @@ async function answerStandingOf(deps: TaskFlowDeps, caller: TaskCaller, task: Ta
   if (deps.access.ownerActing === undefined) return undefined;
   const acting = await deps.access.ownerActing(caller.principal, { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey: task.workflow?.ownerId ?? task.ownerKey });
   if (acting !== undefined) return { authority: "owner", actorId: acting.actorId, fence: acting.items ?? [] };
-  // A project administrator answers only an Ask whose rule says so (a high-risk design question), never Understand's: the rule is the Ask's, judged here and again at the press.
-  const ask = task.workflow === undefined ? undefined : openAskOf(task.workflow);
-  if (ask !== undefined && askMayAnswer(ask.policy.who, { taskOwner: false, projectAdmin: true }) && await deps.access.projectAdministers?.(caller.principal, task.project).catch(() => false) === true) {
-    return { authority: "admin", actorId: developerIdOf(caller.principal), fence: [] };
-  }
+  // Only the people on the task answer (owner decision G1206-256): a project administrator or an org owner who is not its owner or a People co-owner answers no Ask, a high-risk design question included.
   return (await deps.access.canAct(caller.principal, task)) ? { authority: "reader" } : undefined;
 }
 
@@ -82,7 +78,7 @@ async function answerStandingOf(deps: TaskFlowDeps, caller: TaskCaller, task: Ta
  */
 export async function mayAnswerQuestions(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord | undefined): Promise<boolean> {
   const authority = (await answerStandingOf(deps, caller, task))?.authority;
-  return authority === "owner" || authority === "admin";
+  return authority === "owner";
 }
 
 /** What an answer does, for either flow: the workflow after it, the step now due (run after the commit), and the items that commit with it. */
@@ -182,7 +178,7 @@ export async function answerTaskOnRequest(deps: TaskFlowDeps, caller: TaskCaller
     await auditRefusal(deps, caller, task, asked, "not_owner");
     throw agentXError("FORBIDDEN", ANSWER_NOT_YOURS);
   }
-  const facts = { taskOwner: standing.authority === "owner", projectAdmin: standing.authority === "admin" };
+  const facts = { taskOwner: true, projectAdmin: false };
   const request = parseTaskAnswers(body(), asked);
   const payloadHash = hashJson({ action: "answers", round: request.round, answers: request.answers });
   const workspace = await readWorkspace(deps, task.workspaceId);

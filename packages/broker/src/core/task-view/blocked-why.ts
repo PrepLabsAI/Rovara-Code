@@ -1,11 +1,14 @@
 // Why a task is Blocked ("Needs a person"), in plain words, for the task read's `blocked` member (G1205-215, G1205-220): the failed check's name and the last lines of its output (secrets removed), a missing project secret as its own
 // reason, and the next action. Pure: the route reads the evidence pack and the output tail and hands them in. Nothing here is stored, and the stored block reason is unchanged (other readers compare it).
-import { redactBlockReason, redactText, rovaraWords, workflowCheckResultBroken, workflowSelectedChecks, type EvidencePack, type WorkflowSnapshot } from "@agentx/contracts";
+import { BLOCKED_FINDINGS_MAX, blockingFindings, findingIsRisk, reviewAcceptorsSentence, openSecondReviewFindings, redactBlockReason, redactText, reviewCleared, rovaraWords, withoutRestatedFindings, workflowCheckResultBroken, workflowSelectedChecks, type EvidencePack, type WorkflowSnapshot } from "@agentx/contracts";
 import { blockedOnSpend } from "./state.js";
 
 /** The most output lines, and characters, a failed check's tail carries. */
 export const BLOCKED_OUTPUT_LINES = 12;
 export const BLOCKED_OUTPUT_CHARS = 1_500;
+
+/** One blocking review finding as a client shows it: a short title, and where in the code when the reviewer said so. */
+export interface BlockedFinding { title: string; role: "code" | "security"; risk?: true; file?: string; line?: number }
 
 export interface BlockedWhy {
   reason: string;
@@ -13,6 +16,11 @@ export interface BlockedWhy {
   actions: string[];
   failedCheck?: { name: string; output?: string };
   missingSecrets?: string[];
+  /** A review block: the blocking findings (at most `BLOCKED_FINDINGS_MAX`, a restatement of an earlier round's finding counted once), and how many more there are. */
+  findings?: BlockedFinding[];
+  /** A review block: who can accept the findings (a sentence), so the card says it. */
+  acceptBy?: string;
+  moreFindings?: number;
 }
 
 /** The last lines of an output, redacted, without control characters (a tab stays a space), cut to the limits. */
@@ -34,6 +42,51 @@ export function missingSecretsIn(...texts: ReadonlyArray<string | undefined>): s
 }
 
 const RETRY_OR_CHANGE = { next: "Retry this step, or change the plan.", actions: ["step.retry", "plan.change"] } as const;
+
+/** What a review block offers, in the words a person reads: the action ids are the owner's three real moves (accept the findings, send the change back with a note, close the task). */
+const REVIEW_BLOCK_NEXT = "Accept these findings, send the change back with a note, or close the task." as const;
+export const REVIEW_BLOCK_ACTIONS = ["findings.accept", "task.send_back", "task.close"] as const;
+
+const oneLine = (text: string, max: number): string => redactText(text).replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, max);
+
+/** The blocking findings of the reviews that hold the code the task has now, each once: the code review's, the security review's and an open second review's (a code review's). */
+function reviewBlockFindings(workflow: WorkflowSnapshot): BlockedFinding[] {
+  const digest = workflow.candidate?.digest;
+  if (workflow.stage !== "REVIEW" || digest === undefined) return [];
+  const read = (role: "code" | "security", findings: ReadonlyArray<{ text: string; severity?: string | undefined; file?: string | undefined; line?: number | undefined }>): BlockedFinding[] =>
+    withoutRestatedFindings(findings).map((finding) => {
+      const file = finding.file === undefined ? undefined : oneLine(finding.file, 200);
+      return {
+        title: oneLine(finding.text, 160), role, ...(findingIsRisk(finding, role === "security" ? "SECURITY" : "CRITIC") ? { risk: true as const } : {}),
+        ...(file === undefined || file === "" ? {} : { file, ...(finding.line === undefined ? {} : { line: finding.line }) }),
+      };
+    }).filter((finding) => finding.title !== "");
+  const reports = (workflow.reviews ?? []).filter((report) => report.candidateDigest === digest && !reviewCleared(report, workflow.acceptedFindings));
+  const code = reports.filter((report) => report.role === "CRITIC").flatMap((report) => blockingFindings(report, workflow.acceptedFindings));
+  const second = openSecondReviewFindings(workflow);
+  const security = reports.filter((report) => report.role === "SECURITY").flatMap((report) => blockingFindings(report, workflow.acceptedFindings));
+  // The risks are named first: a person reads the ones that need an answer before the notes.
+  const all = [...read("code", [...code, ...second]), ...read("security", security)];
+  return [...all.filter((finding) => finding.risk === true), ...all.filter((finding) => finding.risk !== true)];
+}
+
+/** One finding as a sentence part: its title, and its place in the code in brackets. */
+const findingPart = (finding: BlockedFinding): string => `${finding.title.replace(/[.\s]+$/u, "")}${finding.file === undefined ? "" : ` (${finding.file}${finding.line === undefined ? "" : `:${String(finding.line)}`})`}`;
+
+/**
+ * The reason of a task held back by a review: which review, how many problems, the first of them with their files, and the three things that work (accept the findings, send back with a note, close the task). Undefined when the
+ * reviews hold nothing that blocks (a review that failed to run, say): the stored reason stands for it then.
+ */
+function reviewBlockWhy(workflow: WorkflowSnapshot): BlockedWhy | undefined {
+  const all = reviewBlockFindings(workflow);
+  if (all.length === 0) return undefined;
+  const listed = all.slice(0, BLOCKED_FINDINGS_MAX);
+  const roles = new Set(all.map((finding) => finding.role));
+  const who = roles.size === 2 ? "The code and security reviews" : roles.has("security") ? "The security review" : "The code review";
+  const more = all.length - listed.length;
+  const sentence = `${who} found ${all.length === 1 ? "1 problem that blocks" : `${String(all.length)} problems that block`} this change: ${listed.map(findingPart).join("; ")}${more > 0 ? `; and ${String(more)} more` : ""}.`;
+  return { reason: sentence.length <= 400 ? sentence : `${sentence.slice(0, 397).trimEnd()}...`, next: REVIEW_BLOCK_NEXT, actions: [...REVIEW_BLOCK_ACTIONS], acceptBy: reviewAcceptorsSentence(roles.has("security")), findings: listed, ...(more > 0 ? { moreFindings: more } : {}) };
+}
 
 /** The first failed (or broken) check result of the code the task holds now, with its plain name. */
 function failedCheckOf(workflow: WorkflowSnapshot): { checkId: string; name: string; broken: boolean } | undefined {
@@ -76,6 +129,8 @@ function storedReasonWhy(workflow: WorkflowSnapshot): BlockedWhy {
 export function blockedWhyOf(input: { workflow: WorkflowSnapshot | undefined; tail?: string | undefined; setupTail?: string | undefined }): BlockedWhy | undefined {
   const { workflow } = input;
   if (workflow === undefined || workflow.state !== "BLOCKED" || blockedOnSpend(workflow)) return undefined;
+  const review = reviewBlockWhy(workflow);
+  if (review !== undefined) return review;
   const failed = failedCheckOf(workflow);
   const output = input.tail === undefined ? undefined : outputTailLines(input.tail);
   const missing = missingSecretsIn(output, input.setupTail === undefined ? undefined : outputTailLines(input.setupTail));

@@ -39,7 +39,7 @@ export interface PlanAnswerInput {
 }
 
 export type PlanAnswer =
-  | { ok: true; plan: PlanDocument; canonical: string; proposal?: WorkflowCheckProposal | undefined; noChangeNeeded: boolean }
+  | { ok: true; plan: PlanDocument; canonical: string; proposal?: WorkflowCheckProposal | undefined; noChangeNeeded: boolean; checksCutFrom?: number | undefined }
   | { ok: false; errors: string[] };
 
 /** How the plan page credits the words of a task that started from a ticket: "from ticket ENG-1". */
@@ -98,5 +98,5 @@ export function readPlanAnswer(input: PlanAnswerInput): PlanAnswer {
   const plan: PlanDocument = { ...parsed.plan, why: planWhyOf(input.task, parsed.plan.why) };
   const canonical = canonicalPlanJson(plan);
   if (Buffer.byteLength(canonical, "utf8") > WORKFLOW_PLAN_MAX_BYTES) return { ok: false, errors: ["the plan is too long once saved"] };
-  return { ok: true, plan, canonical, ...("proposal" in parsed && parsed.proposal !== undefined ? { proposal: parsed.proposal } : {}), noChangeNeeded: parsed.plan.noChangeNeeded !== undefined };
+  return { ok: true, plan, canonical, ...("proposal" in parsed && parsed.proposal !== undefined ? { proposal: parsed.proposal } : {}), noChangeNeeded: parsed.plan.noChangeNeeded !== undefined, ...(parsed.checksCutFrom === undefined ? {} : { checksCutFrom: parsed.checksCutFrom }) };
 }

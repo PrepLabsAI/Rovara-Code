@@ -8,7 +8,7 @@ import { committedResponse, ownerMoveConflict } from "./committed-response.js";
 // the coding step lists only the others) and the owner's per-finding instructions kept whole beside the workflow (`owner-note.ts`). With every finding accepted and no other review problem the draft pull request is due,
 // committed with the decision as a passing review's result commits it.
 //
-// What it holds, each one tested: who acts (owner or co-owner), the revision and the candidate the person saw, one answer per finding, a reason for every accept (a security finding too), the same request id once, and
+// What it holds, each one tested: who acts (owner or co-owner on the People list only, owner decision G1206-256; a company or project role grants nothing here), the revision and the candidate the person saw, one answer per finding, a reason for every accept (a security finding too), the same request id once, and
 // the money and access of whatever starts: a fix is a round of paid coding (cap, `Admission`, access); the pull request needs the project to take new work and the person to be allowed to have it run. A decision that
 // starts nothing (another review still blocks) writes only the decision.
 import {
@@ -20,7 +20,7 @@ import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { pressedRowItem } from "./dispatch-rows.js";
 import { findingAcceptItem, type FindingAcceptMethod } from "./finding-accept.js";
 import { ownerNoteItem, ownerRoundPlaceOf } from "./owner-note.js";
-import { CLOSED_TASK, NEVER_STARTED_TASK, WAITING_FOR_SPEND, admitRound, loadTaskAsOwner, ownerWords, parseBody, requireMayStartWork, waitingForSpend, type TaskActionsOptions } from "./owner-round.js";
+import { CLOSED_TASK, NEVER_STARTED_TASK, WAITING_FOR_SPEND, admitRound, loadTaskAsFindingsAcceptor, ownerWords, parseBody, requireMayStartWork, waitingForSpend, type TaskActionsOptions } from "./owner-round.js";
 import { readTask, taskViewOf, type TaskView } from "./reads.js";
 import { tellLessons } from "./lessons-tell.js";
 import { acceptedOfRole, requirePageForSecurityAccept } from "./security-accept.js";
@@ -39,7 +39,8 @@ type Due = "IMPLEMENT" | "REVIEW" | "PUBLISH";
  */
 export async function resolveReviewFindings(deps: TaskFlowDeps, options: TaskActionsOptions, caller: TaskCaller, taskId: string, value: unknown, via: FindingAcceptMethod = "api-token"): Promise<TaskView> {
   const request = parseBody(WorkflowResolveFindingsInputSchema, value);
-  const { task, acting } = await loadTaskAsOwner(deps, caller, taskId);
+  // Only the people on the task accept (owner decision G1206-256): its owner or a co-owner on its People list; a reader who is not is refused in fixed words.
+  const { task, acting } = await loadTaskAsFindingsAcceptor(deps, caller, taskId);
   if (task.closedAt !== undefined) throw agentXError("CONFIG_INVALID", CLOSED_TASK);
   const workflow = task.workflow;
   if (workflow === undefined || task.purpose !== undefined) throw agentXError("NOT_FOUND", "this task does not have a workflow record");

@@ -1,7 +1,7 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
 import { couldNotRunReason, missingProgramIn } from "./couldnt-run.js";
-import { AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
+import { AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
 
 /**
  * Whether a failed check's command could not run, so the code is not what failed: the shell could not find it or run it
@@ -132,12 +132,16 @@ export function excusableProposedIds(proposed: readonly { id: string; kind?: str
 /**
  * The worker's report as the verification's results: it reports the readiness commands it was sent as `readiness:<index>`, in the order of the selected checks. An agent-claimed entry never stands in for one, and a
  * missing or unrun one is UNKNOWN. A program the worker could not start is told apart from a check that failed; the Made by Rovara label (general fakes, DEC 234) is copied from the entry, only when the worker set it.
- * `proposedIds` are the checks the plan proposed; `excusable` are those of them that may still read "already failing" (see `excusableProposedIds`).
+ * `proposedIds` are the checks the plan proposed; `excusable` are those of them that may still read "already failing" (see `excusableProposedIds`). `detectedIds` are the test commands Rovara detected (recorded in the policy
+ * as proposed checks `detected-<n>`): a pass of one counts only when its output shows tests ran (`showsTestsRan`, the worker's own guard for the build that first ran them), so a later round or a retry that runs one as a
+ * selected check never records a "no tests found" exit 0 as a pass; it is UNKNOWN, as a check whose run proved nothing.
  */
-export function verificationResultsOf(selected: readonly { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> }[], entries: readonly CheckEntry[], proposedIds: ReadonlySet<string> = new Set(), excusable: ReadonlySet<string> = new Set()): RecordedCheckResult[] {
+export function verificationResultsOf(selected: readonly { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> }[], entries: readonly CheckEntry[], proposedIds: ReadonlySet<string> = new Set(), excusable: ReadonlySet<string> = new Set(), detectedIds: ReadonlySet<string> = new Set()): RecordedCheckResult[] {
   const byId = new Map(entries.filter((entry) => entry.source === "project").map((entry) => [entry.id, entry]));
   return selected.map((check, index) => {
-    const result = recordedResultOf(check, byId.get(`readiness:${index}`));
+    const entry = byId.get(`readiness:${index}`);
+    const result = recordedResultOf(check, entry);
+    if (detectedIds.has(check.id) && result.status === "PASS" && !showsTestsRan(entry?.output ?? "")) return { checkId: check.id, status: "UNKNOWN" as const };
     // A check the plan proposed to prove the NEW behaviour is never excused as "already failing" (failing on the unchanged code is what it should do before the work), except one the plan expected to pass there or a test-suite run.
     if (!proposedIds.has(check.id) || excusable.has(check.id) || result.alreadyFailing !== true) return result;
     return Object.fromEntries(Object.entries(result).filter(([key]) => key !== "alreadyFailing")) as unknown as RecordedCheckResult;
