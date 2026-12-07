@@ -975,7 +975,9 @@ async function handleTaskAnswers(ctx: RouteContext, taskId: string): Promise<Bro
   if (ctx.target.runtime.flow.deps.access.ownerActing === undefined) return undefined;
   // Only the task's owner (People owners count; a company admin who is not one does not). Anyone who may not read the task gets the missing task's answer whatever they sent; a
   // reader who is not its owner gets fixed words. One request id is one answer, and the round asked is checked.
-  const answered = await answerTaskOnRequest(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId, () => jsonBodyOf(ctx.request));
+  // Accepting a risk is the web page's own act (DEC 236h: the sign-in client the operator marked as the web app, never an AI tool's or the CLI's), so the caller carries whether this is that client; every other answer is judged the same for every surface.
+  const answerer: TaskCaller = ctx.caller.webApp === true ? { ...ctx.taskCaller, webApp: true } : ctx.taskCaller;
+  const answered = await answerTaskOnRequest(ctx.target.runtime.flow.deps, answerer, taskId, () => jsonBodyOf(ctx.request));
   return json(200, { task: await taskViewFor(ctx.target, answered.task, ctx.caller, ctx.membership) });
 }
 
