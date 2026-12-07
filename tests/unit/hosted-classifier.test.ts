@@ -1,6 +1,6 @@
 import { signedRunPriceResponse } from "../support/signed-run-price-fetch.js";
 // Lead 4 L4-HC: the hosted start box classifier. ONE small model call through the answers gateway path (same adapter, same purpose, same company binding as the hosted answers), a fixed token cap, every refusal
-// or missing gateway is `classifier: unavailable`, and the hourly counter is a stored row per company, project and person (app-driven expiry, no table TTL). An injected fetch stands in for the gateway:
+// or missing gateway is `classifier: unavailable`, and the hourly counter is a stored row per company, project and person (swept by the app, and by the table's expiry attribute where it has one). An injected fetch stands in for the gateway:
 // no network, no key, no real model.
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { ANSWERS_PAUSE_HEADER, hostedAnswersModel } from "../../packages/broker/src/core-host/gateway-answers.js";
+import { createStartSuggestRate } from "../../packages/broker/src/core/answers/start-suggest-rate.js";
 import { routeHostedStartSuggest, type HostedStartSuggestWiring } from "../../packages/broker/src/core-host/start-suggest-routes.js";
 import { START_ROUTER_CEILING_CENTS, START_ROUTER_MAX_OUTPUT_TOKENS, createModelStartRouter, hostedStartRoute } from "../../packages/broker/src/core/answers/model-start-router.js";
 import { AnswerModelRefused, type AnswerModel, type AnswerModelTurn } from "../../packages/broker/src/core/answers/ports.js";
@@ -250,6 +251,58 @@ describe("the hosted route's hourly limit, stored", () => {
     vi.spyOn(w.stores.get(A)!, "update").mockRejectedValue(new Error("db down"));
     expect((await w.post(A, "ada", { ...body(), hint: true })).body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
     expect(w.seen).toHaveLength(0);
+  });
+
+  it("a burst of hints at the same moment (separate services, one store) takes exactly 60 places: no overcount, no lost increment", async () => {
+    const w = gatewayWorld();
+    const hint = { ...body(), hint: true };
+    const answers = await Promise.all(Array.from({ length: 100 }, () => w.post(A, "ada", hint)));
+    expect(answers.filter((a) => a.body["classifier"] === "ok")).toHaveLength(START_HINTS_PER_PERSON_PER_HOUR);
+    expect(answers.filter((a) => a.body["classifier"] === "unavailable")).toHaveLength(100 - START_HINTS_PER_PERSON_PER_HOUR);
+    expect(w.seen).toHaveLength(START_HINTS_PER_PERSON_PER_HOUR);
+    const rows = (await w.store.scanPage({ limit: 10 })).items;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ count: START_HINTS_PER_PERSON_PER_HOUR });
+  });
+
+  it("a hint row is a row family of its own: a person whose id starts 'hint.' shares nothing with another person's hint counter, and Start's counter never meets a hint's", async () => {
+    const store = new MemoryDocumentStore();
+    const rate = createStartSuggestRate({ store, companyId: A, now: () => NOW, limit: 2, hintLimit: 2 });
+    expect(await rate.takeHint("alpha", "ada")).toBe(true);
+    expect(await rate.takeHint("alpha", "ada")).toBe(true);
+    expect(await rate.takeHint("alpha", "ada")).toBe(false);
+    // The person "hint.ada" (a valid id) has counters of their own, for a hint and for the press of Start; ada's two hints did not touch them.
+    expect(await rate.take("alpha", "hint.ada")).toBe(true);
+    expect(await rate.take("alpha", "hint.ada")).toBe(true);
+    expect(await rate.take("alpha", "hint.ada")).toBe(false);
+    expect(await rate.takeHint("alpha", "hint.ada")).toBe(true);
+    // ada's Start counter is untouched by her hints.
+    expect(await rate.take("alpha", "ada")).toBe(true);
+    const keys = (await store.scanPage({ limit: 20 })).items.map((row) => row.sk).sort();
+    expect(keys).toHaveLength(4);
+    expect(new Set(keys).size).toBe(4);
+  });
+
+  it("each counter row carries the store's expiry attribute (two hours past its own hour) where the store has one, and the next take sweeps the earlier hours of the same family only", async () => {
+    let at = NOW;
+    const store = new MemoryDocumentStore({ ttlAttribute: "expiresAtSec" });
+    const rate = createStartSuggestRate({ store, companyId: A, now: () => at });
+    await rate.take("alpha", "ada");
+    await rate.takeHint("alpha", "ada");
+    const rows = (await store.scanPage({ limit: 10 })).items;
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row["expiresAtSec"]).toBe((NOW + 2 * HOUR) / 1000);
+    // A store with no expiry attribute gets no such field.
+    const plain = new MemoryDocumentStore();
+    await createStartSuggestRate({ store: plain, companyId: A, now: () => at }).takeHint("alpha", "ada");
+    expect((await plain.scanPage({ limit: 10 })).items[0]).not.toHaveProperty("expiresAtSec");
+    // The next hour's hint removes the earlier hint row, and leaves the Start row of the earlier hour for Start's own next take.
+    at = NOW + HOUR;
+    await rate.takeHint("alpha", "ada");
+    const after = (await store.scanPage({ limit: 10 })).items.map((row) => row.sk);
+    expect(after).toHaveLength(2);
+    expect(after.filter((sk) => sk.includes("#HINT#"))).toEqual([expect.stringContaining(String(NOW + HOUR))]);
+    expect(after.filter((sk) => !sk.includes("#HINT#"))).toEqual([expect.stringContaining(String(NOW))]);
   });
 });
 
