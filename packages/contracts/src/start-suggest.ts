@@ -15,8 +15,8 @@ export const START_SUGGEST_ROUTE_PATH = "/v1/app/projects/{project}/code/suggest
 export const START_SUGGEST_TEXT_MAX = 4_000;
 /** Suggestions one person may ask for in an hour, across the company's projects (each may cost one small classifier call). PLACEHOLDER: named so the owner can tune it. */
 export const START_SUGGESTS_PER_PERSON_PER_HOUR = 60;
-/** Typing hints (a request that says `hint: true`) are asked for as a person types, so they do not take places from the 60 above (G1206-278: they used them up and the press of Start then found none). They have a roomier allowance of their own; a hint over it is answered "unavailable", never refused. */
-export const START_HINTS_PER_PERSON_PER_HOUR = 600;
+/** Typing hints (a request that says `hint: true`) are asked for as a person types, so they do not take places from the 60 above (G1206-278: they used them up and the press of Start then found none). They have an allowance of their own, kept low because each hint is a paid model call (the box already waits for a pause and skips small edits); a hint over it is answered "unavailable", never refused. */
+export const START_HINTS_PER_PERSON_PER_HOUR = 60;
 /** The classifier is waited for at most this long; then the suggestion says the classifier failed. A reasoning model thinks before it answers, so this is longer than the Slack router's own 4 seconds (G1206-278). */
 export const START_SUGGEST_TIMEOUT_MS = 8_000;
 
