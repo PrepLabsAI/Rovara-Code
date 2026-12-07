@@ -43,7 +43,7 @@ describe("one refresh", () => {
     const w = world(() => [openai(async () => ({ models: [m("openai", "gpt-secret-name")], state: "ok" }))]);
     await refreshReachable(w.options, ISS, A);
     expect(w.logs).toHaveLength(1);
-    expect(Object.keys(w.logs[0]!).sort()).toEqual(["checkSpendMicros", "checks", "event", "failedSources", "models", "ready", "sources", "timedOut"]);
+    expect(Object.keys(w.logs[0]!).sort()).toEqual(["budgetOut", "checkSpendMicros", "checks", "droppedRows", "event", "failedSources", "models", "ready", "sources", "timedOut"]);
     expect(JSON.stringify(w.logs)).not.toContain("gpt-secret-name");
   });
   it("a second refresh does not repeat checks made within the week for the same version, and does after it", async () => {
@@ -101,18 +101,24 @@ describe("one refresh", () => {
 });
 
 describe("keeping what was checked", () => {
-  it("carries a check made for the same version within the week, but never a refusal (a refused model is asked again); a source's own 'unavailable' is never overridden", () => {
+  it("carries a check made for the same version whatever its age (checkDue says when it is asked again), a refusal for a day only, and a press asks again what is unavailable or unchecked; a source's own 'unavailable' is never overridden", () => {
     const before = [m("openai", "kept", { toolUse: "passed", structuredOutput: "tool", checkedAt: T0, checkedVersion: "kept" }), m("openai", "denied", { availability: { state: "unavailable", reason: "key_cannot_use" }, checkedAt: T0, checkedVersion: "denied" }),
       m("bedrock", "b", { toolUse: "passed", structuredOutput: "tool", checkedAt: T0, checkedVersion: "b" })];
     const fresh = [m("openai", "kept"), m("openai", "denied"), m("openai", "new"), m("bedrock", "b", { availability: { state: "unavailable", reason: "not_switched_on" } })];
     const out = carryChecks(fresh, before, T0 + 1000, (x) => x.id);
     expect(out[0]).toMatchObject({ toolUse: "passed", checkedAt: T0 });
-    expect(out[1]!.availability).toEqual({ state: "ready" });
-    expect(out[1]).toMatchObject({ toolUse: "unchecked" });
+    // A refusal stands for a day (so refused models do not use the checks at every refresh); after it, or on a press, the model is asked again.
+    expect(out[1]!.availability).toMatchObject({ state: "unavailable", reason: "key_cannot_use" });
     expect(out[2]).toMatchObject({ toolUse: "unchecked" });
     expect(out[3]!.availability).toMatchObject({ reason: "not_switched_on" });
-    // After a week it is asked again.
-    expect(carryChecks(fresh, before, T0 + 7 * 86_400_000, (x) => x.id)[0]).toMatchObject({ toolUse: "unchecked" });
+    expect(carryChecks(fresh, before, T0 + 86_400_000, (x) => x.id)[1]!.availability).toEqual({ state: "ready" });
+    expect(carryChecks(fresh, before, T0 + 1000, (x) => x.id, true)[1]!.availability).toEqual({ state: "ready" });
+    // A pass is carried at any age: only a new answer replaces it (a check that cannot be made must not hide the model).
+    expect(carryChecks(fresh, before, T0 + 30 * 86_400_000, (x) => x.id)[0]).toMatchObject({ toolUse: "passed", checkedAt: T0 });
+    // A row whose check taught nothing (a 400, no answer) is carried, and asked again on a press.
+    const waiting = [m("openai", "kept", { toolUse: "unchecked", structuredOutput: "unchecked", checkedAt: T0, checkedVersion: "kept" })];
+    expect(carryChecks([m("openai", "kept")], waiting, T0 + 1000, (x) => x.id)[0]).toMatchObject({ checkedAt: T0 });
+    expect(carryChecks([m("openai", "kept")], waiting, T0 + 1000, (x) => x.id, true)[0]!.checkedAt).toBeUndefined();
   });
   it("a source's strict word survives a carried check unless the check said the shape was not filled", () => {
     const before = [m("openrouter", "s", { toolUse: "passed", structuredOutput: "tool", checkedAt: T0, checkedVersion: "s" }), m("openrouter", "n", { toolUse: "passed", structuredOutput: "none", checkedAt: T0, checkedVersion: "n" })];
@@ -226,7 +232,7 @@ describe("the signed route", () => {
     await call(r.options, "POST", A);
     expect(r.reads()).toBe(3);
     const none = world(() => []);
-    const quiet: ReachableRouteOptions = { ...none.options, adapters: async () => [], verify: async () => claims(B), store: { read: async () => undefined, write: async () => { throw new Error("down"); } } };
+    const quiet: ReachableRouteOptions = { ...none.options, adapters: async () => [], verify: async () => claims(B), store: new (class extends MemoryReachableStore { override async write(): Promise<boolean> { throw new Error("down"); } })() };
     expect((await call(quiet, "GET", B, { authorization: "Bearer good" })).status).toBe(503);
   });
   it("what it answers holds no key, role ARN or address", async () => {

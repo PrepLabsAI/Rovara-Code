@@ -2,7 +2,7 @@
 // store or connection that did not answer never wipes a source; cheap models are checked as well as dear ones; a moderation refusal never hides a model; a restricted key says it cannot list models; AWS words a
 // session problem as one; the role's own models are never cut from the list. Fakes only: no key, no network.
 import { describe, expect, it } from "vitest";
-import { callPriceMicros, REACHABLE_REFRESH_AFTER_MS, type ReachableModel, type ReachableSnapshot } from "../../packages/gateway-client/src/reachable-models.js";
+import { callPriceMicros, REACHABLE_PROBE_AGAIN_AFTER_MS, REACHABLE_REFRESH_AFTER_MS, type ReachableModel, type ReachableSnapshot } from "../../packages/gateway-client/src/reachable-models.js";
 import { markDenied, refreshReachable, SourceFailure, type SourceAdapter } from "../../packages/model-gateway/src/reachable-models-refresh.js";
 import { checkDue, PROBE_BAD_REQUEST_RETRY_MS, probeOrder, runCompanyProbes, untilAborted } from "../../packages/model-gateway/src/reachable-models-probe.js";
 import { MemoryReachableStore, type ReachableStore } from "../../packages/model-gateway/src/reachable-models-store.js";
@@ -33,10 +33,10 @@ function world(adapters: SourceAdapter[], store: ReachableStore = new MemoryReac
 /** A store that honours the signal it is given, as DynamoDB's client does: a write whose signal has fired fails. */
 class SignalStore extends MemoryReachableStore {
   writes = 0; rejectedWrites = 0;
-  override async write(iss: string, cid: string, snapshot: ReachableSnapshot, signal?: AbortSignal): Promise<void> {
+  override async write(iss: string, cid: string, snapshot: ReachableSnapshot, signal?: AbortSignal, expect?: { stamp: number | null | undefined }): Promise<boolean> {
     if (signal?.aborted === true) { this.rejectedWrites++; throw Object.assign(new Error("aborted"), { name: "AbortError" }); }
     this.writes++;
-    await super.write(iss, cid, snapshot);
+    return super.write(iss, cid, snapshot, undefined, expect);
   }
 }
 
@@ -87,17 +87,20 @@ describe("M1: a refresh that runs out of time still stores what it gathered", ()
     expect(asked.length).toBeLessThanOrEqual(6);
   });
   it("a refresh fails loudly when the store cannot be written, with its class and counts only", async () => {
-    const store = new MemoryReachableStore();
-    const down: ReachableStore = { read: (i, c) => store.read(i, c), write: async () => { throw new TypeError("secret provider words"); } };
+    class WriteDown extends MemoryReachableStore { override async write(): Promise<boolean> { throw new TypeError("secret provider words"); } }
+    const down = new WriteDown();
     const w = world([{ source: "openai", read: async () => ({ models: [m("openai", "a")], state: "ok" }) }], down);
     await expect(refreshReachable(w.options, ISS, A)).rejects.toThrow();
     expect(w.logs).toEqual([{ event: "reachable_models_refresh_failed", stage: "write", sources: 1, errorClass: "TypeError", timedOut: false }]);
     expect(JSON.stringify(w.logs)).not.toContain("secret");
   });
   it("a store that cannot be read is a failed refresh: nothing is written that would drop sources it could not carry", async () => {
-    const store = new MemoryReachableStore();
     const writes: unknown[] = [];
-    const down: ReachableStore = { read: async () => { throw new Error("down"); }, write: async (i, c, s) => { writes.push(s); await store.write(i, c, s); } };
+    class ReadDown extends MemoryReachableStore {
+      override async load(): Promise<never> { throw new Error("down"); }
+      override async write(i: string, c: string, snapshot: ReachableSnapshot, signal?: AbortSignal, expect?: { stamp: number | null | undefined }): Promise<boolean> { writes.push(snapshot); return super.write(i, c, snapshot, signal, expect); }
+    }
+    const down = new ReadDown();
     const w = world([{ source: "openai", read: async () => { throw new Error("socket"); } }], down);
     await expect(refreshReachable(w.options, ISS, A)).rejects.toThrow();
     expect(writes).toEqual([]);
@@ -128,15 +131,14 @@ describe("M2: a refused model opens as soon as the key is fixed", () => {
     fixed = true; w.advance(REACHABLE_REFRESH_AFTER_MS);
     expect((await refreshReachable(w.options, ISS, A)).models[0]!.availability).toEqual({ state: "ready" });
   });
-  it("a press carries nothing over, but a model this run did not get to check keeps its earlier facts", async () => {
+  it("a press asks again only what is unavailable, unchecked or a new version: a pass under a week old stands and is not paid for again", async () => {
     const adapter: SourceAdapter = { source: "openai", read: async () => ({ models: [m("openai", "a"), m("openai", "b")], state: "ok" }), probe: probeOf(() => good) };
     const w = world([adapter]);
     await refreshReachable(w.options, ISS, A);
     w.advance(1000);
     const snap = await refreshReachable({ ...w.options, maxChecks: 1 }, ISS, A, { fresh: true });
     expect(snap.models.map((x) => [x.id, x.toolUse])).toEqual([["a", "passed"], ["b", "passed"]]);
-    expect(snap.models.find((x) => x.id === "b")!.checkedAt).toBe(T0);
-    expect(snap.models.find((x) => x.id === "a")!.checkedAt).toBe(T0 + 1000);
+    expect(snap.models.map((x) => x.checkedAt)).toEqual([T0, T0]);
   });
   it("a call the provider refused makes the model be asked again at the next refresh, not trusted for a week", async () => {
     let probes = 0;
@@ -220,14 +222,14 @@ describe("S3: an OpenRouter 403 from a real call is not a refusal of the model u
     expect(chatDeniedWhy("openrouter", body('{"error":{"message":"No allowed providers for this request: guardrail"}}'))).toBe("key_cannot_use");
     expect(chatDeniedWhy("openai", body("{}"))).toBe("key_cannot_use");
   });
-  it("markDenied with 'recheck' leaves the model usable, forgets its check and makes the snapshot stale", async () => {
+  it("markDenied with 'recheck' leaves the model usable and its facts standing, moves its check time to an expired one and makes the snapshot stale", async () => {
     const adapter: SourceAdapter = { source: "openrouter", read: async () => ({ models: [m("openrouter", "v/x")], state: "ok" }), probe: probeOf(() => good) };
     const w = world([adapter]);
     await refreshReachable(w.options, ISS, A);
     expect(await markDenied(w.options, ISS, A, "openrouter", "v/x", "recheck")).toBe(true);
     const stored = (await w.store.read(ISS, A))!;
     expect(stored.models[0]).toMatchObject({ availability: { state: "ready" }, toolUse: "passed" });
-    expect(stored.models[0]!.checkedAt).toBeUndefined();
+    expect(stored.models[0]!.checkedAt).toBe(T0 - REACHABLE_PROBE_AGAIN_AFTER_MS);
     expect(stored.takenAt).toBeLessThanOrEqual(T0 - REACHABLE_REFRESH_AFTER_MS);
     expect(checkDue(stored.models[0]!, "v/x", T0)).toBe(true);
   });

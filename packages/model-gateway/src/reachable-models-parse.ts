@@ -66,7 +66,9 @@ function parameterFacts(raw: Record<string, unknown> | undefined): { tools: bool
   const textOnly = out.length === 0 || (out.length === 1 && out[0] === "text");
   return parameters === undefined ? { tools: true, structured: false, textOnly } : { tools: parameters.includes("tools"), structured: parameters.includes("structured_outputs"), textOnly };
 }
-const perMTok = (value: number): number | undefined => (whole(value) && value >= 1 ? value : undefined);
+/** The wire's price ceiling (micro-dollars per million tokens: $1,000,000 a million tokens). A rate above it is no price: the stored snapshot would not read back. */
+export const RATE_MAX_MICROS_PER_MTOK = 1_000_000_000_000;
+const perMTok = (value: number): number | undefined => (whole(value) && value >= 1 && value <= RATE_MAX_MICROS_PER_MTOK ? value : undefined);
 function listPrices(entry: Parameters<typeof openRouterEntryPolicy>[0]): ReachablePrices | undefined {
   const policy = openRouterEntryPolicy(entry);
   if (policy === undefined || policy.class !== "priced") return undefined;
@@ -117,15 +119,22 @@ export function openRouterReachable(answer: unknown, nowMs: number): { models: R
 export function openRouterEndpointFacts(answer: unknown): { prices?: ReachablePrices; tools: boolean; endpoints: number } | undefined {
   const endpoints = record(record(answer)?.data)?.endpoints;
   if (!Array.isArray(endpoints)) return undefined;
-  let input = 0; let output = 0; let read = 0; let write = 0; let tools = false; let priced = 0;
+  let input = 0; let output = 0; let read = 0; let write = 0; let tools = false; let priced = 0; let absurd = false;
   for (const each of endpoints) {
     const e = record(each); const p = record(e?.pricing);
     if (e === undefined || p === undefined) continue;
-    const cost = (key: string): number => { const v = p[key]; const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : Number.NaN; return Number.isFinite(n) && n >= 0 ? Math.ceil(n * 1e12) : 0; };
+    // A rate over the wire's ceiling is no price at all: the dearest endpoint is the price a call may be billed at, so one absurd endpoint leaves the model unpriced.
+    const cost = (key: string): number => {
+      const v = p[key]; const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : Number.NaN;
+      if (!Number.isFinite(n) || n < 0) return 0;
+      const micros = Math.ceil(n * 1e12);
+      if (micros > RATE_MAX_MICROS_PER_MTOK) absurd = true;
+      return micros;
+    };
     input = Math.max(input, cost("prompt")); output = Math.max(output, cost("completion")); read = Math.max(read, cost("input_cache_read")); write = Math.max(write, cost("input_cache_write")); priced++;
     if (strings(e.supported_parameters).includes("tools")) tools = true;
   }
-  const prices = priced > 0 && perMTok(input) !== undefined && perMTok(output) !== undefined
+  const prices = priced > 0 && !absurd && perMTok(input) !== undefined && perMTok(output) !== undefined
     ? { inputMicrosPerMTok: input, outputMicrosPerMTok: output, basis: "endpoint_dearest" as const, ...(perMTok(read) === undefined ? {} : { cacheReadMicrosPerMTok: read }), ...(perMTok(write) === undefined ? {} : { cacheWriteMicrosPerMTok: write }) }
     : undefined;
   return { ...(prices === undefined ? {} : { prices }), tools, endpoints: endpoints.length };

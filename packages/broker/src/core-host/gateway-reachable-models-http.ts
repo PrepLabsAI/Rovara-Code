@@ -7,8 +7,8 @@ import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./o
 export const REACHABLE_MODELS_AUDIENCE = "rovara-model-gateway-reachable-models";
 const BODY_MAX_BYTES = 1_048_576;
 const READ_TIMEOUT_MS = 4_000;
-/** A refresh checks models (each a small real call to the company's own provider), so it is given longer than a read. */
-const REFRESH_TIMEOUT_MS = 100_000;
+/** A refresh checks models (each a small real call to the company's own provider), so it is given longer than a read: above the gateway's own refresh limit (90 s) plus its write limit (15 s), so a refresh that runs to its limits is still answered. */
+export const REFRESH_TIMEOUT_MS = 120_000;
 
 /** What the gateway says of one company's reachable models: the snapshot, with whether it was just taken and whether it is over a day old. `none`: nothing connected or nothing yet read. */
 export type ReachableModelsAnswer = { state: "available"; snapshot: ReachableSnapshot; refreshed: boolean; stale: boolean } | { state: "none" };

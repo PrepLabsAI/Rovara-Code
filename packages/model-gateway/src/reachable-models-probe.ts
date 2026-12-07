@@ -7,9 +7,12 @@
 // Rules: a model is checked once per version and again after a week; never without an exact price (the cost cap needs it); never above PROBE_MAX_COST_MICROS in the worst case for one request; at most `max` a run, dearest
 // first within each maker (see `probeOrder`: the maker's dearest and cheapest first, then the models the Strong and Fast bands pick, so a Fast candidate is checked as well as a Strong one). The spend is the company's
 // own, at its provider (a few cents at most for a whole run). An answer that says "no" to the company (403, 404) marks the model unavailable to it, until the next refresh asks again (a refused call is free; nothing is
-// carried over); a 400 means the request did not suit the model, not that it cannot work: recorded as `unchecked` and asked again after a short wait; one that says "try later" (429, 5xx, no answer) records nothing, so
-// the next run asks again. A run stops when its abort signal fires. Nothing here logs a key, an address or provider text.
+// carried over); a 400 means the request did not suit the model, not that it cannot work: recorded as `unchecked` and asked again after a short wait; one that says "try later" (429, 5xx, no answer, a 200 that does not
+// read) is recorded the same way with a shorter wait. EVERY request sent counts toward `max` and toward the company's day budget (`gate`: reserved at the model's worst case before the send and settled to what it
+// cost after, like the catalog's ProbeSpend), so no answer, however it ends, is free of the cap. A model that already has facts keeps them through such an answer: only a real answer replaces a fact. A run stops
+// when its abort signal fires or the day's budget is used up. Nothing here logs a key, an address or provider text.
 import { callPriceMicros, reachableMessage, REACHABLE_PROBE_AGAIN_AFTER_MS, type ReachableModel, type ReachableReason, type StructuredFact, type ToolUseFact } from "@preplabsai/rovara-gateway-client/reachable-models";
+import type { CheckReservation } from "./reachable-models-store.js";
 import { PROBE_MAX_COST_MICROS, PROBE_MAX_PER_RUN, STRUCTURED_TOOL, classifyProbe, probeCostMicros, probeWorstCaseMicros, type ProbeKind, type ProbeRequest } from "./model-catalog-probe.js";
 import { record } from "./model-gateway-token.js";
 import type { JsonAnswer } from "./model-catalog-ports.js";
@@ -89,10 +92,23 @@ export interface CompanyProbeOptions {
   refusedReason?(model: ReachableModel, answer: JsonAnswer): ReachableReason;
   /** The refresh's abort signal: no check starts after it fires, and a check waited on is given up. */
   signal?: AbortSignal;
+  /** The company's day of checks: a check is reserved before it is sent (at its worst case) and settled after. Absent: no day cap (tests of the checks alone). */
+  gate?: ProbeGate;
+}
+/** The company's persisted day budget as a run sees it (the store's `reserveCheck` and `settleCheck`). */
+export interface ProbeGate {
+  /** Undefined: today's checks or money are used up. A throw means the budget could not be read: the run stops without a word to the company. */
+  reserve(micros: number): Promise<CheckReservation | undefined>;
+  settle(reservation: CheckReservation, delta: number): Promise<void>;
 }
 /** A model whose check answered 400 is asked again after this long (a day's refresh asks; an on-demand press within it does not). */
 export const PROBE_BAD_REQUEST_RETRY_MS = 6 * 60 * 60_000;
-export interface CompanyProbeOutcome { models: ReachableModel[]; ran: number; spentMicros: number; skipped: number }
+/** A model whose check got no usable answer (throttled, the provider down, no answer, a 200 that does not read) is asked again after this long. */
+export const PROBE_RETRY_AFTER_MS = 60 * 60_000;
+/** A model a check refused (403, 404) is asked again after this long, unless a person presses Check again. */
+export const PROBE_REFUSED_AGAIN_AFTER_MS = 24 * 60 * 60_000;
+/** `ran`: requests sent (every one counts, whatever came back). `budgetOut`: the company's day budget was used up (some due checks were left for tomorrow). `gateDown`: the budget could not be read (the run stopped). */
+export interface CompanyProbeOutcome { models: ReachableModel[]; ran: number; spentMicros: number; skipped: number; budgetOut: boolean; gateDown: boolean }
 
 const versionOf = (options: CompanyProbeOptions, model: ReachableModel): string => options.versionOf?.(model) ?? model.id;
 /** Whether a model waits for its check: usable by this company so far, an exact price, and no fresh check of this version. */
@@ -145,6 +161,12 @@ function requestFor(m: ReachableModel, options: CompanyProbeOptions): ProbeReque
   return options.request(m);
 }
 
+/** The model after a check that taught nothing about it (a 400, or no usable answer): its facts stand, its time moves so it is asked again after `waitMs` (checkDue's own wait for it, not a week). */
+function recordWait(m: ReachableModel, options: CompanyProbeOptions, waitMs: number): ReachableModel {
+  const full = m.toolUse === "unchecked" ? PROBE_BAD_REQUEST_RETRY_MS : REACHABLE_PROBE_AGAIN_AFTER_MS;
+  return { ...m, checkedAt: options.now() - Math.max(0, full - waitMs), checkedVersion: versionOf(options, m) };
+}
+
 /** The model after one check: a refused one unavailable to this company, a 400 still unchecked (with the time, for the short retry), else the facts the answer showed. */
 function recordRead(m: ReachableModel, read: StructuredRead, answer: JsonAnswer, options: CompanyProbeOptions): ReachableModel {
   const stamp = { checkedAt: options.now(), checkedVersion: versionOf(options, m) };
@@ -152,24 +174,50 @@ function recordRead(m: ReachableModel, read: StructuredRead, answer: JsonAnswer,
     const reason = options.refusedReason?.(m, answer) ?? "key_cannot_use";
     return { ...m, availability: { state: "unavailable", reason, message: reachableMessage(reason, { model: m.displayName ?? m.name }) }, toolUse: "unchecked", structuredOutput: "unchecked", ...stamp };
   }
-  if (read.badRequest === true) return { ...m, toolUse: "unchecked", structuredOutput: m.structuredOutput === "strict" ? "strict" : "unchecked", ...stamp };
+  if (read.badRequest === true) return recordWait(m, options, PROBE_BAD_REQUEST_RETRY_MS);
   return { ...m, availability: m.availability.state === "unchecked" ? { state: "ready" } : m.availability, toolUse: read.toolUse, structuredOutput: m.structuredOutput === "strict" && read.structuredOutput !== "none" ? "strict" : read.structuredOutput, ...stamp };
 }
 
-/** Checks the models that are due, one at a time, in `probeOrder`, at most `max`, and none after the abort signal fires. Returns every model, the checked ones with their facts (a refused one marked unavailable to this company). */
+/** What a request may have cost: nothing came back (it may have been billed: the worst case), a throttle or a refusal (nothing), a 200 that does not read (billed, unknown: the worst case), else the reported tokens. */
+function costOf(answer: JsonAnswer | undefined, read: StructuredRead | undefined, price: NonNullable<ReachableModel["prices"]>): number {
+  const worst = probeWorstCaseMicros(price);
+  if (answer === undefined || read === undefined) return worst;
+  if (read.retry === true) return answer.status >= 200 && answer.status < 300 ? worst : 0;
+  return read.refused === true || read.badRequest === true ? 0 : Math.min(worst, probeCostMicros(read, price));
+}
+
+/** What one check sent: the model after it, what it may have cost, and whether the day's budget was out or could not be read (then nothing was sent). */
+type OneCheck = { sent: true; model: ReachableModel; cost: number } | { sent: false; budgetOut: boolean; gateDown: boolean };
+
+/** One check: reserve at the worst case, send, read, settle to what it cost. From the send on, the request counts toward the run's cap and the day's budget however it ends. */
+async function checkOne(m: ReachableModel, request: ProbeRequest, options: CompanyProbeOptions): Promise<OneCheck> {
+  const price = m.prices!;
+  const worst = probeWorstCaseMicros(price);
+  let hold: CheckReservation | undefined;
+  if (options.gate !== undefined) {
+    try { hold = await options.gate.reserve(worst); } catch { return { sent: false, budgetOut: false, gateDown: true }; }
+    if (hold === undefined) return { sent: false, budgetOut: true, gateDown: false };
+  }
+  let answer: JsonAnswer | undefined;
+  try { answer = await untilAborted(options.send(m, request), options.signal); } catch { answer = undefined; }
+  const read = answer === undefined ? undefined : classifyStructuredProbe(request.kind, answer);
+  const cost = costOf(answer, read, m.prices!);
+  if (hold !== undefined) await options.gate!.settle(hold, cost - worst).catch(() => undefined);
+  const model = answer === undefined || read === undefined || read.retry === true ? recordWait(m, options, PROBE_RETRY_AFTER_MS) : recordRead(m, read, answer, options);
+  return { sent: true, model, cost };
+}
+
+/** Checks the models that are due, one at a time, in `probeOrder`, at most `max` requests, and none after the abort signal fires or the day's budget is used up. Returns every model, the checked ones with their facts (a refused one marked unavailable to this company). */
 export async function runCompanyProbes(models: readonly ReachableModel[], options: CompanyProbeOptions): Promise<CompanyProbeOutcome> {
   const out = new Map(models.map((m, i) => [i, m]));
   const order = probeOrder(models.map((m, i) => ({ m, i })).filter(({ m }) => checkDue(m, versionOf(options, m), options.now())));
-  let ran = 0; let spent = 0; let skipped = 0;
+  let ran = 0; let spent = 0; let skipped = 0; let budgetOut = false; let gateDown = false;
   for (const { m, i } of order) {
-    const request = options.signal?.aborted === true || ran >= (options.max ?? PROBE_MAX_PER_RUN) ? undefined : requestFor(m, options);
-    if (request === undefined) { skipped++; continue; }
-    const price = m.prices!;
-    let read: StructuredRead; let answer: JsonAnswer;
-    try { answer = await untilAborted(options.send(m, request), options.signal); read = classifyStructuredProbe(request.kind, answer); } catch { skipped++; continue; }
-    if (read.retry === true) { skipped++; continue; }
-    ran++; spent += read.refused === true || read.badRequest === true ? 0 : probeCostMicros(read, price);
-    out.set(i, recordRead(m, read, answer, options));
+    const request: ProbeRequest | undefined = options.signal?.aborted === true || ran >= (options.max ?? PROBE_MAX_PER_RUN) || budgetOut || gateDown ? undefined : requestFor(m, options);
+    const made: OneCheck | undefined = request === undefined ? undefined : await checkOne(m, request, options);
+    if (made === undefined || !made.sent) { skipped++; budgetOut ||= made?.budgetOut === true; gateDown ||= made?.gateDown === true; continue; }
+    ran++; spent += made.cost;
+    out.set(i, made.model);
   }
-  return { models: [...out.values()], ran, spentMicros: spent, skipped };
+  return { models: [...out.values()], ran, spentMicros: spent, skipped, budgetOut, gateDown };
 }

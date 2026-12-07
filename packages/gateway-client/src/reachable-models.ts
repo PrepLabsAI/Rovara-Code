@@ -15,6 +15,10 @@ export const isReachableSource = (value: unknown): value is ReachableSource => (
 
 /** A snapshot is read as current for a day; a read after that refreshes it (the cadence of the design: lists and access daily). */
 export const REACHABLE_REFRESH_AFTER_MS = 24 * 60 * 60_000;
+/** A snapshot that holds a source that could not be read, or checks cut short by the time limit, is read as current for this long only (the cadence retried sooner). */
+export const REACHABLE_RETRY_AFTER_MS = 60 * 60_000;
+/** The words a company sees when its day's model checks are used up: no error, only when they continue. */
+export const REACHABLE_CHECKS_TOMORROW = "Rovara checks models again tomorrow.";
 /** A model's tool-call and structured-output check is made again after a week (the design's "probes weekly"). */
 export const REACHABLE_PROBE_AGAIN_AFTER_MS = 7 * 24 * 60 * 60_000;
 /** The most models one snapshot holds (the stored item stays far under DynamoDB's 400 KB). */
@@ -68,7 +72,13 @@ export interface ReachableModel {
 
 export const SOURCE_STATES = ["ok", "needs_attention", "failed", "not_connected"] as const;
 export interface ReachableSourceStatus { source: ReachableSource; state: (typeof SOURCE_STATES)[number]; reason?: SourceReason; message?: string; checkedAt: number; models: number; region?: string }
-export interface ReachableSnapshot { v: typeof REACHABLE_VERSION; companyId: string; takenAt: number; sources: ReachableSourceStatus[]; models: ReachableModel[] }
+export interface ReachableSnapshot {
+  v: typeof REACHABLE_VERSION; companyId: string; takenAt: number; sources: ReachableSourceStatus[]; models: ReachableModel[];
+  /** How long this snapshot is read as current, when shorter than a day (REACHABLE_RETRY_AFTER_MS: a source failed or the checks ran out of time). Absent: a day. */
+  staleAfterMs?: number;
+  /** One fixed sentence for a person (REACHABLE_CHECKS_TOMORROW when the company's day of model checks is used up). Never an error, never provider text. */
+  notice?: string;
+}
 
 // ---- Plain words ----
 
@@ -239,10 +249,14 @@ export function parseReachableSnapshot(value: unknown): ReachableSnapshot | unde
   const s = record(value);
   if (s === undefined || s.v !== REACHABLE_VERSION || typeof s.companyId !== "string" || !COMPANY_ID.test(s.companyId) || !whole(s.takenAt) || !Array.isArray(s.sources) || !Array.isArray(s.models)) return undefined;
   if (s.sources.length > REACHABLE_SOURCES.length || s.models.length > REACHABLE_MODELS_MAX) return undefined;
+  if (s.staleAfterMs !== undefined && !(whole(s.staleAfterMs) && s.staleAfterMs >= 60_000 && s.staleAfterMs <= REACHABLE_REFRESH_AFTER_MS)) return undefined;
+  if (s.notice !== undefined && !text(s.notice, 200)) return undefined;
   const sources = s.sources.map(parseStatus);
   const models = s.models.map(parseReachableModel);
   if (sources.some((x) => x === undefined) || models.some((x) => x === undefined)) return undefined;
-  return { v: REACHABLE_VERSION, companyId: s.companyId, takenAt: s.takenAt, sources: sources as ReachableSourceStatus[], models: models as ReachableModel[] };
+  return { v: REACHABLE_VERSION, companyId: s.companyId, takenAt: s.takenAt, sources: sources as ReachableSourceStatus[], models: models as ReachableModel[],
+    ...(s.staleAfterMs === undefined ? {} : { staleAfterMs: s.staleAfterMs }), ...(s.notice === undefined ? {} : { notice: s.notice }) };
 }
-/** Whether a snapshot is older than the refresh cadence (or has none). */
-export const reachableStale = (snapshot: Pick<ReachableSnapshot, "takenAt"> | undefined, nowMs: number): boolean => snapshot === undefined || nowMs - snapshot.takenAt >= REACHABLE_REFRESH_AFTER_MS || snapshot.takenAt > nowMs + 60_000;
+/** Whether a snapshot is older than the refresh cadence (a day, or its own shorter `staleAfterMs`), or has none. */
+export const reachableStale = (snapshot: (Pick<ReachableSnapshot, "takenAt"> & { staleAfterMs?: number }) | undefined, nowMs: number): boolean =>
+  snapshot === undefined || nowMs - snapshot.takenAt >= (snapshot.staleAfterMs ?? REACHABLE_REFRESH_AFTER_MS) || snapshot.takenAt > nowMs + 60_000;

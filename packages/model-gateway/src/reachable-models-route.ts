@@ -2,11 +2,11 @@
 // `POST` on the same path refreshes it now (on connect, or a person pressed "Check again"). Both are signed by the install's broker with its task key (a token of its own audience: no other service token opens this),
 // and the token's company must be the path's company. The answer carries models, prices, states and plain-word messages; never a key, a role ARN, an account id or an address.
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { REACHABLE_REFRESH_AFTER_MS, type ReachableSnapshot } from "@preplabsai/rovara-gateway-client/reachable-models";
+import { reachableStale, type ReachableSnapshot } from "@preplabsai/rovara-gateway-client/reachable-models";
 import { SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE, parseServiceClaimsFor } from "./offered-models.js";
 import type { SignedTokenKind } from "./token.js";
 import { serviceCallLimiter } from "./service-call.js";
-import { readReachable, refreshReachable, type RefreshOptions } from "./reachable-models-refresh.js";
+import { readReachable, refreshBackedOff, refreshReachable, type RefreshOptions } from "./reachable-models-refresh.js";
 
 export const REACHABLE_MODELS_AUDIENCE = "rovara-model-gateway-reachable-models";
 export const REACHABLE_MODELS_PATH = /^\/v1\/service\/companies\/(org_[0-9a-z]{20})\/reachable-models(?:\?.*)?$/u;
@@ -29,7 +29,7 @@ const ANSWERS = {
 } as const;
 const answerOf = (snapshot: ReachableSnapshot | undefined, nowMs: number, refreshed: boolean): { status: number; body: unknown } => snapshot === undefined
   ? { status: 200, body: { state: "none" } }
-  : { status: 200, body: { state: "available", refreshed, stale: nowMs - snapshot.takenAt >= REACHABLE_REFRESH_AFTER_MS, snapshot } };
+  : { status: 200, body: { state: "available", refreshed, stale: reachableStale(snapshot, nowMs), snapshot } };
 
 /** The claims of a call that is signed for THIS company: a bearer token only (never an API key header), and the token's company is the path's (a path naming another says nothing about either company). */
 async function signedClaims(options: ReachableRouteOptions, headers: Readonly<Record<string, string | string[] | undefined>>, cid: string): Promise<Claims | undefined> {
@@ -54,10 +54,11 @@ export async function answerReachableModels(options: ReachableRouteOptions, requ
     }
     const key = JSON.stringify([claims.iss, claims.cid]);
     const last = lastPress.get(key);
-    if (last !== undefined && nowMs - last < REACHABLE_ON_DEMAND_MIN_MS) return answerOf((await readReachable(options, claims.iss, claims.cid)).snapshot, nowMs, false);
+    // A press inside the limit, or within ten minutes of a failed refresh (the marker is on the company's record), is answered with the stored snapshot: nothing paid is run.
+    if ((last !== undefined && nowMs - last < REACHABLE_ON_DEMAND_MIN_MS) || await refreshBackedOff(options, claims.iss, claims.cid)) return answerOf((await readReachable(options, claims.iss, claims.cid)).snapshot, nowMs, false);
     lastPress.set(key, nowMs);
     if (lastPress.size > 2_000) for (const [k, at] of lastPress) if (nowMs - at >= REACHABLE_ON_DEMAND_MIN_MS) lastPress.delete(k);
-    // A person's press carries nothing over from the last snapshot (a key just fixed must not wait out an old refusal).
+    // A person's press asks again what is unavailable, unchecked or a new version (a key just fixed must not wait out an old refusal); a pass or fail under a week old stands.
     return answerOf(await refreshReachable(options, claims.iss, claims.cid, { fresh: true }), nowMs, true);
   } catch { return ANSWERS.unavailable; }
 }

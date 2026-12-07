@@ -168,7 +168,8 @@ it("Q-B: the only builder of an OpenRouter request body in the gateway is openRo
  // chat, completions or responses path, so it cannot become a second way to send an uncapped OpenRouter request.
  // The catalog's probe sender (model-catalog-ports.ts openRouterChat) is a third: it only POSTs the body the agent route's own translator built (agentUpstreamRequest -> openRouterRequest, with the model's
 // price ceiling), with Rovara's own key, to the one fixed chat URL; it builds no body and holds no price field of its own.
-expect(sources.filter(([, text]) => /openrouter\.ai/u.test(text)).map(([f]) => f)).toEqual(["agent-openai.ts", "model-catalog-ports.ts", "openrouter-catalog.ts", "provider-key-check.ts"]);
+// The reachable-models files (C-DISCOVER) only name the OpenRouter settings page inside a plain-words message to a person (reachable-models-sources.ts, and the fixed wording in the shared client's reachable-models.ts); neither sends anything to it.
+expect(sources.filter(([, text]) => /openrouter\.ai/u.test(text)).map(([f]) => f)).toEqual(["agent-openai.ts", "model-catalog-ports.ts", "openrouter-catalog.ts", "reachable-models-sources.ts", "provider-key-check.ts", "reachable-models.ts"]);
 const probeSender = sources.find(([f]) => f === "model-catalog-ports.ts")![1];
 expect(probeSender).not.toMatch(/max_price|openRouterRequest\(|JSON\.stringify\(\{/u);
  const keyCheck = sources.find(([f, text]) => f === "provider-key-check.ts" && text.includes("await send("))![1];

@@ -1,7 +1,7 @@
 // C-DISCOVER: the tool-use and structured-output check made with the company's own credential: what counts as passing, what a refusal does, how much one run may spend and which models go first. Fakes only: no key, no network.
 import { describe, expect, it } from "vitest";
 import { callPriceMicros, REACHABLE_PROBE_AGAIN_AFTER_MS, type ReachableModel } from "../../packages/gateway-client/src/reachable-models.js";
-import { checkDue, classifyStructuredProbe, filledShape, runCompanyProbes, toolCallsOf } from "../../packages/model-gateway/src/reachable-models-probe.js";
+import { checkDue, classifyStructuredProbe, filledShape, PROBE_RETRY_AFTER_MS, runCompanyProbes, toolCallsOf } from "../../packages/model-gateway/src/reachable-models-probe.js";
 import { PROBE_MAX_COST_MICROS, probeRequest, STRUCTURED_TOOL } from "../../packages/model-gateway/src/model-catalog-probe.js";
 
 const NOW = Date.parse("2026-12-07T12:00:00Z");
@@ -94,14 +94,18 @@ describe("a run of checks", () => {
     expect(out.skipped).toBe(1);
     expect(PROBE_MAX_COST_MICROS).toBeGreaterThan(0);
   });
-  it("a refusal marks the model unavailable to this company with the source's own reason and words; a throttle or a throw records nothing", async () => {
+  it("a refusal marks the model unavailable to this company with the source's own reason and words; a throttle or a throw counts as a request and is recorded as unchecked with a short wait", async () => {
     const out = await run([model("blocked"), model("busy"), model("boom")], { refusedReason: () => "not_switched_on" }, [], (m) => (m.id === "blocked" ? { status: 403, json: {} } : m.id === "busy" ? { status: 429, json: {} } : (() => { throw new Error("socket"); })()));
     const byId = Object.fromEntries(out.models.map((m) => [m.id, m]));
     expect(byId.blocked!.availability).toMatchObject({ state: "unavailable", reason: "not_switched_on" });
     expect(byId.blocked!.availability.message).toMatch(/Amazon Bedrock model catalog/u);
-    expect(byId.busy).toEqual(model("busy"));
-    expect(byId.boom).toEqual(model("boom"));
-    expect(out.ran).toBe(1);
+    for (const id of ["busy", "boom"]) {
+      expect(byId[id]).toMatchObject({ toolUse: "unchecked", structuredOutput: "unchecked", checkedVersion: id, availability: { state: "ready" } });
+      expect(checkDue(byId[id]!, id, NOW + 60_000)).toBe(false);
+      expect(checkDue(byId[id]!, id, NOW + PROBE_RETRY_AFTER_MS + 1)).toBe(true);
+    }
+    // Every request sent counts toward the run's cap, whatever came back.
+    expect(out.ran).toBe(3);
   });
   it("a model that fails the tool check is recorded as failed (and is then dropped by the proposal), and a source's own strict word survives a passing check", async () => {
     const out = await run([model("lame"), model("strict", { structuredOutput: "strict" })], {}, [], (m) => (m.id === "lame" ? { status: 200, json: { choices: [{ message: { content: "no" } }], usage: { prompt_tokens: 5, completion_tokens: 1 } } } : openaiAnswer(GOOD)));

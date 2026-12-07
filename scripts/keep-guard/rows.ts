@@ -16,7 +16,7 @@ import {
   orgProjectCatalogPk, orgScoped, orgSettingsKey, projectMetaKey, projectPk, projectSelectionKey, slackBindingPk, developerChannelLinkKey, type OrgId,
 } from "../../packages/contracts/src/index.js";
 import { ROVARA_AI_SETTING } from "../../packages/model-gateway/src/rovara-ai-stop.js";
-import { GATEWAY_COMPANY_AGENT_AI, GATEWAY_COMPANY_KEY_PREFIX, GATEWAY_COMPANY_SETTINGS, GATEWAY_COMPANY_SPEND_LIMITS } from "../../packages/model-gateway/src/deploy.js";
+import { GATEWAY_COMPANY_AGENT_AI, GATEWAY_COMPANY_KEY_PREFIX, GATEWAY_COMPANY_RECORDS, GATEWAY_COMPANY_SETTINGS, GATEWAY_COMPANY_SPEND_LIMITS } from "../../packages/model-gateway/src/deploy.js";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { projectMembersPkFor } from "../../packages/broker/src/aws/company-layout.js";
 import { companyInstallationKey } from "../../packages/broker/src/aws/github-credentials.js";
@@ -422,14 +422,20 @@ export async function walkProductKeys(reader: Reader, issuer: string, company: s
   return { rows: c.sorted(), warnings: c.warnings };
 }
 
+/** The kind of each fixed sort key in the company-records partition (a limit is any `LIMIT#...` key; every other key is `COMPANY_RECORD_OTHER`). */
+const COMPANY_RECORD_KINDS: ReadonlyMap<string, string> = new Map([
+  ["AI_SOURCE", "COMPANY_AI_SOURCE"], ["LEARNING_SWITCH", "COMPANY_LEARNING_SWITCH"],
+  [GATEWAY_COMPANY_RECORDS.reachableModels, "COMPANY_REACHABLE_MODELS"], [GATEWAY_COMPANY_RECORDS.reachableBudget, "COMPANY_REACHABLE_BUDGET"],
+]);
+
 /**
- * The company's own records in the gateway's company-records table (COMPANY-MOVE: limits, AI choice, lessons switch), one Query of its `CO#[issuer, company]` partition, and the install pause (one item of a reserved partition, present or
+ * The company's own records in the gateway's company-records table (COMPANY-MOVE: limits, AI choice, lessons switch; and the gateway's own reachable-models snapshot and day budget, which it rewrites by itself), one Query of its `CO#[issuer, company]` partition, and the install pause (one item of a reserved partition, present or
  * absent, recorded either way). Values are exported as stored (they hold amounts, a source name and a switch: no secret). After the move this is the backup of what the company set, and what `check` compares.
  */
 export async function walkCompanyRecords(reader: Reader, issuer: string, company: string): Promise<{ rows: Row[]; warnings: string[] }> {
   if (!COMPANY_ID.test(company)) throw new Error("--company is not a company id");
   const c = new Collector(reader);
-  const kindOf = (item: Item): string => (typeof item.sk !== "string" ? "COMPANY_RECORD_OTHER" : item.sk.startsWith("LIMIT#") ? "COMPANY_LIMIT" : item.sk === "AI_SOURCE" ? "COMPANY_AI_SOURCE" : item.sk === "LEARNING_SWITCH" ? "COMPANY_LEARNING_SWITCH" : "COMPANY_RECORD_OTHER");
+  const kindOf = (item: Item): string => (typeof item.sk !== "string" ? "COMPANY_RECORD_OTHER" : item.sk.startsWith("LIMIT#") ? "COMPANY_LIMIT" : COMPANY_RECORD_KINDS.get(item.sk) ?? "COMPANY_RECORD_OTHER");
   await c.partition(kindOf, productKeysPk(issuer, company));
   if (await c.get("COMPANY_RECORDS_PAUSE", { ...ROVARA_AI_SETTING }) === undefined) c.absent("COMPANY_RECORDS_PAUSE", { ...ROVARA_AI_SETTING });
   return { rows: c.sorted(), warnings: c.warnings };
