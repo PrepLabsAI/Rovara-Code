@@ -117,36 +117,38 @@ type Ids = { companyId: OrgId; project: string; type: string; action: string };
 type TeamPick = Awaited<ReturnType<LinearAppIntakeWiring["connections"]["teamPicks"]>>[number];
 
 /** Whether the connection and the project's STORED pick still say this delivery may be heard, and the pick: the company's connection decides at the moment of intake, the pick is never the event's own word. */
-async function heardBy(wiring: LinearAppIntakeWiring, ids: Ids, workspace: string): Promise<{ pick: TeamPick; connectedWorkspace: string } | undefined> {
+async function heardBy(wiring: LinearAppIntakeWiring, ids: Ids, workspace: string): Promise<{ pick: TeamPick; connectedWorkspace: string } | { skipped: string }> {
   const connection = await wiring.connections.connection(ids.companyId);
   if (connection === undefined || connection.status !== "connected" || connection.organizationId !== workspace) {
-    wiring.log({ event: "linear.intake_skipped", ...ids, reason: connection === undefined ? "not_connected" : connection.status !== "connected" ? connection.status : "other_workspace" });
-    return undefined;
+    const reason = connection === undefined ? "not_connected" : connection.status !== "connected" ? connection.status : "other_workspace";
+    wiring.log({ event: "linear.intake_skipped", ...ids, reason });
+    return { skipped: reason };
   }
   const pick = (await wiring.connections.teamPicks(ids.companyId)).find((entry) => entry.project === ids.project);
-  if (pick === undefined) wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_team_pick" });
-  return pick === undefined ? undefined : { pick, connectedWorkspace: connection.organizationId };
+  if (pick === undefined) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_team_pick" }); return { skipped: "no_team_pick" }; }
+  return { pick, connectedWorkspace: connection.organizationId };
 }
 
 type Asked = NonNullable<Awaited<ReturnType<NonNullable<LinearTrackerAccess["askedIssue"]>>>>;
 type ProvenItem = NonNullable<Asked["item"]> & { occurredAt: string; change: NonNullable<NonNullable<Asked["item"]>["change"]> };
 
-/** The item when Linear says it asks for work now, in the project's team, by an act that is proven and made after the team was picked; else nothing, and why in the log. */
-function provenItem(wiring: LinearAppIntakeWiring, ids: Ids, asked: Asked, pick: TeamPick): ProvenItem | undefined {
-  const skip = (reason: string): undefined => { wiring.log({ event: "linear.intake_skipped", ...ids, reason }); return undefined; };
+/** The item when Linear says it asks for work now, in the project's team, by an act that is proven and made after the team was picked; else nothing, and why in the log (and, for a session, in words). */
+function provenItem(wiring: LinearAppIntakeWiring, ids: Ids, asked: Asked, pick: TeamPick): { item: ProvenItem } | { skipped: Skipped } {
+  const skip = (reason: string, why?: string): { skipped: Skipped } => { wiring.log({ event: "linear.intake_skipped", ...ids, reason, ...(why === undefined ? {} : { why }) }); return { skipped: { reason, ...(why === undefined ? {} : { why }) } }; };
   // The team is Linear's word, not the delivery's.
   if (asked.teamId.toLowerCase() !== pick.teamId.toLowerCase()) return skip("other_team");
   const { item } = asked;
-  if (item === undefined) return undefined;
+  if (item === undefined) return { skipped: { reason: "no_ask" } };
   const at = item.occurredAt === undefined ? Number.NaN : Date.parse(item.occurredAt);
-  if (item.actor === undefined || item.occurredAt === undefined || !Number.isFinite(at) || item.change === undefined) return skip("act_unproven");
+  if (item.actor === undefined || item.occurredAt === undefined || !Number.isFinite(at) || item.change === undefined) return skip("act_unproven", asked.unproven);
   // An act made before the team was picked is not a request to this project: it does not even wait.
   if (at < Date.parse(pick.setAt)) return skip("act_before_pick");
-  return { ...item, occurredAt: item.occurredAt, change: item.change };
+  return { item: { ...item, occurredAt: item.occurredAt, change: item.change } };
 }
 
 /** What the doorbell's one ring came to (the log's words; a Linear session is told them). `sessionId` is the ticket's running task's session, when it has one. */
-type Ring = { kind: "started"; sessionId?: string | undefined } | { kind: "waiting"; reason: IntakeWaitReason } | { kind: "duplicate"; state: string; sessionId?: string | undefined; linked: boolean } | { kind: "none" };
+type Skipped = { reason: string; why?: string | undefined };
+type Ring = { kind: "skipped"; reason: string; why?: string | undefined } | { kind: "started"; sessionId?: string | undefined } | { kind: "waiting"; reason: IntakeWaitReason } | { kind: "duplicate"; state: string; sessionId?: string | undefined; linked: boolean } | { kind: "none" };
 const NOTHING: Ring = { kind: "none" };
 
 /**
@@ -162,9 +164,10 @@ async function ring(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: Team
     return NOTHING;
   }
   const asked = await readAsk(wiring, ids, { companyId, issueId, workspace: heard.connectedWorkspace, ...(session === undefined ? {} : { session }) });
-  if (asked === undefined) return NOTHING;
-  const item = provenItem(wiring, ids, asked, heard.pick);
-  if (item === undefined) return NOTHING;
+  if (asked === undefined) return { kind: "skipped", reason: "issue_not_found" };
+  const proven = provenItem(wiring, ids, asked, heard.pick);
+  if ("skipped" in proven) return { kind: "skipped", ...proven.skipped };
+  const { item } = proven;
   const ports = await wiring.intakeFor?.(companyId, { actAt: item.occurredAt });
   if (ports === undefined) return NOTHING;
   return ingestAsked(wiring, ports, ids, { item, issueId });
@@ -208,6 +211,14 @@ export const AGENT_LOOKING = "Rovara is looking at this.";
 export const AGENT_STARTED = "Rovara started a task for this issue. Follow it, and answer its questions, in the Rovara task thread on this issue.";
 export const AGENT_ALREADY = "Rovara already has a task for this issue. Follow it in the Rovara task thread on this issue.";
 export const AGENT_COULD_NOT = "Rovara could not start work from this request.";
+export const AGENT_SKIP_NO_PICK = "Rovara did not start work: no team is picked for this project in Rovara yet. Pick a team in Rovara setup, then ask again.";
+export const AGENT_SKIP_OTHER_TEAM = "Rovara did not start work: this issue is in a team that is not picked for this project in Rovara. Pick that team in Rovara setup, or move the issue to the picked team.";
+export const AGENT_SKIP_BEFORE_PICK = "Rovara did not start work: this request was made before the team was picked for this project in Rovara. Ask again now.";
+export const AGENT_SKIP_NOT_FOUND = "Rovara could not find this issue in Linear, so it did not start work.";
+export const AGENT_SKIP_UNPROVEN = "Rovara couldn't confirm who delegated this issue, so it did not start work. Delegate it to Rovara again yourself, not through an automation.";
+export const AGENT_SKIP_HISTORY = "Rovara couldn't read this issue's whole history in Linear, so it couldn't confirm who delegated it and did not start work.";
+export const AGENT_SKIP_ENDED = "Rovara did not start work: this issue is no longer delegated to Rovara. Delegate it to Rovara again to start.";
+export const AGENT_SKIP_SESSION = "Rovara couldn't confirm in Linear who started this request, so it did not start work. Delegate the issue to Rovara yourself, or ask again.";
 export const AGENT_FOLLOW_UPS = "Rovara does not read follow-up messages sent in this session. Reply in the Rovara task thread on this issue.";
 export const AGENT_PROMPT_HAVE = "Rovara has this message and will read it at its next step.";
 export const AGENT_SEEN = "Seen. Rovara read your message at its next step.";
@@ -230,8 +241,21 @@ export function agentLinksOf(app: Pick<LinearAppSettings, "redirectUri"> | undef
 }
 const withLink = (words: string, label: string, url: string | undefined): string => (url === undefined ? words : `${words} ${label} ${url}`);
 
+/** Why nothing started, in plain words for the session: what Linear's data did not show, and what a person can do. Anything else is the generic sentence. */
+function skippedWords(reason: string, why: string | undefined): string {
+  switch (reason) {
+    case "no_team_pick": return AGENT_SKIP_NO_PICK;
+    case "other_team": return AGENT_SKIP_OTHER_TEAM;
+    case "act_before_pick": return AGENT_SKIP_BEFORE_PICK;
+    case "issue_not_found": return AGENT_SKIP_NOT_FOUND;
+    case "act_unproven": return why === "history_incomplete" ? AGENT_SKIP_HISTORY : why === "delegation_ended" ? AGENT_SKIP_ENDED : why === "session_not_confirmed" ? AGENT_SKIP_SESSION : AGENT_SKIP_UNPROVEN;
+    default: return AGENT_COULD_NOT;
+  }
+}
+
 /** What to tell the session once the ring is over: a response ends the turn, an elicitation says the ticket is waiting for a person. */
 function outcomeSaid(result: Ring, links: AgentLinks | undefined): { type: "response" | "elicitation"; body: string } {
+  if (result.kind === "skipped") return { type: "response", body: skippedWords(result.reason, result.why) };
   const task = (sessionId: string | undefined): string | undefined => (sessionId === undefined ? undefined : links?.task(sessionId));
   if (result.kind === "started") return { type: "response", body: withLink(AGENT_STARTED, AGENT_OPEN_TASK, task(result.sessionId)) };
   if (result.kind === "waiting") return { type: "elicitation", body: withLink(AGENT_WAITING + INTAKE_WAIT_REASON_WORDS[result.reason], AGENT_LINK_ACCOUNT, result.reason === "unlinked" ? links?.account : undefined) };
@@ -309,6 +333,14 @@ async function deliverSession(wiring: LinearAppIntakeWiring, ids: Ids, event: Li
   await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "outcome", ids.project), type: said.type, body: said.body });
 }
 
+/** A new session on a project with no team picked: told why, once (the body is read for the session's id only). */
+async function sayNoPick(wiring: LinearAppIntakeWiring, ids: Ids, event: LinearProjectEvent): Promise<void> {
+  const named = SessionRef.safeParse(event.body);
+  if (!named.success) return;
+  const sessionId = named.data.agentSession.id;
+  await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "outcome", ids.project), type: "response", body: AGENT_SKIP_NO_PICK });
+}
+
 /**
  * The webhook's `deliver`: one routed Issue or AgentSessionEvent event rings the bell for the company's project. A failure that may pass throws, so the webhook gives the delivery back (503) and Linear retries it; the
  * history entry's event key keeps the retry from starting a second task.
@@ -321,7 +353,11 @@ export function linearAppIntakeDeliver(wiring: LinearAppIntakeWiring): (event: L
     const sessionEvent = event.type === "AgentSessionEvent" && (event.action === "created" || event.action === "prompted");
     if (!issueEvent && !sessionEvent) return;
     const heard = await heardBy(wiring, ids, event.organizationId);
-    if (heard === undefined) return;
+    if ("skipped" in heard) {
+      // A project with no team picked still has a working connection, so a person who delegated is told why nothing started; any other refusal (no connection, another workspace) has no token to say it with.
+      if (sessionEvent && event.action === "created" && heard.skipped === "no_team_pick") await sayNoPick(wiring, ids, event);
+      return;
+    }
     if (sessionEvent) { await deliverSession(wiring, ids, event, heard); return; }
     const named = IssueRef.safeParse(event.body);
     if (!named.success) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_issue", paths: issuePathsOf(named.error) }); return; }
