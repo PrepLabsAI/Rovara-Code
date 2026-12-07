@@ -154,7 +154,7 @@ export function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[
     // A requirement none of whose checks could run is "not proven (its check couldn't run)", never "not tested"; one whose only checks were already failing before the change is "not proven (already failing before this change)", never failed.
     const noVerdict = row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked");
     const alreadyFailing = noVerdict && allAlreadyFailing(row.evidence);
-    return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(reason === undefined ? {} : { notProvenReason: reason }), ...(noVerdict && !alreadyFailing ? { checkCouldNotRun: true as const } : {}), ...(alreadyFailing ? { checkAlreadyFailing: true as const } : {}) };
+    return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(row.readOnly === true ? { readOnly: true as const } : {}), ...(reason === undefined ? {} : { notProvenReason: reason }), ...(noVerdict && !alreadyFailing ? { checkCouldNotRun: true as const } : {}), ...(alreadyFailing ? { checkAlreadyFailing: true as const } : {}) };
   });
 }
 

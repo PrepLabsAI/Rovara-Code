@@ -3,11 +3,11 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, type PlanClaim, type PlanDocument, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
+import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, outsidePlanNote, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
-import { allAlreadyFailing, buildProofTable, changedTestFilesOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTableInput } from "./proof-table.js";
+import { allAlreadyFailing, buildProofTable, changedTestFilesOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput } from "./proof-table.js";
 
 /**
  * What the Proof section reads about design review, already resolved by the design-review code (port lane L9: `designProofLine` and `designLinksByClaim` over the approved design). `line` is the one
@@ -144,6 +144,11 @@ export function provenTestNames(testProof: unknown, candidateDigest: string | un
  * The section's builder, or undefined when there is no approved plan with claims (the section is then left out and the description is exactly as it was). The table is computed once; call the
  * returned function with a shrink level (0..PROOF_LEVEL_LAST) for the lines at that level, without the blank line that separates the section from Tests.
  */
+/** The reasons some evidence is not Proven, then the note about files outside the plan, each followed by a blank line. */
+function pushReasonLines(lines: string[], table: ProofTable, workflow: WorkflowSnapshot): void {
+  for (const reason of [...proofReasonLines(table), outsidePlanNote(workflow.flow)]) if (reason !== "") lines.push(reason, "");
+}
+
 export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | undefined, resultLabel?: string, changedFiles?: ChangedFilesRead): ((level: number) => string[]) | undefined {
   if (proof?.stale === true) return () => ["### Proof", "", PROOF_STALE_LINE];
   const plan = proof?.plan;
@@ -152,7 +157,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
-    plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
+    plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
     ...(designLinks === undefined ? {} : { designLinks }),
   });
@@ -163,7 +168,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
     // Setup and test health SH18: with the four results on, the table starts with the result (one of four fixed words), the same as the Testing section's heading.
     const lines = ["### Proof", "", ...(resultLabel === undefined ? [] : [`Result: ${resultLabel}`, ""]), ...(design === undefined ? [] : [design.line, ""])];
     // Keep the reason even when evidence labels or whole passing rows are shortened away.
-    for (const reason of proofReasonLines(table)) lines.push(reason, "");
+    pushReasonLines(lines, table, workflow);
     if (shown.length > 0) {
       lines.push("| Requirement | Evidence | Result |", "| --- | --- | --- |",
         ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMax)}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row)} |`));
@@ -223,7 +228,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
-    plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
+    plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
     ...(designLinks === undefined ? {} : { designLinks }),
   });
@@ -236,7 +241,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
       const folded = level >= 3 ? table.rows.filter((row) => row.result === "proven" || row.result === "passed") : [];
       const shown = table.rows.filter((row) => !folded.includes(row));
       const lines: string[] = [...(design === undefined ? [] : [design.line, ""])];
-      for (const reason of proofReasonLines(table)) lines.push(reason, "");
+      pushReasonLines(lines, table, workflow);
       if (shown.length > 0) {
         lines.push("| Requirement | Evidence | Result |", "| --- | --- | --- |",
           ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMax)}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row)} |`));

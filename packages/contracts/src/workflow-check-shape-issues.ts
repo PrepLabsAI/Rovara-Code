@@ -2,6 +2,7 @@ import type { z } from "zod";
 import { WORKFLOW_PROPOSED_CHECKS_MAX } from "./task-workflow.js";
 import { WorkflowBuiltinCheckInputSchema, WorkflowProposedCheckInputSchema, hasControlCharacter } from "./workflow-check-input.js";
 import { PlanCheckExtras, isNotChangingReference } from "./workflow-proposed-checks.js";
+import { claimsProvedByReadingCode, codeFilesReadBy, isReaderProgramName, readsCodeTextSentence } from "./check-reads-code-text.js";
 
 // The shape of a plan's raw `checks` object, said in plain words for a reader that does not read the checks itself (the worker). The broker drops EVERY proposed check when one of them is malformed
 // (`extractProposedChecks` reads all or nothing), so a malformed one is named here and fixed in the planner's one format retry instead of being lost after the plan is stored.
@@ -59,18 +60,35 @@ function schemaIssues(name: string, entry: Record<string, unknown>): { issues: s
 }
 
 /** What a readable check says about the task: a folder outside every repository, a claim the plan does not have. */
-function referenceIssues(name: string, data: { cwd: string; proves: string[] }, input: ChecksShapeInput): string[] {
+function referenceIssues(name: string, data: { cwd: string; proves: string[] } & Partial<{ kind: string; path: string; executable: string; args: string[] }>, input: ChecksShapeInput): string[] {
   const outside = input.repositoryPaths !== undefined && !input.repositoryPaths.some((path) => data.cwd === path || data.cwd.startsWith(`${path}/`));
   return [
     ...(outside ? [`check ${name}: cwd must be one of the task's repositories or a folder inside one`] : []),
     ...data.proves.filter((id) => !input.claimIds.has(id) && !isNotChangingReference(id, input.notChangingCount)).map((id) => `check ${name}: it proves claim ${oneLine(id)}, which the plan does not have`),
+    ...readsCodeTextIssues(name, data, input),
   ];
+}
+
+/**
+ * D1: a check that only reads a code file cannot prove a claim about what the code does. A built-in file check, or a command of a program that only reads (grep, sed, awk, cat...), is such a check; the claims it may prove are
+ * the ones about a comment or a constant in that file, and Not changing lines. The planner is told inside its own run, in the one format retry. Only when the plan's claim texts are known (`claimTexts`).
+ */
+function readsCodeTextIssues(name: string, data: { proves: string[] } & Partial<{ kind: string; path: string; executable: string; args: string[] }>, input: ChecksShapeInput): string[] {
+  if (input.claimTexts === undefined) return [];
+  const builtin = data.kind !== undefined && data.path !== undefined;
+  const reads = builtin || (data.executable !== undefined && isReaderProgramName(data.executable));
+  const codeFiles = codeFilesReadBy({ executable: data.executable ?? "", args: data.args ?? [] }, builtin ? data.path : undefined);
+  const claims = data.proves.flatMap((id) => { const text = input.claimTexts?.get(id); return text === undefined ? (isNotChangingReference(id, input.notChangingCount) ? [{ id, text: "" }] : []) : [{ id, text }]; });
+  const offending = claimsProvedByReadingCode({ reads, codeFiles, claims });
+  return offending.length === 0 ? [] : [readsCodeTextSentence(name, offending.map((claim) => claim.id), codeFiles[0]!)];
 }
 
 export interface ChecksShapeInput {
   /** The plan's own claim IDs: `proves` may name only these and the Not changing entries (`nc1`...). */
   claimIds: ReadonlySet<string>;
   notChangingCount: number;
+  /** The plan's claims by id, with their texts: when given, a check that only reads a code file may not prove a claim about what the code does (`check-reads-code-text.ts`). */
+  claimTexts?: ReadonlyMap<string, string> | undefined;
   /** The task's repositories; when given, each check's folder must be one of them or inside one. */
   repositoryPaths?: readonly string[] | undefined;
 }

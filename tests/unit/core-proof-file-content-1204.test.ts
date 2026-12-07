@@ -248,7 +248,8 @@ describe("the headline says whose checks passed, and the Check says it is still 
   it("the description's heading is never a bare 'Checks passed'", () => {
     const body = bodyOf(workflowWith(QUICK_CHECKS), QUICK_PLAN, readme);
     const heading = body.split("\n").find((line) => line.startsWith("## "))!;
-    expect(heading).toMatch(/^## Rovara's checks passed · /u);
+    // 2.9: a document proven by reading says so; it never says "checks passed" beside nothing that ran.
+    expect(heading).toMatch(/^## 1 of 1 requirements proven by reading the changed file\. · /u);
     expect(body).not.toMatch(/^## Checks passed/mu);
   });
 

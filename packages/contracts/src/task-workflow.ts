@@ -241,6 +241,9 @@ export function workflowCheckResultCleared(result: { status: string; broken?: bo
   return result.status === "PASS" || (result.status === "FAILED" && result.neverStarted !== true && (result.broken === true || result.programNotFound === true)) || (result.status === "FAILED" && result.alreadyFailing === true);
 }
 
+/** The most characters of a failed check's output kept with its result. */
+export const WORKFLOW_CHECK_OUTPUT_TAIL_MAX = 800;
+
 export const VerificationResultsSchema = z.object({
   candidateDigest: DigestSchema,
   producer: z.string().trim().min(1).max(120),
@@ -259,6 +262,11 @@ export const VerificationResultsSchema = z.object({
     alreadyFailing: z.literal(true).optional(),
     /** Why the check could not run, in plain words made by Rovara ("pnpm isn't installed", "needs secret STRIPE_TEST_KEY"); only on a result that could not run. Never output text. */
     reason: z.string().trim().min(1).max(160).regex(/^[^\p{Cc}\p{Cf}]*$/u).optional(),
+    /**
+     * Why a check that ran and FAILED failed: the last lines of its output (redacted, control characters removed, bounded), kept so the coder it is sent back to is told what went wrong, not only which check. Only on a failed check
+     * that ran and counts against the change (not one that could not run, not one already failing before it). Never shown to a person as a result.
+     */
+    outputTail: z.string().min(1).max(WORKFLOW_CHECK_OUTPUT_TAIL_MAX).optional(),
     /** General fakes (DEC 234, slice 2): a Rovara-made fake answered an outside call of this check. The check is never change proof (the proof table reads it as a `made_by_rovara` dependency). Absent on every other result. */
     madeByRovara: z.literal(true).optional(),
   }).strict()).max(100),
@@ -820,6 +828,8 @@ export const WorkflowDecisionSchema = z.object({
   commentsIncluded: z.number().int().min(0).max(WORKFLOW_DECISION_COMMENTS_MAX).optional(),
   /** Made on the task page; absent for Slack, MCP and older decisions. */
   via: z.literal("PAGE").optional(),
+  /** An approval of a plan whose plan check doubted some of its checks: the doubted checks the person chose to trust, so they count as proof. */
+  trustedCheckIds: z.array(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)).max(8).optional(),
   /** Rovara Code v2: a REJECT of a plan that said no change is needed, which ends the task Answered instead of Closed. */
   closedAs: z.literal("ANSWERED").optional(),
   at: z.string().datetime(),
@@ -842,7 +852,7 @@ export const WorkflowDecisionRecordSchema = WorkflowDecisionSchema.superRefine((
     if (decision.decision !== "REQUEST_CHANGES") context.addIssue({ code: "custom", path: ["decision"], message: "an automatic decision can only be REQUEST_CHANGES" });
     if (decision.auto === undefined) context.addIssue({ code: "custom", path: ["auto"], message: "an automatic decision names its stage" });
     if (decision.artifactDigest !== undefined || decision.workBreakdownDigest !== undefined || decision.selectedOptionalCheckIds !== undefined
-      || decision.answerOverrides !== undefined || decision.commentsIncluded !== undefined || decision.via !== undefined) {
+      || decision.answerOverrides !== undefined || decision.commentsIncluded !== undefined || decision.via !== undefined || decision.trustedCheckIds !== undefined) {
       context.addIssue({ code: "custom", message: "an automatic decision carries nothing an approval carries" });
     }
   } else if (decision.auto !== undefined) {
@@ -869,6 +879,21 @@ export const WorkflowCheckProposalSchema = z.object({
   noneReason: z.string().min(1).max(300).optional(),
 }).strict();
 
+/**
+ * A proposed check the plan check doubted (D3): a blocking point of the plan check named it. The check still runs, and the doubt is shown wherever the plan is shown (web, Slack, Linear); it does not count as proof unless a person
+ * trusts it at approval (`trustedDoubtedIds`). `text` is the plan check's own point (redacted, one line, cut); `label` is the check's label, so a surface needs no second lookup.
+ */
+export const WorkflowDoubtedCheckSchema = z.object({
+  checkId: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
+  label: z.string().min(1).max(80),
+  text: z.string().min(1).max(500),
+  claimId: z.string().min(1).max(64).optional(),
+}).strict();
+export type WorkflowDoubtedCheck = z.infer<typeof WorkflowDoubtedCheckSchema>;
+
+/** Every id appears once and is one of the allowed ids. */
+const uniqueWithin = (ids: readonly string[], allowed: readonly string[]): boolean => new Set(ids).size === ids.length && ids.every((id) => allowed.includes(id));
+
 export const WorkflowCheckPolicySchema = z.object({
   required: z.array(WorkflowCheckSchema).max(64),
   optional: z.array(WorkflowCheckSchema).max(20),
@@ -882,7 +907,17 @@ export const WorkflowCheckPolicySchema = z.object({
   selectedProposedIds: z.array(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)).max(WORKFLOW_PROPOSED_CHECKS_MAX).optional(),
   proposalNote: WorkflowCheckProposalSchema.shape.proposalNote,
   noneReason: WorkflowCheckProposalSchema.shape.noneReason,
+  /** Proposed checks the plan check doubted (D3). Cleared with the proposal: each new plan version proposes afresh. */
+  doubted: z.array(WorkflowDoubtedCheckSchema).max(WORKFLOW_PROPOSED_CHECKS_MAX).optional(),
+  /** 2.5: the proposed checks the coder said are themselves wrong, with the coder's own words (untrusted text). A disputed check is not sent back again: the person is asked once. Cleared with the proposal. */
+  disputed: z.array(z.object({ checkId: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), reason: z.string().trim().min(1).max(300) }).strict()).max(WORKFLOW_PROPOSED_CHECKS_MAX).optional(),
+  /** The doubted checks a person chose to trust when approving the plan: only these count as proof. */
+  trustedDoubtedIds: z.array(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)).max(WORKFLOW_PROPOSED_CHECKS_MAX).optional(),
 }).strict().superRefine((policy, context) => {
+  const proposedIds = policy.proposed.map((check) => check.id);
+  if (!uniqueWithin((policy.doubted ?? []).map((entry) => entry.checkId), proposedIds)) context.addIssue({ code: "custom", path: ["doubted"], message: "doubted checks must be unique and come from the proposed checks" });
+  if (!uniqueWithin((policy.disputed ?? []).map((entry) => entry.checkId), proposedIds)) context.addIssue({ code: "custom", path: ["disputed"], message: "disputed checks must be unique and come from the proposed checks" });
+  if (!uniqueWithin(policy.trustedDoubtedIds ?? [], (policy.doubted ?? []).map((entry) => entry.checkId))) context.addIssue({ code: "custom", path: ["trustedDoubtedIds"], message: "only a doubted check can be trusted, once" });
   const ids = [...policy.required, ...policy.optional, ...policy.proposed].map((check) => check.id);
   if (new Set(ids).size !== ids.length) context.addIssue({ code: "custom", path: ["optional"], message: "workflow check IDs must be unique" });
   if (policy.selectedProposedIds !== undefined && (new Set(policy.selectedProposedIds).size !== policy.selectedProposedIds.length
@@ -908,6 +943,20 @@ export function workflowSelectedChecks(policy: WorkflowCheckPolicy | undefined):
   const kept = policy.selectedProposedIds;
   const proposed = (policy.proposed ?? []).filter((check) => kept === undefined || kept.includes(check.id));
   return [...policy.required, ...proposed, ...policy.optional.filter((check) => policy.selectedOptionalIds.includes(check.id))];
+}
+
+/** The ids of the doubted checks no person trusted: these run and are shown with the doubt, but are not counted as proof. */
+export function untrustedDoubtedCheckIds(policy: Pick<WorkflowCheckPolicy, "doubted" | "trustedDoubtedIds"> | undefined): string[] {
+  const trusted = new Set(policy?.trustedDoubtedIds ?? []);
+  return (policy?.doubted ?? []).map((entry) => entry.checkId).filter((id) => !trusted.has(id));
+}
+
+/**
+ * The words every surface says of a doubted check (web, Slack, Linear read this one sentence). Fixed frame; the check's label and the plan check's point are cut and on one line.
+ */
+export function doubtedCheckSentence(entry: Pick<WorkflowDoubtedCheck, "label" | "text">, trusted: boolean): string {
+  const oneLine = (value: string, max: number): string => { const flat = Array.from(value.replace(/\s+/gu, " ").trim()); return flat.length <= max ? flat.join("") : `${flat.slice(0, max - 1).join("")}…`; };
+  return `The plan check doubted the check "${oneLine(entry.label, 60)}": ${oneLine(entry.text, 300)} ${trusted ? "You trusted this check, so it counts as proof." : "It still runs, but it does not count as proof unless you trust it."}`;
 }
 
 /**

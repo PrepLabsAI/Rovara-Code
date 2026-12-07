@@ -45,7 +45,9 @@ export interface VerdictRequirement {
   /** Raw text: made inert here. */
   text: string;
   result: VerdictRequirementResult;
-  notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed" | undefined;
+  notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed" | "doubted_by_plan_check" | undefined;
+  /** Every check that names it only READS files: nothing was run for it. The headline says "No tests ran", or "proven by reading the changed file", never "checks passed" beside "0 proven". */
+  readOnly?: true | undefined;
   /** `not_tested` only: every check that names it could not run, so it reads "Not proven (its check couldn't run)", never "not tested". */
   checkCouldNotRun?: true | undefined;
   /** `not_tested` only: every check that names it was already failing before this change, so it gives no verdict on the change: "Not proven (already failing before this change)", never failed and never "not tested". */
@@ -236,8 +238,8 @@ function resultOf(input: PrVerdictInput): { kind: VerdictResultKind; words: stri
   if (said !== undefined) return said;
   // The checks passed but a requirement is not proven: the heading says both, with the count the Proven line below it gives ("Rovara's checks passed · 0 of 2 requirements proven"), never "passed" alone above "0 proven" (the kind stays, the Check switches on it).
   if (kind === "checks_passed" && input.requirements !== undefined && input.requirements.length > 0) {
-    const counts = provenRequirementCount(input.requirements);
-    if (counts.proven < counts.total) return { kind, words: checksPassedProofWords(counts) };
+    const words = provenHeadlineWords(input.requirements);
+    if (words !== undefined) return { kind, words };
   }
   return { kind, words: VERDICT_RESULT_WORDS[kind as keyof typeof VERDICT_RESULT_WORDS] };
 }
@@ -322,7 +324,21 @@ export function checksPassedProofWords(counts: { proven: number; total: number }
   return `${VERDICT_RESULT_WORDS.checks_passed} · ${whole(counts.proven)} of ${whole(counts.total)} requirements proven`;
 }
 
+/** The headline words for checks that passed beside requirements that may not be proven; none when every requirement is proven by a run (the plain "checks passed" stands). */
+function provenHeadlineWords(requirements: readonly VerdictRequirement[]): string | undefined {
+  const counts = provenRequirementCount(requirements);
+  // 2.9: when every check only read files, nothing ran: the headline says so, and a document proven by reading says that, instead of "checks passed" beside "0 of 2 proven".
+  if (requirements.every((requirement) => requirement.readOnly === true)) return counts.proven < counts.total ? noTestsRanProofWords(counts) : `${whole(counts.proven)} of ${whole(counts.total)} requirements proven by reading the changed file.`;
+  return counts.proven < counts.total ? checksPassedProofWords(counts) : undefined;
+}
+
+/** 2.9: the headline when no check ran anything (every check only read files) and not every requirement is proven. */
+export function noTestsRanProofWords(counts: { proven: number; total: number }): string {
+  return `No tests ran. ${whole(counts.proven)} of ${whole(counts.total)} requirements proven.`;
+}
+
 const NOT_PROVEN_WORDS = {
+  doubted_by_plan_check: "the plan check doubted the check that passed",
   made_by_rovara: "it was tested only against a Rovara-made mock", agent_replies_unconfirmed: "it was tested only with scripted AI replies the real model did not confirm", agent_replies_disagreed: "the real model did not agree with the scripted AI replies it was tested with",
 } as const;
 

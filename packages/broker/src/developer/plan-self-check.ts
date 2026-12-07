@@ -207,12 +207,13 @@ export function flaggedOwnCheckIds(plan: PlanDocument, findings: readonly PlanQu
 }
 
 /** Why Rovara left one of its own proposed checks out: its dry run could not run it on the unchanged code, lint refused its command, or it passed on the unchanged code although the plan said it should fail there. */
-export type DroppedCheckWhy = "broken" | "lint" | "passes-before";
+export type DroppedCheckWhy = "broken" | "lint" | "passes-before" | "reads-code";
 
 const DROPPED_CHECK_WHY_WORDS: Record<DroppedCheckWhy, string> = {
   broken: "it could not run on the unchanged code",
   lint: "its command was not written so that it can run",
   "passes-before": "it passed on the unchanged code, so it can't show this change works",
+  "reads-code": "it only read the text of a code file, which does not show the code works",
 };
 
 /** One line of plain words for a check Rovara dropped: its label (one line, cut) and the true reason it was left out. Never a command, a pattern or a quoting rule. */

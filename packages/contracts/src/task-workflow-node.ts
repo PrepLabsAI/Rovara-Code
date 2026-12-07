@@ -14,7 +14,7 @@ import { rovaraWords, FEEDBACK_SHOWN_MAX_ROUNDS, FEEDBACK_SHOWN_MAX_IDS, WORKFLO
 import { isRunLimitBlockReason } from "./run-estimate.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { WorkflowProposedCheckInputSchema, feedbackReplacementCheckProblem, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS } from "./workflow-check-input.js";
+import { WorkflowProposedCheckInputSchema, workflowCheckCommandText, feedbackReplacementCheckProblem, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS } from "./workflow-check-input.js";
 import { E2EQualifiedRoundSchema } from "./e2e.js";
 import { isNoCodeChangedReason, type NoChangeFindings } from "./no-change-findings.js";
 import { unplannedTestChangeProblems } from "./test-changes.js";
@@ -824,6 +824,9 @@ export type WorkflowSnapshot = z.infer<typeof WorkflowSnapshotSchema>;
 /** Each repository's pinned base commit, as the workflow stores it and the worker receives it. */
 export type WorkflowReviewBase = z.infer<typeof WorkflowReviewBaseSchema>;
 
+/** Trusted checks are listed once each, and only an approval trusts them (D3). */
+const trustedChecksRefused = (request: { trustedCheckIds?: readonly string[] | undefined; decision: string }): boolean => request.trustedCheckIds !== undefined && (new Set(request.trustedCheckIds).size !== request.trustedCheckIds.length || request.decision !== "APPROVE");
+
 export const WorkflowDecisionRequestSchema = z.object({
   requestId: z.string().uuid(),
   expectedRevision: z.number().int().positive(),
@@ -832,6 +835,8 @@ export const WorkflowDecisionRequestSchema = z.object({
   artifactDigest: DigestSchema.optional(),
   workBreakdownDigest: DigestSchema.optional(),
   selectedOptionalCheckIds: z.array(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)).max(20).optional(),
+  /** Approving a plan whose plan check doubted some of its checks (D3): the doubted checks the person trusts, which then count as proof. Any other doubted check still runs but does not count. */
+  trustedCheckIds: z.array(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)).max(8).optional(),
   /** The task page: the owner's answer to every decision of the plan, and whether they opened it. */
   answers: z.array(WorkflowAnswerSchema.extend({ opened: z.boolean() }).strict()).max(WORKFLOW_DECISION_ANSWERS_MAX).optional(),
   /** The task page: the open comments the owner chose to send, in the order the next step sees them. */
@@ -849,6 +854,9 @@ export const WorkflowDecisionRequestSchema = z.object({
   .superRefine((request, context) => {
     if (request.selectedOptionalCheckIds !== undefined && new Set(request.selectedOptionalCheckIds).size !== request.selectedOptionalCheckIds.length) {
       context.addIssue({ code: "custom", path: ["selectedOptionalCheckIds"], message: "selected optional checks must be unique" });
+    }
+    if (trustedChecksRefused(request)) {
+      context.addIssue({ code: "custom", path: ["trustedCheckIds"], message: "trusted checks must be unique, and only an approval can trust them" });
     }
     if (request.answers !== undefined && new Set(request.answers.map((answer) => answer.decisionId)).size !== request.answers.length) {
       context.addIssue({ code: "custom", path: ["answers"], message: "each decision can be answered only once" });
@@ -2720,7 +2728,21 @@ const REVIEW_ROLE_NAMES = { CRITIC: "code review", SECURITY: "security review" }
  * One problem a send-back asks the coder to fix. `text` from a review, or naming a regressed test, is untrusted output.
  * `regressed`: a test that passed before this change and fails now (WORKFLOW_REGRESSION_INSTRUCTION says what to do).
  */
-export interface WorkflowSendBackProblem { source: "code review" | "security review" | "check"; text: string; regressed?: true }
+export interface WorkflowSendBackProblem {
+  source: "code review" | "security review" | "check"; text: string; regressed?: true;
+  /** A failed check: the command it ran (as the checks list shows it) and the last lines of its output, so the coder is told what failed, not only which check (2.4). Only the coder's prompt shows them. */
+  command?: string; outputTail?: string;
+}
+
+/** The failed checks of the current candidate as send-back problems: the check's label, the command it ran and the last lines of its output (2.4). A check the coder disputed is not sent back again: the person is asked once about it (2.5). */
+function failedCheckProblems(workflow: WorkflowSnapshot, checks: ReadonlyArray<{ id: string; label: string; command: Parameters<typeof workflowCheckCommandText>[0] & { cwd: string } }>): WorkflowSendBackProblem[] {
+  const disputed = new Set((workflow.checkPolicy?.disputed ?? []).map((entry) => entry.checkId));
+  return (workflow.verification?.results ?? []).filter((result) => result.status === "FAILED" && !workflowCheckResultBroken(result) && result.alreadyFailing !== true && !disputed.has(result.checkId))
+    .map((result) => {
+      const check = checks.find((entry) => entry.id === result.checkId);
+      return { source: "check" as const, text: `${check?.label ?? result.checkId} failed`, ...(check === undefined ? {} : { command: `${workflowCheckCommandText(check.command)} (in ${check.command.cwd})` }), ...(result.outputTail === undefined ? {} : { outputTail: result.outputTail }) };
+    });
+}
 
 /** A review finding as a send-back problem: its text, then "(file:line)" when the reviewer named where. */
 export function workflowFindingProblem(role: "CRITIC" | "SECURITY", finding: { text: string; file?: string | undefined; line?: number | undefined }): WorkflowSendBackProblem {
@@ -2761,8 +2783,7 @@ export function sendBackProblems(workflow: WorkflowSnapshot, describeApplication
   // SR-1: the second review's blocking findings the owner has not accepted, as code review problems marked as the second review's.
   const secondFindings = openSecondReviewFindings(workflow).map((finding) => { const problem = workflowFindingProblem("CRITIC", finding); return { ...problem, text: `second review: ${problem.text}` }; });
   const checks = [...(workflow.checkPolicy?.required ?? []), ...(workflow.checkPolicy?.proposed ?? []), ...(workflow.checkPolicy?.optional ?? [])];
-  const failed = workflow.verification?.candidateDigest !== current ? [] : workflow.verification.results.filter((result) => result.status === "FAILED" && !workflowCheckResultBroken(result) && result.alreadyFailing !== true)
-    .map((result) => ({ source: "check" as const, text: `${checks.find((check) => check.id === result.checkId)?.label ?? result.checkId} failed` }));
+  const failed = workflow.verification?.candidateDigest !== current ? [] : failedCheckProblems(workflow, checks);
   const failure = workflow.e2e?.failedRound;
   const failedE2E = workflow.e2e?.required === true && failure?.status === "FAILED" && failure.candidateDigest === current
     && failure.roundId === workflow.e2e.currentRoundId && failure.groupRunIds.length > 0
@@ -3020,6 +3041,7 @@ export function decideWorkflow(
       && prior.artifactDigest === request.data.artifactDigest
       && prior.workBreakdownDigest === request.data.workBreakdownDigest
       && JSON.stringify(prior.selectedOptionalCheckIds ?? []) === JSON.stringify(selectedOptionalCheckIds)
+      && sameTrustedChecks(prior.trustedCheckIds, request.data.trustedCheckIds)
       && sameAnswers(prior.answerOverrides ?? [], answerOverrides)
       && (prior.commentsIncluded ?? 0) === commentsIncluded
       && prior.via === options.via
@@ -3037,6 +3059,7 @@ export function decideWorkflow(
   if (current.checkPolicy !== undefined && selectedOptionalCheckIds.some((id) => !current.checkPolicy?.optional.some((check) => check.id === id))) {
     throw new WorkflowTransitionError("decision selected an optional check not approved by project policy");
   }
+  const trustedCheckIds = trustedIdsOf(current, request.data.trustedCheckIds);
   const currentPlan = current.artifacts.filter((artifact) => artifact.type === (current.path === "QUICK" || current.reviewPhase === "IMPLEMENTATION_PLAN" ? "plan" : current.reviewPhase === "REQUIREMENTS" ? "requirements" : "design")).at(-1);
   if (currentPlan === undefined || request.data.artifactDigest !== currentPlan.sha256) {
     throw new WorkflowTransitionError("decision must name the current plan digest");
@@ -3066,6 +3089,7 @@ export function decideWorkflow(
     ...(request.data.artifactDigest === undefined ? {} : { artifactDigest: request.data.artifactDigest }),
     ...(request.data.workBreakdownDigest === undefined ? {} : { workBreakdownDigest: request.data.workBreakdownDigest }),
     ...(current.checkPolicy === undefined ? {} : { selectedOptionalCheckIds }),
+    ...trustedField(trustedCheckIds),
     ...(answerOverrides.length === 0 ? {} : { answerOverrides }),
     ...(commentsIncluded === 0 ? {} : { commentsIncluded }),
     ...(options.via === undefined ? {} : { via: options.via }),
@@ -3118,10 +3142,20 @@ export function decideWorkflow(
       },
       workflowDependenciesProgress: [],
     } : {}),
-    ...(current.checkPolicy === undefined ? {} : { checkPolicy: { ...current.checkPolicy, selectedOptionalIds: selectedOptionalCheckIds } }),
+    ...(current.checkPolicy === undefined ? {} : { checkPolicy: { ...current.checkPolicy, selectedOptionalIds: selectedOptionalCheckIds, ...trustedDoubtedField(trustedCheckIds, request.data.decision) } }),
   });
+}
+
+const sameTrustedChecks = (prior: readonly string[] | undefined, next: readonly string[] | undefined): boolean => JSON.stringify(prior ?? []) === JSON.stringify(next ?? []);
+const trustedField = (ids: readonly string[]): { trustedCheckIds?: string[] } => (ids.length === 0 ? {} : { trustedCheckIds: [...ids] });
+const trustedDoubtedField = (ids: readonly string[], decision: string): { trustedDoubtedIds?: string[] } => (ids.length === 0 || decision !== "APPROVE" ? {} : { trustedDoubtedIds: [...ids] });
+/** A person can trust only a check the plan check doubted (D3). */
+function trustedIdsOf(current: WorkflowSnapshot, requested: readonly string[] | undefined): readonly string[] {
+  const ids = requested ?? [];
+  if (ids.some((id) => !(current.checkPolicy?.doubted ?? []).some((entry) => entry.checkId === id))) throw new WorkflowTransitionError("decision trusted a check the plan check did not doubt");
+  return ids;
 }
 
 export { workflowCheckCommandText } from "./workflow-check-input.js";
 
-export { rovaraWords, BASE_MERGED_RETRIES_PER_DAY, BASE_MERGED_RETRY_REASON, BASE_MERGED_RECHECKING_MILESTONE, BASE_MERGED_NEEDS_YOU_MILESTONE, WORKFLOW_NOT_RUN_PREFIX, isStepNotRunReason, openSecondReviewFindings, secondReviewBlockFinding, WORKFLOW_SECOND_REVIEW_LINE_MAX, WorkflowSecondReviewBlockSchema, type WorkflowSecondReviewBlock, ActorIdSchema, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, isAutoPublishFailedReason, WORKFLOW_BLOCK_REASONS, CHECKS_NOT_PASSED_REASON, CHECKS_NOT_PASSED_LEGACY_REASON, CHECKS_NOT_PASSED_PRIOR_REASON, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, isPlanUnreadableBlockReason, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, CandidateRepositorySchema, CandidateManifestSchema, candidateRepositoryChanged, repositoriesNeedingPullRequest, VerificationResultsSchema, workflowCheckResultCleared, WorkflowVerificationRetrySchema, WorkflowReviewFindingSchema, type WorkflowReviewFinding, WORKFLOW_REVIEW_FAILURE_REASONS, WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN, WorkflowReviewReportSchema, type WorkflowReviewReport, findingBlocks, reviewFindingBlocks, reviewNoteFindings, workflowFindingFingerprint, WorkflowAcceptedFindingSchema, WORKFLOW_ACCEPTED_FINDINGS_MAX, type AcceptedFindingRef, findingAccepted, blockingFindings, ungatedBlockingFindings, reviewCleared, WorkflowPullRequestSchema, FeedbackIdSchema, FeedbackObjectKeySchema, FeedbackCommentRefSchema, WorkflowFeedbackBundleMetadataSchema, WorkflowFeedbackBundleRefSchema, WorkflowFeedbackPrioritySchema, WorkflowFeedbackAssessmentSchema, WorkflowFeedbackFindingRefSchema, WorkflowFeedbackCandidateBindingSchema, WorkflowFeedbackReviewMetadataSchema, WorkflowFeedbackReviewRefSchema, WorkflowFeedbackNoteSchema, WorkflowFeedbackDecisionSchema, WorkflowFeedbackApprovalBindingSchema, ReviewedWorkflowFeedbackSchema, WorkflowFeedbackThreadObservationSchema, FeedbackThreadObservationsSchema, WorkflowFeedbackReviewSchema, WorkflowFeedbackShownSchema, FEEDBACK_SHOWN_MAX_ROUNDS, FEEDBACK_SHOWN_MAX_IDS, WorkflowStageSchema, WorkflowStateSchema, WorkflowProgramStepSchema, WorkflowProgramSchema, WorkflowObjectKeySchema, WorkflowArtifactSchema, WORKFLOW_DECISION_ANSWERS_MAX, WORKFLOW_DECISION_COMMENTS_MAX, PlanDecisionIdSchema, PlanOptionIdSchema, WorkflowAnswerSchema, WorkflowDecisionSchema, WorkflowDecisionRecordSchema, WORKFLOW_AGENTX_ACTOR_ID, WORKFLOW_AUTO_STAGES, WORKFLOW_AUTO_SEND_BACK_LIMIT, WORKFLOW_AUTO_RETRY_LIMIT, WORKFLOW_AUTO_ACTION_LIMIT, WorkflowAutoActionSchema, WorkflowCheckSchema, type WorkflowCheck, WORKFLOW_PROPOSED_CHECKS_MAX, WorkflowCheckProposalSchema, WorkflowCheckPolicySchema, type WorkflowCheckPolicy, workflowSelectedChecks, workflowIsReviewOnly, AGENT_RERUN_MAX, AGENT_RERUN_COMMAND_MAX, agentRerunOutcome, agentRerunSentence, type AgentRerunOutcome, type AgentRerunVerification, WorkflowPathSchema, WorkflowReviewPhaseSchema, WorkflowCanvasLineageSchema, WorkflowCanvasCloseoutSchema, WorkflowCanvasCloseoutAttemptSchema, WorkflowReviewBaseSchema, PROGRAM_ROUNDS_MAX, WORKFLOW_PULL_REQUEST_UPDATE_CAUSES, WORKFLOW_FIX_DROPS_BASE_CHANGES, WorkflowPullRequestUpdateFailureSchema, WorkflowSnapshotShapeSchema, WorkflowSnapshotViewSchema } from "./task-workflow.js";
+export { rovaraWords, BASE_MERGED_RETRIES_PER_DAY, BASE_MERGED_RETRY_REASON, BASE_MERGED_RECHECKING_MILESTONE, BASE_MERGED_NEEDS_YOU_MILESTONE, WORKFLOW_NOT_RUN_PREFIX, isStepNotRunReason, openSecondReviewFindings, secondReviewBlockFinding, WORKFLOW_SECOND_REVIEW_LINE_MAX, WorkflowSecondReviewBlockSchema, type WorkflowSecondReviewBlock, ActorIdSchema, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, isAutoPublishFailedReason, WORKFLOW_BLOCK_REASONS, CHECKS_NOT_PASSED_REASON, CHECKS_NOT_PASSED_LEGACY_REASON, CHECKS_NOT_PASSED_PRIOR_REASON, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, isPlanUnreadableBlockReason, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, CandidateRepositorySchema, CandidateManifestSchema, candidateRepositoryChanged, repositoriesNeedingPullRequest, VerificationResultsSchema, workflowCheckResultCleared, WorkflowVerificationRetrySchema, WorkflowReviewFindingSchema, type WorkflowReviewFinding, WORKFLOW_REVIEW_FAILURE_REASONS, WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN, WorkflowReviewReportSchema, type WorkflowReviewReport, findingBlocks, reviewFindingBlocks, reviewNoteFindings, workflowFindingFingerprint, WorkflowAcceptedFindingSchema, WORKFLOW_ACCEPTED_FINDINGS_MAX, type AcceptedFindingRef, findingAccepted, blockingFindings, ungatedBlockingFindings, reviewCleared, WorkflowPullRequestSchema, FeedbackIdSchema, FeedbackObjectKeySchema, FeedbackCommentRefSchema, WorkflowFeedbackBundleMetadataSchema, WorkflowFeedbackBundleRefSchema, WorkflowFeedbackPrioritySchema, WorkflowFeedbackAssessmentSchema, WorkflowFeedbackFindingRefSchema, WorkflowFeedbackCandidateBindingSchema, WorkflowFeedbackReviewMetadataSchema, WorkflowFeedbackReviewRefSchema, WorkflowFeedbackNoteSchema, WorkflowFeedbackDecisionSchema, WorkflowFeedbackApprovalBindingSchema, ReviewedWorkflowFeedbackSchema, WorkflowFeedbackThreadObservationSchema, FeedbackThreadObservationsSchema, WorkflowFeedbackReviewSchema, WorkflowFeedbackShownSchema, FEEDBACK_SHOWN_MAX_ROUNDS, FEEDBACK_SHOWN_MAX_IDS, WorkflowStageSchema, WorkflowStateSchema, WorkflowProgramStepSchema, WorkflowProgramSchema, WorkflowObjectKeySchema, WorkflowArtifactSchema, WORKFLOW_DECISION_ANSWERS_MAX, WORKFLOW_DECISION_COMMENTS_MAX, PlanDecisionIdSchema, PlanOptionIdSchema, WorkflowAnswerSchema, WorkflowDecisionSchema, WorkflowDecisionRecordSchema, WORKFLOW_AGENTX_ACTOR_ID, WORKFLOW_AUTO_STAGES, WORKFLOW_AUTO_SEND_BACK_LIMIT, WORKFLOW_AUTO_RETRY_LIMIT, WORKFLOW_AUTO_ACTION_LIMIT, WorkflowAutoActionSchema, WorkflowCheckSchema, type WorkflowCheck, WORKFLOW_PROPOSED_CHECKS_MAX, WorkflowCheckProposalSchema, WorkflowCheckPolicySchema, type WorkflowCheckPolicy, WorkflowDoubtedCheckSchema, type WorkflowDoubtedCheck, untrustedDoubtedCheckIds, doubtedCheckSentence, workflowSelectedChecks, workflowIsReviewOnly, AGENT_RERUN_MAX, AGENT_RERUN_COMMAND_MAX, agentRerunOutcome, agentRerunSentence, type AgentRerunOutcome, type AgentRerunVerification, WorkflowPathSchema, WorkflowReviewPhaseSchema, WorkflowCanvasLineageSchema, WorkflowCanvasCloseoutSchema, WorkflowCanvasCloseoutAttemptSchema, WorkflowReviewBaseSchema, PROGRAM_ROUNDS_MAX, WORKFLOW_PULL_REQUEST_UPDATE_CAUSES, WORKFLOW_FIX_DROPS_BASE_CHANGES, WorkflowPullRequestUpdateFailureSchema, WorkflowSnapshotShapeSchema, WorkflowSnapshotViewSchema } from "./task-workflow.js";

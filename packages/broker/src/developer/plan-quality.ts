@@ -1,8 +1,9 @@
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, hasShaLiteral, notChangingReference, planQualityFinding, planQualityTargetReason,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, claimsProvedByReadingCode, codeFilesReadBy, hasShaLiteral, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
+import { kindsAreDocuments } from "../core/proof/content-only.js";
 import { planFullCharacters } from "./plan-one-screen.js";
 import { scriptEscapedQuoteLints } from "./plan-script-quotes.js";
 import { scriptSplitArgumentLints } from "./plan-script-split.js";
@@ -25,8 +26,7 @@ export interface PlanQualityContext {
 
 /** Whether a workflow's change tier (an estimate before coding, the diff after) says the change is documentation only. */
 export const isDocsOnlyTier = (workflow: { flow?: { tier?: { kinds: readonly string[] } | undefined } | undefined }): boolean => {
-  const kinds = workflow.flow?.tier?.kinds ?? [];
-  return kinds.length > 0 && kinds.every((kind) => kind === "docs");
+  return kindsAreDocuments(workflow.flow?.tier?.kinds ?? []);
 };
 
 /** What the request itself calls for, when the caller can tell (for example AI navigation steps); not guessed here. */
@@ -330,9 +330,13 @@ function commandLintFindings(plan: PlanDocument): PlanQualityFinding[] {
     return position === undefined ? (claimText.get(id) ?? "") : (plan.notChanging[position - 1] ?? "");
   };
   return (plan.checks?.proposed ?? []).flatMap((check) => {
-    const wording = [check.label, ...(plan.checks?.proves[check.id] ?? []).map(textOf)].join(" ");
-    const lint = lintOf(check, wording);
-    return lint === undefined ? [] : [planQualityFinding({ code: "check-command-lint", checkIds: [check.id], lint })];
+    const proved = plan.checks?.proves[check.id] ?? [];
+    const wording = [check.label, ...proved.map(textOf)].join(" ");
+    // D1: a check that only reads a code file may not prove what the code does (a built-in file check is no exception: its meaning is fixed, but what it can prove is not). It is reported beside any other lint of the command.
+    const readsCode = claimsProvedByReadingCode({ reads: isStaticReaderCommand(check.command), codeFiles: codeFilesReadBy(check.command, builtinFileCheckOf(check.command)?.path), claims: proved.map((id) => ({ id, text: textOf(id) })) }).length > 0;
+    const other = lintOf(check, wording);
+    const lints: PlanQualityLint[] = [...(readsCode ? ["reads-code-text" as const] : []), ...(other === undefined ? [] : [other])];
+    return lints.map((lint) => planQualityFinding({ code: "check-command-lint", checkIds: [check.id], lint }));
   });
 }
 
@@ -440,26 +444,7 @@ function allClaims(claims: PlanDocument["claims"]): Array<{ id: string; text: st
   return claims.flatMap((claim) => [{ id: claim.id, text: claim.text }, ...allClaims(claim.children ?? [])]);
 }
 
-/** A requirement about the TEXT of a file, not its behaviour: it names a comment, a docstring or a line of documentation. */
-const TEXT_REQUIREMENT_WORDS = /\b(?:comments?|doc-?strings?|(?:doc|documentation)\s+lines?)\b/iu;
-/** Words that make a requirement about what the code does, not only about the text of a file (read outside quoted text). */
-const BEHAVIOUR_WORDS = /\b(?:users?|customers?|visitors?|can|cannot|returns?|responds?|calls?|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?)\b/iu;
-/** A file the requirement names: a path with a file extension (two characters or more in its name, so "e.g." is not one). */
-const NAMED_FILE = /(?:^|[\s'"`(])((?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][\w]{0,7})(?=$|[\s'"`),:;]|\.(?:\s|$))/gu;
-
-/**
- * The files a requirement names when it is about the text of a file (a comment, a docstring, a documentation line) and not about behaviour. Reading the file IS the proof of such a requirement, whatever kind of file it is
- * (G1206, owner 2026-12-06: "A comment 'x' is at the top of app/calc.py"). Empty when the requirement does not say comment, docstring or documentation line, or names no file: a requirement about behaviour
- * ("users can add a comment") still needs a run.
- */
-export function textRequirementFiles(text: string): string[] {
-  // The words outside any quoted text decide: a requirement that also says what the code DOES (a user, a return value, a request, a "when") is behaviour, whatever file it names, and needs a run.
-  const outsideQuotes = text.replace(/(['"`])[^'"`]*\1/gu, " ");
-  if (!TEXT_REQUIREMENT_WORDS.test(outsideQuotes) || BEHAVIOUR_WORDS.test(outsideQuotes)) return [];
-  return [...new Set([...text.matchAll(NAMED_FILE)].map((match) => match[1]!.replace(/^\.\//u, "")).filter((file) => !/^\d/u.test(file)))];
-}
-
-const samePathEnd = (left: string, right: string): boolean => { const a = left.replace(/^\.\//u, ""); const b = right.replace(/^\.\//u, ""); return a !== "" && b !== "" && (a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`)); };
+export { textRequirementFiles };
 
 /** Whether a check that only reads files reads one of these files (a built-in file check by its file, any other command by an argument that is the file's path). */
 export function readsOneOf(command: Pick<WorkflowCheck["command"], "executable" | "args">, files: readonly string[]): boolean {

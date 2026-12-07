@@ -64,6 +64,8 @@ export * from "./plan-unreadable.js";
 export * from "./check-command-text.js";
 export * from "./check-base-sha.js";
 export * from "./check-plain-label.js";
+export * from "./check-reads-code-text.js";
+export * from "./check-disputes.js";
 export * from "./plan-grounding.js";
 export * from "./workflow-dependencies-node.js";
 export * from "./display-name.js";

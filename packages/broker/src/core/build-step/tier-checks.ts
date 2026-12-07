@@ -9,7 +9,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 //     nothing that must be fixed. A failed or unanswered review is recorded for the head and never asked again for it (no shopping for a clean review); a new push gets a new review.
 // The record is written under `flowIs` (the record read), re-applied to the newer record when another writer got in first, so a yes is never lost to a race. It reads the record, never the switch: a task that
 // skipped steps owes these checks whether or not the lighter flow is still on.
-import { GROWTH_WORDS, change, hostRateLimitRetryAt, promptLocationsOf, when, type FlowQuickCheck, type FlowTierKind, type HostScope, type WorkflowFlow, type WorkflowSnapshot } from "@agentx/contracts";
+import { GROWTH_WORDS, OUTSIDE_PLAN_FILES_MAX, change, hostRateLimitRetryAt, promptLocationsOf, when, type FlowQuickCheck, type FlowTierKind, type HostScope, type WorkflowFlow, type WorkflowSnapshot } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
 import {
   DOCS_ROUTE_LINES_MAX, capReasons, higherLevel, raiseTier, tierGrowthPhrase, type TierReason, plannedPathsExceeded, planningLevelOf, recordGrowth, recordTier, recordTierReview, skippedPlanning, tierFromDiff, tierGrowthSentence, tierRank, tierReviewRecorded, type ChangeTier, type TierFile, type TierLevel,
@@ -255,7 +255,17 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
       return tierRank(recorded.tier.level) > tierRank(planned) ? recordGrowth(recorded.flow, planned, recorded.tier.level, at) : recorded.flow;
     };
     // The lighter flow's other checks (the docs total, the plan's files) are its own; a task that ran its whole plan has only its tier kept up to date for this head.
-    const tierOf = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => (lighter ? withPlanScope(withDocsTotal(withTier(current))) : withTier(current));
+    // 2.3: on every flow the finished change's unplanned code files are a note (never a block, never a raise by itself): the reviewers and the proof read it. The lighter flow also raises its tier above.
+    const withOutsideNote = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => {
+      if (current === undefined || plannedFiles === undefined) return current;
+      const names = outside.slice(0, OUTSIDE_PLAN_FILES_MAX).map((path) => path.slice(0, 200));
+      const had = current.outsidePlanFiles ?? [];
+      if (names.length === had.length && names.every((name, index) => name === had[index])) return current;
+      const { outsidePlanFiles: _old, ...rest } = current;
+      void _old;
+      return names.length === 0 ? rest : { ...rest, outsidePlanFiles: names };
+    };
+    const tierOf = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => withOutsideNote(lighter ? withPlanScope(withDocsTotal(withTier(current))) : withTier(current));
     let draft = tierOf(flow);
     where.phase = "choose_model";
     const checking = await checkingModelOf(deps, task.workspaceId);
