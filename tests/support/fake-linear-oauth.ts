@@ -38,7 +38,7 @@ export function fakeLinear(now: () => number) {
   const apiKeys = new Map<string, FakeWorkspace>();
   /** One change in an issue's history, as Linear's `IssueHistory` has it (R1 + L1 6.2b: who changed the labels or the assignee, and when). */
   interface FakeHistoryEntry { id: string; createdAt: string; actorId?: string; botId?: string; addedLabelIds?: string[]; removedLabelIds?: string[]; toAssigneeId?: string; fromAssigneeId?: string; toDelegateId?: string; fromDelegateId?: string }
-  const issues = new Map<string, { id: string; identifier: string; title: string; description: string; labels: string[]; teamId?: string; assigneeId?: string; delegateId?: string; history?: FakeHistoryEntry[] }>();
+  const issues = new Map<string, { id: string; identifier: string; title: string; description: string; labels: string[]; teamId?: string; assigneeId?: string; delegateId?: string; creatorId?: string; history?: FakeHistoryEntry[]; historyMore?: boolean }>();
   const askedReads: string[] = [];
   const comments: Array<{ workspace: string; authorization: string; id: string; issueId: string; body: string }> = [];
   /** Linear agent sessions: every `agentActivityCreate` as sent (a repeat of an activity id is refused, as Linear does), and what the next ones answer. */
@@ -126,6 +126,8 @@ export function fakeLinear(now: () => number) {
         if (found === undefined) return json({ errors: [{ message: "Entity not found: AgentSession", extensions: { code: "NOT_FOUND" } }] });
         return json({ data: { agentSession: { id: String(variables["id"]), createdAt: found.createdAt, creator: found.creatorId === undefined ? null : { id: found.creatorId }, appUser: { id: found.appUserId }, issue: { id: found.issueId } } } });
       }
+      // A further page of an issue's history: this fake has none to give (an issue marked `historyMore` cannot be read to its end).
+      if (query.includes("issue(id: $id)") && query.includes("history(first: 100")) return json({ errors: [{ message: "history page unavailable" }] });
       // R1 + L1 6.2b: the doorbell's one read: the issue by id with its team, labels, assignee and the history of who changed them (the viewer is the token's own account).
       if (query.includes("issue(id: $id)") && query.includes("history(first: 25)")) {
         const found = issues.get(`${workspace.id}:${String(variables["id"])}`);
@@ -133,9 +135,9 @@ export function fakeLinear(now: () => number) {
         const viewerId = grant?.user.id ?? "api-key-user";
         if (found === undefined) return json({ errors: [{ message: "Entity not found: Issue", extensions: { code: "NOT_FOUND" } }] });
         return json({ data: { viewer: { id: viewerId }, issue: { id: found.id, identifier: found.identifier, title: found.title, description: found.description, url: `https://linear.app/${workspace.urlKey}/issue/${found.identifier}/x`,
-          team: { id: found.teamId ?? "team-a-eng" }, project: null, parent: null, creator: { displayName: "Dana" }, assignee: found.assigneeId === undefined ? null : { id: found.assigneeId }, delegate: found.delegateId === undefined ? null : { id: found.delegateId },
+          team: { id: found.teamId ?? "team-a-eng" }, project: null, parent: null, creator: found.creatorId === undefined ? { displayName: "Dana" } : { id: found.creatorId, displayName: "Dana" }, assignee: found.assigneeId === undefined ? null : { id: found.assigneeId }, delegate: found.delegateId === undefined ? null : { id: found.delegateId },
           labels: { nodes: found.labels.map((name) => ({ id: `lbl-${name}`, name })) },
-          history: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: (found.history ?? []).map((entry) => ({ id: entry.id, createdAt: entry.createdAt, actor: entry.actorId === undefined ? null : { id: entry.actorId }, botActor: entry.botId === undefined ? null : { id: entry.botId },
+          history: { pageInfo: { hasNextPage: found.historyMore === true, endCursor: found.historyMore === true ? "cursor-1" : null }, nodes: (found.history ?? []).map((entry) => ({ id: entry.id, createdAt: entry.createdAt, actor: entry.actorId === undefined ? null : { id: entry.actorId }, botActor: entry.botId === undefined ? null : { id: entry.botId },
             addedLabelIds: entry.addedLabelIds ?? [], removedLabelIds: entry.removedLabelIds ?? [], toAssigneeId: entry.toAssigneeId ?? null, fromAssigneeId: entry.fromAssigneeId ?? null,
             toDelegate: entry.toDelegateId === undefined ? null : { id: entry.toDelegateId }, fromDelegate: entry.fromDelegateId === undefined ? null : { id: entry.fromDelegateId } })) } } } });
       }
@@ -168,7 +170,7 @@ export function fakeLinear(now: () => number) {
     /** A per-project Linear API key for `workspace` (the path PR 20's goldens compare with). */
     apiKeyFor(workspace: FakeWorkspace): string { const key = ["lin", "api", String(++counter), randomBytes(6).toString("hex")].join("_"); apiKeys.set(key, workspace); return key; },
     /** An issue in `workspace`, readable by its key (`ENG-1`) or its id. */
-    addIssue(workspace: FakeWorkspace, issue: { id: string; identifier: string; title: string; description?: string; labels?: string[]; teamId?: string; assigneeId?: string; delegateId?: string; history?: FakeHistoryEntry[] }) {
+    addIssue(workspace: FakeWorkspace, issue: { id: string; identifier: string; title: string; description?: string; labels?: string[]; teamId?: string; assigneeId?: string; delegateId?: string; creatorId?: string; history?: FakeHistoryEntry[]; historyMore?: boolean }) {
       const full = { description: "", labels: [], ...issue };
       issues.set(`${workspace.id}:${issue.identifier}`, full); issues.set(`${workspace.id}:${issue.id}`, full);
     },
@@ -209,4 +211,17 @@ export function testSealer(): LinearSealer & { opened: Array<Record<string, stri
       return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
     },
   };
+}
+
+/**
+ * A second delivery for another agent session on the same issue: the same body with the session's id and the delivery id changed.
+ * Kept here, with the shared Linear fake, so a test that needs several sessions builds them from ONE modelled body (and not one copy per test).
+ */
+export function reSession<T extends { agentSession: Record<string, unknown> }>(body: T, sessionId: string, webhookId: string): T & { webhookId: string } {
+  return { ...body, webhookId, agentSession: { ...body.agentSession, id: sessionId } };
+}
+
+/** What the Linear webhook handler passes to the intake deliverer for an agent session created in a workspace: the routing fields of the company's project and the delivery body. */
+export function linearSessionEvent(event: { companyId: string; project: string; teamId: string; organizationId: string; body: Record<string, unknown> }) {
+  return { ...event, type: "AgentSessionEvent" as const, action: "created" };
 }
