@@ -16,7 +16,7 @@ export const MAKER_REFERENCE_MODELS: readonly string[] = Object.freeze([
 /** Published list prices (USD per million tokens) of models the installed catalog does not list yet: OpenAI's pricing page, 2026-12-07 (Sol $2 in / $10 out, Astra $8 / $40); cache prices at the catalog's own ratios for the same family. */
 const NOT_IN_CATALOG: Readonly<Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>> = Object.freeze({
   "gpt-6.2-sol": Object.freeze({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }),
-  "gpt-6.2-astra": Object.freeze({ input: 8, output: 40, cacheRead: 0.8, cacheWrite: 10 }),
+  "gpt-6.2-astra": Object.freeze({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }),
 });
 
 /** A model's list price, all four rates: the installed catalog's, else the maker's published list for a model the catalog does not carry yet. */

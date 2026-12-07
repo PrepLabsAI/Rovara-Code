@@ -278,6 +278,7 @@ const READERS: Record<string, string> = {
   "core/sessions/ask-context-load.ts": "NOT the flow's reader: takes its own `artifacts` (not wired on a hosted root here; the hosted ask surface is separate)",
   "core/task-flow/quick-size-record.ts": "ON: reads the just-written plan back from the company-bound reader (only when the planner did not hand it on; digest-checked, bounded, 3s cap, read-only) for the quick-size count; a failed read writes no record",
   "core/task-flow/plan-price.ts": "ON: reads the just-written plan back from the company-bound reader (only when the planner did not hand it on; digest-checked, read-only) to size it for the plan's price; a failed read prices the plan from the request's named files",
+  "core/task-flow/step-model.ts": "ON: a step's model choice reads the build's reported changed files (stepUpFactsFor, through reportedDiffRead) for the High-risk step-up of a review step; an unreadable diff is no fact (the step stays where it was), never a reason to spend more",
   "core/task-flow/stage-machine.ts": "ON: the earlier documents a planning run is given, and the plan text for the lighter flow's small-change route (lighter flow is not wired on hosted)",
   "core/task-log/plan-summary-source.ts": "NOT the flow's reader: the hosted plan summary is built over the registry's blobs directly (core-host/plan-summary.ts)",
   "core/work-breakdown/plan-graph.ts": "ON: the approval's work breakdown digest and ordered work's reload (ordered work stays off while workflowDependenciesEnabled is unset)",

@@ -250,13 +250,20 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     return { ok: true, step: { ...found, model, route } };
   }
 
+  /** A model known to cost more than another (both priced); an unpriced one is never called dearer. */
+  const dearerThan = (a: ModelIdentifier, b: ModelIdentifier): boolean => {
+    const x = viewOfPrice(a), y = viewOfPrice(b);
+    return x !== undefined && y !== undefined && x.input + x.output > y.input + y.output;
+  };
+
   type Tries = { denied?: readonly ModelIdentifier[] | undefined; change?: TaskModelChange | undefined; facts?: (() => Promise<StepUpFacts>) | undefined };
   const noModel = (code: "NO_MODEL" | "NO_VERIFIED_CANDIDATE" | "MODEL_NOT_VERIFIED"): StepChoice => ({ ok: false, code, words: wordsFor(code) });
 
   /** The model a checking step is told it checks: the step it checks, chosen as it would run now, else the install's own model. */
-  async function checkedModel(ctx: Context, stage: StageId, reference: ModelIdentifier | undefined, depth: number, change: TaskModelChange | undefined): Promise<ModelIdentifier | undefined> {
+  async function checkedModel(ctx: Context, stage: StageId, reference: ModelIdentifier | undefined, depth: number, change: TaskModelChange | undefined, facts: Tries["facts"]): Promise<ModelIdentifier | undefined> {
     if (!CHECKING.has(stage) || reference !== undefined || depth !== 0) return reference;
-    const checked = await choose(ctx, STAGE_REFERENCE[stage as keyof typeof STAGE_REFERENCE], undefined, 1, { change });
+    // The step it checks is chosen as it would run for this task, step-up included (a checking step must never land on the model a stepped-up build ran on).
+    const checked = await choose(ctx, STAGE_REFERENCE[stage as keyof typeof STAGE_REFERENCE], undefined, 1, { change, facts });
     return checked.ok ? checked.step.model : ctx.install;
   }
 
@@ -311,9 +318,12 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     }
     // Nothing set for this step and the install has no model at all (no key): there is no model to choose.
     if (ctx.install === undefined && effective?.model === undefined) return noModel("NO_MODEL");
-    const referenceModel = await checkedModel(ctx, stage, reference, depth, tries.change);
-    // One step moves to the company's Strong model on evidence (never for a task a person changed by hand, never for a locked step, never because of money).
-    if (change === undefined && setting?.locked !== true && setup?.slots !== undefined && setup.stepUp && (effective?.model === undefined || !same(effective.model, setup.slots.strong))) {
+    const referenceModel = await checkedModel(ctx, stage, reference, depth, tries.change, tries.facts);
+    // One step moves to the company's Strong model on evidence (never for a job a person changed for this task by hand (that job only; the task's other jobs can still move), never for a locked step, never because of money).
+    // In Customize a step moves only when it is unpinned or pinned to the Fast slot's model: a model a person chose for the step is never replaced, and one dearer than Strong is never moved down. A checking step never moves onto the model of the step it checks.
+    if (change === undefined && setting?.locked !== true && setup?.slots !== undefined && setup.stepUp && (effective?.model === undefined || !same(effective.model, setup.slots.strong))
+      && (setup.pattern !== "customize" || effective?.model === undefined || (same(effective.model, setup.slots.fast) && !dearerThan(effective.model, setup.slots.strong)))
+      && !(checking && referenceModel !== undefined && same(referenceModel, setup.slots.strong))) {
       const trigger = stepUpFor(stage, await factsOf(tries));
       if (trigger !== undefined) {
         const moved = await resolvedStep(ctx, { stage, setting: { model: setup.slots.strong, locked: false }, referenceModel, denied, change: undefined, via: { kind: "step_up", setup, trigger } });
@@ -611,7 +621,10 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     async choose(input) {
       let ctx: Context;
       try { ctx = await context(false, input.change?.model); } catch { return { ok: false, code: "MODEL_STALE", words: wordsFor("MODEL_STALE") }; }
-      return choose(ctx, input.stage, input.reference, 0, { denied: input.denied, change: input.change, facts: input.stepUpFacts });
+      // The facts are read once for this choice, though the step it checks is chosen with them too.
+      const read = input.stepUpFacts;
+      let held: Promise<StepUpFacts> | undefined;
+      return choose(ctx, input.stage, input.reference, 0, { denied: input.denied, change: input.change, facts: read === undefined ? undefined : () => (held ??= read()) });
     },
     state,
     apply,

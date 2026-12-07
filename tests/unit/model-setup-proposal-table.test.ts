@@ -12,18 +12,20 @@ const model = (name: string, call: number, extra: Partial<SlotCandidate> = {}): 
 const rank = (list: SlotCandidate[], connectedRank: number): SlotCandidate[] => list.map((entry) => ({ ...entry, connectedRank }));
 
 const ANTHROPIC = [model("claude-fable-5-2", 0.128), model("claude-opus-5-5", 0.068), model("claude-sonnet-5-5", 0.034), model("claude-haiku-5-5", 0.0019)];
-const OPENAI = [model("gpt-6.2-astra", 0.128), model("gpt-6.2-sol", 0.032), model("gpt-6.1-terra", 0.016), model("gpt-6-luna", 0.0018)];
+const OPENAI = [model("gpt-6.2-astra", 0.136), model("gpt-6.2-sol", 0.032), model("gpt-6.1-terra", 0.016), model("gpt-6-luna", 0.0018)];
 /** Bedrock `us.` profiles cost about 10% more than the maker's own key (doc 3.1). */
 const bedrock = (name: string, call: number): SlotCandidate => model(`us.anthropic.${name}-v1:0`, call * 1.1);
 const BEDROCK_CLAUDE = [bedrock("claude-fable-5-2", 0.128), bedrock("claude-opus-5-5", 0.068), bedrock("claude-sonnet-5-5", 0.034), bedrock("claude-haiku-5-5", 0.0019)];
 const GOOGLE = [model("gemini-4-carbon", 0.064), model("gemini-4-neon", 0.048), model("gemini-4-hydrogen", 0.024)];
-const BEDROCK_OPENAI = [["gpt-6.2-astra", 0.128], ["gpt-6.2-sol", 0.032], ["gpt-6.1-terra", 0.016], ["gpt-6-luna", 0.0018]].map(([name, call]) => model(`us.openai.${name as string}-v1:0`, (call as number) * 1.1));
+const BEDROCK_OPENAI = [["gpt-6.2-astra", 0.136], ["gpt-6.2-sol", 0.032], ["gpt-6.1-terra", 0.016], ["gpt-6-luna", 0.0018]].map(([name, call]) => model(`us.openai.${name as string}-v1:0`, (call as number) * 1.1));
 const ergo = (extra: Partial<SlotCandidate> = {}): SlotCandidate => model("us.amazon.ergo-1-0-v1:0", 0.015, { open: true, probe: "ok", structured: "tool", ...extra });
 
 const id = (m: { modelId: string } | undefined): string | undefined => m?.modelId;
-interface Row { name: string; list: SlotCandidate[]; strong: string; fast: string; stepUp?: string; cheaper?: string; differentMakers?: boolean; sameMaker?: [string, string]; oneModel?: boolean; onlyKind?: boolean; newHere?: string[] }
+interface Row { name: string; list: SlotCandidate[]; reference?: SlotCandidate[]; strong: string; fast: string; stepUp?: string; cheaper?: string; differentMakers?: boolean; sameMaker?: [string, string]; oneModel?: boolean; onlyKind?: boolean; newHere?: string[] }
 
 const TABLE: Row[] = [
+  { name: "3.2 an Anthropic key that reaches only Fable + Haiku (full list measured): Strong Fable, Fast Haiku. Haiku is in the Fast band (at or under 50% of Opus), so it is never the default Strong; the nearest model above stands in", list: [ANTHROPIC[0]!, ANTHROPIC[3]!], reference: ANTHROPIC, strong: "claude-fable-5-2", fast: "claude-haiku-5-5" },
+  { name: "3.2 an OpenAI key that reaches only Astra + Luna (full list measured): Astra + Luna, the same shape", list: [OPENAI[0]!, OPENAI[3]!], reference: OPENAI, strong: "gpt-6.2-astra", fast: "gpt-6-luna" },
   { name: "2.4 / 3.2 only an Anthropic key: Opus + Sonnet, Fable is the step-up swap, Haiku the cheaper swap", list: ANTHROPIC, strong: "claude-opus-5-5", fast: "claude-sonnet-5-5", stepUp: "claude-fable-5-2", cheaper: "claude-haiku-5-5", differentMakers: false },
   { name: "2.4 / 3.2 only an OpenAI key: Sol + Terra, Astra the step-up swap, Luna the cheaper swap", list: OPENAI, strong: "gpt-6.2-sol", fast: "gpt-6.1-terra", stepUp: "gpt-6.2-astra", cheaper: "gpt-6-luna", differentMakers: false },
   { name: "3.2 OpenAI + Anthropic: Fast is the cheapest Fast (Terra), Strong is the other maker's (Opus); the same-maker pair (Sol + Terra) is one click away", list: [...rank(ANTHROPIC, 0), ...rank(OPENAI, 1)], strong: "claude-opus-5-5", fast: "gpt-6.1-terra", differentMakers: true, sameMaker: ["gpt-6.2-sol", "gpt-6.1-terra"], stepUp: "claude-fable-5-2", cheaper: "claude-haiku-5-5" },
@@ -58,7 +60,7 @@ describe("MODEL-COMBOS-1207: the proposal rule on the doc's scenarios", () => {
 
   for (const row of TABLE) {
     it(row.name, () => {
-      const forward = proposeSlots(row.list, { nowMs: NOW });
+      const forward = proposeSlots(row.list, { nowMs: NOW, ...(row.reference === undefined ? {} : { reference: row.reference }) });
       expect(forward, row.name).toBeDefined();
       expect({ strong: id(forward!.slots.strong), fast: id(forward!.slots.fast) }).toEqual({ strong: row.strong, fast: row.fast });
       if (row.stepUp !== undefined) expect(id(forward!.stepUp), "step up").toBe(row.stepUp);
@@ -69,7 +71,7 @@ describe("MODEL-COMBOS-1207: the proposal rule on the doc's scenarios", () => {
       expect(forward!.newHere.map((entry) => entry.modelId), "new here").toEqual(row.newHere ?? []);
       if (row.sameMaker !== undefined) expect([id(forward!.sameMaker?.strong), id(forward!.sameMaker?.fast)]).toEqual(row.sameMaker);
       // The answer reads the list and nothing else: the same list reversed gives the same two models.
-      const backward = proposeSlots([...row.list].reverse(), { nowMs: NOW });
+      const backward = proposeSlots([...row.list].reverse(), { nowMs: NOW, ...(row.reference === undefined ? {} : { reference: row.reference }) });
       expect({ strong: id(backward!.slots.strong), fast: id(backward!.slots.fast) }).toEqual({ strong: row.strong, fast: row.fast });
     });
   }

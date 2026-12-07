@@ -9,7 +9,7 @@ import { modelSelectionPolicyKey } from "../../packages/broker/src/core/model-se
 // each operation to that company's EC2 machines, and the worker (which checks each token as the real one does, and lists the real worker's features) is given each job once.
 // Also: the router keeps today's dispatch path exactly as it was (the legacy template installs no router; a core record never reaches today's code), and the dispatcher's own core
 // refuses in fixed words what it does not have.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { change, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type OrgId, type ProjectDefinition, type QueueService } from "@agentx/contracts";
 import { RepositoryGrantService } from "../../packages/broker/src/repository-access.js";
@@ -34,6 +34,7 @@ import { LambdaBatchQueue, coreDispatchMessage, createCoreDispatchHost, type Cor
 import {
   dispatcherFlowDeps, DISPATCHER_CORE_NOT_CONFIGURED, DISPATCHER_FLOW_DECLARATIONS, DISPATCHER_FLOW_NOT_DECLARED, NO_CODE_HOST_HERE, NO_PEOPLE_HERE, createDispatcherCoreHost, dispatcherStopInstance, evalGatewayOf, hostedDispatcherFlow, refusingCodeHost, refusingTaskAccess, repositoryGrantKeyOf, withCoreDispatch,
 } from "../../packages/broker/src/aws/worker-machines/dispatcher-core.js";
+import { stepUpFactsFor } from "../../packages/broker/src/core/task-flow/step-model.js";
 import { COMPANY_A, COMPANY_B, createSessionMachinesWorld } from "../support/session-machines-world.js";
 import { CoreRegistryError } from "../../packages/broker/src/core-host/registry.js";
 import { createCoreHostApp, DispatchOnlyMergeTrackingError, DISPATCH_ONLY_MERGE_TRACKING_REFUSED } from "../../packages/broker/src/core-host/app.js";
@@ -439,6 +440,26 @@ describe("the core on the dispatcher", () => {
     const refusals = logs.filter((entry) => entry["event"] === "dispatch.artifact_read_refused");
     expect(refusals.map((entry) => entry["reason"])).toEqual(["workspace_not_company", "workspace_not_company", "key_not_task_document"]);
     expect(JSON.stringify(refusals)).not.toContain("ws-b-art");
+  });
+
+  it("C-SETUP: the dispatcher's flow deps read the reported diff, so a High risk change steps a review up there (the step-up facts read deps.artifacts)", async () => {
+    const owed = new Set<string>(["admission", "metering", "identity", "approvers", "audit-sink", "model-keys"]);
+    const made = inputs(env({}));
+    const built = createDispatcherCoreHost({ ...made.inputs, extraModules: createFakeWorld().modules.filter((module) => owed.has(module.point)), flow: { standingInstructions: null, modelAccess: null, learned: null } });
+    const runtime = await built.app.runtimeFor(COMPANY_A);
+    const blobs = (await built.app.registry()).require("object-storage");
+    const workspaceId = "ws-a-risk", operationId = "op-risk";
+    const diff = ["## web", "### status", " M infra/iam/role.tf", "### diff", "diff --git a/infra/iam/role.tf b/infra/iam/role.tf", "--- a/infra/iam/role.tf", "+++ b/infra/iam/role.tf", "@@ -1 +1 @@", "-a", "+b", ""].join("\n");
+    const bytes = new TextEncoder().encode(diff);
+    const objectKey = `workspaces/${workspaceId}/operations/${operationId}/workspace.diff`;
+    await blobs.put(objectKey, bytes, { contentType: "text/plain", metadata: {}, retention: "plan" });
+    const store = runtime.flow.deps.store;
+    await store.put({ item: { ...workspaceKey(COMPANY_A, workspaceId), entityType: "WORKSPACE", id: workspaceId, companyId: COMPANY_A, orgId: COMPANY_A, ownerKey: "owner-a-risk", projectName: "payments" } });
+    await store.put({ item: { ...workspaceKey(COMPANY_A, workspaceId), sk: `OPERATION#${operationId}`, entityType: "OPERATION", companyId: COMPANY_A, eventSequence: 0, id: operationId, workspaceId, status: "SUCCEEDED", createdAt: "2026-12-07T10:00:00.000Z", dispatch: { kind: "task", payload: {} }, workflowMode: "IMPLEMENT" } });
+    await store.put({ item: { ...workspaceKey(COMPANY_A, workspaceId), sk: `ARTIFACT#${operationId}#workspace.diff`, entityType: "ARTIFACT", objectKey, sha256: createHash("sha256").update(bytes).digest("hex") } });
+    const operation = { id: "op-review", workspaceId, workflowMode: "REVIEW", dispatch: { kind: "task", payload: {} } } as never;
+    expect(await stepUpFactsFor(runtime.flow.deps, operation, "code_review", undefined)()).toMatchObject({ highRisk: true });
+    expect(await stepUpFactsFor(runtime.flow.deps, operation, "build", undefined)()).toMatchObject({ highRisk: false });
   });
 
   it("L4-EVW: each company's runtime on the dispatcher carries the gateway's checked https origin for the eval request, only where the model gateway is configured", async () => {

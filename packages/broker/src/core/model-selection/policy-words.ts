@@ -153,7 +153,7 @@ function setupChanges(input: DescribeInput): ModelPolicyChange[] {
     if (onStrong.length > 0) effects.push(`${SLOT_WORDS.strong}: ${onStrong.join(", ")}.`);
     if (onFast.length > 0) effects.push(`${SLOT_WORDS.fast}: ${onFast.join(", ")}.`);
     if (pattern === "lowest_cost") effects.push("The security review moves to the Strong model for a change that is High risk.");
-    effects.push("The model set for a single step in the table is not used while a pattern is chosen; choose Customize to use it again.");
+    effects.push("The settings of a single step in the table (its model, its \"different model from\" rule, its fallback model and its thinking level) are not used while a pattern is chosen; choose Customize to use them again.");
   }
   if (now !== undefined && now.slots !== undefined && now.stepUp) effects.push("Rovara moves one step to the Strong model when the checks still fail after a fix, an answer cannot be written in its format, or the change is High risk. Each switch is said on the task.");
   if (now !== undefined && now.slots !== undefined && !now.stepUp) effects.push("Rovara will not move any step to the Strong model by itself.");
