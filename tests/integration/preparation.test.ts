@@ -570,7 +570,7 @@ describe("best effort preparation (W-PREP)", () => {
     });
     expect(manifest.complete).toBe(true);
     expect(ran, "the next setup step and the readiness commands are not run").toEqual(["install"]);
-    expect(manifest.setupOutcome).toEqual({ setup: "failed", readinessSkipped: true, failed: [expect.objectContaining({ stage: "setup", index: 0, reason: "exited", exitCode: 1 })] });
+    expect(manifest.setupOutcome).toEqual({ setup: "failed", readinessSkipped: true, lockfileRule: true, failed: [expect.objectContaining({ stage: "setup", index: 0, reason: "exited", exitCode: 1 })] });
     expect(manifest.failure).toBeUndefined();
     expect(manifest.readinessResults).toEqual([]);
     expect(manifest.readinessCommandKeys ?? []).toEqual([]);
@@ -660,7 +660,7 @@ describe("best effort preparation (W-PREP)", () => {
     const { project: definition, root, source } = await project("be-ok", { setup: setup("be-ok", "install"), readiness: [{ cwd: "repo/be-ok", executable: "unit", args: [], timeoutSeconds: 30 }] });
     const manifest = await prepareWorkspace({ rootPath: root, project: definition, materializer: clone(source.directory), bestEffort: {}, commandRunner: async () => ok });
     expect(manifest.complete).toBe(true);
-    expect(manifest.setupOutcome).toEqual({ setup: "ok" });
+    expect(manifest.setupOutcome).toEqual({ setup: "ok", lockfileRule: true });
   });
 
   it("strict (no mode): the same project still throws and writes complete:false, with no setupOutcome (the setup check stays strict)", async () => {

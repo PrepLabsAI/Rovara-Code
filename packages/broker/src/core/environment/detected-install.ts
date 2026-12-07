@@ -129,6 +129,22 @@ export const DETECTED_INSTALL_WORDS = {
 
 type InstallLine = ScanRepo["install"][number];
 
+/** The plain npm install line (alone, or in a repository folder) that writes a `package-lock.json` when there is none. Only npm: the scan reads a pnpm or yarn repository from its own lockfile, so it never plain-installs one. */
+const NO_LOCKFILE_LINE = /^(?:cd [^\s&;|<>$`'"\\]+ && )?npm install$/u;
+const LOCKFILE_SOURCE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/u;
+
+/**
+ * The line a task with no saved setup runs for one detected install line. A repository with no lockfile has its `npm install` read from `package.json` alone (the scan reads a lockfile's own line, `npm ci`, when there is one): that
+ * line would CREATE `package-lock.json` in the checkout, a file the repository never had, so it runs with the option that does not write it. A line from a lockfile (a frozen install), or one that came from CI, is untouched, and
+ * so is every line of a repository where the scan found a lockfile in any folder (an npm workspace's member is installed against the root's lockfile; the option would ignore it).
+ */
+export function detectedInstallLineOf(line: InstallLine, all: readonly InstallLine[] = [line]): string {
+  const source = line.source as { kind?: unknown; detector?: unknown; file?: unknown } | undefined;
+  const fromManifest = source?.kind === "scan" && source.detector === "node" && typeof source.file === "string" && /(?:^|\/)package\.json$/u.test(source.file);
+  const lockfileSeen = all.some((other) => { const file = (other.source as { file?: unknown } | undefined)?.file; return typeof file === "string" && LOCKFILE_SOURCE.test(file); });
+  return NO_LOCKFILE_LINE.test(line.text) && fromManifest && !lockfileSeen ? `${line.text} --no-package-lock` : line.text;
+}
+
 /** The files the install lines came from (the lockfile or manifest each was read from), each once. */
 const sourceFilesOf = (install: readonly InstallLine[]): string[] => [...new Set(install.flatMap((line) => { const file = (line.source as { file?: unknown } | undefined)?.file; return typeof file === "string" && file !== "" ? [file] : []; }))];
 
@@ -280,7 +296,7 @@ export async function withDetectedInstall(deps: DetectedInstallDeps, project: st
     try {
       const handle = handleOfRepository(deps, repository)!;
       const found = await installScanOf({ store: deps.store, orgId: deps.companyId, project, now: () => (deps.now?.() ?? new Date()).getTime(), log: deps.log }, handle);
-      const plan = installPlanOf(found.scan.install.map((line) => line.text), paths.get(repository.name) ?? `repo/${repository.name}`, found.guard);
+      const plan = installPlanOf(found.scan.install.map((line) => detectedInstallLineOf(line, found.scan.install)), paths.get(repository.name) ?? `repo/${repository.name}`, found.guard);
       added.push(...plan.steps);
       detected.push(rowOf(repository.name, plan.run, found.why, found.scan));
     } catch {
