@@ -7,7 +7,7 @@ import {
   type Approvers, type AuditEvent, type ModelProviderAdapter, type AuditSink, type InvocationModelRoute, type ModelIdentifier, type OrgId, type Principal,
 } from "@agentx/contracts";
 import { createModelPrices, type CatalogPrices } from "../../packages/broker/src/core/cost/price-table.js";
-import { TASK_CHANGE_MAKER_NOT_ALLOWED, createModelSelection, type ModelSelectionSeams } from "../../packages/broker/src/core/model-selection/service.js";
+import { TASK_CHANGE_MAKER_NOT_ALLOWED, TASK_CHANGE_NOT_OFFERED, createModelSelection, type ModelSelectionSeams } from "../../packages/broker/src/core/model-selection/service.js";
 import { MODEL_USABILITY_KEY, createUsableModels, withoutUnusable } from "../../packages/broker/src/core/model-selection/usable-models.js";
 import { learnModelNotEnabled, modelsNotEnabled } from "../../packages/broker/src/core/model-selection/learn-not-enabled.js";
 import { migrateRecord } from "../../packages/broker/src/core/model-selection/migration.js";
@@ -613,7 +613,7 @@ describe("who decided a step's model: a company pin, and a person's change for o
     const checks = await w.selection.choose({ stage: "code_review", change: change("build", OPUS) });
     expect(checks.ok && checks.step).toMatchObject({ model: SONNET, sameModelAsChecked: false });
     // A model the install cannot serve (not offered) is not run.
-    expect(await w.selection.choose({ stage: "build", change: change("build", m("fakeco", "not-offered-1")) })).toMatchObject({ ok: false, code: "MODEL_NOT_VERIFIED" });
+    expect(await w.selection.choose({ stage: "build", change: change("build", m("fakeco", "not-offered-1")) })).toMatchObject({ ok: false, code: "model_not_offered", words: TASK_CHANGE_NOT_OFFERED });
     await w.usable.markUnusable(GEMINI);
     // What the account recently refused does not override what a person chose, as for a pin: the change still runs there (the step's own refused tries are left out by `denied`).
     const refused = await w.selection.choose({ stage: "build", change: change("build", GEMINI) });
@@ -636,7 +636,7 @@ describe("who decided a step's model: a company pin, and a person's change for o
     const w = world();
     expect(await w.selection.save(owner, draft(0, { code_review: { model: ref(OPUS) } }, { ...RULES, makersAllowed: ["anthropic"] }), { fresh: true })).toMatchObject({ ok: true });
     expect(await w.selection.choose({ stage: "code_review", change: change("code_review", HAIKU) })).toMatchObject({ ok: true, step: { model: HAIKU, pick: { rule: "CHANGED_FOR_TASK" } } });
-    expect(await w.selection.choose({ stage: "code_review", change: change("code_review", GPT) })).toEqual({ ok: false, code: "MODEL_NOT_VERIFIED", words: TASK_CHANGE_MAKER_NOT_ALLOWED });
+    expect(await w.selection.choose({ stage: "code_review", change: change("code_review", GPT) })).toEqual({ ok: false, code: "maker_not_allowed", words: TASK_CHANGE_MAKER_NOT_ALLOWED });
     expect(await w.selection.choose({ stage: "build", change: change("build", GEMINI) })).toMatchObject({ ok: false, words: TASK_CHANGE_MAKER_NOT_ALLOWED });
   });
 });

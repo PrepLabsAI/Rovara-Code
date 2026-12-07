@@ -7,11 +7,12 @@ import { MODEL_CHANGE_NOT_YOURS, setTaskModelChange } from "../../packages/broke
 import { picksOfTask } from "../../packages/broker/src/core/task-flow/model-picks.js";
 import { developerCharge, operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
-import { TASK_CHANGE_MAKER_NOT_ALLOWED } from "../../packages/broker/src/core/model-selection/service.js";
+import { TASK_CHANGE_MAKER_NOT_ALLOWED, TASK_CHANGE_NOT_OFFERED } from "../../packages/broker/src/core/model-selection/service.js";
 import { createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
-import { STORED_MODEL_CHOICE_UNAVAILABLE, dispatcherStoredAgentModelChoice, storedAgentModelChoice } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
+import { STORED_TASK_CHANGE_UNCHECKED, dispatcherStoredAgentModelChoice, storedAgentModelChoice } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
 import { policyWrite, readModelSelectionPolicy } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { PERSON_UNNAMED, personNameFor, usePersonNames } from "../../packages/broker/src/core/model-selection/person-names.js";
+import { nextCallReaderOver } from "../../packages/broker/src/core-host/next-call-bound.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
 import { createFakeOfferedModels } from "../support/offered-models-fake.js";
@@ -116,21 +117,31 @@ describe("a per-task change on the hosted (gateway) path never goes past the com
       for (const job of Object.keys(STAGE_OF) as Array<keyof typeof STAGE_OF>) {
         const refused = await choose({ stage: STAGE_OF[job], change: change(job, GLM) });
         expect(refused, job).toMatchObject({ ok: false });
-        if (choose === w.choice.stepModels.choose) expect(refused, job).toMatchObject({ words: TASK_CHANGE_MAKER_NOT_ALLOWED });
+        expect(refused, job).toEqual({ ok: false, code: "maker_not_allowed", words: TASK_CHANGE_MAKER_NOT_ALLOWED });
         const allowed = await choose({ stage: STAGE_OF[job], change: change(job, OPUS) });
         expect(allowed, job).toMatchObject({ ok: true, step: { model: { modelId: "claude-opus-5-5" }, pick: { rule: "CHANGED_FOR_TASK", who: { by: "Sam" } } } });
       }
     }
   });
 
-  it("FINDING (today's behaviour): the dispatcher says the stored choice 'could not be read just now' for a maker refusal, and drops the person's change once the broker's validation is over 60 seconds old", async () => {
+  it("the dispatcher says the maker words for a maker refusal, and never drops the person's change once the broker's validation is over 60 seconds old: the step stops with plain words and runs on no other model", async () => {
     const w = await world();
-    expect(await w.dispatcher.choose({ stage: "build", change: change("build", GLM) })).toEqual({ ok: false, code: "MODEL_STALE", words: STORED_MODEL_CHOICE_UNAVAILABLE });
+    expect(await w.dispatcher.choose({ stage: "build", change: change("build", GLM) })).toEqual({ ok: false, code: "maker_not_allowed", words: TASK_CHANGE_MAKER_NOT_ALLOWED });
     const later = dispatcherStoredAgentModelChoice({ store: w.store, companyId: ORG, now: () => w.clock + 61_000, defaultRoute: async () => ({ alias: "claude-sonnet-5-5", api: "anthropic-messages", catalog: "claude-sonnet-5-5" }), log: () => undefined });
     for (const model of [OPUS, GLM]) {
-      const ran = await later.choose({ stage: "build", change: change("build", model) });
-      expect(ran).toMatchObject({ ok: true, step: { model: { modelId: "claude-sonnet-5-5" }, reason: "INSTALL_MODEL" } });
-      expect(ran.ok && ran.step.pick).toBeUndefined();
+      expect(await later.choose({ stage: "build", change: change("build", model) })).toEqual({ ok: false, code: "MODEL_STALE", words: STORED_TASK_CHANGE_UNCHECKED });
+    }
+    // A change for another job does not stop this step; a step with no change still runs on the install default after the 60 seconds, as it did.
+    expect(await later.choose({ stage: "build", change: change("code_review", OPUS) })).toMatchObject({ ok: true, step: { model: { modelId: "claude-sonnet-5-5" }, reason: "INSTALL_MODEL" } });
+    expect(await later.choose({ stage: "build" })).toMatchObject({ ok: true, step: { model: { modelId: "claude-sonnet-5-5" }, reason: "INSTALL_MODEL" } });
+  });
+
+  it("a model the company's sources do not offer is said so in plain words, on the broker and on the dispatcher, on every job", async () => {
+    const w = await world({ ...DEFAULT_MODEL_RULES });
+    for (const choose of [w.choice.stepModels.choose, w.dispatcher.choose]) {
+      for (const job of Object.keys(STAGE_OF) as Array<keyof typeof STAGE_OF>) {
+        expect(await choose({ stage: STAGE_OF[job], change: change(job, { provider: "anthropic", modelId: "claude-not-offered-9" }) }), job).toEqual({ ok: false, code: "model_not_offered", words: TASK_CHANGE_NOT_OFFERED });
+      }
     }
   });
 
@@ -213,5 +224,72 @@ describe("the name a company shows for a person", () => {
     expect(long).not.toMatch(/\n/u);
     expect(long.length).toBeLessThanOrEqual(80);
     expect(long.startsWith("Line one line two x")).toBe(true);
+  });
+});
+
+describe("a change is refused when it is made, and its audit row says what it really replaced", () => {
+  const owner = { principal: person("task-owner", "Tara Owner"), companyRole: "member" } as never;
+
+  it("a model of a maker the company does not allow, or one the company's sources do not offer, is refused at the time of the change: nothing is written or audited", async () => {
+    const h = await seeded();
+    for (const [code, words] of [["maker_not_allowed", TASK_CHANGE_MAKER_NOT_ALLOWED], ["model_not_offered", TASK_CHANGE_NOT_OFFERED]] as const) {
+      h.deps.stepModels = { choose: async (request) => (request.change?.model.modelId === "claude-opus-5-5" ? { ok: false, code, words } : { ok: false, code: "MODEL_STALE", words: "could not be checked" }) };
+      const audited = h.audit.length;
+      await expect(setTaskModelChange(h.deps, owner, taskId, body)).rejects.toThrow(words);
+      expect((await readTask(h.deps, taskId))!.modelChange).toBeUndefined();
+      expect(h.audit.length).toBe(audited);
+    }
+    // A step that could not be checked just now (any other refusal) is not a refusal of the change; the step says so when it runs.
+    expect((await setTaskModelChange(h.deps, owner, taskId, { ...body, model: { provider: "anthropic", modelId: "claude-haiku-5-5" } })).modelChange).toMatchObject({ job: "security_review" });
+  });
+
+  it("the check is made for the job the change names, with the change", async () => {
+    const h = await seeded();
+    const asked: unknown[] = [];
+    h.deps.stepModels = { choose: async (request) => { asked.push([request.stage, request.change?.model.modelId]); return { ok: false, code: "MODEL_STALE", words: "x" }; } };
+    await setTaskModelChange(h.deps, owner, taskId, { ...body, job: "plan" });
+    await setTaskModelChange(h.deps, owner, taskId, { ...body, job: "code_review" });
+    expect(asked).toEqual([["plan", "claude-opus-5-5"], ["code_review", "claude-opus-5-5"]]);
+  });
+
+  it("two changes at the same moment: each audit row says what its change replaced, and the second never says 'company settings' for a task the first had already changed", async () => {
+    const h = await seeded();
+    const other = { principal: person("an-admin", "Ada Admin"), companyRole: "admin" } as never;
+    await Promise.all([
+      setTaskModelChange(h.deps, owner, taskId, body),
+      setTaskModelChange(h.deps, other, taskId, { ...body, job: "build", model: { provider: "anthropic", modelId: "claude-haiku-5-5" } }),
+    ]);
+    const froms = h.audit.filter((entry) => entry.action === "task.model_changed").map((entry) => (entry.details as { from: string }).from);
+    const last = (await readTask(h.deps, taskId))!.modelChange!;
+    // The change that landed second was written against what the first had left (the audit sink here records what is staged, so the first try of the second change shows as well).
+    const first = last.job === "build" ? "security_review: anthropic/claude-opus-5-5" : "build: anthropic/claude-haiku-5-5";
+    expect(froms.at(-1)).toBe(first);
+    expect(froms).toContain("company settings");
+  });
+});
+
+describe("the next call is counted on the model a person's change names", () => {
+  const ORG = "org_probe19362000000000" as OrgId;
+  const OPUS = agentModelIdentity("claude-opus-5-5");
+  const change = (job: "build", model: { provider: string; modelId: string }) => ({ mode: "one_job" as const, job, model, by: "Sam", at: "2026-12-07T11:00:00.000Z" });
+  const quote = (scale: number) => ({ model: { provider: "bedrock", modelId: "served" }, source: { kind: "company_key" as const, id: "k", name: "Company AI", provider: "bedrock", connectionRevision: "1" },
+    ref: { authority: "gateway" as const, version: "1", hash: "a".repeat(64), fetchedAt: "2026-12-07T11:59:00.000Z" }, expiresAt: "2026-12-07T12:05:00.000Z",
+    rates: { input: 3_000_000 * scale, output: 15_000_000 * scale, cacheRead: 300_000 * scale, cacheWrite: 3_750_000 * scale } });
+
+  it("a dearer model for one job raises the bound before the call, and the bound without a change is not touched by one that was asked for", async () => {
+    const store = new MemoryDocumentStore();
+    const reader = createFakeOfferedModels();
+    reader.set(ORG, ["claude-sonnet-5-5", "claude-opus-5-5"]);
+    const clock = Date.parse("2026-12-07T12:00:00.000Z");
+    const choice = createAgentModelChoice({ store, companyId: ORG, audit: { stage: () => [], async record() {} }, approvers: createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId: ORG }), now: () => new Date(clock) }), reader, defaultModel: async () => "claude-sonnet-5-5", now: () => clock });
+    await store.transact(policyWrite({ orgId: ORG, seenRevision: 0, rules: DEFAULT_MODEL_RULES, pins: {}, by: "person-priya", at: "2026-12-06T00:00:00.000Z" }));
+    await choice.stepModels.choose({ stage: "build" });
+    const rateQuote = async (_company: string, alias: string) => quote(alias === "claude-opus-5-5" ? 5 : 1);
+    const bound = nextCallReaderOver({ store, now: () => new Date(clock), rateQuote, defaultRoute: async () => ({ alias: "claude-sonnet-5-5", api: "anthropic-messages", catalog: "claude-sonnet-5-5" }) })!;
+    const plain = (await bound(ORG, "web"))!;
+    const dearer = (await bound(ORG, "web", change("build", OPUS)))!;
+    expect(plain).toBe(210_000);
+    expect(dearer).toBeGreaterThan(plain * 4);
+    expect(await bound(ORG, "web")).toBe(plain);
   });
 });

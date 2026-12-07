@@ -1,4 +1,4 @@
-import { TASK_CEILING_BOOTSTRAP_USD, agentModelName, type MutationCheckSetting } from "@agentx/contracts";
+import { TASK_CEILING_BOOTSTRAP_USD, agentModelName, type MutationCheckSetting, type TaskModelChange } from "@agentx/contracts";
 import { mutationQuoteExtra } from "../core/cost/mutation-quote.js";
 import type { PreviewRateReader } from "./start-estimates-rate-read.js";
 import { createHash } from "node:crypto";
@@ -12,7 +12,7 @@ import type { HostedAdmissionSettings, ProjectTaskCap } from "./hosted-modules.j
 const av = <T>(value: T) => ({ state: "available" as const, value });
 const un = { state: "unavailable", reason: "not_measured" } as const;
 const unreadable = { state: "unavailable", reason: "unreadable" } as const;
-export async function hostedPreviewContext(input: { store: DocumentStore; companyId: OrgId; project: string; now: () => Date; rateQuote?: PreviewRateReader | undefined; workflowVersion?: string; settings?: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined; defaultRoute: () => Promise<InvocationModelRoute | undefined>; /** The project's "test the tests" setting (the code settings' record): Auto or Always puts its extra builder turn into the quotes' "up to". A setting that cannot be read counts as Auto, the default. */ mutationCheck?: ((project: string) => Promise<MutationCheckSetting | undefined>) | undefined }): Promise<PreviewContext> {
+export async function hostedPreviewContext(input: { store: DocumentStore; companyId: OrgId; project: string; now: () => Date; rateQuote?: PreviewRateReader | undefined; workflowVersion?: string; settings?: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined; defaultRoute: () => Promise<InvocationModelRoute | undefined>; /** A person's change of the models for the task this reads for (the next call is priced on the model the change names). */ modelChange?: TaskModelChange | undefined; /** The project's "test the tests" setting (the code settings' record): Auto or Always puts its extra builder turn into the quotes' "up to". A setting that cannot be read counts as Auto, the default. */ mutationCheck?: ((project: string) => Promise<MutationCheckSetting | undefined>) | undefined }): Promise<PreviewContext> {
  const { store, companyId, project, settings } = input;
  const stages: PreviewContext["stages"] = {};
  let policy: unknown = "unreadable";
@@ -21,7 +21,7 @@ export async function hostedPreviewContext(input: { store: DocumentStore; compan
  for (const stage of ["understand", "plan", "plan_check", "build", "code_review", "security_review", "pull_request"] as const) {
   let model: PreviewContext["stages"][string]["model"] = unreadable;
   try {
-   const selected = await chooser.choose({ stage });
+   const selected = await chooser.choose({ stage, ...(input.modelChange === undefined ? {} : { change: input.modelChange }) });
    if (selected.ok) model = av(selected.step.model);
   } catch { /* No model is invented after a failed read. */ }
   stages[stage] = { model, source: un, price: { state: "unavailable", reason: "missing_price" } };
