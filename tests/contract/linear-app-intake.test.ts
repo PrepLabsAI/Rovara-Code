@@ -14,7 +14,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { CodeIntentRequest, OrgId } from "@agentx/contracts";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
-import { fakeLinear, LINEAR_APP, LINEAR_REDIRECT, LINEAR_WEBHOOK_SECRET, testSealer, WORKSPACE_A, type FakeLinearHistoryEntry, type FakeWorkspace } from "../support/fake-linear-oauth.js";
+import { fakeLinear, linearSessionEvent, reSession, LINEAR_APP, LINEAR_REDIRECT, LINEAR_WEBHOOK_SECRET, testSealer, WORKSPACE_A, type FakeLinearHistoryEntry, type FakeWorkspace } from "../support/fake-linear-oauth.js";
 import { RecordingStore } from "../support/intake-world.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { LinearConnections, linearConnectionKey, linearTeamKey, linearWorkspaceKey, type LinearAppSettings } from "../../packages/broker/src/aws/linear-connections.js";
@@ -696,7 +696,7 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
   });
 
   // A delegation as Linear holds it for an app user. NOT CAPTURED from a live workspace (the H-HARNESS lane owns captured fixtures): the shapes are modelled on Linear's published schema (`IssueHistory.actor` "Null for some
-  // automated or integration changes", `toDelegate`, `AgentSession.creator` "the human user responsible") and on the beta delivery where both "created already delegated" and "created, then delegated" read as unproven.
+  // automated or integration changes", `toDelegate`, the session's `creator` "the human user responsible") and on the beta delivery where both "created already delegated" and "created, then delegated" read as unproven.
   const noActor = (id: string, offsetMs: number): FakeLinearHistoryEntry => ({ id, createdAt: iso(offsetMs), toDelegateId: ROVARA });
 
   it("P-1 delegated at creation: the issue's delegate is Rovara and history holds no delegation entry; the session Linear holds names the person, who starts the task (claimed once by the session)", async () => {
@@ -736,7 +736,7 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
       const session = `5e5e5e5e-0000-4000-8000-0000000002${n === "a" ? "01" : n === "b" ? "02" : "03"}`;
       const id = w.issue(`ENG-7${n === "a" ? "3" : n === "b" ? "4" : "5"}`, { delegateId: ROVARA, history: [noActor("d1", 60_000)] });
       mentioned(w, id, { ...options, session });
-      await w.appHook({ ...sessionBody(id), webhookId: `wh-${n}`, agentSession: { ...sessionBody(id).agentSession, id: session } });
+      await w.appHook(reSession(sessionBody(id), session, `wh-${n}`));
       expect(w.linear.agentActivities.filter((entry) => entry.sessionId === session).map((entry) => [entry.type, entry.body])).toEqual([["thought", AGENT_LOOKING], ["response", AGENT_SKIP_SESSION]]);
     }
     expect(w.intake.started).toEqual([]);
@@ -752,7 +752,7 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     const tied = w.issue("ENG-77", { delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000), { id: "d2", createdAt: iso(60_000), actorId: "user-maya", fromDelegateId: ROVARA, toDelegateId: "agent-other" }] });
     const second = "5e5e5e5e-0000-4000-8000-000000000207";
     mentioned(w, tied, { creator: "user-maya", session: second });
-    await w.appHook({ ...sessionBody(tied), webhookId: "wh-7", agentSession: { ...sessionBody(tied).agentSession, id: second } });
+    await w.appHook(reSession(sessionBody(tied), second, "wh-7"));
     expect(w.intake.started).toEqual([]);
     expect((await items(w)).map((entry) => [entry["id"], entry["reason"]])).toEqual([["ENG-76", "bot"]]);
     expect(w.linear.agentActivities.filter((entry) => entry.sessionId === second).map((entry) => entry.body)).toEqual([AGENT_LOOKING, AGENT_SKIP_UNPROVEN]);
@@ -768,7 +768,7 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     const long = w.issue("ENG-79", { delegateId: ROVARA, historyMore: true, history: [{ id: "h0", createdAt: iso(-1_000), actorId: "user-dana" }] });
     const second = "5e5e5e5e-0000-4000-8000-000000000208";
     mentioned(w, long, { creator: "user-maya", session: second });
-    await w.appHook({ ...sessionBody(long), webhookId: "wh-8", agentSession: { ...sessionBody(long).agentSession, id: second } });
+    await w.appHook(reSession(sessionBody(long), second, "wh-8"));
     expect(w.linear.agentActivities.filter((entry) => entry.sessionId === second).map((entry) => entry.body)).toEqual([AGENT_LOOKING, AGENT_SKIP_HISTORY]);
     expect(w.intake.started).toEqual([]);
   });
@@ -779,7 +779,7 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     await w.appHook(sessionBody(other));
     const old = w.issue("ENG-81", { delegateId: ROVARA, history: [delegated("d1", "user-maya", -2 * HOUR)] });
     const second = "5e5e5e5e-0000-4000-8000-000000000209";
-    await w.appHook({ ...sessionBody(old), webhookId: "wh-9", agentSession: { ...sessionBody(old).agentSession, id: second } });
+    await w.appHook(reSession(sessionBody(old), second, "wh-9"));
     expect(w.linear.agentActivities.filter((entry) => entry.sessionId === SESSION).map((entry) => entry.body)).toEqual([AGENT_LOOKING, AGENT_SKIP_OTHER_TEAM]);
     expect(w.linear.agentActivities.filter((entry) => entry.sessionId === second).map((entry) => entry.body)).toEqual([AGENT_LOOKING, AGENT_SKIP_BEFORE_PICK]);
     expect(w.intake.started).toEqual([]);
@@ -793,7 +793,7 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     const unknown = w.issue("ENG-87", { delegateId: ROVARA, history: [] });
     const second = "5e5e5e5e-0000-4000-8000-000000000212";
     mentioned(w, unknown, { creator: "user-maya", session: second });
-    await w.appHook({ ...sessionBody(unknown), webhookId: "wh-12", agentSession: { ...sessionBody(unknown).agentSession, id: second } });
+    await w.appHook(reSession(sessionBody(unknown), second, "wh-12"));
     expect(w.intake.started).toEqual([]);
     expect(await items(w)).toEqual([]);
     expect(w.linear.agentActivities.filter((entry) => entry.type === "response").map((entry) => entry.body)).toEqual([AGENT_SKIP_NOT_ATTRIBUTABLE, AGENT_SKIP_NOT_ATTRIBUTABLE]);
@@ -809,7 +809,7 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     const none = w.issue("ENG-89", { delegateId: ROVARA, creatorId: "user-maya", history: [] });
     const second = "5e5e5e5e-0000-4000-8000-000000000213";
     mentioned(w, none, { creator: "user-maya", session: second });
-    await w.appHook({ ...sessionBody(none), webhookId: "wh-13", agentSession: { ...sessionBody(none).agentSession, id: second } });
+    await w.appHook(reSession(sessionBody(none), second, "wh-13"));
     expect(w.logs.filter((entry) => entry.event === "linear.act_trace").map((entry) => [entry["delegation"], entry["sessionCreator"]])).toEqual([["no_author", true], ["no_entry", true]]);
     expect(JSON.stringify(w.logs.filter((entry) => entry.event === "linear.act_trace"))).not.toMatch(/user-|issue-|ENG-/);
   });
@@ -825,7 +825,7 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     const late = w.issue("ENG-84", { delegateId: ROVARA, history: [noActor("d1", 60_000)] });
     const second = "5e5e5e5e-0000-4000-8000-000000000210";
     mentioned(w, late, { creator: "user-maya", session: second });
-    await w.appHook({ ...sessionBody(late), webhookId: "wh-10", agentSession: { ...sessionBody(late).agentSession, id: second } });
+    await w.appHook(reSession(sessionBody(late), second, "wh-10"));
     expect(w.intake.started).toEqual([]);
     expect((await items(w)).map((entry) => [entry["id"], entry["reason"]])).toEqual([["ENG-84", "unlinked"]]);
   });
@@ -841,14 +841,14 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     await w.appHook(sessionBody(id));
     const second = "5e5e5e5e-0000-4000-8000-000000000211";
     mentioned(w, id, { creator: "user-maya", session: second, offsetMs: 6 * 60_000 });
-    await w.appHook({ ...sessionBody(id), webhookId: "wh-11", agentSession: { ...sessionBody(id).agentSession, id: second } });
+    await w.appHook(reSession(sessionBody(id), second, "wh-11"));
     expect(w.intake.started).toHaveLength(1);
     expect(w.linear.agentActivities.filter((entry) => entry.sessionId === second).map((entry) => entry.body)).toEqual([AGENT_LOOKING, `${AGENT_ALREADY} ${AGENT_OPEN_TASK} ${TASK_LINK}`]);
   });
 
   it("P-8 a project with no team picked tells a new session so (the activity is taken once)", async () => {
     const w = await world();
-    const event = (organizationId: string) => ({ companyId: A, project: "ghost", teamId: "team-a-eng", type: "AgentSessionEvent" as const, action: "created", organizationId, body: sessionBody("issue-ENG-82") });
+    const event = (organizationId: string) => linearSessionEvent({ companyId: A, project: "ghost", teamId: "team-a-eng", organizationId, body: sessionBody("issue-ENG-82") });
     await w.deliverInto(event(WORKSPACE_A.id));
     await w.deliverInto(event(WORKSPACE_A.id));
     expect(w.linear.agentActivities.map((entry) => [entry.sessionId, entry.type, entry.body])).toEqual([[SESSION, "response", AGENT_SKIP_NO_PICK]]);

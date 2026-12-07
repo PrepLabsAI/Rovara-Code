@@ -212,3 +212,16 @@ export function testSealer(): LinearSealer & { opened: Array<Record<string, stri
     },
   };
 }
+
+/**
+ * A second delivery for another agent session on the same issue: the same body with the session's id and the delivery id changed.
+ * Kept here, with the shared Linear fake, so a test that needs several sessions builds them from ONE modelled body (and not one copy per test).
+ */
+export function reSession<T extends { agentSession: Record<string, unknown> }>(body: T, sessionId: string, webhookId: string): T & { webhookId: string } {
+  return { ...body, webhookId, agentSession: { ...body.agentSession, id: sessionId } };
+}
+
+/** What the Linear webhook handler passes to the intake deliverer for an agent session created in a workspace: the routing fields of the company's project and the delivery body. */
+export function linearSessionEvent(event: { companyId: string; project: string; teamId: string; organizationId: string; body: Record<string, unknown> }) {
+  return { ...event, type: "AgentSessionEvent" as const, action: "created" };
+}
