@@ -502,7 +502,7 @@ describe("a failure after the seed was used starts over without it (review B1)",
     expect(r.manifest.complete).toBe(true);
     expect(calls, "the image's failure is not recorded as the task's: the preparation starts over").toEqual(["setup on seed", "setup fresh"]);
     expect(r.fallbacks).toEqual(["setup"]);
-    expect(r.manifest.setupOutcome).toEqual({ setup: "ok", savedImageFailed: true });
+    expect(r.manifest.setupOutcome).toEqual({ setup: "ok", savedImageFailed: true, lockfileRule: true });
   });
 
   it("best effort (W-PREP): one 600 s setup budget per prepare: the fresh run after a failed seed gets only what the seed run left", async () => {
@@ -517,7 +517,7 @@ describe("a failure after the seed was used starts over without it (review B1)",
       return { exitCode: seeded ? 1 : 0, stdout: "", stderr: "" };
     } } });
     expect(given).toEqual([["seed", 600], ["fresh", 300]]);
-    expect(r.manifest.setupOutcome).toEqual({ setup: "ok", savedImageFailed: true });
+    expect(r.manifest.setupOutcome).toEqual({ setup: "ok", savedImageFailed: true, lockfileRule: true });
   });
 
   it("best effort (W-PREP): when the seed run used up the whole budget the fresh run still gets a 180 s floor, runs, is reported, and the outcome says the saved image failed", async () => {
@@ -534,7 +534,7 @@ describe("a failure after the seed was used starts over without it (review B1)",
     } } });
     expect(given).toEqual([["seed", 600], ["fresh", 180]]);
     expect(fallbacks, "the stale image is reported, so it is rebuilt").toEqual(["setup"]);
-    expect(r.manifest.setupOutcome).toEqual({ setup: "ok", savedImageFailed: true });
+    expect(r.manifest.setupOutcome).toEqual({ setup: "ok", savedImageFailed: true, lockfileRule: true });
   });
 
   it("best effort (W-PREP): a fresh run that fails too still says the saved image failed first, and reports nothing", async () => {
