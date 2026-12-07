@@ -14,7 +14,7 @@ import { agentUpstreamRequest, OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, OPENAI_AG
 import type { AwsCredentials } from "./aws.js";
 import { BEDROCK_BYO_REGION } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
-import { notifyModelDenied, type ModelDenied } from "./model-denied.js";
+import { chatDeniedWhy, notifyModelDenied, type ModelDenied } from "./model-denied.js";
 import { ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
 import { retiredModelWords, type RetiredModelRow } from "@preplabsai/rovara-gateway-client/retired-models";
 import { byoCall, byoServable, claudePricedAs, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
@@ -710,7 +710,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         if (status === 401 || status === 403) {
           if (claimsOf !== undefined) { const who = claimsOf; void (async () => { try { await keys.refused?.(who.iss, who.cid, chat.provider); } catch { /* a warning never changes a call */ } })(); }
           // A 403 can be this model only (the key's project does not allow it): the company's reachable list marks it, never the whole key.
-          notifyModelDenied(deps.agentAi?.modelDenied, status, claimsOf, chat.provider, chatModel, "key_cannot_use");
+          notifyModelDenied(deps.agentAi?.modelDenied, status, claimsOf, chat.provider, chatModel, chatDeniedWhy(chat.provider, body));
           return { charged: false, refusal: AGENT_KEY_REFUSED };
         }
         return chatProviderFailure(deps.catalog, status, chat.provider, chatModel, clockOf(deps));

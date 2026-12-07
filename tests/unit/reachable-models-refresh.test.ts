@@ -43,7 +43,7 @@ describe("one refresh", () => {
     const w = world(() => [openai(async () => ({ models: [m("openai", "gpt-secret-name")], state: "ok" }))]);
     await refreshReachable(w.options, ISS, A);
     expect(w.logs).toHaveLength(1);
-    expect(Object.keys(w.logs[0]!).sort()).toEqual(["checkSpendMicros", "checks", "event", "models", "ready", "sources"]);
+    expect(Object.keys(w.logs[0]!).sort()).toEqual(["checkSpendMicros", "checks", "event", "failedSources", "models", "ready", "sources", "timedOut"]);
     expect(JSON.stringify(w.logs)).not.toContain("gpt-secret-name");
   });
   it("a second refresh does not repeat checks made within the week for the same version, and does after it", async () => {
@@ -90,24 +90,25 @@ describe("one refresh", () => {
     expect(reads).toBe(3);
     expect((await w.store.read(ISS, B))!.companyId).toBe(B);
   });
-  it("the checks a run makes are bounded: at most the limit across all sources, dearest first", async () => {
+  it("the checks a run makes are bounded: at most the limit across all sources, the dearest and the cheapest first", async () => {
     const sent: string[] = [];
     const many = Array.from({ length: 20 }, (_, i) => m("openai", `gpt-${String(i)}`, { prices: { inputMicrosPerMTok: 1_000_000 + i * 1000, outputMicrosPerMTok: 5_000_000, basis: "list" } }));
     const w = world(() => [openai(async () => ({ models: many, state: "ok" }), sent)]);
     const snap = await refreshReachable({ ...w.options, maxChecks: 3 }, ISS, A);
-    expect(sent).toEqual(["gpt-19", "gpt-18", "gpt-17"]);
+    expect(sent).toEqual(["gpt-19", "gpt-0", "gpt-18"]);
     expect(snap.models.filter((x) => x.toolUse === "passed")).toHaveLength(3);
   });
 });
 
 describe("keeping what was checked", () => {
-  it("carries a check made for the same version within the week, and a refused model stays unavailable for it; a source's own 'unavailable' is never overridden", () => {
+  it("carries a check made for the same version within the week, but never a refusal (a refused model is asked again); a source's own 'unavailable' is never overridden", () => {
     const before = [m("openai", "kept", { toolUse: "passed", structuredOutput: "tool", checkedAt: T0, checkedVersion: "kept" }), m("openai", "denied", { availability: { state: "unavailable", reason: "key_cannot_use" }, checkedAt: T0, checkedVersion: "denied" }),
       m("bedrock", "b", { toolUse: "passed", structuredOutput: "tool", checkedAt: T0, checkedVersion: "b" })];
     const fresh = [m("openai", "kept"), m("openai", "denied"), m("openai", "new"), m("bedrock", "b", { availability: { state: "unavailable", reason: "not_switched_on" } })];
     const out = carryChecks(fresh, before, T0 + 1000, (x) => x.id);
     expect(out[0]).toMatchObject({ toolUse: "passed", checkedAt: T0 });
-    expect(out[1]!.availability).toMatchObject({ state: "unavailable", reason: "key_cannot_use" });
+    expect(out[1]!.availability).toEqual({ state: "ready" });
+    expect(out[1]).toMatchObject({ toolUse: "unchecked" });
     expect(out[2]).toMatchObject({ toolUse: "unchecked" });
     expect(out[3]!.availability).toMatchObject({ reason: "not_switched_on" });
     // After a week it is asked again.

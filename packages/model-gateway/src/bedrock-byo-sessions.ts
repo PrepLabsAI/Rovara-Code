@@ -60,11 +60,6 @@ export type { BedrockProbe };
 export interface BedrockSessionSource {
   credentials(row: ProductKeyRow, connection: BedrockConnection, signal?: AbortSignal): Promise<AssumeResult>;
   forget(row: ProductKeyRow): void;
-  /**
-   * The model check of each id for an already assumed session (the same check as the connection test, without its canary assumes): what the company's discovery refresh asks. Absent on a source that has none.
-   * Words only; the time budget is PROBE_BUDGET_MS for all ids together.
-   */
-  checkModels?(cid: string, region: string, credentials: AwsCredentials, ids: readonly string[], signal?: AbortSignal): Promise<Record<string, BedrockModelCheck>>;
 }
 export interface BedrockSessionsOptions {
   http: TokenHttp;
@@ -146,14 +141,6 @@ export class BedrockSessions implements BedrockSessionSource {
     return assuming;
   }
   forget(row: ProductKeyRow): void { this.#customers.delete(rowKey(row)); }
-
-  /** The model check of each id on a session already assumed for this company (the connection test's own check, run alone). Nothing is cached. */
-  async checkModels(cid: string, region: string, credentials: AwsCredentials, ids: readonly string[], signal?: AbortSignal): Promise<Record<string, BedrockModelCheck>> {
-    if (!COMPANY.test(cid)) return {};
-    const deadline = this.#now() + PROBE_BUDGET_MS;
-    const states = await Promise.all(ids.map((id) => this.#modelCheck({ cid, region, credentials, id, deadline }, signal)));
-    return Object.fromEntries(ids.map((id, i) => [id, states[i]!]));
-  }
 
   /** The connection test for this company, before a connection is saved. Nothing is cached. */
   async probe(cid: string, connection: BedrockConnection, signal?: AbortSignal): Promise<BedrockProbe> {

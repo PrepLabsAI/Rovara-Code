@@ -3,7 +3,7 @@
 //
 // Prices come from the model's own list (the gateway's price source for a key provider and for Bedrock; OpenRouter's list and its endpoints; the endpoint ladder), never from a guess: a model with no price is a row with
 // none, and the proposal drops it. Nothing here logs.
-import type { ReachableModel, ReachablePrices, PriceBasis } from "@preplabsai/rovara-gateway-client/reachable-models";
+import type { ReachableModel, ReachablePrices, PriceBasis, ReachableSource } from "@preplabsai/rovara-gateway-client/reachable-models";
 import type { Price, PriceSource, ResolvedPrice } from "./price.js";
 import { gatewayDisplayName } from "./model-display-name.js";
 import type { OpenRouterPolicy } from "./openrouter-policy.js";
@@ -14,6 +14,7 @@ import type { BedrockControl, JsonAnswer } from "./model-catalog-ports.js";
 import { CatalogCallError } from "./model-catalog-ports.js";
 import { anthropicReachable, bedrockAccessOf, bedrockCandidates, bedrockReachable, endpointReachable, openAiReachable, openRouterEndpointFacts, openRouterReachable, type BedrockAccess } from "./reachable-models-parse.js";
 import { SourceFailure, type SourceAdapter, type SourceRead } from "./reachable-models-refresh.js";
+import { ANTHROPIC_KEY_AGENT_MODELS, OPENAI_KEY_AGENT_MODELS } from "./offered-models.js";
 import { resolveEndpointPrice, servedKey, type GatewayModels } from "./endpoint-prices.js";
 import type { EndpointModel } from "@preplabsai/rovara-gateway-client/endpoint-connection";
 import { record } from "./model-gateway-token.js";
@@ -46,11 +47,39 @@ const keyProbe = (source: "openai" | "anthropic", send: Send): NonNullable<Sourc
 });
 
 // ---- Key providers ---------------------------------------------------------------------------------------------------------------
+/** A list the provider refused with 403 (a restricted key without the right to read Models); a 401 is a key the provider did not accept, which is another word. */
+const listForbidden = (error: unknown): boolean => error instanceof CatalogCallError && error.reason === "access_denied" && error.detail === "http 403";
+/**
+ * What Rovara offers for a provider whose key cannot list models: the models it already knows for that provider (its own catalog), each with its access not yet known, so the real check of each settles it.
+ * The source says `key_cannot_list`, in its own words: the key is fine for calls, it just cannot read the list.
+ */
+async function catalogRead(source: "openai" | "anthropic", names: readonly string[], prices: Pick<PriceSource, "priceFor"> | undefined): Promise<SourceRead> {
+  const rows = names.map((name): ReachableModel => ({
+    source, name, id: name, identity: sameModelKey(name), displayName: gatewayDisplayName(name), maker: source, availability: { state: "unchecked" }, toolUse: "unchecked", structuredOutput: "unchecked",
+  }));
+  return { models: await priced(prices, source, rows), state: "needs_attention", reason: "key_cannot_list" };
+}
 export function openAiAdapter(ports: { list(): Promise<unknown>; chat: Send }, prices?: Pick<PriceSource, "priceFor">): SourceAdapter {
-  return { source: "openai", read: async () => ready(await priced(prices, "openai", openAiReachable(await ports.list()))), probe: keyProbe("openai", ports.chat) };
+  return {
+    source: "openai",
+    async read() {
+      let answer: unknown;
+      try { answer = await ports.list(); } catch (error) { if (listForbidden(error)) return catalogRead("openai", OPENAI_KEY_AGENT_MODELS, prices); throw error; }
+      return ready(await priced(prices, "openai", openAiReachable(answer)));
+    },
+    probe: keyProbe("openai", ports.chat),
+  };
 }
 export function anthropicAdapter(ports: { list(): Promise<unknown>; messages: Send }, prices?: Pick<PriceSource, "priceFor">): SourceAdapter {
-  return { source: "anthropic", read: async () => ready(await priced(prices, "anthropic", anthropicReachable(await ports.list()))), probe: keyProbe("anthropic", ports.messages) };
+  return {
+    source: "anthropic",
+    async read() {
+      let answer: unknown;
+      try { answer = await ports.list(); } catch (error) { if (listForbidden(error)) return catalogRead("anthropic", ANTHROPIC_KEY_AGENT_MODELS, prices); throw error; }
+      return ready(await priced(prices, "anthropic", anthropicReachable(answer)));
+    },
+    probe: keyProbe("anthropic", ports.messages),
+  };
 }
 
 // ---- OpenRouter -------------------------------------------------------------------------------------------------------------------
@@ -105,6 +134,8 @@ export interface BedrockPortsForCompany {
   invoke(path: string, body: Buffer): Promise<JsonAnswer>;
 }
 const PARALLEL_AVAILABILITY = 6;
+/** Bedrock's words for an account rule that stops a call (read only to classify; never stored). */
+const BEDROCK_ACCOUNT_RULE_WORDS = /explicit deny|service control polic|permissions? boundary|not authorized to perform|no identity-based policy|no resource-based policy/iu;
 /** The role's own list as rows, for a role that cannot list the account's models (made before the lists existed): each model it allows, its access not yet known (a check settles it). */
 function roleRows(ports: BedrockPortsForCompany): ReachableModel[] {
   return [...ports.roleIds].map(([id, name]): ReachableModel => ({
@@ -115,16 +146,18 @@ function roleRows(ports: BedrockPortsForCompany): ReachableModel[] {
 export function bedrockAdapter(ports: BedrockPortsForCompany, prices?: Pick<PriceSource, "priceFor">): SourceAdapter {
   return {
     source: "bedrock",
-    async read() {
+    async read(_nowMs, signal) {
       let modelsAnswer: unknown; let profilesAnswer: unknown;
       try { [modelsAnswer, profilesAnswer] = await Promise.all([ports.control.models(), ports.control.profiles()]); } catch (error) {
         // A role made before the lists existed: it keeps working for calls; its own list stands in, and the company is told to update the role.
         if (error instanceof CatalogCallError && error.reason === "access_denied") return { models: await priced(prices, "bedrock", roleRows(ports)), state: "needs_attention", reason: "role_needs_update", region: ports.region };
         throw error;
       }
-      const candidates = bedrockCandidates(modelsAnswer, profilesAnswer, ports.region, ports.allowGlobal);
+      const candidates = bedrockCandidates(modelsAnswer, profilesAnswer, ports.region, ports.allowGlobal, ports.roleIds);
       const access = new Map<string, BedrockAccess>(); let denied = 0;
       for (let at = 0; at < candidates.length; at += PARALLEL_AVAILABILITY) {
+        // Out of time: the rows would be half checked and look whole, so the source says it did not answer and keeps its last list.
+        if (signal.aborted) throw new SourceFailure("list_unavailable", false);
         await Promise.all(candidates.slice(at, at + PARALLEL_AVAILABILITY).map(async (c) => {
           try { access.set(c.foundationId, bedrockAccessOf(await ports.availability(c.foundationId))); } catch (error) {
             if (error instanceof CatalogCallError && error.reason === "access_denied") denied++;
@@ -132,6 +165,7 @@ export function bedrockAdapter(ports: BedrockPortsForCompany, prices?: Pick<Pric
           }
         }));
       }
+      if (signal.aborted) throw new SourceFailure("list_unavailable", false);
       const rows = bedrockReachable({ candidates, access, roleIds: ports.roleIds, region: ports.region });
       const priced1 = await priced(prices, "bedrock", rows);
       if (priced1.length === 0) return { models: [], state: "needs_attention", reason: "no_models", region: ports.region };
@@ -143,8 +177,15 @@ export function bedrockAdapter(ports: BedrockPortsForCompany, prices?: Pick<Pric
     probe: {
       request: (m) => probeRequest("rovara", { name: m.name, id: m.id }, undefined, "structured"),
       send: (_m, request) => ports.invoke(request.path!, request.body),
-      // AWS words a model that is not switched on as an access error: that is the company's step in the model catalog, not a refusal of the role.
-      refusedReason: (_m, answer) => (BEDROCK_MODEL_ACCESS_WORDS.test(JSON.stringify(record(answer.json) ?? {})) ? "not_switched_on" : "blocked_by_account"),
+      // AWS words a model that is not switched on as an access error: that is the company's step in the model catalog. Its own words for a rule that stops the call (an explicit deny, a service control policy, a
+      // permissions boundary, a role without the action) are the account's rules. A 404 is a model or profile this Region does not serve. A 403 with none of those words (an expired or unrecognised session, a
+      // signature AWS did not accept) says nothing about the model or the account's rules: it is the session.
+      refusedReason: (_m, answer) => {
+        const words = JSON.stringify(record(answer.json) ?? {});
+        if (answer.status === 404) return "not_in_region";
+        if (BEDROCK_MODEL_ACCESS_WORDS.test(words)) return "not_switched_on";
+        return BEDROCK_ACCOUNT_RULE_WORDS.test(words) ? "blocked_by_account" : "session_problem";
+      },
     },
   };
 }
@@ -177,6 +218,12 @@ export function endpointAdapter(ports: EndpointPortsForCompany): SourceAdapter {
     },
   };
 }
+
+/**
+ * A source that IS connected but could not be opened just now (the key store or the Bedrock connection did not answer): it says it did not answer, so the refresh keeps that source's last rows. Leaving it out
+ * would read as "disconnected" and wipe them.
+ */
+export const unreadableSource = (source: ReachableSource): SourceAdapter => ({ source, read: async () => { throw new SourceFailure("list_unavailable", false); } });
 
 /** Throws the fixed failure an adapter's caller reads (used by process.ts when a source's credential is gone between the connected check and the read). */
 export const sourceGone = (reason: "key_refused" | "role_refused"): SourceFailure => new SourceFailure(reason, true);

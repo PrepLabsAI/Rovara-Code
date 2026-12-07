@@ -142,8 +142,11 @@ function listed(answer: unknown, key: string): Record<string, unknown>[] {
   return Array.isArray(rows) ? rows.map(record).filter((r): r is Record<string, unknown> => r !== undefined) : [];
 }
 export const BEDROCK_CANDIDATES_MAX = 120;
-/** The most capable-looking order is not guessed: candidates are sorted by id so a run is repeatable. */
-export function bedrockCandidates(modelsAnswer: unknown, profilesAnswer: unknown, region: string, allowGlobal: boolean): BedrockCandidate[] {
+/**
+ * The most capable-looking order is not guessed: candidates are sorted by id so a run is repeatable. A model the company's role already allows (`roleIds`: the ids it may call) comes first, so the cut at
+ * BEDROCK_CANDIDATES_MAX can never drop a model the company chose in favour of one it has not.
+ */
+export function bedrockCandidates(modelsAnswer: unknown, profilesAnswer: unknown, region: string, allowGlobal: boolean, roleIds?: ReadonlyMap<string, string>): BedrockCandidate[] {
   const geo = geographiesOf(region)[0];
   const profiles = new Map(listed(profilesAnswer, "inferenceProfileSummaries").filter((p) => p.status === "ACTIVE" && p.type === "SYSTEM_DEFINED").flatMap((p): Array<[string, string]> => (typeof p.inferenceProfileId === "string" ? [[p.inferenceProfileId, typeof p.inferenceProfileName === "string" ? p.inferenceProfileName : ""]] : [])));
   const found = new Map<string, BedrockCandidate>();
@@ -173,7 +176,8 @@ export function bedrockCandidates(modelsAnswer: unknown, profilesAnswer: unknown
       ...(maker === undefined ? {} : { maker }), ...(end === undefined ? {} : { shutsDownAt: end }),
     });
   }
-  return [...found.values()].sort((a, b) => (a.foundationId < b.foundationId ? -1 : a.foundationId > b.foundationId ? 1 : 0)).slice(0, BEDROCK_CANDIDATES_MAX);
+  const allowed = (c: BedrockCandidate): number => (roleIds !== undefined && c.routes.some((r) => roleIds.has(r)) ? 0 : 1);
+  return [...found.values()].sort((a, b) => allowed(a) - allowed(b) || (a.foundationId < b.foundationId ? -1 : a.foundationId > b.foundationId ? 1 : 0)).slice(0, BEDROCK_CANDIDATES_MAX);
 }
 
 /** What GetFoundationModelAvailability says of one model, in a fixed word. `unknown`: no answer to read (the role may not list it, the call was throttled): nothing is claimed. */

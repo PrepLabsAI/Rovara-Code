@@ -23,11 +23,11 @@ export const REACHABLE_MODELS_MAX = 200;
 /** Why a model is not usable now, as a fixed word. Each has plain words (`reachableMessage`). */
 export const REACHABLE_REASONS = [
   "not_switched_on", "not_in_region", "blocked_by_account", "limited_access", "needs_account_setting", "not_in_role",
-  "key_cannot_use", "provider_settings", "retired",
+  "key_cannot_use", "provider_settings", "retired", "session_problem",
 ] as const;
 export type ReachableReason = (typeof REACHABLE_REASONS)[number];
 /** Why a whole source could not be read, as a fixed word. */
-export const SOURCE_REASONS = ["role_needs_update", "key_refused", "list_unavailable", "role_refused", "no_models", "not_switched_on_here"] as const;
+export const SOURCE_REASONS = ["role_needs_update", "key_refused", "list_unavailable", "role_refused", "no_models", "not_switched_on_here", "key_cannot_list"] as const;
 export type SourceReason = (typeof SOURCE_REASONS)[number];
 
 export type ReachableState = "ready" | "unavailable" | "unchecked";
@@ -90,6 +90,7 @@ export function reachableMessage(reason: ReachableReason, facts: MessageFacts): 
     case "key_cannot_use": return `Your key cannot use ${m}. Allow it for this key's project or workspace with the provider, or choose another model.`;
     case "provider_settings": return `Your OpenRouter settings do not allow ${m} (your account's provider or privacy settings exclude it). Change them at openrouter.ai, or choose another model.`;
     case "retired": return `${m} has been shut down by its maker. Choose another model.`;
+    case "session_problem": return `AWS refused the call to ${m} before it reached the model, so the problem is the role session, not the model. Check the Rovara role and its trust settings in AWS, then press Check again.`;
   }
 }
 /** The words for a source that could not be read. `role_needs_update` names the exact statement to add to the role. */
@@ -101,6 +102,7 @@ export function sourceMessage(reason: SourceReason): string {
     case "role_refused": return "AWS refused the Rovara role. Check the role and its trust settings in AWS, then press Check again.";
     case "no_models": return "The source answered, but none of the models it lists can be used for coding work.";
     case "not_switched_on_here": return "This kind of source is not switched on for this install.";
+    case "key_cannot_list": return "This key cannot list models (it may be a restricted key without read access to Models). Rovara shows the models it already knows for this provider and checks each one with a real call. To see every model, allow this key to read Models, then press Check again.";
   }
 }
 

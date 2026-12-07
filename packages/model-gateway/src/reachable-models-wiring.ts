@@ -9,7 +9,7 @@ import { readGatewayModels } from "./endpoint-prices.js";
 import type { LearningKeySource } from "./learning-route.js";
 import { anthropicMessages, anthropicModels, bedrockAvailability, bedrockControl, bedrockRuntimePost, jsonFetcher, openAiChat, openAiModels, openRouterChat, openRouterModelEndpoints, openRouterUserModels, type JsonFetch } from "./model-catalog-ports.js";
 import type { PriceSource } from "./price.js";
-import { anthropicAdapter, bedrockAdapter, endpointAdapter, openAiAdapter, openRouterAdapter } from "./reachable-models-sources.js";
+import { anthropicAdapter, bedrockAdapter, endpointAdapter, openAiAdapter, openRouterAdapter, unreadableSource } from "./reachable-models-sources.js";
 import { SourceFailure, type SourceAdapter } from "./reachable-models-refresh.js";
 
 export interface ReachableWiringInput {
@@ -30,17 +30,22 @@ const keyOf = (keys: LearningKeySource, iss: string, cid: string, provider: "ope
   return key;
 };
 
-/** The adapters for the sources this company has connected now. A source that cannot be opened is left out (it is not connected, as far as this refresh can tell); nothing is thrown for it. */
+/**
+ * The adapters for the sources this company has connected now. A source the store says is NOT connected is left out (the snapshot then holds none of its models). A source that could not be looked up just now (the key
+ * store or the Bedrock connection threw) is neither: it is an adapter that says it did not answer, so the refresh keeps that source's last rows instead of wiping them. Nothing is thrown for either.
+ */
 export function reachableAdapters(input: ReachableWiringInput): (iss: string, cid: string) => Promise<SourceAdapter[]> {
   const http = input.http ?? jsonFetcher(input.fetchFn);
   return async (iss, cid) => {
     const out: SourceAdapter[] = [];
-    const connected = async (provider: "openai" | "anthropic" | "openrouter" | "endpoint"): Promise<boolean> => { try { return await input.keys.connected(iss, cid, provider); } catch { return false; } };
+    // `unknown`: the key store did not answer.
+    const connected = async (provider: "openai" | "anthropic" | "openrouter" | "endpoint"): Promise<boolean | "unknown"> => { try { return await input.keys.connected(iss, cid, provider); } catch { return "unknown"; } };
     const [openai, anthropic, openrouter, endpoint] = await Promise.all([connected("openai"), connected("anthropic"), connected("openrouter"), connected("endpoint")]);
-    if (openai) { const ports = { http, key: keyOf(input.keys, iss, cid, "openai") }; out.push(openAiAdapter({ list: openAiModels(ports), chat: openAiChat(ports) }, input.prices)); }
-    if (anthropic) { const ports = { http, key: keyOf(input.keys, iss, cid, "anthropic") }; out.push(anthropicAdapter({ list: anthropicModels(ports), messages: anthropicMessages(ports) }, input.prices)); }
-    if (openrouter) { const ports = { http, key: keyOf(input.keys, iss, cid, "openrouter") }; out.push(openRouterAdapter({ user: openRouterUserModels(ports), endpoints: openRouterModelEndpoints(ports), chat: openRouterChat(ports) })); }
-    if (endpoint) { const adapter = await endpointAdapterOf(input, iss, cid); if (adapter !== undefined) out.push(adapter); }
+    for (const [source, state] of [["openai", openai], ["anthropic", anthropic], ["openrouter", openrouter], ["endpoint", endpoint]] as const) if (state === "unknown") out.push(unreadableSource(source));
+    if (openai === true) { const ports = { http, key: keyOf(input.keys, iss, cid, "openai") }; out.push(openAiAdapter({ list: openAiModels(ports), chat: openAiChat(ports) }, input.prices)); }
+    if (anthropic === true) { const ports = { http, key: keyOf(input.keys, iss, cid, "anthropic") }; out.push(anthropicAdapter({ list: anthropicModels(ports), messages: anthropicMessages(ports) }, input.prices)); }
+    if (openrouter === true) { const ports = { http, key: keyOf(input.keys, iss, cid, "openrouter") }; out.push(openRouterAdapter({ user: openRouterUserModels(ports), endpoints: openRouterModelEndpoints(ports), chat: openRouterChat(ports) })); }
+    if (endpoint === true) { const adapter = await endpointAdapterOf(input, iss, cid); if (adapter !== undefined) out.push(adapter); }
     if (input.byo !== undefined) { const adapter = await bedrockAdapterOf(input, input.byo, http, iss, cid); if (adapter !== undefined) out.push(adapter); }
     return out;
   };
@@ -48,7 +53,7 @@ export function reachableAdapters(input: ReachableWiringInput): (iss: string, ci
 
 async function endpointAdapterOf(input: ReachableWiringInput, iss: string, cid: string): Promise<SourceAdapter | undefined> {
   let text: string | undefined;
-  try { text = await input.keys.keyFor(iss, cid, "endpoint"); } catch { return undefined; }
+  try { text = await input.keys.keyFor(iss, cid, "endpoint"); } catch { return unreadableSource("endpoint"); }
   const connection = text === undefined ? undefined : parseEndpointConnect(text, { project: false });
   // An address the agent route's own guard refuses offers nothing (the route would refuse it).
   const target = connection === undefined ? undefined : endpointTarget(connection.baseUrl);
@@ -62,7 +67,7 @@ async function endpointAdapterOf(input: ReachableWiringInput, iss: string, cid: 
 
 async function bedrockAdapterOf(input: ReachableWiringInput, byo: NonNullable<ReachableWiringInput["byo"]>, http: JsonFetch, iss: string, cid: string): Promise<SourceAdapter | undefined> {
   let found: Awaited<ReturnType<ByoBedrock["connection"]>>;
-  try { found = await byo.connection(iss, cid); } catch { return undefined; }
+  try { found = await byo.connection(iss, cid); } catch { return unreadableSource("bedrock"); }
   if (found === undefined) return undefined;
   const { row, connection } = found;
   // The company's own role, assumed as the company (the session name is the company id); a refusal is the fixed failure, never AWS's words.

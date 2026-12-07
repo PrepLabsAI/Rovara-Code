@@ -33,8 +33,8 @@ describe("reading one answer", () => {
     expect(classifyStructuredProbe("openai", broken)).toMatchObject({ toolUse: "passed", structuredOutput: "none" });
     expect(toolCallsOf("openai", broken.json)[0]!.input).toBeUndefined();
   });
-  it("a 400 is the model not taking the request (it answered, no tool); 403 and 404 mean this company cannot use it; throttling and provider errors learn nothing", () => {
-    expect(classifyStructuredProbe("openai", { status: 400, json: { error: {} } })).toMatchObject({ toolUse: "failed", structuredOutput: "none" });
+  it("a 400 is the request not suiting the model (nothing settled, asked again soon); 403 and 404 mean this company cannot use it; throttling and provider errors learn nothing", () => {
+    expect(classifyStructuredProbe("openai", { status: 400, json: { error: {} } })).toMatchObject({ toolUse: "unchecked", structuredOutput: "unchecked", badRequest: true });
     expect(classifyStructuredProbe("openai", { status: 403, json: {} })).toMatchObject({ refused: true });
     expect(classifyStructuredProbe("openai", { status: 404, json: {} })).toMatchObject({ refused: true });
     for (const status of [429, 500, 503]) expect(classifyStructuredProbe("openai", { status, json: {} })).toMatchObject({ retry: true });
@@ -63,15 +63,16 @@ describe("a run of checks", () => {
   const run = (models: ReachableModel[], over: Partial<Parameters<typeof runCompanyProbes>[1]> = {}, log: string[] = [], answer: (m: ReachableModel) => { status: number; json: unknown } = () => openaiAnswer(GOOD)) =>
     runCompanyProbes(models, { request: (m) => probeRequest("openai", { name: m.name, id: m.id }, undefined, "structured"), send: send(log, answer), now: () => NOW, ...over });
 
-  it("checks the dearest first, at most the run's limit, and records the facts with the time and version", async () => {
+  it("checks each maker's dearest and cheapest first, at most the run's limit, and records the facts with the time and version", async () => {
     const log: string[] = [];
     const models = [model("cheap", { prices: { inputMicrosPerMTok: 100_000, outputMicrosPerMTok: 400_000, basis: "list" } }), model("dear", { prices: { inputMicrosPerMTok: 9_000_000, outputMicrosPerMTok: 40_000_000, basis: "list" } }), model("mid")];
     const out = await run(models, { max: 2 }, log);
-    expect(log).toEqual(["dear", "mid"]);
+    expect(log).toEqual(["dear", "cheap"]);
     expect(out).toMatchObject({ ran: 2, skipped: 1 });
     const byId = Object.fromEntries(out.models.map((m) => [m.id, m]));
     expect(byId.dear).toMatchObject({ toolUse: "passed", structuredOutput: "tool", checkedAt: NOW, checkedVersion: "dear", availability: { state: "ready" } });
-    expect(byId.cheap).toMatchObject({ toolUse: "unchecked" });
+    expect(byId.cheap).toMatchObject({ toolUse: "passed" });
+    expect(byId.mid).toMatchObject({ toolUse: "unchecked" });
     // The order of the models is the order it was given.
     expect(out.models.map((m) => m.id)).toEqual(["cheap", "dear", "mid"]);
     expect(out.spentMicros).toBeGreaterThan(0);

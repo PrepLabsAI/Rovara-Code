@@ -53,7 +53,8 @@ export async function answerReachableModels(options: ReachableRouteOptions, requ
     if (last !== undefined && nowMs - last < REACHABLE_ON_DEMAND_MIN_MS) return answerOf((await readReachable(options, claims.iss, claims.cid)).snapshot, nowMs, false);
     lastPress.set(key, nowMs);
     if (lastPress.size > 2_000) for (const [k, at] of lastPress) if (nowMs - at >= REACHABLE_ON_DEMAND_MIN_MS) lastPress.delete(k);
-    return answerOf(await refreshReachable(options, claims.iss, claims.cid), nowMs, true);
+    // A person's press carries nothing over from the last snapshot (a key just fixed must not wait out an old refusal).
+    return answerOf(await refreshReachable(options, claims.iss, claims.cid, { fresh: true }), nowMs, true);
   } catch { return ANSWERS.unavailable; }
 }
 

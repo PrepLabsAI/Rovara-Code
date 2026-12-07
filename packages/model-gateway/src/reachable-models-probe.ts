@@ -5,12 +5,27 @@
 // The provider's own enforcement (`strict`) is never claimed from this check; a source that lists it (OpenRouter's `structured_outputs`) says so itself.
 //
 // Rules: a model is checked once per version and again after a week; never without an exact price (the cost cap needs it); never above PROBE_MAX_COST_MICROS in the worst case for one request; at most `max` a run, dearest
-// first (the rule's Strong and Fast sit at the dear end). The spend is the company's own, at its provider (a few cents at most for a whole run). An answer that says "no" (400, 403, 404) marks the model unavailable to this
-// company; one that says "try later" (429, 5xx, no answer) records nothing, so the next run asks again. Nothing here logs a key, an address or provider text.
+// first within each maker (see `probeOrder`: the maker's dearest and cheapest first, then the models the Strong and Fast bands pick, so a Fast candidate is checked as well as a Strong one). The spend is the company's
+// own, at its provider (a few cents at most for a whole run). An answer that says "no" to the company (403, 404) marks the model unavailable to it, until the next refresh asks again (a refused call is free; nothing is
+// carried over); a 400 means the request did not suit the model, not that it cannot work: recorded as `unchecked` and asked again after a short wait; one that says "try later" (429, 5xx, no answer) records nothing, so
+// the next run asks again. A run stops when its abort signal fires. Nothing here logs a key, an address or provider text.
 import { callPriceMicros, reachableMessage, REACHABLE_PROBE_AGAIN_AFTER_MS, type ReachableModel, type ReachableReason, type StructuredFact, type ToolUseFact } from "@preplabsai/rovara-gateway-client/reachable-models";
 import { PROBE_MAX_COST_MICROS, PROBE_MAX_PER_RUN, STRUCTURED_TOOL, classifyProbe, probeCostMicros, probeWorstCaseMicros, type ProbeKind, type ProbeRequest } from "./model-catalog-probe.js";
 import { record } from "./model-gateway-token.js";
 import type { JsonAnswer } from "./model-catalog-ports.js";
+
+/** The error a stopped wait throws (named so a failure log can say its class). */
+const abortError = (): Error => Object.assign(new Error("aborted"), { name: "AbortError" });
+/** `work`, or an AbortError as soon as `signal` fires (the work itself is not cancelled here, its result is just no longer waited for). With no signal: `work`. */
+export function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return work;
+  if (signal.aborted) { work.catch(() => undefined); return Promise.reject(abortError()); }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then((value) => { signal.removeEventListener("abort", onAbort); resolve(value); }, (error: unknown) => { signal.removeEventListener("abort", onAbort); reject(error); });
+  });
+}
 
 /** What a tool call in an answer carries: the tool's name and the arguments as an object (undefined when they were not readable as one). */
 export interface ToolCall { name: string; input: Record<string, unknown> | undefined }
@@ -37,8 +52,10 @@ export const filledShape = (input: Record<string, unknown> | undefined): boolean
 
 export interface StructuredRead {
   toolUse: ToolUseFact; structuredOutput: StructuredFact;
-  /** The provider said no to the request itself (400, 403, 404): this company cannot use the model. */
+  /** The provider said no to the request itself (403, 404): this company cannot use the model. */
   refused?: true;
+  /** A 400: the request did not suit the model. Nothing about the model is settled (asked again soon); it costs nothing. */
+  badRequest?: true;
   /** Nothing was learned (throttled, provider down, unreadable): ask again next run. */
   retry?: true;
   inputTokens: number; outputTokens: number; usageUnknown?: true;
@@ -48,8 +65,9 @@ export function classifyStructuredProbe(kind: ProbeKind, answer: JsonAnswer): St
   const base = classifyProbe(kind, answer);
   const usage = { inputTokens: base.inputTokens, outputTokens: base.outputTokens, ...(base.usageUnknown === true ? { usageUnknown: true as const } : {}) };
   if (base.retry === true || base.reason === "unreadable" || (answer.status >= 200 && answer.status < 300 ? false : base.reason !== "refused")) return { toolUse: "unchecked", structuredOutput: "unchecked", retry: true, ...usage };
-  // 403 and 404: this company's credential cannot use the model. A 400 is the model not taking the request (no tool support, say): it answered, and it did not call a tool.
-  if (answer.status === 400) return { toolUse: "failed", structuredOutput: "none", ...usage };
+  // 403 and 404: this company's credential cannot use the model. A 400 is the request not suiting the model (a parameter it does not take, a body the route built for another shape): that is not "the model cannot call
+  // a tool", so no fact is recorded for seven days. It is `unchecked` and asked again after PROBE_BAD_REQUEST_RETRY_MS.
+  if (answer.status === 400) return { toolUse: "unchecked", structuredOutput: "unchecked", badRequest: true, inputTokens: 0, outputTokens: 0 };
   if (answer.status < 200 || answer.status >= 300) return { toolUse: "unchecked", structuredOutput: "unchecked", refused: true, ...usage };
   const call = toolCallsOf(kind, answer.json).find((c) => c.name === STRUCTURED_TOOL.name);
   if (call === undefined) return { toolUse: "failed", structuredOutput: "none", ...usage };
@@ -69,38 +87,77 @@ export interface CompanyProbeOptions {
   versionOf?(model: ReachableModel): string;
   /** Why a refused model (403, 404) is unavailable, from the answer's own status and shape (default `key_cannot_use`). Fixed words only. */
   refusedReason?(model: ReachableModel, answer: JsonAnswer): ReachableReason;
+  /** The refresh's abort signal: no check starts after it fires, and a check waited on is given up. */
+  signal?: AbortSignal;
 }
+/** A model whose check answered 400 is asked again after this long (a day's refresh asks; an on-demand press within it does not). */
+export const PROBE_BAD_REQUEST_RETRY_MS = 6 * 60 * 60_000;
 export interface CompanyProbeOutcome { models: ReachableModel[]; ran: number; spentMicros: number; skipped: number }
 
 const versionOf = (options: CompanyProbeOptions, model: ReachableModel): string => options.versionOf?.(model) ?? model.id;
 /** Whether a model waits for its check: usable by this company so far, an exact price, and no fresh check of this version. */
 export function checkDue(model: ReachableModel, version: string, nowMs: number): boolean {
   if (model.availability.state === "unavailable" || model.prices === undefined) return false;
-  if (model.checkedAt === undefined || model.checkedVersion !== version || model.toolUse === "unchecked") return true;
+  if (model.checkedAt === undefined || model.checkedVersion !== version) return true;
+  // A check that answered 400 left the facts `unchecked` with its time: it waits a short while, not a week.
+  if (model.toolUse === "unchecked") return nowMs - model.checkedAt >= PROBE_BAD_REQUEST_RETRY_MS || model.checkedAt > nowMs + 60_000;
   return nowMs - model.checkedAt >= REACHABLE_PROBE_AGAIN_AFTER_MS || model.checkedAt > nowMs + 60_000;
 }
 
-/** Checks the models that are due, one at a time, dearest first, at most `max`. Returns every model, the checked ones with their facts (a refused one marked unavailable to this company). */
+const maxOf = (rows: readonly { m: ReachableModel; i: number }[]): number => callPriceMicros(rows[0]!.m.prices!);
+/**
+ * The order the due models are checked in, when only some can be (the run's cap). Per maker (a model with no maker is grouped with its source): the dearest first (the Strong end), then the cheapest, then the model the
+ * proposal rule would pick as Strong (the dearest at most 60% of the dearest) and as Fast (the dearest at most 50% of that), then the rest dearest first. The makers take turns, the one with the dearest model first, so a
+ * run that can check only a few still checks a cheap model of each maker and not only the dearest of the first. A model the source's own list says takes no tools is left out (nothing to learn, a slot to waste).
+ */
+export function probeOrder(due: readonly { m: ReachableModel; i: number }[]): Array<{ m: ReachableModel; i: number }> {
+  const groups = new Map<string, Array<{ m: ReachableModel; i: number }>>();
+  for (const entry of due) {
+    if (entry.m.toolUse === "failed") continue;
+    const key = entry.m.maker ?? `source:${entry.m.source}`;
+    groups.set(key, [...(groups.get(key) ?? []), entry]);
+  }
+  const lists = [...groups.entries()].map(([key, rows]) => {
+    const dear = [...rows].sort((a, b) => callPriceMicros(b.m.prices!) - callPriceMicros(a.m.prices!) || a.i - b.i);
+    const top = dear[0]!;
+    const band = (limit: number, of: number): { m: ReachableModel; i: number } | undefined => dear.find((r) => callPriceMicros(r.m.prices!) * 100 <= of * limit);
+    const strong = band(60, maxOf(dear)) ?? top;
+    const fast = band(50, callPriceMicros(strong.m.prices!));
+    const picks = [top, dear[dear.length - 1]!, strong, ...(fast === undefined ? [] : [fast])];
+    const first = picks.filter((r, at) => picks.indexOf(r) === at);
+    return { key, first, rest: dear.filter((r) => !first.includes(r)) };
+  }).sort((a, b) => maxOf(b.first) - maxOf(a.first) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  // Rounds: every maker's first pick, then every maker's second, and so on; the rest of each maker's models follow, dearest first.
+  const ordered: Array<{ m: ReachableModel; i: number }> = [];
+  const depth = Math.max(0, ...lists.map((l) => l.first.length));
+  for (let at = 0; at < depth; at++) for (const l of lists) if (l.first[at] !== undefined) ordered.push(l.first[at]!);
+  const restDepth = Math.max(0, ...lists.map((l) => l.rest.length));
+  for (let at = 0; at < restDepth; at++) for (const l of lists) if (l.rest[at] !== undefined) ordered.push(l.rest[at]!);
+  return ordered;
+}
+
+/** Checks the models that are due, one at a time, in `probeOrder`, at most `max`, and none after the abort signal fires. Returns every model, the checked ones with their facts (a refused one marked unavailable to this company). */
 export async function runCompanyProbes(models: readonly ReachableModel[], options: CompanyProbeOptions): Promise<CompanyProbeOutcome> {
   const out = new Map(models.map((m, i) => [i, m]));
-  const order = models.map((m, i) => ({ m, i })).filter(({ m }) => checkDue(m, versionOf(options, m), options.now()))
-    .sort((a, b) => callPriceMicros(b.m.prices!) - callPriceMicros(a.m.prices!) || a.i - b.i);
+  const order = probeOrder(models.map((m, i) => ({ m, i })).filter(({ m }) => checkDue(m, versionOf(options, m), options.now())));
   let ran = 0; let spent = 0; let skipped = 0;
   for (const { m, i } of order) {
+    if (options.signal?.aborted === true) { skipped++; continue; }
     if (ran >= (options.max ?? PROBE_MAX_PER_RUN)) { skipped++; continue; }
     const price = m.prices!;
     if (probeWorstCaseMicros(price) > (options.maxCostMicros ?? PROBE_MAX_COST_MICROS)) { skipped++; continue; }
     const request = options.request(m);
     if (request === undefined) { skipped++; continue; }
     let read: StructuredRead; let answer: JsonAnswer;
-    try { answer = await options.send(m, request); read = classifyStructuredProbe(request.kind, answer); } catch { skipped++; continue; }
+    try { answer = await untilAborted(options.send(m, request), options.signal); read = classifyStructuredProbe(request.kind, answer); } catch { skipped++; continue; }
     if (read.retry === true) { skipped++; continue; }
-    ran++; spent += read.refused === true ? 0 : probeCostMicros(read, price);
+    ran++; spent += read.refused === true || read.badRequest === true ? 0 : probeCostMicros(read, price);
     const at = options.now();
     if (read.refused === true) {
       const reason = options.refusedReason?.(m, answer) ?? "key_cannot_use";
       out.set(i, { ...m, availability: { state: "unavailable", reason, message: reachableMessage(reason, { model: m.displayName ?? m.name }) }, toolUse: "unchecked", structuredOutput: "unchecked", checkedAt: at, checkedVersion: versionOf(options, m) });
     }
+    else if (read.badRequest === true) out.set(i, { ...m, toolUse: "unchecked", structuredOutput: m.structuredOutput === "strict" ? "strict" : "unchecked", checkedAt: at, checkedVersion: versionOf(options, m) });
     else out.set(i, { ...m, availability: m.availability.state === "unchecked" ? { state: "ready" } : m.availability, toolUse: read.toolUse, structuredOutput: m.structuredOutput === "strict" && read.structuredOutput !== "none" ? "strict" : read.structuredOutput, checkedAt: at, checkedVersion: versionOf(options, m) });
   }
   return { models: [...out.values()], ran, spentMicros: spent, skipped };

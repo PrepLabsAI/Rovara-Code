@@ -64,7 +64,7 @@ export function probeRequest(source: CatalogSource, model: Pick<CatalogModel, "n
     if (source === "rovara" && BEDROCK_CLAUDE_ID.test(model.id)) return { kind: "invoke", path: bedrockInvokePath(model.id, false), body: json({ anthropic_version: BEDROCK_ANTHROPIC_VERSION, ...anthropicBody(undefined, shape) }) };
     if (source === "rovara") {
       const converse = toConverse(anthropicBody(undefined, shape), PROBE_MAX_OUTPUT_TOKENS);
-      // A company's own Bedrock may allow a non-Claude `global.` profile (reachable-models-discover.ts); Rovara's own list never names one, so for it this changes nothing.
+      // A company's own Bedrock may allow a non-Claude `global.` profile (reachable-models-sources.ts); Rovara's own list never names one, so for it this changes nothing.
       return converse === undefined ? undefined : { kind: "converse", path: bedrockConversePath(model.id, false, BEDROCK_GLOBAL_CONVERSE_ID.test(model.id)), body: json(converse) };
     }
     if (source === "openai" || source === "openrouter") return chatProbe(source, model, openRouterPolicy, shape);
