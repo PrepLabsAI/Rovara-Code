@@ -24,7 +24,7 @@ async function stoppedAtLimit(w: World) {
 
 describe("review #1935 r2 probes", () => {
   // MUST-FIX (r2): moves.ts spendIsNotBlocking ignores pausedAtLimit, so Slack/web offer "Retry" on a paused task (the press is then refused).
-  it.fails("the task-actions registry does not offer step.retry on a task paused at its limit", async () => {
+  it("the task-actions registry does not offer step.retry on a task paused at its limit", async () => {
     const w = await world({ mode: "never", quote: true });
     w.h.deps.taskMaximumUsd = async () => 100;
     const task = await stoppedAtLimit(w);

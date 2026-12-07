@@ -9,6 +9,7 @@ import { operationEventKey } from "../../packages/broker/src/core/task-flow/keys
 import { createSessionControlHost } from "../../packages/broker/src/core-host/app/host.js";
 import { routeParityTask } from "../../packages/broker/src/core-host/parity-task-routes.js";
 import { runParityTaskAction } from "../../packages/broker/src/core-host/parity-task-actions.js";
+import { reviewTaskOnRequest } from "../../packages/broker/src/core/task-flow/manual-review.js";
 import { blockedReview, code, operationsOf, report, seed, stateOf, taskOf, TASK_ID } from "../support/task-actions-world.js";
 
 const body = () => ({ requestId: randomUUID(), instructions: "Retry the checked code", expectedRevision: 6, candidateDigest: code.digest });
@@ -94,6 +95,14 @@ describe("the ported core developer actions", () => {
     const { h, caller } = await seed({ workflow: blockedReview({ stage: "PLAN", definitionVersion: "1.0.0", candidate: undefined, verification: undefined, reviews: undefined, blockReason: stopWords(stop), stop }) });
     const before = await stateOf(h);
     await expect(runParityTaskAction(h.deps, {}, caller, TASK_ID, "workflow/retry", body())).rejects.toMatchObject({ code: "CONFIG_INVALID", message: expect.stringMatching(/paused at its limit.*Keep going/u) as string });
+    expect(await stateOf(h)).toEqual(before);
+  });
+
+  it("C-STOP r2: a manual review (workflow/review) of a task paused at its limit is refused in the same words as a Retry, and writes nothing", async () => {
+    const stop = { limit: "keep_going" as const };
+    const { h, caller } = await seed({ workflow: blockedReview({ blockReason: stopWords(stop), stop }) });
+    const before = await stateOf(h);
+    await expect(reviewTaskOnRequest(h.deps, {}, caller, TASK_ID, body())).rejects.toMatchObject({ code: "CONFIG_INVALID", message: expect.stringMatching(/paused at its limit.*Keep going/u) as string });
     expect(await stateOf(h)).toEqual(before);
   });
 

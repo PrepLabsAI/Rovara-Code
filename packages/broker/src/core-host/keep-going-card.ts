@@ -74,7 +74,7 @@ export function keepGoingCardActs<Caller extends { principal: Principal }>(input
     if (task === undefined) return { kind: "refused", reason: "forbidden" };
     if (!waitsForKeepGoing(task) || item.binding === undefined || task.workflow?.revision !== item.binding.revision) return { kind: "refused", reason: "stale" };
     try {
-      if (outcome === "approve") await allowKeepGoing(input.deps, task.taskId, { personId });
+      if (outcome === "approve") await allowKeepGoing(input.deps, task.taskId, { personId, answeredAs: task.developerId === personId ? "task_owner" : "task_co_owner" });
       else await closeTask(input.deps, { principal: caller.principal, client: "app" }, task.taskId);
     } catch (error) {
       const reason = refusalOf(error);

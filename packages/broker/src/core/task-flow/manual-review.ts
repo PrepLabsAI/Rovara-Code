@@ -2,7 +2,7 @@
 import { ContinueDeveloperTaskRequestSchema, agentXError, workflowIsReviewOnly, workflowCheckResultCleared, type ContinueDeveloperTaskRequest } from "@agentx/contracts";
 import { startReview } from "../build-step/start.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
-import { CLOSED_TASK, admitRound, loadTaskAsOwner, ownerWords, parseBody, type TaskActionsOptions } from "./owner-round.js";
+import { CLOSED_TASK, admitRound, loadTaskAsOwner, ownerWords, parseBody, refuseRetryWhilePausedAtLimit, type TaskActionsOptions } from "./owner-round.js";
 import { readTask, taskViewOf, type TaskView } from "./reads.js";
 import type { OperationRecord, TaskRecord } from "./records.js";
 import { fromDocument } from "./records.js";
@@ -28,6 +28,8 @@ export async function reviewTaskOnRequest(deps: TaskFlowDeps, options: TaskActio
   if (await repeatedReview(deps, task, request)) return taskViewOf(deps, task);
   if (task.closedAt !== undefined) throw agentXError("CONFIG_INVALID", CLOSED_TASK);
   const workflow = task.workflow;
+  // A task paused at its limit is not reviewed again until "Keep going": the same words as a Retry gets.
+  refuseRetryWhilePausedAtLimit(workflow);
   const retrying = requireReviewCandidate(workflow, request);
   await admitRound(deps, options, { task, caller, requestId: request.requestId });
   const result = await startReview(deps, { taskId, workflowRevision: workflow!.revision }, {

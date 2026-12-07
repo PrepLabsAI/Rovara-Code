@@ -14,7 +14,7 @@ export const KEEP_GOING_AUDIT_ACTION = "task.limit_lifted";
  * just now (nothing is added then, never an amount held only to the install's hard maximum). The caller has checked that the person who pressed owns the task (D4: the task's owner answers, up to the company's per-task maximum;
  * nobody goes past it). The answer is audited with who gave it.
  */
-export async function allowKeepGoing(deps: TaskFlowDeps, taskId: string, by: { personId: string }): Promise<void> {
+export async function allowKeepGoing(deps: TaskFlowDeps, taskId: string, by: { personId: string; /** The standing the person answers under: the task's own person (default) or a co-owner on its People list. */ answeredAs?: "task_owner" | "task_co_owner" }): Promise<void> {
   const task = await readTask(deps, taskId);
   if (task === undefined || !waitsForKeepGoing(task) || task.workflow === undefined) throw agentXError("CHANGE_STALE", "This is no longer waiting for you.");
   const revision = task.workflow.revision;
@@ -32,7 +32,7 @@ export async function allowKeepGoing(deps: TaskFlowDeps, taskId: string, by: { p
       },
       ...stageAudit(deps, {
         eventId: `${KEEP_GOING_AUDIT_ACTION}:${taskId}:${String(revision)}`, actor: { type: "person", id: by.personId }, action: KEEP_GOING_AUDIT_ACTION, subject: { type: "task", id: taskId },
-        details: { revision, limitBeforeMicros: more.limitMicros, limitAfterMicros: more.limitMicros + more.moreMicros, addedMicros: more.moreMicros, answerer: more.answerer, answeredAs: "task_owner" } satisfies KeepGoingAuditFacts,
+        details: { revision, limitBeforeMicros: more.limitMicros, limitAfterMicros: more.limitMicros + more.moreMicros, addedMicros: more.moreMicros, answerer: more.answerer, answeredAs: by.answeredAs ?? "task_owner" } satisfies KeepGoingAuditFacts,
       }),
     ]);
     if (!raised.applied) throw agentXError("CHANGE_STALE", "This changed since you read it. Read the latest and try again.");

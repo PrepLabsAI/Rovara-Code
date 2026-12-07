@@ -68,10 +68,23 @@ describe("the amounts: half the ceiling, at least $5, and never past the company
     expect(keepGoingMoreUsd(25.01)).toBe(12.51);
   });
 
-  it("D4: there is one answerer, the task's owner, and no function that hands the answer to an admin: the contracts export none", async () => {
-    const contracts = await import("@agentx/contracts");
-    expect("keepGoingAnswerer" in contracts).toBe(false);
-    expect("KEEP_GOING_OWNER_MULTIPLE" in contracts).toBe(false);
+  it("D4: Code answers with one answerer, the task's owner: the card, the record and the audit never carry company_admin (the deprecated contract rule is unused)", async () => {
+    const w = await world({ mode: "never", quote: true });
+    w.h.deps.taskMaximumUsd = async () => 100;
+    const task = await stoppedAtLimit(w);
+    expect(await keepGoingOf(w.h.deps, { ...task, taskLimitMicros: 40_000_000, keepGoingAddedMicros: 0 })).toMatchObject({ answerer: "task_owner" });
+  });
+
+  it("the audit says who answered: the task's own person as task_owner, a People co-owner as task_co_owner", async () => {
+    const w = await world({ mode: "never", quote: true });
+    w.h.deps.taskMaximumUsd = async () => 100;
+    const events = recordAudit(w);
+    await stoppedAtLimit(w);
+    await allowKeepGoing(w.h.deps, w.taskId, { personId: "person-1" });
+    await stopsAgain(w);
+    await allowKeepGoing(w.h.deps, w.taskId, { personId: "person-2", answeredAs: "task_co_owner" });
+    const answered = events.filter((event) => event.action === KEEP_GOING_AUDIT_ACTION).map((event) => [event.actor.id, (event.details as { answeredAs: string }).answeredAs]);
+    expect(answered).toEqual([["person-1", "task_owner"], ["person-2", "task_co_owner"]]);
   });
 });
 
@@ -177,13 +190,11 @@ describe("a task that hits its limit pauses on a card instead of failing", () =>
     expect(none).toMatchObject({ kind: "approve_spend", amountUsd: 0, keepGoing: { moreUsd: 0, noRoom: true, answerer: "task_owner", limitUsd: 10, companyMaxUsd: 10 } });
   });
 
-  it("a stop at the task's own limit or its project's setting becomes the keep-going stop; the month's, a person's or the day's limit stays as it is", async () => {
-    const w = await world({ mode: "never", quote: true });
-    const task = await taskOf(w);
-    expect(await keepGoingStopOf(w.h.deps, task, { limit: "task", spentMicros: 10_000_100, limitMicros: 10_000_000 } as never)).toMatchObject({ limit: "keep_going", spentMicros: 10_000_100, limitMicros: 10_000_000 });
-    expect(await keepGoingStopOf(w.h.deps, task, { limit: "project_task" } as never)).toMatchObject({ limit: "keep_going" });
-    for (const limit of ["org", "member", "project", "upkeep"]) expect(await keepGoingStopOf(w.h.deps, task, { limit } as never)).toBeUndefined();
-    expect(await keepGoingStopOf(w.h.deps, task, undefined)).toBeUndefined();
+  it("a stop at the task's own limit or its project's setting becomes the keep-going stop; the month's, a person's or the day's limit stays as it is", () => {
+    expect(keepGoingStopOf({ limit: "task", spentMicros: 10_000_100, limitMicros: 10_000_000 } as never)).toMatchObject({ limit: "keep_going", spentMicros: 10_000_100, limitMicros: 10_000_000 });
+    expect(keepGoingStopOf({ limit: "project_task" } as never)).toMatchObject({ limit: "keep_going" });
+    for (const limit of ["org", "member", "project", "upkeep"]) expect(keepGoingStopOf({ limit } as never)).toBeUndefined();
+    expect(keepGoingStopOf(undefined)).toBeUndefined();
   });
 
   it("the install's safety net still holds: with no room under it there is nothing to add (the card says so and offers only Close), and keeping going is refused; a smaller room offers only what is left", async () => {
@@ -192,10 +203,26 @@ describe("a task that hits its limit pauses on a card instead of failing", () =>
     const task = await stoppedAtLimit(w);
     expect(await keepGoingOf(w.h.deps, task)).toBeUndefined();
     expect(await keepGoingCardItem(w.h.deps, task, async () => true)).toMatchObject({ keepGoing: { noRoom: true } });
-    expect(await keepGoingStopOf(w.h.deps, task, { limit: "task" } as never)).toMatchObject({ limit: "task" });
+    // The stop is the same keep-going stop with no room too: its words never say whether there is room (the card and the task read say that, live), so they cannot go stale.
+    expect(keepGoingStopOf({ limit: "task" } as never)).toMatchObject({ limit: "keep_going" });
     await expect(allowKeepGoing(w.h.deps, w.taskId, ANYONE)).rejects.toThrow();
     w.h.deps.taskMaximumUsd = async () => 12;
     expect(await keepGoingOf(w.h.deps, task)).toMatchObject({ moreMicros: 2_000_000, limitMicros: 10_000_000 });
+  });
+
+  it("a stop taken with no room keeps words that stay true when room returns: they name the decision, never 'start a new task'", async () => {
+    const w = await world({ mode: "never", quote: true });
+    w.h.deps.taskMaximumUsd = async () => 10;
+    const task = await stoppedAtLimit(w);
+    expect(await keepGoingOf(w.h.deps, task)).toBeUndefined();
+    expect(task.workflow?.blockReason).toMatch(/Keep going/u);
+    expect(task.workflow?.blockReason).not.toMatch(/start a new task/u);
+    // The company's maximum is raised: the same stored stop is answered by the same card, and the words still hold.
+    w.h.deps.taskMaximumUsd = async () => 100;
+    expect(await keepGoingOf(w.h.deps, task)).toMatchObject({ moreMicros: 5_000_000 });
+    expect(waitsForKeepGoing(task)).toBe(true);
+    await allowKeepGoing(w.h.deps, w.taskId, ONLY_TASK_OWNER);
+    expect((await taskOf(w)).taskLimitMicros).toBe(15_000_000);
   });
 
   it("the hard maximum holds whatever the install's maximum says", async () => {

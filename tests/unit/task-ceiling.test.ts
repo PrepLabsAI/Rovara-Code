@@ -1,5 +1,6 @@
 // The task ceiling and the month's limit (owner decisions 2026-12-06, "cost controls"): the one flat per-task figure and where it comes from, who may change it, an approved plan's raise, the keep-going amounts and who answers, the alerts at 80% and 100%
 // of the month's limit (each once a month), and the forecast. The flows that use these are tested where they run (`task-limit`, `keep-going`); these are the rules themselves.
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   KEEP_GOING_MIN_USD, KEEP_GOING_SHARE, MAX_RUN_LIMIT_USD, MONTHLY_ALERT_LEVELS, PLAN_CEILING_MULTIPLE, TASK_CEILING_BOOTSTRAP_USD,
@@ -45,9 +46,12 @@ describe("keep going: the amount and who answers", () => {
     expect([2, 10, 11, 40].map(keepGoingMoreUsd)).toEqual([5, 5, 5.5, 20]);
   });
 
-  it("D4: the answer is the task's owner's up to the company's per-task maximum and nobody's past it: the contracts hold no rule that hands a Keep going to an admin", () => {
-    expect(Object.keys(contracts)).not.toContain("keepGoingAnswerer");
-    expect(Object.keys(contracts)).not.toContain("KEEP_GOING_OWNER_MULTIPLE");
+  it("D4: the withdrawn admin rule stays exported, @deprecated and unchanged, for one version (Cloud imports it); no Code path calls it", () => {
+    expect(contracts.KEEP_GOING_OWNER_MULTIPLE).toBe(2);
+    expect(contracts.keepGoingAnswerer({ limitUsd: 10, addedUsd: 0, moreUsd: 5 })).toBe("task_owner");
+    expect(contracts.keepGoingAnswerer({ limitUsd: 20, addedUsd: 10, moreUsd: 5 })).toBe("company_admin");
+    const callers = (readdirSync("packages/broker/src", { recursive: true }) as string[]).filter((file) => file.endsWith(".ts")).filter((file) => /keepGoingAnswerer|KEEP_GOING_OWNER_MULTIPLE/u.test(readFileSync(`packages/broker/src/${file}`, "utf8")));
+    expect(callers).toEqual([]);
   });
 
   it("D4 at the ceilings of $0.01, $3, $10 and $50: each answer is the amount the card asks (half the ceiling, at least $5), the old two-times rule is gone", () => {

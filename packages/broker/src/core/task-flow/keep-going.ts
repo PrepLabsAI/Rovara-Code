@@ -3,7 +3,7 @@
 // least $5, to the one limit (`taskLimitMicros`) and runs the stopped step again (`keep-going-more.ts`); closing the card ends the task. The task's owner may answer up to the company's per-task maximum and nobody goes past it (owner decision D4,
 // 2026-12-07, final: no admin path). The decision card that carries the question is `core-host/keep-going-card.ts`. This is the one question path for every money stop of a task: it replaces the planning allowance (a separate limit
 // with its own card and its own adds) and is shaped so the Ask card can take it over: a stop, the amounts, who answers, and the facts one answer leaves in the audit trail.
-import { MAX_RUN_LIMIT_USD, change, keepGoingMoreUsd, legacyWorkflowStopOf, readStop, workflowStopOf, type KeepGoingAnswerer, type Stop, type UpdateOp as ChangeOp, type WorkflowSnapshot } from "@agentx/contracts";
+import { MAX_RUN_LIMIT_USD, change, keepGoingMoreUsd, legacyWorkflowStopOf, readStop, workflowStopOf, type KeepGoingAnswererNow, type Stop, type UpdateOp as ChangeOp, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import type { TaskRecord } from "./records.js";
 
@@ -16,7 +16,7 @@ export interface KeepGoing {
   /** The limit the task is held to now. */
   limitMicros: number;
   /** Who answers: the task's owner (the only answerer; nobody goes past the company's per-task maximum). */
-  answerer: KeepGoingAnswerer;
+  answerer: KeepGoingAnswererNow;
   /** The most a task's limit may be under the company's budget and the install's safety net, in micro-dollars; undefined when no maximum is known. */
   companyMaxMicros?: number;
 }
@@ -73,13 +73,12 @@ export async function keepGoingOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "t
 }
 
 /**
- * The stop a run that hit the task's limit ends with: the `keep_going` stop, whose words name the card, with the task's own figures (what it spent, the limit). Undefined (the stop stays as it was) for any other limit (the month's, a
- * person's, the day's); a task whose limit no card can raise keeps its own limit stop (still a pause: the card says there is no room).
+ * The stop a run that hit the task's limit ends with: the `keep_going` stop, whose words name the decision "Keep going?" and say nothing about whether there is room (the card and the task read say that, live), with the task's own
+ * figures (what it spent, the limit). The words are the same whether the company's per-task maximum leaves room, leaves none, or could not be read when the run stopped, so they never go stale when that changes. Undefined (the stop
+ * stays as it was) for any other limit (the month's, a person's, the day's).
  */
-export async function keepGoingStopOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">, task: TaskRecord, stop: Stop | undefined): Promise<Stop | undefined> {
+export function keepGoingStopOf(stop: Stop | undefined): Stop | undefined {
   if (stop === undefined || !OWN_LIMIT_STOPS.has(stop.limit)) return undefined;
-  // No room under the company's per-task maximum (D4: nobody goes past it), or a limit that cannot be read: the stop stays the task's own limit stop ("Close it, or start a new task."), still a pause; the card and the task read say which.
-  if ((await keepGoingRoomOf(flow, task)).kind !== "room") return readStop(stop);
   return readStop({ limit: "keep_going", ...(stop.overMicros === undefined ? {} : { overMicros: stop.overMicros }), ...(stop.spentMicros === undefined || stop.limitMicros === undefined ? {} : { spentMicros: stop.spentMicros, limitMicros: stop.limitMicros }) });
 }
 

@@ -37,12 +37,29 @@ export function limitAfterPlanApproval(input: { currentLimitUsd: number; upToUsd
 export const keepGoingMoreUsd = (ceilingUsd: number): number => Math.max(KEEP_GOING_MIN_USD, ceilCents(ceilingUsd * KEEP_GOING_SHARE));
 
 /**
- * Who answers "Keep going" (owner decision D4, 2026-12-07, final): the task's owner may approve it up to the company's per-task maximum (`taskMaximumUsd`), and nobody, an admin included, takes a task's limit past it: the card
- * offers only what is left under that maximum, and at the maximum it offers only Close. The month's budget still blocks new starts. There is one answerer, so the field stays on the wire (additive, read tolerantly) with one value.
+ * Who answers "Keep going" (owner decision D4, 2026-12-07, final): the task's owner, or a co-owner on its People list, may approve it up to the company's per-task maximum (`taskMaximumUsd`), and nobody else, an admin included, takes a
+ * task's limit past it: the card offers only what is left under that maximum, and at the maximum it offers only Close. The month's budget still blocks new starts. Code now only ever answers with `task_owner`; the type keeps
+ * `company_admin` for one version because Cloud still imports it.
+ * @deprecated The `company_admin` member and `keepGoingAnswerer` below are gone from the rule; they stay as exports for one version (Cloud imports them) and no Code path uses them. Remove at the next contract bump.
  */
-export type KeepGoingAnswerer = "task_owner";
-/** The standing an answer was given under, recorded with it: the task's owner. */
-export type KeepGoingAnswerRole = "task_owner";
+export type KeepGoingAnswerer = "task_owner" | "company_admin";
+/** The only answerer Code gives now (D4 final). */
+export type KeepGoingAnswererNow = "task_owner";
+/** @deprecated Part of the withdrawn admin rule (D4 final); kept for one version, Cloud imports it. */
+export const KEEP_GOING_OWNER_MULTIPLE = 2;
+/**
+ * @deprecated Withdrawn by D4 (final): nobody past the company's per-task maximum, and no admin path. Kept unchanged for one version because Cloud imports it (`company-settings.ts`, `ai-spend-routes.ts`); no Code path calls it.
+ * Remove at the next contract bump.
+ */
+export function keepGoingAnswerer(input: { limitUsd: number; addedUsd: number; moreUsd: number }): KeepGoingAnswerer {
+  const ceiling = input.limitUsd - input.addedUsd;
+  return input.limitUsd + input.moreUsd <= ceiling * KEEP_GOING_OWNER_MULTIPLE + 1e-9 ? "task_owner" : "company_admin";
+}
+/**
+ * The standing an answer was given under, recorded with it: `task_owner` (the task's own person) or `task_co_owner` (a co-owner on its People list). The other members are the withdrawn admin rule's and are never written now.
+ * @deprecated `org_owner`, `org_admin` and `project_admin` stay for one version (Cloud imports the type); no Code path writes them.
+ */
+export type KeepGoingAnswerRole = "task_owner" | "task_co_owner" | "org_owner" | "org_admin" | "project_admin";
 /** What one answer to "Keep going" is for the audit trail: the facts a reader needs to see who allowed how much, under which rule (`answerer`) and with which standing (`answeredAs`). */
 export interface KeepGoingAuditFacts { revision: number; limitBeforeMicros: number; limitAfterMicros: number; addedMicros: number; answerer: KeepGoingAnswerer; answeredAs: KeepGoingAnswerRole }
 /** What a change of the ceiling setting is for the audit trail, at either scope. */

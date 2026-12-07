@@ -2,7 +2,7 @@
 // reason, and the next action. Pure: the route reads the evidence pack and the output tail and hands them in. Nothing here is stored, and the stored block reason is unchanged (other readers compare it).
 import {
   BLOCKED_FINDINGS_MAX, KEEP_GOING_UNREADABLE, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, redactText, reviewCleared, rovaraWords,
-  spentOfLimitWords, storedPlanUnreadableCategory, withoutRestatedFindings, workflowCheckResultBroken, workflowSelectedChecks, workflowStopOf, legacyWorkflowStopOf, type EvidencePack, type KeepGoingAnswerer, type WorkflowSnapshot,
+  spentOfLimitWords, storedPlanUnreadableCategory, withoutRestatedFindings, workflowCheckResultBroken, workflowSelectedChecks, workflowStopOf, legacyWorkflowStopOf, type EvidencePack, type KeepGoingAnswererNow, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { autoFixAskReasonSentence, type AutoFixAsk } from "../../developer/autofix-messages.js";
 import { workflowDocumentName } from "../../developer/workflow-messages.js";
@@ -44,7 +44,7 @@ export interface BlockedWhy {
   failedCheck?: { name: string; output?: string };
   missingSecrets?: string[];
   /** A task paused at its limit: who answers "Keep going", and the decision card that carries the question (the card has the figures; this record has none, so a member never reads a dollar amount here). */
-  keepGoing?: { answerer: KeepGoingAnswerer; cardId: string };
+  keepGoing?: { answerer: KeepGoingAnswererNow; cardId: string };
   /** A review block: the blocking findings (at most `BLOCKED_FINDINGS_MAX`, a restatement of an earlier round's finding counted once), and how many more there are. */
   findings?: BlockedFinding[];
   /** A review block: who can accept the findings (a sentence), so the card says it. */
@@ -191,7 +191,7 @@ function pausedAtLimitWhy(workflow: WorkflowSnapshot, taskId: string | undefined
 /** What the store and the task record add to the workflow, for the words of a stop. */
 export interface PlanUnreadableFacts { workflowRevision: number; category?: string | undefined; errors?: readonly string[] | undefined; autoRetried?: boolean | undefined }
 /** Whether a paused task can be answered: "no_room" when the company's maximum leaves nothing to add; "unknown" when its limit or the maximum could not be read just now; else who answers. */
-export type KeepGoingFacts = "no_room" | "unknown" | { answerer: KeepGoingAnswerer };
+export type KeepGoingFacts = "no_room" | "unknown" | { answerer: KeepGoingAnswererNow };
 
 /**
  * The stop record of a blocked task, or undefined when the task is not blocked (or waits for money other than its own limit, which has its own words). `tail` is the failed check's output as the store holds it; `setupTail` the end of

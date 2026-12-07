@@ -812,7 +812,7 @@ async function handleWorkflowStepFailure(
   const reapproval = isReapprovalStop(ended.error);
   const detail = ended.error === undefined ? "" : `: ${customerErrorWords(ended.error)}`;
   // A run that hit the task's limit waits on the "Keep going?" card: its words name the card, and the stop is typed so the task view can tell.
-  const keepGoing = reapproval ? undefined : await keepGoingStopOf(deps, task, ended.stop);
+  const keepGoing = reapproval ? undefined : keepGoingStopOf(ended.stop);
   // A model call that did not go through is one sentence of its own (`The planning step stopped: the AI model call didn't go through. ...`); any other error follows "Rovara stopped while ...", without its code.
   const modelWords = ended.error === undefined ? undefined : modelFailureWords(ended.error, operation.workflowMode === "UNDERSTAND" ? undefined : "planning");
   const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : keepGoing !== undefined ? stopWords(keepGoing) : redactBlockReason(modelWords ?? `Rovara stopped while ${what}${detail}`, 500);
