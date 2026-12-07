@@ -1,4 +1,5 @@
 import type { CloseInspectionProvider } from "./close-inspection.js";
+import type { CoreReaders } from "../build-step/risk-hold-gate.js";
 import type { AppNote, LockfileRegenerationEntry, MutationCheckSetting, PreviewV2 } from "@agentx/contracts";
 import type { AgentXError, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
 // Lane L6a, task flow core: what the flow is built on. Every dependency is a W0 port or a small seam named here; nothing names DynamoDB, SQS,
@@ -78,10 +79,20 @@ export interface TaskCaller {
   scriptToken?: { tokenId: string; name: string; permissions: readonly ScriptTokenPermission[]; projects: readonly string[] } | undefined;
   /**
    * DEC 236h: set only by the host's sign-in, from the verified client's registration, when the request comes from the Rovara web app's own sign-in client (the one the operator marked; never an administrator's
-   * registration, and never another full-access client such as an AI tool's). Only the act that is the web page's alone (accepting a security finding, `security-accept.ts`) reads it.
+   * registration, and never another full-access client such as an AI tool's). Accepting a security finding or a held risk reads it (`security-accept.ts`, `answer-request.ts`), beside a verified `chat`.
    */
   webApp?: true | undefined;
+  /**
+   * Set only by the host's chat entry, from the chat that VERIFIED the act (the Slack event's signature, the Linear webhook's): the press of a card button or a reply in the task's thread. Never a body field, a header, or
+   * a sign-in client's id (`client` names a registered client, and a client may be registered under any name, "slack" included). Accepting a held risk reads it (`answer-request.ts`): a person on their own chat.
+   */
+  chat?: ChatSurface | undefined;
 }
+
+/** The chats a person may answer an Ask from, as the host's chat entry names them (`chatSurfaceOf`). */
+export type ChatSurface = "slack" | "linear";
+/** The chat surface of a verified chat channel (`ActorRef.channel`, set by the host's adapter), or undefined for any other channel. */
+export const chatSurfaceOf = (channel: string): ChatSurface | undefined => (channel === "slack" ? "slack" : channel === "linear" ? "linear" : undefined);
 
 /** Starting work always names the trusted server surface; other task actions need no origin. */
 export interface TaskStartCaller extends TaskCaller { origin: WorkOrigin }
@@ -406,6 +417,11 @@ export interface TaskFlowDeps {
   autofix?: { enabled?: boolean; capUsd?: number; roundEstimateUsd?: number };
   /** DEC 350: fresh company-day dollar room for this fitted automatic round, including its own current-day hold once. A refusal or unreadable result asks the owner. Absent only on installs without a day allowance (laptop). Does not authorize or reserve model calls. */
   autofixDayBudgetHasRoom?: (task: TaskRecord, roundEstimateUsd: number) => Promise<boolean>;
+  /**
+   * The running broker and dispatcher builds, as a hosted install wires them (`coreReaderFleet`, risk-hold-gate.ts): whether every role reads a workflow feature (a held risk), so Rovara writes one only once every reader does.
+   * Absent: one process of one build (a laptop install), whose own broker and dispatcher read what it writes; the worker is still asked (`riskHoldOn`).
+   */
+  coreReaders?: CoreReaders | undefined;
   taskSpendUsd?: (taskId: string) => Promise<number | undefined>;
   /**
    * L4-TA6: the cap this task is held to RIGHT NOW, in dollars: the very value the install's own money checks enforce (hosted: `taskCapOf`, the install's task cap lowered to the project's own per-task limit, the figure

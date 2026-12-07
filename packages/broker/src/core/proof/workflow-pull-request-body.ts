@@ -20,6 +20,9 @@ import {
   reviewCleared,
   reviewNoteFindings,
   reviewGateOfReport,
+  openRiskHold,
+  standingFindingsOf,
+  findingIsReviewNote,
 } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE, ROVARA_TITLE_PREFIX } from "@agentx/contracts";
 import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST_STATUS_START, ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
@@ -233,20 +236,17 @@ function reviewerNoteLines(workflow: WorkflowSnapshot): string[] {
 function workflowReviewLines(workflow: WorkflowSnapshot, listed: number, acceptedBy?: Readonly<Record<string, string>>): string[] {
   // The issues noted are those nobody had to resolve: the findings the owner accepted are listed on their own.
   const noted = (workflow.reviews ?? []).reduce((count, review) => count + review.findings.filter((finding) => !workflowFindingAccepted(workflow, review.role, finding)).length, 0);
-  const reviewWord = (role: "CRITIC" | "SECURITY") => {
-    const review = (workflow.reviews ?? []).find((entry) => entry.role === role && entry.candidateDigest === workflow.candidate?.digest);
-    if (review === undefined || !reviewCleared(review, workflow.acceptedFindings)) return review?.status === "FINDINGS" ? "did not pass" : "could not finish";
-    if (reviewGateOfReport(review) !== undefined) return "gave notes only (not blocking)";
-    return review.status === "FINDINGS" ? "passed after the owner accepted its findings" : "passed";
-  };
-  const accepted = (workflow.acceptedFindings ?? []).filter((finding) => finding.candidateDigest === workflow.candidate?.digest);
+  const standing = (workflow.acceptedFindings ?? []).filter((finding) => finding.candidateDigest === workflow.candidate?.digest);
+  const accepted = standing.filter((finding) => !findingIsReviewNote(finding));
   const partial = workflowReviewsSawPartialDiff(workflow);
   const reviewDidNotClear = requiredReviewDidNotClear(workflow);
   return [
-    `Reviews: code review ${reviewWord("CRITIC")}; security review ${reviewWord("SECURITY")}${noted > 0 ? `; ${noted} earlier issue${noted === 1 ? "" : "s"} noted` : ""}`,
+    `Reviews: code review ${reviewWordOf(workflow, "CRITIC")}; security review ${reviewWordOf(workflow, "SECURITY")}${noted > 0 ? `; ${noted} earlier issue${noted === 1 ? "" : "s"} noted` : ""}`,
     ...(reviewDidNotClear ? ["The required reviews did not finish. Nothing was sent to GitHub. See the task page for review results."] : []),
     ...reviewGateLines(workflow).map((line) => inertPlanLine(line)),
     ...reviewerNoteLines(workflow),
+    ...reviewNoteLines(standing.filter(findingIsReviewNote), listed),
+    ...riskHoldLines(workflow, listed),
     ...(accepted.length === 0 ? [] : [
       `Owner accepted ${accepted.length} review finding${accepted.length === 1 ? "" : "s"}:`,
       // Reviewer text and the owner's reason, each on one line, redacted and made inert for GitHub like a plan line.
@@ -255,6 +255,40 @@ function workflowReviewLines(workflow: WorkflowSnapshot, listed: number, accepte
     ]),
     ...(partial ? [PULL_REQUEST_PARTIAL_REVIEW_LINE] : []),
   ];
+}
+
+/** How one review is said on the Reviews line: it did not pass, left a risk that waits for a person, passed with notes, passed after the owner accepted its findings, or passed. */
+function reviewWordOf(workflow: WorkflowSnapshot, role: "CRITIC" | "SECURITY"): string {
+  const review = (workflow.reviews ?? []).find((entry) => entry.role === role && entry.candidateDigest === workflow.candidate?.digest);
+  if (review === undefined || !reviewCleared(review, standingFindingsOf(workflow))) return review?.status === "FINDINGS" ? "did not pass" : "could not finish";
+  if (openRiskHold(workflow)?.findings.some((finding) => finding.role === role) === true) return "left a risk that waits for a person";
+  if (reviewGateOfReport(review) !== undefined) return "gave notes only (not blocking)";
+  if (review.status !== "FINDINGS") return "passed";
+  return (workflow.acceptedFindings ?? []).some((finding) => finding.candidateDigest === workflow.candidate?.digest && finding.role === role && !findingIsReviewNote(finding)) ? "passed after the owner accepted its findings" : "passed, with notes";
+}
+
+/** A lead line and its findings, each one inert line (at most `listed`, then "and n more"); nothing when there are none. */
+function findingBullets(lead: string, findings: ReadonlyArray<{ role: string; text: string }>, listed: number): string[] {
+  if (findings.length === 0) return [];
+  return [
+    lead,
+    ...findings.slice(0, listed).map((finding) => `- [${finding.role === "SECURITY" ? "security" : "code"}] ${inertPlanLine(redactText(finding.text).replace(/\s+/gu, " "))}`),
+    ...(findings.length > listed ? [`- and ${findings.length - listed} more; see the task page`] : []),
+  ];
+}
+
+/** The objections of the reviews that are not risks, left as notes by Rovara itself: a normal pull request, and nobody is said to have accepted them. */
+function reviewNoteLines(notes: ReadonlyArray<{ role: string; text: string }>, listed: number): string[] {
+  const one = notes.length === 1;
+  return findingBullets(`The reviews left ${one ? "a note" : `${String(notes.length)} notes`} that ${one ? "is" : "are"} not ${one ? "a risk" : "risks"} (no decision was needed):`, notes, listed);
+}
+
+/** The risks the review left that wait for a person: the pull request stays a draft until the task owner or a co-owner answers. */
+function riskHoldLines(workflow: WorkflowSnapshot, listed: number): string[] {
+  const hold = openRiskHold(workflow);
+  if (hold === undefined) return [];
+  const one = hold.findings.length === 1;
+  return findingBullets(`${one ? "A risk" : `${String(hold.findings.length)} risks`} the review could not settle ${one ? "waits" : "wait"} for a person. This pull request stays a draft until the task owner or a co-owner accepts the risk, sends it back or stops the task:`, hold.findings, listed);
 }
 
 /**

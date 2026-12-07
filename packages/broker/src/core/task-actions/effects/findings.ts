@@ -1,6 +1,6 @@
 // S1: answering the blocking review findings (Fix or Accept each, a note to Accept) as a registry effect. The move is the engine's own (`resolveReviewFindings`). Risk is computed from the input: any Accept lets the pull request
-// open past a finding, so it is `high` and carries a confirm that lists each accepted finding with its reason; all Fix is `money` (a paid round of coding). A SECURITY finding is never accepted from Slack in this cut: the press
-// is refused `needs_web` before anything is written (the engine refuses it too: `requirePageForSecurityAccept`), while Fix on the same finding works.
+// open past a finding, so it is `high` and carries a confirm that lists each accepted finding with its reason; all Fix is `money` (a paid round of coding). A SECURITY finding is accepted from a chat only on a press the host verified
+// there (`caller.chat`, owner decision 2026-12-06 Q2); any other caller is refused `needs_web` before anything is written (the engine refuses it too: `requirePageForSecurityAccept`), while Fix on the same finding works.
 import { WORKFLOW_RESOLVE_FINDINGS_MAX, openReviewFindings, workflowResolveFindingsOffered, type ActionBinding, type ActionValues, type ConfirmLines, type TaskActionRisk, type WorkflowSnapshot } from "@agentx/contracts";
 import { createTaskActions } from "../../task-flow/task-actions.js";
 import type { TaskRecord } from "../../task-flow/records.js";
@@ -54,13 +54,13 @@ export async function performFindings(ctx: PressContext): Promise<Performed> {
   const workflow = ctx.task.workflow!;
   const answers = answersOf(workflow, ctx.values);
   const security = new Set(openReviewFindings(workflow).filter((finding) => finding.role === "SECURITY").map((finding) => finding.findingId));
-  if (answers.some((answer) => answer.action === "ACCEPT" && security.has(answer.findingId))) throw needsWebRefusal("A security finding is accepted on the Rovara web page");
+  if (ctx.caller.chat === undefined && answers.some((answer) => answer.action === "ACCEPT" && security.has(answer.findingId))) throw needsWebRefusal("A security finding is accepted on the Rovara web page, Slack or Linear");
   if (answers.some((answer) => answer.action === "ACCEPT" && answer.note === "")) throw staleRefusal("give a reason for each finding you accept");
   const digest = ctx.binding.digest;
   if (digest === undefined) throw staleRefusal("these findings are out of date");
   await createTaskActions(ctx.deps, ctx.env.options).resolveFindings(ctx.caller, ctx.task.taskId, {
     requestId: ctx.requestId, expectedRevision: ctx.binding.revision, candidateDigest: digest,
     resolutions: answers.map((answer) => ({ findingId: answer.findingId, action: answer.action, note: answer.note })),
-  }, "slack");
+  }, ctx.caller.chat ?? "slack");
   return { status: "started" };
 }

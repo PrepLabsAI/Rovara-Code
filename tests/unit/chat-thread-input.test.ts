@@ -183,6 +183,15 @@ describe("the reply goes by what the task waits for", () => {
       expect(results.map((result) => result.outcome).sort()).toEqual(["captured", "duplicate"]);
       expect((await t.workflow()).intent?.answers).toHaveLength(1);
     });
+
+    it("the answer is credited to the chat that verified the message (its actor's channel), never to the caller's sign-in client: a person whose token client is named anything (or nothing) answers from Slack", async () => {
+      for (const client of [undefined, "cli", "web-app"] as const) {
+        const t = await world({ state: "questions" });
+        const caller: DeployedCaller = { principal: t.owner.principal, ...(client === undefined ? {} : { client }) };
+        expect(await t.send(caller, { text: "1. a\n2. words" }), String(client)).toEqual({ outcome: "captured", notice: "answers_saved" });
+        expect(t.w.audit.find((event) => event.action === "task.questions_answered"), String(client)).toMatchObject({ details: { surface: "slack" } });
+      }
+    });
   });
 
   describe("the plan waits for review: a note for the plan; a chat reply decides nothing", () => {
@@ -412,7 +421,8 @@ describe("who may add input: the web's rule", () => {
 });
 
 describe("what a reply is read as", () => {
-  const questions = TWO_QUESTIONS;
+  // The reply is read against the open Ask's questions as every surface sees them (an Understand question with no options has none).
+  const questions = TWO_QUESTIONS.map((question) => ({ ...question, options: question.options ?? [] }));
   it("numbers: `1.`, `1)`, `q1:`, `Question 1 -`, each question once, and a line with no number goes on the line above", () => {
     expect(answersFromReply("q1: b\nQuestion 2 - both\nplease", questions)).toEqual([{ questionId: "q1", optionId: "b" }, { questionId: "q2", text: "both please" }]);
     expect(answersFromReply("2) words\n1) /health", questions)).toEqual([{ questionId: "q1", optionId: "a" }, { questionId: "q2", text: "words" }]);
@@ -423,6 +433,6 @@ describe("what a reply is read as", () => {
     expect(answersFromReply("1. a\n2. b\n3. c", questions)).toBeUndefined();
     expect(answersFromReply("hello\n1. a\n2. b", questions)).toBeUndefined();
     expect(answersFromReply("1. a\n2.", questions)).toBeUndefined();
-    expect(answersFromReply("", ONE_QUESTION)).toBeUndefined();
+    expect(answersFromReply("", questions.slice(0, 1))).toBeUndefined();
   });
 });

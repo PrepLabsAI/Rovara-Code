@@ -16,7 +16,7 @@ export type Standing =
   | { kind: "reader" };
 
 /** The named rules of who may take an action (4.3): each evaluated in Code from the live standing, never from anything the surface sent. */
-export type WhoRule = "owner" | "owner-or-admin" | "readers" | "merge" | "take-over" | "held";
+export type WhoRule = "owner" | "owner-or-admin" | "readers" | "merge" | "take-over" | "ask" | "held";
 
 /** The plan card's facts as the decision source projects them for this person: what a plan decision shows and what a raised limit asks. */
 export interface PlanFacts {

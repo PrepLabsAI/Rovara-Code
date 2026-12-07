@@ -452,6 +452,41 @@ export function reviewCleared(review: WorkflowReviewReport, accepted: readonly A
 }
 
 /**
+ * Whether a blocking review finding is a RISK (owner decision 2026-12-06): any finding of the security review, and any finding of HIGH severity (a reviewer can never mark a HIGH one as a note). Every other blocking finding is an
+ * objection of the code review that is not a risk. This only labels a finding for the end of a review (`reviewEndOf`); it never decides what blocks (`findingBlocks` does) and never waives anything.
+ */
+export function blockingFindingIsRisk(finding: { severity?: string | undefined }, role: string | undefined): boolean {
+  return role === "SECURITY" || finding.severity === "HIGH";
+}
+
+/**
+ * The risks a review left that a person has not yet answered (owner decision 2026-12-06, Q2): the review's end held them while Rovara opened a DRAFT pull request that lists them and asked "Accept risk, Send back or Stop". They stand in place of
+ * an accept for the task to reach the pull request stage and no further: while this is open the pull request stays a draft and cannot be merged (`openRiskHold`). An answer clears it: accepting records each finding as accepted by the person
+ * (`acceptRiskHold`), sending back clears it with a new coding round (`sendBackRiskHold`).
+ */
+export const WorkflowRiskHoldSchema = z.object({
+  candidateDigest: DigestSchema,
+  findings: z.array(z.object({
+    role: z.enum(["CRITIC", "SECURITY"]), fingerprint: DigestSchema, text: z.string().trim().min(1).max(600),
+    file: z.string().trim().min(1).max(500).optional(), line: z.number().int().positive().optional(),
+  }).strict()).min(1).max(20),
+  at: z.string().datetime(),
+}).strict();
+export type WorkflowRiskHold = z.infer<typeof WorkflowRiskHoldSchema>;
+
+/** The findings that stand for the current code's reviews: the ones a person accepted, and the risks Rovara holds for a person (the pull request stays a draft until they are answered). */
+export function standingFindingsOf(workflow: { candidate?: { digest: string } | undefined; riskHold?: WorkflowRiskHold | undefined; acceptedFindings?: readonly AcceptedFindingRef[] | undefined }): readonly AcceptedFindingRef[] {
+  const hold = openRiskHold(workflow);
+  return [...(workflow.acceptedFindings ?? []), ...(hold?.findings.map((finding) => ({ candidateDigest: hold.candidateDigest, role: finding.role, fingerprint: finding.fingerprint })) ?? [])];
+}
+
+/** The risk hold of the code the workflow holds NOW: one that was written for earlier code holds nothing (the code changed, and its reviews were taken again). */
+export function openRiskHold(workflow: { candidate?: { digest: string } | undefined; riskHold?: WorkflowRiskHold | undefined }): WorkflowRiskHold | undefined {
+  const hold = workflow.riskHold;
+  return hold !== undefined && workflow.candidate?.digest === hold.candidateDigest ? hold : undefined;
+}
+
+/**
  * SR-1 (switch `cr`, `on` only): the second review's blocking findings for one candidate, kept IN the workflow so that nothing which reads the workflow can clear them by accident: accepting the first review's
  * findings does not clear this block, and each of these findings is accepted (or sent to coding) by the owner the same way a first review's is. Absent unless an `on` second review blocked.
  */
@@ -784,6 +819,9 @@ export const WorkflowAnswerSchema = z.object({ decisionId: PlanDecisionIdSchema,
  * (Web-safe file: `sha256Hex` gives the same digest as node:crypto's sha256 of the same UTF-8 text.)
  */
 export const WORKFLOW_AGENTX_ACTOR_ID = sha256Hex("agentx:automatic-fix:v1");
+
+/** A finding Rovara itself left as a note at the end of the reviews (it is not a risk, so nobody had to decide it): not a person's accept, and the pull request never says "the owner accepted" of it. */
+export const findingIsReviewNote = (entry: { actorId: string }): boolean => entry.actorId === WORKFLOW_AGENTX_ACTOR_ID;
 /** The stages an automatic action can be recorded for (the same stages the owner's Retry and Send back buttons belong to). */
 export const WORKFLOW_AUTO_STAGES = ["PLAN", "IMPLEMENT", "VERIFY", "REVIEW"] as const;
 /** At most this many automatic send backs to coding per approved plan version (decisions since the plan's last APPROVE). */
@@ -1157,6 +1195,8 @@ export const WorkflowSnapshotShapeSchema = z.object({
   fixRounds: WorkflowFixRoundsSchema.optional(),
   /** SR-1 (switch `cr`, `on`): the second review's blocking findings for one candidate; see `WorkflowSecondReviewBlockSchema`. */
   secondReviewBlock: WorkflowSecondReviewBlockSchema.optional(),
+  /** The risks a review left, held for a person's answer while a draft pull request lists them (`WorkflowRiskHoldSchema`). Absent unless a review ended with a risk. */
+  riskHold: WorkflowRiskHoldSchema.optional(),
   fixSource: FixSourceSchema.optional(),
   /** Both versions: the names of the failing checks the fix now running is for (at most five, one line each); present only with `fixSource`. */
   fixProblems: z.array(z.string().trim().min(1).max(200)).min(1).max(CI_FIX_PROBLEMS_MAX).optional(),
@@ -1282,8 +1322,10 @@ export const WorkflowSnapshotShapeSchema = z.object({
     const checksPass = verification !== undefined && (verification.results.length > 0
       ? verification.results.every(workflowCheckResultCleared)
       : verification.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy));
+    // A risk the review left and a person has not answered yet (`riskHold`) is held, not accepted: the pull request is a draft and cannot merge (the merge gate asks `openRiskHold`), so the stage stands with it.
+    const standing = standingFindingsOf(workflow);
     const reviewsPass = currentDigest !== undefined && (["CRITIC", "SECURITY"] as const).every((role) =>
-      workflow.reviews?.some((review) => review.role === role && review.candidateDigest === currentDigest && reviewCleared(review, workflow.acceptedFindings)) === true);
+      workflow.reviews?.some((review) => review.role === role && review.candidateDigest === currentDigest && reviewCleared(review, standing)) === true);
     if (!checksPass) context.addIssue({ code: "custom", path: ["verification"], message: "PR readiness requires passing checks for the current candidate" });
     if (!reviewsPass) context.addIssue({ code: "custom", path: ["reviews"], message: "PR readiness requires critic and security passes for the current candidate" });
     if (openSecondReviewFindings(workflow).length > 0) context.addIssue({ code: "custom", path: ["secondReviewBlock"], message: "PR readiness requires every blocking finding of the second review to be resolved" });

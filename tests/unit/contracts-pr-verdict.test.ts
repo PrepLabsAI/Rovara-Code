@@ -71,6 +71,8 @@ const TABLE: Array<[PrExceptionKind, Partial<PrVerdictInput>]> = [
   ["tests_weaker", { weakening: { weaker: ["Snapshot files changed: tests/orders/__snapshots__/order-page.snap"], flags: [], notCompared: [] } }],
   ["weakening_not_compared", { weakening: { weaker: [], flags: [], notCompared: ["Test weakening: could not compare (the test proof did not run for this code)"] } }],
   ["flagged_files", { weakening: { weaker: [], flags: ["Rovara instruction files changed (a flag, not an approval): CLAUDE.md"], notCompared: [] } }],
+  ["risk_held", { reviews: { ...green().reviews, risksHeld: [{ role: "SECURITY", text: "A token is written to the log" }] } }],
+  ["review_notes", { reviews: { ...green().reviews, notes: [{ role: "CRITIC", text: "The parser drops the last line" }] } }],
   ["finding_accepted", { reviews: { ...green().reviews, accepted: [{ role: "SECURITY", text: "Amount is not checked", reason: "Handled by the provider", by: "Dana K." }] } }],
   ["second_review_blocking", { secondReview: { state: "blocking", count: 1, model: "openai/model-b", findings: [{ text: "The refund amount is not checked", file: "src/payments/refund.ts", line: 88 }] } }],
   ["second_review_not_run", { secondReview: { state: "did_not_run", reasonLine: "Second review did not run: no other company's model is available" } }],

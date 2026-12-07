@@ -1,5 +1,6 @@
 import { SECOND_REVIEW_BLOCK_REASON } from "./second-review.js";
 import { DigestSchema } from "./workflow-dependencies.js";
+import { ASK_RISK_REASON_PREFIX } from "./ask-card.js";
 import { testStrengthKept } from "./mutation-auto.js";
 import {
   ANSWER_EVERY_QUESTION_MESSAGE, INTENT_ANSWER_MAX_CHARS, INTENT_ANSWER_SOURCES, INTENT_QUESTIONS_MAX, INTENT_RESTATEMENT_MAX, IntentAnswerSchema, IntentAssessmentSchema, UNDERSTAND_ROUNDS_MAX, UNDERSTAND_TIMED_OUT_MESSAGE, CI_FIX_PROBLEMS_MAX, CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, ciFixUnrelatedMessage, isCiFixBlockReason, isBranchSyncBlockReason, isBranchConflictAskReason, isCiFixRetryReason, CONFLICT_PATHS_MAX, SYNC_FAILURES_MAX, SYNC_BACKOFF_MINUTES, isBranchSyncGiveUpReason, type BranchSyncReason, type WorkflowBranchSync, intentAssessmentDuplicateIds, intentAssumptionLine, plainAnswerText, PLAN_CRITIC_REVISIONS_MAX, PlanCritiqueSchema, type PlanCritique, type WorkflowCritique, type IntentAnswer, type IntentAssessment, type NoChangeNeeded, type WorkflowIntent, type FixSource, type WorkflowFixRounds, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_CI_CHECKS_MAX, WorkflowFeedbackAutonomySchema, type FeedbackCiFailures, type WorkflowFeedbackAutonomy,
@@ -10,7 +11,7 @@ import { designReviewActive, designReviewAwaitsDesign, rearmedDesignReview, work
 import { redactText } from "./redaction.js";
 import type { WorkflowFeedbackShownSchema, WorkflowAcceptedFindingSchema, WorkflowFeedbackBundleRefSchema, WorkflowFeedbackReviewRefSchema, WorkflowFeedbackApprovalBindingSchema, WorkflowFeedbackThreadObservationSchema, WorkflowStageSchema, WorkflowStateSchema, WorkflowProgramSchema, WorkflowCheckPolicySchema, WorkflowPathSchema, WorkflowReviewPhaseSchema, WorkflowCanvasLineageSchema, WorkflowCanvasCloseoutSchema, WorkflowCanvasCloseoutAttemptSchema, WORKFLOW_PULL_REQUEST_UPDATE_CAUSES, WorkflowReviewBaseSchema} from "./task-workflow.js";
 import { BASE_MERGED_RETRIES_PER_DAY, BASE_MERGED_RETRY_REASON, WORKFLOW_AGENTX_ACTOR_ID, WORKFLOW_AUTO_ACTION_LIMIT, WORKFLOW_AUTO_RETRY_LIMIT, WORKFLOW_AUTO_SEND_BACK_LIMIT, type WORKFLOW_AUTO_STAGES, WorkflowDecisionRecordSchema } from "./task-workflow.js";
-import { rovaraWords, FEEDBACK_SHOWN_MAX_ROUNDS, FEEDBACK_SHOWN_MAX_IDS, WORKFLOW_METADATA_BUDGET_BYTES, workflowMetadataBytes, openSecondReviewFindings, ActorIdSchema, isAutoPublishFailedReason, isStepNotRunReason, CandidateRepositorySchema, CandidateManifestSchema, repositoriesNeedingPullRequest, VerificationResultsSchema, workflowCheckResultCleared, WorkflowPullRequestSchema, FeedbackCommentRefSchema, WorkflowFeedbackBundleMetadataSchema, FeedbackIdSchema, WorkflowFeedbackFindingRefSchema, WorkflowFeedbackReviewMetadataSchema, WorkflowFeedbackNoteSchema, WorkflowFeedbackDecisionSchema, WorkflowArtifactSchema, WorkflowDecisionSchema, WorkflowCheckProposalSchema, WorkflowCheckSchema, WORKFLOW_PROPOSED_CHECKS_MAX, type WorkflowCheck, type WorkflowCheckPolicy, WorkflowSnapshotShapeSchema, WorkflowAnswerSchema, WORKFLOW_DECISION_ANSWERS_MAX, WORKFLOW_DECISION_COMMENTS_MAX, workflowIsReviewOnly, WORKFLOW_BLOCK_REASONS, CHECKS_NOT_PASSED_REASON, WorkflowReviewReportSchema, reviewCleared, PROGRAM_ROUNDS_MAX, WorkflowPullRequestUpdateFailureSchema, WorkflowFeedbackReviewSchema, ReviewedWorkflowFeedbackSchema, reviewFindingBlocks, findingAccepted, blockingFindings, workflowFindingFingerprint, WORKFLOW_ACCEPTED_FINDINGS_MAX , type WorkflowDefinitionVersion } from "./task-workflow.js";
+import { blockingFindingIsRisk, openRiskHold, WorkflowRiskHoldSchema, type WorkflowRiskHold, rovaraWords, FEEDBACK_SHOWN_MAX_ROUNDS, FEEDBACK_SHOWN_MAX_IDS, WORKFLOW_METADATA_BUDGET_BYTES, workflowMetadataBytes, openSecondReviewFindings, ActorIdSchema, isAutoPublishFailedReason, isStepNotRunReason, CandidateRepositorySchema, CandidateManifestSchema, repositoriesNeedingPullRequest, VerificationResultsSchema, workflowCheckResultCleared, WorkflowPullRequestSchema, FeedbackCommentRefSchema, WorkflowFeedbackBundleMetadataSchema, FeedbackIdSchema, WorkflowFeedbackFindingRefSchema, WorkflowFeedbackReviewMetadataSchema, WorkflowFeedbackNoteSchema, WorkflowFeedbackDecisionSchema, WorkflowArtifactSchema, WorkflowDecisionSchema, WorkflowCheckProposalSchema, WorkflowCheckSchema, WORKFLOW_PROPOSED_CHECKS_MAX, type WorkflowCheck, type WorkflowCheckPolicy, WorkflowSnapshotShapeSchema, WorkflowAnswerSchema, WORKFLOW_DECISION_ANSWERS_MAX, WORKFLOW_DECISION_COMMENTS_MAX, workflowIsReviewOnly, WORKFLOW_BLOCK_REASONS, CHECKS_NOT_PASSED_REASON, WorkflowReviewReportSchema, reviewCleared, PROGRAM_ROUNDS_MAX, WorkflowPullRequestUpdateFailureSchema, WorkflowFeedbackReviewSchema, ReviewedWorkflowFeedbackSchema, reviewFindingBlocks, findingAccepted, blockingFindings, workflowFindingFingerprint, WORKFLOW_ACCEPTED_FINDINGS_MAX , type WorkflowDefinitionVersion } from "./task-workflow.js";
 import { isRunLimitBlockReason } from "./run-estimate.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -2800,24 +2801,29 @@ export interface WorkflowOpenFinding { findingId: string; role: "CRITIC" | "SECU
  * security review), each once. Pre-existing and advisory findings, and those of reviews of older code, are not listed.
  */
 export function openReviewFindings(workflow: WorkflowSnapshot): WorkflowOpenFinding[] {
+  return openFindingEntries(workflow).map((entry) => entry.finding);
+}
+
+/** Each open blocking finding with whether it is a RISK (`blockingFindingIsRisk`): the one reading of "open finding" that the owner's list and the end of a review (`reviewEndOf`) share. */
+function openFindingEntries(workflow: WorkflowSnapshot): Array<{ finding: WorkflowOpenFinding; risk: boolean }> {
   const current = workflow.candidate?.digest;
   if (current === undefined) return [];
-  const open = new Map<string, WorkflowOpenFinding>();
+  const open = new Map<string, { finding: WorkflowOpenFinding; risk: boolean }>();
   for (const role of ["CRITIC", "SECURITY"] as const) {
     for (const review of (workflow.reviews ?? []).filter((entry) => entry.role === role && entry.candidateDigest === current)) {
       for (const finding of blockingFindings(review, workflow.acceptedFindings)) {
         const findingId = workflowFindingFingerprint(role, finding);
         if (!open.has(findingId)) {
-          open.set(findingId, { findingId, role, text: finding.text, ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
+          open.set(findingId, { finding: { findingId, role, text: finding.text, ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) }, risk: blockingFindingIsRisk(finding, role) });
         }
       }
     }
   }
-  // SR-1: the second review's findings (an `on` second review that blocked) are the owner's to resolve the same way; accepting the first review's findings does not touch them.
+  // SR-1: the second review's findings (an `on` second review that blocked) are the owner's to resolve the same way; accepting the first review's findings does not touch them. A second review states no severity, so none is a risk.
   for (const finding of openSecondReviewFindings(workflow)) {
     const findingId = workflowFindingFingerprint("CRITIC", finding);
     if (!open.has(findingId)) {
-      open.set(findingId, { findingId, role: "CRITIC", text: `second review: ${finding.text}`, ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
+      open.set(findingId, { finding: { findingId, role: "CRITIC", text: `second review: ${finding.text}`, ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) }, risk: false });
     }
   }
   return [...open.values()];
@@ -2933,6 +2939,120 @@ export function resolveWorkflowReviewFindings(
     ...(reviewsClear ? unblocked : { ...withAccepted, blockReason }), revision: current.revision + 1,
     ...(!reviewsClear ? { blockReason } : advanced === undefined ? { stage: "PULL_REQUEST", state: "READY" } : programArrival(withAccepted, advanced)),
     decisions: [...current.decisions, decision], updatedAt: options.now,
+  });
+}
+
+// ---- the end of a review (owner decision 2026-12-06)
+//   Q1: only objections that are not risks remain -> Rovara opens the pull request with them as notes (each recorded as accepted by Rovara, with its reason, so nothing is dropped quietly).
+//   Q2: a risk remains -> Rovara opens a DRAFT pull request that lists it and asks "Accept risk, Send back or Stop"; the risk is held (`riskHold`) until the right person answers. A merge or a ready pull request is never Rovara's to give.
+
+/** The reason Rovara records for an objection it leaves as a note on the pull request. */
+export const REVIEW_NOTE_REASON = "Left as a note on the pull request: it is not a risk.";
+
+/** What a blocked review leaves: the risks (a security finding, or any finding of HIGH severity) and the other objections. */
+export interface ReviewEnd { risks: WorkflowOpenFinding[]; notes: WorkflowOpenFinding[] }
+
+/**
+ * The end of a blocked review: every review this step asked for ran on this code and reported findings (a review that did not run is a retry, never an end), and a finding of the change is still open. Undefined for any other block.
+ */
+export function reviewEndOf(workflow: WorkflowSnapshot): ReviewEnd | undefined {
+  const current = workflow.candidate?.digest;
+  if (workflow.stage !== "REVIEW" || workflow.state !== "BLOCKED" || current === undefined) return undefined;
+  const ran = workflowReviewRoles(workflow).every((role) => (workflow.reviews ?? []).some((review) => review.role === role && review.candidateDigest === current && (review.status === "PASS" || review.status === "FINDINGS") && review.failureReason === undefined));
+  const entries = openFindingEntries(workflow);
+  if (!ran || entries.length === 0) return undefined;
+  return { risks: entries.filter((entry) => entry.risk).map((entry) => entry.finding), notes: entries.filter((entry) => !entry.risk).map((entry) => entry.finding) };
+}
+
+const acceptedAs = (finding: WorkflowOpenFinding, candidateDigest: string, input: { actorId: string; reason: string; now: string }): WorkflowAcceptedFinding =>
+  ({ candidateDigest, role: finding.role, fingerprint: finding.findingId, text: finding.text.slice(0, 600), reason: input.reason, actorId: input.actorId, at: input.now });
+
+/** The workflow with its reviews cleared, at the pull request stage (the program's next step when it has one): the move every end of a review and every accepted finding makes. */
+function atPullRequestStage(current: WorkflowSnapshot, withAccepted: WorkflowSnapshot, extra: Record<string, unknown>, now: string): WorkflowSnapshot {
+  const { blockReason: _blockReason, secondReviewBlock: _secondBlock, ...unblocked } = withAccepted;
+  void _blockReason; void _secondBlock;
+  const advanced = current.program === undefined ? undefined : advanceStage(current, "PULL_REQUEST");
+  return WorkflowSnapshotSchema.parse({ ...unblocked, revision: current.revision + 1, ...(advanced === undefined ? { stage: "PULL_REQUEST", state: "READY" } : programArrival(withAccepted, advanced)), ...extra, updatedAt: now });
+}
+
+/**
+ * Rovara's own move at the end of a blocked review (called when its automatic fixing has nothing left to try): the objections that are not risks are recorded as accepted by Rovara's actor, each with its reason, and the change goes
+ * on to its pull request; any risk is held (`riskHold`) for a person and the pull request is opened as a draft. It never records a decision (an automatic decision can only ask for a change) and never accepts a risk.
+ */
+export function settleReviewBlock(currentInput: unknown, options: { now: string }): WorkflowSnapshot {
+  const current = validSnapshot(currentInput);
+  const end = reviewEndOf(current);
+  if (end === undefined || current.candidate === undefined) throw new WorkflowTransitionError("the reviews have not ended with findings Rovara can settle");
+  const candidateDigest = current.candidate.digest;
+  const accepts = end.notes.map((finding) => acceptedAs(finding, candidateDigest, { actorId: WORKFLOW_AGENTX_ACTOR_ID, reason: REVIEW_NOTE_REASON, now: options.now }));
+  const withAccepted = WorkflowSnapshotSchema.parse({ ...current, acceptedFindings: [...(current.acceptedFindings ?? []), ...accepts].slice(-WORKFLOW_ACCEPTED_FINDINGS_MAX) });
+  const hold = end.risks.length === 0 ? {} : { riskHold: WorkflowRiskHoldSchema.parse({ candidateDigest, findings: end.risks.slice(0, 20).map((finding) => ({ role: finding.role, fingerprint: finding.findingId, text: finding.text.slice(0, 600), ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) })), at: options.now }) };
+  return atPullRequestStage(current, withAccepted, hold, options.now);
+}
+
+/** Who answered a held risk, and as what: the task's own person (`owner`) or a People co-owner (`co_owner`). Nobody else answers (owner decision G1206-256: no org owner or project admin gets anything from that role). The broker judged it; this only records it, in the decision's reason, whose actor role is the task owner's. */
+export interface RiskAnswerer { actorId: string; as: "owner" | "co_owner" }
+
+type RiskAnswerInput = { requestId: string; answerer: RiskAnswerer; note?: string | undefined; now: string };
+
+function riskHoldAnswer(currentInput: unknown, input: RiskAnswerInput, decision: "APPROVE" | "REQUEST_CHANGES" | "REJECT"): { current: WorkflowSnapshot; hold: WorkflowRiskHold; record: z.infer<typeof WorkflowDecisionRecordSchema> } | WorkflowSnapshot {
+  const current = validSnapshot(currentInput);
+  const prior = current.decisions.find((entry) => entry.requestId === input.requestId);
+  if (prior !== undefined) {
+    if (prior.source === "FINDINGS" && prior.actorId === input.answerer.actorId && prior.decision === decision) return current;
+    throw new WorkflowTransitionError("request ID was already used for a different workflow decision");
+  }
+  const hold = openRiskHold(current);
+  if (hold === undefined) throw new WorkflowTransitionError("there is no risk waiting for an answer");
+  if (current.decisions.length >= 100) throw new WorkflowTransitionError("workflow decision history is full");
+  const note = (input.note ?? "").trim().slice(0, 400);
+  const what = hold.findings.length === 1 ? "1 risk" : `${String(hold.findings.length)} risks`;
+  const said = decision === "APPROVE" ? "accepted" : decision === "REQUEST_CHANGES" ? "sent back to coding" : "stopped the task";
+  const reason = `${ASK_RISK_REASON_PREFIX}${said}${input.answerer.as === "co_owner" ? " as a co-owner" : ""}, ${what}${note === "" ? "." : `. ${note}`}`;
+  const record = WorkflowDecisionRecordSchema.parse({ requestId: input.requestId, workflowRevision: current.revision, decision, actorId: input.answerer.actorId, actorRole: "TASK_OWNER", reason, source: "FINDINGS", at: input.now });
+  return { current, hold, record };
+}
+
+/**
+ * A person accepts the risks Rovara held: each is recorded as accepted by them (their id and role, and the reason), the hold is cleared and the pull request may be made ready and merged by the usual rules. The workflow stays where it is.
+ * A repeated request ID changes nothing. The caller judged who may answer.
+ */
+export function acceptRiskHold(currentInput: unknown, input: RiskAnswerInput): WorkflowSnapshot {
+  const made = riskHoldAnswer(currentInput, input, "APPROVE");
+  if (!("hold" in made)) return made;
+  const { current, hold, record } = made;
+  const reason = record.reason.slice(0, 500);
+  const accepts = hold.findings.map((finding): WorkflowAcceptedFinding => ({ candidateDigest: hold.candidateDigest, role: finding.role, fingerprint: finding.fingerprint, text: finding.text, reason, actorId: input.answerer.actorId, at: input.now }));
+  const { riskHold: _riskHold, ...rest } = current;
+  void _riskHold;
+  return WorkflowSnapshotSchema.parse({ ...rest, acceptedFindings: [...(current.acceptedFindings ?? []), ...accepts].slice(-WORKFLOW_ACCEPTED_FINDINGS_MAX), decisions: [...current.decisions, record], revision: current.revision + 1, updatedAt: input.now });
+}
+
+/**
+ * A person stops the task on the held risks: the decision is recorded and the hold stays (the draft pull request stays open on GitHub and cannot merge); the caller then closes the task. A repeated request ID changes nothing.
+ */
+export function stopOnRiskHold(currentInput: unknown, input: RiskAnswerInput): WorkflowSnapshot {
+  const made = riskHoldAnswer(currentInput, input, "REJECT");
+  if (!("hold" in made)) return made;
+  const { current, record } = made;
+  return WorkflowSnapshotSchema.parse({ ...current, decisions: [...current.decisions, record], revision: current.revision + 1, updatedAt: input.now });
+}
+
+/**
+ * A person sends the held risks back: a new coding round on the same pull request (it stays open as a draft and the fix is pushed to it), the hold cleared, the decision recorded. Only while the draft pull request waits
+ * (a publication that is running finishes first). A repeated request ID changes nothing.
+ */
+export function sendBackRiskHold(currentInput: unknown, input: RiskAnswerInput): WorkflowSnapshot {
+  const made = riskHoldAnswer(currentInput, input, "REQUEST_CHANGES");
+  if (!("hold" in made)) return made;
+  const { current, record } = made;
+  if (current.stage !== "WAIT_FOR_MERGE" || current.state !== "WAITING") throw new WorkflowTransitionError("the pull request is not waiting; answer once it is open");
+  const { riskHold: _riskHold, ...rest } = current;
+  void _riskHold;
+  return WorkflowSnapshotSchema.parse({
+    ...rest, revision: current.revision + 1, stage: "IMPLEMENT", state: "READY",
+    ...(current.program === undefined ? {} : { programStepId: programBuildAtOrBefore(current.program, current.program.steps.length - 1).id }),
+    decisions: [...current.decisions, record], updatedAt: input.now,
   });
 }
 
@@ -3124,4 +3244,4 @@ export function decideWorkflow(
 
 export { workflowCheckCommandText } from "./workflow-check-input.js";
 
-export { rovaraWords, BASE_MERGED_RETRIES_PER_DAY, BASE_MERGED_RETRY_REASON, BASE_MERGED_RECHECKING_MILESTONE, BASE_MERGED_NEEDS_YOU_MILESTONE, WORKFLOW_NOT_RUN_PREFIX, isStepNotRunReason, openSecondReviewFindings, secondReviewBlockFinding, WORKFLOW_SECOND_REVIEW_LINE_MAX, WorkflowSecondReviewBlockSchema, type WorkflowSecondReviewBlock, ActorIdSchema, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, isAutoPublishFailedReason, WORKFLOW_BLOCK_REASONS, CHECKS_NOT_PASSED_REASON, CHECKS_NOT_PASSED_LEGACY_REASON, CHECKS_NOT_PASSED_PRIOR_REASON, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, isPlanUnreadableBlockReason, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, CandidateRepositorySchema, CandidateManifestSchema, candidateRepositoryChanged, repositoriesNeedingPullRequest, VerificationResultsSchema, workflowCheckResultCleared, WorkflowVerificationRetrySchema, WorkflowReviewFindingSchema, type WorkflowReviewFinding, WORKFLOW_REVIEW_FAILURE_REASONS, WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN, WorkflowReviewReportSchema, type WorkflowReviewReport, findingBlocks, reviewFindingBlocks, reviewNoteFindings, workflowFindingFingerprint, WorkflowAcceptedFindingSchema, WORKFLOW_ACCEPTED_FINDINGS_MAX, type AcceptedFindingRef, findingAccepted, blockingFindings, ungatedBlockingFindings, reviewCleared, WorkflowPullRequestSchema, FeedbackIdSchema, FeedbackObjectKeySchema, FeedbackCommentRefSchema, WorkflowFeedbackBundleMetadataSchema, WorkflowFeedbackBundleRefSchema, WorkflowFeedbackPrioritySchema, WorkflowFeedbackAssessmentSchema, WorkflowFeedbackFindingRefSchema, WorkflowFeedbackCandidateBindingSchema, WorkflowFeedbackReviewMetadataSchema, WorkflowFeedbackReviewRefSchema, WorkflowFeedbackNoteSchema, WorkflowFeedbackDecisionSchema, WorkflowFeedbackApprovalBindingSchema, ReviewedWorkflowFeedbackSchema, WorkflowFeedbackThreadObservationSchema, FeedbackThreadObservationsSchema, WorkflowFeedbackReviewSchema, WorkflowFeedbackShownSchema, FEEDBACK_SHOWN_MAX_ROUNDS, FEEDBACK_SHOWN_MAX_IDS, WorkflowStageSchema, WorkflowStateSchema, WorkflowProgramStepSchema, WorkflowProgramSchema, WorkflowObjectKeySchema, WorkflowArtifactSchema, WORKFLOW_DECISION_ANSWERS_MAX, WORKFLOW_DECISION_COMMENTS_MAX, PlanDecisionIdSchema, PlanOptionIdSchema, WorkflowAnswerSchema, WorkflowDecisionSchema, WorkflowDecisionRecordSchema, WORKFLOW_AGENTX_ACTOR_ID, WORKFLOW_AUTO_STAGES, WORKFLOW_AUTO_SEND_BACK_LIMIT, WORKFLOW_AUTO_RETRY_LIMIT, WORKFLOW_AUTO_ACTION_LIMIT, WorkflowAutoActionSchema, WorkflowCheckSchema, type WorkflowCheck, WORKFLOW_PROPOSED_CHECKS_MAX, WorkflowCheckProposalSchema, WorkflowCheckPolicySchema, type WorkflowCheckPolicy, workflowSelectedChecks, workflowIsReviewOnly, AGENT_RERUN_MAX, AGENT_RERUN_COMMAND_MAX, agentRerunOutcome, agentRerunSentence, type AgentRerunOutcome, type AgentRerunVerification, WorkflowPathSchema, WorkflowReviewPhaseSchema, WorkflowCanvasLineageSchema, WorkflowCanvasCloseoutSchema, WorkflowCanvasCloseoutAttemptSchema, WorkflowReviewBaseSchema, PROGRAM_ROUNDS_MAX, WORKFLOW_PULL_REQUEST_UPDATE_CAUSES, WORKFLOW_FIX_DROPS_BASE_CHANGES, WorkflowPullRequestUpdateFailureSchema, WorkflowSnapshotShapeSchema, WorkflowSnapshotViewSchema } from "./task-workflow.js";
+export { blockingFindingIsRisk, findingIsReviewNote, openRiskHold, standingFindingsOf, WorkflowRiskHoldSchema, type WorkflowRiskHold, rovaraWords, BASE_MERGED_RETRIES_PER_DAY, BASE_MERGED_RETRY_REASON, BASE_MERGED_RECHECKING_MILESTONE, BASE_MERGED_NEEDS_YOU_MILESTONE, WORKFLOW_NOT_RUN_PREFIX, isStepNotRunReason, openSecondReviewFindings, secondReviewBlockFinding, WORKFLOW_SECOND_REVIEW_LINE_MAX, WorkflowSecondReviewBlockSchema, type WorkflowSecondReviewBlock, ActorIdSchema, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, isAutoPublishFailedReason, WORKFLOW_BLOCK_REASONS, CHECKS_NOT_PASSED_REASON, CHECKS_NOT_PASSED_LEGACY_REASON, CHECKS_NOT_PASSED_PRIOR_REASON, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, isPlanUnreadableBlockReason, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, CandidateRepositorySchema, CandidateManifestSchema, candidateRepositoryChanged, repositoriesNeedingPullRequest, VerificationResultsSchema, workflowCheckResultCleared, WorkflowVerificationRetrySchema, WorkflowReviewFindingSchema, type WorkflowReviewFinding, WORKFLOW_REVIEW_FAILURE_REASONS, WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN, WorkflowReviewReportSchema, type WorkflowReviewReport, findingBlocks, reviewFindingBlocks, reviewNoteFindings, workflowFindingFingerprint, WorkflowAcceptedFindingSchema, WORKFLOW_ACCEPTED_FINDINGS_MAX, type AcceptedFindingRef, findingAccepted, blockingFindings, ungatedBlockingFindings, reviewCleared, WorkflowPullRequestSchema, FeedbackIdSchema, FeedbackObjectKeySchema, FeedbackCommentRefSchema, WorkflowFeedbackBundleMetadataSchema, WorkflowFeedbackBundleRefSchema, WorkflowFeedbackPrioritySchema, WorkflowFeedbackAssessmentSchema, WorkflowFeedbackFindingRefSchema, WorkflowFeedbackCandidateBindingSchema, WorkflowFeedbackReviewMetadataSchema, WorkflowFeedbackReviewRefSchema, WorkflowFeedbackNoteSchema, WorkflowFeedbackDecisionSchema, WorkflowFeedbackApprovalBindingSchema, ReviewedWorkflowFeedbackSchema, WorkflowFeedbackThreadObservationSchema, FeedbackThreadObservationsSchema, WorkflowFeedbackReviewSchema, WorkflowFeedbackShownSchema, FEEDBACK_SHOWN_MAX_ROUNDS, FEEDBACK_SHOWN_MAX_IDS, WorkflowStageSchema, WorkflowStateSchema, WorkflowProgramStepSchema, WorkflowProgramSchema, WorkflowObjectKeySchema, WorkflowArtifactSchema, WORKFLOW_DECISION_ANSWERS_MAX, WORKFLOW_DECISION_COMMENTS_MAX, PlanDecisionIdSchema, PlanOptionIdSchema, WorkflowAnswerSchema, WorkflowDecisionSchema, WorkflowDecisionRecordSchema, WORKFLOW_AGENTX_ACTOR_ID, WORKFLOW_AUTO_STAGES, WORKFLOW_AUTO_SEND_BACK_LIMIT, WORKFLOW_AUTO_RETRY_LIMIT, WORKFLOW_AUTO_ACTION_LIMIT, WorkflowAutoActionSchema, WorkflowCheckSchema, type WorkflowCheck, WORKFLOW_PROPOSED_CHECKS_MAX, WorkflowCheckProposalSchema, WorkflowCheckPolicySchema, type WorkflowCheckPolicy, workflowSelectedChecks, workflowIsReviewOnly, AGENT_RERUN_MAX, AGENT_RERUN_COMMAND_MAX, agentRerunOutcome, agentRerunSentence, type AgentRerunOutcome, type AgentRerunVerification, WorkflowPathSchema, WorkflowReviewPhaseSchema, WorkflowCanvasLineageSchema, WorkflowCanvasCloseoutSchema, WorkflowCanvasCloseoutAttemptSchema, WorkflowReviewBaseSchema, PROGRAM_ROUNDS_MAX, WORKFLOW_PULL_REQUEST_UPDATE_CAUSES, WORKFLOW_FIX_DROPS_BASE_CHANGES, WorkflowPullRequestUpdateFailureSchema, WorkflowSnapshotShapeSchema, WorkflowSnapshotViewSchema } from "./task-workflow.js";

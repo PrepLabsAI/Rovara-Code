@@ -62,17 +62,20 @@ describe("an Ask card's rules", () => {
 
   it("leaves the same audit fact on every surface: which Ask, what was picked, who, where, when, under which rule", () => {
     const answers = [{ optionId: "a" }, { text: "words only" }];
-    expect(askAuditFact({ askId: "design:1", family: "design", answers, by: "b".repeat(64), surface: "slack", at: "2026-12-06T11:00:00.000Z", facts: { taskOwner: false, projectAdmin: true } }))
-      .toEqual({ askId: "design:1", family: "design", optionIds: ["a"], by: "b".repeat(64), surface: "slack", at: "2026-12-06T11:00:00.000Z", answeredByRule: "admin" });
+    const made = (facts: { taskOwner: boolean; projectAdmin: boolean; coOwner?: boolean }) => askAuditFact({ askId: "design:1", family: "design", answers, by: "b".repeat(64), surface: "slack", at: "2026-12-06T11:00:00.000Z", facts });
+    const base = { askId: "design:1", family: "design", optionIds: ["a"], by: "b".repeat(64), surface: "slack", at: "2026-12-06T11:00:00.000Z", answeredByRule: "task_owner" };
+    // Who answered, as the owner or as a co-owner: the only two (owner decision G1206-256).
+    expect(made({ taskOwner: true, projectAdmin: false })).toEqual({ ...base, answeredAs: "owner" });
+    expect(made({ taskOwner: true, projectAdmin: false, coOwner: true })).toEqual({ ...base, answeredAs: "co_owner" });
   });
 });
 
 describe("the one open Ask of a task", () => {
   const base = { stage: "PLAN", state: "WAITING" };
   it("is Understand's questions at UNDERSTAND/WAITING, the task owner's, with no default", () => {
-    expect(openAskOf({ stage: "UNDERSTAND", state: "WAITING", intent: { rounds: 2, assessment: { kind: "questions" } } })).toEqual({ family: "understand", round: 2, policy: { kind: "clarify", risk: "low", who: "task_owner" } });
+    expect(openAskOf({ stage: "UNDERSTAND", state: "WAITING", intent: { rounds: 2, assessment: { kind: "questions", questions: [{ id: "q1", text: "Which route?" }] } } })).toEqual({ family: "understand", round: 2, questions: [{ id: "q1", text: "Which route?" }], policy: { kind: "clarify", risk: "low", who: "task_owner" } });
     expect(openAskOf({ stage: "UNDERSTAND", state: "WAITING", intent: { rounds: 1, assessment: { kind: "ready" } } })).toBeUndefined();
-    expect(openAskOf({ stage: "UNDERSTAND", state: "RUNNING", intent: { rounds: 1, assessment: { kind: "questions" } } })).toBeUndefined();
+    expect(openAskOf({ stage: "UNDERSTAND", state: "RUNNING", intent: { rounds: 1, assessment: { kind: "questions", questions: [{ id: "q1", text: "Which route?" }] } } })).toBeUndefined();
   });
 
   it("is the design review's question card while it waits for answers, with the rule its risk gives", () => {
@@ -85,7 +88,7 @@ describe("the one open Ask of a task", () => {
   it("never carries a default in this slice: no flow's Ask may be decided for a person (the default rule has no executor yet)", () => {
     expect(openAskOf({ ...base, designReview: review() })?.policy.defaultAfter).toBeUndefined();
     expect(openAskOf({ ...base, designReview: review({ reasons: ["auth"] }) })?.policy.defaultAfter).toBeUndefined();
-    expect(openAskOf({ stage: "UNDERSTAND", state: "WAITING", intent: { rounds: 1, assessment: { kind: "questions" } } })?.policy.defaultAfter).toBeUndefined();
+    expect(openAskOf({ stage: "UNDERSTAND", state: "WAITING", intent: { rounds: 1, assessment: { kind: "questions", questions: [{ id: "q1", text: "Which route?" }] } } })?.policy.defaultAfter).toBeUndefined();
   });
 
   it("is closed once answered, and is not an Ask in any other state", () => {

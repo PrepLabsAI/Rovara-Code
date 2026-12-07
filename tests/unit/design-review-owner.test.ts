@@ -113,7 +113,8 @@ describe("questions, retry and resume", () => {
       audit: { stage: (event) => { events.push(event); return []; }, record: async (event) => { events.push(event); } },
       access: { ...w.h.deps.access, ownerActing: async (principal) => (principal.personId === "asker" ? { actorId: asking.ownerId } : undefined), canAct: async (principal) => principal.personId === "asker" || principal.personId === "reader" },
     };
-    const caller = (personId: string, client?: string): TaskCaller => ({ principal: testOwnerPrincipal({ companyId: COMPANY, personId, displayName: personId }), ...(client === undefined ? {} : { client }) });
+    // A chat surface is the one the host verified the act in (`chat`, set by its chat entry), never a client's name.
+    const caller = (personId: string, chat?: "slack" | "linear"): TaskCaller => ({ principal: testOwnerPrincipal({ companyId: COMPANY, personId, displayName: personId }), ...(chat === undefined ? {} : { chat }) });
     const body = (answers: unknown[], round = 1) => () => ({ requestId: newRequestId(), round, answers });
     await expect(answerTaskOnRequest(deps, caller("asker"), w.taskId, body([{ questionId: "q1", optionId: "a" }], 2))).rejects.toMatchObject({ code: "INTENT_NOT_WAITING" });
     await expect(answerTaskOnRequest(deps, caller("asker"), w.taskId, body([{ questionId: "q9", optionId: "a" }]))).rejects.toMatchObject({ code: "CONFIG_INVALID" });

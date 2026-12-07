@@ -4,12 +4,14 @@
 // One request id is one answer; the round asked is checked; the body is checked at runtime with fixed words.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { orgProjectCatalogKey, projectRevisionKey, recordIntentAssessment, startWorkflowUnderstand, when, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
+import { WorkflowSnapshotSchema, change, openAskOf, openRiskHold, orgProjectCatalogKey, projectRevisionKey, recordIntentAssessment, settleReviewBlock, startWorkflowUnderstand, when, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { commitWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
-import { ANSWERS_BODY_INVALID, ANSWER_NOT_YOURS, ANSWER_REQUEST_REUSED, answerTaskOnRequest } from "../../packages/broker/src/core/task-flow/answer-request.js";
+import { ANSWERS_BODY_INVALID, ANSWER_NOT_YOURS, ANSWER_REQUEST_REUSED, RISK_ACCEPT_BY_A_PERSON, answerTaskOnRequest } from "../../packages/broker/src/core/task-flow/answer-request.js";
+import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { NOW, PARSER, TOKEN, blockedReview, report } from "../support/task-actions-world.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
@@ -279,5 +281,35 @@ describe("POST /v1/app/sessions/{id}/answers needs the owner's level", () => {
     const { owner, answer, answered } = await sessionWorld();
     expect((await answer(owner))?.statusCode).toBe(200);
     expect(await answered()).toBe(1);
+  });
+});
+
+describe("a held risk on POST /v1/dev/tasks/{id}/answers: the surface is the authenticated channel's, never the request's", () => {
+  it("an API-token caller cannot claim to be Slack: a sign-in client registered as \"slack\", Slack-looking headers and body fields naming the chat are all ignored; Accept risk is refused as a tool's, audited, and nothing is written", async () => {
+    const { world, deps, task, owner, routes, workflow } = await waiting({ questions: false });
+    const record = (await readTask(deps, task.taskId))!;
+    // The task's review ended in a risk: Rovara holds it and the draft pull request waits on the Ask card.
+    const settled = settleReviewBlock(blockedReview({}, [report("CRITIC", "FINDINGS", [PARSER]), report("SECURITY", "FINDINGS", [TOKEN])]), { now: NOW });
+    const held = WorkflowSnapshotSchema.parse({ ...settled, taskId: task.taskId, ownerId: record.workflow!.ownerId, revision: settled.revision + 2, stage: "WAIT_FOR_MERGE", state: "WAITING", updatedAt: NOW,
+      pullRequests: [{ repositoryId: "demo", number: 7, headSha: "1".repeat(40), candidateDigest: settled.candidate!.digest, required: true, state: "OPEN", url: "https://github.com/example/demo/pull/7" }] });
+    await world.store.update({ key: taskKey(task.taskId), ops: [change.set("workflow", JSON.parse(JSON.stringify(held)) as JsonValue)] });
+    expect(openAskOf(await workflow())?.family).toBe("risk");
+    const before = JSON.stringify(await workflow());
+    // The task's own owner, on a token whose registered client id is "slack" (a client's id is any name its registration chose).
+    const token: DeployedCaller = { ...owner, client: "slack" };
+    const slackHeaders = { "x-slack-signature": "v0=" + "a".repeat(64), "x-slack-request-timestamp": "1700000000", "x-rovara-client": "slack", "x-rovara-surface": "slack", "x-rovara-chat": "slack" };
+    const request = (body: unknown) => ({ method: "POST", path: `/v1/dev/tasks/${task.taskId}/answers`, headers: slackHeaders, body: JSON.stringify(body) });
+    const accept = { requestId: randomUUID(), round: 1, answers: [{ questionId: "q1", optionId: "a" }] };
+    // The body naming the chat is not a body the route takes.
+    const claimed = await routes.route(request({ ...accept, requestId: randomUUID(), client: "slack", surface: "slack", chat: "slack", via: "slack" }), token);
+    expect(claimed?.statusCode).toBe(400);
+    // Nor do the headers or the client's name make it a chat: the accept is a tool's, refused in fixed words.
+    const viaHeaders = await routes.route(request(accept), token);
+    expect(viaHeaders?.statusCode).toBe(403);
+    expect(parsed(viaHeaders).error).toMatchObject({ code: "FORBIDDEN", message: RISK_ACCEPT_BY_A_PERSON });
+    expect(world.audit.filter((event) => event.action === "task.questions_refused").map((event) => (event.details as { reason?: string }).reason)).toContain("tool_token");
+    expect(world.audit.filter((event) => event.action === "task.questions_answered")).toHaveLength(0);
+    expect(JSON.stringify(await workflow()), "nothing was written").toBe(before);
+    expect(openRiskHold(await workflow())).toBeDefined();
   });
 });

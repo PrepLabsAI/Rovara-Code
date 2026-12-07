@@ -1,4 +1,5 @@
 import { hostedAutofixDayBudgetHasRoom } from "../../core-host/autofix-day-budget.js";
+import { advertisedCoreReaders } from "../../core/build-step/risk-hold-gate.js";
 import { readHostedAdmissionSettings } from "../../core-host/hosted-modules.js";
 import { hostedMachineCapacity } from "../../core-host/machine-capacity.js";
 // Engine host (migration plan v3.2 lane E2, step 4): the dispatcher's half of the core engine.
@@ -335,6 +336,8 @@ export function createDispatcherCoreHost(inputs: DispatcherCoreInputs): { app: C
         wiki: createWikiForStep({ store: registry.require("storage"), companyId, now: () => now().getTime() }),
         // L4-TSU: what a task has cost, for automatic fixing's per-task dollar cap (the broker's own reader: this company's cost ledger, fresh each time, unknown throws and is never "nothing spent").
         autofixDayBudgetHasRoom: hostedAutofixDayBudgetHasRoom({ store: registry.require("storage"), companyId, settings: "settings" in admissionSettings ? admissionSettings.settings : undefined, now }),
+        // A held risk is written only once every reader reads one: this dispatcher build says it does (its role's row), and the gate reads the broker's row and the worker's /ping too (risk-hold-gate.ts).
+        coreReaders: advertisedCoreReaders({ store: registry.require("storage"), role: "dispatcher", now: () => now().getTime(), log: inputs.log }),
         taskSpendUsd: createCompanyTaskSpend({ store: registry.require("storage"), companyId, refused: (reason) => inputs.log({ event: "dispatch.task_spend_refused", companyId, reason }),
           // SPEND-UNREPORTED-RUN: the same settle as the broker's read (only where the dispatcher has a money stop to settle with).
           ...unreportedSettle(inputs, registry, companyId, now) }),

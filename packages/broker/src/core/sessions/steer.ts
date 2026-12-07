@@ -2,7 +2,7 @@
 // task's `threadNotesFedThrough` passes its note (`settleSteerDeliveries`, run by the session's summary refresh) or when the running step took it live (`answerMessage`), and when the session ends the messages no
 // step took are made `not_delivered` (`closeQueuedSteers`). The session counts its queued messages (`sessionQueuedSteersKey`), so a session with none is not searched. No log line, event or notice holds a message's text.
 import {
-  AppNoteSchema, INDEX_EXPIRY_ATTRIBUTE, LIVE_STEER_REAPPROVAL_REASON, LIVE_STEER_REVISED_REASON, SESSION_RETENTION_DAYS, SessionMessageSchema, agentSessionKey, change, sessionEventId, sessionQueuedSteersKey, when,
+  AppNoteSchema, INDEX_EXPIRY_ATTRIBUTE, openAskOf, LIVE_STEER_REAPPROVAL_REASON, LIVE_STEER_REVISED_REASON, SESSION_RETENTION_DAYS, SessionMessageSchema, agentSessionKey, change, sessionEventId, sessionQueuedSteersKey, when,
   type AgentSessionRecord, type AppNote, type DocumentStore, type OrgId, type SessionId, type SessionMessage, type TransactItem,
 } from "@agentx/contracts";
 import { taskKey } from "../task-flow/keys.js";
@@ -24,11 +24,8 @@ export const WAITING_FOR_ANSWERS_REASON = (sessionId: string): string => `it is 
 /** Where a message goes now: a note for the task's next step, or the reason it cannot be delivered. */
 export type SteerRoute = { kind: "note" } | { kind: "run" } | { kind: "not_delivered"; reason: string } | { kind: "ended" };
 
-/** Whether the task is waiting for the owner's answers to Understand's questions (nothing reads a note until they are given). */
-export const waitingForAnswers = (workflow: TaskRecord["workflow"]): boolean => {
-  const asked = workflow?.intent?.assessment;
-  return workflow?.definitionVersion === "1.1.0" && workflow.stage === "UNDERSTAND" && workflow.state === "WAITING" && asked?.kind === "questions";
-};
+/** Whether the task is waiting for answers to an open Ask (Understand's questions or the design review's question card): nothing reads a note until they are given. The one `openAskOf` says so. */
+export const waitingForAnswers = (workflow: TaskRecord["workflow"]): boolean => workflow !== undefined && openAskOf(workflow) !== undefined;
 
 /**
  * Where a message to this task's session goes (before anything is written). A workflow task keeps it as a note; a Get ready run (an open `setup_agent` task with its descriptor and no workflow) takes it live only, with no

@@ -37,7 +37,7 @@ export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "task.merge", who: "merge", risk: mergeRisk, label: wordsOf("task.merge"), when: (env, task) => mergeWhen(env, task), describe: describeMerge, perform: performMerge },
   { id: "task.continue", who: "owner", risk: money, label: wordsOf("task.continue"), when: (_env, task) => continueWhen(task), describe: describeContinue, perform: performContinue },
   { id: "pull-request.open", who: "owner", risk: money, label: wordsOf("pull-request.open"), when: (_env, task) => openPullRequestWhen(task), describe: (env, _caller, task) => describePullRequest(env, task), perform: performPullRequest },
-  { id: "task.answer", who: "owner", risk: money, label: wordsOf("task.answer"), when: (_env, task) => answerWhen(task), describe: describeAnswer, perform: performAnswer },
+  { id: "task.answer", who: "ask", risk: money, label: wordsOf("task.answer"), when: (_env, task) => answerWhen(task), describe: describeAnswer, perform: performAnswer },
   { id: "people.view", who: "readers", risk: routine, label: wordsOf("people.view"), when: (env, task) => (env.people === undefined ? undefined : peopleViewWhen(task)), perform: performPeopleView },
   { id: "people.take-ownership", who: "take-over", risk: routine, label: wordsOf("people.take-ownership"), when: (env, task, caller) => takeOwnershipWhen(env, task, caller), describe: describeTakeOwnership, perform: performTakeOwnership },
   // Held for the second cut: declared, never offered (a surface lists them as excluded, with their reason).
