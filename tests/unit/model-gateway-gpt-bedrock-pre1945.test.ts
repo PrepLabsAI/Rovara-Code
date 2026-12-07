@@ -238,7 +238,7 @@ describe("one cache-write rate (SINGLE_WRITE_RATE_MODEL): exactly Ergo and the t
 });
 
 describe("encrypted reasoning from a GPT-6 model is dropped, never a throw (it is not on the carry-over lists)", () => {
-  const msg = (type: string, payload: unknown): EventStreamMessage => ({ headers: { ":message-type": "event", ":event-type": type }, payload: Buffer.from(JSON.stringify(payload)) }) as unknown as EventStreamMessage;
+  const msg = (type: string, payload: unknown): EventStreamMessage => ({ headers: { ":message-type": "event", ":event-type": type }, payload: Buffer.from(JSON.stringify(payload)) });
   it.each(IDS)("%s: a whole answer with `redactedContent` and a tool call gives the tool call alone; the stream does the same", (id) => {
     const content = [{ reasoningContent: { redactedContent: "AAEC/opaque==" } }, { reasoningContent: { reasoningText: { text: "think", signature: "sig" } } }, { toolUse: { toolUseId: "t1", name: "Bash", input: { command: "ls" } } }];
     const out = fromConverse({ output: { message: { content } }, stopReason: "tool_use", usage: { inputTokens: 5, outputTokens: 6 } }, id, "m", false, REASONING_CARRYOVER_MODEL.test(id), REDACTED_REASONING_MODEL.test(id), SINGLE_WRITE_RATE_MODEL.test(id));
