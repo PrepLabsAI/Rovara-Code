@@ -9,7 +9,7 @@
 //              operator-removed an operator took the rating away (band none, with a reason and the operator's own identity).
 //
 // WHO MAY WRITE. Found facts and measured facts are written by programs; a person only takes away.
-//   RatingRaiser            writeMeasured: the gating-test runner and the real-task evidence check. The only writes that can leave a band above none, and the only ones that carry a band at all.
+//   RatingRaiser            writeMeasured: the gating-test runner and the real-task evidence check. The only writes that can leave a band above none, and the only ones that carry a band at all. One audit row in the same transaction.
 //   OperatorRatingRemover   removeRating: an operator, with a reason, one audit row in the same transaction. It takes no band: what it writes is always "none". There is no command that writes "full".
 // The two are separate classes so that a caller holding one cannot do the other's work; both refuse, at run time, what their types already refuse.
 import { randomUUID } from "node:crypto";
@@ -92,6 +92,9 @@ function itemOf(row: Item): RatingItem | undefined {
 }
 
 const ATTEMPTS = 3;
+/** One CATALOG#AUDIT row (what the operator's other commands write too): the time, a unique id, and the facts of the action. */
+const auditRow = (at: number, facts: Record<string, string | number>): Item => ({ pk: PRICES_PARTITION, sk: `CATALOG#AUDIT#${String(at).padStart(13, "0")}#${randomUUID()}`, source: "rating", ...facts, at });
+const runIdOf = (evidence: RatingEvidence | undefined): { runId?: string } => (typeof evidence?.["runId"] === "string" ? { runId: evidence["runId"] } : {});
 
 export class RatingTable {
   constructor(protected readonly db: Dynamo, protected readonly table: string, protected readonly now: () => number) {}
@@ -134,7 +137,12 @@ export class RatingRaiser extends RatingTable {
       const before = await this.get(input.model);
       const next: RatingItem = { model: input.model, version: (before?.version ?? 0) + 1, jobs: { ...(before?.jobs ?? {}), [input.job]: rating } };
       try {
-        await this.db.transact([{ kind: "Put", table: this.table, item: asItem(next), condition: (e) => before === undefined ? `attribute_not_exists(${e.name("pk")})` : `${e.name("version")} = ${e.value(before.version)}` }], randomUUID());
+        // One audit row in the same transaction as the rating, as a removal writes (what was written, from which source and run; never case text).
+        const audit = auditRow(this.now(), { action: "rating_write", name: input.model, job: input.job, band: input.band, ratingSource: input.source, ...runIdOf(input.evidence) });
+        await this.db.transact([
+          { kind: "Put", table: this.table, item: audit },
+          { kind: "Put", table: this.table, item: asItem(next), condition: (e) => before === undefined ? `attribute_not_exists(${e.name("pk")})` : `${e.name("version")} = ${e.value(before.version)}` },
+        ], randomUUID());
         return true;
       } catch (error) { if (!(error instanceof TransactionRefused)) throw error; }
     }
@@ -157,7 +165,7 @@ export class OperatorRatingRemover extends RatingTable {
     const at = this.iso();
     const rating: JobRating = { band: "none", source: "operator-removed", at, reason: input.reason, actor: input.actor };
     const next: RatingItem = { model: input.model, version: (before?.version ?? 0) + 1, jobs: { ...(before?.jobs ?? {}), [input.job]: rating } };
-    const audit: Item = { pk: PRICES_PARTITION, sk: `CATALOG#AUDIT#${String(this.now()).padStart(13, "0")}#${randomUUID()}`, action: "rating_remove", source: "rating", name: input.model, job: input.job, reason: input.reason, actor: input.actor, at: this.now() };
+    const audit = auditRow(this.now(), { action: "rating_remove", name: input.model, job: input.job, reason: input.reason, actor: input.actor });
     try {
       await this.db.transact([
         { kind: "Put", table: this.table, item: audit },

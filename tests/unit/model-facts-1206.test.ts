@@ -10,6 +10,7 @@ import { CatalogLive } from "../../packages/model-gateway/src/model-catalog-view
 import type { CatalogModel } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 import { OperatorRatingRemover, RatingRaiser, RATING_BANDS, RATING_JOBS, RATING_SOURCES, ratingReader, type MeasuredWrite } from "../../packages/model-gateway/src/model-rating-store.js";
 import { STOP_GAP_AS_OF, STOP_GAP_ROWS } from "../../packages/model-gateway/src/model-rating-seed.js";
+import { STOP_GAP_AS_OF as CODE_STOP_GAP_AS_OF, STOP_GAP_ROWS as CODE_STOP_GAP_ROWS } from "../../packages/contracts/src/stop-gap-ratings.js";
 import { mergedRatings, RATING_VENDOR_PREFIXES, ratingNameOf, strengthPositions } from "../../packages/model-gateway/src/model-rating-view.js";
 import { answerOfferedModels, offeredFacts, type OfferedModelsHandlerOptions } from "../../packages/model-gateway/src/offered-models.js";
 import { parseRovaraAiModels, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS, type AgentAiSource, type AgentAiSourceReader } from "../../packages/model-gateway/src/agent-ai.js";
@@ -40,13 +41,17 @@ const measured = (over: Partial<MeasuredWrite> = {}): MeasuredWrite => ({ model:
 
 describe("who may write a rating: only the gating test and real-task evidence raise one; an operator may only remove", () => {
   it("a measured write round-trips with its source, score, evidence and an ISO date", async () => {
-    const { raiser, reader } = rig();
+    const { wire, raiser, reader } = rig();
     expect(await raiser.writeMeasured(measured())).toBe(true);
     const item = await reader.get("claude-opus-5-5");
     expect(item?.version).toBe(1);
     expect(item?.jobs.code_review).toMatchObject({ band: "full", source: "gating-test", score: SCORE, evidence: { runId: "run-1" } });
     expect(item?.jobs.code_review?.at).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
     expect(await reader.readAll()).toHaveLength(1);
+    // The write is audited in the same transaction (what, which source, which run), as a removal is.
+    const audit = wire.items("gw-prices").filter((row) => String(row.sk).startsWith("CATALOG#AUDIT#"));
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ action: "rating_write", name: "claude-opus-5-5", job: "code_review", band: "full", ratingSource: "gating-test", runId: "run-1" });
   });
   it("a later measurement replaces that job's rating and leaves the model's other jobs", async () => {
     const { raiser, reader } = rig();
@@ -78,7 +83,7 @@ describe("who may write a rating: only the gating test and real-task evidence ra
     expect(await remover.removeRating(smuggled)).toBe(true);
     const after = (await reader.get("claude-opus-5-5"))?.jobs.code_review;
     expect(after).toMatchObject({ band: "none", source: "operator-removed", reason: "answers cut off", actor: ACTOR });
-    const audit = wire.items("gw-prices").filter((item) => String(item.sk).startsWith("CATALOG#AUDIT#"));
+    const audit = wire.items("gw-prices").filter((item) => String(item.sk).startsWith("CATALOG#AUDIT#") && item.action === "rating_remove");
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({ action: "rating_remove", name: "claude-opus-5-5", job: "code_review", actor: ACTOR });
   });
@@ -242,7 +247,9 @@ describe("Code reads what the gateway sent: the gate prefers a measured rating a
   it("a list with ratings is remembered under the canonical name, whichever route the report names; a list without them keeps what was held", () => {
     clearOfferedRatings();
     try {
-      expect(gateRatingFor(OPUS, "code_review")).toBe("unrated");
+      // Nothing sent yet: the stop-gap rows Code ships answer (never "unrated" for a model the seed holds).
+      expect(gateRatingBasisFor(OPUS, "code_review")).toEqual({ rating: "full", source: "stop-gap", at: "2026-12-06" });
+      expect(gateRatingFor({ provider: "x", modelId: "never-rated" }, "code_review")).toBe("unrated");
       rememberOfferedRatings([{ model: "claude-opus-5-5", strengthOrder: 3, ratings: { code_review: { band: "full", source: "stop-gap", at: "2026-12-06" } } }]);
       expect(gateRatingBasisFor({ provider: "amazon-bedrock", modelId: "us.anthropic.claude-opus-5-5-20260101-v1:0" }, "code_review")).toEqual({ rating: "full", source: "stop-gap", at: "2026-12-06" });
       expect(gateRatingFor(OPUS, "security_review")).toBe("unrated");
@@ -269,6 +276,59 @@ describe("Code reads what the gateway sent: the gate prefers a measured rating a
     expect(change({ provider: "anthropic", modelId: "claude-opus-5-5" }, { provider: "anthropic", modelId: "claude-opus-4-8" })).toEqual([]);
     expect(change({ provider: "anthropic", modelId: "claude-sonnet-5-5" }, { provider: "someone", modelId: "no-position-model" })).toHaveLength(1);
     expect(change({ provider: "anthropic", modelId: "claude-sonnet-5-5" }, { provider: "anthropic", modelId: "claude-opus-5-5" })).toEqual([]);
+  });
+});
+
+describe("a gateway that sends no ratings: the stop-gap rows Code ships answer, never \"unrated\"", () => {
+  const PILOT = [{ provider: "openai", modelId: "gpt-5" }, { provider: "openai", modelId: "gpt-5-pro" }, { provider: "openai", modelId: "gpt-6.2-sol" }, { provider: "openai", modelId: "gpt-5.2" }];
+  const SEEDED = (): void => {
+    const seeded = mergedRatings([]); const positions = strengthPositions(seeded);
+    rememberOfferedRatings([...seeded.values()].map((rated) => ({ model: rated.model, ratings: rated.jobs, strengthOrder: positions.get(rated.model)! })));
+  };
+  it("Code's copy of the seed equals the gateway's, row for row (jobs and tier), and its date", () => {
+    expect(CODE_STOP_GAP_AS_OF).toBe(STOP_GAP_AS_OF);
+    expect(JSON.parse(JSON.stringify(CODE_STOP_GAP_ROWS))).toEqual(JSON.parse(JSON.stringify(STOP_GAP_ROWS)));
+  });
+  it("the seed is #1922's table: the gpt-5 family, gpt-6.2-sol and the Claude 5.x models are full, GLM is not", () => {
+    for (const name of ["gpt-5", "gpt-5-pro", "gpt-5-1", "gpt-5-2", "gpt-6-2-sol", "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-fable-5-2"]) expect(CODE_STOP_GAP_ROWS[name]?.jobs, name).toEqual({ plan_check: "full", code_review: "full", security_review: "full" });
+    for (const name of ["glm-5", "glm-4-7", "kimi-k3", "claude-haiku-5-5"]) expect(Object.values(CODE_STOP_GAP_ROWS[name]!.jobs).every((band) => band !== "full"), name).toBe(true);
+  });
+  it("with no list read at all (an older gateway, a gateway down or slow, a list that came another way, a restarted broker) the pilot's checkers still block", () => {
+    clearOfferedRatings();
+    try {
+      for (const model of PILOT) for (const job of ["plan_check", "code_review", "security_review"] as const) {
+        expect(gateRatingBasisFor(model, job), `${model.modelId} ${job}`).toEqual({ rating: "full", source: "stop-gap", at: "2026-12-06" });
+        expect(reviewGateFor(model, job)).toBeUndefined();
+      }
+      expect(reviewGateFor({ provider: "amazon-bedrock", modelId: "zai.glm-5" }, "code_review")).toEqual({ job: "code_review", rating: "notes only" });
+      expect(reviewGateFor({ provider: "x", modelId: "never-rated" }, "code_review")).toEqual({ job: "code_review", rating: "unrated" });
+    } finally { clearOfferedRatings(); SEEDED(); }
+  });
+  it("a list from an older gateway (no ratings on any entry) changes nothing: the seed answers, and the strength tier stands in for the position", () => {
+    clearOfferedRatings();
+    try {
+      rememberOfferedRatings([{ model: "gpt-5" }, { model: "gpt-6.2-sol", ratings: {} }, { model: "zai.glm-5" }]);
+      expect(gateRatingFor({ provider: "openai", modelId: "gpt-5" }, "code_review")).toBe("full");
+      expect(gateRatingFor({ provider: "openai", modelId: "gpt-6.2-sol" }, "security_review")).toBe("full");
+      expect(gateRatingFor({ provider: "amazon-bedrock", modelId: "zai.glm-5" }, "code_review")).toBe("notes only");
+      expect(strengthOrderFor({ provider: "openai", modelId: "gpt-5" })).toBe(1);
+      expect(strengthOrderFor({ provider: "amazon-bedrock", modelId: "zai.glm-5" })).toBe(3);
+      expect(strengthOrderFor({ provider: "x", modelId: "never-rated" })).toBeUndefined();
+    } finally { clearOfferedRatings(); SEEDED(); }
+  });
+  it("a gateway that sends ratings wins over the seed, per model: a measured rating below full blocks nothing, an operator's removal is notes only", () => {
+    clearOfferedRatings();
+    try {
+      const gpt5 = { provider: "openai", modelId: "gpt-5" };
+      rememberOfferedRatings([{ model: "gpt-5", strengthOrder: 2, ratings: { plan_check: { band: "full", source: "gating-test", at: "2026-12-08T00:00:00.000Z", score: SCORE }, code_review: { band: "light", source: "gating-test", at: "2026-12-08T00:00:00.000Z", score: SCORE }, security_review: { band: "none", source: "operator-removed", at: "2026-12-09T00:00:00.000Z" } } }]);
+      expect(gateRatingBasisFor(gpt5, "plan_check")).toEqual({ rating: "full", source: "gating-test", at: "2026-12-08T00:00:00.000Z" });
+      expect(gateRatingBasisFor(gpt5, "code_review").rating).toBe("notes only");
+      expect(gateRatingBasisFor(gpt5, "security_review")).toEqual({ rating: "notes only", source: "operator-removed", at: "2026-12-09T00:00:00.000Z" });
+      expect(reviewGateFor(gpt5, "security_review")).toEqual({ job: "security_review", rating: "notes only" });
+      expect(strengthOrderFor(gpt5)).toBe(2);
+      // The other models stay on the seed.
+      expect(gateRatingFor({ provider: "openai", modelId: "gpt-5-pro" }, "code_review")).toBe("full");
+    } finally { clearOfferedRatings(); SEEDED(); }
   });
 });
 

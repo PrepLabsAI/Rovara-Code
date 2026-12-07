@@ -51,7 +51,7 @@ export function readOverlay(item: Item | undefined): CatalogOverlay {
 }
 
 export interface HideInput { source: HideSource; name: string; hidden: boolean; reason: string; actor: string }
-export type AuditAction = "hide" | "unhide" | "request_discover" | "request_probe" | "rating_remove";
+export type AuditAction = "hide" | "unhide" | "request_discover" | "request_probe" | "rating_remove" | "rating_write";
 const at12 = (at: number): string => String(at).padStart(13, "0");
 const absent = (e: { name(attribute: string): string }): string => `attribute_not_exists(${e.name("pk")})`;
 
