@@ -7,7 +7,7 @@ import {
   type Approvers, type AuditEvent, type ModelProviderAdapter, type AuditSink, type InvocationModelRoute, type ModelIdentifier, type OrgId, type Principal,
 } from "@agentx/contracts";
 import { createModelPrices, type CatalogPrices } from "../../packages/broker/src/core/cost/price-table.js";
-import { TASK_CHANGE_MAKER_NOT_ALLOWED, createModelSelection, type ModelSelectionSeams } from "../../packages/broker/src/core/model-selection/service.js";
+import { TASK_CHANGE_MAKER_NOT_ALLOWED, TASK_CHANGE_NOT_OFFERED, createModelSelection, type ModelSelectionSeams } from "../../packages/broker/src/core/model-selection/service.js";
 import { MODEL_USABILITY_KEY, createUsableModels, withoutUnusable } from "../../packages/broker/src/core/model-selection/usable-models.js";
 import { learnModelNotEnabled, modelsNotEnabled } from "../../packages/broker/src/core/model-selection/learn-not-enabled.js";
 import { migrateRecord } from "../../packages/broker/src/core/model-selection/migration.js";
@@ -19,8 +19,8 @@ import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 const ORG = TEST_COMPANY as OrgId;
 const owner: Principal = testOwnerPrincipal({ companyId: ORG });
 const m = (provider: string, modelId: string): ModelIdentifier => ({ provider, modelId });
-const SONNET = m("anthropic", "claude-sonnet-4-5");
-const OPUS = m("anthropic", "claude-opus-4-5");
+const SONNET = m("anthropic", "claude-sonnet-4-6");
+const OPUS = m("anthropic", "claude-opus-4-6");
 const HAIKU = m("anthropic", "claude-haiku-4-5");
 const GPT = m("openai", "gpt-5");
 const GEMINI = m("openrouter", "google/gemini-2.5-pro");
@@ -84,7 +84,7 @@ describe("the model each step uses: what a step runs on with nothing set", () =>
     expect(state).toMatchObject({ revision: 0, reviewDefault: "install-model", runLimit: { enforced: false }, install: SONNET });
     expect(state.models.length).toBeGreaterThan(0);
     const lines = modelSelectionLines(state);
-    expect(lines[0]).toBe("understand: anthropic:claude-sonnet-4-5 (default; $3.00 in, $15.00 out per million tokens)");
+    expect(lines[0]).toBe("understand: anthropic:claude-sonnet-4-6 (default; $3.00 in, $15.00 out per million tokens)");
     expect(lines.some((line) => line.startsWith("plan check:") && line.includes("the same model as the step it checks"))).toBe(true);
     expect(lines.at(-1)).toContain("No run limit is held");
   });
@@ -134,7 +134,7 @@ describe("the model each step uses: the owner's setting", () => {
     w.state.down.add(w.key(GPT));
     const step = (await modelOf(w.stage("build")))!;
     expect(step.model).toEqual(OPUS);
-    expect(step.fallback).toMatchObject({ stage: "build", used: "anthropic/claude-opus-4-5", wanted: "openai/gpt-5", reasonCode: "CONFIGURED_FALLBACK" });
+    expect(step.fallback).toMatchObject({ stage: "build", used: "anthropic/claude-opus-4-6", wanted: "openai/gpt-5", reasonCode: "CONFIGURED_FALLBACK" });
     // With neither callable the owner's choice is not quietly replaced by another model: the step has none, and says why.
     w.state.down.add(w.key(OPUS));
     expect(await w.stage("build")).toMatchObject({ ok: false, code: "MODEL_NOT_VERIFIED" });
@@ -210,7 +210,7 @@ describe("the model each step uses: what a refused call teaches, and the price r
     expect([...(await w.usable.unusable())]).toEqual([canonicalModelName(GPT)]);
     // The record is one row under the hosted layout's key, and a mark from the future never counts.
     expect(Object.keys((await w.store.get(MODEL_USABILITY_KEY))!).filter((name) => name.startsWith("failed#"))).toEqual([`failed#${canonicalModelName(GPT)}`]);
-    await w.store.update({ key: MODEL_USABILITY_KEY, ops: [{ op: "set", path: ["failed#claude-opus-4-5"], value: 10_000_000_000_000 }] });
+    await w.store.update({ key: MODEL_USABILITY_KEY, ops: [{ op: "set", path: ["failed#claude-opus-4-6"], value: 10_000_000_000_000 }] });
     expect([...(await w.usable.unusable())]).toEqual([canonicalModelName(GPT)]);
     expect(withoutUnusable([GPT, SONNET], new Set([canonicalModelName(GPT)]))).toEqual([SONNET]);
     // Never narrowed to nothing.
@@ -610,7 +610,7 @@ describe("who decided a step's model: a company pin, and a person's change for o
     const checks = await w.selection.choose({ stage: "code_review", change: change("build", OPUS) });
     expect(checks.ok && checks.step).toMatchObject({ model: SONNET, sameModelAsChecked: false });
     // A model the install cannot serve (not offered) is not run.
-    expect(await w.selection.choose({ stage: "build", change: change("build", m("fakeco", "not-offered-1")) })).toMatchObject({ ok: false, code: "MODEL_NOT_VERIFIED" });
+    expect(await w.selection.choose({ stage: "build", change: change("build", m("fakeco", "not-offered-1")) })).toMatchObject({ ok: false, code: "model_not_offered", words: TASK_CHANGE_NOT_OFFERED });
     await w.usable.markUnusable(GEMINI);
     // What the account recently refused does not override what a person chose, as for a pin: the change still runs there (the step's own refused tries are left out by `denied`).
     const refused = await w.selection.choose({ stage: "build", change: change("build", GEMINI) });
@@ -633,7 +633,7 @@ describe("who decided a step's model: a company pin, and a person's change for o
     const w = world();
     expect(await w.selection.save(owner, draft(0, { code_review: { model: ref(OPUS) } }, { ...RULES, makersAllowed: ["anthropic"] }), { fresh: true })).toMatchObject({ ok: true });
     expect(await w.selection.choose({ stage: "code_review", change: change("code_review", HAIKU) })).toMatchObject({ ok: true, step: { model: HAIKU, pick: { rule: "CHANGED_FOR_TASK" } } });
-    expect(await w.selection.choose({ stage: "code_review", change: change("code_review", GPT) })).toEqual({ ok: false, code: "MODEL_NOT_VERIFIED", words: TASK_CHANGE_MAKER_NOT_ALLOWED });
+    expect(await w.selection.choose({ stage: "code_review", change: change("code_review", GPT) })).toEqual({ ok: false, code: "maker_not_allowed", words: TASK_CHANGE_MAKER_NOT_ALLOWED });
     expect(await w.selection.choose({ stage: "build", change: change("build", GEMINI) })).toMatchObject({ ok: false, words: TASK_CHANGE_MAKER_NOT_ALLOWED });
   });
 });

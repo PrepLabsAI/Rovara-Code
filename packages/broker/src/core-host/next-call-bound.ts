@@ -1,7 +1,7 @@
 // The most the NEXT model call of a task can cost, for the pre-call spend check (LIMIT-001): a task is stopped with its limit's reason BEFORE a call that could carry it past the limit, instead of after the booking
 // of a call that did. It is the worker governors' own estimate (`estimateNextTurnCents`: the whole context at the dearest input rate, plus the full output cap at the output rate) over the rates the gateway quotes
 // the company's models at. A figure that cannot be had is undefined, and the check then does not run (the post-booking stop is the backstop either way).
-import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, estimateNextTurnCents, type InvocationModelRoute, type DocumentStore } from "@agentx/contracts";
+import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, estimateNextTurnCents, type InvocationModelRoute, type DocumentStore, type TaskModelChange } from "@agentx/contracts";
 import type { StageRates, TokenRates } from "../core/cost/token-profile.js";
 import type { PreviewRateReader } from "./start-estimates-rate-read.js";
 import { hostedPreviewContext } from "./start-estimates.js";
@@ -18,7 +18,8 @@ const MEMO_MS = 60_000;
 
 /** What the next call of a company's task may cost at most, in micro-dollars; undefined when it cannot be worked out. */
 /** `project` is the task's own project (its model choice and rates are the ones that apply), never a stand-in. */
-export type NextCallReader = (companyId: string, project: string) => Promise<number | undefined>;
+/** `modelChange` is the task's own change of its models (when a person made one): the next call is bound on the model it names, so a dearer model is counted before the call. */
+export type NextCallReader = (companyId: string, project: string, modelChange?: TaskModelChange) => Promise<number | undefined>;
 
 /** The rates a call of this many input tokens is charged: the base, or the dearest long-context band it is above. */
 const ratesFor = (rates: StageRates, inputTokens: number): TokenRates =>
@@ -38,11 +39,11 @@ export function nextCallMaxMicros(rates: StageRates, inputTokens = NEXT_CALL_INP
 export function nextCallReaderOver(input: { store: DocumentStore; now: () => Date; rateQuote: PreviewRateReader | undefined; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined> }): NextCallReader | undefined {
   if (input.rateQuote === undefined) return undefined;
   const memo = new Map<string, { at: number; micros: number | undefined }>();
-  return async (companyId, project) => {
-    const key = JSON.stringify([companyId, project]);
+  return async (companyId, project, modelChange) => {
+    const key = JSON.stringify([companyId, project, modelChange ?? null]);
     const held = memo.get(key);
     if (held !== undefined && input.now().getTime() - held.at < MEMO_MS) return held.micros;
-    const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project, now: input.now, rateQuote: input.rateQuote, defaultRoute: () => input.defaultRoute(companyId) });
+    const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project, now: input.now, rateQuote: input.rateQuote, defaultRoute: () => input.defaultRoute(companyId), ...(modelChange === undefined ? {} : { modelChange }) });
     const bounds = Object.values(context.stages).flatMap((stage) => stage.rates === undefined ? [] : [nextCallMaxMicros(stage.rates)]);
     const micros = bounds.length === 0 || bounds.some((bound) => bound === undefined) ? undefined : Math.max(...(bounds as number[]));
     memo.set(key, { at: input.now().getTime(), micros });

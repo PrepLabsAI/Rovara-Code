@@ -20,6 +20,7 @@ import { constants } from "node:fs";
 import { chmod, copyFile, lstat, open, opendir, readlink, realpath, stat, symlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { openDirectory, readFileIn, type HeldDirectory } from "./candidate-fs.js";
+import { WORKER_FOLDERS } from "./devcontainer-policy.js";
 
 export const DEPENDENCY_MIRROR_LIMITS = { entries: 200_000, bytes: 2 * 1024 * 1024 * 1024, depth: 64 } as const;
 
@@ -63,7 +64,7 @@ export async function workspaceRootEntries(workspace: HeldDirectory, repositoryP
   const entries: string[] = [];
   for await (const entry of await opendir(workspace.descriptorPath ?? workspace.path)) {
     if (entries.length >= 4_096) throw new DependencyMirrorRefusal(DEPENDENCY_REFUSAL.limits);
-    if (taken.has(entry.name) || WORKER_STATE.test(entry.name) || entry.name.includes("\n")) continue;
+    if (taken.has(entry.name) || WORKER_STATE.test(entry.name) || WORKER_FOLDERS.includes(entry.name) || entry.name.includes("\n")) continue;
     entries.push(entry.name);
   }
   return entries.sort((left, right) => left < right ? -1 : left > right ? 1 : 0);

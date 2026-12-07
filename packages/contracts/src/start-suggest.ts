@@ -15,14 +15,18 @@ export const START_SUGGEST_ROUTE_PATH = "/v1/app/projects/{project}/code/suggest
 export const START_SUGGEST_TEXT_MAX = 4_000;
 /** Suggestions one person may ask for in an hour, across the company's projects (each may cost one small classifier call). PLACEHOLDER: named so the owner can tune it. */
 export const START_SUGGESTS_PER_PERSON_PER_HOUR = 60;
-/** The classifier is waited for at most this long (the Slack router's own cap); then the suggestion says the classifier failed. */
-export const START_SUGGEST_TIMEOUT_MS = 4_000;
+/** Typing hints (a request that says `hint: true`) are asked for as a person types, so they do not take places from the 60 above (G1206-278: they used them up and the press of Start then found none). They have a roomier allowance of their own; a hint over it is answered "unavailable", never refused. */
+export const START_HINTS_PER_PERSON_PER_HOUR = 600;
+/** The classifier is waited for at most this long; then the suggestion says the classifier failed. A reasoning model thinks before it answers, so this is longer than the Slack router's own 4 seconds (G1206-278). */
+export const START_SUGGEST_TIMEOUT_MS = 8_000;
 
 const NO_CONTROL_BUT_NEWLINES = /^(?:[^\p{Cc}\p{Cf}]|\n)*$/u;
 
 export const StartSuggestRequestSchema = z.object({
   requestId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u),
   text: z.string().trim().min(1).max(START_SUGGEST_TEXT_MAX).regex(NO_CONTROL_BUT_NEWLINES),
+  /** The box asks while the person is still typing: the call does not take one of the person's suggestion places (`START_HINTS_PER_PERSON_PER_HOUR`). Absent: the press of Start, as it always was. */
+  hint: z.boolean().optional(),
 }).strict();
 export type StartSuggestRequest = z.infer<typeof StartSuggestRequestSchema>;
 
@@ -55,8 +59,19 @@ export const START_SUGGEST_WORDS = {
 } as const;
 
 /**
+ * Whether the words ask for a change: they name a file (a path, or a name with an extension) or begin with an action. A question is never one. Used only when the classifier could not decide, so that a clear change request is
+ * never offered "Just answer" (G1206-278). The same reading the web start box uses for a failed classification.
+ */
+export function namesAChange(text: string): boolean {
+  const words = text.trim();
+  if (words === "" || /\?\s*$/u.test(words)) return false;
+  if (/(?:^|[\s"'`(])(?:[\w.-]+\/)*[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,7}(?=$|[\s"'`),.:;])/u.test(words) && /[A-Za-z]/u.test(words)) return true;
+  return /^(?:please\s+)?(?:add|fix|update|change|rename|remove|delete|create|write|implement|refactor|replace|move|bump|document|edit|make|set|upgrade|migrate|extract|convert|drop|append|insert)\b/iu.test(words);
+}
+
+/**
  * The path a classification suggests (the same sorting Slack's card uses): a question is answered; a small change suggests Quick; a large change suggests Full; unclear is answered first (the answer ends in one "Start a
- * Quick task" button). When the classifier is not usable the page asks the person, and Just answer is the safe preselection: it changes nothing.
+ * Quick task" button). When the classifier is not usable, words that name a change suggest Quick (`namesAChange`); any other words keep `answer` as the stand-in pick, and the page (which reads `classifier`, not `pick`, when the classifier failed) leaves the choice to the person.
  */
 export function pickOfKind(kind: RequestRouteKind): StartSuggestPick {
   switch (kind) {

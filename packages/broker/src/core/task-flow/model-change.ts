@@ -14,6 +14,7 @@ import { toDocument, type TaskRecord } from "./records.js";
 export const MODEL_CHANGE_NOT_YOURS = "Only the task's owner or an admin can change the models for this task.";
 export const MODEL_CHANGE_NOT_VALID = "That is not a change the model setting offers for a task. Choose a model for one job.";
 export const MODEL_CHANGE_CLOSED = "This task is closed, so its models cannot be changed.";
+export const MODEL_CHANGE_BUSY = "The models for this task were changed by someone else at the same moment. Look at the task again and try your change once more.";
 
 /** The body of the change route: a change, or `{ clear: true }` to go back to the company's own settings. */
 export function readModelChangeBody(body: unknown): { clear: true } | { change: ReturnType<typeof TaskModelChangeInputSchema.parse> } {
@@ -23,25 +24,52 @@ export function readModelChangeBody(body: unknown): { clear: true } | { change: 
   return { change: parsed.data };
 }
 
+/** The step a job's model runs, for the check at the time of a change (the understand and plan steps share the job "plan"). */
+const STAGE_OF_JOB = { plan: "plan", plan_check: "plan_check", build: "build", code_review: "code_review", security_review: "security_review" } as const;
+
+/** A model the company does not allow, or its sources do not offer, is refused when the person makes the change, not at the next step. Where the rule cannot be asked (an install with no per-step rule), nothing is refused here. */
+async function refuseUnusable(deps: TaskFlowDeps, change: TaskModelChange): Promise<void> {
+  const outcome = await deps.stepModels?.choose({ stage: STAGE_OF_JOB[change.job], change });
+  if (outcome !== undefined && !outcome.ok && (outcome.code === "maker_not_allowed" || outcome.code === "model_not_offered")) throw agentXError("CONFIG_INVALID", outcome.words, { writes: "none" });
+}
+
+/** The most times a change is read again when another change for the task lands between the read and the write. */
+const WRITE_ATTEMPTS = 3;
+
+/**
+ * One try at the write, against the task as it was read. What the task's models were set to before (the earlier change, else the company's own settings) goes in the audit row as `from`, and the write holds only
+ * while that is still what the task says. False: the task changed (it was closed, or another change landed first).
+ */
+async function writeChange(deps: TaskFlowDeps, caller: StopCaller, task: TaskRecord, made: TaskModelChange | undefined, atMs: number): Promise<boolean> {
+  const before = task.modelChange;
+  const from = before === undefined ? "company settings" : `${before.job}: ${before.model.provider}/${before.model.modelId}`.slice(0, 200);
+  const details = made === undefined ? { cleared: true, from } : { mode: made.mode, job: made.job, model: `${made.model.provider}/${made.model.modelId}`.slice(0, 200), from };
+  const unchanged = before === undefined ? when.notExists("modelChange") : when.eq("modelChange", toDocument(before));
+  const committed = await deps.store.transact([
+    { kind: "update", key: taskKey(task.taskId), condition: when.and(when.eq("companyId", deps.companyId), when.notExists("closedAt"), unchanged),
+      ops: [made === undefined ? op.remove("modelChange") : op.set("modelChange", toDocument(made))] },
+    ...stagedAudit({ audit: deps.audit, companyId: deps.companyId }, { action: "task.model_changed", subject: { type: "task", id: task.taskId.slice(0, 100) }, details }, caller.principal.personId, atMs),
+  ]);
+  return committed.applied;
+}
+
 /** Sets (or clears) the change for the task. Returns the task as it is now. Throws the missing task's refusal for someone who may not read it, and fixed words for a reader who may not change it. */
 export async function setTaskModelChange(deps: TaskFlowDeps, caller: StopCaller, taskId: string, body: unknown): Promise<TaskRecord> {
-  const task = await readTask(deps, taskId);
+  let task = await readTask(deps, taskId);
   const standing = await stopStandingOf(deps, caller, task);
   if (standing === undefined || task === undefined) throw taskNotFound();
   if (standing.authority === "reader") throw agentXError("FORBIDDEN", MODEL_CHANGE_NOT_YOURS, { reason: "not_yours", writes: "none" });
   const asked = readModelChangeBody(body);
   if (task.closedAt !== undefined) throw agentXError("CONFIG_INVALID", MODEL_CHANGE_CLOSED, { writes: "none" });
   const at = iso(deps);
-  const atMs = Date.parse(at);
   const made: TaskModelChange | undefined = "clear" in asked ? undefined : { ...asked.change, by: caller.principal.displayName.trim().slice(0, 200) || caller.principal.personId, at };
-  // What the task's models were set to before this change (the earlier change for this task, else the company's own settings), so the audit row says from and to.
-  const before = task.modelChange;
-  const from = before === undefined ? "company settings" : `${before.job}: ${before.model.provider}/${before.model.modelId}`.slice(0, 200);
-  const details = made === undefined ? { cleared: true, from } : { mode: made.mode, job: made.job, model: `${made.model.provider}/${made.model.modelId}`.slice(0, 200), from };
-  const committed = await deps.store.transact([
-    { kind: "update", key: taskKey(taskId), condition: when.and(when.eq("companyId", deps.companyId), when.notExists("closedAt")), ops: [made === undefined ? op.remove("modelChange") : op.set("modelChange", toDocument(made))] },
-    ...stagedAudit({ audit: deps.audit, companyId: deps.companyId }, { action: "task.model_changed", subject: { type: "task", id: taskId.slice(0, 100) }, details }, caller.principal.personId, atMs),
-  ]);
-  if (!committed.applied) throw agentXError("CONFIG_INVALID", MODEL_CHANGE_CLOSED, { writes: "none" });
-  return (await readTask(deps, taskId)) ?? task;
+  if (made !== undefined) await refuseUnusable(deps, made);
+  for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt += 1) {
+    if (await writeChange(deps, caller, task, made, Date.parse(at))) return (await readTask(deps, taskId)) ?? task;
+    // Not applied: the task was closed, or another change landed after this one read it. Read again; a closed task is refused, a changed one is tried against what it says now.
+    const fresh = await readTask(deps, taskId);
+    if (fresh === undefined || fresh.closedAt !== undefined) throw agentXError("CONFIG_INVALID", MODEL_CHANGE_CLOSED, { writes: "none" });
+    task = fresh;
+  }
+  throw agentXError("CONFIG_INVALID", MODEL_CHANGE_BUSY, { writes: "none" });
 }

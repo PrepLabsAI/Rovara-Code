@@ -1,5 +1,6 @@
 // Issue 157: a deploy that stops the Slack service mid-turn. The old task hands the turn off, and
 // the redelivered message re-attaches to the worker operation instead of running the model again.
+import { GENERIC_FAILURE_TEXT } from "../../packages/slack-service/src/error-fields.js";
 import { describe, expect, it, vi } from "vitest";
 import { SLACK_FORMAT } from "../../packages/slack-service/src/slack-format.js";
 import {
@@ -629,7 +630,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
     expect(cancelOperation).toHaveBeenCalledOnce();
     expect(cancelOperation).toHaveBeenCalledWith(workspaceId, OPERATION);
     expect(order).toEqual(["cancel", "forget"]);
-    expect(posts.at(-1)).toBe(`Rovara could not process this request: Slack chat.postMessage failed: HTTP 500\n\n${ABANDONED_TASK_FINISHED_TEXT}`);
+    expect(posts.at(-1)).toBe(`Rovara could not process this request: ${GENERIC_FAILURE_TEXT}\n\n${ABANDONED_TASK_FINISHED_TEXT}`);
     expect(ABANDONED_TASK_FINISHED_TEXT).toBe("The task this request started had already finished. Ask me again if you still want it.");
     expect(logs).toContainEqual({ event: "turn.task_cancel_skipped", fields: { eventId: "EvWORK000058", workspaceId, operationId: OPERATION, status: "SUCCEEDED" } });
     expect(logs.some((entry) => entry.event === "turn.task_cancelled")).toBe(false);
@@ -644,7 +645,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
     meta.activeTurn = { eventId: "EvWORK000059", workspaceId, operationId: OPERATION };
     await processSlackRequest(slackMessage("EvWORK000059", "fix the bug"), dependencies, { finalAttempt: true, redelivered: true });
     expect(cancelOperation).toHaveBeenCalledWith(workspaceId, OPERATION);
-    expect(posts.at(-1)).toBe(`Rovara could not process this request: RUNTIME_UNAVAILABLE: control plane request failed with HTTP 503\n\n${ABANDONED_TASK_TEXT}`);
+    expect(posts.at(-1)).toBe(`Rovara could not process this request: ${GENERIC_FAILURE_TEXT}\n\n${ABANDONED_TASK_TEXT}`);
     expect(ABANDONED_TASK_TEXT).toBe("I asked the task this request started to stop. Ask me again if you still want it.");
     expect(meta.activeTurn).toBeUndefined();
     expect(finish).toHaveBeenCalledOnce();
@@ -717,7 +718,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
     ensureWorkspace.mockRejectedValueOnce(new Error("thread workspace request failed: RUNTIME_UNAVAILABLE"));
     await processSlackRequest(slackMessage("EvWORK000060", "fix the bug"), dependencies, { finalAttempt: true });
     expect(cancelOperation).not.toHaveBeenCalled();
-    expect(posts.at(-1)).toBe("Rovara could not process this request: thread workspace request failed: RUNTIME_UNAVAILABLE");
+    expect(posts.at(-1)).toBe(`Rovara could not process this request: ${GENERIC_FAILURE_TEXT}`);
     expect(finish).toHaveBeenCalledOnce();
   });
 
@@ -750,7 +751,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
       };
       await processSlackRequest(slackMessage("EvWORK000062", "fix the bug"), failed.dependencies, { finalAttempt: true });
       expect(failed.logs).toContainEqual({ event: "turn.task_cancel_failed", fields: { eventId: "EvWORK000062", workspaceId, operationId: OPERATION, errorName } });
-      expect(failed.posts.at(-1)).toBe(`Rovara could not process this request: Slack chat.postMessage failed: HTTP 500\n\n${ABANDONED_TASK_CANCEL_FAILED_TEXT}`);
+      expect(failed.posts.at(-1)).toBe(`Rovara could not process this request: ${GENERIC_FAILURE_TEXT}\n\n${ABANDONED_TASK_CANCEL_FAILED_TEXT}`);
       expect(ABANDONED_TASK_CANCEL_FAILED_TEXT).toBe("I could not stop the task this request started, so it may still finish on its own. Ask me again if you still want it.");
       expect(failed.meta.activeTurn).toBeUndefined();
       expect(failed.finish).toHaveBeenCalledOnce();

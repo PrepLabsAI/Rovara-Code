@@ -10,6 +10,11 @@
 //   npx tsx scripts/test-deploy.ts --env agentxlivetest123 --profile agentx-test --only e2e-agent-settings [--apply]
 //   npx tsx scripts/test-deploy.ts --env agentxlivetest123 --profile agentx-test --only e2e-agent-model --e2e-model <model id or default> [--apply]
 //   npx tsx scripts/test-deploy.ts --env agentxlivetest123 --profile agentx-test --check
+//   asm-exec -- npx tsx scripts/test-deploy.ts --smoke --smoke-config <file> [--smoke-only web,slack,linear] [--allow-refusal slack,linear] [--deploy-sha <sha>] [--smoke-out <file>]
+//   npx tsx scripts/test-deploy.ts --smoke-verify <result file> --deploy-sha <sha>
+//
+// `--smoke` (after every beta deploy) starts one real task from the web API, Slack and Linear on BETA test projects only and waits for a task card, a pull request or an answer on each; red blocks the prod
+// promote, and `--smoke-verify` is the promote check (it reads the result and calls nothing). It needs no --env, --profile or AWS call. See scripts/test-deploy-smoke.ts.
 //
 // `--check [--json]` is read-only and exits 0 only when every check passes (1: findings, 2: the check could not run). It looks for
 // control-plane Lambdas not on head's code (by provenance: the deployed S3Key names the commit, and git says whether anything the
@@ -123,6 +128,7 @@ import {
   type RequalifyFacts,
 } from "./test-deploy-requalify.js";
 import { recordEnabledMarkerReport, scheduleStateOf, wantsScheduleEnabled } from "./test-deploy-requalify-schedule.js";
+import { smokeMain, smokeRequested } from "./test-deploy-smoke.js";
 
 /**
  * `control-plane-code` rebuilds every packaged control-plane Lambda (CONTROL_PLANE_LAMBDAS) in one change set; `broker` and
@@ -2144,6 +2150,12 @@ async function runCheck(args: TestDeployArgs, runner: Runner, options: ReleaseOp
 }
 
 export async function main(argv: readonly string[]): Promise<void> {
+  // `--smoke` and `--smoke-verify` call no AWS and need no --env or --profile: they start one real task from the web API, Slack and Linear on BETA, and check the result (test-deploy-smoke.ts).
+  if (smokeRequested(argv)) process.exitCode = await smokeMain(argv);
+  else await deployMain(argv);
+}
+
+async function deployMain(argv: readonly string[]): Promise<void> {
   const args = parseTestDeployArgs(argv);
   if (!loadAllowlist().includes(args.env)) throw new Error(ALLOWLIST_ERROR);
   const options: ReleaseOptions = { region: args.region, repository: "", profile: args.profile, allowDirty: false, skipChecks: false, dryRun: !args.apply };

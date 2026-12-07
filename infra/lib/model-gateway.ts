@@ -153,12 +153,13 @@ export const ROVARA_AI_PROFILE_REGIONS: Readonly<Record<string, readonly string[
  * The Bedrock providers (the vendor word of a model id) Rovara AI's IAM may invoke, and HOW each is reached: through a `<geo>.` system inference profile ("profile") and/or its own model id in this
  * Region ("direct"). The grant is a pattern per provider and per way, never wider: a provider reached only through a profile gets no in-Region model grant, and one reached only directly gets no profile
  * grant (a wider grant would let a model the catalog never offers be invoked). Today's list: Claude and Amazon (Nova, Ergo) are profile-only (DEC 243); Moonshot's Kimi K3 is a profile and Kimi K2.5 is
- * direct; every other provider's models are direct. The live catalog (packages/model-gateway/src/model-catalog-discovery.ts ROVARA_AI_PROVIDER_ACCESS) discovers only a model reached the way the
+ * direct; xAI (Grok) is profile-only; OpenAI (GPT-6 and 5.x on Bedrock are profile-only, gpt-oss is direct) and Z.ai (GLM 5.3 and 5.4 are profiles, GLM 4.7 and 5 are direct) are both (owner decision 2026-12-07; checked with
+ * `aws bedrock list-foundation-models` and `list-inference-profiles` in us-east-1: every `us.` profile of these three routes only to us-east-1, us-east-2 and us-west-2); every other provider's models are direct. The live catalog (packages/model-gateway/src/model-catalog-discovery.ts ROVARA_AI_PROVIDER_ACCESS) discovers only a model reached the way the
  * grant allows, and a contract test holds the two maps equal: a model the catalog offers can always be called. Adding a provider or a way is a code change and a deploy, an owner-reviewed IAM widening.
  */
 export type RovaraAiAccess = "profile" | "direct";
 export const ROVARA_AI_PROVIDER_ACCESS: Readonly<Record<string, readonly RovaraAiAccess[]>> = Object.freeze({
-  amazon: ["profile"], anthropic: ["profile"], deepseek: ["direct"], minimax: ["direct"], mistral: ["direct"], moonshot: ["direct"], moonshotai: ["profile", "direct"], openai: ["direct"], qwen: ["direct"], zai: ["direct"],
+  amazon: ["profile"], anthropic: ["profile"], deepseek: ["direct"], minimax: ["direct"], mistral: ["direct"], moonshot: ["direct"], moonshotai: ["profile", "direct"], openai: ["profile", "direct"], qwen: ["direct"], xai: ["profile"], zai: ["profile", "direct"],
 });
 export const ROVARA_AI_ALLOWED_PROVIDERS: readonly string[] = Object.freeze(Object.keys(ROVARA_AI_PROVIDER_ACCESS));
 const providersReachedBy = (access: RovaraAiAccess): string[] => ROVARA_AI_ALLOWED_PROVIDERS.filter((provider) => ROVARA_AI_PROVIDER_ACCESS[provider]!.includes(access));
@@ -247,11 +248,17 @@ const ROVARA_AI_BEDROCK_ID = /^([a-z]{2,4})\.(anthropic\.claude-[a-z0-9-]{1,80}(
 const ROVARA_AI_COMPANY = /^org_[0-9a-z]{20}$/u;
 /**
  * The live model catalog on the daily price job (docs: model-catalog-job.ts): `-c rovaraModelGatewayRovaraAi=catalog` (no other context key; its settings are these props, with defaults in code). It gives the job Bedrock's two list actions and the same invoke patterns (probes), and sets
- * GATEWAY_CATALOG_SOURCES. `openAiKeySecretArn` / `anthropicKeySecretArn` name Rovara's OWN discovery keys (never a company's; a secret under the default aws/secretsmanager key, or one whose key policy lets the job's role decrypt):
- * each gives the job that provider's key and grants it GetSecretValue on exactly that ARN. The job runs all four providers every day (Bedrock, OpenAI, Anthropic, OpenRouter): a provider whose key is absent is
- * skipped and reported as `no_key` in the catalog_daily line, never an error, and OpenRouter (a public list) is listed and priced with no key at all. `openRouterKeySecretArn` only turns its probes on.
+ * GATEWAY_CATALOG_SOURCES. Rovara's OWN discovery keys (never a company's) are three secrets at fixed names in the environment's own prefix, `rovara-cloud/<env>/catalog/{openai,anthropic,openrouter}-key`
+ * (catalogKeySecretName): the job's role may read exactly those three (the name plus Secrets Manager's six-character suffix; no other secret), and its environment names them. The job runs all four providers
+ * every day (Bedrock, OpenAI, Anthropic, OpenRouter): a provider whose secret does not exist is skipped and reported as `no_key` in the catalog_daily line, never an error, and OpenRouter (a public list) is listed and
+ * priced with no key at all (its secret only turns its probes on). Production gets none of this: no grant, no name. A secret is made by hand, once, under the default aws/secretsmanager key, in the environment's account.
  */
-export interface RovaraAiCatalogProps { readonly openAiKeySecretArn?: string; readonly anthropicKeySecretArn?: string; readonly openRouterKeySecretArn?: string; readonly probeDailyCapMicros?: number; /** The gating test's weekly and new-model schedule (gating-test-schedule.ts). Absent: none. Never set from context, so absent on production. */ readonly gatingTest?: RovaraAiGatingTestProps }
+export interface RovaraAiCatalogProps { readonly probeDailyCapMicros?: number; /** The gating test's weekly and new-model schedule (gating-test-schedule.ts). Absent: none. Never set from context, so absent on production. */ readonly gatingTest?: RovaraAiGatingTestProps }
+
+/** The catalog discovery providers that have a key secret. */
+export const CATALOG_KEY_PROVIDERS = ["openai", "anthropic", "openrouter"] as const;
+/** The name of Rovara's own discovery key for a provider in a named test environment: inside that environment's `rovara-cloud/<env>/` prefix, the one its permissions boundary allows secrets to be read from. */
+export const catalogKeySecretName = (env: string, provider: (typeof CATALOG_KEY_PROVIDERS)[number]): string => `${environmentSettingsPrefix(env).slice(1)}catalog/${provider}-key`;
 export interface RovaraAiProps { readonly models: string; readonly exempt?: string; readonly disabled?: string; readonly modelsMax?: number; readonly catalog?: RovaraAiCatalogProps }
 /** The allow-list's Bedrock ids, checked as the process checks them (agent-ai.ts parseRovaraAiModels; a contract test holds the two together). */
 /** DEC 243c: any other model, called through Converse: `<provider>.<model>` in this Region, or its `<geo>.` profile (bedrock-converse.ts BEDROCK_CONVERSE_ID). */
@@ -696,7 +703,7 @@ export class CloudModelGatewayStack extends Stack {
     // Production carries Rovara's AI (Rovara-cloud#247), but never the operator's exempt companies (charge-free use, a test-company setting).
     if (props.rovaraAi?.exempt !== undefined && env === "production") throw new Error("Rovara's AI exempt companies are for named test environments, never production");
     const product = props.productAi === true ? this.productAi(env, issuer, serveRole, moneyActions, companyKeysOnly) : undefined;
-    const rovaraAi = props.rovaraAi === undefined ? undefined : this.rovaraAi(props.rovaraAi, product !== undefined, serveRole, fetchRole);
+    const rovaraAi = props.rovaraAi === undefined ? undefined : this.rovaraAi(props.rovaraAi, product !== undefined, serveRole, fetchRole, env);
     // Bring your own Bedrock (DEC 238, DEC 254zzz520): no switch. With product AI (company-key mode) the gateway always carries the retained
     // broker role and the external-id key; a company's saved, sealed role is what turns it on for that company (none saved: 404 not_set_up).
     const bedrockByo = product === undefined ? undefined : this.bedrockByo(env, serveRole);
@@ -997,7 +1004,7 @@ export class CloudModelGatewayStack extends Stack {
    * the profile's Regions (DEC 243: `us.` profiles only). No other Bedrock action, model or Region; no
    * Marketplace rights (model access is enabled once by an operator). Production is refused before this (the constructor).
    */
-  private rovaraAi(settings: RovaraAiProps, productOn: boolean, serveRole: iam.Role, fetchRole: iam.Role) {
+  private rovaraAi(settings: RovaraAiProps, productOn: boolean, serveRole: iam.Role, fetchRole: iam.Role, env: string) {
     if (!productOn) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY} needs ${MODEL_GATEWAY_PRODUCT_CONTEXT_KEY}=on (the company picks its agents' AI in company-key mode)`);
     const region = this.region;
     const models = settings.models === "on" ? `${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}` : settings.models;
@@ -1005,7 +1012,7 @@ export class CloudModelGatewayStack extends Stack {
     // Patterns, not one ARN per model: a model the catalog discovers needs no deploy (and no policy growth). The same patterns serve the price job's probes when the catalog is on.
     const invoke = { partition: this.partition, region, account: this.account };
     for (const statement of rovaraAiInvokeStatements({ ...invoke, sidPrefix: "RovaraAi" })) serveRole.addToPolicy(statement);
-    const catalog = settings.catalog === undefined ? undefined : this.rovaraAiCatalog(settings.catalog, fetchRole, invoke);
+    const catalog = settings.catalog === undefined ? undefined : this.rovaraAiCatalog(settings.catalog, fetchRole, invoke, env);
     const disabled = settings.disabled;
     return {
       environment: { [MODEL_GATEWAY_ENV.rovaraAiSourceId]: `${serveRole.roleArn}@${this.region}`, [MODEL_GATEWAY_ENV.rovaraAiModels]: models, ...(settings.modelsMax === undefined ? {} : { [MODEL_GATEWAY_ENV.rovaraAiModelsMax]: String(max) }), ...(exempt === "" ? {} : { [MODEL_GATEWAY_ENV.rovaraAiExempt]: exempt }), ...(disabled === undefined ? {} : { [MODEL_GATEWAY_ENV.agentModelsDisabled]: disabled }) },
@@ -1023,21 +1030,19 @@ export class CloudModelGatewayStack extends Stack {
   }
 
   /** The price job's side of the live catalog: list Bedrock (read-only, no resource scope exists), probe through the same invoke patterns, read Rovara's own OpenAI and Anthropic discovery keys. */
-  private rovaraAiCatalog(catalog: RovaraAiCatalogProps, fetchRole: iam.Role, invoke: { partition: string; region: string; account: string }): Record<string, string> {
-    const secretArn = /^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]{1,512}$/u;
-    for (const [name, arn] of [["openAiKeySecretArn", catalog.openAiKeySecretArn], ["anthropicKeySecretArn", catalog.anthropicKeySecretArn], ["openRouterKeySecretArn", catalog.openRouterKeySecretArn]] as const) {
-      if (arn !== undefined && (!secretArn.test(arn) || arn.includes("*"))) throw new Error(`rovaraAi.catalog: ${name} must be one secret's ARN, without wildcards`);
-    }
+  private rovaraAiCatalog(catalog: RovaraAiCatalogProps, fetchRole: iam.Role, invoke: { partition: string; region: string; account: string }, env: string): Record<string, string> {
     if (catalog.probeDailyCapMicros !== undefined && (!Number.isSafeInteger(catalog.probeDailyCapMicros) || catalog.probeDailyCapMicros < 1 || catalog.probeDailyCapMicros > 100_000_000)) throw new Error(`rovaraAi.catalog: the probe cap is 1 to 100,000,000 micro-dollars`);
     fetchRole.addToPolicy(new iam.PolicyStatement({ sid: "CatalogListBedrock", actions: ["bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"], resources: ["*"] }));
     for (const statement of rovaraAiInvokeStatements({ ...invoke, sidPrefix: "CatalogProbe" })) fetchRole.addToPolicy(statement);
-    const keys = [catalog.openAiKeySecretArn, catalog.anthropicKeySecretArn, catalog.openRouterKeySecretArn].filter((arn): arn is string => arn !== undefined);
-    if (keys.length > 0) fetchRole.addToPolicy(new iam.PolicyStatement({ sid: "CatalogReadDiscoveryKeys", actions: ["secretsmanager:GetSecretValue"], resources: keys }));
+    // Rovara's own discovery keys: three fixed names in this environment's prefix, a named test environment only (production gets none). The ARN ends in `-??????` (Secrets Manager's own suffix), so the grant is
+    // exactly these three secrets; a secret that does not exist is a key that is skipped at run time.
+    const keyNames = env === "production" ? [] : CATALOG_KEY_PROVIDERS.map((provider) => ({ provider, name: catalogKeySecretName(env, provider) }));
+    if (keyNames.length > 0) fetchRole.addToPolicy(new iam.PolicyStatement({ sid: "CatalogReadDiscoveryKeys", actions: ["secretsmanager:GetSecretValue"], resources: keyNames.map(({ name }) => `arn:${invoke.partition}:secretsmanager:${invoke.region}:${invoke.account}:secret:${name}-??????`) }));
+    const keyEnvironment: Record<string, string> = {};
+    for (const { provider, name } of keyNames) keyEnvironment[provider === "openai" ? MODEL_GATEWAY_ENV.catalogOpenAiKeySecret : provider === "anthropic" ? MODEL_GATEWAY_ENV.catalogAnthropicKeySecret : MODEL_GATEWAY_ENV.catalogOpenRouterKeySecret] = name;
     return {
       [MODEL_GATEWAY_ENV.catalogSources]: ["rovara", "openai", "anthropic", "openrouter"].join(","),
-      ...(catalog.openAiKeySecretArn === undefined ? {} : { [MODEL_GATEWAY_ENV.catalogOpenAiKeySecret]: catalog.openAiKeySecretArn }),
-      ...(catalog.anthropicKeySecretArn === undefined ? {} : { [MODEL_GATEWAY_ENV.catalogAnthropicKeySecret]: catalog.anthropicKeySecretArn }),
-      ...(catalog.openRouterKeySecretArn === undefined ? {} : { [MODEL_GATEWAY_ENV.catalogOpenRouterKeySecret]: catalog.openRouterKeySecretArn }),
+      ...keyEnvironment,
       ...(catalog.probeDailyCapMicros === undefined ? {} : { [MODEL_GATEWAY_ENV.catalogProbeDailyCapMicros]: String(catalog.probeDailyCapMicros) }),
     };
   }

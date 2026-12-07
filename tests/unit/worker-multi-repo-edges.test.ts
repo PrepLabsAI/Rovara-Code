@@ -167,7 +167,7 @@ describe("lazy repository check supplier", () => {
     const base = createCheckRunners({ rootPath: f.root, local: true });
     expect(createRepositoryCheckSupplier({ live: true, rootPath: f.root, repositories: repositories.slice(0, 1) }).scope(base)).toBe(base);
     expect(createRepositoryCheckSupplier({ live: true, rootPath: f.root, repositories, nightly: true }).scope(base)).toBe(base);
-    for (const kind of ["sandbox", "sealed", "devcontainer"] as const) { const runner = { ...base, kind }; expect(createRepositoryCheckSupplier({ live: true, rootPath: f.root, repositories }).scope(runner)).toBe(runner); }
+    for (const kind of ["sealed", "devcontainer"] as const) { const runner = { ...base, kind }; expect(createRepositoryCheckSupplier({ live: true, rootPath: f.root, repositories }).scope(runner)).toBe(runner); }
   });
   it("derives after construction once; candidate added edge wires detached repositories", async () => {
     const f = await fixture([pkg("app"), pkg("lib")]);

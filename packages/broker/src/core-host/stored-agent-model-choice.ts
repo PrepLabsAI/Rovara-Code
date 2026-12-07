@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { AGENT_MODEL_NAME, OfferedAgentModelsSchema, StageModelOverridesSchema, agentModelIdentity, agentModelName, canonicalModelName, when,
   type DocumentStore, type InvocationModelRoute, type OrgId, type StoredDocument } from "@agentx/contracts";
+import { PICK_JOB_OF } from "../core/model-selection/pick-record.js";
 import { createModelSelection, type ModelSelectionService, type StepChoice } from "../core/model-selection/service.js";
 import { modelSelectionPolicyKey, policyViewRow, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { GATE_RATINGS } from "../core/model-selection/ratings.js";
@@ -16,6 +17,8 @@ const Choice = z.object({ revision: z.number().int().min(0), stepOverrides: Stag
   reviewDefault: z.enum(["install-model", "different-company"]).optional(), defaultModel: z.string().regex(AGENT_MODEL_NAME) }).strict();
 const Validation = z.object({ choice: Choice, offered: OfferedAgentModelsSchema,
   validatedAt: z.number().int().nonnegative(), expiresAt: z.number().int().nonnegative() }).strict();
+/** Said when a person's change for the task cannot be checked against the company's list now (the broker's check is out of date or missing): the step stops; it never runs on another model. */
+export const STORED_TASK_CHANGE_UNCHECKED = "The model chosen for this task could not be checked against the company's list just now, so this step did not run. Try it again in a moment, or go back to the company's settings for this task.";
 const refused = () => ({ ok: false as const, code: "MODEL_STALE" as const, words: STORED_MODEL_CHOICE_UNAVAILABLE });
 
 /** Publish only after the broker has checked every saved choice (and its fallback) against this company's list. Fence concurrent policy changes. */
@@ -66,8 +69,8 @@ export function storedAgentModelChoice(input: { store: Pick<DocumentStore, "get"
           canServe: async (model) => names.has(agentModelName(model) ?? ""), route: async (model) => { const name = agentModelName(model); return name === undefined || !names.has(name) ? undefined : { alias: name, api: "anthropic-messages", catalog: name, ...(offered.models.find(entry => entry.model === name)?.identity === undefined ? {} : { identity: offered.models.find(entry => entry.model === name)!.identity! }) }; } },
       });
       const chosen = await service.choose(request);
-      // A step of the company's setup whose model cannot be used says so in the setup's own words (which slot, and where to change it); every other refusal stays the one fixed sentence.
-      if (!chosen.ok) return policy.setup === undefined ? refused() : chosen;
+      // A step of the company's setup whose model cannot be used says so in the setup's own words (which slot, and where to change it); a refusal of a person's change for the task says what is wrong with it (the maker, or not offered); every other refusal stays the one fixed sentence.
+      if (!chosen.ok) return policy.setup !== undefined || chosen.code === "maker_not_allowed" || chosen.code === "model_not_offered" ? chosen : refused();
       const dropped = left.dropped.find((entry) => entry.stage === request.stage);
       if (dropped === undefined || chosen.step.fallback !== undefined) return chosen;
       return { ...chosen, step: { ...chosen.step, fallback: noLongerOfferedNote(request.stage, dropped.wanted, chosen.step.model) } };
@@ -128,6 +131,8 @@ const CHECKING_STAGES: ReadonlySet<string> = new Set(["plan_check", "code_review
 
 /** The install's default model. A checking step on it is the same model as the work it checks when that work's model is unknown (it ran on the same default too) or is that model. */
 async function dispatcherDefault(defaultRoute: () => Promise<InvocationModelRoute | undefined>, request: Parameters<ModelSelectionService["choose"]>[0]): Promise<StepChoice> {
+  // A person's change for this step's job is never quietly swapped for the default: with no current check of it against the company's list, the step stops and says so.
+  if (request.change !== undefined && request.change.job === PICK_JOB_OF[request.stage]) return { ok: false, code: "MODEL_STALE", words: STORED_TASK_CHANGE_UNCHECKED };
   const route = await defaultRoute();
   if (route === undefined) return refused();
   const model = agentModelIdentity(route.alias);
