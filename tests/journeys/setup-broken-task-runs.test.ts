@@ -63,7 +63,7 @@ describe("journey: a project whose install fails still runs a task and the pull 
     const taskId = await startTask(world);
     const { payload, manifest } = await world.prepare(taskId, { runOnWorker: true });
     expect(payload, "the worker is sent no setup step and no test command").toMatchObject({ project: { setup: [], readiness: [] } });
-    expect(manifest?.setupOutcome, "nothing ran, so nothing failed").toEqual({ setup: "ok" });
+    expect(manifest?.setupOutcome, "nothing ran, so nothing failed; the lockfile rule is told because the workspace holds an install record").toEqual({ setup: "ok", lockfileRule: true });
     expect(manifest?.complete).toBe(true);
     await planUntilCard(world, taskId, { prepared: true });
     await world.approvePlan(taskId);
