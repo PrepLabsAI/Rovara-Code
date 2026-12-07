@@ -25,7 +25,8 @@ export interface OperationModelChoice {
 
 export type StepModelOutcome =
   | { ok: true; choice: OperationModelChoice; /** The model as the worker takes it (the route carries the alias; this carries the thinking level). */ selection: ModelSelection; /** False: the record already held it. */ fresh: boolean }
-  | { ok: false; sentence: string };
+  /** `retry`: the rule could not check the model just now (a person's change that is not checked yet): the dispatch tries again later, a bounded number of times, before it ends the step with the sentence. */
+  | { ok: false; sentence: string; retry?: true };
 
 /** The operations whose model a checking stage checks, by workflow mode: the plan's for the plan check, the build's for the reviews. */
 const CHECKED_MODES: Readonly<Partial<Record<StageId, readonly string[]>>> = { plan_check: ["PLAN", "SPEC_WRITE", "SETUP_DRAFT", "SETUP_AGENT", "WIKI_BUILD"], code_review: ["IMPLEMENT"], security_review: ["IMPLEMENT"] };
@@ -36,11 +37,13 @@ const selectionOf = (choice: OperationModelChoice): ModelSelection => ({ provide
 export const heldStepModel = (choice: OperationModelChoice): Extract<StepModelOutcome, { ok: true }> => ({ ok: true, choice, selection: selectionOf(choice), fresh: false });
 
 /** A person's change for the task this step is of (the model of one job), read from the task record. A task that cannot be read has none. */
-async function taskChangeOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, operation: OperationRecord): Promise<TaskModelChange | undefined> {
-  const pointer = await workspaceKeys(deps, operation.workspaceId).then((keys) => deps.store.get(keys.taskPointerKey())).catch(() => undefined);
+export async function taskChangeOfWorkspace(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string): Promise<TaskModelChange | undefined> {
+  const pointer = await workspaceKeys(deps, workspaceId).then((keys) => deps.store.get(keys.taskPointerKey())).catch(() => undefined);
   const taskId = pointer?.["taskId"];
   return typeof taskId === "string" ? (await readTask(deps, taskId).catch(() => undefined))?.modelChange : undefined;
 }
+
+const taskChangeOf = (deps: Pick<TaskFlowDeps, "store" | "companyId">, operation: OperationRecord): Promise<TaskModelChange | undefined> => taskChangeOfWorkspace(deps, operation.workspaceId);
 
 /** What the operation records of the step's choice (the model, its route, why, and the pick record when somebody set the model). */
 function recordedChoice(stage: StageId, step: Extract<StepChoice, { ok: true }>["step"]): OperationModelChoice {
@@ -78,7 +81,7 @@ export async function chooseStepModel(deps: Pick<TaskFlowDeps, "stepModels" | "s
   const change = await taskChangeOf(deps, operation);
   const outcome = await stepModels.choose({ stage, reference, ...(change === undefined ? {} : { change }), ...(retry === undefined ? {} : retry) });
   // No model at all (no key is set up): the step is handed over with no model route, as it always was, and the worker fails with its own reason. Any other refusal says why no model fits this step.
-  if (!outcome.ok) return outcome.code === "NO_MODEL" ? undefined : { ok: false, sentence: outcome.words };
+  if (!outcome.ok) return outcome.code === "NO_MODEL" ? undefined : { ok: false, sentence: outcome.words, ...(outcome.code === "MODEL_STALE" ? { retry: true as const } : {}) };
   const choice = recordedChoice(stage, outcome.step);
   return { ok: true, choice, selection: selectionOf(choice), fresh: true };
 }

@@ -308,7 +308,8 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
 
   // The model of this step (the install's per-step rule), before any machine is started for it: a step no model can serve ends here, with the reason in words, and costs nothing.
   const stepModel = await chooseStepModel(deps, operation);
-  if (stepModel?.ok === false) return endAndAck("FAILED", stepModel.sentence);
+  // A model that could not be checked just now (a person's change the broker has not checked lately) is tried again, a bounded number of times; any other refusal ends the step.
+  if (stepModel?.ok === false) return stepModel.retry === true && receiveCount < DISPATCH_ATTEMPTS_MAX ? retryLater() : endAndAck("FAILED", stepModel.sentence);
 
   // A deployed install's per-run stop (money-stop.ts): a model run is not handed to a worker when its task or the company's day is at its cap; it ends with the fixed reason.
   const stopped = await runStartGate(deps, queue, message, operation, workspace, { retryLater, endAndAck });

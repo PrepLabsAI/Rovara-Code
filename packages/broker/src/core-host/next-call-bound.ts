@@ -1,10 +1,11 @@
 // The most the NEXT model call of a task can cost, for the pre-call spend check (LIMIT-001): a task is stopped with its limit's reason BEFORE a call that could carry it past the limit, instead of after the booking
 // of a call that did. It is the worker governors' own estimate (`estimateNextTurnCents`: the whole context at the dearest input rate, plus the full output cap at the output rate) over the rates the gateway quotes
 // the company's models at. A figure that cannot be had is undefined, and the check then does not run (the post-booking stop is the backstop either way).
-import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, estimateNextTurnCents, type InvocationModelRoute, type DocumentStore, type TaskModelChange } from "@agentx/contracts";
+import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, estimateNextTurnCents, STAGE_IDS, type InvocationModelRoute, type DocumentStore, type TaskModelChange } from "@agentx/contracts";
 import type { StageRates, TokenRates } from "../core/cost/token-profile.js";
 import type { PreviewRateReader } from "./start-estimates-rate-read.js";
 import { hostedPreviewContext } from "./start-estimates.js";
+import { modelSelectionPolicyKey } from "../core/model-selection/policy-store.js";
 import { previewRateReaderFromEnvironment } from "./start-estimates-rate-read.js";
 import { companyEngineModelRoute, type EngineModelOfferedReader } from "./company-engine-model.js";
 import { gatewayModelAccessFromEnvironment, gatewayModelRoute } from "./gateway-model-access.js";
@@ -32,6 +33,14 @@ export function nextCallMaxMicros(rates: StageRates, inputTokens = NEXT_CALL_INP
   return Number.isFinite(cents) ? cents * MICROS_PER_CENT : undefined;
 }
 
+/** How the broker's check of the company's models stands now: when it was made, and whether it has run out. Unreadable or absent: null. */
+async function checkState(store: Pick<DocumentStore, "get">, companyId: string, now: number): Promise<[number, boolean] | null> {
+  const check = (await store.get(modelSelectionPolicyKey(companyId as never)).catch(() => undefined))?.["agentModelValidation"];
+  if (typeof check !== "object" || check === null || Array.isArray(check)) return null;
+  const { validatedAt, expiresAt } = check as { validatedAt?: unknown; expiresAt?: unknown };
+  return typeof validatedAt === "number" && typeof expiresAt === "number" ? [validatedAt, expiresAt <= now] : null;
+}
+
 /**
  * The reader over the gateway's rate quotes: the dearest bound among the models the company's stages run on today (a task may run any of them next). Remembered for a minute per company. Without a rate reader: none, and
  * a company whose stages have no quote reads as undefined (never a guess at a price).
@@ -40,12 +49,14 @@ export function nextCallReaderOver(input: { store: DocumentStore; now: () => Dat
   if (input.rateQuote === undefined) return undefined;
   const memo = new Map<string, { at: number; micros: number | undefined }>();
   return async (companyId, project, modelChange) => {
-    const key = JSON.stringify([companyId, project, modelChange ?? null]);
+    // The memo is kept per the state of the broker's check of the company's models (when it was made, and whether it has run out): a bound read while the check was out of date is never served once it is made again, nor the other way round.
+    const key = JSON.stringify([companyId, project, modelChange ?? null, await checkState(input.store, companyId, input.now().getTime())]);
     const held = memo.get(key);
     if (held !== undefined && input.now().getTime() - held.at < MEMO_MS) return held.micros;
     const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project, now: input.now, rateQuote: input.rateQuote, defaultRoute: () => input.defaultRoute(companyId), ...(modelChange === undefined ? {} : { modelChange }) });
-    const bounds = Object.values(context.stages).flatMap((stage) => stage.rates === undefined ? [] : [nextCallMaxMicros(stage.rates)]);
-    const micros = bounds.length === 0 || bounds.some((bound) => bound === undefined) ? undefined : Math.max(...(bounds as number[]));
+    // Every step that chooses a model counts: a step with no quote (unpriced, or refused) makes the bound unknown, it never drops out of the dearest.
+    const bounds = STAGE_IDS.map((stage) => { const rates = context.stages[stage]?.rates; return rates === undefined ? undefined : nextCallMaxMicros(rates); });
+    const micros = bounds.some((bound) => bound === undefined) ? undefined : Math.max(...(bounds as number[]));
     memo.set(key, { at: input.now().getTime(), micros });
     return micros;
   };
