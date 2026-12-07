@@ -40,8 +40,9 @@ describe("the one route table", () => {
     // INBOX-HIDE (Code API 1.28): two app rows, POST /v1/app/inbox/hide and /v1/app/inbox/unhide, a full sign-in only, after the inbox read row (109 became 111).
     // SLACK-LINK (Code API 1.31): eight developer rows, web app only: the person's Slack links (list, pending read, confirm, unlink), the company's (list, remove one person) and the People confirmation (read, confirm) (203 became 211).
     // MODEL-POLICY (model system slice 3): three developer rows, GET /v1/dev/company/model-policy (the record now), GET .../model-policy/preview and PUT /v1/dev/company/model-policy, full access only, after the engine-model rows (211 became 214). Only their scope: no schema, no version bump.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([214, 111]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("afa1eb7a25dc9beec0d509678b9378e8f2489dfbbb6416c032659cf230b383a0");
+    // TEST-MODEL (model system slice 6): one developer row, POST /v1/dev/company/test-model, full access only, after the engine-model rows (214 became 215). Only its scope: no schema, no version bump.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([215, 111]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("4a6bd1cca78fd688544aa3cc8a809745444265cda0d8dbc00e93c280870e0511");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("a53e87950fac96c1dc8264ece4e554c1e927e4d3152524f5baa2f96e24d12212");
   });
 

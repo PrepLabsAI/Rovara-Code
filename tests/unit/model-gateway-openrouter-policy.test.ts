@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { toChatCompletions } from "../../packages/model-gateway/src/agent-openai.js";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { OPENROUTER_MAX_OUTPUT_TOKENS, OPENROUTER_TESTED_MODELS, openRouterAdmittedPolicy, openRouterHold, openRouterPolicyOf, openRouterRates, openRouterRequest, perMillionPrice } from "../../packages/model-gateway/src/openrouter-policy.js";
+import { OPENROUTER_MAX_OUTPUT_TOKENS, openRouterAdmittedPolicy, openRouterHold, openRouterPolicyOf, openRouterRates, openRouterRequest, perMillionPrice } from "../../packages/model-gateway/src/openrouter-policy.js";
 import { openRouterRows, type ApiModel } from "./model-gateway-openrouter-rows.js";
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import { STALE_ALARM_MS } from "../../packages/model-gateway/src/price-constants.js";
@@ -131,9 +132,8 @@ describe("what may be sent", () => {
   });
 });
 
-it("'Tested' is the 64 models Rovara proved by hand, and nothing else reads that list", () => {
-  expect(OPENROUTER_TESTED_MODELS.size).toBe(64);
-  expect(OPENROUTER_TESTED_MODELS.has("openai/gpt-5.4-mini")).toBe(true);
+it("'Tested' is read from the live catalog's own probe, never a typed list of models", () => {
+  expect(readFileSync("packages/model-gateway/src/openrouter-policy.ts", "utf8")).not.toContain("OPENROUTER_TESTED_MODELS");
 });
 
 describe("the health signal the release checks read (/healthz runPrice) is the snapshot's, not the live list's (review F4)", () => {

@@ -368,6 +368,8 @@ export interface BrokerCoreRoot {
   readonly knowledge: KnowledgeApi | undefined;
   /** L4-AK1H: whether a person may be told an admin notice now (they are one of the company's admins, read live). Handed to the notice delivery (`notification.adminNotice`). Undefined with `knowledge`. */
   readonly adminNotice: ((orgId: string, developerId: string) => Promise<boolean>) | undefined;
+  /** The company's owners and admins now (the people an admin notice is told to, such as a model's retirement). Undefined with `adminNotice`. */
+  readonly adminsOf?: ((companyId: OrgId) => Promise<string[]>) | undefined;
   /** L4-SRC-SL: the person's own "Don't learn from my Slack messages" switch (`core-host/lessons-slack-switch-api.ts`), whenever the core serves. */
   readonly lessonsSlackSwitch?: LessonsSlackSwitchApi | undefined;
   /** L4-JA7: the company's "Knowledge stays in Rovara" and a project's "local coding tools can fetch lessons" (`core-host/knowledge-switch-api.ts`), whenever the core serves; it does not depend on the lessons switch. */
@@ -1500,6 +1502,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     let lessons: LessonsApi | undefined;
     let knowledge: KnowledgeApi | undefined;
     let adminNotice: BrokerCoreRoot["adminNotice"];
+    let adminsOfPeople: BrokerCoreRoot["adminsOf"];
     if (lessonsSwitch.value.mode !== "off" && lessonsPeople !== undefined) {
       lessons = createLessonsApi({
         lessonsSwitch: lessonsSwitch.value,
@@ -1531,6 +1534,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       const adminsOf = async (companyId: OrgId): Promise<string[]> => await adminNoticeIdsOf(lessonsPeople(companyId), (await app.registry()).require("identity"), companyId);
       // Delivery's own check, read now: a queued admin notice is told only to a person who is one of the company's admins at that moment (fail closed on any fault).
       adminNotice = async (orgId, developerId) => (await adminsOf(orgId)).includes(developerId);
+      adminsOfPeople = adminsOf;
       knowledge = createKnowledgeApi({
         lessonsSwitch: switchValue,
         companyOf: async (caller) => await membershipOf(caller.personId),
@@ -1556,13 +1560,13 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         log,
       });
     }
-    return { coreTasks, coreApp, lessons, knowledge, adminNotice };
+    return { coreTasks, coreApp, lessons, knowledge, adminNotice, adminsOf: adminsOfPeople };
   };
   const surfaces = settingsBlocked
-    ? { coreTasks: buildBlockedCoreTasksEntry(membershipOf), coreApp: undefined, lessons: undefined, knowledge: undefined, adminNotice: undefined }
+    ? { coreTasks: buildBlockedCoreTasksEntry(membershipOf), coreApp: undefined, lessons: undefined, knowledge: undefined, adminNotice: undefined, adminsOf: undefined }
     : buildServingCoreSurfaces();
   let coreTasks: CoreTaskEntry | undefined = surfaces.coreTasks;
-  const { coreApp, lessons, knowledge, adminNotice } = surfaces;
+  const { coreApp, lessons, knowledge, adminNotice, adminsOf } = surfaces;
 
   // L2-4: the tracker intake, from each company's own runtime (only a company whose new tasks start on the core).
   const linearIntake = inputs.linearIntake;
@@ -1779,7 +1783,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     coreApp,
     lessons,
     knowledge,
-    adminNotice,
+    adminNotice, adminsOf,
     ...buildSwitchApis(),
     intake,
     ...(coreApp === undefined ? {} : { projectArchiveTakesEffect: () => true }),

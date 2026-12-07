@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
-import { describeCatalog, runOperatorHide, runOperatorRequest, type OperatorPorts } from "../../packages/model-gateway/src/model-catalog-operator.js";
-import { DynamoCatalogOperatorStore } from "../../packages/model-gateway/src/model-catalog-store.js";
+import { describeCatalog, retirementDayMs, runOperatorHide, runOperatorRequest, runOperatorRetire, type OperatorPorts } from "../../packages/model-gateway/src/model-catalog-operator.js";
+import { DynamoCatalogOperatorStore, DynamoCatalogRetirements } from "../../packages/model-gateway/src/model-catalog-store.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 beforeAll(denyNetwork);
 
@@ -58,7 +58,8 @@ describe("discover and probe requests", () => {
     expect((await store.audit()).map((a) => a.action).sort()).toEqual(["request_discover", "request_probe"]);
     await expect(runOperatorRequest({ kind: "probe", source: "rovara", reason: "no model" }, ports)).rejects.toThrow("operator request refused");
     await expect(runOperatorRequest({ kind: "discover", source: "rovara", name: "a.b", reason: "extra" }, ports)).rejects.toThrow("operator request refused");
-    await expect(runOperatorRequest({ kind: "discover", source: "openrouter" as never, reason: "r" }, ports)).rejects.toThrow("operator request refused");
+    expect(await runOperatorRequest({ kind: "discover", source: "openrouter", reason: "list now" }, ports)).toEqual(expect.any(String));
+    await expect(runOperatorRequest({ kind: "discover", source: "bogus" as never, reason: "r" }, ports)).rejects.toThrow("operator request refused");
   });
   it("returns nothing and writes nothing without confirmation", async () => {
     const { ports, wire } = rig({ confirm: async () => false });
@@ -79,6 +80,44 @@ describe("the operator's list", () => {
   });
   it("marks a retiring model in the operator's list", () => {
     const row = describeCatalog([{ version: 1, source: "rovara", savedAt: T, models: [{ name: "a.b", id: "a.b", version: "v", origin: "discovered", retiring: true, discoveredAt: T, seenAt: T }] }], { version: 1, entries: {} });
-    expect(row).toEqual([{ source: "rovara", name: "a.b", id: "a.b", state: "discovered", origin: "discovered", retiring: true }]);
+    expect(row).toEqual([{ source: "rovara", name: "a.b", id: "a.b", state: "discovered", origin: "discovered", retiring: true, retirementFrom: "legacy" }]);
+  });
+  it("shows a dated retirement with its day and who gave it, and a retired model's state once the day has passed", () => {
+    const dated = (extra: object) => describeCatalog([{ version: 1, source: "openai", savedAt: T, models: [{ name: "gpt-5", id: "gpt-5", version: "v", origin: "discovered", discoveredAt: T, seenAt: T, ...extra }] }], { version: 1, entries: {} }, T);
+    expect(dated({ retirement: { on: Date.UTC(2026, 11, 11), page: "https://developers.openai.com/api/docs/deprecations", actor: ACTOR, at: T } })[0]).toMatchObject({ retiring: true, retiresOn: "2026-12-11", retirementFrom: "operator" });
+    expect(dated({ endOfLifeAt: Date.UTC(2027, 0, 5) })[0]).toMatchObject({ retiresOn: "2027-01-05", retirementFrom: "provider" });
+    expect(describeCatalog([{ version: 1, source: "openai", savedAt: T, models: [{ name: "gpt-5", id: "gpt-5", version: "v", origin: "discovered", discoveredAt: T, seenAt: T, endOfLifeAt: T - 1 }] }], { version: 1, entries: {} }, T)[0]!.state).toBe("retired");
+  });
+});
+
+describe("retire: a dated retirement from the vendor's page", () => {
+  const PAGE = "https://developers.openai.com/api/docs/deprecations";
+  it("shows what it will do, asks for the exact phrase, then writes the dated row and the audit row with the STS identity", async () => {
+    const { store, ports, shown, asked, wire } = rig();
+    expect(await runOperatorRetire({ source: "openai", name: "gpt-5", on: "2026-12-11", replacement: "gpt-6.2-sol", page: PAGE, reason: "OpenAI deprecations page" }, ports)).toBe(true);
+    expect(asked).toEqual(["RETIRE openai gpt-5"]);
+    expect(shown[0]).toMatchObject({ actor: ACTOR, on: "2026-12-11" });
+    expect((await store.audit()).map((a) => [a.action, a.name, a.actor])).toEqual([["retire", "gpt-5", ACTOR]]);
+    const rows = await new DynamoCatalogRetirements(new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "AKIDEXAMPLE", secretAccessKey: "test-secret-not-real" }), transport: wire.transport }), "gw-prices").all();
+    expect(rows["openai/gpt-5"]).toMatchObject({ on: Date.UTC(2026, 11, 11), replacement: "gpt-6.2-sol", page: PAGE, actor: ACTOR });
+  });
+  it("retire-clear takes the entry back, and it is audited too", async () => {
+    const { store, ports, wire } = rig();
+    await runOperatorRetire({ source: "openai", name: "gpt-5", on: "2026-12-11", page: PAGE, reason: "r" }, ports);
+    expect(await runOperatorRetire({ source: "openai", name: "gpt-5", clear: true, reason: "date moved" }, ports)).toBe(true);
+    const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "AKIDEXAMPLE", secretAccessKey: "test-secret-not-real" }), transport: wire.transport });
+    expect(await new DynamoCatalogRetirements(db, "gw-prices").all()).toEqual({});
+    expect((await store.audit()).map((a) => a.action).sort()).toEqual(["retire", "retire_clear"]);
+  });
+  it("writes nothing without the confirming phrase, and refuses a bad day, page, name, source or an empty reason before touching anything", async () => {
+    const { ports, wire } = rig({ confirm: async () => false });
+    expect(await runOperatorRetire({ source: "openai", name: "gpt-5", on: "2026-12-11", page: PAGE, reason: "r" }, ports)).toBe(false);
+    expect(wire.items("gw-prices")).toHaveLength(0);
+    const ok = rig().ports;
+    for (const bad of [{ on: "2026-02-30" }, { on: "11/12/2026" }, { on: undefined }, { page: "http://insecure.example/x" }, { page: undefined }, { page: "not a url" }, { name: "bad name" }, { source: "bogus" as never }, { reason: "" }, { replacement: "bad name" }]) {
+      await expect(runOperatorRetire({ source: "openai", name: "gpt-5", on: "2026-12-11", page: PAGE, reason: "r", ...bad } as never, ok), JSON.stringify(bad)).rejects.toThrow("operator retire refused");
+    }
+    expect(retirementDayMs("2026-12-11")).toBe(Date.UTC(2026, 11, 11));
+    expect(retirementDayMs("2019-12-11")).toBeUndefined();
   });
 });

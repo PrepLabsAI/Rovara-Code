@@ -19,7 +19,7 @@
 // source row's own companyId is checked again by CompanyAgentAiSource.
 //
 // Every failure is a fixed answer: nothing from the request, a token or the store is echoed or logged.
-import { openRouterAdmittedPolicy, openRouterCapOrder, openRouterRates, OPENROUTER_TESTED_MODELS, type OpenRouterPolicy, type OpenRouterRows } from "./openrouter-policy.js";
+import { openRouterAdmittedPolicy, openRouterCapOrder, openRouterRates, type OpenRouterPolicy, type OpenRouterRows } from "./openrouter-policy.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type AgentAiSourceReader, type ByoBedrock } from "./agent-ai.js";
 import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
@@ -27,12 +27,14 @@ import type { LearningKeySource } from "./learning-route.js";
 import { COMPANY, record, whole } from "./model-gateway-token.js";
 import { serviceCallLimiter } from "./service-call.js";
 import type { SignedTokenKind } from "./token.js";
-import { agentModelShutDown } from "@preplabsai/rovara-gateway-client/retired-models";
+import { modelShutDown } from "@preplabsai/rovara-gateway-client/retired-models";
 import { validPrice, type PriceSource } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
-import { CHECK_WAITING_LABEL } from "./gateway-model-catalog.js";
+import { CHECK_WAITING_LABEL, type CatalogSource } from "./gateway-model-catalog.js";
 import { gatewayDisplayName, MODEL_DISPLAY_NAME_MAX } from "./model-display-name.js";
 
+/** What the offered answer reads of the live catalog: the own-key sources' names, a model's passed check (the "tested" mark) and its retirement (the wire's `retiring` and `retired`). */
+export type OfferedCatalog = Pick<CatalogLive, "keyModelNames"> & Partial<Pick<CatalogLive, "checkPassed" | "retirement" | "retiredRecently" | "loaded">>;
 export const SERVICE_TOKEN_TYPE = "rovara-service+jwt";
 export const SERVICE_TOKEN_AUDIENCE = "rovara-model-gateway-offered-models";
 export const SERVICE_TOKEN_SECONDS = 60;
@@ -73,17 +75,11 @@ export const SERVICE_TOKEN_KIND: SignedTokenKind<ServiceClaims> = { typ: SERVICE
  */
 export const ANTHROPIC_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["claude-haiku-4-5", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]);
 /**
- * Models Rovara's AI lists but whose Bedrock access the account has not enabled yet (the one-time Marketplace enable, 2026-11-16): a call
- * answers model_not_enabled, so none is offered until the operator enables it and removes it from GATEWAY_AGENT_MODELS_DISABLED. They
- * are only the default: that variable, when set (even empty), replaces this list. Only Rovara's AI is affected (Bedrock's account state);
- * a company's own Anthropic key never answers model_not_enabled.
+ * GATEWAY_AGENT_MODELS_DISABLED: model names an operator holds back from Rovara's AI, comma-separated; empty or absent means none. There is no typed default list any more: a model the account cannot
+ * call fails its probe (a refused one is tried again each week, model-catalog-probe.ts) and is not offered until it passes, so the catalog decides. Throws on anything else.
  */
-export const AGENT_MODELS_DISABLED_DEFAULT: readonly string[] = Object.freeze(["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]);
-
-/** GATEWAY_AGENT_MODELS_DISABLED: model names, comma-separated; empty means none; absent means the default list. Throws on anything else. */
 export function parseDisabledAgentModels(value: string | undefined): ReadonlySet<string> {
-  if (value === undefined) return new Set(AGENT_MODELS_DISABLED_DEFAULT);
-  if (value.trim() === "") return new Set();
+  if (value === undefined || value.trim() === "") return new Set();
   const names = value.split(",").map((name) => name.trim());
   if (names.length > OFFERED_MODELS_MAX || names.some((name) => !OFFERED_MODEL_NAME.test(name)) || new Set(names).size !== names.length) throw new Error("invalid disabled agent models");
   return new Set(names);
@@ -108,23 +104,27 @@ export const OFFERED_CHAT_OFF = refusal(403, "no_ai_key", "Choose AI for your ag
  */
 export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-6.2-sol", "gpt-6.1-terra"]);
 /**
- * Retired OpenAI models are offered (after the seeds, never as the default) only until their shutdown date, so a company already set to one keeps
- * working until OpenAI stops serving it, and is then told the replacement (gateway-client retired-models.ts). After the date the name is no longer a seed.
+ * PROD MUST NOT CHANGE before its go: OpenAI still serves gpt-5 and gpt-5-mini until its own shutdown day, and production runs no catalog to carry that day as data, so the own-OpenAI-key list keeps
+ * them (after the current models, never the default) until that day, exactly as before. After 2026-12-11 this is OPENAI_KEY_AGENT_MODELS and the rows can go. The day is OpenAI's
+ * (https://developers.openai.com/api/docs/deprecations, checked 2026-12-06); where the catalog runs, the same day reaches people as data (an operator's `retire` row).
  */
-export const OPENAI_KEY_RETIRING_MODELS: readonly string[] = Object.freeze(["gpt-5", "gpt-5-mini"]);
-/** The own-OpenAI-key seeds now: the current models, then the retiring ones that OpenAI still serves at `nowMs`. */
-export function openAiKeySeeds(nowMs: number = Date.now()): readonly string[] {
-  const live = OPENAI_KEY_RETIRING_MODELS.filter((name) => !agentModelShutDown(name, nowMs));
+const OPENAI_KEY_SERVED_UNTIL: ReadonlyArray<{ model: string; on: string }> = Object.freeze([{ model: "gpt-5", on: "2026-12-11" }, { model: "gpt-5-mini", on: "2026-12-11" }]);
+/**
+ * The own-OpenAI-key seeds at `nowMs`. Where a live catalog has been read (beta: the catalog job runs), retirement is the catalog's data and the seeds are the current models alone. Where none has (production: no
+ * catalog), the current models, then the ones OpenAI still serves until its shutdown day, as before.
+ */
+export function openAiKeySeeds(nowMs: number = Date.now(), catalog?: { loaded?(): boolean }): readonly string[] {
+  if (catalog?.loaded?.() === true) return OPENAI_KEY_AGENT_MODELS;
+  const live = OPENAI_KEY_SERVED_UNTIL.filter((row) => !modelShutDown(row, nowMs)).map((row) => row.model);
   return live.length === 0 ? OPENAI_KEY_AGENT_MODELS : [...OPENAI_KEY_AGENT_MODELS, ...live];
 }
-
 /**
  * What the agent route accepts for a company with this source, now. rovara: every name the gateway's allow-list calls (one name per
  * Bedrock id; a dated alias of the same profile is not a second model), minus the disabled ones. anthropic_key, or nothing saved:
  * Anthropic's models. bedrock_byo: see offeredByoModels. Never empty (a refusal), never more than `live.max` (OFFERED_MODELS_MAX unless the install sets
  * GATEWAY_ROVARA_AI_MODELS_MAX), never a name the contract's pattern rejects. With the live catalog (`live.catalog`), the own-key sources also list the models the catalog offers (model-catalog-view.ts).
  */
-export function offeredModelsFor(source: AgentAiSource | undefined, rovara: { models: ReadonlyMap<string, string> } | undefined, disabled: ReadonlySet<string>, live: { catalog?: Pick<CatalogLive, "keyModelNames">; max?: number } = {}): OfferedModelsOutcome {
+export function offeredModelsFor(source: AgentAiSource | undefined, rovara: { models: ReadonlyMap<string, string> } | undefined, disabled: ReadonlySet<string>, live: { catalog?: OfferedCatalog; max?: number } = {}): OfferedModelsOutcome {
   let names: string[];
   // bedrock_byo is answered from the company's own connection (offeredByoModels), never here.
   if (source === "bedrock_byo") return OFFERED_BYO_OFF;
@@ -223,7 +223,7 @@ export interface OfferedModelsHandlerOptions {
   keys?: Pick<LearningKeySource, "connected" | "bedrockConnected"> & { identityFor?(iss: string, cid: string, provider: "openrouter"): Promise<{ sourceId: string; versionId: string } | undefined> };
   disabled: ReadonlySet<string>;
   /** The live catalog (model-catalog-view.ts): the own-key sources' offered models beyond their seeds. Absent: the seeds only, as before. */
-  catalog?: Pick<CatalogLive, "keyModelNames">;
+  catalog?: OfferedCatalog;
   /** The most names one source offers (default OFFERED_MODELS_MAX); the install's GATEWAY_ROVARA_AI_MODELS_MAX. */
   maxNames?: number;
   /** The company's own Bedrock (DEC 238), when this gateway has it built (as the agent route's `agentAi.byo`). Absent: bedrock_byo is refused. */
@@ -270,12 +270,12 @@ async function openRouterEntry(options: OfferedModelsHandlerOptions, iss: string
     const rates = openRouterRates(policy);
     // A price, or the plain fact that there is none; a free model says so; "Tested" is the old proof list; limits are the model's own (the clamped longest answer is what a call may ask for).
     const price = policy.class === "unknown" ? { priceKnown: false as const } : { price: { inputUsdPerMillion: rates.inputMicrosPerMTok / 1_000_000, outputUsdPerMillion: rates.outputMicrosPerMTok / 1_000_000 } };
-    return { model: entry.model, identity: { provider: "openrouter", sourceId: identity.sourceId, connectionRevision: identity.versionId, modelId: entry.model }, ...price, ...(policy.class === "free" ? { free: true as const } : {}), ...(OPENROUTER_TESTED_MODELS.has(entry.model) ? { tested: true as const } : {}),
+    return { model: entry.model, identity: { provider: "openrouter", sourceId: identity.sourceId, connectionRevision: identity.versionId, modelId: entry.model }, ...price, ...(policy.class === "free" ? { free: true as const } : {}), ...(options.catalog?.checkPassed?.("openrouter", entry.model) === true ? { tested: true as const } : {}),
       limits: { contextWindow: Math.min(row.contextLength, 10_000_000), maxOutputTokens: policy.max_completion_tokens } };
 }
 /** The answer's body under the reader's size limit (OFFERED_BODY_MAX_BYTES): rows go from the END until the whole answer fits, with a log line, never a refusal. */
-function fitToLimit(options: OfferedModelsHandlerOptions, models: readonly OfferedEntry[], reviewerAccess: ReviewerAccess | undefined): { version: 1; models: readonly OfferedEntry[]; reviewerAccess?: ReviewerAccess } {
-  const encode = (list: readonly OfferedEntry[]) => ({ version: 1 as const, models: list, ...(reviewerAccess === undefined ? {} : { reviewerAccess }) });
+function fitToLimit(options: OfferedModelsHandlerOptions, models: readonly OfferedEntry[], reviewerAccess: ReviewerAccess | undefined, retired: readonly RetiredRow[] = []): { version: 1; models: readonly OfferedEntry[]; reviewerAccess?: ReviewerAccess; retired?: readonly RetiredRow[] } {
+  const encode = (list: readonly OfferedEntry[]) => ({ version: 1 as const, models: list, ...(reviewerAccess === undefined ? {} : { reviewerAccess }), ...(retired.length === 0 ? {} : { retired }) });
   const limit = options.bodyMaxBytes ?? OFFERED_BODY_MAX_BYTES;
   let kept = models;
   while (kept.length > 1 && Buffer.byteLength(JSON.stringify(encode(kept))) > limit) kept = kept.slice(0, Math.max(1, kept.length - Math.max(1, Math.ceil(kept.length / 20))));
@@ -294,12 +294,12 @@ function rovaraNames(models: ReadonlyMap<string, string>, disabled: ReadonlySet<
   return names;
 }
 /** An own-key source's names: its seeds, and with the live catalog the models it offers beyond them (minus the operator's hides). */
-function keyNames(source: "openai" | "anthropic", catalog: Pick<CatalogLive, "keyModelNames"> | undefined): string[] {
-  const seeds = source === "openai" ? openAiKeySeeds() : ANTHROPIC_KEY_AGENT_MODELS;
+function keyNames(source: "openai" | "anthropic", catalog: (Pick<CatalogLive, "keyModelNames"> & { loaded?(): boolean }) | undefined): string[] {
+  const seeds = source === "openai" ? openAiKeySeeds(Date.now(), catalog) : ANTHROPIC_KEY_AGENT_MODELS;
   return catalog === undefined ? [...seeds] : catalog.keyModelNames(source, seeds);
 }
 /** The live-catalog options of the handler, as `offeredModelsFor` takes them. */
-function liveOptions(options: OfferedModelsHandlerOptions): { catalog?: Pick<CatalogLive, "keyModelNames">; max?: number } {
+function liveOptions(options: OfferedModelsHandlerOptions): { catalog?: OfferedCatalog; max?: number } {
   return { ...(options.catalog === undefined ? {} : { catalog: options.catalog }), ...(options.maxNames === undefined ? {} : { max: options.maxNames }) };
 }
 /** The answer to one request: status and JSON body. Exported for tests; the server writes it. */
@@ -354,7 +354,41 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   }));
   const identities = await Promise.all(entries.map(async (entry) => servedBy.get(entry.model) === "openrouter_key" ? await openRouterEntry(options, claims.iss, claims.cid, entry) : entry)).catch(() => undefined);
   if (identities === undefined) return ANSWERS.unavailable;
-  return { status: 200, body: fitToLimit(options, options.displayNameOf === undefined ? identities : identities.map((entry) => named(options.displayNameOf!, entry, servedBy.get(entry.model))), reviewerAccess) };
+  const named1 = options.displayNameOf === undefined ? identities : identities.map((entry) => named(options.displayNameOf!, entry, servedBy.get(entry.model)));
+  const dated = named1.map((entry) => retiringOf(options, entry, servedBy.get(entry.model)));
+  return { status: 200, body: fitToLimit(options, dated, reviewerAccess, retiredOf(options, [...servedBy.values()])) };
+}
+
+/** The catalog source an agent source's models are listed under (undefined: a source with no live catalog: own Bedrock, own endpoint). */
+export function catalogSourceOf(source: AgentAiSource | undefined): CatalogSource | undefined {
+  return source === "rovara" ? "rovara" : source === "openai_key" ? "openai" : source === undefined || source === "anthropic_key" ? "anthropic" : source === "openrouter_key" ? "openrouter" : undefined;
+}
+/** A shut-down model as the wire says it: the day its maker ended it and the replacement the maker or an operator named. */
+export interface RetiredRow { model: string; on: string; replacement?: string }
+/** How far back a shut-down model stays on the wire: long enough for a company set to it to be told what happened and what to switch to. */
+export const RETIRED_ON_WIRE_DAYS = 90;
+export const RETIRED_ON_WIRE_MAX = 32;
+/** One row with its retirement day (and replacement) when the live catalog holds a dated one. Nothing is added where there is none, so an answer with no retirement is exactly as before. */
+function retiringOf(options: OfferedModelsHandlerOptions, entry: OfferedEntry, source: AgentAiSource | undefined): OfferedEntry {
+  const from = catalogSourceOf(source);
+  // Only where the live catalog is on (a reader older than this change refuses a member it does not know, as with `displayName`).
+  if (from === undefined || options.catalog?.retirement === undefined) return entry;
+  // An OpenRouter model's own list gives its last day even when the model is not one Rovara tries (it is not in the catalog then), so the list is read too.
+  const listed = from === "openrouter" ? options.openRouter?.entry(entry.model)?.expirationDate ?? undefined : undefined;
+  const found = options.catalog.retirement(from, entry.model) ?? (listed === undefined ? undefined : { on: listed });
+  return found === undefined ? entry : { ...entry, retiring: { on: found.on, ...(found.replacement === undefined ? {} : { replacement: found.replacement }) } };
+}
+/** The models of the sources this answer lists that their maker shut down lately, newest first. */
+function retiredOf(options: OfferedModelsHandlerOptions, served: ReadonlyArray<AgentAiSource | undefined>): RetiredRow[] {
+  const catalog = options.catalog;
+  if (catalog?.retiredRecently === undefined) return [];
+  const nowMs = (options.now ?? Date.now)();
+  const rows = new Map<string, RetiredRow>();
+  for (const from of new Set(served.map(catalogSourceOf))) {
+    if (from === undefined) continue;
+    for (const row of catalog.retiredRecently(from, nowMs, RETIRED_ON_WIRE_DAYS, RETIRED_ON_WIRE_MAX)) if (!rows.has(row.model)) rows.set(row.model, row);
+  }
+  return [...rows.values()].sort((a, b) => (a.on < b.on ? 1 : a.on > b.on ? -1 : 0)).slice(0, RETIRED_ON_WIRE_MAX);
 }
 
 /** One row with its display name, where the source can give one (never a failure: a name that cannot be made leaves the row as it was). */
