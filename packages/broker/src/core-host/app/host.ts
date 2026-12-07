@@ -10,7 +10,8 @@ import { cancelTask } from "../../core/task-flow/cancel.js";
 import { prepareTaskCloseAcceptance } from "../../core/task-flow/close-acceptance.js";
 import { closeTask } from "../../core/task-flow/close.js";
 import { readTask } from "../../core/task-flow/reads.js";
-import { retryBlockedStep } from "../../core/task-flow/retry.js";
+import { retryActivityLine, retryBlockedStep } from "../../core/task-flow/retry.js";
+import { refuseRetryWhilePausedAtLimit } from "../../core/task-flow/owner-round.js";
 import { readWorkspace } from "../../core/task-flow/stage-machine.js";
 import type { LiveSteerResult } from "../../core/sessions/live-steer.js";
 
@@ -32,8 +33,12 @@ export function createSessionControlHost(deps: TaskFlowDeps, options: { expected
       return prepareTaskCloseAcceptance(deps, { principal, client: "app" }, taskId, input, sessionId);
     },
 
-    async retryWorkflow(taskId, _requestId, by) {
-      await retryBlockedStep(deps, taskId, options.expectedRevision, undefined, by);
+    async retryWorkflow(taskId, _requestId, by, name) {
+      const workflow = (await readTask(deps, taskId))?.workflow;
+      // A task paused at its limit is not retried (nothing to run again until Keep going): the same words the task page gives.
+      refuseRetryWhilePausedAtLimit(workflow);
+      // The same activity line a Retry from the task page writes: who asked, and which step.
+      await retryBlockedStep(deps, taskId, options.expectedRevision, undefined, by, workflow === undefined ? undefined : retryActivityLine(name, workflow.stage));
     },
 
     /**

@@ -1,0 +1,10 @@
+{
+  "kind": "step_failed",
+  "reason": "Rovara stopped while planning: the worker stopped",
+  "next": "Retry this step, or change the plan.",
+  "actions": [
+    "step.retry",
+    "plan.change"
+  ],
+  "primary": "step.retry"
+}

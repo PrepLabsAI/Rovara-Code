@@ -26,7 +26,7 @@ describe("who starts a paid step", () => {
     expect(calling(/\bretryBlockedStep\(/u).filter((file) => !file.endsWith("task-flow/retry.ts"))).toEqual(["core-host/app/host.ts", "core-host/parity-task-actions.ts", "core/task-flow/keep-going-more.ts", "services/session-actions.ts"]);
     for (const file of ["core-host/parity-task-actions.ts", "core-host/app/host.ts", "core/task-flow/keep-going-more.ts"]) expect(readFileSync(join(SRC, file), "utf8"), file).toMatch(/retryBlockedStep\([^)]*(?:\bby\b|personId)[^)]*\)/u);
     // The session control hands the principal to the host's retry; the host's retry hands it on.
-    expect(readFileSync(join(SRC, "core/sessions/control.ts"), "utf8")).toContain("retryWorkflow(session.subject.taskId, input.requestId, principal.personId)");
+    expect(readFileSync(join(SRC, "core/sessions/control.ts"), "utf8")).toContain("retryWorkflow(session.subject.taskId, input.requestId, principal.personId, nameOf(principal))");
     // answerUnderstandQuestions: both callers name the person.
     expect(calling(/\banswerUnderstandQuestions\(/u).filter((file) => !file.endsWith("core-host/app/answers.ts"))).toEqual(["core-host/app/session-routes.ts"]);
     for (const file of ["core-host/app/session-routes.ts"]) expect(readFileSync(join(SRC, file), "utf8"), file).toMatch(/answerUnderstandQuestions\([\s\S]{0,400}personId/u);
