@@ -208,7 +208,7 @@ describe("the reader over the gateway's rate quotes", () => {
     const store = new MemoryDocumentStore();
     const dearer = nextCallReaderOver({ store, now: () => NOW, rateQuote: quote(5), defaultRoute: route })!;
     expect(await dearer(FAKE_COMPANY, "web")).toBeGreaterThan(ONE_CALL * 4);
-    const none = nextCallReaderOver({ store, now: () => NOW, rateQuote: async () => undefined, defaultRoute: route })!;
+    const none = nextCallReaderOver({ store, now: () => NOW, rateQuote: async () => ({ state: "not_priced" as const }), defaultRoute: route })!;
     expect(await none(FAKE_COMPANY, "web")).toBeUndefined();
     expect(nextCallReaderOver({ store, now: () => NOW, rateQuote: undefined, defaultRoute: route })).toBeUndefined();
   });

@@ -53,7 +53,7 @@ describe("R4-A: an unknown next-call bound must fail closed where it is read", (
     const choice = createAgentModelChoice({ store, companyId: ORG, audit: { stage: () => [], async record() {} }, approvers: createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId: ORG }), now: () => new Date(clock) }), reader, defaultModel: async () => "claude-sonnet-5-5", now: () => clock });
     await store.transact(policyWrite({ orgId: ORG, seenRevision: 0, rules: DEFAULT_MODEL_RULES, pins: {}, by: "person-priya", at: "2026-12-06T00:00:00.000Z" }));
     await choice.stepModels.choose({ stage: "build" });
-    const bound = nextCallReaderOver({ store, now: () => new Date(clock), rateQuote: async (_c, alias) => (alias === "claude-opus-5-5" ? undefined : quote(1)), defaultRoute })!;
+    const bound = nextCallReaderOver({ store, now: () => new Date(clock), rateQuote: async (_c, alias) => (alias === "claude-opus-5-5" ? { state: "not_priced" as const } : quote(1)), defaultRoute })!;
     // The unquoted model is bounded at the dearest quoted model the company can use (never left out, never unknown).
     expect(await bound(ORG, "web", change)).toBe(210_000);
     const ledger = createHostedLedger({ store, metering: { async price() { return null; }, async record(e: MeterEntry) { return { cost: { micros: e.usage.tokens.input, currency: "USD" }, source: "price-table" as const }; } }, now: () => new Date(clock) });

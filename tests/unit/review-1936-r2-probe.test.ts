@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_MODEL_RULES, WorkflowSnapshotSchema, createWorkflowSnapshot, modelCompany, agentModelIdentity, pickLine, type ModelPick, type ModelRules, type OrgId, type Principal } from "@agentx/contracts";
-import { MODEL_CHANGE_NOT_YOURS, setTaskModelChange } from "../../packages/broker/src/core/task-flow/model-change.js";
+import { MODEL_CHANGE_NOT_YOURS, MODEL_CHANGE_SECURITY_SHARES_REVIEW, setTaskModelChange } from "../../packages/broker/src/core/task-flow/model-change.js";
 import { picksOfTask } from "../../packages/broker/src/core/task-flow/model-picks.js";
 import { developerCharge, operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
@@ -42,16 +42,18 @@ async function seeded(): Promise<Harness> {
 }
 
 const person = (personId: string, displayName: string): Principal => ({ ...testOwnerPrincipal({ companyId: COMPANY, personId, displayName }), roles: [] });
-const body = { mode: "one_job", job: "security_review", model: { provider: "anthropic", modelId: "claude-opus-5-5" } };
+const body = { mode: "one_job", job: "code_review", model: { provider: "anthropic", modelId: "claude-opus-5-5" } };
 
 describe("who may change a task's model (owner decision: the task's owner or an admin, for any job)", () => {
   it("the task's own owner, who is no admin, may change any job, the plan check and the reviews included", async () => {
     const h = await seeded();
     const owner = { principal: person("task-owner", "Tara Owner"), companyRole: "member" } as never;
-    for (const job of ["plan", "plan_check", "build", "code_review", "security_review"] as const) {
+    for (const job of ["plan", "plan_check", "build", "code_review"] as const) {
       const task = await setTaskModelChange(h.deps, owner, taskId, { ...body, job });
       expect(task.modelChange).toMatchObject({ job, by: "Tara Owner" });
     }
+    // The security review runs on the code review's model (round 5): a choice for it is refused, never accepted and ignored.
+    await expect(setTaskModelChange(h.deps, owner, taskId, { ...body, job: "security_review" })).rejects.toThrow(MODEL_CHANGE_SECURITY_SHARES_REVIEW);
   });
   it("a company admin who is not the task's owner may; a project's admin may; a plain member who can read the task may not, and nothing is written or audited", async () => {
     const h = await seeded();
@@ -70,13 +72,13 @@ describe("who may change a task's model (owner decision: the task's owner or an 
     await setTaskModelChange(h.deps, owner, taskId, body);
     const first = h.audit.at(-1)!;
     expect(first).toMatchObject({ action: "task.model_changed", subject: { type: "task", id: taskId } });
-    expect(first.details).toEqual({ mode: "one_job", job: "security_review", model: "anthropic/claude-opus-5-5", from: "company settings" });
+    expect(first.details).toEqual({ mode: "one_job", job: "code_review", model: "anthropic/claude-opus-5-5", from: "company settings" });
     expect(JSON.stringify(first)).not.toMatch(/Tara Owner|route|alias|catalog|token|secret|key/iu);
     const long = "m".repeat(200);
     await setTaskModelChange(h.deps, owner, taskId, { mode: "one_job", job: "plan_check", model: { provider: "anthropic", modelId: long } });
     const second = h.audit.at(-1)!.details as Record<string, string>;
     expect(Object.keys(second).sort()).toEqual(["from", "job", "mode", "model"]);
-    expect(second["from"]).toBe("security_review: anthropic/claude-opus-5-5");
+    expect(second["from"]).toBe("code_review: anthropic/claude-opus-5-5");
     expect(second["model"]!.length).toBe(200);
     await setTaskModelChange(h.deps, owner, taskId, { clear: true });
     const cleared = h.audit.at(-1)!.details as Record<string, string>;
@@ -240,7 +242,7 @@ describe("a change is refused when it is made, and its audit row says what it re
       expect(h.audit.length).toBe(audited);
     }
     // A step that could not be checked just now (any other refusal) is not a refusal of the change; the step says so when it runs.
-    expect((await setTaskModelChange(h.deps, owner, taskId, { ...body, model: { provider: "anthropic", modelId: "claude-haiku-5-5" } })).modelChange).toMatchObject({ job: "security_review" });
+    expect((await setTaskModelChange(h.deps, owner, taskId, { ...body, model: { provider: "anthropic", modelId: "claude-haiku-5-5" } })).modelChange).toMatchObject({ job: "code_review" });
   });
 
   it("the check is made for the job the change names, with the change", async () => {
@@ -262,7 +264,7 @@ describe("a change is refused when it is made, and its audit row says what it re
     const froms = h.audit.filter((entry) => entry.action === "task.model_changed").map((entry) => (entry.details as { from: string }).from);
     const last = (await readTask(h.deps, taskId))!.modelChange!;
     // The change that landed second was written against what the first had left (the audit sink here records what is staged, so the first try of the second change shows as well).
-    const first = last.job === "build" ? "security_review: anthropic/claude-opus-5-5" : "build: anthropic/claude-haiku-5-5";
+    const first = last.job === "build" ? "code_review: anthropic/claude-opus-5-5" : "build: anthropic/claude-haiku-5-5";
     expect(froms.at(-1)).toBe(first);
     expect(froms).toContain("company settings");
   });

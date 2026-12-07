@@ -4,7 +4,7 @@
 // undefined, and the check then STOPS the run as unknown spend (an unknown spending bound fails closed; the post-booking stop is the backstop either way).
 import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, agentModelIdentity, agentModelName, estimateNextTurnCents, modelCompany, STAGE_IDS, type InvocationModelRoute, type DocumentStore, type StageId, type TaskModelChange } from "@agentx/contracts";
 import type { StageRates, TokenRates } from "../core/cost/token-profile.js";
-import type { PreviewRateReader } from "./start-estimates-rate-read.js";
+import { quoteOfRead, readStateOf, type PreviewRateReader } from "./start-estimates-rate-read.js";
 import { hostedPreviewContext } from "./start-estimates.js";
 import { modelSelectionPolicyKey, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { storedOfferedList } from "./stored-agent-model-choice.js";
@@ -59,28 +59,43 @@ async function namesForJob(store: DocumentStore, companyId: string, stage: Stage
   } catch { return [...offered]; }
 }
 
+/** A quote read that failed (not a model with no price). */
+const FAILED = Symbol("quote read failed");
+
 /**
- * The most one call can cost over every step: the steps' own bounds, and for a step with no quote the dearest quoted model its job may run on, else the dearest the company's sources offer (and the install's own model). Undefined where a step has
- * no quote and nothing at all is quoted (the bound is unknown).
+ * The most one call can cost over every step: the steps' own bounds, and for a step the gateway has no price for ("not priced") the dearest quoted model its job may run on, else the dearest the company's sources offer (and the install's
+ * own model). Undefined where a step has no price and nothing at all is quoted, and wherever a quote read for a stand-in FAILED (the dearest of what could be read may be lower than the one that could not: the bound is unknown).
+ * (A step's own failed read never reaches here: the reader answers unknown before it.)
  */
 async function withStandIns(input: { store: DocumentStore; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined>; rateQuote: PreviewRateReader }, companyId: string, bounds: ReadonlyArray<number | undefined>): Promise<number | undefined> {
   const known = bounds.filter((bound): bound is number => bound !== undefined);
   if (known.length === bounds.length) return Math.max(...known);
   const offered = await offeredNamesOf(input.store, companyId);
   const alias = (await input.defaultRoute(companyId).catch(() => undefined))?.alias;
-  const quoted = new Map<string, Promise<number | undefined>>();
-  const boundOf = (name: string): Promise<number | undefined> => {
+  // A model's bound: a number (quoted), undefined (the gateway has no price for it), or FAILED (its quote could not be read).
+  const quoted = new Map<string, Promise<number | undefined | typeof FAILED>>();
+  const boundOf = (name: string): Promise<number | undefined | typeof FAILED> => {
     let pending = quoted.get(name);
-    if (pending === undefined) { pending = input.rateQuote(companyId, name).then((quote) => (quote === undefined ? undefined : nextCallMaxMicros(quote.rates)), () => undefined); quoted.set(name, pending); }
+    if (pending === undefined) {
+      pending = input.rateQuote(companyId, name).then((read) => { const state = readStateOf(read); const quote = quoteOfRead(read); return state === "read_failed" ? FAILED : quote === undefined ? undefined : nextCallMaxMicros(quote.rates); }, () => FAILED);
+      quoted.set(name, pending);
+    }
     return pending;
   };
-  const dearest = async (names: readonly string[]): Promise<number | undefined> => { const found = (await Promise.all(names.map(boundOf))).filter((bound): bound is number => bound !== undefined); return found.length === 0 ? undefined : Math.max(...found); };
-  const everyDearest = await dearest([...new Set([...offered, ...(alias === undefined ? [] : [alias])])]);
+  const dearest = async (names: readonly string[]): Promise<number | undefined | typeof FAILED> => {
+    const reads = await Promise.all(names.map(boundOf));
+    if (reads.includes(FAILED)) return FAILED;
+    const found = reads.filter((bound): bound is number => typeof bound === "number");
+    return found.length === 0 ? undefined : Math.max(...found);
+  };
+  let every: Promise<number | undefined | typeof FAILED> | undefined;
+  const everyDearest = (): Promise<number | undefined | typeof FAILED> => (every ??= dearest([...new Set([...offered, ...(alias === undefined ? [] : [alias])])]));
   const standIns: number[] = [];
   for (const [index, stage] of STAGE_IDS.entries()) {
     if (bounds[index] !== undefined) continue;
-    const standIn = (await dearest(await namesForJob(input.store, companyId, stage, offered))) ?? everyDearest;
-    if (standIn === undefined) return undefined;
+    const own = await dearest(await namesForJob(input.store, companyId, stage, offered));
+    const standIn = own === undefined ? await everyDearest() : own;
+    if (standIn === undefined || standIn === FAILED) return undefined;
     standIns.push(standIn);
   }
   return Math.max(...known, ...standIns);
@@ -91,8 +106,9 @@ const MEMO_MAX_ENTRIES = 256;
 
 /**
  * The reader over the gateway's rate quotes: the dearest bound among the models the company's stages run on today (a task may run any of them next). Remembered for a minute: the latest reading of each company and project
- * (the memo is bounded, and a reading that could not be had is never remembered). Without a rate reader: none. A step with no quote (unpriced, or refused) is bounded at the dearest quoted model the company can use for that job, else
- * at the dearest in its price list (every model its sources offer), never a guess at a price and never dropped from the dearest; where nothing at all is quoted the bound is undefined, which the check treats as unknown spend.
+ * (the memo is bounded, and a reading that could not be had is never remembered). Without a rate reader: none. A step the gateway has no price for ("not priced") is bounded at the dearest quoted model the company can use for that job, else
+ * at the dearest in its price list (every model its sources offer), never a guess at a price and never dropped from the dearest; where nothing at all is quoted the bound is undefined, which the check treats as unknown spend. A step whose
+ * quote could not be READ (the gateway answered a failure, or timed out) is no "not priced" step: the bound is unknown, and so is the run's spend (the owner's rule: an unknown spend bound fails closed).
  */
 export function nextCallReaderOver(input: { store: DocumentStore; now: () => Date; rateQuote: PreviewRateReader | undefined; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined> }): NextCallReader | undefined {
   const rateQuote = input.rateQuote;
@@ -104,7 +120,9 @@ export function nextCallReaderOver(input: { store: DocumentStore; now: () => Dat
     const slot = JSON.stringify([companyId, project]);
     const held = memo.get(slot);
     if (held !== undefined && held.key === key && input.now().getTime() - held.at < MEMO_MS) return held.micros;
-    const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project, now: input.now, rateQuote, defaultRoute: () => input.defaultRoute(companyId), ...(modelChange === undefined ? {} : { modelChange }) });
+    let failedRead = false;
+    const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project, now: input.now, rateQuote, onRateRead: (_stage, state) => { if (state === "read_failed") failedRead = true; }, defaultRoute: () => input.defaultRoute(companyId), ...(modelChange === undefined ? {} : { modelChange }) });
+    if (failedRead) { memo.delete(slot); return undefined; }
     const bounds = STAGE_IDS.map((stage) => { const rates = context.stages[stage]?.rates; return rates === undefined ? undefined : nextCallMaxMicros(rates); });
     const micros = await withStandIns({ ...input, rateQuote }, companyId, bounds);
     if (micros === undefined) { memo.delete(slot); return undefined; }

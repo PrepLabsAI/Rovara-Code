@@ -1,13 +1,13 @@
 // Opus round 4 on #1936 (a person changing a task's model): an unknown spending bound fails closed (a stand-in for a step with no quote; the pre-call check stops as unknown spend; a model with no quote is refused at change time),
-// the lock and the lighter flow's security review are refused at change time, the next-call memo is bounded.
+// the lock (and a lock that cannot be read) and the security review (on every task) are refused at change time, the next-call memo is bounded.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MODEL_RULES, WorkflowSnapshotSchema, agentModelIdentity, createWorkflowSnapshot, modelDisplayName, type MeterEntry, type OrgId, type Principal } from "@agentx/contracts";
-import { MODEL_CHANGE_LOCKED, MODEL_CHANGE_NOT_QUOTED, MODEL_CHANGE_SECURITY_SHARES_REVIEW, setTaskModelChange } from "../../packages/broker/src/core/task-flow/model-change.js";
+import { MODEL_CHANGE_LOCKED, MODEL_CHANGE_NOT_QUOTED, MODEL_CHANGE_QUOTE_UNREAD, MODEL_CHANGE_SECURITY_SHARES_REVIEW, MODEL_CHANGE_UNCHECKED, setTaskModelChange } from "../../packages/broker/src/core/task-flow/model-change.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { developerCharge, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
-import { policyWrite } from "../../packages/broker/src/core/model-selection/policy-store.js";
+import { modelSelectionPolicyKey, policyWrite } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { nextCallMaxMicros, nextCallReaderOver } from "../../packages/broker/src/core-host/next-call-bound.js";
 import { createHostedAdmission, createHostedLedger, runSpendReading } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { RUN_START_ACTION } from "../../packages/broker/src/core/task-flow/money-stop.js";
@@ -39,7 +39,7 @@ async function world(priced: (alias: string) => number | undefined, pins: Parame
   const choice = createAgentModelChoice({ store, companyId: ORG, audit: { stage: () => [], async record() {} }, approvers: createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId: ORG }), now: () => new Date(w.clock) }), reader, defaultModel: async () => "claude-sonnet-5-5", now: () => w.clock });
   await store.transact(policyWrite({ orgId: ORG, seenRevision: 0, rules: DEFAULT_MODEL_RULES, pins, by: "person-priya", at: "2026-12-06T00:00:00.000Z" }));
   await choice.stepModels.choose({ stage: "build" });
-  const rateQuote = async (_company: string, alias: string) => { w.reads += 1; const scale = priced(alias); return scale === undefined ? undefined : quote(scale); };
+  const rateQuote = async (_company: string, alias: string) => { w.reads += 1; const scale = priced(alias); return scale === undefined ? { state: "not_priced" as const } : quote(scale); };
   const bound = nextCallReaderOver({ store, now: () => new Date(w.clock), rateQuote, defaultRoute })!;
   return { store, w, bound };
 }
@@ -67,7 +67,7 @@ describe("a step with no quote is bounded at a stand-in, never left out and neve
     expect(await broken(ORG, "web")).toBeUndefined();
     // The gateway comes back inside the same minute: the next read is the real bound (the unknown one was not kept).
     let up = false;
-    const flaky = nextCallReaderOver({ store: none.store, now: () => new Date(none.w.clock), rateQuote: async () => (up ? quote(1) : undefined), defaultRoute })!;
+    const flaky = nextCallReaderOver({ store: none.store, now: () => new Date(none.w.clock), rateQuote: async () => (up ? quote(1) : { state: "read_failed" as const }), defaultRoute })!;
     expect(await flaky(ORG, "web")).toBeUndefined();
     up = true;
     expect(await flaky(ORG, "web")).toBe(ONE_CALL);
@@ -133,15 +133,19 @@ describe("a change for a task, made now", () => {
 
   it("a model the gateway has no quote for is refused with a clear sentence, and nothing is written or audited", async () => {
     const h = await seeded();
-    h.deps.modelQuoted = async () => false;
+    h.deps.modelQuoted = async () => "not_priced";
     const audited = h.audit.length;
     await expect(setTaskModelChange(h.deps, caller, taskId, job("build"))).rejects.toThrow(MODEL_CHANGE_NOT_QUOTED(modelDisplayName("claude-opus-5-5")));
     expect((await readTask(h.deps, taskId))!.modelChange).toBeUndefined();
     expect(h.audit.length).toBe(audited);
-    // A quote reader that fails counts as no quote.
-    h.deps.modelQuoted = async () => { throw new Error("gateway down"); };
-    await expect(setTaskModelChange(h.deps, caller, taskId, job("build"))).rejects.toThrow(MODEL_CHANGE_NOT_QUOTED(modelDisplayName("claude-opus-5-5")));
-    h.deps.modelQuoted = async () => true;
+    // A quote read that failed (or threw) is not "no price": the person is told to try again, and nothing is written.
+    for (const failing of [async () => "read_failed" as const, async (): Promise<"read_failed"> => { throw new Error("gateway down"); }]) {
+      h.deps.modelQuoted = failing;
+      await expect(setTaskModelChange(h.deps, caller, taskId, job("build"))).rejects.toThrow(MODEL_CHANGE_QUOTE_UNREAD(modelDisplayName("claude-opus-5-5")));
+      expect((await readTask(h.deps, taskId))!.modelChange).toBeUndefined();
+      expect(h.audit.length).toBe(audited);
+    }
+    h.deps.modelQuoted = async () => "quoted";
     expect((await setTaskModelChange(h.deps, caller, taskId, job("build"))).modelChange).toMatchObject({ job: "build" });
   });
 
@@ -157,7 +161,10 @@ describe("a change for a task, made now", () => {
     }
   });
 
-  it("the security review of a task on the lighter flow is refused (it runs on the code review's model), on a task that skipped its planning and on an install with the lighter flow on; the code review is not", async () => {
+  it("the security review is refused on EVERY task (its reviewers run on the code review's model, so a choice for it would never take effect): on the full flow, on a task that skipped its planning and on an install with the lighter flow on; the code review is not", async () => {
+    const full = await seeded();
+    await expect(setTaskModelChange(full.deps, caller, taskId, job("security_review"))).rejects.toThrow(MODEL_CHANGE_SECURITY_SHARES_REVIEW);
+    expect((await readTask(full.deps, taskId))!.modelChange).toBeUndefined();
     const skipped = await seeded({ rulesVersion: 1, skippedSteps: ["plan_check"] });
     await expect(setTaskModelChange(skipped.deps, caller, taskId, job("security_review"))).rejects.toThrow(MODEL_CHANGE_SECURITY_SHARES_REVIEW);
     expect((await readTask(skipped.deps, taskId))!.modelChange).toBeUndefined();
@@ -165,8 +172,21 @@ describe("a change for a task, made now", () => {
     const on = await seeded();
     on.deps.lighterFlow = true;
     await expect(setTaskModelChange(on.deps, caller, taskId, job("security_review"))).rejects.toThrow(MODEL_CHANGE_SECURITY_SHARES_REVIEW);
-    // Off the lighter flow the security review is a job like any other.
-    const off = await seeded();
-    expect((await setTaskModelChange(off.deps, caller, taskId, job("security_review"))).modelChange).toMatchObject({ job: "security_review" });
+    // The sentence says what is true on every flow, and names the step to choose instead.
+    expect(MODEL_CHANGE_SECURITY_SHARES_REVIEW).toContain("runs on the code review's model");
+    expect(MODEL_CHANGE_SECURITY_SHARES_REVIEW).not.toContain("lighter flow");
+  });
+
+  it("a change is refused when the company's model setting cannot be read at that moment (the lock cannot be ruled out): nothing is written or audited", async () => {
+    const h = await seeded();
+    await lock(h, ["build"]);
+    const key = modelSelectionPolicyKey(COMPANY);
+    const get = h.store.get.bind(h.store);
+    h.store.get = async (at) => { if (at.pk === key.pk && at.sk === key.sk) throw new Error("throttled"); return get(at); };
+    h.deps.stepModels = { choose: async () => ({ ok: false, code: "MODEL_STALE", words: "could not be checked" }) };
+    const audited = h.audit.length;
+    await expect(setTaskModelChange(h.deps, caller, taskId, job("build"))).rejects.toThrow(MODEL_CHANGE_UNCHECKED);
+    expect((await readTask(h.deps, taskId))!.modelChange).toBeUndefined();
+    expect(h.audit.length).toBe(audited);
   });
 });

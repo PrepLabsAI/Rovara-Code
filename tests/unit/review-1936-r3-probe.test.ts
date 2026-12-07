@@ -90,7 +90,7 @@ describe("the next-call bound across the broker's 60 second check", () => {
     const choice = createAgentModelChoice({ store, companyId: ORG, audit: { stage: () => [], async record() {} }, approvers: createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId: ORG }), now: () => new Date(w.clock) }), reader, defaultModel: async () => "claude-sonnet-5-5", now: () => w.clock });
     await store.transact(policyWrite({ orgId: ORG, seenRevision: 0, rules: DEFAULT_MODEL_RULES, pins: {}, by: "person-priya", at: "2026-12-06T00:00:00.000Z" }));
     await choice.stepModels.choose({ stage: "build" });
-    const rateQuote = async (_c: string, alias: string) => { const scale = priced(alias); return scale === undefined ? undefined : quote(scale); };
+    const rateQuote = async (_c: string, alias: string) => { const scale = priced(alias); return scale === undefined ? { state: "not_priced" as const } : quote(scale); };
     const bound = nextCallReaderOver({ store, now: () => new Date(w.clock), rateQuote, defaultRoute })!;
     return { store, choice, w, bound };
   }
