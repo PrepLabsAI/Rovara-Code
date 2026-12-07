@@ -114,6 +114,7 @@ export const PLAN_REPAIR_CHECKS_EXAMPLE = {
   checks: [
     { label: "README has the new line", kind: "file-contains", cwd: "repo", path: "README.md", text: "<the exact new line>", proves: ["1"], expectOnBase: "fail" },
     { label: "Line is exactly in README", cwd: "repo", executable: "grep", args: ["-qxF", "<the exact new line>", "README.md"], proves: ["1"], expectOnBase: "fail" },
+    { label: "The new test passes", cwd: "repo", executable: "npm", args: ["test", "--", "<the test file you add or update>"], proves: ["1"], expectOnBase: "fail" },
   ],
   none_reason: null,
 } as const;
@@ -131,7 +132,7 @@ const fenced = (value: unknown): string => `\`\`\`json\n${JSON.stringify(value, 
 
 const REPAIR_PARTS: Partial<Record<PlanUnreadableCategory, string>> = {
   "claims-shape": `The part to fix is the claims or decisions: \`why\` (1 to 10 entries, each text and author), \`claims\` (ranked; ids 1, 1.1, 1.1.1; text up to 300 characters), \`notChanging\` and \`risks\` (1 to 10 strings each, ["None"] when empty), and \`decisions\` (up to 20; each with id, claimId of a claim that exists, question, 2 to 4 options of id, label and consequence, and recommended: the id of exactly one option). A minimal valid example of these members:\n${fenced(PLAN_REPAIR_CLAIMS_EXAMPLE)}`,
-  "checks-shape": `The part to fix is the \`checks\` member: each check has a label, a cwd (a repository path), either \`kind\` ("file-contains" or "file-not-contains") with path and text, or an executable (one program name, no spaces) with args (a whole script is ONE argument), and proves (claim IDs of this plan). A minimal valid example of this member:\n${fenced(PLAN_REPAIR_CHECKS_EXAMPLE)}`,
+  "checks-shape": `The part to fix is the \`checks\` member: each check has a label, a cwd (a repository path), either \`kind\` ("file-contains" or "file-not-contains") with path and text, or an executable (one program name, no spaces) with args (a whole script is ONE argument), and proves (claim IDs of this plan). A check that reads a file proves only text (a document, a comment, a constant, a Not changing line); a claim about what code does is proved by a check that runs the change's own test, as in the third check below. A minimal valid example of this member:\n${fenced(PLAN_REPAIR_CHECKS_EXAMPLE)}`,
   "e2e-shape": `The part to fix is the browser and API checks (the \`e2e\` member). When the task has nothing to run in a browser or against an API, leave \`e2e\` out of the plan completely; never write an empty or partial one. When it has, \`e2e\` needs exactly these members: schemaVersion, requestedTargetIds, accountContextRefs, scenarios and semanticExportDeltas, and each scenario has a scenarioId, requirementId, requestedTargetIds, required, accountProfileId, minimumEvidence, requiredRealComponentIds, steps and assertions. A minimal valid example:\n${fenced(PLAN_REPAIR_E2E_EXAMPLE)}`,
   "wrong-e2e-version": "The part to fix is the `e2e` member: this planning step does not offer the format version you used. Use schemaVersion 1 (the portable intent), or leave `e2e` out of the plan.",
   "work-breakdown": "The part to fix is the `workBreakdown` member. Leave it out unless the request needs several ordered coding pieces; when it does, follow the exact shape given above.",

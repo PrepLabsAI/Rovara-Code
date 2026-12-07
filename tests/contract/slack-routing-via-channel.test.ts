@@ -16,6 +16,8 @@ import { createSlackAdapterFront, createSlackMentionRouter, inboundOfSlackMentio
 import type { SlackNoticeChannel } from "../../packages/broker/src/aws/slack-notice-channel.js";
 import { createSlackAdapterClient } from "../../packages/slack-service/src/slack-adapter-client.js";
 import { slackChannelRequests } from "../../packages/slack-service/src/slack-channel.js";
+import { answerSlackRequest } from "../../packages/slack-service/src/request-routing.js";
+import { createAnswerDoor } from "../../packages/slack-service/src/slack-answer-door.js";
 import { slackCompanyFake, TEST_COMPANY } from "../support/slack-company-fake.js";
 
 const NOW = Date.parse("2026-11-12T10:00:00.000Z");
@@ -216,7 +218,7 @@ describe("the router through the channel transport", () => {
 });
 
 describe("the orchestrator's Slack surface", () => {
-  function surface(routed?: Parameters<typeof slackChannelRequests>[0]["routed"]) {
+  function surface(routed?: Parameters<typeof slackChannelRequests>[0]["routed"], answerRequest?: Parameters<typeof slackChannelRequests>[0]["answerRequest"]) {
     const turns: string[] = [];
     const logs: string[] = [];
     const finish = vi.fn(async () => undefined);
@@ -230,6 +232,7 @@ describe("the orchestrator's Slack surface", () => {
       },
       send: async () => undefined,
       ...(routed === undefined ? {} : { routed }),
+      ...(answerRequest === undefined ? {} : { answerRequest }),
       log: (event) => { logs.push(event); },
       now: () => NOW,
     });
@@ -246,6 +249,51 @@ describe("the orchestrator's Slack surface", () => {
     await handle(item({ routing: { kind: "suggest" } }), { finalAttempt: false });
     expect(routed).toHaveBeenCalledTimes(1);
     expect(turns).toEqual(["what changed?"]);
+  });
+
+  it("sends a request nobody routed (Just answer, `chat:`, a thread reply) to the answer service, never the chat agent, whose routes are refused (live beta 2026-12-07)", async () => {
+    const answerRequest = vi.fn<(input: { message: SlackRequestMessage }) => Promise<void>>(async () => undefined);
+    const { handle, turns } = surface(undefined, answerRequest);
+    await handle(item(), { finalAttempt: false });
+    expect(answerRequest).toHaveBeenCalledTimes(1);
+    expect(answerRequest.mock.calls[0]![0].message).toMatchObject({ eventId: "EvROUTE0005", text: "what changed?", thread });
+    // Before, this ran the chat agent: "Got it", then "This request names no company".
+    expect(turns).toEqual([]);
+  });
+
+  it("puts the answer service's answer in the thread for Just answer, and says the fixed words when it cannot answer", async () => {
+    const posts: string[] = [];
+    const finished: string[] = [];
+    const wire = (askAnswer: () => Promise<never>) => {
+      const answerRequest = ({ message }: { message: SlackRequestMessage }) => answerSlackRequest(message, {
+        justAnswer: createAnswerDoor({ api: () => ({ askAnswer }), post: async (_thread, text) => { posts.push(text); return "1700000000.000500"; },
+          choices: { save: async () => "taken", attachMessage: async () => undefined, discard: async () => undefined }, lookingDelayMs: 0, log: () => undefined }),
+        notify: async (_thread, text) => { posts.push(text); }, finish: async (subject) => { finished.push(subject); }, log: () => undefined });
+      return surface(undefined, answerRequest);
+    };
+    const answered = wire(async () => ({ status: "answered", answer: { answerId: "a".repeat(31), threadId: "t", outcome: "answered", text: "It changed the menu.", unconfirmed: [], sources: [], wikiPages: [] } }) as never);
+    await answered.handle(item(), { finalAttempt: false });
+    expect(posts.join("\n")).toContain("It changed the menu.");
+    expect(answered.turns).toEqual([]);
+    // A fault in the answer service is said in fixed words once; nothing is left for the queue to redeliver into a refusal.
+    posts.length = 0;
+    const faulty = wire(async () => { throw new Error("answer service down"); });
+    await faulty.handle(item(), { finalAttempt: false });
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).not.toMatch(/names no company/);
+    expect(finished).toEqual([`${TEAM}/${CHANNEL}/${THREAD}`, `${TEAM}/${CHANNEL}/${THREAD}`]);
+  });
+
+  it("keeps a routed request with its router, and a confirmation press with the processor", async () => {
+    const answerRequest = vi.fn(async () => undefined);
+    const routed = vi.fn(async () => undefined);
+    const { handle, finish } = surface(routed, answerRequest);
+    await handle(item({ routing: { kind: "suggest" } }), { finalAttempt: false });
+    expect(routed).toHaveBeenCalledTimes(1);
+    const press = confirmationAction({ version: 1, eventId: "EvAgxApprove555", thread, userId: "U0123456789", text: "yes", receivedAt: new Date(NOW).toISOString() });
+    await handle({ kind: "action", action: press, projectName: "web", stepUp: [] }, { finalAttempt: false });
+    expect(answerRequest).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledTimes(1);
   });
 
   it("answers a confirmation press as the typed reply it stands for, and drops any other action", async () => {

@@ -1,4 +1,4 @@
-import { ownCheckOutcome, withKeptChecks } from "./own-check-points.js";
+import { doubtedChecksOf, ownCheckOutcome, withDoubtedChecks, withKeptChecks } from "./own-check-points.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // The plan check (Cloud's plan critic), on the ports. A Rovara Code coding plan is read by a second step before a person sees it: it is an ordinary read-only step that
 // answers with one block (a verdict and points), and what it writes is untrusted advice: it reaches a planner only inside a labelled block, bounded and redacted, and it can never approve a plan. A
@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import {
   WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, blockWorkflow, closePlanCritique, readPlanCritique, gatedPlanCheck, redactText,
   retryPlanCritique, submitPlanCritique, workflowIsDesignReviewing, workflowRequestId, when, WorkflowTransitionError,
-  type ModelIdentifier, type PlanDocument, type Stop, type WorkflowSnapshot,
+  type ModelIdentifier, type Stop, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
@@ -25,7 +25,6 @@ import { baseOf, type OperationRecord, type TaskRecord } from "../task-flow/reco
 import { acceptStep, blockTaskWorkflow, commitWorkflow, planFeedbackOf, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { DEFAULT_PROMPTS, iso, log } from "../task-flow/support.js";
 import { planDocumentKindOf } from "./answer.js";
-import { withoutPathspecFalseAlarms, type CriticPoint } from "./pathspec-excludes.js";
 import { retriesPlanCheck } from "./check-retry.js";
 import { earlierPlans, structuredPlanContextOf, structuredPlanDispatch } from "./context.js";
 
@@ -80,7 +79,7 @@ export async function startPlanCritique(deps: TaskFlowDeps, row: RowRef): Promis
   const request = task.requestText === undefined ? undefined : Array.from(redactText(task.requestText)).slice(0, PLAN_CHECK_REQUEST_MAX_CHARS).join("");
   const base = baseOf(task, workflow);
   const accepted = await acceptStep(deps, {
-    task, workspace, requestId: workflowRequestId("agentx-plan-critique", task.taskId, workflow.revision), prompt: planCritiquePrompt({ plan: loaded.markdown, request }),
+    task, workspace, requestId: workflowRequestId("agentx-plan-critique", task.taskId, workflow.revision), prompt: planCritiquePrompt({ plan: loaded.markdown, request, checks: workflow.checkPolicy?.proposed ?? [] }),
     workflowMode: "PLAN_CRITIQUE", programStepId: step.id, conversationId, workflow: { current: workflow, next },
     // The check's conversation is its own record, written with the step.
     extra: [{ kind: "put", item: { ...(await workspaceKeys(deps, workspace.id)).conversationKey(conversationId), entityType: "CONVERSATION", id: conversationId, workspaceId: workspace.id, createdAt: now, updatedAt: now }, condition: when.absent() }],
@@ -88,14 +87,6 @@ export async function startPlanCritique(deps: TaskFlowDeps, row: RowRef): Promis
     requires: ["task.workflowMode", "task.workflowPlanCritique", ...(base.workflowBase === undefined ? [] : ["task.workflowBase"])], ...(base.workflowBase === undefined ? {} : { payload: base }),
   });
   return settled(deps, row, accepted.result);
-}
-
-/** The plan the check read: the latest plan document of the workflow, as a structured plan; undefined when it cannot be read back (nothing is then adjusted). */
-async function latestPlanOf(deps: TaskFlowDeps, workflow: WorkflowSnapshot): Promise<PlanDocument | undefined> {
-  const artifact = workflow.artifacts.filter((entry) => entry.type === "plan").at(-1);
-  if (artifact === undefined || deps.artifacts === undefined) return undefined;
-  const loaded = await loadWorkflowDocument(textReaderOf(deps.artifacts), artifact, {}).catch(() => undefined);
-  return loaded?.format === "structured" ? loaded.plan : undefined;
 }
 
 /** The proposed checks whose dry run on the unchanged code was `broken` (the command could not run), read from the record kept beside the latest plan. None when it cannot be read: a check is never dropped on a guess. */
@@ -175,15 +166,6 @@ async function commitVerdict(deps: TaskFlowDeps, task: TaskRecord, next: Workflo
 }
 
 /**
- * G1204-156: the critic's read, with a blocking point that only objects to the pathspec excludes of a sound "only expected files changed" check turned into a note (pathspec-excludes.ts); the verdict follows the points
- * that still block.
- */
-async function settledReadOf<Point extends CriticPoint, Verdict extends string>(deps: TaskFlowDeps, workflow: WorkflowSnapshot, read: { points: Point[]; verdict: Verdict }): Promise<{ points: Point[]; verdict: Verdict | "ok" }> {
-  const points = withoutPathspecFalseAlarms(read.points, await latestPlanOf(deps, workflow));
-  return { points, verdict: points.some((point) => point.severity === "blocking") ? read.verdict : "ok" };
-}
-
-/**
  * What a plan check's result does to the workflow. A readable answer is the critic's advice: it is kept for the person (or, with a blocking point, sent to the planner once) and can do nothing else.
  * A check that could not run (it failed, was stopped, or gave no readable block) goes on to the person, who is told the plan was not checked; except a check that could not read the rules it is to
  * apply, or could not first stop the programs earlier work left running, which stops here with its own reason and the owner's Retry plan check. The critique's model is the one the operation ran on.
@@ -220,15 +202,18 @@ export async function recordCritiqued(
     // The model the install's rule chose for the check (kept on the operation), else the install's one model, which also wrote the plan.
     const model: ModelIdentifier = operation.modelChoice?.model ?? (await deps.installModel?.()) ?? { provider: "unknown", modelId: "unknown" };
     // After the last check, a blocking point about one of Rovara's own proposed checks is a note (the check stays and runs); only a check whose dry run was broken is left out, and said so in plain words.
-    const own = ownCheckOutcome(workflow, await settledReadOf(deps, workflow, read), await brokenCheckIdsOf(deps, workflow));
+    const brokenIds = await brokenCheckIdsOf(deps, workflow);
+    const own = ownCheckOutcome(workflow, read, brokenIds);
+    // D3: a blocking point that names a check flags it, whatever the checking model's rating: the check runs, the doubt is shown, and it counts as proof only if a person trusts it.
+    const doubted = doubtedChecksOf(workflow, read.points, brokenIds);
     // No silent weak gate: a plan check by a model that is not rated "full" for it (or not rated at all) gives notes only: its blocking points are recorded as notes, and its verdict cannot send the plan back.
     const gated = gatedPlanCheck(model, own);
-    const submitted = withKeptChecks(submitPlanCritique(workflow, {
+    const submitted = withDoubtedChecks(withKeptChecks(submitPlanCritique(workflow, {
       expectedRevision: workflow.revision, now,
       critique: { ...gated, model: critiqueModelOf(model) },
       // With one model for every step the plan was checked by the model that wrote it, and the plan says so; a check the rule gave a model of its own says whether it is the planner's.
       ...(operation.modelChoice === undefined || operation.modelChoice.sameModelAsChecked === true ? { sameModelAsPlanner: true as const } : {}),
-    }), own.selectedProposedIds);
+    }), own.selectedProposedIds), doubted);
     // The catch counters: how many points the plan check made, and how many block.
     const next = { ...submitted, flow: recordCatch(submitted.flow, { step: "plan_check", findings: gated.points.length, mustFix: gated.points.filter((point) => point.severity === "blocking").length }) };
     await commitVerdict(deps, task, next, now);

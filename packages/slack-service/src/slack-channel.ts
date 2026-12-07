@@ -29,6 +29,11 @@ export interface SlackChannelDependencies {
    * marked message runs as any other.
    */
   routed?: (input: { message: SlackRequestMessage; routing: QueuedRouting; context: RequestContext; answer: (message: SlackRequestMessage) => Promise<void> }) => Promise<void>;
+  /**
+   * #1668: a request nobody routed: "Just answer" (the card's button or a typed `answer`), a `chat:` request, or a plain reply in a thread. The chat agent no longer answers these (every control-plane route
+   * it used finds a project by name alone and is refused), so the answer service does, as on the Slack queue (slack-queue.ts); the thread always hears something. Absent: such a request runs as any other.
+   */
+  answerRequest?: (input: { message: SlackRequestMessage; context: RequestContext }) => Promise<void>;
   log?: ServiceLog;
   now?: () => number;
 }
@@ -49,18 +54,19 @@ export function slackChannelRequests(deps: SlackChannelDependencies): (item: Cha
   const now = deps.now ?? Date.now;
   const handle = conversation(deps, now);
   return async (item, context) => {
-    if (item.kind !== "action") return handle(item, context);
+    if (item.kind !== "action") return handle(item, context, false);
     const reply = confirmationReply(item);
     if (reply === undefined) {
       deps.log?.("channel.action_unhandled", { channel: item.action.channel, actionId: item.action.actionId, eventId: item.action.eventId });
       return;
     }
-    return handle(reply, context);
+    // A confirmation press stands for the typed reply to a pending confirmation, which only the processor answers.
+    return handle(reply, context, true);
   };
 }
 
-function conversation(deps: SlackChannelDependencies, now: () => number): (item: ConversationQueueItem, context: RequestContext) => Promise<void> {
-  return async (item, context) => {
+function conversation(deps: SlackChannelDependencies, now: () => number): (item: ConversationQueueItem, context: RequestContext, confirmation: boolean) => Promise<void> {
+  return async (item, context, confirmation) => {
     const { message: turn, answer } = channelTurn(item);
     const conversation: ConversationRef = turn.thread;
     // Slack's own request: the channel API checked the signature and binding; Slack's IDs are checked again here.
@@ -96,6 +102,10 @@ function conversation(deps: SlackChannelDependencies, now: () => number): (item:
     });
     if (item.kind === "message" && item.routing !== undefined && deps.routed !== undefined) {
       await deps.routed({ message, routing: item.routing, context, answer: run });
+      return;
+    }
+    if (item.kind === "message" && item.routing === undefined && !confirmation && deps.answerRequest !== undefined) {
+      await deps.answerRequest({ message, context });
       return;
     }
     await run(message);

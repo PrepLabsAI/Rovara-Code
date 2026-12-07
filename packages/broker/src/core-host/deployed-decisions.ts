@@ -108,8 +108,8 @@ async function planProblemsOf(blobs: Parameters<typeof textReaderOf>[0], artifac
 }
 
 /** The plan check's open points for the plan's card (`core/decisions/plan-points.ts`); nothing when it left none. */
-function planPointsOfLoaded(workflow: Pick<WorkflowSnapshot, "critique">, loaded: Awaited<ReturnType<typeof loadWorkflowDocument>>): { planPoints?: PlanCheckPoint[] } {
-  const planPoints = planCheckPointsOf(workflow.critique, loaded?.format === "structured" ? loaded.plan : undefined);
+function planPointsOfLoaded(workflow: Pick<WorkflowSnapshot, "critique" | "checkPolicy">, loaded: Awaited<ReturnType<typeof loadWorkflowDocument>>): { planPoints?: PlanCheckPoint[] } {
+  const planPoints = planCheckPointsOf(workflow.critique, loaded?.format === "structured" ? loaded.plan : undefined, workflow.checkPolicy);
   return planPoints.length === 0 ? {} : { planPoints };
 }
 

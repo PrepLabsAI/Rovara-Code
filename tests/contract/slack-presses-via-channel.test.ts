@@ -8,6 +8,7 @@ import {
   type ChannelAction, type ChannelQueueItem,
 } from "../../packages/contracts/src/index.js";
 import { createChannelIngressHandler } from "../../packages/broker/src/aws/channel-ingress.js";
+import { createSlackChannelForwarder } from "../../packages/broker/src/aws/slack-adapter.js";
 import { channelPressTransport, slackPressOfChannelAction } from "../../packages/broker/src/aws/slack-channel-presses.js";
 import { createSlackInteractivityHandler, createSlackPressDispatcher, workflowSlackHandlers, type SlackBlockAction } from "../../packages/broker/src/aws/slack-interactivity.js";
 import type { SlackNoticeChannel } from "../../packages/broker/src/aws/slack-notice-channel.js";
@@ -119,6 +120,50 @@ describe("the channel API runs the press", () => {
     expect(queued).toEqual([]);
     await send({ ...action, eventId: "EvAgxApprove1", actionId: "slack.confirmation", value: "yes" }, "w2");
     expect(queued).toHaveLength(1);
+  });
+});
+
+describe("the adapter hands a press to the channel API (the Start button, live beta 2026-12-07)", () => {
+  const builtIn = builtInAdapterRecord({ channel: "slack", callbackUrl: "https://api.example.com/v1/slack/channel-events", secretName: "agentx/test/channel-adapter/slack" });
+  /** The channel API's ingress with the press handler `surface`, and the adapter's forwarder talking to it as it does over HTTP. */
+  function wired(surface: (action: ChannelAction) => Promise<{ statusCode: number; body: string } | undefined>) {
+    const claims = new Set<string>();
+    const ingress = createChannelIngressHandler({
+      getAdapter: async () => builtIn, getSecret: async () => SECRET, getBinding: async (ref) => ({ ...ref, projectName: "web", updatedAt: "2026-11-01T00:00:00.000Z" }),
+      linkedDeveloper: vi.fn(), issueLinkCode: vi.fn(), linkUrl: (code) => code,
+      claim: async (key) => { if (claims.has(key)) return false; claims.add(key); return true; }, release: async (key) => { claims.delete(key); },
+      enqueue: vi.fn(), sendEvent: vi.fn(), actionSurfaces: { slack: surface }, now: () => NOW, log: () => undefined,
+    });
+    const forward = createSlackChannelForwarder({
+      channelApiUrl: "https://api.example.com", secret: async () => SECRET, now: () => NOW,
+      fetch: async (url, init) => {
+        const path = new URL(url instanceof Request ? url.url : url.toString()).pathname;
+        const response = await ingress({ rawPath: path, body: typeof init?.body === "string" ? init.body : "", headers: init?.headers as Record<string, string>, requestContext: { http: { method: "POST" } } });
+        return new Response(response.body, { status: response.statusCode });
+      },
+    });
+    return { forward };
+  }
+  const startPress = () => channelActionOfPress(press({ actionId: WORKFLOW_PATH_QUICK_ACTION, value: "{}" }))!;
+
+  it("takes the channel API's answer to a handled press as taken, so the hand-off is not run again", async () => {
+    const surface = vi.fn(async () => ({ statusCode: 200, body: "{\"status\":\"handled\"}" }));
+    const { forward } = wired(surface);
+    // Before: the forwarder threw "did not take the request: HTTP 200", Lambda ran the hand-off again, and the second run was refused.
+    await expect(forward(startPress())).resolves.toBeUndefined();
+    expect(surface).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives back the plain words of a refusal for the presser, and still does not run the press again", async () => {
+    const surface = vi.fn(async () => ({ statusCode: 200, body: JSON.stringify({ error: "Link your Slack account to Rovara first." }) }));
+    const { forward } = wired(surface);
+    await expect(forward(startPress())).resolves.toBe("Link your Slack account to Rovara first.");
+    expect(surface).toHaveBeenCalledTimes(1);
+  });
+
+  it("still throws when the channel API did not take a press, so it is tried again", async () => {
+    const { forward } = wired(async () => { throw new Error("press handler failed"); });
+    await expect(forward(startPress())).rejects.toThrow(/did not take the request/);
   });
 });
 

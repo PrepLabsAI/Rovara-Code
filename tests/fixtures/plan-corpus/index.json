@@ -165,9 +165,10 @@
         "reads": true,
         "readsWithoutChecks": true,
         "findingCodes": [
+          "check-command-lint",
           "claim-static-only"
         ],
-        "revisableFindings": 1
+        "revisableFindings": 2
       }
     },
     {
@@ -183,7 +184,7 @@
           "check-command-lint",
           "claim-not-covered"
         ],
-        "revisableFindings": 2
+        "revisableFindings": 3
       }
     },
     {
@@ -224,9 +225,10 @@
         "reads": true,
         "readsWithoutChecks": true,
         "findingCodes": [
+          "check-command-lint",
           "claim-not-covered"
         ],
-        "revisableFindings": 1
+        "revisableFindings": 3
       }
     },
     {
@@ -239,9 +241,10 @@
         "reads": true,
         "readsWithoutChecks": false,
         "findingCodes": [
+          "check-command-lint",
           "claim-not-covered"
         ],
-        "revisableFindings": 1
+        "revisableFindings": 2
       }
     },
     {
@@ -254,9 +257,10 @@
         "reads": true,
         "readsWithoutChecks": true,
         "findingCodes": [
+          "check-command-lint",
           "claim-not-covered"
         ],
-        "revisableFindings": 1
+        "revisableFindings": 2
       }
     },
     {
@@ -272,7 +276,7 @@
           "check-command-lint",
           "claim-static-only"
         ],
-        "revisableFindings": 3
+        "revisableFindings": 5
       }
     },
     {
