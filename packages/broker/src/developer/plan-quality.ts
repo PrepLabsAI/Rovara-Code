@@ -1,5 +1,5 @@
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, claimsProvedByReadingCode, codeFilesReadBy, hasShaLiteral, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, claimsProvedByReadingCode, codeFilesReadBy, hasShaLiteral, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -333,7 +333,7 @@ function commandLintFindings(plan: PlanDocument): PlanQualityFinding[] {
     const proved = plan.checks?.proves[check.id] ?? [];
     const wording = [check.label, ...proved.map(textOf)].join(" ");
     // D1: a check that only reads a code file may not prove what the code does (a built-in file check is no exception: its meaning is fixed, but what it can prove is not). It is reported beside any other lint of the command.
-    const readsCode = claimsProvedByReadingCode({ reads: isStaticReaderCommand(check.command), codeFiles: codeFilesReadBy(check.command, builtinFileCheckOf(check.command)?.path), claims: proved.map((id) => ({ id, text: textOf(id) })) }).length > 0;
+    const readsCode = claimsProvedByReadingCode({ reads: isStaticReaderCommand(check.command) || inlineScriptReadsFile(check.command), codeFiles: codeFilesReadBy(check.command, builtinFileCheckOf(check.command)?.path), claims: proved.map((id) => ({ id, text: textOf(id) })) }).length > 0;
     const other = lintOf(check, wording);
     const lints: PlanQualityLint[] = [...(readsCode ? ["reads-code-text" as const] : []), ...(other === undefined ? [] : [other])];
     return lints.map((lint) => planQualityFinding({ code: "check-command-lint", checkIds: [check.id], lint }));

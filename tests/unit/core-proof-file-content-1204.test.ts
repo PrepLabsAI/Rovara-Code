@@ -253,6 +253,13 @@ describe("the headline says whose checks passed, and the Check says it is still 
     expect(body).not.toMatch(/^## Checks passed/mu);
   });
 
+  it("never says 'No tests ran' when a check ran the project's code beside the ones that read files (review of #1939)", () => {
+    const body = bodyOf(workflowWith(FULL_CHECKS), FULL_PLAN, readme);
+    const heading = body.split("\n").find((line) => line.startsWith("## "))!;
+    expect(heading).not.toMatch(/No tests ran/u);
+    expect(heading).not.toMatch(/proven by reading the changed/u);
+  });
+
   it("the in-progress Check says the result is not final above the verdict; the finished Check does not", () => {
     const verdict = { resultKind: "checks_passed", heading: "Rovara's checks passed · Low risk", body: ["**Proven** 1 of 1 requirements proven."] };
     const base = { proof: { kind: "not_judged" as const }, ci: "pending" as const, ciMode: "their_ci_fix" as const, fullSuite: "not_needed" as const, firstSeenAtMs: 1_000, nowMs: 2_000, verdict };

@@ -2,7 +2,7 @@
 // defect still present at review time: it flips to a plain failure once the defect is fixed (then drop `.fails`).
 import { describe, expect, it } from "vitest";
 import {
-  VerificationResultsSchema, WORKFLOW_AGENTX_ACTOR_ID, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WorkflowDecisionRecordSchema, WorkflowSnapshotSchema, applyWorkflowFeedbackCheckChanges, claimsProvedByReadingCode, codeFilesReadBy,
+  VerificationResultsSchema, WORKFLOW_AGENTX_ACTOR_ID, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WorkflowDecisionRecordSchema, WorkflowSnapshotSchema, applyWorkflowFeedbackCheckChanges, claimsProvedByReadingCode, codeFilesReadBy, inlineScriptReadsFile,
   createWorkflowSnapshot, prVerdictOf, type WorkflowCheck,
 } from "@agentx/contracts";
 import { outputTailOf } from "../../packages/broker/src/core/build-step/check-results.js";
@@ -51,13 +51,12 @@ describe("trust and disputes cannot be carried by an automatic decision", () => 
 });
 
 describe("a PR-feedback fix that retires a doubted or disputed check", () => {
-  // Defect: applyWorkflowFeedbackCheckChanges keeps `doubted` / `disputed` / `trustedDoubtedIds` while it removes the obsolete check from `proposed`; the policy's own rule
-  // (they must come from the proposed checks) then refuses the snapshot, and the approved fix cannot be applied.
-  it.fails("a doubted check made obsolete by an approved fix leaves a valid workflow", () => {
+  // Fixed: applyWorkflowFeedbackCheckChanges prunes `doubted` / `disputed` / `trustedDoubtedIds` together with the obsolete check from `proposed`.
+  it("a doubted check made obsolete by an approved fix leaves a valid workflow", () => {
     const workflow = withPolicy({ doubted: [{ checkId: "proposed-1", label: "l", text: "t" }] });
     expect(() => applyWorkflowFeedbackCheckChanges(workflow, { obsolete: [awk], added: [{ label: "fixed", command: awk.command }], byFinding: [], problems: [] })).not.toThrow();
   });
-  it.fails("a disputed check made obsolete by an approved fix leaves a valid workflow", () => {
+  it("a disputed check made obsolete by an approved fix leaves a valid workflow", () => {
     const workflow = withPolicy({ disputed: [{ checkId: "proposed-1", reason: "wrong file" }] });
     expect(() => applyWorkflowFeedbackCheckChanges(workflow, { obsolete: [awk], added: [{ label: "fixed", command: awk.command }], byFinding: [], problems: [] })).not.toThrow();
   });
@@ -75,17 +74,30 @@ describe("reads-code-text: what it catches and what it misses", () => {
     expect(claimsProvedByReadingCode({ reads: true, codeFiles: files, claims: [{ id: "1", text: "The constant MAX_RETRIES in src/config.ts is 5" }] })).toEqual([]);
     expect(claimsProvedByReadingCode({ reads: true, codeFiles: files, claims: [{ id: "nc1", text: "" }] })).toEqual([]);
   });
-  // Gaps found in review (not regressions; a planner could still prove behaviour by reading text this way):
-  it("misses a recursive grep of a folder (no file extension)", () => {
-    expect(codeFilesReadBy({ executable: "grep", args: ["-rq", "requireAuth", "src/routes"] })).toEqual([]);
+  // Gaps found in review, now closed:
+  it("catches a recursive grep of a folder (no file extension), but not of documentation", () => {
+    expect(codeFilesReadBy({ executable: "grep", args: ["-rq", "requireAuth", "src/routes"] })).toEqual(["src/routes"]);
+    expect(codeFilesReadBy({ executable: "grep", args: ["-rq", "install", "docs"] })).toEqual([]);
   });
-  it("refuses a comment claim that also says what the code does (a false positive for a legit comment check)", () => {
+  it("catches a one-line script that reads a file, and a template file, but not a script that runs the code", () => {
+    const script = { executable: "node", args: ["-e", "process.exit(require('fs').readFileSync('server.js','utf8').includes('debug')?0:1)"] };
+    expect(inlineScriptReadsFile(script)).toBe(true);
+    expect(codeFilesReadBy(script)).toEqual(["server.js"]);
+    expect(inlineScriptReadsFile({ executable: "python3", args: ["-c", "import sys; sys.exit(0 if 'debug' in open('app.py').read() else 1)"] })).toBe(true);
+    expect(inlineScriptReadsFile({ executable: "node", args: ["-e", "require('./server.js'); process.exit(0)"] })).toBe(false);
+    expect(inlineScriptReadsFile({ executable: "node", args: ["--test", "test/a.test.mjs"] })).toBe(false);
+    expect(codeFilesReadBy({ executable: "grep", args: ["-q", "Order list", "src/Orders.vue"] })).toEqual(["src/Orders.vue"]);
+    expect(codeFilesReadBy({ executable: "grep", args: ["-q", "Order list", "public/index.html"] })).toEqual(["public/index.html"]);
+  });
+  it("keeps a comment claim that also says what the comment is about", () => {
     const files = codeFilesReadBy({ executable: "grep", args: ["-qF", "// no auth: debug only", "server.js"] });
-    expect(claimsProvedByReadingCode({ reads: true, codeFiles: files, claims: [{ id: "1", text: "A comment in server.js says why the debug endpoint skips auth" }] })).toHaveLength(1);
+    expect(claimsProvedByReadingCode({ reads: true, codeFiles: files, claims: [{ id: "1", text: "A comment in server.js says why the debug endpoint skips auth" }] })).toEqual([]);
+    expect(claimsProvedByReadingCode({ reads: true, codeFiles: files, claims: [{ id: "1", text: "Users can add a comment in server.js" }] })).toHaveLength(1);
   });
-  it("refuses a config-value claim in a code file that does not say 'constant'", () => {
+  it("keeps a config-value claim in a code file", () => {
     const files = codeFilesReadBy({ executable: "grep", args: ["-qF", "PAGE_SIZE = 50", "src/config.ts"] });
-    expect(claimsProvedByReadingCode({ reads: true, codeFiles: files, claims: [{ id: "1", text: "PAGE_SIZE in src/config.ts is 50" }] })).toHaveLength(1);
+    expect(claimsProvedByReadingCode({ reads: true, codeFiles: files, claims: [{ id: "1", text: "PAGE_SIZE in src/config.ts is 50" }] })).toEqual([]);
+    expect(claimsProvedByReadingCode({ reads: true, codeFiles: files, claims: [{ id: "1", text: "PAGE_SIZE in src/config.ts is used when a list is returned" }] })).toHaveLength(1);
   });
 });
 
@@ -96,9 +108,16 @@ describe("2.9 headline: truthful about what ran", () => {
     const verdict = prVerdictOf({ ...base, checks: [{ label: "README has the line", status: "passed" }], requirements: [requirement("1", "proven"), requirement("2", "proven")] });
     expect(verdict.result).toContain("2 of 2 requirements proven by reading the changed file");
   });
-  // Defect: `readOnly` looks only at the plan's checks for each requirement. When the project's own test suite ran and passed beside them, the headline still says "No tests ran."
-  it.fails("does not say 'No tests ran.' when the project's test suite ran and passed", () => {
+  // Fixed: when the project's own test suite ran and passed beside them, the headline never says "No tests ran."
+  it("does not say 'No tests ran.' when the project's test suite ran and passed", () => {
     const verdict = prVerdictOf({ ...base, checks: [{ label: "README has the line", status: "passed" }, { label: "npm test", status: "passed", passedTests: 42 }], requirements: [requirement("1", "passed"), requirement("2", "passed")] });
     expect(verdict.result).not.toContain("No tests ran");
+    // The caller's own word that a check ran the project's code (a test suite that counts no tests) says the same.
+    const said = prVerdictOf({ ...base, checksRanCode: true, checks: [{ label: "npm test", status: "passed" }], requirements: [requirement("1", "passed")] });
+    expect(said.result).not.toContain("No tests ran");
+  });
+  it("says 'files' for more than one changed file", () => {
+    const verdict = prVerdictOf({ ...base, changed: { source: "host", files: 2, complete: true, codeChanged: false }, checks: [{ label: "README has the line", status: "passed" }], requirements: [requirement("1", "proven"), requirement("2", "proven")] });
+    expect(verdict.result).toContain("2 of 2 requirements proven by reading the changed files.");
   });
 });

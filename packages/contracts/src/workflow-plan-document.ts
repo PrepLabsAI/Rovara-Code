@@ -584,7 +584,7 @@ function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
   const plan: PlanDocument = parsed.data;
   errors.push(...treeIssues(plan, input.retiredClaimIds), ...designIssues(plan, new Set(planClaimIds(plan))));
   // The worker does not read the checks the way the broker does, and the broker drops every proposed check when one is malformed: the shape is held here, so the planner's one format retry fixes it.
-  errors.push(...readerChecksShapeIssues({ document: json, kind: input.kind, readsChecks: input.checks !== undefined, claimIds: new Set(planClaimIds(plan)), notChangingCount: plan.notChanging.length, claimTexts: new Map(claimsDepthFirst(plan.claims).map((claim) => [claim.id, claim.text])), repositoryPaths: input.repositoryPaths }));
+  errors.push(...readerChecksShapeIssues({ document: json, kind: input.kind, readsChecks: input.checks !== undefined, claimIds: new Set(planClaimIds(plan)), notChangingCount: plan.notChanging.length, repositoryPaths: input.repositoryPaths }));
   if (Object.hasOwn(json, "scenarioProves") && input.kind !== "plan") errors.push("the plan: scenarioProves belongs only in the coding plan");
   else errors.push(...scenarioProvesIssues(plan));
   if (errors.length > 0) return { ok: false, errors: capErrors(errors) };

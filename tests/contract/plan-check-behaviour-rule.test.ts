@@ -1,5 +1,5 @@
-// FABLE-FIX-DESIGN-1207 2.1 (owner D1): a plan proves what code DOES by running something. A check that only reads a code file is refused by the worker's reader, inside the same run, with the words
-// that tell the planner what to do; the same plan with a test check is accepted. Text checks on a document, a comment, a constant, a config value or a "Not changing" line stay fine.
+// FABLE-FIX-DESIGN-1207 2.1 (owner D1): a plan proves what code DOES by running something. A check that only reads a code file is refused by the broker's plan lint (proof-equivalent-code.test.ts); the worker's reader
+// does not refuse it (review of #1939: a false positive there stops the task). The shared rule (contracts) is tested here: text checks on a document, a comment, a constant, a config value or a "Not changing" line stay fine.
 import { describe, expect, it } from "vitest";
 import { builtinFileCheckCommand, claimsProvedByReadingCode, codeFilesReadBy, parsePlanDocument, type PlanDocument } from "@agentx/contracts";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
@@ -24,40 +24,16 @@ const errorsOf = (plan: PlanDocument, checks: unknown[]): string[] => {
   return result.ok ? [] : result.errors;
 };
 
-describe("the reader refuses a check that only reads code text (2.1)", () => {
-  it("refuses the M2 shape (a text check on server.js proving what the server does) with the sentence that says what to do", () => {
-    const errors = errorsOf(m2Plan(), [textCheck(), testCheck]);
-    expect(errors.some((line) => line.includes("reads the text of the code file server.js") && line.includes("by running it"))).toBe(true);
-    expect(errors.join("\n")).toContain("claim 1");
+describe("the worker's reader does not stop a task over a code-text check (2.1)", () => {
+  // A false positive in the worker's format retry would stop a whole task, so the rule lives in the broker's plan lint (a revisable note that drops the check, `plan-quality.ts`), not here.
+  it("accepts the M2 shape: the broker's lint is what refuses it", () => {
+    expect(errorsOf(m2Plan(), [textCheck(), testCheck])).toEqual([]);
   });
-
-  it("refuses a grep and an awk over a code file the same way", () => {
+  it("accepts a grep and an awk over a code file, and the same plan with a test check", () => {
     for (const command of [{ executable: "grep", args: ["-q", "/debug/orders", "server.js"] }, { executable: "awk", args: ["/debug/ { f=1 } END { exit !f }", "server.js"] }]) {
-      const errors = errorsOf(m2Plan(), [{ label: "Route present", cwd: FOLDER, ...command, proves: ["1"] }, testCheck]);
-      expect(errors.some((line) => line.includes("reads the text of the code file")), JSON.stringify(command)).toBe(true);
+      expect(errorsOf(m2Plan(), [{ label: "Route present", cwd: FOLDER, ...command, proves: ["1"] }, testCheck]), JSON.stringify(command)).toEqual([]);
     }
-  });
-
-  it("accepts the same plan once its proof is the test that runs (the plan keeps its tests)", () => {
     expect(errorsOf(m2Plan(), [testCheck])).toEqual([]);
-  });
-
-  it("keeps a text check for a README, a config value, a comment or constant, and a Not changing line", () => {
-    const plan = planDocument({
-      claims: [
-        { id: "1", text: "The README says how to run the server.", evidence: [{ kind: "code", path: "README.md", startLine: 1, endLine: 5, note: "Docs." }] },
-        { id: "2", text: "A comment 'retry up to three times' is at the top of server.js.", evidence: [{ kind: "code", path: "server.js", startLine: 1, endLine: 5, note: "Top of file." }] },
-        { id: "3", text: "The default port is set to 8080 in config.json." },
-      ],
-      notChanging: ["The refund flow stays as it is."], decisions: [],
-    });
-    const checks = [
-      { label: "README line", kind: "file-contains", cwd: FOLDER, path: "README.md", text: "npm start", proves: ["1"] },
-      { label: "Comment is there", kind: "file-contains", cwd: FOLDER, path: "server.js", text: "retry up to three times", proves: ["2"] },
-      { label: "Port value", kind: "file-contains", cwd: FOLDER, path: "config.json", text: "8080", proves: ["3"] },
-      { label: "Refund flow untouched", kind: "file-contains", cwd: FOLDER, path: "src/refund.js", text: "export function refund", proves: ["nc1"] },
-    ];
-    expect(errorsOf(plan, checks)).toEqual([]);
   });
 });
 

@@ -271,8 +271,8 @@ describe("a Full task whose requirements have criteria under them (PR 15's shape
     const plan = { ...PLAN, checks: { proposed: [...checks], proves: { c1: ["1"], c2: ["2"], c3: ["3"], c4: ["4"] } } };
     const body = bodyOf(workflowWith(checks, flow), plan, files);
     expect(proofLine(body)).toBe("**Proven** 4 of 4 requirements proven.");
-    // 2.9: every requirement is proven by reading the changed file, and the heading says that.
-    expect(body.split("\n").find((line) => line.startsWith("## "))).toMatch(/^## 4 of 4 requirements proven by reading the changed file\. · /u);
+    // 2.9: every requirement is proven by reading the changed files, and the heading says that.
+    expect(body.split("\n").find((line) => line.startsWith("## "))).toMatch(/^## 4 of 4 requirements proven by reading the changed files\. · /u);
     expect(requirementRows(body)).toHaveLength(8);
   });
 

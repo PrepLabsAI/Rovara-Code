@@ -15,10 +15,11 @@ describe("the note", () => {
     expect(WorkflowFlowSchema.safeParse({ rulesVersion: 1, outsidePlanFiles: ["src/extra.ts"] }).success).toBe(true);
     expect(WorkflowFlowSchema.safeParse({ rulesVersion: 1, outsidePlanFiles: Array.from({ length: OUTSIDE_PLAN_FILES_MAX + 1 }, (_, index) => `f${String(index)}.ts`) }).success).toBe(false);
   });
-  it("the reviewers' request carries it, and calls it a note, not a failure", () => {
+  it("the reviewers' request carries it, and asks them for a finding on a change the task does not need", () => {
     const prompt = reviewPrompt({ candidateDigest: "d".repeat(64), roles: ["CRITIC"], outsidePlanNote: "Changed 1 file the plan did not name: test/orders.test.mjs." });
     expect(prompt).toContain("Changed 1 file the plan did not name: test/orders.test.mjs.");
-    expect(prompt).toContain("a note, not a failure");
+    expect(prompt).toContain("report a finding for any of them that the task does not need");
+    expect(prompt).not.toContain("not a failure");
     expect(reviewPrompt({ candidateDigest: "d".repeat(64), roles: ["CRITIC"] })).not.toContain("did not name");
   });
 });

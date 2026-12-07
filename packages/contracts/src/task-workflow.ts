@@ -945,6 +945,18 @@ export function workflowSelectedChecks(policy: WorkflowCheckPolicy | undefined):
   return [...policy.required, ...proposed, ...policy.optional.filter((check) => policy.selectedOptionalIds.includes(check.id))];
 }
 
+/**
+ * The policy without what it says about the given checks: their doubts, their disputes and a person's trust in them go with the checks themselves (the policy's own rule is that these name proposed checks only).
+ * A removed check's doubt cannot stay: an approved fix that retires a check must leave a policy that still reads.
+ */
+export function withoutCheckMarks<T extends Pick<WorkflowCheckPolicy, "doubted" | "disputed" | "trustedDoubtedIds">>(policy: T, removed: ReadonlySet<string>): T {
+  const { doubted, disputed, trustedDoubtedIds, ...rest } = policy;
+  const doubtedKept = (doubted ?? []).filter((entry) => !removed.has(entry.checkId));
+  const disputedKept = (disputed ?? []).filter((entry) => !removed.has(entry.checkId));
+  const trustedKept = (trustedDoubtedIds ?? []).filter((id) => doubtedKept.some((entry) => entry.checkId === id));
+  return { ...rest, ...(doubtedKept.length === 0 ? {} : { doubted: doubtedKept }), ...(disputedKept.length === 0 ? {} : { disputed: disputedKept }), ...(trustedKept.length === 0 ? {} : { trustedDoubtedIds: trustedKept }) } as T;
+}
+
 /** The ids of the doubted checks no person trusted: these run and are shown with the doubt, but are not counted as proof. */
 export function untrustedDoubtedCheckIds(policy: Pick<WorkflowCheckPolicy, "doubted" | "trustedDoubtedIds"> | undefined): string[] {
   const trusted = new Set(policy?.trustedDoubtedIds ?? []);

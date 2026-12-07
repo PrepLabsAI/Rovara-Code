@@ -90,6 +90,8 @@ export interface PrVerdictInput {
   /** The Testing view's result, when the task has one. Absent: the fixed words of a task with no classified result (rule V1). */
   testing?: { result: TestingResult; reasons?: readonly TestingReason[] | undefined } | undefined;
   checks: readonly VerdictCheckRow[];
+  /** A selected check ran the project's code (not only read a file) and gave a result: the headline never says "No tests ran" then (2.9). */
+  checksRanCode?: true | undefined;
   /** TEST-RESULT-HONESTY: what the passing checks' own output said about skipped tests. Read only when the task has no Testing view (a Testing view says it in its own words). */
   testResult?: { skipped: number; allSkipped: boolean } | undefined;
   /** No automated check applied, and why (raw text). The task was reviewed only. */
@@ -238,7 +240,7 @@ function resultOf(input: PrVerdictInput): { kind: VerdictResultKind; words: stri
   if (said !== undefined) return said;
   // The checks passed but a requirement is not proven: the heading says both, with the count the Proven line below it gives ("Rovara's checks passed · 0 of 2 requirements proven"), never "passed" alone above "0 proven" (the kind stays, the Check switches on it).
   if (kind === "checks_passed" && input.requirements !== undefined && input.requirements.length > 0) {
-    const words = provenHeadlineWords(input.requirements);
+    const words = provenHeadlineWords(input.requirements, ranCode(input), input.changed?.files);
     if (words !== undefined) return { kind, words };
   }
   return { kind, words: VERDICT_RESULT_WORDS[kind as keyof typeof VERDICT_RESULT_WORDS] };
@@ -324,11 +326,14 @@ export function checksPassedProofWords(counts: { proven: number; total: number }
   return `${VERDICT_RESULT_WORDS.checks_passed} · ${whole(counts.proven)} of ${whole(counts.total)} requirements proven`;
 }
 
+/** Whether a check ran the project's code (a test run, a call): said by the caller, or shown by a check that counted passing tests. */
+const ranCode = (input: Pick<PrVerdictInput, "checksRanCode" | "checks">): boolean => input.checksRanCode === true || input.checks.some((check) => (check.passedTests ?? 0) > 0);
+
 /** The headline words for checks that passed beside requirements that may not be proven; none when every requirement is proven by a run (the plain "checks passed" stands). */
-function provenHeadlineWords(requirements: readonly VerdictRequirement[]): string | undefined {
+function provenHeadlineWords(requirements: readonly VerdictRequirement[], ranCode: boolean, changedFiles: number | undefined): string | undefined {
   const counts = provenRequirementCount(requirements);
-  // 2.9: when every check only read files, nothing ran: the headline says so, and a document proven by reading says that, instead of "checks passed" beside "0 of 2 proven".
-  if (requirements.every((requirement) => requirement.readOnly === true)) return counts.proven < counts.total ? noTestsRanProofWords(counts) : `${whole(counts.proven)} of ${whole(counts.total)} requirements proven by reading the changed file.`;
+  // 2.9: when every check only read files, nothing ran: the headline says so, and a document proven by reading says that, instead of "checks passed" beside "0 of 2 proven". Never when a check ran the project's code.
+  if (!ranCode && requirements.every((requirement) => requirement.readOnly === true)) return counts.proven < counts.total ? noTestsRanProofWords(counts) : `${whole(counts.proven)} of ${whole(counts.total)} requirements proven by reading the changed ${changedFiles === 1 || changedFiles === undefined ? "file" : "files"}.`;
   return counts.proven < counts.total ? checksPassedProofWords(counts) : undefined;
 }
 
