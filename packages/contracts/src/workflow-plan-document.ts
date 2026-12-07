@@ -207,7 +207,8 @@ const DecisionSchema = z.object({
 /** The most project checks a version 2 plan lists in its Checks section (a task runs at most 64 checks). */
 const PROJECT_CHECKS_LISTED_MAX = 64;
 
-const StoredChecksSchema = z.object({
+/** A coding plan's stored `checks` member; the broker also keeps the last readable one beside a revision (`PlanSelfCheckState.lastReadable`). */
+export const StoredChecksSchema = z.object({
   proposed: z.array(WorkflowCheckSchema).max(WORKFLOW_PROPOSED_CHECKS_MAX),
   noneReason: z.string().min(1).max(300).optional(),
   proposalNote: z.string().min(1).max(200).optional(),
@@ -281,7 +282,7 @@ export const PlanEvidenceBundleSchema = z.object({
 }).strict() as unknown as z.ZodType<PlanEvidenceBundle>;
 
 export type PlanParseResult =
-  | { ok: true; plan: PlanDocument; proposal?: WorkflowCheckProposal }
+  | { ok: true; plan: PlanDocument; proposal?: WorkflowCheckProposal; checksCutFrom?: number }
   | { ok: false; errors: string[] };
 
 function shortLabel(value: unknown): string {
@@ -590,14 +591,14 @@ function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
 
   if (input.kind !== "plan" || input.checks === undefined) return { ok: true, plan };
   const { listRequired, ...proposing } = input.checks;
-  const { proves, expectOnBase, ...proposal } = extractProposedChecks(Object.hasOwn(json, "checks") ? rawChecks : { checks: [] }, {
+  const { proves, expectOnBase, checksCutFrom, ...proposal } = extractProposedChecks(Object.hasOwn(json, "checks") ? rawChecks : { checks: [] }, {
     ...proposing, allowProves: true, claimIds: new Set(planClaimIds(plan)), notChangingCount: plan.notChanging.length,
   });
   const alsoRun = listRequired === true && input.checks.required.length > 0 ? { alsoRun: input.checks.required.slice(0, PROJECT_CHECKS_LISTED_MAX) } : {};
   // A project check is credited with the claims only where the plan lists the project's checks (`alsoRun`); elsewhere the plan holds proofs of its proposed checks alone.
   const creditable = new Set([...proposal.proposed.map((check) => check.id), ...(alsoRun.alsoRun ?? []).map((check) => check.id)]);
   const provesListed = Object.fromEntries(Object.entries(proves).filter(([checkId]) => creditable.has(checkId)));
-  return { ok: true, plan: { ...plan, checks: { ...proposal, proves: provesListed, ...(expectOnBase === undefined ? {} : { expectOnBase }), ...alsoRun } }, proposal };
+  return { ok: true, plan: { ...plan, checks: { ...proposal, proves: provesListed, ...(expectOnBase === undefined ? {} : { expectOnBase }), ...alsoRun } }, proposal, ...(checksCutFrom === undefined ? {} : { checksCutFrom }) };
 }
 
 /** Reads a stored plan document back (the JSON `canonicalPlanJson` wrote); undefined when it is not a valid plan document. */

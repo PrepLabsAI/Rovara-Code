@@ -4,7 +4,7 @@
 import { AskPolicySchema, askWhoOfRisk, type AskPolicy } from "./ask-card.js";
 import { isHighRiskDesign, type DesignQuestion, type DesignReason, type WorkflowDesignReview } from "./design-review.js";
 
-/** The policy of a design question: a design that touches data, login, money, personal data, other services or infrastructure is high risk, and its questions may be answered by the task owner and the project's administrators. No default: a design decision is a person's. */
+/** The policy of a design question: a design that touches data, login, money, personal data, other services or infrastructure is high risk, and its questions are answered by the task owner (or a People co-owner) only (G1206-256). No default: a design decision is a person's. */
 export function designAskPolicy(review: { reasons: readonly DesignReason[] }): AskPolicy {
   const risk = isHighRiskDesign(review.reasons) ? "high" : "low";
   return AskPolicySchema.parse({ kind: "clarify", risk, who: askWhoOfRisk(risk) });

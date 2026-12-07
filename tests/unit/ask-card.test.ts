@@ -52,9 +52,11 @@ describe("an Ask card's rules", () => {
     expect(askMayAnswer(undefined, { taskOwner: true, projectAdmin: false })).toBe(true);
     expect(askMayAnswer("task_owner", { taskOwner: false, projectAdmin: true })).toBe(false);
     expect(askMayAnswer(undefined, { taskOwner: false, projectAdmin: true })).toBe(false);
-    expect(askMayAnswer("task_owner_or_admins", { taskOwner: false, projectAdmin: true })).toBe(true);
+    // Owner decision G1206-256: only the people on the task answer, whatever rule an ask was stored with.
+    expect(askMayAnswer("task_owner_or_admins", { taskOwner: false, projectAdmin: true })).toBe(false);
+    expect(askMayAnswer("task_owner_or_admins", { taskOwner: true, projectAdmin: false })).toBe(true);
     expect(askMayAnswer("task_owner_or_admins", { taskOwner: false, projectAdmin: false })).toBe(false);
-    expect(askWhoOfRisk("high")).toBe("task_owner_or_admins");
+    expect(askWhoOfRisk("high")).toBe("task_owner");
     expect(askWhoOfRisk("low")).toBe("task_owner");
   });
 
@@ -75,7 +77,7 @@ describe("the one open Ask of a task", () => {
 
   it("is the design review's question card while it waits for answers, with the rule its risk gives", () => {
     expect(openAskOf({ ...base, designReview: review() })).toEqual({ family: "design", round: 1, questions: [QUESTION], policy: { kind: "clarify", risk: "low", who: "task_owner" } });
-    expect(openAskOf({ ...base, designReview: review({ reasons: ["auth"] }) })?.policy).toEqual({ kind: "clarify", risk: "high", who: "task_owner_or_admins" });
+    expect(openAskOf({ ...base, designReview: review({ reasons: ["auth"] }) })?.policy).toEqual({ kind: "clarify", risk: "high", who: "task_owner" });
     expect(designAskPolicy({ reasons: ["money", "bug_fix"] }).risk).toBe("high");
     expect(designAskPolicy({ reasons: ["bug_fix"] }).risk).toBe("low");
   });

@@ -1,7 +1,7 @@
 // The Ask card (owner decision 2026-12-06: ONE ask card for web, Slack and Linear). This is not a new object: it is the design-review question (`DesignQuestionSchema`) with the parts an ask needs to be
 // answered from any surface, kept in one place so every flow that asks a person reads the same rules:
 //   - the OPTION: an id, a label, and what happens next (`consequence`); 2 to 4 per question, one of them recommended, with a `why` written for this task;
-//   - the RISK CLASS and the rule for WHO may answer (`who`): the task's owner, or the owner and the project's administrators (the owner's answer for a Danger dispute: the task owner and project admins/owners);
+//   - the RISK CLASS and the rule for WHO may answer (`who`): the task's owner (a People co-owner included) only: owner decision G1206-256 took the project's administrators and org owners off every Ask, a Danger dispute included;
 //   - the DEFAULT-AFTER rule: what Rovara does when nobody answers, only for an easy-to-undo, low-risk choice, after at least 4 hours, and never for a merge, an accepted risk, money or a deletion;
 //   - the ANSWER: the option and/or words, with who gave it, from which surface and when; and the AUDIT FACT every answer leaves.
 // Browser-safe and a leaf: it imports only types from the card and log contracts (design-review.ts holds an Ask, so a runtime import of either would make a cycle), and a test pins its lists to theirs. Nothing here reads a store, a clock or a person. The broker supplies the facts (is this person the owner, an administrator) and the time.
@@ -31,7 +31,7 @@ export type AskKind = (typeof ASK_KINDS)[number];
 /** Kinds that never get a default: a person always decides them (owner decision: never merges, risks, money or deleting). */
 export const ASK_NO_DEFAULT_KINDS: readonly AskKind[] = ["risk", "spend", "merge", "delete"];
 
-/** Who may answer: the task's owner only, or the task's owner and the project's administrators and owners. Code judges it on every read and every answer; the card only says it. */
+/** Who may answer. Since owner decision G1206-256 every ask is the task owner's (or a People co-owner's); `task_owner_or_admins` stays only so an ask stored with it still reads, and grants an administrator nothing. */
 export const ASK_WHO = ["task_owner", "task_owner_or_admins"] as const;
 export const AskWhoSchema = z.enum(ASK_WHO);
 export type AskWho = z.infer<typeof AskWhoSchema>;
@@ -94,13 +94,14 @@ export function addAskIssues(card: Parameters<typeof askCardProblems>[0], contex
 /** What Code knows about the person answering, as the broker judged it (never from the request). */
 export interface AskAnswererFacts { taskOwner: boolean; projectAdmin: boolean }
 
-/** Whether this person may answer an ask with this rule. An ask stored without a rule is the owner's. */
-export function askMayAnswer(who: AskWho | undefined, facts: AskAnswererFacts): boolean {
-  return facts.taskOwner || ((who ?? "task_owner") === "task_owner_or_admins" && facts.projectAdmin);
+/** Whether this person may answer an ask: only the people on the task, its owner or a People co-owner, whatever rule the ask was stored with (owner decision G1206-256). */
+export function askMayAnswer(_who: AskWho | undefined, facts: AskAnswererFacts): boolean {
+  return facts.taskOwner;
 }
 
-/** The rule an ask gets from its risk class: a high-risk ask may be answered by the task's owner and the project's administrators, any other by the task's owner. */
-export const askWhoOfRisk = (risk: DecisionRisk): AskWho => (risk === "high" ? "task_owner_or_admins" : "task_owner");
+/** The rule an ask gets from its risk class: the task's owner for every risk (owner decision G1206-256: a high-risk ask is no longer the project administrators' too). */
+const ASK_WHO_BY_RISK: Readonly<Record<DecisionRisk, AskWho>> = { low: "task_owner", medium: "task_owner", high: "task_owner" };
+export const askWhoOfRisk = (risk: DecisionRisk): AskWho => ASK_WHO_BY_RISK[risk];
 
 /** The audit fact an answer leaves, the same on every surface: which ask, what was picked, who, where, when. It carries no words of the answer (those are in the answer itself). */
 export type AskAuditFact = { askId: string; family: string; optionIds: string[]; by: string; surface: AskSurface; at: string; answeredByRule: "task_owner" | "admin" };

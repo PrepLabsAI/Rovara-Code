@@ -55,6 +55,12 @@ export async function approvedCodingPlan(artifacts: ArtifactReader | undefined, 
   };
 }
 
+/** The files the approved plan says it changes (tidied), or none when the plan cannot be read or names none. Never throws. */
+export async function approvedPlanFiles(deps: { artifacts?: ArtifactReader | undefined }, workflow: Pick<WorkflowSnapshot, "artifacts" | "decisions">): Promise<string[]> {
+  const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
+  return plan?.plannedFiles ?? [];
+}
+
 /**
  * G1204-66: the input of the description's Proof table. The design review's context when the task had one (it holds the plan too); otherwise the approved structured plan alone, so a task with no design review (a Quick task)
  * still says which of the plan's requirements its checks proved, instead of "not matched to individual checks". A Markdown plan, or one with no claims, has no table to make: undefined.

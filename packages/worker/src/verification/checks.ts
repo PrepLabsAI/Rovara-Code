@@ -99,6 +99,8 @@ export interface CheckRunners {
 export interface CheckPlan {
   source: "project" | "agent_commands" | "none";
   readiness?: ProjectCommand[];
+  /** The readiness commands are the test commands Rovara detected (the task selected none and the builder ran none it can replay): a run of them counts only when its output shows tests ran (`showsTestsRan`). */
+  detected?: true;
   /** Per readiness command, its before (Ruling J): last known outcome, else passed at preparation, else unknown. */
   projectBefore?: CheckOutcome[];
   agentRuns?: RecordedCommand[];
@@ -129,20 +131,27 @@ export class CheckNotRunError extends Error {
 }
 
 /**
- * The project's readiness when it has some (FR-002), else the agent's recorded commands (FR-003), else none. `history`
- * (readCheckHistory) gives each project check its before; without it, every project check's before is unknown.
+ * The project's readiness when it has some (FR-002), else the agent's recorded commands (FR-003), else the test commands Rovara detected in the repository (`detected`, sent by the broker only when the task selected no
+ * check), else none. `history` (readCheckHistory) gives each project check its before; without it, every project check's before is unknown. Detected commands run as project checks (the same runner, sandbox and
+ * timeouts as a plan's checks) and report as `readiness:<index>`; only a builder command Rovara can replay is preferred to them.
  */
 export function planChecks(
   readiness: ProjectCommand[] | undefined,
   recorder: Pick<CommandRecorder, "firstRuns">,
   history?: CheckHistory,
+  detected?: readonly ProjectCommand[],
 ): CheckPlan {
   if (readiness !== undefined && readiness.length > 0) {
     const commands = readiness.slice(0, MAX_CHECKS);
     return { source: "project", readiness: commands, projectBefore: projectBefore(commands, history) };
   }
   const agentRuns = recorder.firstRuns().slice(0, MAX_CHECKS);
-  return agentRuns.length > 0 ? { source: "agent_commands", agentRuns } : { source: "none" };
+  if (agentRuns.length > 0) return { source: "agent_commands", agentRuns };
+  if (detected !== undefined && detected.length > 0) {
+    const commands = detected.slice(0, MAX_CHECKS);
+    return { source: "project", detected: true, readiness: commands, projectBefore: projectBefore(commands, history) };
+  }
+  return { source: "none" };
 }
 
 /** A label sent with the pull request callback: its start, as the compact task report keeps it. */

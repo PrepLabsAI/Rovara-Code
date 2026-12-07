@@ -344,7 +344,8 @@ describe("verification-only retries", () => {
     expect(run.requests).toEqual([]);
     expect(shell.commands).toEqual([]);
     expect(fake.agentCalls).toEqual([]);
-    expect(fake.projectCalls).toEqual([lint]);
+    // The worker fills in the task's base commit for every check it runs (`check-base-commit.ts`): the command is the stored one plus that variable.
+    expect(fake.projectCalls.map(({ env, ...command }) => ({ command, base: env?.["ROVARA_BASE_SHA"] }))).toEqual([{ command: lint, base: expect.stringMatching(/^[0-9a-f]{40}$/u) as string }]);
     expect(run.result?.workflowCandidateRepositories).toEqual(run.result?.workflowCheckCandidateRepositories);
   });
 

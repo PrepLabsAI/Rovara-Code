@@ -714,7 +714,7 @@ async function runTask(
   });
   const verification = verificationExtension({
     // Review Focus 5: a broker that sends no readiness leaves the agent's own commands.
-    plan: () => (checkPlan = planChecks(readiness, recorder, checkHistory)),
+    plan: () => (checkPlan = planChecks(readiness, recorder, checkHistory, invocation.payload.detectedChecks)),
     ...autoMutation.extension,
     runners: checkRunners,
     budgetMs: checkBudgetMs,
