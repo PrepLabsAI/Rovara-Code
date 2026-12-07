@@ -1,7 +1,7 @@
-// One choice function. Callers supply server-read policy and source evidence, never browser attestations.
-import { StageModelChoiceSchema, canonicalModelName, forbiddenModelMatcher, modelCompany, sameModelOrUnrecognised, type ModelSelection, type ModelIdentifier, type StageId, type StageModelChoice, type StageModelRefusalCode, type ModelFallback, type ThinkingLevel } from "@agentx/contracts";
-import { reviewerModelFor } from "./reviewer-model.js";
-import { meetsReviewDefaultFloor } from "./review-default-pool.js";
+// One choice function for what somebody SET: a lock, a project's choice, a company pin, and the rules on them (a backup model, "different from"). Callers supply server-read policy and source evidence, never browser attestations.
+// A job nobody set is not decided here: the pick rule (`pick.ts`) picks it, by the change's tier, from the models on offer and their facts. What is left of a default in this file is the install's own model (a laptop's one
+// model) and, for a checking step that only carries a rule (not a model), the first independent model in the gateway's strength order.
+import { StageModelChoiceSchema, canonicalModelName, forbiddenModelMatcher, modelCompany, sameModelOrUnrecognised, strengthOrderFor, type ModelSelection, type ModelIdentifier, type StageId, type StageModelChoice, type StageModelRefusalCode, type ModelFallback, type ThinkingLevel } from "@agentx/contracts";
 
 export { STAGE_OPERATION_MAPPING, STAGE_EDIT_GROUPS, STAGE_EDIT_RULES } from "@agentx/contracts";
 export interface SourceModelEvidence {
@@ -34,41 +34,28 @@ export interface StageModelInput {
   companyLock?: StageModelChoice | undefined;
   projectChoice?: StageModelChoice | undefined;
   companyDefault?: StageModelChoice | undefined;
-  /** Provenance of a model inherited below partial company metadata. Server-only. */
-  companyDefaultOrigin?: "recipe" | undefined;
   projectSelection?: ModelSelection | undefined;
   projectDefault?: ModelSelection | undefined;
   builtinDefault?: ModelIdentifier | undefined;
   defaultFallbacks?: readonly ModelIdentifier[] | undefined;
-  /** The review default of owner decision 2026-11-02 applies: set for a task pinned with it and for the live How we work read; a task pinned before it resolves as it did. */
-  reviewDefaultDifferentCompany?: boolean | undefined;
   /** Verified server-selected default preference (for example the payer's personal plan). */
   defaultPreferred?: ModelIdentifier | undefined;
   referenceModel?: ModelIdentifier | undefined;
   /** Default-only historical reviewer/critic fallback, never set for an explicit stage choice. */
   allowLegacyDefaultFallback?: boolean | undefined;
-  defaultLastAttempt?: boolean | undefined;
   requireDifferentVendor?: boolean | undefined;
   deniedModels?: readonly ModelIdentifier[] | undefined;
   /** Only an approval validated against the task's frozen recipe and pinned policy may populate this input. */
   sameModelApproval?: { model: ModelIdentifier; referenceModel: ModelIdentifier } | undefined;
 }
-export type StageDecisionReason = "COMPANY_LOCK" | "PROJECT_CHOICE" | "COMPANY_DEFAULT" | "PROJECT_SELECTION" | "PROJECT_DEFAULT" | "BUILTIN_DEFAULT" | "PERSONAL_PLAN_DEFAULT" | "RECIPE_DEFAULT" | "APPROVED_SAME_MODEL" | "DEFAULT_DIFFERENT_COMPANY";
+export type StageDecisionReason = "COMPANY_LOCK" | "PROJECT_CHOICE" | "COMPANY_DEFAULT" | "PROJECT_SELECTION" | "PROJECT_DEFAULT" | "BUILTIN_DEFAULT" | "PERSONAL_PLAN_DEFAULT" | "APPROVED_SAME_MODEL";
 export type StageModelResult = { kind: "refusal"; code: StageModelRefusalCode } | {
   kind: "resolved"; model: ModelIdentifier; sourceId: string; thinkingLevel: ThinkingLevel | null;
   reason: StageDecisionReason; locked: boolean; fallback?: ModelFallback;
-  /** Set when a checking step's default is "a different company" and no other company's model was usable, so the same company's model runs it (shown as a fixed sentence). */
-  noOtherCompany?: true;
-  /** The same, but another company's model was usable and failed (the account refused it), so the same company's model runs the step. */
-  otherCompanyFailed?: true;
 };
 const same = (a: ModelIdentifier, b: ModelIdentifier): boolean => canonicalModelName(a) === canonicalModelName(b);
 const label = (model: ModelIdentifier): string => `${model.provider}/${model.modelId}`;
 const checking = (stage: StageId): boolean => stage === "plan_check" || stage === "code_review" || stage === "security_review";
-/** Both models are from known companies and the companies differ (a model of an unrecognised company can never be shown to differ). */
-const otherCompany = (model: ModelIdentifier, reference: ModelIdentifier): boolean => { const own = modelCompany(model), prior = modelCompany(reference); return own !== "other" && prior !== "other" && own !== prior; };
-/** The model is the reference itself or from the reference's recognised company. */
-const sameCompany = (model: ModelIdentifier, reference: ModelIdentifier): boolean => same(model, reference) || (modelCompany(model) !== "other" && modelCompany(model) === modelCompany(reference));
 
 /** Evidence proves source-level access per the owner's v1.1 rule, not a per-model successful test or future provider availability. */
 export function stageCandidateVerified(input: StageModelInput, candidate: VerifiedStageCandidate): boolean {
@@ -136,7 +123,7 @@ function resolveStageModelOnce(input: StageModelInput): StageModelResult {
   let explicit = false;
   if (input.companyLock !== undefined) { choice = input.companyLock; reason = "COMPANY_LOCK"; explicit = true; }
   else if (input.projectChoice?.model !== undefined) { choice = input.projectChoice; reason = "PROJECT_CHOICE"; explicit = true; }
-  else if (input.companyDefault?.model !== undefined) { choice = input.companyDefault; reason = input.companyDefaultOrigin === "recipe" ? "RECIPE_DEFAULT" : "COMPANY_DEFAULT"; explicit = true; }
+  else if (input.companyDefault?.model !== undefined) { choice = input.companyDefault; reason = "COMPANY_DEFAULT"; explicit = true; }
   else if (!checking(input.stage) && input.projectSelection !== undefined) { const parsed=projectDefaultChoice(input.projectSelection);if(!parsed.success)return refusal("MODEL_NOT_VERIFIED");choice=parsed.data; reason = "PROJECT_SELECTION"; }
   else if (!checking(input.stage) && input.defaultPreferred !== undefined) { choice = { model: input.defaultPreferred }; reason = "PERSONAL_PLAN_DEFAULT"; }
   else if (!checking(input.stage) && input.projectDefault !== undefined) { const parsed=projectDefaultChoice(input.projectDefault);if(!parsed.success)return refusal("MODEL_NOT_VERIFIED");choice=parsed.data; reason = "PROJECT_DEFAULT"; }
@@ -168,51 +155,14 @@ function resolveStageModelOnce(input: StageModelInput): StageModelResult {
     if (explicit) return refusal(problem ?? (found !== undefined ? "DIFFERENT_FROM_UNSATISFIABLE" : "MODEL_NOT_VERIFIED"));
   }
   if (checking(input.stage)) {
-    // Owner decision 2026-11-02: a checking step nobody has set (no lock, model or rule at any level) defaults to the strongest usable model of a different company than the step it checks. When no such model is usable
-    // it keeps today's behaviour (the same company's other model, then the legacy same-model fallback) and says so; it never blocks the task.
-    // A task pinned before the review default (no marker on its pin) ranks the models as it did when it started, so its next review or plan check cannot change model because the order did.
-    const legacyRanking = input.reviewDefaultDifferentCompany !== true;
-    const defaultVendor = input.reviewDefaultDifferentCompany === true && !explicit && choice?.differentFrom === undefined && input.requireDifferentVendor !== true;
-    const reference = input.referenceModel;
-    // The models the default may take: another company's, of a good capability tier (the floor), and never through a person's ChatGPT plan (the company's own sources serve the default).
-    const usableAbroad = (candidate: VerifiedStageCandidate): boolean => reference !== undefined && otherCompany(candidate.model, reference) && meetsReviewDefaultFloor(candidate.model) && candidate.sourceId !== "personal-chatgpt";
-    const abroad = defaultVendor ? eligible.filter(usableAbroad) : [];
-    // Whether such a model exists at all, before an earlier try's failures are left out: it tells "none is available" from "the one there was failed".
-    const abroadExisted = defaultVendor && input.candidates.some((candidate) => stageCandidateVerified({ ...input, deniedModels: [] }, candidate) && permitted(candidate.model) === undefined && usableAbroad(candidate));
-    const mark = (result: Extract<StageModelResult, { kind: "resolved" }>): StageModelResult => !defaultVendor || reference === undefined || !sameCompany(result.model, reference) ? result : abroadExisted ? { ...result, otherCompanyFailed: true } : { ...result, noOtherCompany: true };
-    if (!explicit && input.allowLegacyDefaultFallback === true && input.defaultLastAttempt === true && input.requireDifferentVendor !== true && choice?.differentFrom?.level !== "vendor") {
-      const last = reviewerModelFor({ step: undefined, legacyRanking, builderModel: input.referenceModel, unusable: input.deniedModels, lastAttempt: true, project: { approved: eligible.map(entry => entry.model) }, guardrails: { forbiddenModels: [...input.forbidden] }, sources: eligible.map(entry => entry.model) });
-      if (last?.chosenBy === "rovara" && input.referenceModel !== undefined && same(last.model, input.referenceModel)) {
-        const candidate = eligible.find(entry => entry.model.provider === last.model.provider && entry.model.modelId === last.model.modelId);
-        if (candidate !== undefined) return mark(finish(candidate, choice ?? {}, reason, input.referenceModel, "DEFAULT_MODEL_UNAVAILABLE"));
-      }
-    }
-    if (defaultVendor && reference !== undefined) {
-      const strongest = reviewerModelFor({ step: undefined, legacyRanking, builderModel: reference, unusable: input.deniedModels, project: { approved: abroad.map((candidate) => candidate.model) }, guardrails: { forbiddenModels: [...input.forbidden] }, sources: abroad.map((candidate) => candidate.model) });
-      if (strongest?.chosenBy === "rovara") {
-        const candidate = abroad.find((entry) => entry.model.provider === strongest.model.provider && entry.model.modelId === strongest.model.modelId);
-        if (candidate !== undefined) return finish(candidate, choice ?? {}, "DEFAULT_DIFFERENT_COMPANY");
-      }
-    }
-    // Reuse the existing interim rule, but pass only verified eligible candidates. Its implicit same-model result cannot waive approval.
-    // The default never takes a model of a weak tier or a person's ChatGPT plan from another company, even by the model-level rule or the legacy fallback below. Where nothing else is left and the legacy fallback is off
-    // (publish-time validation), today's pool stands, so the default never refuses what was accepted before.
-    const weakAbroad = (candidate: VerifiedStageCandidate): boolean => defaultVendor && reference !== undefined && !sameCompany(candidate.model, reference) && (!meetsReviewDefaultFloor(candidate.model) || candidate.sourceId === "personal-chatgpt");
-    const strongEligible = eligible.filter((candidate) => !weakAbroad(candidate));
-    let pool = strongEligible.filter((candidate) => independent(candidate.model));
-    if (pool.length === 0 && input.allowLegacyDefaultFallback !== true) pool = eligible.filter((candidate) => independent(candidate.model));
-    const chosen = reviewerModelFor({ step: undefined, legacyRanking, builderModel: input.referenceModel, unusable: input.deniedModels, project: { approved: pool.map((candidate) => candidate.model) }, guardrails: { forbiddenModels: [...input.forbidden] }, sources: pool.map((candidate) => candidate.model) });
-    if (chosen?.chosenBy === "rovara") {
-      const candidate = pool.find((entry) => entry.model.provider === chosen.model.provider && entry.model.modelId === chosen.model.modelId);
-      if (candidate !== undefined) return mark(finish(candidate, choice ?? {}, reason));
-    }
-    if (!explicit && input.allowLegacyDefaultFallback === true && input.requireDifferentVendor !== true && choice?.differentFrom?.level !== "vendor") {
-      const legacy = reviewerModelFor({ step: undefined, legacyRanking, builderModel: input.referenceModel, unusable: input.deniedModels, project: { approved: strongEligible.map((entry) => entry.model) }, guardrails: { forbiddenModels: [...input.forbidden] }, sources: strongEligible.map((entry) => entry.model) });
-      if (legacy?.chosenBy === "rovara") {
-        const candidate = strongEligible.find((entry) => entry.model.provider === legacy.model.provider && entry.model.modelId === legacy.model.modelId);
-        if (candidate !== undefined) return mark({ ...finish(candidate, choice ?? {}, reason, input.referenceModel, "DEFAULT_MODEL_UNAVAILABLE"), reason });
-      }
-    }
+    // A checking step that carries a rule but no model (the pick rule decides a step nobody set anything for): the first model that is independent of the step it checks, the gateway's strongest first, then by name.
+    const place = (candidate: VerifiedStageCandidate): number => strengthOrderFor(candidate.model) ?? Number.MAX_SAFE_INTEGER;
+    const byStrength = (left: VerifiedStageCandidate, right: VerifiedStageCandidate): number => place(left) - place(right) || canonicalModelName(left.model).localeCompare(canonicalModelName(right.model));
+    const chosen = eligible.filter((candidate) => independent(candidate.model)).sort(byStrength)[0];
+    if (chosen !== undefined) return finish(chosen, choice ?? {}, reason);
+    // Only the reference's own model is usable: with the fallback on (a step that runs, not one being validated) it runs on it and says so.
+    const own = input.referenceModel === undefined ? undefined : eligible.find((candidate) => same(candidate.model, input.referenceModel!));
+    if (!explicit && own !== undefined && input.allowLegacyDefaultFallback === true && input.requireDifferentVendor !== true && choice?.differentFrom?.level !== "vendor") return finish(own, choice ?? {}, reason, input.referenceModel, "DEFAULT_MODEL_UNAVAILABLE");
     return refusal(eligible.length === 0 ? "NO_VERIFIED_CANDIDATE" : "DIFFERENT_FROM_UNSATISFIABLE");
   }
   for (const fallback of input.defaultFallbacks ?? []) {

@@ -5,7 +5,7 @@
 // What the row replaced, and how nothing moves for a company that already saved something (the migration of 2.4, `migration.ts`, run on the FIRST write of version 2):
 //   - a version 1 row (`stepOverrides`, the hosted product's shape) reads as pins "by that person", unchanged, until that first write;
 //   - the old `ENGINE_MODEL` row (the company's own engine model, DEPRECATED, `legacyEngineModelKey`) reads as pins "by that person" on the steps it stood for (`ENGINE_STAGES`), and is deleted by the first write;
-//   - `reviewDefault` is gone as a setting: the host's rule for a check nobody pinned is the host's (`defaultReviewDefault` of the service), not a column of the company.
+//   - `reviewDefault` is gone as a setting: a job nobody pinned is picked by the pick rule (`pick.ts`) once the company has saved its record, not by a column of the company.
 // No row is a virtual default (revision 0); a row that cannot be read is an error, never the default. A write is conditional on the revision it was made against.
 import {
   DEFAULT_MODEL_RULES, ModelPolicyRecordSchema, ModelSelectionPolicyResponseSchema, agentModelIdentity, isCoreAgentModelId, legacyEngineModelKey, orgSettingsKey, when,

@@ -1,4 +1,6 @@
 import { prepareLinesOf, setupFailureOf, setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
+import { modelPickContext, picksOfTask } from "../task-flow/model-picks.js";
+import { modelPickLines as modelPickLinesOf } from "@agentx/contracts";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Lane L12: the files the checked code changes, for the pull request's description and the risk it shows.
 //
@@ -281,6 +283,8 @@ export interface DescriptionInputs {
   plan: Awaited<ReturnType<typeof approvedCodingPlan>> | undefined;
   proof: Awaited<ReturnType<NonNullable<NonNullable<TaskFlowDeps["designReview"]>["proofContext"]>>> | undefined;
   secondLines: readonly string[];
+  /** What Rovara picked for each job of the task and why, as plain lines (none before any pick). */
+  modelPickLines: readonly string[];
   secondStatus: ReturnType<NonNullable<NonNullable<TaskFlowDeps["secondReview"]>["prStatus"]>> | undefined;
   linearIssueKey: string | undefined;
   acceptedBy: Awaited<ReturnType<typeof acceptedByOf>> | undefined;
@@ -320,7 +324,8 @@ export async function descriptionInputsOf(deps: TaskFlowDeps, task: TaskRecord, 
   const setupLine = await setupPullRequestLineOf(deps, task.project, task.taskId).catch(() => undefined);
   const evalSetupLine = await evalSetupNeededLine(deps, task.project);
   const documentedSetup = await documentedSetupOf(deps, task).catch(() => undefined);
-  return { plan, proof, documentedSetup, secondLines, secondStatus, linearIssueKey, acceptedBy, browserLines, setupLines, setupLine, prepareLines: prepareLinesOf(task), setupFailure: setupFailureOf(task), evalSetupLines: evalSetupLine === undefined ? [] : [evalSetupLine] };
+  const modelPickLines = modelPickLinesOf(await picksOfTask(deps, task));
+  return { plan, proof, documentedSetup, secondLines, modelPickLines, secondStatus, linearIssueKey, acceptedBy, browserLines, setupLines, setupLine, prepareLines: prepareLinesOf(task), setupFailure: setupFailureOf(task), evalSetupLines: evalSetupLine === undefined ? [] : [evalSetupLine] };
 }
 
 /**
@@ -341,7 +346,7 @@ export async function documentedSetupOf(deps: Pick<TaskFlowDeps, "store" | "comp
 
 /** The description's context for one repository: the inputs, plus what depends on the repository (its changed files, the order lines, the lessons its readers may read). */
 export function descriptionContextOf(inputs: DescriptionInputs, own: { changedFiles?: ChangedFilesRead | undefined; mergeOrderLines: readonly string[]; lessonsUsed: LessonsUsedSection | undefined }): PullRequestBodyContext {
-  const { acceptedBy, linearIssueKey, secondLines, secondStatus, proof, browserLines, setupLines, setupLine, prepareLines, setupFailure, evalSetupLines, documentedSetup } = inputs;
+  const { acceptedBy, linearIssueKey, secondLines, modelPickLines, secondStatus, proof, browserLines, setupLines, setupLine, prepareLines, setupFailure, evalSetupLines, documentedSetup } = inputs;
   return {
     ...(documentedSetup === undefined ? {} : { documentedCommandSetup: documentedSetup.setup, repositoryPaths: documentedSetup.repositoryPaths }),
     ...(setupLine === undefined ? {} : { setupLine }),
@@ -351,7 +356,7 @@ export function descriptionContextOf(inputs: DescriptionInputs, own: { changedFi
     ...(evalSetupLines.length === 0 ? {} : { evalSetupLines }),
     ...(own.changedFiles === undefined ? {} : { changedFiles: own.changedFiles }),
     ...(own.mergeOrderLines.length === 0 ? {} : { mergeOrderLines: own.mergeOrderLines }), ...(acceptedBy === undefined ? {} : { acceptedBy }), ...(linearIssueKey === undefined ? {} : { linearIssueKey }),
-    ...(own.lessonsUsed === undefined ? {} : { lessonsUsed: own.lessonsUsed }), ...(secondLines.length === 0 ? {} : { secondReviewLines: secondLines }), ...(secondStatus === undefined ? {} : { secondReview: secondStatus }),
+    ...(own.lessonsUsed === undefined ? {} : { lessonsUsed: own.lessonsUsed }), ...(secondLines.length === 0 ? {} : { secondReviewLines: secondLines }), ...modelPickContext(modelPickLines), ...(secondStatus === undefined ? {} : { secondReview: secondStatus }),
     ...(proof === undefined ? {} : { proof }), ...(browserLines.length === 0 ? {} : { browserEvidenceLines: browserLines }),
   };
 }

@@ -161,7 +161,7 @@ describe("rovara company models", () => {
     expect(text).toContain("  plan             claude-sonnet-5-5 (not set, your company's model; no price)");
     expect(text).toContain("  code review      claude-opus-5-5 (set for this step, chosen for this step, thinking high; $15.00 in, $75.00 out per million tokens)");
     expect(text).toContain("Understand and plan share one setting. Code review and security review are each their own.");
-    expect(text).toContain("Checking steps nobody set use the strongest model of a different AI company");
+    expect(text).toContain("Rovara picks the model for each step nobody set, by how risky the change is: lower cost where a model is rated for the job, the strongest checker where the change is risky.");
     expect(text).toContain("  claude-sonnet-5-5 ($3.00 in, $15.00 out per million tokens)");
     expect(text).toContain("  zai.glm-5 (refused lately)");
   });

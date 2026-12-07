@@ -1,6 +1,9 @@
 // No silent weak gate (owner decision 2026-12-06). A checking step (plan check, code review, security review) may BLOCK only when the model that ran it is rated "full" for that job: the rating the gateway sent with its offered list (rating-book.ts).
 // Any other model, and any model nobody has rated, still runs and its findings are still shown, but as notes: they never send the work back and never stop the task, and the task and the pull request say so in plain words.
-// There is no way yet for an owner to accept a weaker gatekeeper, so until there is, "not full" always means notes only.
+// ONE way past it (owner decision 2026-12-06, "an unrated model blocks only with an owner's accept"): a company OWNER's accept of that model for that job, kept on the job's pin in the company's record and read fresh
+// (accept-book.ts) at the moment the broker records the review or plan check. A review recorded while the accept stands is recorded WITHOUT the gate marker, so it keeps its blocking meaning; a plan check keeps its
+// blocking points. Nothing new is stored: the task record stays readable by every older build (rollback safe). The past record stays honest about what applied when it was made; taking the accept away applies to every
+// review and plan check recorded after (the record is read again each time, and a read that fails is no accept). Without an accept, "not full" means notes only.
 import { z } from "zod";
 import { type ModelIdentifier } from "./models-node.js";
 import { prettyModelName } from "./model-display-name.js";
@@ -73,8 +76,8 @@ export function reviewGateOfReport(report: { role?: unknown; provider?: unknown;
  * A plan check's outcome as a gate leaves it: a model rated "full" for the plan check keeps its points and verdict; any other model's blocking points become notes and its verdict cannot ask for a revision.
  * The critique records only the model; the gate is read from it (`reviewGateFor(model, "plan_check")`).
  */
-export function gatedPlanCheck<P extends { severity: "blocking" | "note" }>(model: ModelIdentifier, outcome: { points: P[]; verdict: "ok" | "revise" }): { points: P[]; verdict: "ok" | "revise" } {
-  if (reviewGateFor(model, "plan_check") === undefined) return { points: outcome.points, verdict: outcome.verdict };
+export function gatedPlanCheck<P extends { severity: "blocking" | "note" }>(model: ModelIdentifier, outcome: { points: P[]; verdict: "ok" | "revise" }, accepted?: boolean): { points: P[]; verdict: "ok" | "revise" } {
+  if (reviewGateFor(model, "plan_check") === undefined || accepted === true) return { points: outcome.points, verdict: outcome.verdict };
   return { points: outcome.points.map((point) => (point.severity === "blocking" ? { ...point, severity: "note" as const } : point)), verdict: "ok" };
 }
 

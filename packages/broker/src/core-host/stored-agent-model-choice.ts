@@ -7,6 +7,8 @@ import { AGENT_MODEL_NAME, OfferedAgentModelsSchema, StageModelOverridesSchema, 
 import { createModelSelection, type ModelSelectionService, type StepChoice } from "../core/model-selection/service.js";
 import { modelSelectionPolicyKey, policyViewRow, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { GATE_RATINGS } from "../core/model-selection/ratings.js";
+import { StoredPickFactsSchema, factsOfStored, storedFactsOf } from "../core/model-selection/pick-facts.js";
+import type { PickFact } from "../core/model-selection/pick.js";
 import { noLongerOfferedNote, pinsWithoutUnofferedModels, tellOnce, withoutUnofferedModels } from "./unoffered-step-models.js";
 
 export const STORED_MODEL_CHOICE_UNAVAILABLE = "The company's validated model choice could not be read just now, so this step cannot run.";
@@ -19,7 +21,7 @@ const Validation = z.object({ choice: Choice, offered: OfferedAgentModelsSchema,
 const refused = () => ({ ok: false as const, code: "MODEL_STALE" as const, words: STORED_MODEL_CHOICE_UNAVAILABLE });
 
 /** Publish only after the broker has checked every saved choice (and its fallback) against this company's list. Fence concurrent policy changes. */
-export async function publishAgentModelChoice(input: { store: Pick<DocumentStore, "get" | "put" | "transact">; companyId: OrgId; offered: unknown; defaultModel: string; now: () => number }): Promise<void> {
+export async function publishAgentModelChoice(input: { store: Pick<DocumentStore, "get" | "put" | "transact">; companyId: OrgId; offered: unknown; defaultModel: string; now: () => number; /** The facts the pick rule reads (kept beside the validated copy, for the dispatcher); absent: none are kept. */ facts?: readonly PickFact[] | undefined }): Promise<void> {
   // DEC 254zzz96 (2): a model's list price is for the page only, never stored: the stored copy holds names, connection identities and reviewer attestation, with no display tariff. Legacy rows without connection identity still read.
   const parsed = OfferedAgentModelsSchema.parse(input.offered);
   const offered = { ...parsed, models: parsed.models.map(({ model, identity }) => ({ model, ...(identity === undefined ? {} : { identity }) })) };
@@ -35,7 +37,11 @@ export async function publishAgentModelChoice(input: { store: Pick<DocumentStore
   const validation = Validation.parse({ choice: { revision: policy.revision, stepOverrides, defaultModel: input.defaultModel }, offered, validatedAt: at, expiresAt: at + VALIDATION_TTL_MS });
   // A company with no row yet gets a version 1 placeholder at revision 0 (never a version 2 one: the first Save writes version 2 and folds the old engine-model row into pins, which a version 2 placeholder would hide).
   const placeholder = { ...key, entityType: "MODEL_SELECTION_POLICY", orgId: input.companyId, version: 1, revision: 0, rankingVersion: "g3-v1", stepOverrides: {} };
-  const item = JSON.parse(JSON.stringify({ ...(row ?? placeholder), agentModelValidation: validation })) as StoredDocument;
+  // The facts live in a sibling attribute of the same row (written in the same put, so they are for this revision and no other): an older dispatcher reads the validated copy strictly and never sees them.
+  const picks = input.facts === undefined ? undefined : StoredPickFactsSchema.parse({ revision: policy.revision, facts: storedFactsOf(input.facts), validatedAt: at, expiresAt: at + VALIDATION_TTL_MS });
+  const { agentPickFacts: _earlier, ...kept } = (row ?? placeholder) as Record<string, unknown>;
+  void _earlier;
+  const item = JSON.parse(JSON.stringify({ ...kept, agentModelValidation: validation, ...(picks === undefined ? {} : { agentPickFacts: picks }) })) as StoredDocument;
   const result = await input.store.transact([{ kind: "put", item, condition: row === undefined ? when.absent() : when.eq("revision", policy.revision) }]);
   if (!result.applied) throw new Error(STORED_MODEL_CHOICE_UNAVAILABLE);
 }
@@ -58,11 +64,14 @@ export function storedAgentModelChoice(input: { store: Pick<DocumentStore, "get"
       const left = withoutUnofferedModels(policy.stepOverrides, names);
       if (!isDeepStrictEqual(left.overrides, choice.stepOverrides)) return refused();
       if (!names.has(choice.defaultModel) || Object.values(choice.stepOverrides).some((setting) => [setting?.model, setting?.fallbackModel].some((model) => model !== undefined && !names.has(agentModelName(model) ?? "")))) return refused();
+      const storedFacts = StoredPickFactsSchema.safeParse(row["agentPickFacts"]);
+      // The facts count only for a company that has saved its record (the view below is always a version 2 copy, which must not make a company that never saved one picked), for this revision and while fresh, like the validated copy; otherwise the rule has none and does not pick.
+      const facts = policy.stored === "v2" && storedFacts.success && storedFacts.data.revision === choice.revision && storedFacts.data.expiresAt > now && storedFacts.data.validatedAt <= now ? factsOfStored(storedFacts.data.facts) : undefined;
       const viewed = policyViewRow(input.companyId, policy, pinsWithoutUnofferedModels(policy.pins, names).pins);
       const service = createModelSelection({ companyId: input.companyId, store: { get: async () => viewed, put: async () => { throw new Error("read only"); }, transact: async () => { throw new Error("read only"); } },
         audit: { stage: () => [], record: async () => undefined }, approvers: { requirement: async () => { throw new Error("read only"); }, verify: async () => { throw new Error("read only"); } },
         now: input.now, capApplies: () => false, ratings: GATE_RATINGS, prices: { find: () => undefined, findCap: () => undefined }, usable: { unusable: async () => new Set<string>(), markUnusable: async () => undefined },
-        seams: { servable: async () => offered.models.map((entry) => agentModelIdentity(entry.model)), installModel: async () => agentModelIdentity(choice.defaultModel),
+        seams: { ...(facts === undefined ? {} : { pickFacts: async () => facts }), servable: async () => offered.models.map((entry) => agentModelIdentity(entry.model)), installModel: async () => agentModelIdentity(choice.defaultModel),
           canServe: async (model) => names.has(agentModelName(model) ?? ""), route: async (model) => { const name = agentModelName(model); return name === undefined || !names.has(name) ? undefined : { alias: name, api: "anthropic-messages", catalog: name, ...(offered.models.find(entry => entry.model === name)?.identity === undefined ? {} : { identity: offered.models.find(entry => entry.model === name)!.identity! }) }; } },
       });
       const chosen = await service.choose(request);

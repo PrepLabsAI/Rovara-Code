@@ -39,7 +39,7 @@ export function modelSelectionLines(state: ModelSelectionLinesInput): string[] {
   });
   return [
     ...lines,
-    state.reviewDefault === "different-company" ? "Checking steps nobody set use the strongest model of a different AI company than the step they check." : "Checking steps nobody set use this install's model.",
+    state.reviewDefault === "different-company" ? "Rovara picks the model for each step nobody set, by how risky the change is: lower cost where a model is rated for the job, the strongest checker where the change is risky." : "Checking steps nobody set use this install's model.",
     state.runLimit.enforced ? "A run limit is held, so a model with no price is not used." : "No run limit is held; a model with no price can be used and its cost shows as unknown.",
   ];
 }

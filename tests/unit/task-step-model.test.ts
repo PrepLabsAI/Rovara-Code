@@ -38,7 +38,7 @@ describe("the model a step is handed to a worker with", () => {
   it("is chosen for the stage of the step's workflow mode and kept as the choice to record, with the thinking level the worker is told", async () => {
     const w = world(step(GPT, { thinkingLevel: "high", reason: "COMPANY_DEFAULT" }));
     const outcome = await chooseStepModel(w.deps, operation({ workflowMode: "IMPLEMENT" }));
-    expect(w.choose).toHaveBeenCalledWith({ stage: "build", reference: undefined });
+    expect(w.choose).toHaveBeenCalledWith({ stage: "build", reference: undefined, pick: { tier: "standard", reasons: [], docsOnly: false } });
     expect(outcome).toEqual({
       ok: true, fresh: true,
       choice: { stage: "build", model: GPT, route: { alias: "openai/gpt-5", api: "anthropic-messages", catalog: "gpt-5" }, reason: "COMPANY_DEFAULT", thinkingLevel: "high" },
@@ -77,17 +77,17 @@ describe("the model a step is handed to a worker with", () => {
     await put(operation({ workflowMode: "PLAN", modelChoice: { ...choice(GPT), stage: "plan" } }));
     // No try since the latest plan: the denied model is still passed, and it is not the last try.
     await chooseStepModel(w.deps, operation({ workflowMode: "PLAN_CRITIQUE" }));
-    expect(w.choose).toHaveBeenLastCalledWith({ stage: "plan_check", reference: GPT, denied: [m("anthropic", "old")], lastAttempt: false });
+    expect(w.choose).toHaveBeenLastCalledWith({ stage: "plan_check", reference: GPT, denied: [m("anthropic", "old")], pick: { tier: "standard", reasons: [], docsOnly: false } });
     // A failure for another reason, a design-review round and a check that succeeded are not refused tries.
     await put(operation({ workflowMode: "PLAN_CRITIQUE", status: "FAILED", error: "the model did not answer", modelChoice: choice(m("x", "timeout")) } as never));
     await put(operation({ workflowMode: "PLAN_CRITIQUE", status: "FAILED", error: refused, designReview: {} as never, modelChoice: choice(m("x", "round")) } as never));
     for (let at = 1; at <= 4; at += 1) await put(operation({ workflowMode: "PLAN_CRITIQUE", status: "FAILED", error: refused, modelChoice: choice(m("anthropic", `m${String(at)}`)) } as never));
     await chooseStepModel(w.deps, operation({ workflowMode: "PLAN_CRITIQUE" }));
-    expect(w.choose).toHaveBeenLastCalledWith({ stage: "plan_check", reference: GPT, denied: [m("anthropic", "old"), ...[1, 2, 3, 4].map((at) => m("anthropic", `m${String(at)}`))], lastAttempt: false });
+    expect(w.choose).toHaveBeenLastCalledWith({ stage: "plan_check", reference: GPT, denied: [m("anthropic", "old"), ...[1, 2, 3, 4].map((at) => m("anthropic", `m${String(at)}`))], pick: { tier: "standard", reasons: [], docsOnly: false } });
     // The fifth refused try since the plan: the next is the last.
     await put(operation({ workflowMode: "PLAN_CRITIQUE", status: "FAILED", error: refused } as never));
     await chooseStepModel(w.deps, operation({ workflowMode: "PLAN_CRITIQUE" }));
-    expect(w.choose).toHaveBeenLastCalledWith(expect.objectContaining({ lastAttempt: true }));
+    expect(w.choose).toHaveBeenLastCalledWith(expect.objectContaining({ denied: [m("anthropic", "old"), ...[1, 2, 3, 4].map((at) => m("anthropic", `m${String(at)}`))] }));
     // The sixth: nothing is chosen, and the words are never a model failure's (so the check closes instead of trying again).
     await put(operation({ workflowMode: "PLAN_CRITIQUE", status: "FAILED", error: refused } as never));
     const calls = w.choose.mock.calls.length;
@@ -97,7 +97,7 @@ describe("the model a step is handed to a worker with", () => {
     expect(criticModelUnusable(PLAN_CHECK_NO_MODEL_LEFT)).toBe(false);
     // The review is not a plan check: it is told no tries.
     await chooseStepModel(w.deps, operation({ workflowMode: "REVIEW" }));
-    expect(w.choose).toHaveBeenLastCalledWith({ stage: "code_review", reference: undefined });
+    expect(w.choose).toHaveBeenLastCalledWith({ stage: "code_review", reference: undefined, pick: { tier: "standard", reasons: [], docsOnly: false } });
   });
 
   it("a plan check that ended refused is made again only when its model was the rule's choice and tries are left", () => {
