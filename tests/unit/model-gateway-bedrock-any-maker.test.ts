@@ -145,7 +145,9 @@ describe("a model that is not Claude is called through Converse", () => {
 describe("the agents' offered list for a company on its own Bedrock", () => {
   const byo = (models: Record<string, string>) => ({ connection: async () => ({ row: {} as never, connection: { scheme: "assume_role" as const, roleArn: ROLE, region: "us-west-2", models, allowGlobal: true } }) });
   it("names every model the company picked, Claude by its name and any other maker by its id", async () => {
-    expect(await offeredByoModels(byo({ "claude-sonnet-5-5": SONNET, [NOVA]: NOVA, "global.amazon.nova-lite-v1:0": "global.amazon.nova-lite-v1:0" }), "iss", A)).toEqual({ ok: true, models: ["claude-sonnet-5-5", NOVA, "global.amazon.nova-lite-v1:0"] });
+    const picked = { "claude-sonnet-5-5": SONNET, [NOVA]: NOVA, "global.amazon.nova-lite-v1:0": "global.amazon.nova-lite-v1:0" };
+    // byoModels is the whole connection map (metering prices every name that stands for the same id), so the offered names are a subset of it.
+    expect(await offeredByoModels(byo(picked), "iss", A)).toEqual({ ok: true, models: ["claude-sonnet-5-5", NOVA, "global.amazon.nova-lite-v1:0"], byoModels: new Map(Object.entries(picked)) });
     expect(await offeredByoModels(byo({}), "iss", A)).toBe(OFFERED_EMPTY);
   });
 });
