@@ -134,13 +134,14 @@ describe("questions, retry and resume", () => {
     expect(new Set(refused.map((event) => event.eventId)).size).toBe(3);
     expect(await mayAnswerQuestions(deps, caller("asker"), asked)).toBe(true);
     expect(await mayAnswerQuestions(deps, caller("reader"), asked)).toBe(false);
-    // The Ask's own rule: a project administrator answers a high-risk design's question (auth, money, data...), never a low-risk one's, and never as the owner.
+    // Only the people on the task answer (owner decision G1206-256): a project administrator who is not its owner or a People co-owner answers no question, a high-risk design's (auth, money, data...) included.
     const withAdmin: TaskFlowDeps = { ...deps, access: { ...deps.access, projectAdministers: async (principal) => principal.personId === "admin" } };
     const highRisk = { ...asked, workflow: { ...asked.workflow, designReview: { ...asked.workflow.designReview!, reasons: ["auth" as const] } } };
-    expect(await mayAnswerQuestions(withAdmin, caller("admin"), highRisk)).toBe(true);
+    expect(await mayAnswerQuestions(withAdmin, caller("admin"), highRisk)).toBe(false);
     expect(await mayAnswerQuestions(withAdmin, caller("admin"), asked)).toBe(false);
+    expect(await mayAnswerQuestions(withAdmin, caller("asker"), highRisk)).toBe(true);
     expect(await mayAnswerQuestions(withAdmin, caller("nobody"), highRisk)).toBe(false);
-    // The same rule at the answer route: an administrator who may not answer this (low-risk) Ask is told what a missing task tells them, and nothing changes.
+    // The same rule at the answer route: an administrator who is not on the task is told what a missing task tells them, and nothing changes.
     await expect(answerTaskOnRequest(withAdmin, caller("admin"), w.taskId, body([{ questionId: "q1", optionId: "a" }]))).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     expect((await workflowOf(w)).revision).toBe(asking.revision);
 

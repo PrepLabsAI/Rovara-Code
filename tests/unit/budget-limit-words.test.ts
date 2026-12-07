@@ -7,8 +7,8 @@ import { failedTurn } from "../../packages/worker/src/session-events.js";
 import { SPEND_UNKNOWN_STOP_REASON, spendStopReason } from "../../packages/broker/src/core/task-flow/money-stop.js";
 
 const WORDS = {
-  // The most a task may spend on this install: no card can raise it, so the words say so (no Spending limits, no Continue).
-  task: "Stopped: this task reached the most a task may spend on this install. Close it, or start a new task.",
+  // The task's own limit, as the worker and a stop no card can raise say it (no Spending limits, no Continue); a stop a card can raise is the keep_going stop.
+  task: "Stopped: this task reached its own spending limit. Close it, or start a new task.",
   project: "Stopped: this project reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   org: "Stopped: your company reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   member: "Stopped: your monthly AI spending limit was reached. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",

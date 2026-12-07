@@ -1,3 +1,4 @@
+import { withoutUnsupportedDetectedChecks } from "./detected-checks-feature.js";
 import { validateFeedbackApproval } from "../pr-feedback/fix-context.js";
 import { workspaceKeys } from "./workspace-location.js";
 import { acceptedCloseForRun, closeDeliveryReceipt, readAcceptedClose, retireCloseDelivery } from "./close-recovery-state.js";
@@ -656,6 +657,8 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   withoutUnsupportedSetupMode(spec.kind, payload, features, (entry) => log(deps, entry));
   // START: the clone phase goes only to a worker that lists the phases (an older one prepares in one pass).
   withoutUnsupportedPhase(spec.kind, payload, features, (entry) => log(deps, entry));
+  // Detected test commands go only to a worker that lists them; an older one runs the build as before.
+  withoutUnsupportedDetectedChecks(spec.kind, payload, features, (entry) => log(deps, entry));
   // TEST THE TESTS: the check goes only to a worker that lists it; an older worker runs the task without it (the result says so).
   withoutUnsupportedMutation(mutationUnsupportedBy(spec, features), payload, (entry) => log(deps, entry));
   // L4-EVH: the same for the opt-in health run's preparation, which has no eval request but the run itself.

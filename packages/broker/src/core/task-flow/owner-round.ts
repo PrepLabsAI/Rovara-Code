@@ -8,6 +8,7 @@
 //     start (`machine.start`) and the model proxy hold the money of the round itself.
 //   - access: the person the task runs for must still be allowed to have it run (`TaskAccess.checkStep`), and an archived project takes no new work.
 import {
+  AgentXError,
   WORKFLOW_BLOCK_REASONS,
   agentXError,
   errorMessageOf,
@@ -65,6 +66,26 @@ export async function loadTaskAsOwner(deps: TaskFlowDeps, caller: TaskCaller, ta
   const acting = deps.access.ownerActing === undefined ? defaultOwnerActing(caller.principal, identity) : await deps.access.ownerActing(caller.principal, identity);
   if (acting === undefined) throw taskNotFound();
   return { task, acting };
+}
+
+/** The refusal of a findings answer from a person who may read the task but is not on its People list as its owner or a co-owner (owner decision G1206-256). Fixed words; nothing is written. */
+export const FINDINGS_ACCEPT_PEOPLE_ONLY = "Only the task's owner or a co-owner on its People list can accept these findings. Nothing was accepted.";
+
+/**
+ * Who may answer a task's blocking review findings (accept a risk, a Danger dispute; owner decision G1206-256): ONLY the people on the task, its owner or a co-owner on its People list, read live (`loadTaskAsOwner`, the
+ * owner moves' one rule). A company owner or a project administrator gets nothing from that role here: they accept only when they are on the task's People list as its owner or a co-owner. A person who may read the task
+ * (the owner moves' `canAct`, as the stop and answer routes ask it) but is not on it that way is refused in fixed words (`FINDINGS_ACCEPT_PEOPLE_ONLY`); anyone who may not read it keeps "no such task".
+ */
+export async function loadTaskAsFindingsAcceptor(deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<{ task: TaskRecord; acting: OwnerActing }> {
+  try {
+    return await loadTaskAsOwner(deps, caller, taskId);
+  } catch (error) {
+    if (!(error instanceof AgentXError) || error.code !== "TASK_NOT_FOUND" || caller.scriptToken !== undefined) throw error;
+    // Whether they may see the task at all, asked as the other owner moves ask it (the stop and the answer routes: `canAct`); a person who may not keeps "no such task".
+    const task = await readTask(deps, taskId);
+    if (task === undefined || caller.principal.companyId !== deps.companyId || task.companyId !== deps.companyId || !(await deps.access.canAct(caller.principal, task))) throw error;
+    throw agentXError("FORBIDDEN", FINDINGS_ACCEPT_PEOPLE_ONLY, { reason: "not_yours", writes: "none" });
+  }
 }
 
 /**

@@ -78,6 +78,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.37": "fa27e2da8f80466833bbfe98808fa06ddb007ff05dd412c7785036db32c995e9",
   // 1.38 (MERGE-APPROVERS, G1205-242): the merge read (`GET /v1/app/tasks/{taskId}/merge`) also names the optional `approvers` ([{ name, role }]: who can approve when the merge waits for another approver). The row carries no schema or `webAppOnly`, so the digest is 1.37's. Code first: an older client ignores it.
   "1.38": "fa27e2da8f80466833bbfe98808fa06ddb007ff05dd412c7785036db32c995e9",
+  // 1.39 (REVIEW-BLOCK-FINDINGS, G1206): a task held back by a code or security review names the blocking findings in the task read's `blocked` member: optional `findings` ([{ title, role, file?, line? }], at most 5) and `moreFindings`, with the new `blocked.actions` ids `findings.accept` and `task.send_back` beside `task.close`. Additive and tolerant: an older client ignores them. The digest moves because `blocked` is part of the task read's response schema; the findings carry `risk` and the member names `acceptBy` (who can accept them).
+  "1.39": "edbcb98049bcd58d45434fe7dba42639d5027a032dd14004b95158ccb0927c49",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

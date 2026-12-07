@@ -9,7 +9,7 @@ import { planDryRunFindings, readPlanDryRunOutcome } from "../../developer/plan-
 import { isDocsOnlyTier, planQualityFindings } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import {
-  PLAN_AUTO_REVISIONS_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, droppedCheckSentence, flaggedOwnCheckIds, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes, withoutChecks,
+  PLAN_AUTO_REVISIONS_MAX, PLAN_SELF_CHECK_NOTES_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, droppedCheckSentence, flaggedOwnCheckIds, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes, withoutChecks,
   type DroppedCheckWhy, type PlanSelfCheckNote, type PlanSelfCheckSkipReason, type PlanSelfCheckState,
 } from "../../developer/plan-self-check.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -18,6 +18,7 @@ import type { StepOutcome } from "../task-flow/outcome.js";
 import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
 import { answerWithCiChecks } from "./ci.js";
 import { PLAN_UNREADABLE_ERRORS_MAX, planDocumentKindOf, readPlanAnswer } from "./answer.js";
+import { checksToKeep, earlierChecksOf, revisionState, withEarlierChecks } from "./kept-checks.js";
 import { earlierPlans } from "./context.js"; import { commentAnswersField } from "./comment-answers.js";
 import { planDocumentPrefix, putOnce, sha256Of, structuredArtifactOf } from "./store.js";
 
@@ -104,7 +105,10 @@ export async function processPlanAnswer(
   const version = workflow.artifacts.filter((entry) => entry.type === kind).length + 1;
   const used = planRevisionsUsed(task.planSelfCheck, kind, version);
   const revisionLeft = used < PLAN_AUTO_REVISIONS_MAX && deps.planSelfCheck !== false;
-  const askAgain = (prompt: string): StepOutcome => ({ kind: "plan_again", prompt, selfCheck: { artifactType: kind, version, used: used + 1 } satisfies PlanSelfCheckState });
+  // A revision asked for a plan that parsed carries that plan's readable checks: if the revision's own cannot be read they are put back (`withEarlierChecks`), never lost.
+  const askAgain = (prompt: string, lastReadable?: PlanSelfCheckState["lastReadable"]): StepOutcome => ({
+    kind: "plan_again", prompt, selfCheck: revisionState(kind, version, used, lastReadable),
+  });
   const unreadable = (errors: string[]): StepOutcome => revisionLeft
     ? askAgain(planUnreadablePrompt(errors))
     : { kind: "plan_unreadable", errors: errors.slice(0, PLAN_UNREADABLE_ERRORS_MAX), category: planUnreadableCategory(errors), ...(used > 0 ? { autoRetried: true as const } : {}) };
@@ -122,15 +126,14 @@ export async function processPlanAnswer(
     repositories: project.definition.repositories.map((repository) => ({ name: repository.name, path: repository.path })), earlier,
   });
   if (!read.ok) return unreadable(read.errors);
+  const kept = withEarlierChecks({ plan: read.plan, canonical: read.canonical, proposal: read.proposal, checksCutFrom: read.checksCutFrom }, earlierChecksOf(task.planSelfCheck, kind, version, used));
 
   // Plan self-check: fixed-code rules on the parsed plan (the same for Quick and Full). What the planner can fix sends the plan back once, unseen; the rest is kept with the plan as findings. The check
   // is advisory: a failure in it never blocks the plan.
   const selfCheckOn = deps.planSelfCheck !== false;
-  let plan = read.plan;
-  let canonical = read.canonical;
-  let proposal = read.proposal;
+  let { plan, canonical, proposal } = kept;
   let findings: PlanQualityFinding[] = [];
-  let notes: PlanSelfCheckNote[] = [];
+  let notes: PlanSelfCheckNote[] = kept.notes;
   let tried: Array<{ checkId: string; class: PlanDryRunClass }> = [];
   // Why the rules did not run, when they did not: kept in the record as "not checked". A plan whose `checks` member was not read (a task with no check policy) cannot be judged: every claim would look unproved.
   let skipped: PlanSelfCheckSkipReason | undefined = !selfCheckOn ? "disabled" : kind !== "plan" ? "not-a-coding-plan" : read.plan.checks === undefined ? "checks-not-read" : undefined;
@@ -138,23 +141,23 @@ export async function processPlanAnswer(
     try {
       // The planning worker's dry run of the proposed checks on the unchanged code (a fixed class per check, never output): its report is read against the exact text the planner saved (not the canonical
       // form) and each result is attributed to a proposed check by its command. Every Code planner is asked through the worker that does it.
-      const proposed = (read.plan.checks?.proposed ?? []).map((check) => ({ id: check.id, command: check.command }));
+      const proposed = (plan.checks?.proposed ?? []).map((check) => ({ id: check.id, command: check.command }));
       const outcome = readPlanDryRunOutcome({
         events: proposed.length === 0 ? [] : await operationEvents(deps, input.operation), planText: answer.content, proposed, workerFeatures: [PLAN_DRY_RUN_FEATURE],
       });
-      findings = [...planQualityFindings(read.plan, { kind: "plan", needs: { docsOnly: isDocsOnlyTier(workflow) } }), ...planDryRunFindings({ outcome, expectOnBase: read.plan.checks?.expectOnBase })];
-      notes = selfCheckNotes(outcome);
+      findings = [...planQualityFindings(plan, { kind: "plan", needs: { docsOnly: isDocsOnlyTier(workflow) } }), ...planDryRunFindings({ outcome, expectOnBase: plan.checks?.expectOnBase })];
+      notes = [...kept.notes, ...selfCheckNotes(outcome)];
       tried = outcome.status === "TRIED" ? outcome.results.map((result) => ({ checkId: result.checkId, class: result.class })) : [];
     } catch (error) {
       findings = [];
-      notes = [];
+      notes = kept.notes;
       tried = [];
       skipped = "rules-failed";
       log(deps, { event: "plan_self_check.failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
     }
     // Every Code planner is asked for the plan-quality members (the prompt carries the guidance), so every revisable finding counts.
     const revisable = autoRevisableFindings(findings, true);
-    if (revisable.length > 0 && revisionLeft) return askAgain(planRevisionPrompt(revisable));
+    if (revisable.length > 0 && revisionLeft) return askAgain(planRevisionPrompt(revisable), checksToKeep(plan));
     // The one revision is spent (or there is nothing to revise): a check Rovara wrote and then flagged is Rovara's mistake, never the person's to judge. It is dropped here, before the person is asked, and said so in plain words.
     ({ plan, canonical, proposal, findings, notes, tried } = afterDrops({ plan, canonical, proposal, findings, notes, tried }, { docsOnly: isDocsOnlyTier(workflow) }));
   }
@@ -165,7 +168,7 @@ export async function processPlanAnswer(
   try {
     const record = PlanSelfCheckRecordSchema.parse({
       schemaVersion: 1, status: skipped === undefined ? "checked" : "not-checked", ...(skipped === undefined ? {} : { reason: skipped }), artifactId: answer.artifact.id, artifactSha256: sha256Of(canonical),
-      checkedAt: iso(deps), findings, notes, autoRevisions: used, ...(tried.length === 0 ? {} : { tried }),
+      checkedAt: iso(deps), findings, notes: notes.slice(0, PLAN_SELF_CHECK_NOTES_MAX), autoRevisions: used, ...(tried.length === 0 ? {} : { tried }),
     });
     await putOnce(blobs, planSelfCheckKey(prefix), JSON.stringify(record), "application/json");
   } catch (error) {

@@ -9,7 +9,7 @@
 // line runs behind a guard that compares the checkout's own lockfiles and manifests (paths and git content ids, `git ls-files -s`) with those the last good read recorded, and runs nothing, failing visibly with its reason, when
 // they differ. A last good read that recorded no such list installs nothing. Otherwise nothing is installed and the row says why. Every outcome is kept as a `DetectedInstallRow` that the pull request's "Test setup" line prints: what was installed, or why nothing was.
 import { parseCommandLine, type ProjectCommand, type RegistryView, type DocumentStore, type OrgId } from "@agentx/contracts";
-import { codeHostForRecord } from "../../plugins/routing.js";
+import { handleOfRepository, type HostedRepository } from "./repository-handle.js";
 import { createHash } from "node:crypto";
 import { INSTALL_DECIDING_NAMES, hostFailureOf, installFileVersionsAt, lastGoodScanOf, sameInstallFiles, scanRepositoryOf, type InstallFileVersion, type ScanDeps, type ScanRepositoryHandle } from "./scan.js";
 import { ENVIRONMENT_STEP_SECONDS, environmentRepositoriesOf } from "./store.js";
@@ -56,7 +56,6 @@ export interface DetectedInstallDeps {
 }
 
 type Definition = { repositories: readonly unknown[] };
-type HostedRepository = { name: string; url: string; defaultBranch?: string; host?: { kind: string } };
 
 /** The setup steps detected for one repository's install lines, with the package manager enabled first when a line needs it. Lines that do not read as commands are left out. */
 export function stepsOfInstallLines(lines: readonly string[], cwd: string): ProjectCommand[] {
@@ -234,15 +233,6 @@ async function installFromLastGood(deps: ScanDeps, handle: ScanRepositoryHandle,
 function rowOf(repo: string, lines: readonly string[], why: string | undefined, scan: ScanRepo | undefined): DetectedInstallRow {
   const reason = why ?? (lines.length === 0 ? (scan === undefined ? DETECTED_INSTALL_WORDS.noHost : DETECTED_INSTALL_WORDS.nothingToInstall) : undefined);
   return { repo, installed: [...lines], ...(reason === undefined ? {} : { why: reason }) };
-}
-
-/** The code host's handle on a repository of the project, as the scan reads it. */
-function handleOfRepository(deps: Pick<DetectedInstallDeps, "codeHosts" | "companyId">, repository: HostedRepository): ScanRepositoryHandle | undefined {
-  if (deps.codeHosts === undefined) return undefined;
-  return {
-    name: repository.name, defaultBranch: repository.defaultBranch ?? "main", repository: { url: repository.url }, scope: { orgId: deps.companyId },
-    host: codeHostForRecord(deps.codeHosts, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }),
-  };
 }
 
 /** The most a task's start waits for the repositories' reads: the start answers a person, and a read that is not in by then is only a missed head start. */

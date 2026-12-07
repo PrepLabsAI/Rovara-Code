@@ -44,7 +44,7 @@ describe("a stop's figures", () => {
   });
 
   it("are in the words of the task's own limits, and the other limits' words are what they were", () => {
-    expect(stopWords({ limit: "task", ...figures })).toBe("Stopped: this task reached the most a task may spend on this install (about $4.98 spent of $5.00). Close it, or start a new task.");
+    expect(stopWords({ limit: "task", ...figures })).toBe("Stopped: this task reached its own spending limit (about $4.98 spent of $5.00). Close it, or start a new task.");
     expect(stopWords({ limit: "keep_going", ...figures })).toBe("Stopped: this task reached its spending limit (about $4.98 spent of $5.00). Open the decision \"Keep going?\" to add more, or close the task.");
     expect(stopWords({ limit: "task" })).toBe(budgetExhaustedWords("task"));
     expect(stopWords({ limit: "company_day", ...figures })).toBe(budgetExhaustedWords("company_day"));

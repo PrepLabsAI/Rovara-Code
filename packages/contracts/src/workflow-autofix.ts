@@ -1,4 +1,4 @@
-import { NOT_FIXED_LEAD } from "./review-output.js";
+import { NOT_FIXED_LEAD } from "./finding-restatement.js";
 import { SECOND_REVIEW_BLOCK_REASON } from "./second-review.js";
 import { E2E_PROJECT_CHECK_ID } from "./e2e.js";
 import {

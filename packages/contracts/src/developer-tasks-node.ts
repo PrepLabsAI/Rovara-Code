@@ -160,8 +160,9 @@ export type BudgetLimitKind = typeof BUDGET_LIMIT_KINDS[number];
 /** The project's per-task limit, in one sentence for the start's refusal and the run's stop alike (the words the start's refusal has always had). */
 export const PROJECT_TASK_CAP_WORDS = "This task has reached its project's per-task spending limit. A project admin, or a company owner or admin, can raise it in the project's settings.";
 const BUDGET_LIMIT_WORDS: Readonly<Record<BudgetLimitKind, string>> = {
-  // The most a task may spend on this install (the install's safety net): no card can raise it, so the words say so.
-  task: "Stopped: this task reached the most a task may spend on this install. Close it, or start a new task.",
+  // The task's own limit (the gateway's task row: the task's limit, bounded by the company's per-task hard cap and the install's safety net). The worker says these words when that row refuses; where a card can still raise the
+  // limit, the broker blocks the step with the "Keep going?" stop instead, so these words stand only where nothing can raise it (no Spending limits, no Continue).
+  task: "Stopped: this task reached its own spending limit. Close it, or start a new task.",
   project: "Stopped: this project reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   org: "Stopped: your company reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   member: "Stopped: your monthly AI spending limit was reached. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
