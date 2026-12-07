@@ -1,6 +1,6 @@
-// Slack tasks exist only where task threads can be read (SHARED_TASKS, named environments). The legacy deployment
-// wires the broker too (for stop), and before this every top-level mention there took the task path and was refused
-// with the task-threads-off notice; its mentions are the chat agent's, as they were before Slack tasks.
+// Slack tasks exist only where task threads can be read (SHARED_TASKS). Every deployment sets it now (the legacy one too, for the Slack Lambda and the channel API); a process without it
+// (an older deployment, a test) wires the broker for stop only, and a top-level mention there takes the chat agent's path, as it did before Slack tasks, instead of being refused
+// with the task-threads-off notice.
 // vitest: fresh-modules (after other files in a shared worker it found the legacy chat's startWorkflow still wired; the state that carries over is not found yet.)
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awsSlackRouterDependencies, type SlackRouterTransport } from "../../packages/broker/src/aws/slack-ingress.js";
@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 describe("Slack tasks, by deployment", () => {
-  it("are off in the legacy deployment (no SHARED_TASKS): a mention goes to the chat agent; stop still works", () => {
+  it("are off where SHARED_TASKS is not set: a mention goes to the chat agent; stop still works", () => {
     const dependencies = awsSlackRouterDependencies(transport) as unknown as Record<string, unknown>;
     for (const name of TASK_HANDLERS) expect(dependencies[name], name).toBeUndefined();
     expect(dependencies.sharedTask).toBeUndefined();

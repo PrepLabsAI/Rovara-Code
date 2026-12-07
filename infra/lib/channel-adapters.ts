@@ -33,7 +33,7 @@ export interface ChannelAdaptersProps {
    * every deployment, the legacy one included, since it now has sign-in for linking.
    */
   registry: boolean;
-  /** Whether Slack-started tasks share their threads (named environments), as Slack's ingress is told. */
+  /** Whether Slack-started tasks share their threads (every deployment, the legacy one included), as Slack's ingress is told. */
   sharedTasks: boolean;
   /** Phase 7c3b: the turn records the Details view reads, field-limited, as Slack's interactivity does. */
   turnRecords: { table: dynamodb.Table; detailsAttributes: readonly string[] };
