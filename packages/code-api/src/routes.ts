@@ -511,6 +511,10 @@ export const ROUTES: readonly Route[] = [
   // so it rides along unversioned like the rows around it (the answer's shape is `MaxAutonomyViewSchema` in the engine's contracts, read tolerantly): no schema, no version bump.
   { method: "GET", path: "/v1/app/org/agent-guardrails", requires: "full" },
   { method: "PUT", path: "/v1/app/org/agent-guardrails", requires: "full" },
+  // The company's "Recognise people by their work email" switch (core-host/identity-linking-setting-routes.ts, identity linking design 1207 C2): full access only, then only a live company owner or admin reads or changes it. Carries
+  // only `requires`, so it rides along unversioned: no schema, no version bump (the shapes are `IdentityLinkingSettingViewSchema` and `IdentityLinkingSettingSaveRequestSchema`, read and written strictly by the route).
+  { method: "GET", path: "/v1/app/org/identity-linking", requires: "full" },
+  { method: "PUT", path: "/v1/app/org/identity-linking", requires: "full" },
   // PRIVATE-PACKAGES P1b: the company's package tokens (core-host/package-registries-routes.ts): full access only; any live member reads the status line, only a live owner or admin sets, replaces or deletes. No row answers a value.
   { method: "GET", path: "/v1/app/company/package-registries", requires: "full" },
   { method: "PUT", path: "/v1/app/company/package-registries", requires: "full" },
