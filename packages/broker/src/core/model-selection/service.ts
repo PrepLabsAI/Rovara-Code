@@ -149,6 +149,9 @@ const same = (a: ModelIdentifier, b: ModelIdentifier): boolean => canonicalModel
 const label = (model: ModelIdentifier): string => `${model.provider}/${model.modelId}`;
 const groupOf = (stage: StageId): readonly StageId[] => STAGE_EDIT_GROUPS.find((group) => (group as readonly StageId[]).includes(stage)) as readonly StageId[];
 
+/** What the page's view says for a refusal: the two refusals of a person's change for one task (never in a view of the company's own steps) read as "not verified". */
+const viewCodeOf = (code: Extract<StepChoice, { ok: false }>["code"]): StageModelRefusalCode | "NO_MODEL" => (code === "maker_not_allowed" || code === "model_not_offered" ? "MODEL_NOT_VERIFIED" : code);
+
 const WORDS: Record<StageModelRefusalCode | "NO_MODEL", string> = {
   MODEL_NOT_VERIFIED: "The model set for this step cannot be called on this computer now: its provider has no sign-in here, or it has no price while a run limit is held.",
   MODEL_STALE: "The model set for this step could not be checked just now.",
@@ -252,20 +255,24 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     return routed(candidate.model, { thinkingLevel: null, reason: "INSTALL_MODEL", sameModelAsChecked: referenceModel !== undefined && same(candidate.model, referenceModel) });
   }
 
+  /** Why a person's change for one task cannot run: a maker the company does not allow (as a Save of that pin is refused), or a model its sources do not offer. Undefined: it can. */
+  async function refuseTaskChange(ctx: Context, change: TaskModelChange): Promise<StepChoice | undefined> {
+    if (ctx.policy.rules.makersAllowed !== "all" && !ctx.policy.rules.makersAllowed.includes(modelCompany(change.model))) return { ok: false, code: "maker_not_allowed", words: TASK_CHANGE_MAKER_NOT_ALLOWED };
+    if (await deps.seams.canServe(change.model).catch(() => false)) return undefined;
+    // The list could not be read: it may well be offered, so the step says it could not be checked (never "not offered").
+    if ((await whyNotCallable(deps.seams)) === "list_unreadable") return { ok: false, code: "MODEL_STALE", words: wordsFor("MODEL_STALE") };
+    return { ok: false, code: "model_not_offered", words: TASK_CHANGE_NOT_OFFERED };
+  }
+
   async function choose(ctx: Context, stage: StageId, reference?: ModelIdentifier, depth = 0, tries: Tries = {}): Promise<StepChoice> {
     const denied = tries.denied ?? [];
     const setting = settingOf(ctx.policy, stage);
     const checking = CHECKING.has(stage);
     // A person's change for this task names the model of one job: it stands where a company pin would (a company lock still beats it).
     const change = taskChangeFor(tries.change, stage, setting);
-    // A person's change for one task never goes past the company's rules: a model from an AI company the company does not allow is refused with the reason (as a Save of that pin is), never run and never quietly swapped.
-    if (change !== undefined && ctx.policy.rules.makersAllowed !== "all" && !ctx.policy.rules.makersAllowed.includes(modelCompany(change.model))) return { ok: false, code: "maker_not_allowed", words: TASK_CHANGE_MAKER_NOT_ALLOWED };
-    // Nor does it name a model the company's sources do not offer (a model nobody can call is said so in plain words, never swapped for another).
-    if (change !== undefined && !(await deps.seams.canServe(change.model).catch(() => false))) {
-      // The list could not be read: it may well be offered, so the step says it could not be checked (never "not offered").
-      if ((await whyNotCallable(deps.seams)) === "list_unreadable") return { ok: false, code: "MODEL_STALE", words: wordsFor("MODEL_STALE") };
-      return { ok: false, code: "model_not_offered", words: TASK_CHANGE_NOT_OFFERED };
-    }
+    // A person's change for one task never goes past the company's rules, and never names a model nobody can call: it is refused with the reason, never run and never quietly swapped.
+    const refused = change === undefined ? undefined : await refuseTaskChange(ctx, change);
+    if (refused !== undefined) return refused;
     const effective = change === undefined ? setting : { ...setting, model: change.model, thinkingLevel: null, locked: false };
     // Nothing set for this step and the install has no model at all (no key): there is no model to choose.
     if (ctx.install === undefined && effective?.model === undefined) return noModel("NO_MODEL");
@@ -322,7 +329,7 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
             model: outcome.step.model, displayName: modelDisplayName(outcome.step.model.modelId), thinkingLevel: outcome.step.thinkingLevel, reason: kept && outcome.step.reason === "COMPANY_DEFAULT" ? "BUILTIN_DEFAULT" : outcome.step.reason, sameModelAsChecked: outcome.step.sameModelAsChecked,
             ...(outcome.step.fallback === undefined ? {} : { fallback: outcome.step.fallback }), ...(outcome.step.pick === undefined ? {} : { pick: outcome.step.pick }), ...(price === undefined ? {} : { priceUsdPerMillion: price }),
           } }
-          : { refusal: { code: outcome.code === "maker_not_allowed" || outcome.code === "model_not_offered" ? "MODEL_NOT_VERIFIED" : outcome.code, words: outcome.words } }),
+          : { refusal: { code: viewCodeOf(outcome.code), words: outcome.words } }),
       });
     }
     const unpricedNow = new Set(ctx.candidates.filter((entry) => !pricedInDollars(entry.model)).map((entry) => poolKey(entry.model)));
