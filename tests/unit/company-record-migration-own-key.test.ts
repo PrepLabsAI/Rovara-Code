@@ -1,9 +1,9 @@
 // The migration of the company record (design 2.4) must not change what ANY company's next task runs on. This holds a realistic own-key company on OpenAI through the hosted wiring (`createAgentModelChoice`: the
 // gateway's offered list, the install default as the company can run it, the stored row read through the list): a saved build model, a saved plan-check model, a saved security-review model, and jobs on the install
-// default. Each of the seven jobs is chosen BEFORE the first write of version 2 and AFTER it, and must resolve to the identical model, thinking level and backup. The rules start on `rovaraAi: "never"`; a second Save
+// default. Each of the seven jobs is chosen BEFORE the first write of version 2 and AFTER it, and must resolve to the identical model, thinking level and backup (except a check nobody pinned, which the pick rule now picks). The rules start on `rovaraAi: "never"`; a second Save
 // of the record as it is writes nothing (idempotent); two first writes made at once make one record, never two.
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MODEL_RULES, STAGE_IDS, agentModelIdentity, orgSettingsKey, type AuditEvent, type AuditSink, type ModelRules, type OrgId, type Principal, type StageId } from "@agentx/contracts";
+import { DEFAULT_MODEL_RULES, STAGE_IDS, STAGE_REFERENCE, agentModelIdentity, orgSettingsKey, type AuditEvent, type AuditSink, type ModelRules, type OrgId, type Principal, type StageId } from "@agentx/contracts";
 import { createAgentModelChoice, gatewayModelSelectionSeams, onOwnKeyOf } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { migrateRecord } from "../../packages/broker/src/core/model-selection/migration.js";
 import { readModelSelectionPolicy } from "../../packages/broker/src/core/model-selection/policy-store.js";
@@ -24,6 +24,17 @@ const offeredOnOwnKey = (names: readonly string[]) => ({
   version: 1, models: names.map((model, at) => ({ model, price: { inputUsdPerMillion: 1 + at, outputUsdPerMillion: 5 + at } })),
   reviewerAccess: { companyId: ORG, companyLimitUsd: 10, models: names.map((model) => ({ model, provider: "openai", ownKey: true })) },
 });
+
+/**
+ * The next task runs every job on exactly what it ran on before, with ONE exception that the pick rule (model system slice 4) makes on purpose: a check nobody pinned (it followed the model it checks) is now picked by Rovara
+ * (a model rated for the check, other than the builder's), so it may differ. Every other job, and every job with a pin, is identical.
+ */
+const expectSameJobs = (after: Record<string, unknown>, before: Record<string, unknown>, pins: Record<string, unknown>): void => {
+  for (const stage of STAGE_IDS) {
+    if (pins[stage] === undefined && stage in STAGE_REFERENCE) expect("refused" in (after[stage] as object), stage).toBe(false);
+    else expect(after[stage], stage).toEqual(before[stage]);
+  }
+};
 
 interface Company { build: string; planCheck: string; securityReview: string; installDefault: string; offered: string[] }
 
@@ -103,7 +114,7 @@ describe.each(COMPANIES)("an own-key company on OpenAI with %s", (_name, company
     expect(record.pins.pull_request).toMatchObject({ model: agentModelIdentity(company.installDefault), by: "migration", keptFromBefore: true });
 
     // The point: the next task runs every job on exactly what it ran on before.
-    expect(await w.jobs()).toEqual(before);
+    expectSameJobs(await w.jobs(), before, record.pins);
     // And the audit event holds the record before and after, and says it was the migration.
     const event = w.events.filter((entry) => entry.action === "model.policy.changed");
     expect(event).toHaveLength(1);
@@ -120,7 +131,7 @@ describe.each(COMPANIES)("an own-key company on OpenAI with %s", (_name, company
     expect(await w.save(5)).toMatchObject({ ok: true, revision: 5, changes: [] });
     expect(await w.store.get(ROW)).toEqual(row);
     expect(w.events).toHaveLength(events);
-    expect(await w.jobs()).toEqual(before);
+    expectSameJobs(await w.jobs(), before, (await readModelSelectionPolicy(w.store, ORG)).pins);
     // The pure step too: a record already at version 2 comes back as it is, whatever the facts say.
     const policy = await readModelSelectionPolicy(w.store, ORG);
     expect(migrateRecord(policy, { installDefault: { build: agentModelIdentity("gpt-5") }, onOwnKey: false }, "2026-12-07T00:00:00.000Z")).toEqual({ rules: policy.rules, pins: policy.pins, kept: [] });
@@ -160,7 +171,7 @@ describe("the old engine-model row of an own-key company", () => {
     // Where the company set a step itself, that step kept its own pin (it always won over the engine model); the engine model is a pin only where none was set.
     expect(record.pins.build).toMatchObject({ model: agentModelIdentity("gpt-5") });
     expect(record.pins.understand).toMatchObject({ model: agentModelIdentity("gpt-6.2-sol"), via: "engine-model", by: SAVED_BY });
-    expect(await w.jobs()).toEqual(before);
+    expectSameJobs(await w.jobs(), before, record.pins);
     const stages: StageId[] = [...STAGE_IDS];
     expect(stages).toHaveLength(7);
   });
