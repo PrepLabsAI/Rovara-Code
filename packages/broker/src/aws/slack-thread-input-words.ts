@@ -17,7 +17,7 @@ export const THREAD_INPUT_WORDS: Readonly<Record<ThreadInputNotice, string>> = {
 };
 
 /**
- * SLACK-UX-1207: what a repeated Quick, Full, Start or Answer word hears once the choice is taken (told once per thread and task, privately). The path is the one the task runs on, the link its page in the app; each only where known.
+ * SLACK-UX-1207: what a repeated Quick, Full, Start or Answer word hears once the choice is taken (told once an hour per thread and task, privately). The path is the one the task runs on, the link its page in the app; each only where known.
  * The link is a plain https address: anything else is left out, so a reply of the broker can never put markup or another kind of address into the notice.
  */
 export function alreadyStartedWords(started: { path?: unknown; link?: unknown } | undefined): string {

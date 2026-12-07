@@ -65,8 +65,11 @@ export { SlackWorkflowStartError, slackWorkflowStartRequestId, startWorkflowThro
 
 const SIGNATURE_WINDOW_SECONDS = 300;
 const EVENT_RETENTION_SECONDS = 14 * 24 * 60 * 60;
-/** How long the one "Already started" notice of a thread and task is remembered, so the words said again after it get nothing more. */
-const STARTED_NOTICE_RETENTION_SECONDS = 7 * 24 * 60 * 60;
+/**
+ * How long the one "Already started" notice of a thread and task is remembered, so the words said again after it get nothing more. An hour, like the thread's other notices: the claim is made before the notice is
+ * posted, so a post that fails (a Slack outage) silences the notice for this long only, and the words said again later are told again.
+ */
+const STARTED_NOTICE_RETENTION_SECONDS = 60 * 60;
 const SECRET_CACHE_MILLISECONDS = 5 * 60 * 1_000;
 
 export interface SlackSecrets {
@@ -173,7 +176,7 @@ export interface SlackIngressDependencies extends SlackCompanyDependencies {
     lookup: (thread: SlackThread) => Promise<{ mode: "view" | "continue"; closed: boolean; taskId?: string; workflowThread?: true } | undefined>;
     claimNotice: (threadSubject: string, nowSeconds: number, kind: "view" | "closed") => Promise<boolean>;
     /**
-     * SLACK-UX-1207: true for at most one caller per thread and task, for as long as the claim is kept (a week): the one "Already started" notice a repeated Quick, Full, Start or Answer word gets. Absent: that word is told
+     * SLACK-UX-1207: true for at most one caller per thread and task, for as long as the claim is kept (an hour): the one "Already started" notice a repeated Quick, Full, Start or Answer word gets. Absent: that word is told
      * nothing (never more than once, so never without a claim); a claim that cannot be made throws.
      */
     claimStartedNotice?: (threadSubject: string, taskId: string, nowSeconds: number) => Promise<boolean>;
@@ -872,7 +875,7 @@ async function workflowThreadReply(
       return respond(200, { ok: true });
     }
     // Slack also delivers an @AgentX stop as a plain message; its app_mention copy is the one that stops.
-    if (mention.kind === "message" && mention.botUserId !== undefined && mention.text.includes(`<@${mention.botUserId}>`)) {
+    if (isPlainMentionCopy(mention)) {
       return ignore(log, "stop_mention_copy", { eventId });
     }
   }
@@ -882,7 +885,7 @@ async function workflowThreadReply(
   // task; small talk gets the fixed reply, with no model call, and is never saved as a task note.
   const smallTalk = smallTalkOf(replyText, { acknowledgements: true });
   // Slack also delivers an @AgentX reply as a plain message; its app_mention copy is the one handled.
-  if (smallTalk !== undefined && mention.kind === "message" && mention.botUserId !== undefined && mention.text.includes(`<@${mention.botUserId}>`)) {
+  if (smallTalk !== undefined && isPlainMentionCopy(mention)) {
     return ignore(log, "small_talk_mention_copy", { eventId });
   }
   if (dependencies.recordThreadNote === undefined) {
@@ -893,19 +896,18 @@ async function workflowThreadReply(
   // SLACK-UX-1207: `start`, `quick`, `full` or `answer` in a task's own thread is a word of a card whose choice is already taken. It is never input for the task and starts nothing: the person it runs for is told once.
   const choiceWord = parseWorkflowChoiceReply(replyText) !== undefined;
   // Slack also delivers an @AgentX reply as a plain message; its app_mention copy is the one handled.
-  if (choiceWord && mention.kind === "message" && mention.botUserId !== undefined && mention.text.includes(`<@${mention.botUserId}>`)) return ignore(log, "choice_word_mention_copy", { eventId });
+  if (choiceWord && isPlainMentionCopy(mention)) return ignore(log, "choice_word_mention_copy", { eventId });
   let outcome: ThreadNoteOutcome;
   let answer: ThreadNoteAnswer;
   try {
-    answer = await dependencies.recordThreadNote({ taskId, thread, userId: mention.userId, messageTs: mention.messageTs, eventId, text: replyText,
-      ...(smallTalk === undefined ? {} : { smallTalk: true as const }), ...(mention.kind === "mention" ? { mention: true as const } : {}), ...(choiceWord ? { choiceWord: true as const } : {}) });
+    answer = await dependencies.recordThreadNote(threadNoteInput(mention, taskId, replyText, smallTalk !== undefined, choiceWord));
     outcome = answer.outcome;
   } catch (error) {
     await releaseQuietly(dependencies, log, eventId, "thread_note.release_failed");
     log("thread_note.failed", { eventId, errorName: errorName(error) });
     return respond(500, { error: "reply could not be saved" });
   }
-  if (choiceWord && answer.core === true && answer.notice === "already_started") return choiceWordAfterStart(dependencies, log, mention, taskId, answer);
+  if (choiceWordAlreadyStarted(choiceWord, answer)) return choiceWordAfterStart(dependencies, log, mention, taskId, answer);
   if (outcome === "small_talk" && smallTalk !== undefined) {
     log("thread_note.small_talk", { eventId, taskId, kind: smallTalk });
     // A mention is answered in the thread; a plain reply only privately, so the thread is not filled with acknowledgements.
@@ -931,8 +933,25 @@ async function workflowThreadReply(
   return respond(200, { ok: true });
 }
 
+/** Slack also delivers an @AgentX reply as a plain message: this is that plain copy (its app_mention copy is the one handled). */
+function isPlainMentionCopy(mention: SlackMention): boolean {
+  return mention.kind === "message" && mention.botUserId !== undefined && mention.text.includes(`<@${mention.botUserId}>`);
+}
+
+/** SLACK-UX-1207: the reply was a card word and the broker said the core task already started (an answer it gives only to the person the task runs for). */
+function choiceWordAlreadyStarted(choiceWord: boolean, answer: ThreadNoteAnswer): boolean {
+  return choiceWord && answer.core === true && answer.notice === "already_started";
+}
+
+/** What a task-thread reply tells the broker: its ids and text, and only the flags that are set (small talk, an @mention, a card word). */
+function threadNoteInput(mention: SlackMention, taskId: string, text: string, smallTalk: boolean, choiceWord: boolean): Parameters<NonNullable<SlackRouterDependencies["recordThreadNote"]>>[0] {
+  const { thread, eventId, userId, messageTs } = mention;
+  return { taskId, thread, userId, messageTs, eventId, text,
+    ...(smallTalk ? { smallTalk: true as const } : {}), ...(mention.kind === "mention" ? { mention: true as const } : {}), ...(choiceWord ? { choiceWord: true as const } : {}) };
+}
+
 /**
- * SLACK-UX-1207: a word of the Quick or Full card said again in a task's thread. The broker said the task already started (and for whom: only the person it runs for hears it). One private notice per thread and task: the
+ * SLACK-UX-1207: a word of the Quick or Full card said again in a task's thread. The broker said the task already started (and for whom: only the person it runs for hears it). One private notice per thread and task an hour: the
  * claim is made before anything is posted, so a second word, a Slack retry or the mention's other copy says nothing more. A claim that cannot be made says nothing, and the event is not retried. Logs carry ids and a flag only.
  */
 async function choiceWordAfterStart(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, taskId: string, answer: ThreadNoteAnswer): Promise<HttpResponse> {
