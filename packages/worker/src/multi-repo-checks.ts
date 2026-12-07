@@ -13,7 +13,7 @@ import { createDependencyMirror, DEPENDENCY_REFUSAL, excludeMirrored, finishMirr
 import { coverageSpecsOf } from "./verification/cobertura-lcov-coverage.js";
 import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import { currentWorkspaceSafety } from "./workspace-safety.js";
-import { openDirectory, removeTreeIn, type HeldDirectory, type RemovalBudget } from "./candidate-fs.js";
+import { cleanupBudget, openDirectory, removeTreeIn, type HeldDirectory } from "./candidate-fs.js";
 import { CheckNotRunError, type CheckPlan, type CheckRunners } from "./verification/checks.js";
 import { gitOriginalCode, isUnconfirmedStop, type OriginalCodeRepository } from "./verification/original-code.js";
 import { readContainedReport } from "./verification/report-file.js";
@@ -93,11 +93,8 @@ export function withMultiRepoChecks(input: MultiRepoChecks, base: CheckRunners, 
           if (canonical !== source || source === workspace.path || ids.has(repository.repositoryId) || sources.some((other) => other === source || source.startsWith(`${other}${sep}`) || other.startsWith(`${source}${sep}`))) throw new Error("multi-repository paths must be distinct contained repositories");
           ids.add(repository.repositoryId); sources.push(source);
         }
-        try { await sweepRoots(workspace, checkTime); } catch (error) {
-          if (error instanceof Error && (error.message === "aborted" || error.message === "multi-repository leftover sweep limit exceeded")) throw error;
-          // eslint-disable-next-line preserve-caught-error -- Neither the refusal nor its cause may disclose customer paths.
-          throw new Error("multi-repository leftover sweep is unavailable");
-        }
+        // Best effort: a leftover the sweep cannot clear (too big, too deep, unreadable) is skipped, never a reason to refuse the round. Only a stop or the budget running out ends it.
+        try { await sweepRoots(workspace, checkTime, remainingMs); } catch (error) { if (error instanceof Error && error.message === "aborted") throw error; }
         await pruneReports(workspace, checkTime);
         root = await mkdtemp(join(workspace.path, ".agentx-check-"));
         activeRoots.add(root);
@@ -207,7 +204,8 @@ export function withMultiRepoChecks(input: MultiRepoChecks, base: CheckRunners, 
                 if (result.exitCode !== 0 || result.timedOut) throw new Error("multi-repository setup failed");
               }
               checkTime();
-              await wiring.link();
+              // A link that cannot be put in place is a wiring failure like a setup command's: it falls back per repository.
+              try { await wiring.link(); } catch (error) { failed(); throw error; }
               // Checkout and setup can give old reports fresh mtimes. Only a check may produce a forwarded report.
               await discardReports(plan, root!, coveragePaths);
             },
@@ -245,14 +243,6 @@ export function withMultiRepoChecks(input: MultiRepoChecks, base: CheckRunners, 
   };
 }
 
-/**
- * What removing a round's check root may spend: sized for a mirror of installed dependencies (the mirror's own cap is 200,000 entries, the candidate tree 50,000 files), with a
- * depth that holds one descriptor per level and a time that cannot stall the next round. What it leaves is a crash leftover for the next round's sweep.
- */
-const CLEANUP_ENTRIES = 500_000;
-const CLEANUP_DEPTH = 256;
-const CLEANUP_MS = 60_000;
-const cleanupBudget = (): RemovalBudget => ({ depth: CLEANUP_DEPTH, entries: CLEANUP_ENTRIES, deadline: Date.now() + CLEANUP_MS });
 /** A cleanup that failed never changes the round's result or error: the root stays for the next sweep, and the operator gets the error code only (never a path). */
 function logCleanupFailure(error: unknown): void {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -457,36 +447,22 @@ async function pruneReports(workspace: HeldDirectory, checkTime: () => void): Pr
   finally { await parent?.close().catch(() => undefined); await state?.close().catch(() => undefined); }
 }
 
-/** Bounded recovery of crash leftovers; held directories prevent a link swap from redirecting deletion. */
-async function sweepRoots(workspace: HeldDirectory, checkTime: () => void): Promise<void> {
-  let entries = 0;
+/**
+ * Best-effort recovery of crash leftovers, through held directories (a link swap cannot redirect a deletion). Each leftover is removed with the same budget as a round's own
+ * cleanup (500,000 entries, depth 256) and at most half of what the round has left, shared by all of them; one it cannot finish (too big, too deep, unreadable, out of time) stays for a
+ * later round, since a new check root's name (mkdtemp) never collides with it. It throws only "aborted"; it never decides the round.
+ */
+async function sweepRoots(workspace: HeldDirectory, checkTime: () => void, remainingMs: () => number): Promise<void> {
+  const budget = cleanupBudget(Math.max(0, remainingMs() / 2));
   let roots = 0;
-  const count = () => { checkTime(); if (++entries > 8_192) throw new Error("multi-repository leftover sweep limit exceeded"); };
-  const empty = async (directory: HeldDirectory, depth: number): Promise<void> => {
-    if (depth > 64) throw new Error("multi-repository leftover sweep limit exceeded");
-    const stream = await opendir(directory.descriptorPath ?? directory.path);
-    for await (const entry of stream) {
-      count();
-      if (entry.isDirectory()) {
-        const child = await directory.subdirectory(entry.name, false);
-        if (child === undefined) continue;
-        try { await empty(child, depth + 1); } finally { await child.close(); }
-        await rmdir(directory.entry(entry.name));
-      } else await unlink(directory.entry(entry.name));
-    }
-  };
   const stream = await opendir(workspace.descriptorPath ?? workspace.path);
   for await (const entry of stream) {
-    count();
+    checkTime();
     if (!entry.name.startsWith(".agentx-check-") || activeRoots.has(join(workspace.path, entry.name))) continue;
-    if (++roots > 64) throw new Error("multi-repository leftover sweep limit exceeded");
-    if (entry.isDirectory()) {
-      const child = await workspace.subdirectory(entry.name, false);
-      if (child === undefined) continue;
-      try { await empty(child, 0); } finally { await child.close(); }
-      await rmdir(workspace.entry(entry.name));
-    } else await unlink(workspace.entry(entry.name));
+    if (++roots > 64) break;
+    await removeTreeIn(workspace, entry.name, budget).catch(() => undefined);
   }
+  checkTime();
 }
 
 /** Bound the worker injection at runtime too: callers in JavaScript need the same fixed refusals. */

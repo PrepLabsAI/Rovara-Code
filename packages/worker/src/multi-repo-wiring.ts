@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { lstat, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { specLine, type ProjectCommand } from "@agentx/contracts";
-import { openDirectory, readFileIn, removeTreeIn } from "./candidate-fs.js";
+import { cleanupBudget, openDirectory, readFileIn, removeTreeIn } from "./candidate-fs.js";
 import { CheckNotRunError } from "./verification/checks.js";
 import type { MultiRepoChecks } from "./multi-repo-checks.js";
 
@@ -113,7 +113,8 @@ export async function wireMultiRepoDependencies(input: MultiRepoChecks, root: st
             const next = (await parent.subdirectory(name, true))!;
             await parent.close(); parent = next;
           }
-          await removeTreeIn(parent, basename(link.path));
+          // Bounded like a round's cleanup; what it cannot finish removing leaves the link's name taken, which is a wiring failure (the round falls back per repository).
+          if (!(await removeTreeIn(parent, basename(link.path), cleanupBudget()))) throw new Error("multi-repository link could not be replaced");
           await symlink(relative(dirname(link.path), link.target), parent.entry(basename(link.path)), "dir");
         } finally { await parent.close(); }
       }
