@@ -7,6 +7,7 @@ import { INDEX_EXPIRY_ATTRIBUTE, LINK_CODE_TTL_SECONDS, linkCodeHash, orgScoped,
 import { slackChannelBindingKeyFor } from "./slack-company-layout.js";
 import { linkedPerson, issueChannelLinkCode, linkNoticeClaimKey, previewChannelLinkCode, redeemChannelLinkCode } from "../core/channel/links.js";
 import { developerIdForSlackUser } from "./admin-actions.js";
+import { answeredOrThrow, resolveConnectedIdentity, type AnsweredIdentity, type ConnectedIdentity, type IdentityReader } from "../core/people/connected-identity.js";
 import type { CompanyMembershipReader } from "./company-check.js";
 import { SlackWorkspaceRefused, slackWorkspaceTeam, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
 
@@ -32,52 +33,90 @@ export interface SlackPersonDependencies {
   readErrors?: "throw";
 }
 
-/** `userTeamId`: the person's own Slack workspace, where the caller has it (an event's `user_team`, a press's `user.team_id`); one that is not `teamId` makes the account an outsider before anything is read. */
 /** Who an account is when it is nobody the company knows: an outsider when Slack names another workspace as the speaker's own, else an account not linked yet. */
-const nobodyOf = (companyId: string, input: { teamId: string; userTeamId?: string }): SlackPerson =>
-  ({ kind: input.userTeamId !== undefined && isSlackOutsider(input.userTeamId, input.teamId) ? "outsider" : "unlinked", companyId });
+const nobodyOf = (companyId: string, input: { workspace: string; accountWorkspace?: string }): AnsweredIdentity =>
+  ({ answer: input.accountWorkspace !== undefined && isSlackOutsider(input.accountWorkspace, input.workspace) ? "outsider" : "needs_confirm", companyId });
 /** The membership reader for an account, or none: nothing is read for an outsider (no link, no membership and no code is looked up for one) nor when the host has no reader. */
-const readerFor = (deps: Pick<SlackPersonDependencies, "companies">, nobody: SlackPerson): CompanyMembershipReader | undefined => (nobody.kind === "outsider" ? undefined : deps.companies);
+const readerFor = (deps: Pick<SlackPersonDependencies, "companies">, nobody: AnsweredIdentity): CompanyMembershipReader | undefined => (nobody.answer === "outsider" ? undefined : deps.companies);
+
+/**
+ * Slack's reader of the stores for the one resolver (core/people/connected-identity.ts): the workspace's company, the link row, and the "native" person of someone who signed in with Slack. A workspace that is not
+ * bound, or an id that is not Slack's, is THROWN as a `SlackWorkspaceRefused` (a final refusal, as before); a failed read is `unavailable`, never "not linked".
+ */
+export function slackIdentityReader(deps: SlackPersonDependencies): IdentityReader<"slack"> {
+  const now = deps.now ?? Date.now;
+  return async function readSlackIdentity(input): Promise<ConnectedIdentity> {
+    const started = now();
+    if (input === null || typeof input !== "object" || !slackWorkspaceTeam(input.workspace) || !SlackUserIdSchema.safeParse(input.account).success) throw new SlackWorkspaceRefused();
+    let company: string;
+    try { company = await deps.workspaces.requireCompany(input.workspace); } catch { throw new SlackWorkspaceRefused(); }
+    if (!OrgIdSchema.safeParse(company).success || now() - started > 10_000) throw new SlackWorkspaceRefused();
+    const nobody = nobodyOf(company, input);
+    const companies = readerFor(deps, nobody);
+    if (companies === undefined) return nobody;
+    try {
+      return await readSlackLink({ deps, companies, now, started }, company, input, nobody);
+    } catch (error) { return error instanceof SlackWorkspaceRefused ? nobody : { answer: "unavailable", cause: error, companyId: company }; }
+  };
+}
+
+/** The link row of an account, read once and exactly: an invalid existing link must not disappear into a sign-in fallback. Fixed-size keys; one link read. */
+function checkedLinkStore(deps: SlackPersonDependencies, input: { workspace: string; account: string }): DocumentStore {
+  return { ...deps.store, get: async (key) => {
+    const row = await deps.store.get(key);
+    if (row === undefined) return undefined;
+    if (Buffer.byteLength(JSON.stringify(row)) > 65_536 || row.entityType !== "CHANNEL_LINK" || row.pk !== key.pk || row.sk !== key.sk) throw new SlackWorkspaceRefused();
+    // Link rows are durable; only their key and entity tag are storage metadata.
+    const parsed = ChannelLinkSchema.safeParse(Object.fromEntries(Object.entries(row).filter(([field]) => !["pk", "sk", "entityType"].includes(field))));
+    if (!parsed.success || parsed.data.actor.channel !== "slack" || parsed.data.actor.tenant !== input.workspace || parsed.data.actor.userId !== input.account) throw new SlackWorkspaceRefused();
+    return row;
+  } };
+}
+
+/** The link, then the membership: at most one link read and two member reads, inside one 10-second budget (a read that runs past it is nobody). */
+async function readSlackLink(budget: { deps: SlackPersonDependencies; companies: CompanyMembershipReader; now: () => number; started: number }, company: string, input: { workspace: string; account: string }, nobody: AnsweredIdentity): Promise<AnsweredIdentity> {
+  const { deps, companies, now, started } = budget;
+  const actor = { channel: "slack", tenant: input.workspace, userId: input.account };
+  const link = await linkedPerson({ orgId: company, now, store: checkedLinkStore(deps, input) }, actor);
+  if (now() - started > 10_000) return nobody;
+  const native = developerIdForSlackUser(input.account);
+  const nativeCompany = await companies.companyOf(native);
+  if (now() - started > 10_000) return nobody;
+  // An absent native membership is normal for someone linked from web sign-in. A present foreign/malformed membership is never silently replaced by a link.
+  if (nativeCompany !== undefined && (!OrgIdSchema.safeParse(nativeCompany).success || nativeCompany !== company)) return nobody;
+  if (link !== undefined) {
+    if (nativeCompany !== undefined && link !== native) return nobody;
+    const member = link === native ? nativeCompany : await companies.companyOf(link);
+    if (!OrgIdSchema.safeParse(member).success || member !== company || now() - started > 10_000) return nobody;
+    return { answer: "linked", companyId: company, personId: link, via: "link" };
+  }
+  return nativeCompany === company ? { answer: "linked", companyId: company, personId: native, via: "signin" } : nobody;
+}
+
+/** What each hosted Slack entry point reads before it acts: the account's answer. Nothing is cached: queued work re-resolves links and membership on execution. */
+export async function slackCompanyIdentity(deps: SlackCompanyDependencies, teamId: string, userId: string, userTeamId?: string): Promise<ConnectedIdentity> {
+  if (deps.workspaces === undefined) throw new SlackWorkspaceRefused();
+  const read = slackIdentityReader({ workspaces: deps.workspaces, store: deps.workspaces.store, companies: deps.companies, ...(deps.now === undefined ? {} : { now: deps.now }) });
+  return resolveConnectedIdentity({ slack: read }, { tool: "slack", workspace: teamId, account: userId, ...(userTeamId === undefined ? {} : { accountWorkspace: userTeamId }) });
+}
+
+/** The answer in the shape the suites and the two injected resolvers (`/rovara`, the thread channel) have always read. `not_member` is reserved and never answered by C1: it reads as an account not linked yet. */
+export function slackPersonOf(identity: AnsweredIdentity): SlackPerson {
+  switch (identity.answer) {
+    case "linked": return { kind: "linked", companyId: identity.companyId, personId: identity.personId, via: identity.via };
+    case "outsider": return { kind: "outsider", companyId: identity.companyId };
+    default: return { kind: "unlinked", companyId: identity.companyId };
+  }
+}
 
 export function createSlackPersonResolver(deps: SlackPersonDependencies): (input: { teamId: string; userId: string; userTeamId?: string }) => Promise<SlackPerson> {
-  const now = deps.now ?? Date.now;
+  const read = slackIdentityReader(deps);
   return async function resolveSlackPerson(input): Promise<SlackPerson> {
-    const started = now();
-    if (input === null || typeof input !== "object" || !slackWorkspaceTeam(input.teamId) || !SlackUserIdSchema.safeParse(input.userId).success) throw new SlackWorkspaceRefused();
-    let company: string;
-    try { company = await deps.workspaces.requireCompany(input.teamId); } catch { throw new SlackWorkspaceRefused(); }
-    if (!OrgIdSchema.safeParse(company).success || now() - started > 10_000) throw new SlackWorkspaceRefused();
-    const unlinked = nobodyOf(company, input);
-    const companies = readerFor(deps, unlinked);
-    if (companies === undefined) return unlinked;
-    try {
-      const actor = { channel: "slack", tenant: input.teamId, userId: input.userId };
-      // The core reader sees the exact validated row, once. Invalid existing links must not
-      // disappear into a sign-in fallback. Fixed-size keys; one link read and at most two member reads.
-      const link = await linkedPerson({ orgId: company, now, store: { ...deps.store, get: async (key) => {
-        const row = await deps.store.get(key);
-        if (row === undefined) return undefined;
-        if (Buffer.byteLength(JSON.stringify(row)) > 65_536 || row.entityType !== "CHANNEL_LINK" || row.pk !== key.pk || row.sk !== key.sk) throw new SlackWorkspaceRefused();
-        // Link rows are durable; only their key and entity tag are storage metadata.
-        const parsed = ChannelLinkSchema.safeParse(Object.fromEntries(Object.entries(row).filter(([field]) => !["pk", "sk", "entityType"].includes(field))));
-        if (!parsed.success || parsed.data.actor.channel !== "slack" || parsed.data.actor.tenant !== input.teamId || parsed.data.actor.userId !== input.userId) throw new SlackWorkspaceRefused();
-        return row;
-      } } }, actor);
-      if (now() - started > 10_000) return unlinked;
-      const native = developerIdForSlackUser(input.userId);
-      const nativeCompany = await companies.companyOf(native);
-      if (now() - started > 10_000) return unlinked;
-      // An absent native membership is normal for someone linked from web sign-in. A
-      // present foreign/malformed membership is never silently replaced by a link.
-      if (nativeCompany !== undefined && (!OrgIdSchema.safeParse(nativeCompany).success || nativeCompany !== company)) return unlinked;
-      if (link !== undefined) {
-        if (nativeCompany !== undefined && link !== native) return unlinked;
-        const member = link === native ? nativeCompany : await companies.companyOf(link);
-        if (!OrgIdSchema.safeParse(member).success || member !== company || now() - started > 10_000) return unlinked;
-        return { kind: "linked", companyId: company, personId: link, via: "link" };
-      }
-      return nativeCompany === company ? { kind: "linked", companyId: company, personId: native, via: "signin" } : unlinked;
-    } catch (error) { rethrowUnreadable(deps, error); return unlinked; }
+    const identity = await resolveConnectedIdentity({ slack: read }, { tool: "slack", workspace: input?.teamId, account: input?.userId, ...(input?.userTeamId === undefined ? {} : { accountWorkspace: input.userTeamId }) });
+    if (identity.answer !== "unavailable") return slackPersonOf(identity);
+    // "throw": a failed read (a throttle, a dropped socket) is thrown as it is, not taken for "not linked", so a caller that can retry does.
+    if (deps.readErrors === "throw") throw identity.cause as Error;
+    return { kind: "unlinked", companyId: identity.companyId ?? "" };
   };
 }
 
@@ -196,10 +235,9 @@ export const SLACK_LINK_NOTICE = "To use Rovara from Slack, link your Slack acco
 export const SLACK_LINK_ACCOUNT_WORDS = `${SLACK_LINK_NOTICE}: open Account in Rovara, or send me a message here for a link.`;
 export const slackRequestWorkspace = new AsyncLocalStorage<{ teamId: string; companyId: string; token: string }>();
 
-/** No caller identity is cached: queued work re-resolves links and membership on execution. */
+/** No caller identity is cached: queued work re-resolves links and membership on execution. The answer in the older shape, for the suites; a failed read is thrown as it is. Entry points call `slackCompanyIdentity`. */
 export async function slackCompanyPerson(deps: SlackCompanyDependencies, teamId: string, userId: string, userTeamId?: string): Promise<SlackPerson> {
-  if (deps.workspaces === undefined) throw new SlackWorkspaceRefused();
-  return createSlackPersonResolver({ workspaces: deps.workspaces, store: deps.workspaces.store, companies: deps.companies, readErrors: "throw", ...(deps.now === undefined ? {} : { now: deps.now }) })({ teamId, userId, ...(userTeamId === undefined ? {} : { userTeamId }) });
+  return slackPersonOf(answeredOrThrow(await slackCompanyIdentity(deps, teamId, userId, userTeamId)));
 }
 
 /** #1650: whether the team's company holds this project. With no Slack company wiring there is no company, so no project is anyone's. */

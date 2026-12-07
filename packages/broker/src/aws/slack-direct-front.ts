@@ -5,7 +5,8 @@
 // yet fail), and a claim never marked done (the Lambda stopped) lapses in seconds, so no message is lost to a claim. A workspace that has not approved `im:history` never sends one of
 // these events, so nothing here is needed for a workspace that has not re-approved Rovara.
 import { OrgIdSchema, SlackMessageTimestampSchema, SlackTeamIdSchema, SlackUserIdSchema, orgScoped, when } from "@agentx/contracts";
-import { slackCompanyPerson, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
+import { answeredOrThrow } from "../core/people/connected-identity.js";
+import { slackCompanyIdentity, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
 import { slackWorkspaceToken } from "./slack-workspace-tokens.js";
 import { failureFields } from "./failure-fields.js";
 export { failureFields } from "./failure-fields.js";
@@ -192,14 +193,14 @@ export async function answerDirectMessage(deps: SlackDirectDependencies, message
     try { await direct.post({ channel: message.channelId, ...thread, text }); } catch (error) { log("direct.words_failed", failureFields(error)); }
   };
   return await slackRequestWorkspace.run({ teamId: message.teamId, companyId, token }, async (): Promise<SlackDirectResult> => {
-    let person: Awaited<ReturnType<typeof slackCompanyPerson>>;
-    try { person = await slackCompanyPerson(deps, message.teamId, message.userId, message.userTeamId); } catch (error) { log("direct.company_check_failed", { eventId: message.eventId, ...failureFields(error) }); return await companyCheckFailed(workspaces.store, partition, message.eventId, nowSeconds, say, log); }
+    let person: ReturnType<typeof answeredOrThrow>;
+    try { person = answeredOrThrow(await slackCompanyIdentity(deps, message.teamId, message.userId, message.userTeamId)); } catch (error) { log("direct.company_check_failed", { eventId: message.eventId, ...failureFields(error) }); return await companyCheckFailed(workspaces.store, partition, message.eventId, nowSeconds, say, log); }
     // Nothing is looked up for, or said to, a person of another workspace.
-    if (person.kind === "outsider") return { kind: "ignored", reason: "external_organization_user" };
+    if (person.answer === "outsider") return { kind: "ignored", reason: "external_organization_user" };
     const taken = await claimOrAnswer(workspaces.store, partition, message.eventId, nowSeconds, log);
     if ("result" in taken) return taken.result;
     const { claimed } = taken;
-    if (person.kind !== "linked") {
+    if (person.answer !== "linked") {
       // Words, never silence: the link to sign in when one can be given, else the plain sentence.
       let notice: string | undefined;
       try { notice = await slackLinkNotice(deps, message.teamId, message.userId); } catch (error) { log("direct.link_notice_failed", { eventId: message.eventId, ...failureFields(error) }); notice = undefined; }
