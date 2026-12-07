@@ -5,7 +5,7 @@ import { chmod, cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EvidenceRawSchema, MULTI_REPO_FALLBACK_NOTES } from "@agentx/contracts";
+import { EvidenceRawSchema, MULTI_REPO_FALLBACK_NOTES, MULTI_REPO_NOT_TOGETHER_NOTE } from "@agentx/contracts";
 import { isolatedGitEnvironment } from "../../packages/worker/src/git.js";
 import * as partCopies from "../../packages/worker/src/parallel-parts-git.js";
 import { createRepositoryCheckSupplier } from "../../packages/worker/src/multi-repo-supplier.js";
@@ -16,7 +16,6 @@ afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Codex", "-c", "user.email=noreply@openai.com", ...args], { cwd, env: isolatedGitEnvironment(cwd), encoding: "utf8" }).trim();
 const put = async (root: string, path: string, text: string, mode?: number) => { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), text); if (mode !== undefined) await chmod(join(root, path), mode); };
 const [, , , , , , WIRING, COPY] = MULTI_REPO_FALLBACK_NOTES;
-const LOCAL_ONLY_NOTE = "tested separately: multi-repository checks run only on the local runner for now";
 
 async function workspace(repos: Record<string, Record<string, string>>) {
   const root = realpathSync.native(await mkdtemp(join(tmpdir(), "mr-hosted-")));
@@ -123,7 +122,7 @@ describe("C-MULTIREPO: the hosted task sandbox runs the cross-repository checks"
       const supplier = createRepositoryCheckSupplier({ live: true, rootPath: w.root, repositories: w.repositories });
       const scoped = supplier.scope(runners);
       expect(scoped).toBe(runners);
-      expect(supplier.notes()).toEqual([LOCAL_ONLY_NOTE]);
+      expect(supplier.notes()).toEqual([MULTI_REPO_NOT_TOGETHER_NOTE]);
       await runChecks(nodePlan, scoped, options());
       expect(cwds).toEqual(["app"]);
       expect(await evidenceOf(supplier, kind)).toBeUndefined();

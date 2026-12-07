@@ -21,12 +21,6 @@
       "reason": "owner decision 2026-11-12: AWS files already public on mainline (spec 062, brought in by the mainline sync)"
     },
     {
-      "path": "packages/broker/src/aws/slack-adapter.ts",
-      "rule": "cloud-aws",
-      "blob": "eb4c09255d3468bfb08d4b16d183f5444dcb59b1",
-      "reason": "owner decision 2026-11-12: AWS files already public on mainline (spec 062, brought in by the mainline sync); re-pinned to #1036's version (the Slack thread_messages read, L4-SRC-SL) by owner DEC 254zzz44"
-    },
-    {
       "path": "packages/broker/src/aws/slack-directory-channel.ts",
       "rule": "cloud-aws",
       "blob": "af6d9e7e5deb7f9ef76909a1f8a9b64e743bcdc4",

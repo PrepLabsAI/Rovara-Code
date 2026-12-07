@@ -29,7 +29,7 @@ import type { SlackIngressLog } from "./slack-ingress.js";
 import { queueItemIdentity, type ChannelActionSurface } from "./channel-ingress.js";
 import { requiredEnvironment } from "./lambda.js";
 import { slackChannelTransport } from "./slack-channel-router.js";
-import { threadPendingCounter } from "./slack-ingress.js";
+import { adapterLogLine, threadPendingCounter } from "./slack-ingress.js";
 import {
   ADMIN_CHANGE_CANCEL_RECEIVED_TEXT, ADMIN_CHANGE_PRESS_FAILED_TEXT, ADMIN_CHANGE_RECEIVED_TEXT, awsAdminChangePress, awsWorkflowSlackHandlers, chatGptActionHandler, createSlackPressDispatcher,
   createSlackSubmissionHandler, type SlackBlockAction, type SlackPressTransport,
@@ -163,7 +163,7 @@ export function slackCompanyActionSurface(deps: SlackCompanyDependencies, next: 
       return await next(action, context);
     } catch (error) {
       if (error instanceof SlackWorkspaceRefused) return refuse(error.message);
-      console.log(JSON.stringify({ component: "slack-channel-presses", event: "press.check_failed", errorName: error instanceof Error ? error.name : "unknown" }));
+      adapterLogLine({ event: "press.check_failed", errorName: error instanceof Error ? error.name : "unknown" }); // the shared line: the error's class name only
       return { statusCode: 503, body: JSON.stringify({ error: "try_again" }) };
     }
   };

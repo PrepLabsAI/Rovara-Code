@@ -62,7 +62,7 @@ export async function routeHostedStartSuggest(input: HostedStartSuggestInput): P
         return standing?.access === "manage" || standing?.access === "view";
       },
       route: input.wiring.route?.(input.companyId, { project, personId: input.personId }), now: input.now, log: input.log,
-    }, (personId) => rate.take(project, personId));
+    }, (personId) => rate.take(project, personId), (personId) => rate.takeHint(project, personId));
     return json(200, await service.suggest({ personId: input.personId, project, body }));
   } catch (error) {
     if (error instanceof AgentXError) return errorAnswer(error);

@@ -23,7 +23,7 @@ import type { OpenRouterCatalogEntry } from "./openrouter-catalog.js";
  */
 export type RovaraAiAccess = "profile" | "direct";
 export const ROVARA_AI_PROVIDER_ACCESS: Readonly<Record<string, readonly RovaraAiAccess[]>> = Object.freeze({
-  amazon: ["profile"], anthropic: ["profile"], deepseek: ["direct"], minimax: ["direct"], mistral: ["direct"], moonshot: ["direct"], moonshotai: ["profile", "direct"], openai: ["direct"], qwen: ["direct"], zai: ["direct"],
+  amazon: ["profile"], anthropic: ["profile"], deepseek: ["direct"], minimax: ["direct"], mistral: ["direct"], moonshot: ["direct"], moonshotai: ["profile", "direct"], openai: ["profile", "direct"], qwen: ["direct"], xai: ["profile"], zai: ["profile", "direct"],
 });
 export const ROVARA_AI_ALLOWED_PROVIDERS: readonly string[] = Object.freeze(Object.keys(ROVARA_AI_PROVIDER_ACCESS));
 const reachedBy = (provider: string, access: RovaraAiAccess): boolean => ROVARA_AI_PROVIDER_ACCESS[provider]?.includes(access) === true;
@@ -105,8 +105,8 @@ export function discoverBedrock(modelsAnswer: unknown, profilesAnswer: unknown, 
 
 /** The OpenAI families the agent route calls on Chat Completions. */
 const OPENAI_FAMILY = /^(?:gpt-\d|o\d)[A-Za-z0-9._-]{0,80}$/u;
-/** Not an agent model: audio, image, search, realtime, speech, embedding, moderation, computer-use, Responses-only codex and deep-research, a dated snapshot of an alias that is listed too. */
-const OPENAI_NOT_AGENT = /(?:audio|realtime|transcribe|tts|image|search|embed|moderation|computer-use|codex|deep-research|instruct|chat-latest|-\d{4}-\d{2}-\d{2}$|-\d{4}$)/u;
+/** Not an agent model: audio, image, search, realtime, speech, embedding, moderation, computer-use, Responses-only codex, deep-research and `-pro` models, a dated snapshot of an alias that is listed too. */
+const OPENAI_NOT_AGENT = /(?:audio|realtime|transcribe|tts|image|search|embed|moderation|computer-use|codex|deep-research|-pro(?:-|$)|instruct|chat-latest|-\d{4}-\d{2}-\d{2}$|-\d{4}$)/u;
 /** The maker word of each key provider's own list: the provider is the maker of every model it lists. */
 const OPENAI_MAKER = "OpenAI";
 const ANTHROPIC_MAKER = "Anthropic";

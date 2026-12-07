@@ -4,8 +4,8 @@
 // holds, so they refuse: a message in such a channel makes no workspace and calls no connector. #1662 deletes these routes.
 import { beforeAll, describe, expect, it } from "vitest";
 import type { SlackRequestMessage } from "../../packages/contracts/src/index.js";
-import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { processSlackRequest, type ThreadState, type ThreadStore } from "../../packages/slack-service/src/slack-processor.js";
+import { NO_PROJECT_TEXT } from "../../packages/slack-service/src/error-fields.js";
 import { createSignedServiceFetch } from "../../packages/slack-service/src/signing-fetch.js";
 import { createThreadApi } from "../../packages/slack-service/src/thread-api.js";
 import { brokerFetch } from "../support/broker-fetch.js";
@@ -56,7 +56,8 @@ describe("workspace only when needed, end to end (#1650)", () => {
       post: async (_thread, posted) => { posts.push(posted); },
     }, { finalAttempt: false });
     expect(turns).toBe(0);
-    expect(posts).toEqual([`Rovara could not process this request: ${NO_COMPANY_REFUSED}`]);
+    // The broker still refuses with NO_COMPANY_REFUSED (company-layout.ts); the member is told the plain words for it (error-fields.ts NO_PROJECT_TEXT), never the broker's.
+    expect(posts).toEqual([`Rovara could not process this request: ${NO_PROJECT_TEXT}`]);
     expect(invoke).not.toHaveBeenCalled();
     expect(db.find((item) => ["WORKSPACE", "SLACK_THREAD", "OPERATION", "SLACK_LIMIT"].includes(String(item.entityType)))).toHaveLength(0);
   });

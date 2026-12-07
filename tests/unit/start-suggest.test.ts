@@ -1,7 +1,7 @@
 // The web start box's path suggestion (lead 4 J3; DEC 173): the service and the hosted route. Any project role asks; anyone else, a missing project, another
 // company's and a malformed name read the same; the role is read before the body; small talk never reaches the model; the model's reason is never returned; refusals are fixed words with no echo.
 import { describe, expect, it } from "vitest";
-import { START_SUGGEST_WORDS, StartSuggestResponseSchema, pickOfKind, type OrgId, type RequestRouteKind, type RequestRouteOutcome } from "@agentx/contracts";
+import { START_HINTS_PER_PERSON_PER_HOUR, START_SUGGEST_WORDS, StartSuggestResponseSchema, pickOfKind, type OrgId, type RequestRouteKind, type RequestRouteOutcome } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createStartSuggest, type StartRouter } from "../../packages/broker/src/core/answers/start-suggest.js";
 import { routeHostedStartSuggest, type HostedStartSuggestWiring } from "../../packages/broker/src/core-host/start-suggest-routes.js";
@@ -51,22 +51,60 @@ describe("the suggest service", () => {
     expect((await ask(service)).classifier).toBe("ok");
   });
 
-  it("with no classifier the suggestion is 'unavailable' and Just answer, and nothing is asked", async () => {
-    expect(await ask(make(undefined))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
-    expect(await ask(make(router("question", "unavailable").route))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+  // G1206-278: a request that is plainly a change was offered "Just answer" whenever the classifier could not be used. Now words that name a change suggest Quick; any other words keep the old stand-in pick.
+  const QUESTION = "How does the sign-in page decide who gets in?";
+  it("with no classifier the suggestion is 'unavailable', nothing is asked, and a change is still never offered Just answer", async () => {
+    expect(await ask(make(undefined))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
+    expect(await ask(make(router("question", "unavailable").route))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
+    expect(await ask(make(undefined), body(QUESTION))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(await ask(make(router("question", "unavailable").route), body(QUESTION))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
   });
 
-  it("a timeout, an unusable answer and a throw are 'failed', never a guess at Quick or Full", async () => {
-    for (const outcome of ["timeout", "invalid"] as const) expect(await ask(make(router("large_change", outcome).route))).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
+  it("a timeout, an unusable answer and a throw are 'failed': Quick for words that name a change (never Just answer), the stand-in pick for the rest, never a guess at Full", async () => {
+    for (const outcome of ["timeout", "invalid"] as const) {
+      expect(await ask(make(router("large_change", outcome).route))).toEqual({ kind: "unknown", classifier: "failed", pick: "quick" });
+      expect(await ask(make(router("large_change", outcome).route), body(QUESTION))).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
+    }
     const throwing: StartRouter = async () => { throw new Error("boom: the secret text"); };
-    expect(await ask(make(throwing))).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
+    expect(await ask(make(throwing))).toEqual({ kind: "unknown", classifier: "failed", pick: "quick" });
+    expect(await ask(make(throwing), body(QUESTION))).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
+  });
+
+  it("the 12-06 request, a one-line README change, is offered Quick when the classifier cannot be used", async () => {
+    for (const text of ["Add a line to README.md that says thanks to the team.", "Fix the typo in the README title", "please rename the helper in src/util.ts"]) {
+      expect(await ask(make(router("question", "timeout").route), body(text))).toMatchObject({ pick: "quick" });
+    }
+  });
+
+  it("a typing hint takes no place from the person's allowance, has its own, and is never refused over it", async () => {
+    const r = router("question");
+    const service = make(r.route, true, { limit: 1, hintLimit: 3 });
+    for (let n = 0; n < 3; n++) expect((await ask(service, body(QUESTION, { hint: true }))).classifier).toBe("ok");
+    // Over the hint allowance: answered "unavailable", not refused, and the model is not asked.
+    expect(await ask(service, body(QUESTION, { hint: true }))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(r.calls).toHaveLength(3);
+    // The press of Start still has its one place.
+    expect((await ask(service, body(QUESTION))).classifier).toBe("ok");
+    await expect(ask(service, body(QUESTION))).rejects.toThrow(START_SUGGEST_WORDS.rate);
+  });
+
+  it("a person gets 60 typing hints an hour by default, then they read as unavailable, and an hour later they start afresh", async () => {
+    expect(START_HINTS_PER_PERSON_PER_HOUR).toBe(60);
+    let now = T0;
+    const r = router("question");
+    const service = make(r.route, true, { now: () => now });
+    for (let n = 0; n < 60; n++) expect((await ask(service, body(QUESTION, { hint: true }))).classifier).toBe("ok");
+    expect(await ask(service, body(QUESTION, { hint: true }))).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(r.calls).toHaveLength(60);
+    now += 3_600_000;
+    expect((await ask(service, body(QUESTION, { hint: true }))).classifier).toBe("ok");
   });
 
   it("waits for the classifier no longer than its deadline, and tells it to stop", async () => {
     let seen: AbortSignal | undefined;
     const slow: StartRouter = (_text, signal) => new Promise((_resolve, reject) => { seen = signal; signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
     const result = await ask(make(slow, true, { timeoutMs: 20 }));
-    expect(result).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
+    expect(result).toEqual({ kind: "unknown", classifier: "failed", pick: "quick" });
     expect(seen?.aborted).toBe(true);
   });
 

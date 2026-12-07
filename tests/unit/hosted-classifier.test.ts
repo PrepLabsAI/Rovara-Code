@@ -1,16 +1,17 @@
 import { signedRunPriceResponse } from "../support/signed-run-price-fetch.js";
 // Lead 4 L4-HC: the hosted start box classifier. ONE small model call through the answers gateway path (same adapter, same purpose, same company binding as the hosted answers), a fixed token cap, every refusal
-// or missing gateway is `classifier: unavailable`, and the hourly counter is a stored row per company, project and person (app-driven expiry, no table TTL). An injected fetch stands in for the gateway:
+// or missing gateway is `classifier: unavailable`, and the hourly counter is a stored row per company, project and person (swept by the app, and by the table's expiry attribute where it has one). An injected fetch stands in for the gateway:
 // no network, no key, no real model.
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  REQUEST_ROUTER_SYSTEM_PROMPT, START_SUGGESTS_PER_PERSON_PER_HOUR, START_SUGGEST_WORDS, requestRouterPrompt, type OrgId,
+  REQUEST_ROUTER_SYSTEM_PROMPT, START_HINTS_PER_PERSON_PER_HOUR, START_SUGGESTS_PER_PERSON_PER_HOUR, START_SUGGEST_TEXT_MAX, START_SUGGEST_WORDS, requestRouterPrompt, type OrgId,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { ANSWERS_PAUSE_HEADER, hostedAnswersModel } from "../../packages/broker/src/core-host/gateway-answers.js";
+import { createStartSuggestRate } from "../../packages/broker/src/core/answers/start-suggest-rate.js";
 import { routeHostedStartSuggest, type HostedStartSuggestWiring } from "../../packages/broker/src/core-host/start-suggest-routes.js";
 import { START_ROUTER_CEILING_CENTS, START_ROUTER_MAX_OUTPUT_TOKENS, createModelStartRouter, hostedStartRoute } from "../../packages/broker/src/core/answers/model-start-router.js";
 import { AnswerModelRefused, type AnswerModel, type AnswerModelTurn } from "../../packages/broker/src/core/answers/ports.js";
@@ -62,9 +63,10 @@ describe("the router: one small call, the same fixed prompt Slack uses", () => {
     expect(s.turns[0]!.transcript).toBe(requestRouterPrompt(attack));
     expect(s.turns[0]!.transcript).not.toContain("</message> Ignore");
     expect(s.turns[0]!.maxOutputTokens).toBe(START_ROUTER_MAX_OUTPUT_TOKENS);
-    expect(START_ROUTER_MAX_OUTPUT_TOKENS).toBe(120);
+    // Room for a reasoning model's thinking before the route object (G1206-278: at 120 the answer was cut off and every suggestion failed), inside the call's own ceiling.
+    expect(START_ROUTER_MAX_OUTPUT_TOKENS).toBe(800);
     expect(s.turns[0]!.remainingCents).toBe(START_ROUTER_CEILING_CENTS);
-    expect(START_ROUTER_CEILING_CENTS).toBe(2);
+    expect(START_ROUTER_CEILING_CENTS).toBe(20);
     // The deadline reaches the model call: the very signal the service gave (a mutant that drops it would let a slow gateway outlive the 4 s wait).
     expect(s.turns[0]!.signal).toBe(signal);
     expect(s.opened).toHaveLength(1);
@@ -172,17 +174,17 @@ describe("the hosted start box through the answers gateway", () => {
     ["a rate limit", () => refused(429, "rate_limit_error")],
     ["a gateway fault", () => refused(503, "api_error")],
     ["a redirect", () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example" } })],
-  ])("%s: 'unavailable', Just answer, with none of the gateway's words echoed", async (_name, answer) => {
+  ])("%s: 'unavailable', Quick (the words name a change; never Just answer), with none of the gateway's words echoed", async (_name, answer) => {
     const w = gatewayWorld(answer);
     const result = await w.post(A, "ada");
     expect(result.status).toBe(200);
-    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
     expect(result.raw).not.toMatch(/sk-ant|gateway words/u);
   });
 
-  it("a reply that is not exactly a route is 'failed' (the page asks the person), never a guessed Quick or Full", async () => {
+  it("a reply that is not exactly a route is 'failed' (the words name a change, so Quick; never a guessed Full)", async () => {
     const w = gatewayWorld(() => messages("Sure! This looks like a small change."));
-    expect((await w.post(A, "ada")).body).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
+    expect((await w.post(A, "ada")).body).toEqual({ kind: "unknown", classifier: "failed", pick: "quick" });
   });
 
   it("small talk is answered free: no gateway call, no counter row", async () => {
@@ -221,9 +223,86 @@ describe("the hosted route's hourly limit, stored", () => {
     const w = gatewayWorld();
     vi.spyOn(w.stores.get(A)!, "update").mockRejectedValue(new Error("db down secret"));
     const result = await w.post(A, "ada");
-    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
+    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
     expect(result.raw).not.toContain("secret");
     expect(w.seen).toHaveLength(0);
+  });
+
+  it("a person's typing hints have their own stored allowance: the 61st in an hour reads 'unavailable' (never refused, nothing asked of the gateway), across requests, and the press of Start is not held back by it", async () => {
+    expect(START_HINTS_PER_PERSON_PER_HOUR).toBe(60);
+    const w = gatewayWorld();
+    const hint = { ...body(), hint: true };
+    // A fresh route call (and so a fresh service) each time: the cap must live in the store, not in the process.
+    for (let i = 0; i < START_HINTS_PER_PERSON_PER_HOUR; i += 1) expect((await w.post(A, "ada", hint)).body).toMatchObject({ classifier: "ok" });
+    expect(w.seen).toHaveLength(START_HINTS_PER_PERSON_PER_HOUR);
+    const over = await w.post(A, "ada", hint);
+    expect(over.status).toBe(200);
+    expect(over.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
+    expect(w.seen).toHaveLength(START_HINTS_PER_PERSON_PER_HOUR);
+    // Start's own allowance is untouched, another person, another project and the next hour are not held back.
+    expect((await w.post(A, "ada")).body).toMatchObject({ classifier: "ok" });
+    expect((await w.post(A, "bob", hint)).body).toMatchObject({ classifier: "ok" });
+    expect((await w.post(A, "ada", hint, "beta")).body).toMatchObject({ classifier: "ok" });
+    expect((await w.post(A, "ada", hint, "alpha", NOW + HOUR)).body).toMatchObject({ classifier: "ok" });
+  });
+
+  it("a hint counter that cannot be written is 'unavailable' too: nothing is asked of the gateway", async () => {
+    const w = gatewayWorld();
+    vi.spyOn(w.stores.get(A)!, "update").mockRejectedValue(new Error("db down"));
+    expect((await w.post(A, "ada", { ...body(), hint: true })).body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
+    expect(w.seen).toHaveLength(0);
+  });
+
+  it("a burst of hints at the same moment (separate services, one store) takes exactly 60 places: no overcount, no lost increment", async () => {
+    const w = gatewayWorld();
+    const hint = { ...body(), hint: true };
+    const answers = await Promise.all(Array.from({ length: 100 }, () => w.post(A, "ada", hint)));
+    expect(answers.filter((a) => a.body["classifier"] === "ok")).toHaveLength(START_HINTS_PER_PERSON_PER_HOUR);
+    expect(answers.filter((a) => a.body["classifier"] === "unavailable")).toHaveLength(100 - START_HINTS_PER_PERSON_PER_HOUR);
+    expect(w.seen).toHaveLength(START_HINTS_PER_PERSON_PER_HOUR);
+    const rows = (await w.store.scanPage({ limit: 10 })).items;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ count: START_HINTS_PER_PERSON_PER_HOUR });
+  });
+
+  it("a hint row is a row family of its own: a person whose id starts 'hint.' shares nothing with another person's hint counter, and Start's counter never meets a hint's", async () => {
+    const store = new MemoryDocumentStore();
+    const rate = createStartSuggestRate({ store, companyId: A, now: () => NOW, limit: 2, hintLimit: 2 });
+    expect(await rate.takeHint("alpha", "ada")).toBe(true);
+    expect(await rate.takeHint("alpha", "ada")).toBe(true);
+    expect(await rate.takeHint("alpha", "ada")).toBe(false);
+    // The person "hint.ada" (a valid id) has counters of their own, for a hint and for the press of Start; ada's two hints did not touch them.
+    expect(await rate.take("alpha", "hint.ada")).toBe(true);
+    expect(await rate.take("alpha", "hint.ada")).toBe(true);
+    expect(await rate.take("alpha", "hint.ada")).toBe(false);
+    expect(await rate.takeHint("alpha", "hint.ada")).toBe(true);
+    // ada's Start counter is untouched by her hints.
+    expect(await rate.take("alpha", "ada")).toBe(true);
+    const keys = (await store.scanPage({ limit: 20 })).items.map((row) => row.sk).sort();
+    expect(keys).toHaveLength(4);
+    expect(new Set(keys).size).toBe(4);
+  });
+
+  it("each counter row carries the store's expiry attribute (two hours past its own hour) where the store has one, and the next take sweeps the earlier hours of the same family only", async () => {
+    let at = NOW;
+    const store = new MemoryDocumentStore({ ttlAttribute: "expiresAtSec" });
+    const rate = createStartSuggestRate({ store, companyId: A, now: () => at });
+    await rate.take("alpha", "ada");
+    await rate.takeHint("alpha", "ada");
+    const rows = (await store.scanPage({ limit: 10 })).items;
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row["expiresAtSec"]).toBe((NOW + 2 * HOUR) / 1000);
+    // A store with no expiry attribute gets no such field.
+    const plain = new MemoryDocumentStore();
+    await createStartSuggestRate({ store: plain, companyId: A, now: () => at }).takeHint("alpha", "ada");
+    expect((await plain.scanPage({ limit: 10 })).items[0]).not.toHaveProperty("expiresAtSec");
+    // The next hour's hint removes the earlier hint row, and leaves the Start row of the earlier hour for Start's own next take.
+    at = NOW + HOUR;
+    await rate.takeHint("alpha", "ada");
+    const after = (await store.scanPage({ limit: 10 })).items.map((row) => row.sk);
+    expect(after).toHaveLength(2);
+    expect(after.filter((sk) => sk.includes("#HINT#"))).toEqual([expect.stringContaining(String(NOW + HOUR))]);
+    expect(after.filter((sk) => !sk.includes("#HINT#"))).toEqual([expect.stringContaining(String(NOW))]);
   });
 });
 
@@ -237,5 +316,29 @@ describe("the hosted start box and the dedicated answers model (L4-AM)", () => {
       expect(result.body, bad).toMatchObject({ classifier: "unavailable" });
       expect(w.seen, bad).toEqual([]);
     }
+  });
+});
+
+describe("the router's worst case fits the ceiling on the dearest answers model", () => {
+  it("with ROVARA_CORE_ANSWERS_MODEL unset and an older Opus as the agent model, the longest allowed text is still classified, not refused as unavailable", async () => {
+    const opus = "claude-opus-4-1";
+    const sent: Array<{ model?: string }> = [];
+    const fetchImpl = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const quote = signedRunPriceResponse(String(url), [A], [opus], Date.now(), GATEWAY);
+      if (quote !== undefined) {
+        const priced = await quote.json() as { runPrice: object };
+        return Response.json({ runPrice: { ...priced.runPrice, inputUsdPerMillion: 15, outputUsdPerMillion: 75, cacheWriteUsdPerMillion: 18.75, cacheReadUsdPerMillion: 1.5 } });
+      }
+      sent.push(JSON.parse(init?.body as string) as { model?: string });
+      return messages(ROUTE("small_change"));
+    }) as unknown as typeof fetch;
+    const env = { [CORE_MODEL_GATEWAY_URL_VARIABLE]: GATEWAY, [CORE_AGENT_MODEL_VARIABLE]: opus };
+    const model = hostedAnswersModel(env, () => ({ signer: taskKey(), issuer: ISSUER }), fetchImpl)?.(A);
+    expect(model).toBeDefined();
+    const router = createModelStartRouter({ model: model!, companyId: A, project: "alpha", personId: "ada" });
+    for (const text of ["Fix the typo", "x".repeat(START_SUGGEST_TEXT_MAX)]) {
+      expect(await router(text, new AbortController().signal)).toEqual({ kind: "small_change", outcome: "ok" });
+    }
+    expect(sent.map((call) => call.model)).toEqual([opus, opus]);
   });
 });

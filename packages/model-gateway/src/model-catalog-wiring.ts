@@ -14,7 +14,7 @@ import { CatalogLive } from "./model-catalog-view.js";
 import { ratingReader } from "./model-rating-store.js";
 import { DynamoCatalogOperatorStore, DynamoCatalogRequests, DynamoCatalogRetirements, DynamoCatalogStore, DynamoModelUse, DynamoProbeSpend } from "./model-catalog-store.js";
 import { SnapshotPriceSource } from "./price-index.js";
-import { secretReader, SECRET_ARN } from "./secrets.js";
+import { ProviderKeyAbsent, secretReader, SECRET_ARN } from "./secrets.js";
 
 /** The catalog job's settings from the price job's environment; absent GATEWAY_CATALOG_SOURCES: no catalog work. */
 export interface CatalogJobSettings extends CatalogJobConfig { keySecrets: Partial<Record<"openai" | "anthropic" | "openrouter", string>> }
@@ -37,13 +37,16 @@ export function readCatalogJobConfig(env: EnvReader, region: string, fail: Fail)
   return { sources, region, rovaraSeeds, ...(cap === undefined ? {} : { dailyCapMicros: Number(cap) }), keySecrets };
 }
 
+/** The name the stack gives a discovery key (infra/lib/model-gateway.ts catalogKeySecretName): inside the environment's own prefix, one of the three providers. A bare word, such as a key pasted by mistake, is never taken for a name. */
+const CATALOG_KEY_SECRET_NAME = /^rovara-cloud\/[a-z0-9-]{1,64}\/catalog\/(?:openai|anthropic|openrouter)-key$/u;
+
 /** One named secret per key provider (never a wildcard, never the key itself). Every one is optional: a provider without one is skipped (OpenAI, Anthropic) or listed but not probed (OpenRouter). */
 function readKeySecrets(env: EnvReader, fail: Fail): CatalogJobSettings["keySecrets"] {
   const keySecrets: CatalogJobSettings["keySecrets"] = {};
   for (const [provider, name] of [["openai", GATEWAY_ENV.catalogOpenAiKeySecret], ["anthropic", GATEWAY_ENV.catalogAnthropicKeySecret], ["openrouter", GATEWAY_ENV.catalogOpenRouterKeySecret]] as const) {
     const arn = env[name];
     if (arn === undefined) continue;
-    if (!SECRET_ARN.test(arn)) return fail(name);
+    if (!SECRET_ARN.test(arn) && !CATALOG_KEY_SECRET_NAME.test(arn)) return fail(name);
     keySecrets[provider] = arn;
   }
   return keySecrets;
@@ -98,9 +101,9 @@ export async function runCatalogAfterPrices(settings: CatalogJobSettings, deps: 
     const prices = new SnapshotPriceSource(new DynamoPriceSnapshotStore(deps.db, deps.table), { ...(deps.now === undefined ? {} : { now: deps.now }), openRouter: openRouterList });
     await prices.reload();
     await openRouterList.reload();
-    const key = (arn: string | undefined) => arn === undefined ? undefined : (() => { const reader = secretReader({ region: settings.region, credentials, arn, now }); return async () => (await reader.get()).value; })();
+    const key = async (arn: string | undefined) => (arn === undefined ? undefined : keyReaderOrAbsent(secretReader({ region: settings.region, credentials, arn, allowName: true, now })));
     const stores = Object.fromEntries(CATALOG_SOURCES.map((s) => [s, new DynamoCatalogStore(deps.db, deps.table, s)])) as unknown as CatalogJobPorts["stores"];
-    const openai = key(settings.keySecrets.openai); const anthropic = key(settings.keySecrets.anthropic); const openrouter = key(settings.keySecrets.openrouter);
+    const [openai, anthropic, openrouter] = await Promise.all([key(settings.keySecrets.openai), key(settings.keySecrets.anthropic), key(settings.keySecrets.openrouter)]);
     const use = new DynamoModelUse(deps.db, deps.table, now);
     await runCatalogJob(settings, {
       stores, requests: new DynamoCatalogRequests(deps.db, deps.table, now), spend: new DynamoProbeSpend(deps.db, deps.table, now), prices,
@@ -110,6 +113,15 @@ export async function runCatalogAfterPrices(settings: CatalogJobSettings, deps: 
       openRouterInUse: () => use.recent("openrouter", 30), retirements: () => new DynamoCatalogRetirements(deps.db, deps.table).all(),
     });
   } catch { deps.log({ event: "catalog_run_failed" }); }
+}
+
+/**
+ * A discovery key the stack names whose secret does not exist yet (Secrets Manager's ResourceNotFoundException) is no key: that provider is skipped as `no_key`, exactly as one the stack did not name. Any other failure keeps
+ * the key (it is read again by the run, which reports it), so a secret that exists but cannot be read is never hidden as "no key".
+ */
+export async function keyReaderOrAbsent(reader: { get(): Promise<{ value: string }> }): Promise<(() => Promise<string>) | undefined> {
+  try { await reader.get(); } catch (error) { if (error instanceof ProviderKeyAbsent) return undefined; }
+  return async () => (await reader.get()).value;
 }
 
 /** The serving gateway's live catalog view over the prices table (reads only). */

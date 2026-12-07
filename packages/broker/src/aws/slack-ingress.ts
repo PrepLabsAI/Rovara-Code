@@ -1775,7 +1775,7 @@ async function tellPresser(company: SlackCompanyDependencies, message: InboundMe
       await chatPostEphemeral(await slackCompanyToken(company), { channel: thread.channelId, threadTs: thread.threadTs, user: message.actor.userId, text });
     });
   } catch (error) {
-    console.log(JSON.stringify({ component: "slack-ingress", event: "press.refusal_notice_failed", errorName: errorName(error) }));
+    adapterLogLine({ event: "press.refusal_notice_failed", errorName: errorName(error) }); // the shared line: the error's class name only, never its message, the token, or the text
   }
 }
 
@@ -1871,7 +1871,7 @@ return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptF
 }
 
 /** The Slack Lambda's one JSON log line, shared by its adapter and the Slack company wiring's scopes log. */
-function adapterLogLine(entry: Record<string, unknown>): void { console.log(JSON.stringify({ component: "slack-adapter", ...entry })); }
+export function adapterLogLine(entry: Record<string, unknown>): void { console.log(JSON.stringify({ component: "slack-adapter", ...entry })); }
 
 /**
  * The Slack Lambda, for every Slack workspace through its company (slack-company-wiring.ts): the team's binding, its company's token (the install's own workspace may use the
