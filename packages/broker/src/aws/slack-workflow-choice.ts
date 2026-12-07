@@ -95,7 +95,10 @@ const QUESTION_TEXT = "How should I handle this?\n"
   + "• *Full*: I write requirements, then a design, then a coding plan, and you approve each one before any code changes.";
 const CHOICE_TEXT = `${QUESTION_TEXT}\nPick a button, or reply \`quick\` or \`full\`.`;
 
-/** The Quick or Full question, with a button for each path bound to this one saved request. */
+/**
+ * The plain Quick or Full question, with a button for each path bound to this one saved request. No request check ran
+ * for it, so it suggests nothing: neither button is highlighted.
+ */
 export function workflowChoiceMessage(input: { choiceId: string; requesterId: string }): { text: string; blocks: Array<Record<string, unknown>> } {
   const value = JSON.stringify({ choiceId: input.choiceId });
   return {
@@ -104,7 +107,7 @@ export function workflowChoiceMessage(input: { choiceId: string; requesterId: st
       { type: "section", text: { type: "mrkdwn", text: CHOICE_TEXT } },
       { type: "context", elements: [{ type: "mrkdwn", text: `Only <@${input.requesterId}> can choose.` }] },
       { type: "actions", elements: [
-        { type: "button", action_id: WORKFLOW_PATH_QUICK_ACTION, style: "primary", text: { type: "plain_text", text: "Quick" }, value },
+        { type: "button", action_id: WORKFLOW_PATH_QUICK_ACTION, text: { type: "plain_text", text: "Quick" }, value },
         { type: "button", action_id: WORKFLOW_PATH_FULL_ACTION, text: { type: "plain_text", text: "Full" }, value },
       ] },
     ],
