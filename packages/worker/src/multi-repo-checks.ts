@@ -13,7 +13,7 @@ import { createDependencyMirror, DEPENDENCY_REFUSAL, excludeMirrored, finishMirr
 import { coverageSpecsOf } from "./verification/cobertura-lcov-coverage.js";
 import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import { currentWorkspaceSafety } from "./workspace-safety.js";
-import { openDirectory, removeTreeIn, type HeldDirectory } from "./candidate-fs.js";
+import { openDirectory, removeTreeIn, type HeldDirectory, type RemovalBudget } from "./candidate-fs.js";
 import { CheckNotRunError, type CheckPlan, type CheckRunners } from "./verification/checks.js";
 import { gitOriginalCode, isUnconfirmedStop, type OriginalCodeRepository } from "./verification/original-code.js";
 import { readContainedReport } from "./verification/report-file.js";
@@ -235,14 +235,28 @@ export function withMultiRepoChecks(input: MultiRepoChecks, base: CheckRunners, 
         throw error;
       } finally {
         // runChecks joins every aborted command. If it could not confirm a stop, workspace quarantine owns recovery; never race a late writer.
-        if (root !== undefined && !unconfirmed && currentWorkspaceSafety()?.unsafe !== true) {
-          await removeTreeIn(workspace, basename(root));
-          activeRoots.delete(root);
-        }
-        await workspace.close();
+        try {
+          if (root !== undefined && !unconfirmed && currentWorkspaceSafety()?.unsafe !== true) {
+            try { await removeTreeIn(workspace, basename(root), cleanupBudget()); } catch (error) { logCleanupFailure(error); } finally { activeRoots.delete(root); }
+          }
+        } finally { await workspace.close(); }
       }
     },
   };
+}
+
+/**
+ * What removing a round's check root may spend: sized for a mirror of installed dependencies (the mirror's own cap is 200,000 entries, the candidate tree 50,000 files), with a
+ * depth that holds one descriptor per level and a time that cannot stall the next round. What it leaves is a crash leftover for the next round's sweep.
+ */
+const CLEANUP_ENTRIES = 500_000;
+const CLEANUP_DEPTH = 256;
+const CLEANUP_MS = 60_000;
+const cleanupBudget = (): RemovalBudget => ({ depth: CLEANUP_DEPTH, entries: CLEANUP_ENTRIES, deadline: Date.now() + CLEANUP_MS });
+/** A cleanup that failed never changes the round's result or error: the root stays for the next sweep, and the operator gets the error code only (never a path). */
+function logCleanupFailure(error: unknown): void {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  console.log(JSON.stringify({ component: "worker", event: "multi-repo.cleanup.failed", reason: typeof code === "string" ? code : "unknown" }));
 }
 
 async function newReportDirectory(workspace: HeldDirectory): Promise<string> {
