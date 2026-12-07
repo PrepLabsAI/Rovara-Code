@@ -14,6 +14,7 @@ import type { StepChoice } from "../../packages/broker/src/core/model-selection/
 import { createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { dispatcherStoredAgentModelChoice, storedAgentModelChoice } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
 import { policyWrite } from "../../packages/broker/src/core/model-selection/policy-store.js";
+import { useAcceptNames } from "../../packages/broker/src/core/model-selection/company-accepts.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createFakeOfferedModels } from "../support/offered-models-fake.js";
 import { DEFAULT_MODEL_RULES, type OrgId } from "@agentx/contracts";
@@ -127,6 +128,23 @@ describe("what a task shows of its picks", () => {
     expect(pickLine(PICK)).toMatch(/^Code review: .+ \(a different model that scores higher than the builder\)$/u);
     expect(latestPicks([PICK, { nope: true }, null])).toEqual([PICK]);
     expect(modelPickLines([PICK])).toEqual([pickLine(PICK)]);
+  });
+  it("a pin's person is shown as the name the company shows for them, never their id; a task change already holds a name", async () => {
+    const h = await seeded();
+    const pinned: ModelPick = { ...PICK, rule: "PINNED", by: "pin", who: { by: "person-priya", at: "2026-12-03T09:00:00.000Z" } };
+    const changed: ModelPick = { ...PICK, job: "build", rule: "CHANGED_FOR_TASK", by: "task_override", who: { by: "Sam", at: NOW } };
+    await putOperation(h, operation({ workflowMode: "REVIEW", modelChoice: { stage: "code_review", model: pinned.model, route: { alias: "a", api: "anthropic-messages", catalog: "m" }, reason: "x", pick: pinned } as never }));
+    await putOperation(h, operation({ workflowMode: "IMPLEMENT", modelChoice: { stage: "build", model: changed.model, route: { alias: "a", api: "anthropic-messages", catalog: "m" }, reason: "x", pick: changed } as never }));
+    const task = (await readTask(h.deps, taskId))!;
+    try {
+      useAcceptNames(COMPANY, async (id) => (id === "person-priya" ? "Priya Rao" : undefined));
+      const lines = modelPickLines(await picksOfTask(h.deps, task));
+      expect(lines.join("\n")).toContain("pinned by Priya Rao on 2026-12-03");
+      expect(lines.join("\n")).toContain("changed for this task by Sam");
+      expect(lines.join("\n")).not.toContain("person-priya");
+      useAcceptNames(COMPANY, async () => undefined);
+      expect(modelPickLines(await picksOfTask(h.deps, task)).join("\n")).toContain("pinned by a company owner on 2026-12-03");
+    } finally { useAcceptNames(COMPANY, undefined); }
   });
   it("every rule has its words, with the person and the day for a pin, an accept and a change", () => {
     const who = { by: "Priya", at: "2026-12-03T09:00:00.000Z" };

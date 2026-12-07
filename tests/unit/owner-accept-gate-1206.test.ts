@@ -4,12 +4,12 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ACCEPT_WORDS_VERSION, REVIEW_GATE_MARKER, WorkflowSnapshotSchema, clearCompanyAccepts, createCandidateManifest, createWorkflowSnapshot, gatedPlanCheck, liveAcceptFor, rememberCompanyAccepts, reviewAcceptLine, reviewAcceptOfReport,
-  reviewFindingBlocks, reviewGateOfReport, type WorkflowSnapshot,
+  acceptStampFor, reviewFindingBlocks, reviewGateOfReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { recordReviewed } from "../../packages/broker/src/core/build-step/results.js";
 import { startReview } from "../../packages/broker/src/core/build-step/start.js";
 import { reviewAcceptLines, reviewGateLines, reviewModelLines } from "../../packages/broker/src/core/proof/review-model-lines.js";
-import { forgetAcceptReads, syncCompanyAccepts } from "../../packages/broker/src/core/model-selection/company-accepts.js";
+import { ACCEPT_UNNAMED, forgetAcceptReads, syncCompanyAccepts, useAcceptNames } from "../../packages/broker/src/core/model-selection/company-accepts.js";
 import { policyWrite } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { DEFAULT_MODEL_RULES } from "@agentx/contracts";
 import { developerCharge, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -28,7 +28,7 @@ const STRONG = { provider: "anthropic", modelId: "claude-opus-5-5" };
 const FINDING = { text: "The new route returns the secret", origin: "INTRODUCED", severity: "HIGH", file: "src/route.ts", line: 4 };
 const ACCEPT = { by: "person-priya", at: "2026-12-03T09:00:00.000Z", wordsVersion: ACCEPT_WORDS_VERSION };
 
-afterEach(() => { clearCompanyAccepts(); forgetAcceptReads(); });
+afterEach(() => { clearCompanyAccepts(); forgetAcceptReads(); useAcceptNames(COMPANY, undefined); });
 
 async function seeded(): Promise<Harness> {
   const h = createHarness({ companyId: COMPANY, audit: "recording" });
@@ -58,7 +58,7 @@ const raw = (role: "CRITIC" | "SECURITY", model: { provider: string; modelId: st
   candidateDigest: code.digest, role, provider: model.provider, version: model.modelId, status: "PASS", findings: [], readOnly: true, recordedAt: NOW, ...over,
 });
 /** The owner's accept as the company's record holds it (what a save writes): the review gate's book is read from it when a review is recorded. */
-async function acceptedInRecord(h: Harness, job: "security_review" | "code_review", model: { provider: string; modelId: string }): Promise<void> {
+async function acceptedInRecord(h: Harness, job: "security_review" | "code_review" | "plan_check", model: { provider: string; modelId: string }): Promise<void> {
   const pin = { model, source: "rovara", by: ACCEPT.by, at: ACCEPT.at, accept: ACCEPT };
   await h.store.transact(policyWrite({ orgId: COMPANY, seenRevision: 0, rules: DEFAULT_MODEL_RULES, pins: { [job]: pin }, by: ACCEPT.by, at: ACCEPT.at }));
 }
@@ -104,6 +104,43 @@ describe("the review gate with and without an owner's accept", () => {
     expect(reviewGateOfReport(report)).toEqual({ job: "security_review", rating: "unrated" });
     expect(reviewFindingBlocks(report.findings[0] as never, report as never)).toBe(false);
     expect(reviewAcceptOfReport(report)).toBeUndefined();
+  });
+
+  it("after the accept is taken away in the record, the NEXT review by that model is stamped with nothing and its findings are notes", async () => {
+    const h = await seeded();
+    await acceptedInRecord(h, "security_review", WEAK);
+    await h.store.transact(policyWrite({ orgId: COMPANY, seenRevision: 1, rules: DEFAULT_MODEL_RULES, pins: {}, by: ACCEPT.by, at: ACCEPT.at }));
+    const workflow = await ends(h, [raw("CRITIC", STRONG), raw("SECURITY", WEAK, { status: "FINDINGS", findings: [FINDING] })]);
+    expect(security(workflow)).not.toHaveProperty("reviewAccept");
+    expect(reviewFindingBlocks(security(workflow).findings[0] as never, security(workflow) as never)).toBe(false);
+    expect([workflow.stage, workflow.state]).toEqual(["PULL_REQUEST", "READY"]);
+  });
+
+  it("the next plan check after a revoke is notes only; one recorded while the accept stood keeps the severity it was recorded with (the past record stays honest about what applied then)", async () => {
+    const h = await seeded();
+    const outcome = { points: [{ severity: "blocking" as const, text: "x" }], verdict: "revise" as const };
+    // The check.ts rule: read the record now, then ask the book.
+    const check = async () => { await syncCompanyAccepts(h.store, COMPANY); return gatedPlanCheck(WEAK, outcome, acceptStampFor(COMPANY, WEAK, "plan_check") !== undefined); };
+    await acceptedInRecord(h, "plan_check", WEAK);
+    const whileAccepted = await check();
+    expect(whileAccepted).toEqual(outcome);
+    await h.store.transact(policyWrite({ orgId: COMPANY, seenRevision: 1, rules: DEFAULT_MODEL_RULES, pins: {}, by: ACCEPT.by, at: ACCEPT.at }));
+    expect(await check()).toEqual({ verdict: "ok", points: [{ severity: "note", text: "x" }] });
+    // The earlier outcome is a stored value: a revoke does not rewrite it.
+    expect(whileAccepted.points[0]!.severity).toBe("blocking");
+  });
+
+  it("the accept line says the owner's name from the company's name lookup, never their id", async () => {
+    const h = await seeded();
+    useAcceptNames(COMPANY, async (id) => (id === ACCEPT.by ? "  Priya   Rao " : undefined));
+    await acceptedInRecord(h, "security_review", WEAK);
+    const workflow = await ends(h, [raw("CRITIC", STRONG), raw("SECURITY", WEAK, { status: "FINDINGS", findings: [FINDING] })]);
+    expect(reviewAcceptLines(workflow)).toEqual(["Security review by Weak Model 1, below Rovara's bar, accepted by Priya Rao on 3 Dec."]);
+    // A name that cannot be read is never replaced by the id.
+    useAcceptNames(COMPANY, async () => { throw new Error("down"); });
+    await syncCompanyAccepts(h.store, COMPANY);
+    expect(liveAcceptFor(COMPANY, WEAK, "security_review")!.by).toBe(ACCEPT_UNNAMED);
+    expect(reviewAcceptLines(workflow).join(" ")).not.toContain(ACCEPT.by);
   });
 
   it("an accept for another model, another job or another company does not let this model block", async () => {

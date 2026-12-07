@@ -44,6 +44,17 @@ describe("the pick rule, the 18 rows of the design", () => {
     expect(idOf(review)).toBe("full-b");
     expect(ruleOf(review)).toBe("STRONGER_THAN_BUILDER");
   });
+  it("2b. standard: a cheaper model that scores BELOW the builder is never the checker while a model at least as strong is left", () => {
+    const builder = fact({ id: "full-a", bands: { ...FULL }, cost: 3, score: { caught: 7, wrongBlocks: 1 } });
+    const stronger = fact({ id: "full-b", bands: { ...FULL }, cost: 6, score: { caught: 9, wrongBlocks: 1 } });
+    const weaker = fact({ id: "full-c", bands: { ...FULL }, cost: 1, score: { caught: 4, wrongBlocks: 1 } });
+    const out = pick({ job: "code_review", candidates: [builder, weaker, stronger], builder: builder.model });
+    expect(idOf(out)).toBe("full-b");
+    expect(ruleOf(out)).toBe("STRONGER_THAN_BUILDER");
+    // A model that scores the same as the builder is allowed (at least as strong), and is cheaper than the stronger one.
+    const equal = fact({ id: "full-d", bands: { ...FULL }, cost: 2, score: { caught: 7, wrongBlocks: 1 } });
+    expect(idOf(pick({ job: "code_review", candidates: [builder, weaker, equal, stronger], builder: builder.model }))).toBe("full-d");
+  });
   it("3. risky: three full models, two within one case of the best: the cheaper of those two, with the tier's reason", () => {
     const best = fact({ id: "best", bands: FULL, cost: 9, score: { caught: 9, wrongBlocks: 0 } });
     const close = fact({ id: "close", bands: FULL, cost: 3, score: { caught: 8, wrongBlocks: 1 } });

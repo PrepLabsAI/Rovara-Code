@@ -184,7 +184,7 @@ function checkPool(input: PickInput, meets: readonly PickFact[]): { pool: PickFa
   if (!sameAsBuilder) pool = others;
   const builderFact = input.candidates.find((fact) => same(fact.model, input.builder!));
   if (builderFact !== undefined && !sameAsBuilder) {
-    const atLeast = pool.filter((fact) => strongerFirst(builderFact, fact, input.job) <= 0);
+    const atLeast = pool.filter((fact) => strongerFirst(fact, builderFact, input.job) <= 0);
     if (atLeast.length > 0) pool = atLeast;
   }
   return { pool, sameAsBuilder };

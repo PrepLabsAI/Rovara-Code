@@ -486,7 +486,7 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     const committed = await deps.store.transact(items);
     if (!committed.applied) return refuse("stale", STALE);
     // The review gate reads the owner's accepts from this record: what it now holds is what the gate honours, from this moment (a taken-away accept is gone at once).
-    rememberAcceptsOfPins(orgId, next.pins);
+    await rememberAcceptsOfPins(orgId, next.pins);
     return { ok: true, revision: policy.revision + 1, lessSafe: [...lessSafe], changes };
   }
 

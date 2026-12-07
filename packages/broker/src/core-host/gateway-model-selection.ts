@@ -17,6 +17,7 @@ import {
 import { createModelSelection, type ModelSelectionSeams, type ModelSelectionService } from "../core/model-selection/service.js";
 import { modelSelectionPolicyKey, policyViewRow, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { GATE_RATINGS } from "../core/model-selection/ratings.js";
+import { useAcceptNames } from "../core/model-selection/company-accepts.js";
 import { pickFactsOf, type OfferedListForPick } from "../core/model-selection/pick-facts.js";
 import { noLongerOfferedNote, pinsWithoutUnofferedModels, tellOnce, type DroppedStepModel } from "./unoffered-step-models.js";
 
@@ -145,6 +146,8 @@ export interface AgentModelChoiceInputs {
   readTimeoutMs?: number;
   /** Told once per company, step and model when a saved step model that is no longer offered runs on the default instead. */
   log?: (entry: Record<string, unknown>) => void;
+  /** The name the company shows for a person: told to the accept book and the pick lines, so a pin or an owner's accept is said by name in the task and the pull request, never by id. */
+  personName?: (personId: string) => Promise<string | undefined>;
 }
 
 const NO_PRICES = { find: () => undefined, findCap: () => undefined };
@@ -188,6 +191,7 @@ export function hostedStateView(state: ModelSelectionState, input: { offered: re
 export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentModelChoice {
   const view = createOfferedModelsView({ reader: inputs.reader, companyId: inputs.companyId, now: inputs.now, ...(inputs.readTimeoutMs === undefined ? {} : { timeoutMs: inputs.readTimeoutMs }) });
   const seams = gatewayModelSelectionSeams({ offered: view, defaultModel: inputs.defaultModel });
+  useAcceptNames(inputs.companyId, inputs.personName);
   const build = (audit: AuditSink): ModelSelectionService => createModelSelection({
     store: inputs.store, companyId: inputs.companyId, audit, approvers: inputs.approvers, seams, prices: NO_PRICES, usable: NO_USABILITY,
     capApplies: () => false, now: inputs.now, words: HOSTED_MODEL_WORDS, ratings: GATE_RATINGS,
@@ -274,10 +278,11 @@ export function agentModelChoiceFromRegistry(input: {
   modelAccess: { route(): Promise<InvocationModelRoute | undefined>; isCompanyModel?(): Promise<boolean> };
   now: () => number;
   log?: (entry: Record<string, unknown>) => void;
+  personName?: (personId: string) => Promise<string | undefined>;
 }): AgentModelChoice | undefined {
   if (input.reader === undefined) return undefined;
   return createAgentModelChoice({
-    store: input.registry.require("storage"), companyId: input.companyId, audit: input.registry.require("audit-sink"), approvers: input.registry.require("approvers"), reader: input.reader, now: input.now, ...(input.log === undefined ? {} : { log: input.log }),
+    store: input.registry.require("storage"), companyId: input.companyId, audit: input.registry.require("audit-sink"), approvers: input.registry.require("approvers"), reader: input.reader, now: input.now, ...(input.personName === undefined ? {} : { personName: input.personName }), ...(input.log === undefined ? {} : { log: input.log }),
     defaultModel: async () => {
       const declared = await input.modelAccess.route();
       if (declared === undefined) throw new OfferedModelsUnavailable();
@@ -291,7 +296,7 @@ export function agentModelChoiceFromRegistry(input: {
  * Every company's step rule in one deployment root (the broker's): one rule per company, built on its own registry and kept for that company's page routes, so the engine and the page of a
  * company always read the same rule and no company ever reaches another's.
  */
-export function createCompanyModelChoices(input: { reader: OfferedModelsReader | undefined; now: () => number; log?: ((entry: Record<string, unknown>) => void) | undefined }): {
+export function createCompanyModelChoices(input: { reader: OfferedModelsReader | undefined; now: () => number; log?: ((entry: Record<string, unknown>) => void) | undefined; personName?: ((personId: string) => Promise<string | undefined>) | undefined }): {
   /** The flow options of a company's runtime: the gateway wiring's own object while no reader is wired (nothing changes), else a copy with the company's step rule. */
   flowOptionsFor<O extends { modelAccess: { route(): Promise<InvocationModelRoute | undefined> } }>(registry: Parameters<typeof agentModelChoiceFromRegistry>[0]["registry"], companyId: OrgId, options: O): O & { stepModels?: AgentModelChoice["stepModels"] };
   /** The company's rule for its page's routes (undefined until its runtime was built, and without a reader). */
@@ -300,7 +305,7 @@ export function createCompanyModelChoices(input: { reader: OfferedModelsReader |
   const choices = new Map<string, AgentModelChoice>();
   return {
     flowOptionsFor(registry, companyId, options) {
-      const choice = agentModelChoiceFromRegistry({ registry, companyId, reader: input.reader, modelAccess: options.modelAccess, now: input.now, ...(input.log === undefined ? {} : { log: input.log }) });
+      const choice = agentModelChoiceFromRegistry({ registry, companyId, reader: input.reader, modelAccess: options.modelAccess, now: input.now, ...(input.log === undefined ? {} : { log: input.log }), ...(input.personName === undefined ? {} : { personName: input.personName }) });
       if (choice === undefined) return options;
       choices.set(companyId, choice);
       return { ...options, stepModels: choice.stepModels };

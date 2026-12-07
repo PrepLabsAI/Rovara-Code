@@ -20,8 +20,38 @@ export function acceptsOfPins(pins: ModelPins): Array<{ job: AcceptJob; model: M
   return out;
 }
 
-/** Hands the book the accepts of these pins (a Save). */
-export const rememberAcceptsOfPins = (orgId: string, pins: ModelPins): void => rememberCompanyAccepts(orgId, acceptsOfPins(pins));
+/** The name of a person for a company (the hosted name lookup the company already shows), or undefined. */
+export type PersonNames = (personId: string) => Promise<string | undefined>;
+const lookups = new Map<string, PersonNames>();
+const LOOKUPS_MAX = 4096;
+/** Said where a person's name cannot be read: never the person's id. */
+export const ACCEPT_UNNAMED = "a company owner";
+/** The host tells the book how to turn a person id into the name the company shows for them (the lines of the pull request and the task then say "accepted by Priya", never an id). A host with no lookup keeps the id as the record holds it. */
+export function useAcceptNames(orgId: string, lookup: PersonNames | undefined): void {
+  if (lookup === undefined) { lookups.delete(orgId); return; }
+  if (lookups.size >= LOOKUPS_MAX && !lookups.has(orgId)) lookups.clear();
+  lookups.set(orgId, lookup);
+}
+
+/** The text a line may carry for a person: their name, one line, at most 80 characters; never their id. */
+export async function personNameFor(orgId: string, personId: string): Promise<string> {
+  const lookup = lookups.get(orgId);
+  if (lookup === undefined) return personId;
+  const name = (await lookup(personId).catch(() => undefined))?.replace(/\s+/gu, " ").trim().slice(0, 80);
+  return name === undefined || name.length === 0 ? ACCEPT_UNNAMED : name;
+}
+
+const generations = new Map<string, number>();
+
+/** Hands the book the accepts of these pins (a Save, or a read of the record), with each person's name where the host has a lookup. A newer hand-over for the company wins over one still waiting for names. */
+export async function rememberAcceptsOfPins(orgId: string, pins: ModelPins): Promise<void> {
+  const accepts = acceptsOfPins(pins);
+  const generation = (generations.get(orgId) ?? 0) + 1;
+  generations.set(orgId, generation);
+  if (accepts.length === 0 || !lookups.has(orgId)) { rememberCompanyAccepts(orgId, accepts); return; }
+  const named = await Promise.all(accepts.map(async (entry) => ({ ...entry, accept: { ...entry.accept, by: await personNameFor(orgId, entry.accept.by) } })));
+  if (generations.get(orgId) === generation) rememberCompanyAccepts(orgId, named);
+}
 
 const lastRead = new Map<string, number>();
 const LAST_READ_MAX = 4096;
@@ -34,7 +64,7 @@ export async function syncCompanyAccepts(store: Pick<DocumentStore, "get">, orgI
   if (maxAge > 0 && seen !== undefined && now >= seen && now - seen < maxAge) return;
   try {
     const policy = await readModelSelectionPolicy(store, orgId);
-    rememberAcceptsOfPins(orgId, policy.pins);
+    await rememberAcceptsOfPins(orgId, policy.pins);
     if (lastRead.size >= LAST_READ_MAX) lastRead.clear();
     lastRead.set(orgId, now);
   } catch { /* the record could not be read: the book is as it was */ }
