@@ -1,4 +1,6 @@
 import { currentPublicationFence, publicationFenceBinding, assertCurrentPublicationFence, publicationTaskCheck, type PublicationFenceBinding } from "../e2e/publication-fence.js";
+import { modelPickContext, picksOfTask } from "../task-flow/model-picks.js";
+import { modelPickLines as modelPickLinesOf } from "@agentx/contracts";
 import { assertPublicationGates } from "./publication-gates.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Lane L10, the build step: opening the pull request of exactly the code whose checks and reviews passed. Cloud's `startTaskWorkflowPublicationFromSystem` (developer-tasks/publication.ts), the
@@ -87,6 +89,7 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
   const proof = proofContextOf(await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan);
   const secondLines = deps.secondReview?.prLines(task, candidate.digest, workflow.acceptedFindings) ?? []; const secondStatus = deps.secondReview?.prStatus?.(task, candidate.digest, workflow.acceptedFindings);
   const lessonsUsed = await lessonsUsedOf(deps, task, repository.repositoryId);
+  const modelLines = modelPickLinesOf(await picksOfTask(deps, task));
   const linearIssueKey = await ticketIssueKeyOf(deps, task);
   // Who accepted which finding is shown when it can be read; a read that fails leaves it out of the description (logged by error name only).
   const acceptedBy = await acceptedByOf(deps.store, task.taskId, candidate.digest).catch((error: unknown) => {
@@ -98,7 +101,7 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
   const mergeOrderLines = await deps.mergeOrderLines?.(task, repository.repositoryId).catch(() => []) ?? [];
   // L4-U5: the one line about the setup when it was re-checked for this task (none when there was no drift).
   const setupLine = await setupPullRequestLineOf(deps, task.project, task.taskId);
-  const body = workflowPullRequestBody(task, judged, plan?.text, undefined, { ...setupContextOf(task, setupLine), ...(mergeOrderLines.length === 0 ? {} : { mergeOrderLines }), ...(acceptedBy === undefined ? {} : { acceptedBy }), ...(linearIssueKey === undefined ? {} : { linearIssueKey }), ...(lessonsUsed === undefined ? {} : { lessonsUsed }), ...(secondLines.length === 0 ? {} : { secondReviewLines: secondLines }), ...(secondStatus === undefined ? {} : { secondReview: secondStatus }), ...(proof === undefined ? {} : { proof }), ...(browserLines.length === 0 ? {} : { browserEvidenceLines: browserLines }) });
+  const body = workflowPullRequestBody(task, judged, plan?.text, undefined, { ...setupContextOf(task, setupLine), ...(mergeOrderLines.length === 0 ? {} : { mergeOrderLines }), ...(acceptedBy === undefined ? {} : { acceptedBy }), ...(linearIssueKey === undefined ? {} : { linearIssueKey }), ...(lessonsUsed === undefined ? {} : { lessonsUsed }), ...(secondLines.length === 0 ? {} : { secondReviewLines: secondLines }), ...modelPickContext(modelLines), ...(secondStatus === undefined ? {} : { secondReview: secondStatus }), ...(proof === undefined ? {} : { proof }), ...(browserLines.length === 0 ? {} : { browserEvidenceLines: browserLines }) });
   const baseCommitSha = (workflow.reviewBase ?? task.preparedBase)?.find((entry) => entry.repositoryId === repository.repositoryId)?.baseCommitSha;
   const operationId = newId(deps);
   // W-BRANCH: `rovara/<short-name>-<6 hex>`, from the task's stored (already redacted) title.

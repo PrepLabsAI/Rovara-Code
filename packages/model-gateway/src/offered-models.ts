@@ -249,6 +249,8 @@ export interface OfferedModelsHandlerOptions {
    * answer is exactly as before (Code accepts the field only from the release that added it, so it stays off until that release is installed).
    */
   priceOf?: (model: string, source: AgentAiSource | undefined) => Promise<OfferedModelPrice | undefined>;
+  /** With `priceOf` set, prices ride on every answer unless this is set: then only a reader that asked for the facts (OFFERED_FACTS_HEADER) gets them (GATEWAY_OFFERED_PRICES off: older readers see no price field). */
+  pricesOnlyToFactsReaders?: boolean;
   /**
    * Each offered model's `displayName` (the name people read; the id stays the key): the catalog's stored name (the provider's own, else the prettified id), OpenRouter's own `name`, else the prettified id.
    * Absent: the answer carries no `displayName` and is exactly as before (a reader older than this change refuses a member it does not know, so a gateway sends it only where its catalog is on: process.ts).
@@ -361,7 +363,8 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   // The source each model is served from: the first in the order that lists it (the one the agent route admits a call on), so its price is that source's.
   const servedBy = new Map<string, AgentAiSource | undefined>();
   for (const { source, models: names } of served) for (const name of names) if (!servedBy.has(name)) servedBy.set(name, source);
-  const entries = options.priceOf === undefined ? models.map((model) => ({ model })) : await Promise.all(models.map(async (model) => {
+  // A price rides on every answer where the switch is on (DEC 254zzz96), and always on the answer to a reader that asked for the facts (the price shown beside each offered model).
+  const entries = !pricesWanted(options, request.headers) ? models.map((model) => ({ model })) : await Promise.all(models.map(async (model) => {
     let price: OfferedModelPrice | undefined;
     try { price = await options.priceOf!(model, servedBy.get(model)); } catch { price = undefined; }
     return price === undefined || !offeredPrice(price) ? { model } : { model, price: { inputUsdPerMillion: price.inputUsdPerMillion, outputUsdPerMillion: price.outputUsdPerMillion } };
@@ -372,6 +375,11 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   const dated = named1.map((entry) => retiringOf(options, entry, servedBy.get(entry.model)));
   const answered = factsForReader(options, request.headers, dated, servedBy);
   return { status: 200, body: fitToLimit(options, answered.models, reviewerAccess, answered.readerLimit, answered.asked ? retiredOf(options, [...servedBy.values()]) : []) };
+}
+
+/** Whether this answer carries the models' prices: a price source is set, and either prices go to every reader or this reader asked for the facts. */
+function pricesWanted(options: OfferedModelsHandlerOptions, headers: Readonly<Record<string, string | string[] | undefined>>): boolean {
+  return options.priceOf !== undefined && (options.pricesOnlyToFactsReaders !== true || headers[OFFERED_FACTS_HEADER] === OFFERED_FACTS_HEADER_VALUE);
 }
 
 /**

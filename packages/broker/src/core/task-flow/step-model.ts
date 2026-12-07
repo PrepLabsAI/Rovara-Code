@@ -1,11 +1,12 @@
 // The model a task step runs on. Before a workflow step is handed to a worker, the install's model rule (`core/model-selection`) chooses its model; the choice is recorded on the operation in the same transaction that
 // claims the dispatch, so a repeat delivery sends the same model, the model proxy grants a token for exactly that route, a plan check and a review are told which model they checked, and a failure that says the model
 // cannot be used (not enabled for the account, not priced under a limit) teaches the next choice to leave it out.
-import type { InvocationModelRoute, ModelFallback, ModelIdentifier, ModelSelection, StageId, ThinkingLevel } from "@agentx/contracts";
-import { STAGE_OF_WORKFLOW_MODE, type ModelSelectionService } from "../model-selection/service.js";
+import type { InvocationModelRoute, ModelFallback, ModelIdentifier, ModelPick, ModelSelection, StageId, TaskModelChange, ThinkingLevel } from "@agentx/contracts";
+import { STAGE_OF_WORKFLOW_MODE, type ModelSelectionService, type StepChoice } from "../model-selection/service.js";
 import { CRITIC_MODEL_ATTEMPTS_MAX, PLAN_CHECK_NO_MODEL_LEFT, planCheckFailures } from "../plan/check-retry.js";
 import type { OperationRecord } from "./records.js";
-import { workspaceOperations } from "./reads.js";
+import { readTask, workspaceOperations } from "./reads.js";
+import { workspaceKeys } from "./workspace-location.js";
 import type { TaskFlowDeps } from "./deps.js";
 
 /** What the operation record keeps of the choice made for it. */
@@ -18,6 +19,8 @@ export interface OperationModelChoice {
   fallback?: ModelFallback;
   /** A checking step on the same model as the step it checks (the install has one model, or nothing else was usable): the plan or the review says so. */
   sameModelAsChecked?: boolean;
+  /** What the step runs on and why, when a person set it (a pin, kept from before, an accept, or a change for this task). Absent on a step nobody set. */
+  pick?: ModelPick;
 }
 
 export type StepModelOutcome =
@@ -31,6 +34,21 @@ const selectionOf = (choice: OperationModelChoice): ModelSelection => ({ provide
 
 /** The outcome for an operation that already holds its choice (a repeat delivery, or the other of two deliveries that raced). */
 export const heldStepModel = (choice: OperationModelChoice): Extract<StepModelOutcome, { ok: true }> => ({ ok: true, choice, selection: selectionOf(choice), fresh: false });
+
+/** A person's change for the task this step is of (the model of one job), read from the task record. A task that cannot be read has none. */
+async function taskChangeOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, operation: OperationRecord): Promise<TaskModelChange | undefined> {
+  const pointer = await workspaceKeys(deps, operation.workspaceId).then((keys) => deps.store.get(keys.taskPointerKey())).catch(() => undefined);
+  const taskId = pointer?.["taskId"];
+  return typeof taskId === "string" ? (await readTask(deps, taskId).catch(() => undefined))?.modelChange : undefined;
+}
+
+/** What the operation records of the step's choice (the model, its route, why, and the pick record when somebody set the model). */
+function recordedChoice(stage: StageId, step: Extract<StepChoice, { ok: true }>["step"]): OperationModelChoice {
+  return {
+    stage, model: step.model, route: step.route, reason: step.reason, ...(step.thinkingLevel === null ? {} : { thinkingLevel: step.thinkingLevel }),
+    ...(step.fallback === undefined ? {} : { fallback: step.fallback }), ...(step.sameModelAsChecked ? { sameModelAsChecked: true } : {}), ...(step.pick === undefined ? {} : { pick: step.pick }),
+  };
+}
 
 /**
  * The choice for a step of a task, or undefined when this operation has none to make (it is not a workflow step with a model, a design-review round carries its own models, or the install has no per-step rule):
@@ -50,20 +68,17 @@ export async function chooseStepModel(deps: Pick<TaskFlowDeps, "stepModels" | "s
     const earlier = others.filter((other) => other.workflowMode !== undefined && modes.includes(other.workflowMode) && other.modelChoice !== undefined);
     reference = earlier.at(-1)?.modelChoice?.model;
   }
-  // A plan check after tries whose model could not serve this account: the models that failed are left out, and the last try may take the planner's own model. Every try made: no model is left.
-  let retry: { denied: ModelIdentifier[]; lastAttempt: boolean } | undefined;
+  // A plan check after tries whose model could not serve this account: the models that failed are left out. Every try made: no model is left.
+  let retry: { denied: ModelIdentifier[] } | undefined;
   if (stage === "plan_check") {
     const failures = planCheckFailures(others);
     if (failures.sinceLatestPlan >= CRITIC_MODEL_ATTEMPTS_MAX) return { ok: false, sentence: PLAN_CHECK_NO_MODEL_LEFT };
-    if (failures.models.length > 0 || failures.sinceLatestPlan > 0) retry = { denied: failures.models, lastAttempt: failures.sinceLatestPlan + 1 >= CRITIC_MODEL_ATTEMPTS_MAX };
+    if (failures.models.length > 0 || failures.sinceLatestPlan > 0) retry = { denied: failures.models };
   }
-  const outcome = await stepModels.choose({ stage, reference, ...(retry === undefined ? {} : retry) });
+  const change = await taskChangeOf(deps, operation);
+  const outcome = await stepModels.choose({ stage, reference, ...(change === undefined ? {} : { change }), ...(retry === undefined ? {} : retry) });
   // No model at all (no key is set up): the step is handed over with no model route, as it always was, and the worker fails with its own reason. Any other refusal says why no model fits this step.
   if (!outcome.ok) return outcome.code === "NO_MODEL" ? undefined : { ok: false, sentence: outcome.words };
-  const { step } = outcome;
-  const choice: OperationModelChoice = {
-    stage, model: step.model, route: step.route, reason: step.reason, ...(step.thinkingLevel === null ? {} : { thinkingLevel: step.thinkingLevel }),
-    ...(step.fallback === undefined ? {} : { fallback: step.fallback }), ...(step.sameModelAsChecked ? { sameModelAsChecked: true } : {}),
-  };
+  const choice = recordedChoice(stage, outcome.step);
   return { ok: true, choice, selection: selectionOf(choice), fresh: true };
 }

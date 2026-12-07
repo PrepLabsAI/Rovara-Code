@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import {
-  ModelSelectionStateSchema, agentModelIdentity, canonicalModelName, legacyEngineModelKey, modelSelectionLines, orgSettingsKey, when,
+  ModelSelectionStateSchema, agentModelIdentity, canonicalModelName, legacyEngineModelKey, pickLine, modelSelectionLines, orgSettingsKey, when,
   type Approvers, type AuditEvent, type ModelProviderAdapter, type AuditSink, type InvocationModelRoute, type ModelIdentifier, type OrgId, type Principal,
 } from "@agentx/contracts";
 import { createModelPrices, type CatalogPrices } from "../../packages/broker/src/core/cost/price-table.js";
@@ -37,8 +37,6 @@ interface Options {
   fresh?: boolean;
   /** Plug-in providers (their own price tables). */
   providers?: ModelProviderAdapter[];
-  /** The host's rule for a check nobody pinned. */
-  defaultReviewDefault?: "install-model" | "different-company";
   /** What the models are rated for as checkers (absent: no rating data). */
   ratings?: ModelRatingsReader;
   /** The company is on its own key today (the migration starts it on `rovaraAi: "never"`); "unknown" when the host cannot say; "throws" for a seam that fails. */
@@ -65,7 +63,7 @@ function world(options: Options = {}) {
   const usable = createUsableModels({ store, now: () => clock });
   const approvers: Approvers = options.approvers ?? { async requirement() { return { methods: ["local-session"], minApprovers: 1, selfApprovalAllowed: true }; }, async verify() { return { approved: false, reason: "unused" }; } };
   const selection = createModelSelection({
-    store, companyId: ORG, audit, approvers, usable, now: () => clock, capApplies: () => state.cap, ...(options.defaultReviewDefault === undefined ? {} : { defaultReviewDefault: options.defaultReviewDefault }), ratings: options.ratings ?? NO_RATING_DATA,
+    store, companyId: ORG, audit, approvers, usable, now: () => clock, capApplies: () => state.cap, ratings: options.ratings ?? NO_RATING_DATA,
     prices: createModelPrices({ providers: () => options.providers ?? [], catalog: (model) => (priced.has(key(model)) ? PRICE : undefined) }),
     seams,
   });
@@ -152,24 +150,22 @@ describe("the model each step uses: the owner's setting", () => {
     expect((await modelOf(w.stage("plan_check", GPT)))!.model.provider).not.toBe("openai");
   });
 
-  it("a checking step nobody set can be asked to use the strongest model of a different AI company", async () => {
-    const w = world({ defaultReviewDefault: "different-company" });
+  it("a checking step nobody set runs on the install's model and says it is the same one: there is no different-company default (owner decision 2026-12-07)", async () => {
+    const w = world();
     const step = (await modelOf(w.stage("plan_check")))!;
-    expect(step.reason).toBe("DEFAULT_DIFFERENT_COMPANY");
-    expect(step.model.provider).not.toBe("anthropic");
-    expect(step.sameModelAsChecked).toBe(false);
-    expect(ModelSelectionStateSchema.parse(await w.selection.state()).reviewDefault).toBe("different-company");
-    // With only one company's models the check still runs, on another model of that company (never refused), and a non-checking step is untouched.
-    const alone = world({ servable: [SONNET, OPUS, HAIKU], defaultReviewDefault: "different-company" });
-    const same = (await modelOf(alone.stage("plan_check")))!;
-    expect(same.model.provider).toBe("anthropic");
-    expect(await modelOf(alone.stage("build"))).toMatchObject({ model: SONNET, reason: "BUILTIN_DEFAULT" });
+    expect(step).toMatchObject({ model: SONNET, reason: "INSTALL_MODEL", sameModelAsChecked: true });
+    expect(step.pick).toBeUndefined();
+    expect(ModelSelectionStateSchema.parse(await w.selection.state()).reviewDefault).toBe("install-model");
+    // The pool the page offers still holds the strongest models the install can serve, up to its limit, strongest first.
+    const state = ModelSelectionStateSchema.parse(await w.selection.state());
+    expect(state.models.map((entry) => canonicalModelName(entry.model))).toEqual(expect.arrayContaining([GPT, GEMINI, OPUS].map((model) => canonicalModelName(model))));
   });
 });
 
 describe("the model each step uses: what a refused call teaches, and the price rule where a limit is held", () => {
-  it("a model a call to which was refused is left out of a default choice for a while, then comes back", async () => {
-    const w = world({ defaultReviewDefault: "different-company" });
+  it("a model a call to which was refused is left out of a choice that carries a rule for a while, then comes back", async () => {
+    const w = world();
+    expect((await w.apply({ action: "set", stage: "plan_check", choice: { differentFrom: { stage: "plan", level: "vendor" } }, expectedRevision: 0 })).ok).toBe(true);
     const first = (await modelOf(w.stage("plan_check")))!;
     expect(first.model.provider).not.toBe("anthropic");
     await w.usable.markUnusable(first.model);
@@ -179,21 +175,19 @@ describe("the model each step uses: what a refused call teaches, and the price r
     expect(canonicalModelName((await modelOf(w.stage("plan_check")))!.model)).toBe(canonicalModelName(first.model));
   });
 
-  it("a step's own earlier tries that the account refused leave their models out of its next choice; the last try may take the checked step's model; the one model of a laptop, once refused, leaves nothing", async () => {
-    const w = world({ defaultReviewDefault: "different-company" });
+  it("a step's own earlier tries that the account refused leave their models out of its next choice; the one model of a laptop, once refused, leaves nothing", async () => {
+    const w = world();
+    expect((await w.apply({ action: "set", stage: "plan_check", choice: { differentFrom: { stage: "plan", level: "vendor" } }, expectedRevision: 0 })).ok).toBe(true);
     const first = (await modelOf(w.stage("plan_check")))!;
     const retried = await w.selection.choose({ stage: "plan_check", denied: [first.model] });
     expect(retried.ok).toBe(true);
     const second = (retried as { step: { model: ModelIdentifier } }).step.model;
     expect(canonicalModelName(second)).not.toBe(canonicalModelName(first.model));
-    // Every other company's model refused: another model runs the check (never one that failed), and on the last try it may be the planner's own (it answered a moment ago).
+    // Every other company's model refused: no model fits the rule, and none that failed is chosen again (the planner's own is never taken back).
     const others = [GPT, GEMINI, first.model, second];
-    const last = await w.selection.choose({ stage: "plan_check", denied: others, lastAttempt: true });
-    expect(last.ok).toBe(true);
-    const lastModel = (last as { step: { model: ModelIdentifier; sameModelAsChecked: boolean } }).step;
-    expect(others.some((model) => canonicalModelName(model) === canonicalModelName(lastModel.model))).toBe(false);
+    expect((await w.selection.choose({ stage: "plan_check", denied: others })).ok).toBe(false);
     // A model the owner set explicitly that already failed is not chosen again either: the step has no model.
-    expect((await w.apply({ action: "set", stage: "plan_check", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok).toBe(true);
+    expect((await w.apply({ action: "set", stage: "plan_check", choice: { model: ref(GPT) }, expectedRevision: 1 })).ok).toBe(true);
     expect((await w.selection.choose({ stage: "plan_check", denied: [GPT] })).ok).toBe(false);
     // On a laptop's default (the install's one model for every step) a refused model leaves nothing to try, and the words are never a model failure's.
     const laptop = world();
@@ -577,5 +571,53 @@ describe("the company record: what the final review fixed", () => {
     store.transact = async (items) => { await store.put({ item: legacy({ updatedAt: "2026-12-06T00:00:00.000Z" }) }); return transact(items); };
     expect(await raced.selection.save(owner, { expectedRevision: 0, pins: { code_review: { model: ref(OPUS) } } }, { fresh: true })).toMatchObject({ ok: false, code: "stale" });
     expect(await store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"))).toBeUndefined();
+  });
+});
+
+describe("who decided a step's model: a company pin, and a person's change for one task (model system slice 4)", () => {
+  const AT = "2026-12-07T09:00:00.000Z";
+  const change = (job: "plan" | "build" | "plan_check" | "code_review" | "security_review", model: ModelIdentifier) => ({ mode: "one_job" as const, job, model: { provider: model.provider, modelId: model.modelId }, by: "Priya", at: AT });
+
+  it("a step nobody set has no record; a company pin is recorded in its own words, on the choice and on the state the pages read", async () => {
+    const w = world();
+    expect((await modelOf(w.stage("build")))!.pick).toBeUndefined();
+    expect((await w.apply({ action: "set", stage: "code_review", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok).toBe(true);
+    const pinned = (await modelOf(w.stage("code_review", SONNET)))!;
+    expect(pinned).toMatchObject({ model: GPT, reason: "COMPANY_DEFAULT", pick: { job: "code_review", rule: "PINNED", by: "pin", who: { by: "local-owner" } } });
+    expect(pickLine(pinned.pick!)).toMatch(/^Code review: .+ \(pinned by local-owner on \d{4}-\d{2}-\d{2}\)$/u);
+    const shown = ModelSelectionStateSchema.parse(await w.selection.state()).steps.find((step) => step.stage === "code_review")!;
+    expect(shown.effective?.pick).toMatchObject({ rule: "PINNED" });
+    // The first Save writes the install's model down for every job nobody set: those read "kept from your earlier settings", and a step before any Save has no record (above).
+    expect(ModelSelectionStateSchema.parse(await w.selection.state()).steps.find((step) => step.stage === "build")!.effective?.pick).toMatchObject({ rule: "KEPT_FROM_BEFORE" });
+  });
+
+  it("a person's change for the task names the model of one job: it runs there, is recorded as the person's, and is above a company pin for this task only", async () => {
+    const w = world();
+    expect((await w.apply({ action: "set", stage: "build", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok).toBe(true);
+    const changed = await w.selection.choose({ stage: "build", change: change("build", OPUS) });
+    expect(changed.ok && changed.step).toMatchObject({ model: OPUS, reason: "COMPANY_DEFAULT", thinkingLevel: null, pick: { job: "build", rule: "CHANGED_FOR_TASK", by: "task_override", who: { by: "Priya", at: AT } } });
+    expect(changed.ok && pickLine(changed.step.pick!)).toMatch(/\(changed for this task by Priya\)$/u);
+    // Another task (no change) still runs on the company's pin, and a change for another job does not move this one.
+    expect((await modelOf(w.stage("build")))).toMatchObject({ model: GPT, pick: { rule: "PINNED" } });
+    expect((await w.selection.choose({ stage: "build", change: change("code_review", OPUS) }))).toMatchObject({ ok: true, step: { model: GPT, pick: { rule: "PINNED" } } });
+    // The job named is the step's job: plan covers the understand and plan steps, build covers the pull request step.
+    for (const stage of ["understand", "plan"] as const) expect((await w.selection.choose({ stage, change: change("plan", HAIKU) }))).toMatchObject({ ok: true, step: { model: HAIKU, pick: { job: "plan", rule: "CHANGED_FOR_TASK" } } });
+    expect((await w.selection.choose({ stage: "pull_request", change: change("build", OPUS) }))).toMatchObject({ ok: true, step: { model: OPUS } });
+  });
+
+  it("a change for a step nobody pinned runs the change; a checking step is told the model it checks as changed; a model the install cannot serve stops the step with the reason, never a quiet swap", async () => {
+    const w = world();
+    const review = await w.selection.choose({ stage: "code_review", change: change("code_review", GPT) });
+    expect(review.ok && review.step).toMatchObject({ model: GPT, sameModelAsChecked: false, pick: { rule: "CHANGED_FOR_TASK" } });
+    // The review of a build that a person moved to Opus is told it checks Opus.
+    const checks = await w.selection.choose({ stage: "code_review", change: change("build", OPUS) });
+    expect(checks.ok && checks.step).toMatchObject({ model: SONNET, sameModelAsChecked: false });
+    // A model the install cannot serve (not offered) is not run.
+    expect(await w.selection.choose({ stage: "build", change: change("build", m("fakeco", "not-offered-1")) })).toMatchObject({ ok: false, code: "MODEL_NOT_VERIFIED" });
+    await w.usable.markUnusable(GEMINI);
+    // What the account recently refused does not override what a person chose, as for a pin: the change still runs there (the step's own refused tries are left out by `denied`).
+    const refused = await w.selection.choose({ stage: "build", change: change("build", GEMINI) });
+    expect(refused.ok && refused.step).toMatchObject({ model: GEMINI, pick: { rule: "CHANGED_FOR_TASK" } });
+    expect((await w.selection.choose({ stage: "build", change: change("build", GEMINI), denied: [GEMINI] })).ok).toBe(false);
   });
 });
