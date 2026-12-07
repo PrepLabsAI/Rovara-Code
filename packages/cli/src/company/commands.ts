@@ -10,7 +10,7 @@ import { companyInvite, companyInviteResend, companyInviteWithdraw, companyInvit
 import { companyModel, companyModelSet, modelOrDefault } from "./engine-model.js";
 import { companyLearningModel, companyLearningModelSet, learningModelOrDefault } from "./learning-model.js";
 import { companyReportTasks, type ReportTasksFlags } from "./report-tasks.js";
-import { companyStepModelClear, companyStepModelSet, companyStepModels, stageOf, thinkingOf } from "./step-models.js";
+import { companyStepModelClear, companyStepModelSet, companyStepModelSetup, companyStepModels, setupKindOf, stageOf, thinkingOf } from "./step-models.js";
 
 const ROLE_WORDS: Record<string, string> = { owner: "owner", admin: "administrator", member: "member" };
 
@@ -163,6 +163,19 @@ function registerModelCommands(company: Command, context: CompanyCommandContext,
       const thinking = thinkingOf(options.thinking);
       const flags = { ...(thinking === undefined ? {} : { thinking }), ...(options.fallback === undefined ? {} : { fallback: options.fallback }) };
       print(command, await companyStepModelSet(session(), context.developerEnv(command), stage, id, flags, io(options.yes)));
+    });
+  models
+    .command("setup")
+    .description("choose your model setup: a pattern (balanced, lowest-cost, highest-assurance) with two models (Strong and Fast), or customize to set every step yourself (a company owner or administrator); shows the change and asks first")
+    .argument("<pattern>", "balanced, lowest-cost, highest-assurance or customize")
+    .option("--strong <model-id>", "the Strong model (default: the one already set, else Rovara's suggestion)")
+    .option("--fast <model-id>", "the Fast model (default: the one already set, else Rovara's suggestion)")
+    .option("--no-step-up", "do not let Rovara move one step to the Strong model when the checks still fail, an answer cannot be written in its format, or the change is High risk")
+    .option("--yes", "make the change without asking", false)
+    .action(async (pattern: string, options: { strong?: string; fast?: string; stepUp: boolean; yes: boolean }, command: Command) => {
+      const kind = setupKindOf(pattern);
+      const flags = { ...(options.strong === undefined ? {} : { strong: options.strong }), ...(options.fast === undefined ? {} : { fast: options.fast }), ...(options.stepUp ? {} : { stepUp: false }) };
+      print(command, await companyStepModelSetup(session(), context.developerEnv(command), kind, flags, io(options.yes)));
     });
   models
     .command("clear")

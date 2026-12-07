@@ -59,7 +59,7 @@ describe("what a step is told about its task, and what it records", () => {
     const h = await seeded();
     const choose = vi.fn(async () => okStep());
     const outcome = await chooseStepModel({ store: h.store, companyId: COMPANY, stepModels: { choose } }, operation({ workflowMode: "REVIEW" }));
-    expect(choose).toHaveBeenCalledWith({ stage: "code_review", reference: undefined });
+    expect(choose).toHaveBeenCalledWith(expect.objectContaining({ stage: "code_review", reference: undefined }));
     expect(outcome).toMatchObject({ ok: true, fresh: true, choice: { pick: PICK } });
   });
   it("reads a person's change for the task from the task, and passes it with the step (the tier of the change and an earlier pick are not told: nothing picks by them)", async () => {
@@ -67,14 +67,14 @@ describe("what a step is told about its task, and what it records", () => {
     await putOperation(h, operation({ workflowMode: "IMPLEMENT", modelChoice: { stage: "build", model: PICK.model, route: { alias: "a", api: "anthropic-messages", catalog: "m" }, reason: "BUILTIN_DEFAULT", pick: PICK } as never }));
     const choose = vi.fn(async () => okStep());
     await chooseStepModel({ store: h.store, companyId: COMPANY, stepModels: { choose } }, operation({ workflowMode: "IMPLEMENT" }));
-    expect(choose).toHaveBeenLastCalledWith({ stage: "build", reference: undefined, change: CHANGE });
+    expect(choose).toHaveBeenLastCalledWith(expect.objectContaining({ stage: "build", reference: undefined, change: CHANGE }));
     await chooseStepModel({ store: h.store, companyId: COMPANY, stepModels: { choose } }, operation({ workflowMode: "REVIEW" }));
-    expect(choose).toHaveBeenLastCalledWith({ stage: "code_review", reference: PICK.model, change: CHANGE });
+    expect(choose).toHaveBeenLastCalledWith(expect.objectContaining({ stage: "code_review", reference: PICK.model, change: CHANGE }));
   });
   it("a task that cannot be read has no change: the step is chosen as for any task", async () => {
     const choose = vi.fn(async () => okStep());
     await chooseStepModel({ store: new MemoryDocumentStore(), companyId: COMPANY, stepModels: { choose } }, operation({ workflowMode: "IMPLEMENT" }));
-    expect(choose).toHaveBeenLastCalledWith({ stage: "build", reference: undefined });
+    expect(choose).toHaveBeenLastCalledWith(expect.objectContaining({ stage: "build", reference: undefined }));
   });
 });
 

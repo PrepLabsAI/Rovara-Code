@@ -110,6 +110,8 @@ function resolveStageModelOnce(input: StageModelInput): StageModelResult {
       return own !== "other" && prior !== "other" && own !== prior;
     }
     if (!sameModelOrUnrecognised(model, reference)) return true;
+    // A model a person set on purpose may check its own step (owner decision D14, 2026-12-07): the check runs in a separate session and is labelled "same model". Only a rule that says "different" refuses it.
+    if (explicit && choice?.model !== undefined && same(choice.model, model) && choice.differentFrom === undefined) return true;
     const approval = input.sameModelApproval;
     return approval !== undefined && same(approval.model, model) && same(approval.referenceModel, reference);
   };

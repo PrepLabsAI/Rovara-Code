@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { TASK_CEILING_BOOTSTRAP_USD, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { SETUP_PATTERNS, STAGE_IDS, TASK_CEILING_BOOTSTRAP_USD, patternStageModels, type DocumentStore, type ModelIdentifier, type OrgId, type SetupPattern, type SetupSlots } from "@agentx/contracts";
 import { parsePreviewV2, type EstimateBasis, type PathQuote, type PreviewRequestV2, type PreviewV2, type QuoteField, type QuoteLimit, type StageQuote } from "@agentx/contracts";
 import { calibratedProfiles } from "./calibration.js";
-import { estimateTask, type EstimateStages, type TaskEstimate } from "./estimate-service.js";
+import { estimateTask, type EstimateStages, type StageIdentity, type TaskEstimate } from "./estimate-service.js";
 import { requestFilesNamed } from "./plan-pricing.js";
 import { startSizeOf } from "./token-profile.js";
 const av = <T>(value: T): QuoteField<T> => ({ state: "available", value });
@@ -70,4 +70,49 @@ export async function startEstimates(deps: { store: Pick<DocumentStore, "query">
  const quote = parsePreviewV2({ quoteVersion: 2, kind: "comparison", orgId, project, quoteId: digest({ inputsDigest, asOf, options }), asOf, expiresAt: new Date(Math.min(Date.parse(asOf) + 60_000, rateExpiresAt === undefined ? Infinity : Date.parse(rateExpiresAt))).toISOString(), inputsDigest, policyRevision: context.policyRevision, currency: "USD", options });
  if (quote === undefined) throw new Error("start estimate could not be read");
  return quote as Omit<PreviewV2, "options"> & { options: [PathQuote & { path: "QUICK" }, PathQuote & { path: "FULL" }] };
+}
+
+// ---- What a pattern costs (owner decision D12, section 7A of the 2026-12-07 design) ----
+//
+// The price a pattern is shown at, before it is chosen, is the SAME function the start estimate uses: `estimateTask` over the project's own history (`calibratedProfiles`) or the default token profile, with every step on
+// the model its slot gives it. The stage identities are built the way `hostedPreviewContext` builds them (one model, its source and price reference, its quoted rates), so a pattern's shown price and the start estimate of a
+// task run under that setup are the same figure to the cent. A change of 1 file is "small", one of 5 files is "standard" (the sizes Start would read from a request naming that many files).
+export const PATTERN_PRICE_FILES = { small: 1, standard: 5 } as const;
+export interface PatternPriceRange { typicalMicros: number; upToMicros: number }
+export interface PatternPrice {
+  pattern: SetupPattern;
+  small: PatternPriceRange;
+  standard: PatternPriceRange;
+  /** Every stage was priced at a quoted rate (false: some stage was counted at the cautious rate and the figure is an upper guess). */
+  priced: boolean;
+  /** Where the token budgets came from: the project's own completed tasks, or the default profile. */
+  basis: "history" | "default";
+}
+
+/** The install's stages when each model-selection stage runs on `models[stage]`: its identity is `identityOf(model)`, or an unpriced one when no rate is known. The optional stages are not priced here (nobody ticked them). */
+export function patternEstimateStages(models: Readonly<Record<string, ModelIdentifier>>, identityOf: (model: ModelIdentifier) => StageIdentity | undefined): EstimateStages {
+ const missing: StageIdentity = { model: un, source: un, price: { state: "unavailable", reason: "missing_price" } };
+ const stages: EstimateStages = {};
+ for (const stage of STAGE_IDS) { const model = models[stage]; stages[stage] = (model === undefined ? undefined : identityOf(model)) ?? missing; }
+ stages["designReview"] = { model: un, source: un, price: un }; stages["secondReview"] = { model: un, source: un, price: un }; stages["eval"] = { model: un, source: un, price: un };
+ return stages;
+}
+
+/** Each pattern's price for these two models. `project` absent: the default profile (a company-wide setup screen has no project of its own). Never throws on a missing rate; an unreadable history is the default profile. */
+export async function patternPrices(deps: { store: Pick<DocumentStore, "query"> }, input: { orgId: OrgId; project?: string | undefined; slots: SetupSlots; identityOf: (model: ModelIdentifier) => StageIdentity | undefined }): Promise<PatternPrice[]> {
+ const out: PatternPrice[] = [];
+ for (const pattern of SETUP_PATTERNS) {
+  const stages = patternEstimateStages(patternStageModels(pattern, input.slots), input.identityOf);
+  const at = async (files: number): Promise<TaskEstimate> => {
+   const size = startSizeOf(files);
+   const profiles = input.project === undefined ? undefined : await calibratedProfiles(deps, { orgId: input.orgId, project: input.project, path: "QUICK", size });
+   return estimateTask({ path: "QUICK", scope: startScopeOf("QUICK"), size, stages, profiles });
+  };
+  const small = await at(PATTERN_PRICE_FILES.small), standard = await at(PATTERN_PRICE_FILES.standard);
+  out.push({
+   pattern, small: { typicalMicros: small.typicalMicros, upToMicros: small.upToMicros }, standard: { typicalMicros: standard.typicalMicros, upToMicros: standard.upToMicros },
+   priced: small.modelPriced && standard.modelPriced, basis: small.basis.kind,
+  });
+ }
+ return out;
 }

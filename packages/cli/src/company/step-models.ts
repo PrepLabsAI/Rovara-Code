@@ -2,18 +2,20 @@
 //   rovara company models                          GET  /v1/app/agent-models (any member): each step's setting and model, and the models the gateway offers the company
 //   rovara company models set <step> <model-id>    POST /v1/app/agent-models {action: "set", stage, choice, expectedRevision} (a company owner or admin)
 //   rovara company models clear <step>             POST /v1/app/agent-models {action: "clear", stage, expectedRevision}
+//   rovara company models setup <pattern>          PUT  /v1/dev/company/model-policy {expectedRevision, pins: {}, setup} (a company owner or admin): two models (Strong, Fast) and a pattern, or Customize (the per-step table above)
 // Steps that share one setting (understand and plan; code review and security review) change together, and the command says so. A model must be on the gateway's list now;
 // the provider follows from the model's name (agentModelIdentity), as the server reads it. The revision read first fences the change: a change made meanwhile is refused
 // in the server's words and nothing is retried. A change prints what it will do on stderr and asks first, unless --yes.
 import {
-  ModelSelectionStateReaderSchema, STAGE_EDIT_GROUPS, STAGE_IDS, StepThinkingLevelSchema, agentModelIdentity, agentModelName, agentXError,
-  type ModelIdentifier, type StageId, type StageModelChoice,
+  ModelSelectionStateReaderSchema, SETUP_KINDS, SETUP_KIND_WORDS, STAGE_EDIT_GROUPS, STAGE_IDS, StepThinkingLevelSchema, agentModelIdentity, agentModelName, agentXError, pickWords,
+  type ModelIdentifier, type SetupKind, type SetupSlots, type StageId, type StageModelChoice,
 } from "@agentx/contracts";
 import type { DeveloperSessionDeps } from "../developer/session.js";
 import { appRequest, result, terminalSafe, type AppResult, type Body } from "../session/app-request.js";
 import type { ChangeIo } from "./people.js";
 
 const AGENT_MODELS_PATH = "/v1/app/agent-models";
+const MODEL_POLICY_PATH = "/v1/dev/company/model-policy";
 
 type State = ReturnType<typeof ModelSelectionStateReaderSchema.parse>;
 type Step = State["steps"][number];
@@ -84,6 +86,9 @@ function stepLine(step: Step): string {
   const notes = [step.setting === null ? "not set" : "set for this step"];
   const reason = REASON_WORDS[effective.reason];
   if (reason !== undefined) notes.push(reason);
+  // A newer server's rule or pattern this CLI does not know reads as "unknown" in the reader: say nothing for it rather than guess.
+  const picked: string | undefined = effective.pick === undefined ? undefined : pickWords(effective.pick as Parameters<typeof pickWords>[0]);
+  if (typeof picked === "string" && !picked.includes("undefined")) notes.push(terminalSafe(picked));
   if (effective.thinkingLevel !== null) notes.push(`thinking ${terminalSafe(effective.thinkingLevel)}`);
   if (effective.sameModelAsChecked) notes.push("the same model as the step it checks");
   if (effective.fallback !== undefined) notes.push(`fell back from ${terminalSafe(effective.fallback.wanted ?? "its first choice")}: ${terminalSafe(effective.fallback.used)}`);
@@ -101,11 +106,38 @@ function offeredLine(entry: OfferedModel, state: State): string {
   return `  ${terminalSafe(entry.model)}${notes.length === 0 ? "" : ` (${notes.join("; ")})`}`;
 }
 
+/** The setup, in plain lines: its pattern and two models, what Rovara proposes when there is none, and the dated banner when a model is going away. */
+function setupLines(state: State): string[] {
+  const setup = state.setup;
+  if (setup === undefined) return [];
+  const slots = setup.slots === undefined ? "" : ` (Strong ${nameOf(setup.slots.strong)}, Fast ${nameOf(setup.slots.fast)})`;
+  const lines: string[] = [];
+  if (setup.pattern === null) lines.push("Model setup: none yet. Every step follows its own setting.");
+  else lines.push(`Model setup: ${SETUP_KIND_WORDS[setup.pattern as SetupKind] ?? terminalSafe(String(setup.pattern))}${slots}${setup.implied === true ? " (your steps' own settings)" : ""}.`);
+  if (setup.pattern !== null && setup.pattern !== "customize" && setup.slots !== undefined) lines.push(`Rovara ${setup.stepUp ? "moves one step to the Strong model when the checks still fail after a fix, an answer cannot be written in its format, or the change is High risk" : "will not move a step to the Strong model by itself"}.`);
+  if (setup.proposal !== undefined && (setup.pattern === null || setup.implied === true)) lines.push(`Rovara suggests Balanced: Strong ${nameOf(setup.proposal.slots.strong)}, Fast ${nameOf(setup.proposal.slots.fast)}${setup.proposal.oneModel ? " (one model: both slots use it)" : ""}. rovara company models setup balanced`);
+  if (setup.proposal !== undefined && (setup.pattern === null || setup.implied === true)) {
+    const proposal = setup.proposal;
+    if (proposal.differentMakers === true) lines.push("  Plans and reviews use a different maker than the build.");
+    if (proposal.onlyKind === true) lines.push("  This is the only kind of model your source offers.");
+    if (proposal.stepUp !== undefined) lines.push(`  A stronger Strong model you can choose: ${nameOf(proposal.stepUp)}`);
+    if (proposal.cheaper !== undefined) lines.push(`  A cheaper Fast model you can choose: ${nameOf(proposal.cheaper)}`);
+    for (const model of proposal.newHere ?? []) lines.push(`  ${nameOf(model)}: New here, Rovara has no results for it yet.`);
+  }
+  if (setup.health?.banner !== undefined) lines.push(terminalSafe(setup.health.banner));
+  for (const card of setup.patterns ?? []) {
+    if (card.price === undefined) continue;
+    lines.push(`  ${card.name}: about ${money(card.price.small.typicalMicros / 1_000_000)} for a small change, ${money(card.price.standard.typicalMicros / 1_000_000)} for a standard one${card.price.priced ? "" : " (a rough figure: some prices are not known)"}`);
+  }
+  return lines;
+}
+
 export async function companyStepModels(deps: DeveloperSessionDeps, env: string | undefined): Promise<AppResult> {
   const page = await readPage(deps, env);
   const { state } = page;
   const lines = [
     `The model each step of your company's tasks runs on (setting revision ${state.revision}):`,
+    ...setupLines(state),
     ...state.steps.map(stepLine),
     "Understand and plan share one setting. Code review and security review are each their own.",
     state.reviewDefault === "different-company"
@@ -139,6 +171,8 @@ export async function companyStepModelSet(deps: DeveloperSessionDeps, env: strin
   const extras = [...(flags.thinking === undefined ? [] : [`thinking ${flags.thinking}`]), ...(choice.fallbackModel === undefined ? [] : [`backup ${nameOf(choice.fallbackModel)}`])];
   io.tell(`This sets ${groupWords(group)} to ${nameOf(choice.model!)}${extras.length === 0 ? "" : ` (${extras.join(", ")})`}; ${stageWords(stage)} runs on ${nowWords(stepOf(page.state, stage))} now.`);
   if (group.length > 1) io.tell(`  ${group.map(stageWords).join(" and ")} share one setting, so both change.`);
+  const chosen = page.state.setup?.pattern;
+  if (chosen !== undefined && chosen !== null && chosen !== "customize") io.tell(`  Your model setup is ${SETUP_KIND_WORDS[chosen as SetupKind] ?? "a pattern"}, so this step follows it; the model set here is used when you choose customize.`);
   if (!await io.confirm("Apply this change?")) return result(page, { applied: false }, "Nothing changed.\n");
   const answer = await appRequest(deps, env, AGENT_MODELS_PATH, { method: "POST", body: { action: "set", stage, choice, expectedRevision: page.state.revision } });
   const lessSafe = lessSafeOf(answer.body);
@@ -162,3 +196,34 @@ export async function companyStepModelClear(deps: DeveloperSessionDeps, env: str
 
 const lessSafeOf = (body: Body): string[] => (Array.isArray(body.lessSafe) ? body.lessSafe.filter((line): line is string => typeof line === "string") : []);
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** A pattern as the person typed it: `lowest_cost` or `lowest-cost`, or `customize`. */
+export function setupKindOf(typed: string): SetupKind {
+  const kind = typed.trim().toLowerCase().replace(/-/gu, "_");
+  if (!(SETUP_KINDS as readonly string[]).includes(kind)) throw agentXError("CONFIG_INVALID", `the pattern is one of ${SETUP_KINDS.join(", ")}`);
+  return kind as SetupKind;
+}
+
+export interface SetupFlags { strong?: string; fast?: string; stepUp?: boolean }
+
+/**
+ * `rovara company models setup <pattern>`: choose a pattern (or Customize) and, for a pattern, its two models. The models default to the ones the setup already has, else Rovara's proposal. Nothing is changed before the person says yes;
+ * the refusals come back in the server's own words (a model the company cannot call, a pattern without its two models).
+ */
+export async function companyStepModelSetup(deps: DeveloperSessionDeps, env: string | undefined, pattern: SetupKind, flags: SetupFlags, io: ChangeIo): Promise<AppResult> {
+  const page = await readPage(deps, env);
+  const current = page.state.setup;
+  let slots: SetupSlots | undefined;
+  const strong = flags.strong === undefined ? current?.slots?.strong ?? current?.proposal?.slots.strong : offeredModel(page, flags.strong, "the Strong model");
+  const fast = flags.fast === undefined ? current?.slots?.fast ?? current?.proposal?.slots.fast : offeredModel(page, flags.fast, "the Fast model");
+  if (strong !== undefined && fast !== undefined) slots = { strong, fast };
+  if (pattern !== "customize" && slots === undefined) throw agentXError("CONFIG_INVALID", "this pattern needs two models: pass --strong <model-id> and --fast <model-id> (rovara company models lists the models offered to your company)");
+  const setup = { pattern, ...(slots === undefined ? {} : { slots }), ...(flags.stepUp === undefined ? {} : { stepUp: flags.stepUp }) };
+  io.tell(`This sets your model setup to ${SETUP_KIND_WORDS[pattern]}${slots === undefined ? "" : ` (Strong ${nameOf(slots.strong)}, Fast ${nameOf(slots.fast)})`}.`);
+  if (pattern !== "customize") io.tell("  The model set for a single step waits while a pattern is chosen; choose customize to use it again.");
+  if (!await io.confirm("Apply this change?")) return result(page, { applied: false }, "Nothing changed.\n");
+  const answer = await appRequest(deps, env, MODEL_POLICY_PATH, { method: "PUT", body: { expectedRevision: page.state.revision, pins: {}, setup } });
+  const lessSafe = lessSafeOf(answer.body);
+  const lines = [`Your model setup is now ${SETUP_KIND_WORDS[pattern]}.`, ...lessSafe.map((line) => `  Less safe than before: ${terminalSafe(line)}`)];
+  return result(answer, { applied: true, setup, revision: answer.body.revision, lessSafe }, `${lines.join("\n")}\n`);
+}

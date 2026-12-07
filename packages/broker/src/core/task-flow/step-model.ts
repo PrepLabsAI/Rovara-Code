@@ -1,11 +1,14 @@
 // The model a task step runs on. Before a workflow step is handed to a worker, the install's model rule (`core/model-selection`) chooses its model; the choice is recorded on the operation in the same transaction that
 // claims the dispatch, so a repeat delivery sends the same model, the model proxy grants a token for exactly that route, a plan check and a review are told which model they checked, and a failure that says the model
 // cannot be used (not enabled for the account, not priced under a limit) teaches the next choice to leave it out.
-import type { InvocationModelRoute, ModelFallback, ModelIdentifier, ModelPick, ModelSelection, StageId, TaskModelChange, ThinkingLevel } from "@agentx/contracts";
+import { workflowAutoFixCounts, type InvocationModelRoute, type ModelFallback, type ModelIdentifier, type ModelPick, type ModelSelection, type StageId, type StepUpFacts, type ThinkingLevel } from "@agentx/contracts";
+import { riskTierOf } from "../decisions/risk-tier.js";
+import { reportedDiffRead } from "../build-step/changed-files.js";
 import { STAGE_OF_WORKFLOW_MODE, type ModelSelectionService, type StepChoice } from "../model-selection/service.js";
 import { CRITIC_MODEL_ATTEMPTS_MAX, PLAN_CHECK_NO_MODEL_LEFT, planCheckFailures } from "../plan/check-retry.js";
 import type { OperationRecord } from "./records.js";
 import { readTask, workspaceOperations } from "./reads.js";
+import type { TaskRecord } from "./records.js";
 import { workspaceKeys } from "./workspace-location.js";
 import type { TaskFlowDeps } from "./deps.js";
 
@@ -35,11 +38,34 @@ const selectionOf = (choice: OperationModelChoice): ModelSelection => ({ provide
 /** The outcome for an operation that already holds its choice (a repeat delivery, or the other of two deliveries that raced). */
 export const heldStepModel = (choice: OperationModelChoice): Extract<StepModelOutcome, { ok: true }> => ({ ok: true, choice, selection: selectionOf(choice), fresh: false });
 
-/** A person's change for the task this step is of (the model of one job), read from the task record. A task that cannot be read has none. */
-async function taskChangeOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, operation: OperationRecord): Promise<TaskModelChange | undefined> {
+/** The task this operation is of, read from the store. A task that cannot be read is no task (nothing below then moves a model). */
+async function taskOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, operation: OperationRecord): Promise<TaskRecord | undefined> {
   const pointer = await workspaceKeys(deps, operation.workspaceId).then((keys) => deps.store.get(keys.taskPointerKey())).catch(() => undefined);
   const taskId = pointer?.["taskId"];
-  return typeof taskId === "string" ? (await readTask(deps, taskId).catch(() => undefined))?.modelChange : undefined;
+  return typeof taskId === "string" ? await readTask(deps, taskId).catch(() => undefined) : undefined;
+}
+
+/**
+ * What a step-up reads of the task, each from Rovara's own records and never from a model's word or the budget:
+ *   - how many times Rovara sent the work back to coding by itself since the plan was approved (the decisions, counting the round now starting);
+ *   - whether the plan could not be read (the planner could not write its answer in the required format);
+ *   - whether the change is High risk by the same floor the plan card uses (`riskTierOf` over the changed files); a change that cannot be read in full is NOT High here (a missing fact never spends more).
+ * Read lazily: only a company whose setup has a Strong model and whose step could move asks.
+ */
+export function stepUpFactsFor(deps: Pick<TaskFlowDeps, "store" | "companyId" | "artifacts">, operation: OperationRecord, stage: StageId, task: TaskRecord | undefined): () => Promise<StepUpFacts> {
+  return async () => {
+    const autoSendBacks = workflowAutoFixCounts(task?.workflow?.decisions ?? []).sendBacksSincePlanApproval;
+    const formatFailed = stage === "plan" && task?.planUnreadable !== undefined;
+    let highRisk = false;
+    if (stage === "code_review" || stage === "security_review") {
+      const read = await reportedDiffRead(deps, operation.workspaceId).catch(() => undefined);
+      if (read !== undefined && read.complete && read.files.length > 0) {
+        const files = read.files.flatMap((file) => (file.renamedFrom === undefined ? [file.path] : [file.path, file.renamedFrom]));
+        highRisk = riskTierOf("approve_plan", { plan: { files, untestedClaims: 0, unread: false } }).risk === "high";
+      }
+    }
+    return { autoSendBacks, formatFailed, highRisk };
+  };
 }
 
 /** What the operation records of the step's choice (the model, its route, why, and the pick record when somebody set the model). */
@@ -54,7 +80,7 @@ function recordedChoice(stage: StageId, step: Extract<StepChoice, { ok: true }>[
  * The choice for a step of a task, or undefined when this operation has none to make (it is not a workflow step with a model, a design-review round carries its own models, or the install has no per-step rule):
  * the install's one model then stands, as it always did. An operation that already holds a choice (a repeat delivery) keeps it.
  */
-export async function chooseStepModel(deps: Pick<TaskFlowDeps, "stepModels" | "store" | "companyId">, operation: OperationRecord): Promise<StepModelOutcome | undefined> {
+export async function chooseStepModel(deps: Pick<TaskFlowDeps, "stepModels" | "store" | "companyId" | "artifacts">, operation: OperationRecord): Promise<StepModelOutcome | undefined> {
   const stepModels: Pick<ModelSelectionService, "choose"> | undefined = deps.stepModels;
   if (stepModels === undefined || operation.dispatch.kind !== "task" || operation.designReview !== undefined) return undefined;
   if (operation.modelChoice !== undefined) return heldStepModel(operation.modelChoice);
@@ -75,8 +101,9 @@ export async function chooseStepModel(deps: Pick<TaskFlowDeps, "stepModels" | "s
     if (failures.sinceLatestPlan >= CRITIC_MODEL_ATTEMPTS_MAX) return { ok: false, sentence: PLAN_CHECK_NO_MODEL_LEFT };
     if (failures.models.length > 0 || failures.sinceLatestPlan > 0) retry = { denied: failures.models };
   }
-  const change = await taskChangeOf(deps, operation);
-  const outcome = await stepModels.choose({ stage, reference, ...(change === undefined ? {} : { change }), ...(retry === undefined ? {} : retry) });
+  const task = await taskOf(deps, operation);
+  const change = task?.modelChange;
+  const outcome = await stepModels.choose({ stage, reference, ...(change === undefined ? {} : { change }), stepUpFacts: stepUpFactsFor(deps, operation, stage, task), ...(retry === undefined ? {} : retry) });
   // No model at all (no key is set up): the step is handed over with no model route, as it always was, and the worker fails with its own reason. Any other refusal says why no model fits this step.
   if (!outcome.ok) return outcome.code === "NO_MODEL" ? undefined : { ok: false, sentence: outcome.words };
   const choice = recordedChoice(stage, outcome.step);

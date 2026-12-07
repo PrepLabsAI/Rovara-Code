@@ -2,7 +2,7 @@
 // A sentence is a constant with a model's or a job's name in it; nothing here is worked out by an AI and nothing says more than the rule does today:
 //   - a rule is recorded now and read by the pick rule (design 3), so its sentence says what it will do;
 //   - a model's rating is said only where the install has rating data (`ratings.ts`); an install without it does not claim "not rated".
-import { modelCompany, modelDisplayName, type ModelIdentifier, type ModelPin, type ModelPins, type ModelPolicyChange, type ModelRules, type StageId } from "@agentx/contracts";
+import { PATTERN_STEPS, SETUP_KIND_FOR, SETUP_KIND_WORDS, SLOT_WORDS, modelCompany, modelDisplayName, type ModelIdentifier, type ModelPin, type ModelPins, type ModelPolicyChange, type ModelRules, type ModelSetup, type StageId } from "@agentx/contracts";
 import { belowTheBar, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
 
 export const JOB_LABEL: Record<StageId, string> = {
@@ -12,7 +12,7 @@ const CHECKING: ReadonlySet<StageId> = new Set<StageId>(["plan_check", "code_rev
 /** The jobs, in the order a task runs them. */
 const ORDER: readonly StageId[] = ["understand", "plan", "plan_check", "build", "code_review", "security_review", "pull_request"];
 
-export interface RecordView { rules: ModelRules; pins: ModelPins }
+export interface RecordView { rules: ModelRules; pins: ModelPins; setup?: ModelSetup | undefined }
 export interface DescribeInput {
   before: RecordView;
   after: RecordView;
@@ -125,9 +125,44 @@ function pinChanges(input: DescribeInput): ModelPolicyChange[] {
   return out;
 }
 
-/** Every change from `before` to `after`, rules first and then the jobs in the order a task runs them, each in its fixed words. */
+/** What a setup reads as: its pattern, and for a pattern the two models. */
+export function setupWords(setup: ModelSetup | undefined): string {
+  if (setup === undefined) return "No setup: each step follows its own setting";
+  if (setup.pattern === "customize") return setup.slots === undefined ? "Customize" : `Customize (Strong ${nameOf(setup.slots.strong)}, Fast ${nameOf(setup.slots.fast)})`;
+  return setup.slots === undefined ? SETUP_KIND_WORDS[setup.pattern] : `${SETUP_KIND_WORDS[setup.pattern]} (Strong ${nameOf(setup.slots.strong)}, Fast ${nameOf(setup.slots.fast)})`;
+}
+
+const sameSetup = (a: ModelSetup | undefined, b: ModelSetup | undefined): boolean => {
+  const strip = (setup: ModelSetup | undefined): unknown => (setup === undefined ? null : { pattern: setup.pattern, slots: setup.slots, stepUp: setup.stepUp, replaced: setup.replaced });
+  return JSON.stringify(strip(a)) === JSON.stringify(strip(b));
+};
+
+function setupChanges(input: DescribeInput): ModelPolicyChange[] {
+  const { before, after } = input;
+  if (sameSetup(before.setup, after.setup)) return [];
+  const now = after.setup;
+  const effects: string[] = [];
+  if (now === undefined) effects.push("Every step follows its own setting again.");
+  else if (now.pattern === "customize") effects.push("Each step runs on the model set for it in the table below.");
+  else {
+    const pattern = now.pattern;
+    const slotOf = PATTERN_STEPS[pattern];
+    const onStrong = ORDER.filter((stage) => slotOf[stage] === "strong").map((stage) => JOB_LABEL[stage]);
+    const onFast = ORDER.filter((stage) => slotOf[stage] === "fast").map((stage) => JOB_LABEL[stage]);
+    effects.push(SETUP_KIND_FOR[pattern]);
+    if (onStrong.length > 0) effects.push(`${SLOT_WORDS.strong}: ${onStrong.join(", ")}.`);
+    if (onFast.length > 0) effects.push(`${SLOT_WORDS.fast}: ${onFast.join(", ")}.`);
+    if (pattern === "lowest_cost") effects.push("The security review moves to the Strong model for a change that is High risk.");
+    effects.push("The model set for a single step in the table is not used while a pattern is chosen; choose Customize to use it again.");
+  }
+  if (now !== undefined && now.slots !== undefined && now.stepUp) effects.push("Rovara moves one step to the Strong model when the checks still fail after a fix, an answer cannot be written in its format, or the change is High risk. Each switch is said on the task.");
+  if (now !== undefined && now.slots !== undefined && !now.stepUp) effects.push("Rovara will not move any step to the Strong model by itself.");
+  return [{ what: "Model setup", before: setupWords(before.setup), after: setupWords(now), effects: effects.slice(0, 8) }];
+}
+
+/** Every change from `before` to `after`, the setup first, then rules, then the jobs in the order a task runs them, each in its fixed words. */
 export function describeChanges(input: DescribeInput): ModelPolicyChange[] {
-  return [...ruleChanges(input), ...pinChanges(input)];
+  return [...setupChanges(input), ...ruleChanges(input), ...pinChanges(input)];
 }
 
 const TIER_ORDER: Record<ModelRules["minimumTier"], number> = { small: 0, standard: 1, risky: 2 };

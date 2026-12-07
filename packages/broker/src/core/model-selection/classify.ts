@@ -89,7 +89,12 @@ const companyKey = (model: ModelIdentifier): string => {
 const companyWords = (key: string): string => (key.startsWith("other:") ? "one Rovara does not recognise" : key);
 
 
-export function classifyStageChoiceChange(input: StageChoiceChange, ratings?: ModelRatingsReader): string[] {
+/**
+ * `judgeModelQuality: false` (the company record's Save, owner decisions 2026-12-07): a change of WHICH model checks is never called less safe from a guessed strength order or because it is the model of the step it checks (a company's own
+ * setup is never bounced for that). What stays is what changes where data goes: a new AI provider or company, a lock, a "different from" rule. Default true: every other caller reads it as before.
+ */
+export function classifyStageChoiceChange(input: StageChoiceChange, ratings?: ModelRatingsReader, options: { judgeModelQuality?: boolean } = {}): string[] {
+ const judge = options.judgeModelQuality !== false;
  if(input.kind==="selection") {
   const recipe=(models:Partial<Record<StageId,ModelIdentifier>>)=>ResolvedRecipeSchema.parse({...EMPTY_RECIPE,steps:Object.entries(models).flatMap(([stage,model])=>model===undefined?[]:[{id:stage,name:stage,...(stage==="code_review"||stage==="security_review"?{reviewers:[stage==="code_review"?"code":"security"]}:{}),kind:stage==="plan_check"?"plan_critic":stage==="code_review"||stage==="security_review"?"review":stage==="understand"?"plan":stage,settings:{instructions:[],model}}])});
   return classifyStageChoiceChange({kind:"process",before:recipe(input.before),after:recipe(input.after),firstPublish:false}, ratings);
@@ -107,13 +112,13 @@ export function classifyStageChoiceChange(input: StageChoiceChange, ratings?: Mo
    if(before?.locked === true && after?.locked !== true) found.push(`Removes the company model lock for ${stage}`);
    const prior=before?.model, next=after?.model;
    if(before?.locked === true && after?.locked === true && JSON.stringify(before)!==JSON.stringify(after)) found.push(`Changes the company model lock for ${stage}`);
-   if(next!==undefined && prior!==undefined && (stage === "plan_check" || stage === "code_review" || stage === "security_review") && weakerChecker(next,prior,stage,ratings)) found.push(`Moves the company ${stage} default to a weaker model`);
+   if(judge && next!==undefined && prior!==undefined && (stage === "plan_check" || stage === "code_review" || stage === "security_review") && weakerChecker(next,prior,stage,ratings)) found.push(`Moves the company ${stage} default to a weaker model`);
    if(next!==undefined && prior!==undefined && (next.provider!==prior.provider || companyKey(next)!==companyKey(prior))) found.push(`Uses a new AI provider for the company ${stage} default`);
    if(before?.differentFrom!==undefined && JSON.stringify(before.differentFrom)!==JSON.stringify(after?.differentFrom)) found.push(`Changes the company different-model rule for ${stage}`);
    if(stage === "plan_check" || stage === "code_review" || stage === "security_review") {
     const reference=input.after[stage === "plan_check" ? "plan" : "build"]?.model;
     const priorReference=input.before[stage === "plan_check" ? "plan" : "build"]?.model;
-    if(next!==undefined && reference!==undefined && sameModel(next,reference) && (prior===undefined || priorReference===undefined || !sameModel(prior,priorReference))) found.push(`Makes the company ${stage} default use the same model as the stage it checks`);
+    if(judge && next!==undefined && reference!==undefined && sameModel(next,reference) && (prior===undefined || priorReference===undefined || !sameModel(prior,priorReference))) found.push(`Makes the company ${stage} default use the same model as the stage it checks`);
    }
   }
   return [...new Set(found)];

@@ -110,17 +110,17 @@ describe("changing the company's agent model choice (an owner or administrator; 
     expect((await t.routes.route(post(SET_BUILD("claude-opus-5-5", 5)), owner))?.statusCode).toBe(409);
     expect(bodyOf(await t.routes.route(get(), owner)).state!.revision).toBe(0);
   });
-  it("tells apart, by reason and not by its words, a checking step on the model of the step it checks, and a change that needs a second person", async () => {
+  it("a checking step on the model of the step it checks, and a weaker model for a check, are ordinary changes (no refusal, no second person); only a change that sends data to another AI company can need one", async () => {
     const t = setup();
     const owner = t.person(FAKE_COMPANY, "owner");
     expect((await t.routes.route(post(SET_BUILD("claude-opus-5-5")), owner))?.statusCode).toBe(200);
     const same = await t.routes.route(post({ action: "set", stage: "code_review", choice: { model: agentModelIdentity("claude-opus-5-5") }, expectedRevision: 1 }), owner);
-    expect([same?.statusCode, bodyOf(same).error?.code, bodyOf(same).error?.reason]).toEqual([400, "CONFIG_INVALID", "same_model"]);
+    expect([same?.statusCode, bodyOf(same).error]).toEqual([200, undefined]);
     const strict = setup({ approvers: { async requirement() { return { methods: ["local-session"], minApprovers: 2, selfApprovalAllowed: false }; }, async verify() { return { approved: false, reason: "no" }; } } as never });
     const strictOwner = strict.person(FAKE_COMPANY, "owner");
     expect((await strict.routes.route(post({ action: "set", stage: "plan_check", choice: { model: agentModelIdentity("claude-opus-5-5") }, expectedRevision: 0 }), strictOwner))?.statusCode).toBe(200);
     const weaker = await strict.routes.route(post({ action: "set", stage: "plan_check", choice: { model: agentModelIdentity("claude-haiku-4-5") }, expectedRevision: 1 }), strictOwner);
-    expect([weaker?.statusCode, bodyOf(weaker).error?.code, bodyOf(weaker).error?.reason]).toEqual([403, "FORBIDDEN", "second_person_required"]);
+    expect([weaker?.statusCode, bodyOf(weaker).error]).toEqual([200, undefined]);
   });
 
   it("says models_unavailable (same code and words) when the list could not be read, and model_not_offered only when it was read and the model is not on it", async () => {
@@ -267,7 +267,8 @@ describe("the company record: Preview and Save on the dev/company routes", () =>
     expect([admin?.statusCode, policyBody(admin).error?.reason]).toEqual([403, "owner_only"]);
     const saved = policyBody(await t.routes.route(savePolicy(draftOf({ plan_check: pin("zai.glm-5", { accept: true }) })), owner));
     expect(saved.ok).toBe(true);
-    expect(saved.lessSafe).toContain("Moves the company plan_check default to a weaker model");
+    // No guessed order of models decides a Save (D13): the weaker-model line is gone; what is said is data going to another AI company.
+    expect(saved.lessSafe).not.toContain("Moves the company plan_check default to a weaker model");
     expect(saved.changes!.find((change) => change.what === "Plan check")!.effects.some((line) => line.includes("accepts that GLM"))).toBe(true);
     const audited = t.world.audit.filter((event) => event.action === "model.policy.changed");
     expect(audited).toHaveLength(1);

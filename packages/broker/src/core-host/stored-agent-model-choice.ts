@@ -66,7 +66,8 @@ export function storedAgentModelChoice(input: { store: Pick<DocumentStore, "get"
           canServe: async (model) => names.has(agentModelName(model) ?? ""), route: async (model) => { const name = agentModelName(model); return name === undefined || !names.has(name) ? undefined : { alias: name, api: "anthropic-messages", catalog: name, ...(offered.models.find(entry => entry.model === name)?.identity === undefined ? {} : { identity: offered.models.find(entry => entry.model === name)!.identity! }) }; } },
       });
       const chosen = await service.choose(request);
-      if (!chosen.ok) return refused();
+      // A step of the company's setup whose model cannot be used says so in the setup's own words (which slot, and where to change it); every other refusal stays the one fixed sentence.
+      if (!chosen.ok) return policy.setup === undefined ? refused() : chosen;
       const dropped = left.dropped.find((entry) => entry.stage === request.stage);
       if (dropped === undefined || chosen.step.fallback !== undefined) return chosen;
       return { ...chosen, step: { ...chosen.step, fallback: noLongerOfferedNote(request.stage, dropped.wanted, chosen.step.model) } };

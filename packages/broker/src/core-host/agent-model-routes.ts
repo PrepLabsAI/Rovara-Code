@@ -17,6 +17,7 @@ import type { BrokerResponse } from "../handler.js";
 import { OfferedModelsUnavailable, OFFERED_MODELS_UNAVAILABLE, type AgentModelChoice } from "./gateway-model-selection.js";
 import { roleMay } from "../developer/role-may.js";
 import type { PreviewResult, RecordResult, SaveResult } from "../core/model-selection/service.js";
+import { setupViewWith } from "./setup-view.js";
 
 export const AGENT_MODELS_PATH = "/v1/app/agent-models";
 export const MODEL_POLICY_PATH = "/v1/dev/company/model-policy";
@@ -35,8 +36,10 @@ export interface AgentModelRequest {
   choice: AgentModelChoice;
   /** The audit sink for this caller (the wiring's `auditFor`), or the company's own. */
   audit: AuditSink | undefined;
-  /** The raw query string of the request (the preview reads its `draft`). */
+  /** The raw query string of the request (the preview reads its `draft`; the page's read reads an optional `project`). */
   query?: string | undefined;
+  /** The clock, for the retirement banner. Absent: the real one. */
+  now?: (() => number) | undefined;
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
@@ -51,7 +54,10 @@ export async function agentModelRoute(request: AgentModelRequest): Promise<Broke
     try {
       const service = request.choice.service();
       const [state, offered] = await Promise.all([service.state(), request.choice.offered()]);
-      return json(200, { state, offered: { version: 1, models: offered } });
+      // The setup (additive, inside `state`): Rovara's proposal for the two models, the retirement banner and the pattern cards with their prices. A failure of the extras leaves the setup as the record holds it.
+      const project = new URLSearchParams(request.query ?? "").get("project") ?? undefined;
+      const setup = await setupViewWith({ state, offered, nowMs: (request.now ?? Date.now)(), priceSetup: request.choice.priceSetup, project }).catch(() => state.setup);
+      return json(200, { state: setup === undefined ? state : { ...state, setup }, offered: { version: 1, models: offered } });
     } catch (error) {
       if (error instanceof OfferedModelsUnavailable) throw agentXError("RUNTIME_UNAVAILABLE", OFFERED_MODELS_UNAVAILABLE, { reason: "models_unavailable" });
       throw agentXError("RUNTIME_UNAVAILABLE", "The model setting could not be read just now.");
@@ -117,7 +123,6 @@ function refusalOf(result: Refused) {
     case "second_person_required": return agentXError("FORBIDDEN", result.words, { reason: "second_person_required" });
     case "approval_unavailable": case "settings_unreadable": return agentXError("RUNTIME_UNAVAILABLE", result.words);
     case "accept_needs_owner": return agentXError("FORBIDDEN", result.words, { reason: "owner_only" });
-    case "same_model": return agentXError("CONFIG_INVALID", result.words, { reason: "same_model" });
     // No reason when the model is on the list but cannot be priced.
     case "model_unavailable": return agentXError("CONFIG_INVALID", result.words, modelReason(result.cause));
     default: return agentXError("CONFIG_INVALID", result.words);

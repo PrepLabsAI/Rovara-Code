@@ -273,40 +273,37 @@ describe("the model each step uses: the owner's change", () => {
     expect(people.join() === "plan,understand" || people.join() === "build").toBe(true);
   });
 
-  it("a checking step cannot be set to the model of the step it checks", async () => {
+  it("a checking step may be set to the model of the step it checks: it saves, runs and says so (D14); only a rule that says different refuses it", async () => {
     const w = world();
     await w.apply({ action: "set", stage: "build", choice: { model: ref(OPUS) }, expectedRevision: 0 });
-    const refused = await w.apply({ action: "set", stage: "code_review", choice: { model: ref(OPUS) }, expectedRevision: 1 });
-    expect(refused).toMatchObject({ ok: false, code: "same_model" });
-    // Another model of the same maker is another model; the company is a different rule (differentFrom).
-    expect((await w.apply({ action: "set", stage: "code_review", choice: { model: ref(GPT) }, expectedRevision: 1 })).ok).toBe(true);
+    const same = await w.apply({ action: "set", stage: "code_review", choice: { model: ref(OPUS) }, expectedRevision: 1 });
+    expect(same).toMatchObject({ ok: true, lessSafe: [] });
+    expect((await w.selection.choose({ stage: "code_review", reference: OPUS }))).toMatchObject({ ok: true, step: { model: OPUS, sameModelAsChecked: true } });
+    expect((await w.apply({ action: "set", stage: "code_review", choice: { model: ref(GPT) }, expectedRevision: 2 })).ok).toBe(true);
   });
 
-  it("a weaker model for a check that had none set is said to be less safe, and needs the approval rules", async () => {
-    const w = world();
-    const weaker = await w.apply({ action: "set", stage: "plan_check", choice: { model: ref(HAIKU) }, expectedRevision: 0 });
-    expect(weaker).toMatchObject({ ok: true, lessSafe: ["Moves the company plan_check default to a weaker model"] });
-    // Rules that need another person stop it.
+  it("a weaker model for a check is no longer a less-safe line: no guessed order of models decides a Save (D13), so the approval rules are not asked", async () => {
     const strict = world({ approvers: { async requirement() { return { methods: ["local-session"], minApprovers: 2, selfApprovalAllowed: false }; }, async verify() { return { approved: false, reason: "no" }; } } });
-    expect(await strict.apply({ action: "set", stage: "plan_check", choice: { model: ref(HAIKU) }, expectedRevision: 0 })).toMatchObject({ ok: false, code: "second_person_required" });
+    expect(await strict.apply({ action: "set", stage: "plan_check", choice: { model: ref(OPUS) }, expectedRevision: 0 })).toMatchObject({ ok: true, lessSafe: [] });
+    expect(await strict.apply({ action: "set", stage: "plan_check", choice: { model: ref(HAIKU) }, expectedRevision: 1 })).toMatchObject({ ok: true, revision: 2, lessSafe: [] });
   });
 
-  it("a less-safe change (a weaker model for a check) needs the approval rules to let the owner approve it, and says what is less safe", async () => {
+  it("a change that sends the company's data to another AI provider is still said to be less safe, and needs the approval rules", async () => {
     const w = world();
     await w.apply({ action: "set", stage: "plan_check", choice: { model: ref(OPUS) }, expectedRevision: 0 });
-    const weaker = await w.apply({ action: "set", stage: "plan_check", choice: { model: ref(HAIKU) }, expectedRevision: 1 });
-    expect(weaker).toMatchObject({ ok: true, revision: 2 });
-    expect((weaker as { lessSafe: string[] }).lessSafe).toEqual(["Moves the company plan_check default to a weaker model"]);
+    const other = await w.apply({ action: "set", stage: "plan_check", choice: { model: ref(GPT) }, expectedRevision: 1 });
+    expect(other).toMatchObject({ ok: true, revision: 2 });
+    expect((other as { lessSafe: string[] }).lessSafe).toHaveLength(1);
     expect(w.events.at(-1)?.details).toMatchObject({ lessSafe: 1, revision: 2 });
     // Rules that need a different person cannot be met on a laptop: the change is not made.
     const strict = world({ approvers: { async requirement() { return { methods: ["local-session"], minApprovers: 2, selfApprovalAllowed: false }; }, async verify() { return { approved: false, reason: "no" }; } } });
     await strict.apply({ action: "set", stage: "plan_check", choice: { model: ref(OPUS) }, expectedRevision: 0 });
-    expect(await strict.apply({ action: "set", stage: "plan_check", choice: { model: ref(HAIKU) }, expectedRevision: 1 })).toMatchObject({ ok: false, code: "second_person_required" });
+    expect(await strict.apply({ action: "set", stage: "plan_check", choice: { model: ref(GPT) }, expectedRevision: 1 })).toMatchObject({ ok: false, code: "second_person_required" });
     expect(await readModelSelectionPolicy(strict.store, ORG)).toMatchObject({ revision: 1, stepOverrides: { plan_check: { model: ref(OPUS) } } });
     // A rule that cannot be read is not an approval.
     const broken = world({ approvers: { async requirement() { throw new Error("down"); }, async verify() { return { approved: false, reason: "no" }; } } });
     await broken.apply({ action: "set", stage: "plan_check", choice: { model: ref(OPUS) }, expectedRevision: 0 });
-    expect(await broken.apply({ action: "set", stage: "plan_check", choice: { model: ref(HAIKU) }, expectedRevision: 1 })).toMatchObject({ ok: false, code: "approval_unavailable" });
+    expect(await broken.apply({ action: "set", stage: "plan_check", choice: { model: ref(GPT) }, expectedRevision: 1 })).toMatchObject({ ok: false, code: "approval_unavailable" });
   });
 
   it("binds a less-safe change (more of Rovara's AI) into the approval digest", async () => {
