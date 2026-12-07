@@ -21,6 +21,7 @@ import { runTaskInvocation } from "../../../packages/worker/src/run-task.js";
 import { createWorkerServerState, handleWorkerRequest } from "../../../packages/worker/src/server.js";
 import { postWorkerTerminalResult } from "../../../packages/worker/src/terminal-callback.js";
 import type { FakeWorldOptions } from "../../support/core-host-fakes.js";
+import { coreReaderFleet } from "../../../packages/broker/src/core/build-step/risk-hold-gate.js";
 import { createCoreBrowserBroker, takeCoreInvocation } from "../../support/core-browser-journey.js";
 import { MAYA, OMAR, WEB_CLIENT, clientBearer, type Developer } from "../../support/developer-task-broker.js";
 import { FAUX_MODEL, fauxModelRuntime } from "../../support/faux-model.js";
@@ -87,8 +88,8 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
     const project = await flow.projects.latest("payments");
     if (project !== undefined) await seedSavedSetup(flow.store, flow.companyId, project.definition);
   }
-  // The risk hold is written once every reader of a held workflow is deployed (`riskHoldOn`); the journeys run as that fleet does.
-  harness.runtime.flow.deps.riskHoldOn = () => true;
+  // A risk hold is written once every reader of the task reads one (`riskHoldOn`): the journeys' worker lists the feature on /ping, and a deployed fleet's dispatcher (none runs here: the broker dispatches) has said so too.
+  if (harness.runtime.flow.deps.coreReaders !== undefined) await coreReaderFleet({ store: harness.runtime.flow.deps.store, role: "dispatcher", now: () => Date.now() }).advertise();
   const maya = as(MAYA);
   // A colleague: a second member of the owner's company, with the project grant but not the task's owner. (The core's fixtures have one person per company; this is the second.)
   const PRIYA: Developer = { developerId: "9".repeat(64), name: "Priya Rao", provider: "slack", sessionId: "s-priya", slackUserId: "U0PRIYA001" };

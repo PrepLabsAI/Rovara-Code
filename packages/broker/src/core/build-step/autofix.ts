@@ -265,8 +265,8 @@ export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; work
  */
 async function askOrSettle(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, at: string, ask: () => Promise<StepStart>): Promise<StepStart> {
   const end = workflow.stage === "REVIEW" ? reviewEndOf(workflow) : undefined;
-  // A risk is held only once every reader of a held workflow is deployed (`riskHoldOn`); until then the owner is asked as before.
-  if (end === undefined || (end.risks.length > 0 && !riskHoldOn(deps))) return await ask();
+  // A risk is held only once every reader of the task reads a held workflow (`riskHoldOn`: negotiated with the worker, the broker and the dispatcher); until then the owner is asked as before.
+  if (end === undefined || (end.risks.length > 0 && !(await riskHoldOn(deps, task, workflow)))) return await ask();
   const next = settleReviewBlock(workflow, { now: at });
   await commitAndContinue(deps, task, next, at, undefined, [], [resolveRowItem(deps, task.taskId, workflow.revision)]);
   log(deps, { event: "autofix.decided", taskId: task.taskId, revision: workflow.revision, outcome: "SETTLED", held: next.riskHold !== undefined });

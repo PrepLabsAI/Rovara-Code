@@ -3,9 +3,13 @@
 // move left in the store: the workflow, the audit, the dispatch rows.
 import { describe, expect, it } from "vitest";
 import {
-  ASK_RISK_OPTIONS, WorkflowSnapshotSchema, askCardLines, openAskOf, openRiskHold, reviewEndOf, settleReviewBlock, type OpenAsk, type WorkflowSnapshot,
+  ASK_RISK_OPTIONS, RISK_HOLD_FEATURE, WORKER_INVOCATION_FEATURES, WorkflowSnapshotSchema, askCardLines, openAskOf, openRiskHold, reviewEndOf, settleReviewBlock, type DocumentStore, type JsonValue, type OpenAsk, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { askNotice, askNoticeEventId, askNoticeKey } from "../../packages/broker/src/core/channel/ask-notice.js";
+import { CORE_READER_FRESH_MS, coreReaderFleet, coreReaderKey, riskHoldClaimOps, riskHoldOn } from "../../packages/broker/src/core/build-step/risk-hold-gate.js";
+import { operationKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
+import { deployedCallerFromMembership } from "../../packages/broker/src/aws/core-engine-root.js";
 import { runAutofix } from "../../packages/broker/src/core/build-step/autofix.js";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
 import { WorkflowSnapshotReaderSchema } from "../../packages/contracts/src/task-workflow.js";
@@ -14,8 +18,9 @@ import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js
 import type { TaskCaller, TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
-import { COMPANY, newRequestId } from "../support/task-flow-harness.js";
-import { NOW, PARSER, TASK_ID, TOKEN, blockedReview, code, codingOperations, parserId, report, seed, stateOf, taskOf, tokenId, auditActions } from "../support/task-actions-world.js";
+import { COMPANY, createHarness, definition, newRequestId } from "../support/task-flow-harness.js";
+import { WORKER_IMPLEMENTED_FEATURES } from "../../packages/worker/src/implemented-features.js";
+import { NOW, PARSER, TASK_ID, TOKEN, WORKSPACE_ID, blockedReview, code, codingOperations, parserId, report, seed, stateOf, taskOf, tokenId, auditActions } from "../support/task-actions-world.js";
 
 const PULL_REQUEST = { repositoryId: "demo", number: 7, headSha: "1".repeat(40), candidateDigest: code.digest, required: true, state: "OPEN" as const, url: "https://github.com/example/demo/pull/7" };
 
@@ -55,6 +60,27 @@ const onThePage = (personId: string): TaskCaller => ({ ...caller(personId), webA
 /** The task row of a task that runs for `caller("owner")` (a co-owner is on the task but is not the person it runs for). */
 const ownedBy = (personId: string) => ({ task: { developerId: developerIdOf(caller(personId).principal) } });
 const pick = (optionId: "a" | "b" | "c", round = 1) => () => ({ requestId: newRequestId(), round, answers: [{ questionId: "q1", optionId }] });
+/** The same person in a chat the host verified (the Slack event's signature, the Linear webhook's): `chat` is set only by the host's chat entry, never by a request. */
+const inChat = (personId: string, chat: "slack" | "linear"): TaskCaller => ({ ...caller(personId), chat });
+/** The person on each surface a person answers from. */
+const SURFACES = { web: onThePage, slack: (personId: string) => inChat(personId, "slack"), linear: (personId: string) => inChat(personId, "linear") } as const;
+
+/** The review's run as the dispatch claim left it: `reads` when the worker it went to listed the held-risk feature on /ping (a claim by an older dispatcher records nothing). */
+async function reviewRanOn(h: Awaited<ReturnType<typeof seed>>["h"], reads: boolean): Promise<void> {
+  const operationId = report("CRITIC", "PASS", []).operationId;
+  await h.store.put({ item: { ...operationKey(COMPANY, WORKSPACE_ID, operationId), entityType: "OPERATION", companyId: COMPANY, orgId: COMPANY, id: operationId, workspaceId: WORKSPACE_ID, kind: "task", requestId: "review-request",
+    payloadHash: "0".repeat(64), status: "SUCCEEDED", fence: 1, eventSequence: 0, workflowMode: "REVIEW", createdAt: NOW, updatedAt: NOW, dispatch: { kind: "task", projectRevision: 1, payload: {} }, ...(reads ? { readsRiskHold: true } : {}) } });
+}
+
+/** A review that ended in a risk, with Rovara's own fixing done (the day's automatic budget is used), and its AUTOFIX row written: the gate decides what the end does. */
+async function riskEnd(reads: boolean) {
+  const { h } = await seed({ workflow: withRisk() });
+  h.deps.autofixDayBudgetHasRoom = async () => false;
+  await reviewRanOn(h, reads);
+  const task = await taskOf(h);
+  await h.store.put({ item: { ...(await dispatchRowOf(h, task.workflow!.revision)) } });
+  return { h, task };
+}
 
 describe("the Slack Ask card is drawn from the open Ask", () => {
   it("shows the lettered options, who may answer, the risk label and the web link, for a risk Ask", () => {
@@ -105,7 +131,7 @@ describe("a Slack answer goes through the one answer path, with the server-side 
     const task = await taskOf(h);
     const deps = withPeople(h.deps, task.ownerKey);
     const before = await stateOf(h);
-    const slack: TaskCaller = { ...caller(who), client: "slack" };
+    const slack = inChat(who, "slack");
     // Each of the three answers (Accept risk, Send back, Stop) is refused in fixed words: the press of any button.
     for (const option of ["a", "b", "c"] as const) {
       await expect(answerTaskOnRequest(deps, slack, TASK_ID, pick(option))).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining(ANSWER_NOT_YOURS) as string });
@@ -131,10 +157,15 @@ describe("a Slack answer goes through the one answer path, with the server-side 
     // The card was posted while the co-owner was on the task; then they were removed (they may still read the task).
     people.delete("coowner");
     const before = await stateOf(h);
-    for (const option of ["a", "b", "c"] as const) {
-      await expect(answerTaskOnRequest(deps, { ...onThePage("coowner"), client: "slack" }, TASK_ID, pick(option))).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining(ANSWER_NOT_YOURS) as string });
+    for (const surface of Object.values(SURFACES)) {
+      for (const option of ["a", "b", "c"] as const) {
+        await expect(answerTaskOnRequest(deps, surface("coowner"), TASK_ID, pick(option))).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining(ANSWER_NOT_YOURS) as string });
+      }
     }
-    expect(h.audit.filter((event) => event.action === "task.questions_refused")[0]).toMatchObject({ actor: { id: "coowner" }, details: { askId: "risk:1", reason: "not_owner" } });
+    const refused = h.audit.filter((event) => event.action === "task.questions_refused");
+    expect(refused.length, "every press audited").toBe(9);
+    for (const event of refused) expect(event).toMatchObject({ actor: { id: "coowner" }, details: { askId: "risk:1", reason: "not_owner" } });
+    expect(h.audit.filter((event) => event.action === "task.questions_answered")).toHaveLength(0);
     expect({ ...(await stateOf(h)), audit: 0 }).toEqual({ ...before, audit: 0 });
     expect(openRiskHold((await taskOf(h)).workflow!)).toBeDefined();
   });
@@ -168,7 +199,8 @@ describe("a risk the review left", () => {
     const { h } = await seed({ workflow: withRisk() });
     // Rovara's own fixing has nothing left to try: the day's automatic budget is used, so the block is its end (otherwise it would send the change back to coding first).
     h.deps.autofixDayBudgetHasRoom = async () => false;
-    h.deps.riskHoldOn = () => true;
+    // Every reader of the task reads a hold: the review's worker listed the feature (a laptop install: one process of one build, so no fleet to ask).
+    await reviewRanOn(h, true);
     const task = await taskOf(h);
     await h.store.put({ item: { ...(await dispatchRowOf(h, task.workflow!.revision)) } });
     const outcome = await runAutofix(h.deps, { taskId: TASK_ID, workflowRevision: task.workflow!.revision });
@@ -187,25 +219,76 @@ describe("a risk the review left", () => {
     expect(asRisk(waitingOnRisk()).round).toBe(1);
   });
 
-  it("writes no hold while the hold's switch is off (an older reader of a held workflow may still run during a rolling deploy): a review that ends in a risk asks the owner as before, and notes alone still settle", async () => {
-    const { riskHoldOn, RISK_HOLD_WRITTEN } = await import("../../packages/broker/src/core/build-step/risk-hold-gate.js");
-    expect(RISK_HOLD_WRITTEN, "off until every reader is deployed").toBe(false);
-    const { h } = await seed({ workflow: withRisk() });
-    expect(riskHoldOn(h.deps)).toBe(false);
-    h.deps.autofixDayBudgetHasRoom = async () => false;
-    const task = await taskOf(h);
-    await h.store.put({ item: { ...(await dispatchRowOf(h, task.workflow!.revision)) } });
+  it("writes no hold for an OLD reader (no switch: negotiated like a worker field): a review whose worker did not list the feature, or that an older dispatcher handed over, asks the owner as before; notes alone still settle", async () => {
+    const { h, task } = await riskEnd(false);
+    expect(await riskHoldOn(h.deps, task, task.workflow!), "the review's worker never said it reads a hold").toBe(false);
     await runAutofix(h.deps, { taskId: TASK_ID, workflowRevision: task.workflow!.revision });
     const after = (await taskOf(h)).workflow!;
     expect(after.riskHold, "no hold was written").toBeUndefined();
     expect({ stage: after.stage, state: after.state }, "the owner is asked, in the Blocked card, as before").toEqual({ stage: "REVIEW", state: "BLOCKED" });
     expect(after.acceptedFindings ?? [], "nothing was recorded as accepted").toEqual(task.workflow!.acceptedFindings ?? []);
+    // A review run that cannot be found is not known to read a hold either.
+    const { h: lost, task: lostTask } = await riskEnd(false);
+    await lost.store.delete({ key: operationKey(COMPANY, WORKSPACE_ID, report("CRITIC", "PASS", []).operationId) });
+    expect(await riskHoldOn(lost.deps, lostTask, lostTask.workflow!)).toBe(false);
     const notes = await seed({ workflow: notesOnly() });
     notes.h.deps.autofixDayBudgetHasRoom = async () => false;
     const notesTask = await taskOf(notes.h);
     await notes.h.store.put({ item: { ...(await dispatchRowOf(notes.h, notesTask.workflow!.revision)) } });
     await runAutofix(notes.h.deps, { taskId: TASK_ID, workflowRevision: notesTask.workflow!.revision });
     expect((await taskOf(notes.h)).workflow!.stage).not.toBe("REVIEW");
+  });
+
+  it("writes the hold for a NEW reader: the review's worker listed the feature, so the end of Rovara's fixing holds the risk with no owner question", async () => {
+    const { h, task } = await riskEnd(true);
+    expect(await riskHoldOn(h.deps, task, task.workflow!)).toBe(true);
+    await runAutofix(h.deps, { taskId: TASK_ID, workflowRevision: task.workflow!.revision });
+    const after = (await taskOf(h)).workflow!;
+    expect(openRiskHold(after)?.findings.map((entry) => entry.fingerprint)).toEqual([tokenId]);
+    expect(after.stage).not.toBe("REVIEW");
+  });
+
+  it("on a hosted fleet, writes the hold only once the broker AND the dispatcher builds both say they read it, each on its role's row, refreshed within a day; an old, missing, stale or unreadable row asks as before", async () => {
+    const clock = Date.parse(NOW);
+    const now = () => clock;
+    const check = async (setup: (store: DocumentStore) => Promise<void>): Promise<{ on: boolean; stage: string }> => {
+      const { h, task } = await riskEnd(true);
+      // This process is the broker (its own row is written when the gate is asked); the dispatcher's row is whatever the fleet left.
+      h.deps.coreReaders = coreReaderFleet({ store: h.store, role: "broker", now });
+      await setup(h.store);
+      const on = await riskHoldOn(h.deps, task, task.workflow!);
+      await runAutofix(h.deps, { taskId: TASK_ID, workflowRevision: task.workflow!.revision });
+      return { on, stage: (await taskOf(h)).workflow!.stage };
+    };
+    const dispatcherRow = (features: JsonValue, at: string) => async (store: DocumentStore) => {
+      await store.put({ item: { ...coreReaderKey("dispatcher"), entityType: "CORE_READER", role: "dispatcher", features, at } });
+    };
+    // No dispatcher has said anything (an older dispatcher build writes no row): the owner is asked.
+    expect(await check(async () => undefined), "no dispatcher row").toEqual({ on: false, stage: "REVIEW" });
+    // An older build's row (it does not list the feature).
+    expect(await check(dispatcherRow(["task.somethingElse.v1"], NOW)), "an old dispatcher").toEqual({ on: false, stage: "REVIEW" });
+    // A row not refreshed for longer than a day (a dispatcher rolled back below the hold stops refreshing it).
+    expect(await check(dispatcherRow([RISK_HOLD_FEATURE], new Date(clock - CORE_READER_FRESH_MS - 1).toISOString())), "a stale dispatcher row").toEqual({ on: false, stage: "REVIEW" });
+    // A row that cannot be read.
+    expect(await check(dispatcherRow("not a list", NOW)), "an unreadable row").toEqual({ on: false, stage: "REVIEW" });
+    // A current dispatcher build: every reader reads a hold.
+    expect(await check(async (store) => { await coreReaderFleet({ store, role: "dispatcher", now }).advertise(); }), "every reader is new").toEqual({ on: true, stage: "PULL_REQUEST" });
+  });
+
+  it("the dispatch claim records whether the review's worker reads a hold, from its /ping list: a worker of this build lists it, an older one does not, and a claim by one that does not clears an earlier mark", async () => {
+    expect(WORKER_INVOCATION_FEATURES).toContain(RISK_HOLD_FEATURE);
+    expect(WORKER_IMPLEMENTED_FEATURES).toContain(RISK_HOLD_FEATURE);
+    expect(riskHoldClaimOps(true).map((op) => [op.op, op.op === "set" ? op.value : undefined])).toEqual([["set", true]]);
+    expect(riskHoldClaimOps(false).map((op) => op.op)).toEqual(["remove"]);
+    for (const [features, reads] of [[WORKER_INVOCATION_FEATURES, true], [WORKER_INVOCATION_FEATURES.filter((feature) => feature !== RISK_HOLD_FEATURE), undefined]] as const) {
+      const h = createHarness({ understandFirst: false, machines: { startingChecks: 0, features } });
+      await h.registerProject(definition);
+      const started = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Change", workflow: true, workflowPath: "QUICK" });
+      for (let round = 0; round < 3; round++) { await h.flow.dispatchOnce({ maxMessages: 10 }); h.clock.advance(70); }
+      const handed = (await workspaceOperations(h.deps, started.task.workspaceId)).filter((operation) => operation.machineId !== undefined);
+      expect(handed.length, "a run was handed to a worker").toBeGreaterThan(0);
+      for (const operation of handed) expect(operation.readsRiskHold, `features ${String(reads)}`).toBe(reads);
+    }
   });
 
   it("gives a normal pull request with the notes when only objections that are not risks remain, and no Ask", async () => {
@@ -325,11 +408,11 @@ describe("the answers to a risk Ask", () => {
   });
 
   it("accepting a risk is a person's own act: the task owner on the web app, Slack or Linear accepts, and a People co-owner on Slack accepts too, each audited with who, as owner or co-owner, and where", async () => {
-    for (const [who, client, as] of [["owner", "slack", "owner"], ["owner", "linear", "owner"], ["owner", "web", "owner"], ["coowner", "slack", "co_owner"], ["coowner", "linear", "co_owner"]] as const) {
+    for (const [who, client, as] of [["owner", "slack", "owner"], ["owner", "linear", "owner"], ["owner", "web", "owner"], ["coowner", "slack", "co_owner"], ["coowner", "linear", "co_owner"], ["coowner", "web", "co_owner"]] as const) {
       const { h } = await seed({ workflow: waitingOnRisk(), ...ownedBy("owner") });
       const task = await taskOf(h);
       const deps = withPeople(h.deps, task.ownerKey);
-      await answerTaskOnRequest(deps, client === "web" ? onThePage(who) : { ...caller(who), client }, TASK_ID, pick("a"));
+      await answerTaskOnRequest(deps, SURFACES[client](who), TASK_ID, pick("a"));
       const after = (await taskOf(h)).workflow!;
       expect(openRiskHold(after), `${who} on ${client}`).toBeUndefined();
       expect(after.decisions.at(-1)?.reason).toMatch(as === "co_owner" ? /^Risk: accepted as a co-owner/u : /^Risk: accepted, /u);
@@ -338,13 +421,13 @@ describe("the answers to a risk Ask", () => {
     }
   });
 
-  it("a person who is not on the task is refused on Slack and on Linear whatever their role: an org owner, a project admin and a reader get nothing, audited, and the risk stays held", async () => {
+  it("a person who is not on the task is refused on the web app, Slack and Linear whatever their role: an org owner, a project admin and a reader get nothing, audited, and the risk stays held", async () => {
     for (const who of ["orgowner", "admin", "reader"]) {
-      for (const client of ["slack", "linear"] as const) {
+      for (const client of ["web", "slack", "linear"] as const) {
         const { h } = await seed({ workflow: waitingOnRisk(), ...ownedBy("owner") });
         const task = await taskOf(h);
         const before = await stateOf(h);
-        await expect(answerTaskOnRequest(withPeople(h.deps, task.ownerKey), { ...caller(who), client }, TASK_ID, pick("a")), `${who} on ${client}`).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining(ANSWER_NOT_YOURS) as string });
+        await expect(answerTaskOnRequest(withPeople(h.deps, task.ownerKey), SURFACES[client](who), TASK_ID, pick("a")), `${who} on ${client}`).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining(ANSWER_NOT_YOURS) as string });
         expect(h.audit.filter((event) => event.action === "task.questions_refused")[0]).toMatchObject({ actor: { id: who }, details: { askId: "risk:1", reason: "not_owner" } });
         expect({ ...(await stateOf(h)), audit: 0 }).toEqual({ ...before, audit: 0 });
         expect(openRiskHold((await taskOf(h)).workflow!)).toBeDefined();
@@ -353,7 +436,8 @@ describe("the answers to a risk Ask", () => {
   });
 
   it("a tool or agent token never accepts a risk for a person: the task owner's own CLI, MCP or API-token client is refused in fixed words, audited once, and nothing is written; Send back and Stop stay open to them", async () => {
-    for (const client of ["cli", "mcp", "claude-desktop", undefined] as const) {
+    // "slack" and "linear" here are API-token clients REGISTERED under those names (a sign-in client's id is any name its registration chose): a client's name never makes it a chat.
+    for (const client of ["cli", "mcp", "claude-desktop", "slack", "linear", undefined] as const) {
       const { h } = await seed({ workflow: waitingOnRisk(), ...ownedBy("owner") });
       const task = await taskOf(h);
       const deps = withPeople(h.deps, task.ownerKey);
@@ -371,6 +455,40 @@ describe("the answers to a risk Ask", () => {
     const task = await taskOf(h);
     await answerTaskOnRequest(withPeople(h.deps, task.ownerKey), { ...caller("owner"), client: "mcp" }, TASK_ID, pick("b"));
     expect(openRiskHold((await taskOf(h)).workflow!)).toBeUndefined();
+  });
+
+  it("a token caller can never become a chat: the broker's sign-in maps a client registered as \"slack\" or \"linear\" to a client name only, so its accept is a tool's, refused, audited and writes nothing", async () => {
+    for (const clientId of ["slack", "linear"]) {
+      const deployed = await deployedCallerFromMembership(async () => ({ companyId: COMPANY, role: "owner" }))({ developerId: "owner", sessionId: "s-1", amr: "github", name: "owner", clientId } as never);
+      expect(deployed, clientId).toBeDefined();
+      expect(deployed, "no chat comes from a sign-in").not.toHaveProperty("chat");
+      const { h } = await seed({ workflow: waitingOnRisk(), ...ownedBy("owner") });
+      const task = await taskOf(h);
+      const before = await stateOf(h);
+      // The caller as the dev routes build it from the sign-in (`taskCallerOf`): the principal and the client's name.
+      const token: TaskCaller = { principal: deployed!.principal, ...(deployed!.client === undefined ? {} : { client: deployed!.client }) };
+      await expect(answerTaskOnRequest(withPeople(h.deps, task.ownerKey), token, TASK_ID, pick("a")), clientId).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining(RISK_ACCEPT_BY_A_PERSON) as string });
+      expect(h.audit.filter((event) => event.action === "task.questions_refused").map((event) => (event.details as { reason?: string }).reason)).toEqual(["tool_token"]);
+      expect({ ...(await stateOf(h)), audit: 0 }, "nothing was written but the refusal's audit line").toEqual({ ...before, audit: 0 });
+    }
+  });
+
+  it("a Slack retry or a double click (the same request id twice, at once or one after the other) is one answer, and the hold is accepted once", async () => {
+    const { h } = await seed({ workflow: waitingOnRisk(), ...ownedBy("owner") });
+    const task = await taskOf(h);
+    const deps = withPeople(h.deps, task.ownerKey);
+    const requestId = newRequestId();
+    const press = () => ({ requestId, round: 1, answers: [{ questionId: "q1", optionId: "a" }] });
+    const both = await Promise.allSettled([answerTaskOnRequest(deps, inChat("owner", "slack"), TASK_ID, press), answerTaskOnRequest(deps, inChat("owner", "slack"), TASK_ID, press)]);
+    const taken = both.filter((entry): entry is PromiseFulfilledResult<Awaited<ReturnType<typeof answerTaskOnRequest>>> => entry.status === "fulfilled");
+    expect(taken.filter((entry) => !entry.value.repeated), "one answer was taken").toHaveLength(1);
+    const retried = await answerTaskOnRequest(deps, inChat("owner", "slack"), TASK_ID, press);
+    expect(retried.repeated, "the retry is the same answer").toBe(true);
+    const after = (await taskOf(h)).workflow!;
+    expect(after.decisions.filter((decision) => decision.reason.startsWith("Risk: "))).toHaveLength(1);
+    // The losing press staged the same audit event in a transaction that did not commit (the harness's sink records what is staged): one event id, so the trail keeps one.
+    expect(new Set(h.audit.filter((event) => event.action === "task.questions_answered").map((event) => (event as { eventId: string }).eventId)).size).toBe(1);
+    expect(openRiskHold(after)).toBeUndefined();
   });
 
   it("the Slack form and the thread reply read the same Ask: the letter a is Accept risk in both, and a reply that is not a letter or a label is not an answer", async () => {

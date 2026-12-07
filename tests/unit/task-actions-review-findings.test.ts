@@ -143,6 +143,22 @@ describe("who accepted, and by what way (DECISIONS 201)", () => {
     expect(await h.store.get({ pk: `DEVTASK#${TASK_ID}`, sk: `FINDING_ACCEPT#${REQUEST_A}` })).toMatchObject({ personId: "local-owner", method: "api-token", fingerprints: [parserId] });
     expect((await taskOf(h)).workflow!.acceptedFindings).toHaveLength(1);
   });
+
+  it("the person accepts a security finding in Slack or Linear on a press the host verified (owner decision 2026-12-06 Q2); the same words from a token, a client named after the chat, or a script token are refused with nothing written", async () => {
+    for (const chat of ["slack", "linear"] as const) {
+      const { h, caller } = await seed({ workflow: both() });
+      const before = await stateOf(h);
+      const post = (who: typeof caller, via: "slack" | "linear" | "api-token") => createTaskActions(h.deps).resolveFindings(who, TASK_ID, acceptAll(), via);
+      for (const [who, via] of [[{ ...caller, client: chat }, chat], [caller, chat], [{ ...caller, chat, scriptToken: { tokenId: "t", name: "t", permissions: [], projects: [] } }, chat], [{ ...caller, chat }, "api-token"]] as const) {
+        // A script token never acts for the owner at all (a missing task's answer); the others reach the security rule and are refused in its fixed words.
+        const refusal = "scriptToken" in who ? { code: "TASK_NOT_FOUND" } : { code: "FORBIDDEN", message: expect.stringContaining(SECURITY_ACCEPT_ON_THE_PAGE) as string };
+        await expect(post(who, via), `${chat} ${JSON.stringify(who.client)} ${via}`).rejects.toMatchObject(refusal);
+      }
+      expect(await stateOf(h), "nothing was written").toEqual(before);
+      await post({ ...caller, chat }, chat);
+      expect(await h.store.get({ pk: `DEVTASK#${TASK_ID}`, sk: `FINDING_ACCEPT#${REQUEST_A}` }), chat).toMatchObject({ method: chat, fingerprints: expect.arrayContaining([tokenId]) as string[] });
+    }
+  });
 });
 
 describe("the coder's notes belong to the round they were written for", () => {

@@ -94,10 +94,14 @@ export async function answerAuthorityOf(deps: TaskFlowDeps, caller: TaskCaller, 
 /** What an answer does, for any flow: the workflow after it, the step now due (run after the commit), the items that commit with it, and what is done once it is committed (waking the pull request's tracking, closing the task). */
 interface AnswerMove { next: WorkflowSnapshot; row: "UNDERSTAND" | "CRITIQUE" | "CRITIC_REPLAN" | "IMPLEMENT" | undefined; items: readonly TransactItem[]; after?: (() => Promise<void>) | undefined }
 
-/** The surfaces a caller's client names, from the route or adapter that signed them in (never from a body). Anything else is the website. */
+/**
+ * The surface an answer came from. A chat (Slack, Linear) only from the host's chat entry (`caller.chat`, set from the chat that verified the act), never from `client`: a sign-in client's id is any name its
+ * registration chose, "slack" included. The CLI and MCP name themselves by their client; anything else is the website.
+ */
 type AnswerSurface = Extract<AskSurface, "web" | "slack" | "linear" | "cli" | "mcp">;
 function answerSurfaceOf(caller: TaskCaller): AnswerSurface {
-  return caller.client === "mcp" || caller.client === "cli" || caller.client === "slack" || caller.client === "linear" ? caller.client : "web";
+  if (caller.chat !== undefined) return caller.chat;
+  return caller.client === "mcp" || caller.client === "cli" ? caller.client : "web";
 }
 
 type AnswerInput = { round: number; answers: readonly unknown[]; actorId: string; name: string; surface: AnswerSurface; requestId: string; as: "owner" | "co_owner"; personId: string };
@@ -123,8 +127,11 @@ const sendsRiskBack = (asked: OpenAsk, answers: ReadonlyArray<{ optionId?: strin
 /** The way an accept reached Rovara, as the pull request's description names it (`finding-accept.ts`): only a person's own surface accepts a risk (`mayAcceptRisk`). */
 const acceptMethodOf = (surface: AnswerSurface): FindingAcceptMethod => (surface === "slack" ? "slack" : surface === "linear" ? "linear" : "page");
 
-/** Whether the caller is a person's own surface: the web app's own sign-in client, or the Slack or Linear adapter (their `client` is set by the host's adapter, never by a request body). Any other client is a tool or an agent. */
-const mayAcceptRisk = (caller: TaskCaller): boolean => caller.webApp === true || caller.client === "slack" || caller.client === "linear";
+/**
+ * Whether the caller is a person on their own surface: the web app's own sign-in client (`webApp`, from the verified client's registration), or a chat the host verified (`chat`: the Slack event's signature, the Linear
+ * webhook's). Never `client`: an API token's client may be registered under any name, "slack" included, and is a tool or an agent whatever it is called.
+ */
+const mayAcceptRisk = (caller: TaskCaller): boolean => caller.webApp === true || caller.chat !== undefined;
 
 /** Whether these answers accept a held risk (option a). */
 const acceptsRisk = (asked: OpenAsk, answers: ReadonlyArray<{ optionId?: string | undefined }>): boolean => asked.family === "risk" && answers.some((answer) => answer.optionId === "a");

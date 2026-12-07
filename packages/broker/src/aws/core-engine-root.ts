@@ -1,6 +1,7 @@
 import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
+import { advertisedCoreReaders } from "../core/build-step/risk-hold-gate.js";
 import type { E2ESourceSnapshot } from "@agentx/contracts";
 import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
 import { wireHostedApplicationE2E } from "./core-application-e2e.js";
@@ -1026,6 +1027,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         settle: async (taskId) => { await createUnreportedRunSettler({ store: registry.require("storage"), companyId, moneyStop: createHostedMoneyStop({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap, now }), now, log, ...(runCharges === undefined ? {} : { gatewayCharges: runCharges }) })(taskId); } }),
       // L4-TA6: and the cap it is held to: the task's LIVE cap, the value Admission and the run stop enforce (the install's cap lowered to the project's own limit), never autofix's larger default; unknown throws and asks.
       autofixDayBudgetHasRoom: hostedAutofixDayBudgetHasRoom({ store: registry.require("storage"), companyId, settings: admissionSettings, now }),
+      // A held risk is written only once every reader reads one: this broker build says it does (its role's row), and the gate reads the dispatcher's row and the worker's /ping too (risk-hold-gate.ts).
+      coreReaders: advertisedCoreReaders({ store: registry.require("storage"), role: "broker", now: () => now().getTime(), log }),
       taskCapUsd: hostedTaskCapUsd({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }),
       // LIMIT-001: the same cap and the booked spend, stated beside the task's model key so the worker checks every call against them before it is made.
       taskLimitFigures: (task) => hostedTaskLimitFigures({ store: registry.require("storage"), ledger: createHostedLedger({ store: registry.require("storage"), metering: registry.require("metering"), now }), companyId, settings: admissionSettings, projectTaskCap })(task),

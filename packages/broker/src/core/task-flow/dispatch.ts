@@ -10,7 +10,7 @@ import { acceptedCloseForRun, closeDeliveryReceipt, readAcceptedClose, retireClo
 // At least once, and idempotent: the queue may deliver a message twice, a crash can follow the delivery, and `deliver` is idempotent on the
 // operation id. The consumer therefore only moves an operation forward and never undoes a state a result has set.
 import {
-  CANCEL_REASON_FEATURE,
+  CANCEL_REASON_FEATURE, RISK_HOLD_FEATURE,
   CORE_DISPATCH_CLAIM_STALE_MS,
   AGENTX_PROTOCOL_VERSION,
   OrgIdSchema,
@@ -63,6 +63,7 @@ import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, figureOps, isSpendS
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
 import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../prepare/outcome.js";
 import { mutationClaimOps, mutationUnsupportedBy, withoutUnsupportedMutation } from "../build-step/mutation-check.js";
+import { riskHoldClaimOps } from "../build-step/risk-hold-gate.js";
 import { readWorkspace } from "./stage-machine.js";
 import { dispatchQueueName, iso, log } from "./support.js";
 import type { OperationRecord, WorkspaceRecord } from "./records.js";
@@ -371,13 +372,15 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
     // Nothing is issued to the worker (no grant, no capability) before it applies.
     let sent = stepModel?.ok === true ? stepModel : undefined;
     const mutationUnsupported = mutationUnsupportedBy(operation.dispatch, health.features);
-    let claimed = await claimDispatch(deps, operation, handle.machineId, sent?.fresh === true ? sent.choice : undefined, mutationUnsupported);
+    // Whether the worker this run goes to reads a held risk (its /ping lists the feature): the review's end asks it before Rovara writes one (risk-hold-gate.ts).
+    const readsRiskHold = health.features.includes(RISK_HOLD_FEATURE);
+    let claimed = await claimDispatch(deps, operation, handle.machineId, sent?.fresh === true ? sent.choice : undefined, mutationUnsupported, readsRiskHold);
     if (!claimed && sent?.fresh === true) {
       // The claim of a fresh choice holds only while the operation has none: another delivery of this job may have recorded its own first. That one is the choice the step runs on, so it is read and used (never overwritten).
       const current = await readOperation(deps, operation.workspaceId, operation.id);
       if (current?.modelChoice !== undefined) {
         sent = heldStepModel(current.modelChoice);
-        claimed = await claimDispatch(deps, operation, handle.machineId, undefined, mutationUnsupported);
+        claimed = await claimDispatch(deps, operation, handle.machineId, undefined, mutationUnsupported, readsRiskHold);
       }
     }
     if (!claimed) return abandon(deps, queue, message, operation, handle.machineId, reservationId ?? workspace.machineReservationId, delivery);
@@ -821,7 +824,7 @@ async function forgetMachine(deps: TaskFlowDeps, workspaceId: string, machineId:
  * Hands the operation over, fenced: the workspace is still held by this operation, at its fence, and is not closing, in the same transaction that marks the
  * operation DISPATCHING. A worker that reported RUNNING already keeps its newer state (the operation's condition then does not hold, which is a repeat).
  */
-async function claimDispatch(deps: TaskFlowDeps, operation: OperationRecord, machineId: string, modelChoice?: OperationModelChoice, mutationUnsupported = false): Promise<boolean> {
+async function claimDispatch(deps: TaskFlowDeps, operation: OperationRecord, machineId: string, modelChoice?: OperationModelChoice, mutationUnsupported = false, readsRiskHold = false): Promise<boolean> {
   const now = iso(deps);
   const location = await workspaceKeys(deps, operation.workspaceId);
   const timeField = claimTimeField(operation);
@@ -830,7 +833,7 @@ async function claimDispatch(deps: TaskFlowDeps, operation: OperationRecord, mac
     // The operation is watched from the hand-over on (`sweepLostRuns`): the machine it runs on may be lost with no result ever coming back.
     runWatchItem(deps, operation, machineId, now),
     { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("fence", operation.fence), when.eq("activeOperationId", operation.id), when.not(when.or(when.eq("status", "CLOSED"), when.eq("status", "CLOSING")))) },
-    { kind: "update", key: location.operationKey(operation.id), ops: [change.set("status", "DISPATCHING"), change.set("machineId", machineId), change.set("deliveredAt", now), change.set("updatedAt", now), ...(modelChoice === undefined ? [] : [change.set("modelChoice", modelChoice as unknown as JsonValue)]), ...mutationClaimOps(mutationUnsupported)], condition: when.and(when.eq("fence", operation.fence), when.or(when.eq("status", "ACCEPTED"), staleClaim), ...(modelChoice === undefined ? [] : [when.notExists("modelChoice")])) },
+    { kind: "update", key: location.operationKey(operation.id), ops: [change.set("status", "DISPATCHING"), change.set("machineId", machineId), change.set("deliveredAt", now), change.set("updatedAt", now), ...(modelChoice === undefined ? [] : [change.set("modelChoice", modelChoice as unknown as JsonValue)]), ...mutationClaimOps(mutationUnsupported), ...riskHoldClaimOps(readsRiskHold)], condition: when.and(when.eq("fence", operation.fence), when.or(when.eq("status", "ACCEPTED"), staleClaim), ...(modelChoice === undefined ? [] : [when.notExists("modelChoice")])) },
   ]);
   return claimed.applied;
 }

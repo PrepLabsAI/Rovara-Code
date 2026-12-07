@@ -17,7 +17,7 @@ import { WORKFLOW_DOCUMENT_KIND } from "../core/decisions/workflow-subject.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { describeAction, performRegistryAction, type ActionCaller, type ActionEnv, type MergeHost, type PeopleHost, type PlanFacts, type PlanHost } from "../core/task-actions/index.js";
 import { refusal } from "../core/task-actions/judge.js";
-import type { TaskFlowDeps } from "../core/task-flow/deps.js";
+import { chatSurfaceOf, type TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { taskStandingFor, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
@@ -247,7 +247,9 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
       const relink = relinkedBefore(async () => !("reason" in await chatStanding(options.chat!, companyId, deployed, input)));
       const env = envOf(target, membership, deps, plan, relink);
       if (env === undefined) return refused(refusal("TASK_ACTION_NOT_OFFERED", "not_offered"));
-      const caller = callerOf(deployed, membership.role);
+      // The chat that verified the press (`via`, never the press's own words): accepting a held risk is a person's act on their own chat (answer-request.ts), and this is the only place a press names it.
+      const chat = chatSurfaceOf(via);
+      const caller: ActionCaller = { ...callerOf(deployed, membership.role), ...(chat === undefined ? {} : { chat }) };
       if (input.mode === "describe") return { mode: "describe", description: await describeAction(env, caller, input) };
       return { mode: "perform", result: await performRegistryAction(env, caller, { ...input, via }) };
     },

@@ -31,7 +31,7 @@ import { developerIdOf, taskSessionId } from "../core/sessions/create.js";
 import { neutralizeSlackMentions } from "../core/sessions/slack-mentions.js";
 import { noteKey } from "../core/sessions/notes.js";
 import { answerAuthorityOf, answerRequestTaken, answerTaskOnRequest } from "../core/task-flow/answer-request.js";
-import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
+import { chatSurfaceOf, type TaskCaller, type TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { postTaskMessage } from "./app/task-message.js";
 import type { ChatThreads } from "./chat-threads.js";
@@ -147,7 +147,9 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   const text = cleanedReplyText(input.text);
   const digest = replyDigest(companyId, task.taskId, input.conversation, input.messageId);
   const workflow = task.workflow;
-  const caller: TaskCaller = { principal: deployed.principal, ...(deployed.client === undefined ? {} : { client: deployed.client }) };
+  // The chat is the one that verified this message (its actor's channel, checked above against the conversation and the company): the surface an answer is credited to and judged by, never anything the message says.
+  const chat = chatSurfaceOf(input.actor.channel);
+  const caller: TaskCaller = { principal: deployed.principal, ...(deployed.client === undefined ? {} : { client: deployed.client }), ...(chat === undefined ? {} : { chat }) };
 
   if (task.closedAt !== undefined || workflow === undefined) {
     // Closed tasks and tasks with no workflow take no notes; who asked is not told which.

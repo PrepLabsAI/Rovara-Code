@@ -183,6 +183,15 @@ describe("the reply goes by what the task waits for", () => {
       expect(results.map((result) => result.outcome).sort()).toEqual(["captured", "duplicate"]);
       expect((await t.workflow()).intent?.answers).toHaveLength(1);
     });
+
+    it("the answer is credited to the chat that verified the message (its actor's channel), never to the caller's sign-in client: a person whose token client is named anything (or nothing) answers from Slack", async () => {
+      for (const client of [undefined, "cli", "web-app"] as const) {
+        const t = await world({ state: "questions" });
+        const caller: DeployedCaller = { principal: t.owner.principal, ...(client === undefined ? {} : { client }) };
+        expect(await t.send(caller, { text: "1. a\n2. words" }), String(client)).toEqual({ outcome: "captured", notice: "answers_saved" });
+        expect(t.w.audit.find((event) => event.action === "task.questions_answered"), String(client)).toMatchObject({ details: { surface: "slack" } });
+      }
+    });
   });
 
   describe("the plan waits for review: a note for the plan; a chat reply decides nothing", () => {
