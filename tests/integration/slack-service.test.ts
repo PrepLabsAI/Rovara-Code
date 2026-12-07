@@ -7,7 +7,7 @@ import type {
 } from "../../packages/contracts/src/index.js";
 import { inboundFromSlackRequest } from "../../packages/contracts/src/index.js";
 import { processGroup, runConsumer, type QueueClient, type QueueMessage } from "../../packages/slack-service/src/slack-consumer.js";
-import { ServiceRequestError } from "../../packages/slack-service/src/error-fields.js";
+import { GENERIC_FAILURE_TEXT, ServiceRequestError } from "../../packages/slack-service/src/error-fields.js";
 import { deterministicUuid, requestIdSequence } from "../../packages/slack-service/src/ids.js";
 import {
   isCloseWorkspaceRequest,
@@ -451,7 +451,8 @@ describe("Slack request processing", () => {
 
     const final = processorHarness({ ensureError: new Error("control plane unavailable") });
     await processSlackRequest(slackMessage(), final.dependencies, { finalAttempt: true });
-    expect(final.posts).toEqual(["Rovara could not process this request: control plane unavailable"]);
+    // Not a control-plane answer: its message is never posted (a provider's can echo a key), a fixed sentence is.
+    expect(final.posts).toEqual([`Rovara could not process this request: ${GENERIC_FAILURE_TEXT}`]);
     expect(final.finished).toHaveLength(1);
   });
 
@@ -476,8 +477,35 @@ describe("Slack request processing", () => {
     expect(final.posts).toEqual(["Rovara could not process this request: thread workspace request failed: RUNTIME_UNAVAILABLE"]);
   });
 
+  it("tells the member at once of a NOT_FOUND refusal by code, with one reply and no retry", async () => {
+    const harness = processorHarness({ ensureError: new ServiceRequestError("thread workspace request failed: NOT_FOUND no such project", 404, "NOT_FOUND", "no such project") });
+    await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: false });
+    expect(harness.posts).toEqual(["Rovara could not process this request: no such project"]);
+    expect(harness.finished).toHaveLength(1);
+  });
+
+  it("keeps retrying what is not the control plane's own refusal: a provider's 403 or 401, a bare gateway 403 (clock skew), a plain error carrying a status", async () => {
+    const providerKey = Object.assign(new Error("401 Incorrect API key provided: sk-proj-abc123"), { status: 401, code: "invalid_api_key" });
+    const providerForbidden = Object.assign(new Error("403 Forbidden"), { status: 403, code: "FORBIDDEN" });
+    const bareGateway = new ServiceRequestError("control plane request failed with HTTP 403", 403, undefined);
+    for (const error of [providerKey, providerForbidden, bareGateway]) {
+      const retry = processorHarness({ ensureError: error });
+      await expect(processSlackRequest(slackMessage(), retry.dependencies, { finalAttempt: false })).rejects.toBe(error);
+      expect(retry.posts).toHaveLength(0);
+      expect(retry.finished).toHaveLength(0);
+    }
+  });
+
+  it("never posts a provider's message, even on the final attempt", async () => {
+    const providerKey = Object.assign(new Error("401 Incorrect API key provided: sk-proj-abc123"), { status: 401, code: "invalid_api_key" });
+    const final = processorHarness({ ensureError: providerKey });
+    await processSlackRequest(slackMessage(), final.dependencies, { finalAttempt: true });
+    expect(final.posts).toEqual([`Rovara could not process this request: ${GENERIC_FAILURE_TEXT}`]);
+    expect(final.posts.join()).not.toContain("sk-proj");
+  });
+
   it("escapes Slack control characters in the abandonment notice (M5)", async () => {
-    const final = processorHarness({ ensureError: new Error("<!here> control plane unavailable") });
+    const final = processorHarness({ ensureError: new ServiceRequestError("<!here> control plane unavailable", 503, "RUNTIME_UNAVAILABLE") });
     await processSlackRequest(slackMessage(), final.dependencies, { finalAttempt: true });
     expect(final.posts).toEqual(["Rovara could not process this request: &lt;!here&gt; control plane unavailable"]);
     expect(final.finished).toHaveLength(1);

@@ -10,14 +10,20 @@ export class ServiceRequestError extends Error {
   }
 }
 
-/** Answers that a retry cannot change: the control plane said no (a refusal or a request it will never accept), so SQS redelivery would only repeat it. Anything else is treated as transient. */
-const PERMANENT_CODES: ReadonlySet<string> = new Set(["FORBIDDEN", "CONFIG_INVALID"]);
-const PERMANENT_STATUSES: ReadonlySet<number> = new Set([400, 401, 403]);
+/** What a member is told when a failure is not one of the control plane's own answers: its message can echo a provider's answer (a rejected key, a model's refusal), so it is never posted. */
+export const GENERIC_FAILURE_TEXT = "something went wrong on Rovara's side. Please try again in a moment.";
 
-/** Whether the control plane refused this request for good (FORBIDDEN, CONFIG_INVALID, or HTTP 400, 401 or 403), so waiting and trying again will not help. */
+/** The control plane's answers that a retry cannot change: it said no, or the thing asked about is not there. */
+const PERMANENT_CODES: ReadonlySet<string> = new Set(["FORBIDDEN", "CONFIG_INVALID", "NOT_FOUND"]);
+
+/**
+ * Whether the control plane itself refused this request for good, so waiting and trying again will not help: a `ServiceRequestError` (an answer of ours, never a provider SDK's or a bare
+ * gateway answer, which can carry a 400, 401 or 403 for a key rotation or a clock skew that mends itself) whose code is FORBIDDEN, CONFIG_INVALID or NOT_FOUND, or whose status is 400 and which names a code.
+ */
 export function isPermanentRefusal(error: unknown): boolean {
+  if (!(error instanceof ServiceRequestError)) return false;
   const { status, errorCode } = errorFields(error);
-  return (errorCode !== undefined && PERMANENT_CODES.has(errorCode)) || (status !== undefined && PERMANENT_STATUSES.has(status));
+  return errorCode !== undefined && (PERMANENT_CODES.has(errorCode) || status === 400);
 }
 
 /** Whether a failed delivery is left for SQS to redeliver: not on the last delivery, and not when the control plane refused for good. */
@@ -27,15 +33,16 @@ export function leftForRedelivery(error: unknown, finalAttempt: boolean): boolea
 
 /**
  * What the Slack service says when it gives a request up: for a refusal the control plane will repeat, the log event `request.refused`, its fields (status and code, never the message) and the control
- * plane's own sentence when it sent one; for any other failure (the last delivery of a transient one), `request.abandoned` with the error's name and its message. The text is at most 500 characters.
+ * plane's own sentence when it sent one; for any other failure, `request.abandoned` with the error's name, and the control plane's message when the failure is its own answer (a `ServiceRequestError`) or
+ * a fixed sentence when it is anything else (never a provider's text). The text is at most 500 characters.
  */
 export function abandonmentReport(error: unknown): { event: "request.refused" | "request.abandoned"; fields: Record<string, unknown>; text: string } {
   const refused = isPermanentRefusal(error);
-  const words = (refused && error instanceof ServiceRequestError ? error.detail : undefined) ?? (error instanceof Error ? error.message : "unknown error");
+  const own = error instanceof ServiceRequestError ? (refused ? error.detail : undefined) ?? error.message : GENERIC_FAILURE_TEXT;
   return {
     event: refused ? "request.refused" : "request.abandoned",
     fields: refused ? errorFields(error) : { errorName: error instanceof Error ? error.name : "unknown" },
-    text: words.length > 500 ? `${words.slice(0, 500)}…` : words,
+    text: own.length > 500 ? `${own.slice(0, 500)}…` : own,
   };
 }
 

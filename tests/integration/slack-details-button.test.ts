@@ -1,4 +1,5 @@
 // tests/integration/slack-details-button.test.ts
+import { GENERIC_FAILURE_TEXT } from "../../packages/slack-service/src/error-fields.js";
 import { describe, expect, it, vi } from "vitest";
 import { DETAILS_ACTION, splitSlackMessage, type SlackRequestMessage, type SlackThreadWorkspaceResult } from "../../packages/contracts/src/index.js";
 import { argumentsHash } from "../../packages/orchestrator/src/action-gate.js";
@@ -163,7 +164,7 @@ describe("the Details button on replies (spec 014 FR-024)", () => {
       postWithBlocks: async () => { throw new TypeError("fetch failed"); },
     });
     await processSlackRequest(message, dependencies, { finalAttempt: true, queuedBehind: 0 });
-    expect(posts.map((post) => post.text)).toEqual(["Rovara could not process this request: fetch failed"]);
+    expect(posts.map((post) => post.text)).toEqual([`Rovara could not process this request: ${GENERIC_FAILURE_TEXT}`]);
   });
 });
 
