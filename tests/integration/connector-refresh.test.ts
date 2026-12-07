@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { GENERIC_FAILURE_TEXT } from "../../packages/slack-service/src/error-fields.js";
 import { describe, expect, it, vi } from "vitest";
 import type { ConnectorCatalog, SlackRequestMessage } from "../../packages/contracts/src/index.js";
 import { ControlPlaneApi } from "../../packages/orchestrator/src/control-plane-api.js";
@@ -188,7 +189,7 @@ describe("discovery refresh edge cases", () => {
     };
     await processSlackRequest(base, dependencies, { finalAttempt: false });
     expect(turns[0]?.refreshConnectors).toEqual(["github"]);
-    expect(posts.at(-1)).toBe("Rovara could not complete the request: model unavailable");
+    expect(posts.at(-1)).toBe(`Rovara could not complete the request: ${GENERIC_FAILURE_TEXT}`);
     expect(saved).toEqual([]);
   });
 });

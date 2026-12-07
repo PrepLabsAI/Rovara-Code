@@ -967,7 +967,7 @@ export class ControlPlaneStack extends Stack {
     const channelAdapters = new ChannelAdapters(this, "ChannelApi", {
       naming, env: naming.env ?? "production", api, state, broker, orchestratorRole: slackOrchestratorRole, notifyOperator,
       slack: { ingress: slackIngress, integration: slackIntegration, threads: slackThreads, appPostedMessages: appPostedMessages.valueAsString, threadTurnsPerMinute: threadTurnsPerMinute.valueAsString },
-      registry: true, sharedTasks: naming.env !== undefined,
+      registry: true, sharedTasks: true,
       turnRecords: { table: turnRecords, detailsAttributes: TURN_DETAILS_READ_ATTRIBUTES },
     });
     new CfnOutput(this, "SlackAdapterCommandsUrl", { value: publicApiUrl(api, "/v1/slack/channel-commands") });
