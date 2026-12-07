@@ -7,7 +7,7 @@ import { blockedReview, seed, taskOf as actionTaskOf } from "../support/task-act
 import { finish, nextJob, plannedStructured, taskOf, world, BASE } from "../support/design-review-flow-world.js";
 import { planDocument } from "../support/plan-documents.js";
 import { sonnetStages } from "../support/estimate-stages.js";
-import { runEstimateFromStart, runEstimateOf, frozenTaskLimit } from "../../packages/broker/src/core/cost/estimate.js";
+import { runEstimateFromStart, runEstimateOf, limitAfterApproval } from "../../packages/broker/src/core/cost/estimate.js";
 import { cardOfItem, type DecisionItem } from "../../packages/broker/src/core/decisions/project.js";
 import { costLine } from "../../packages/broker/src/developer/plan-one-screen.js";
 
@@ -20,15 +20,16 @@ const comparison = (selectedPath: "QUICK" | "FULL") => ({
 }) as unknown as PreviewV2 & { selectedPath: "QUICK" | "FULL" };
 
 describe("the plan's estimate from the quote the task started with", () => {
-  it("is the start figure for the path the task started on, and the limit follows it (twice the up-to figure)", () => {
+  it("is the start figure for the path the task started on, and the limit is the ceiling or twice the up-to figure when that is higher", () => {
     const estimate = runEstimateFromStart(comparison("QUICK"), "QUICK")!;
     expect(estimate).toEqual({ lowUsd: 4, highUsd: 9.86, runLimitUsd: 19.72, stopAtUsd: 19.72, basis: "history", samples: 7 });
-    expect(estimate.runLimitUsd).toBe(frozenTaskLimit({ highUsd: 9.86 }, undefined)!.usd);
+    expect(estimate.runLimitUsd).toBe(limitAfterApproval({ highUsd: 9.86 }, undefined)!.usd);
     expect(estimate.updatedAfterPlanning).toBeUndefined();
   });
 
-  it("never exceeds the task's maximum", () => {
-    expect(runEstimateFromStart(comparison("QUICK"), "QUICK", 12)!.runLimitUsd).toBe(12);
+  it("never exceeds the task's maximum, and a small estimate leaves the limit at the ceiling the task has", () => {
+    expect(runEstimateFromStart(comparison("QUICK"), "QUICK", { maximumUsd: 12 })!.runLimitUsd).toBe(12);
+    expect(runEstimateFromStart(comparison("QUICK"), "QUICK", { currentLimitUsd: 25 })!.runLimitUsd).toBe(25);
   });
 
   it("is nothing when no quote was kept, the plan's path is not the one it started on, or the path has no range", () => {

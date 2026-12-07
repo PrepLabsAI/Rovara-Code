@@ -6,7 +6,7 @@
 //     x  the rate of the provider and model chosen for that stage today
 //     -> "This plan: usually about $Y (the median task), up to $Z (the 90th-percentile task)".
 //
-// The task's limit is then what is already spent plus the up-to figure (estimate.ts `planLimit`), frozen when the plan is approved. Nothing here writes: the caller stores the figure and enforces the limit.
+// The task's limit is not set here: it is the task ceiling, raised to twice the up-to figure when that is higher (estimate.ts `limitAfterApproval`), written when the plan is approved. Nothing here writes: the caller stores the figure and enforces the limit.
 //
 // The repository size the understand stage measured: Understand records no such measure today (its assessment carries a restatement, assumptions and a design verdict), so none is used. The planning stages' own cached-context
 // tokens, which are what reading the repository costs, carry that signal in the scale below.

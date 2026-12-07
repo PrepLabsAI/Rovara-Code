@@ -85,12 +85,12 @@ export interface SetupAgentStart { limits: SetupAgentLimits; seenTaskId: string 
  * What a preparation that only CLONES (a wiki build, a Get ready session: SESSION-1) adds to the prepare payload, pinned to the commits the broker read; anything else runs in best effort (W-PREP: a task never
  * fails because the project's setup or tests fail; only a task's start sets this, the setup check stays strict).
  */
-/** The limit a task starts with (`startAllowanceMicros`), as the fields it sets on the task and on the admission request; none when no usable quote was kept. */
-function startLimitOf(comparison: TaskRecord["startComparison"], start: { asWorkflow: boolean; understandFirst: boolean; requested: "QUICK" | "FULL" | undefined; workflowPath: "QUICK" | "FULL" }): { task: Pick<TaskRecord, "taskLimitMicros" | "planningAllowanceMicros">; admission: Pick<AdmissionTaskStart, "planningAllowanceMicros"> } {
+/** The limit a task starts with (`startAllowanceMicros`: the task ceiling its quote carries), as the field it sets on the task and the allowance on the admission request; none when no usable quote was kept (the task's cap then reads the ceiling live). */
+function startLimitOf(comparison: TaskRecord["startComparison"], start: { asWorkflow: boolean; understandFirst: boolean; requested: "QUICK" | "FULL" | undefined; workflowPath: "QUICK" | "FULL" }): { task: Pick<TaskRecord, "taskLimitMicros">; admission: Pick<AdmissionTaskStart, "planningAllowanceMicros"> } {
   // A task that understands first and was not told its path has none yet: Understand chooses it.
   const chosenLater = start.asWorkflow && start.requested === undefined && start.understandFirst;
   const micros = startAllowanceMicros(comparison, chosenLater ? undefined : start.workflowPath);
-  return micros === undefined ? { task: {}, admission: {} } : { task: { taskLimitMicros: micros, planningAllowanceMicros: micros }, admission: { planningAllowanceMicros: micros } };
+  return micros === undefined ? { task: {}, admission: {} } : { task: { taskLimitMicros: micros }, admission: { planningAllowanceMicros: micros } };
 }
 
 /** The optional work already ticked when the task starts, to be priced with its quote: the design review, when the request asks for it (`design first:`) or the project always runs it (a setting that cannot be read prices it without). */

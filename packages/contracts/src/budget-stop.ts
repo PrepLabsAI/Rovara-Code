@@ -15,7 +15,7 @@ export const StopLimitSchema = z.enum(STOP_LIMITS);
  */
 export interface Stop { limit: StopLimit; overMicros?: number; /** PRICING-REVIEW-1202 PR2: what the task had spent and the limit it was held to when it stopped (micro-dollars), only for the task's own limits (`task`, `project_task`): the words then say "($4.98 spent of $5.00)". Both or neither. */ spentMicros?: number; limitMicros?: number }
 /** The limits whose figures a person may be shown with the stop: the task's own (a company's or a person's month is not that task's to know, Z160). */
-export const STOP_FIGURE_LIMITS: readonly StopLimit[] = ["task", "project_task"];
+export const STOP_FIGURE_LIMITS: readonly StopLimit[] = ["task", "project_task", "keep_going"];
 /** The most an over-limit figure may be (a safe, believable bound: $1,000,000 in micro-dollars). */
 export const STOP_OVER_MAX_MICROS = 1_000_000_000_000;
 const validOver = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= STOP_OVER_MAX_MICROS;
@@ -41,7 +41,8 @@ export const stopWords = (stop: Stop): string => (stop.overMicros === undefined 
 
 /** What to do about a limit that was passed (the tail of the over-limit words), per limit a customer sets. */
 const AFTER_SPEND_ACTION: Readonly<Partial<Record<StopLimit, string>>> = {
-  task: "A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.",
+  task: "Close it, or start a new task.",
+  keep_going: "Open the decision \"Keep going?\" to add more, or close the task.",
   project: "A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   org: "A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   member: "A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
@@ -56,7 +57,7 @@ export function afterSpendWords(limit: StopLimit, overMicros: number): string {
   const action = AFTER_SPEND_ACTION[limit];
   if (action === undefined || !validOver(overMicros)) return budgetExhaustedWords(limit);
   const amount = formatUsdMicros(overMicros);
-  return limit === "task"
+  return limit === "task" || limit === "keep_going"
     ? `Stopped: this task went ${amount} over its limit because the last call's cost wasn't known in advance. ${action}`
     : `Stopped: your limit was passed by ${amount} by the last call, whose cost wasn't known in advance. ${action}`;
 }
@@ -68,6 +69,24 @@ export function afterSpendWords(limit: StopLimit, overMicros: number): string {
 export function workflowStopOf(workflow: { state: string; blockReason?: string | undefined; stop?: { limit: string; overMicros?: number | undefined; spentMicros?: number | undefined; limitMicros?: number | undefined } | undefined }): Stop | undefined {
   const stop = readStop(workflow.stop);
   return stop !== undefined && workflow.state === "BLOCKED" && workflow.blockReason === stopWords(stop) ? stop : undefined;
+}
+
+/**
+ * The words the task's own limit stop and the planning stop were blocked with BEFORE the one task ceiling, which a task blocked then still carries (`blockReason`). The words of both changed with the ceiling (a task's limit is now raised
+ * by the decision "Keep going?", not on Spending limits), so a task blocked by the old words no longer matches `stopWords`; `legacyWorkflowStopOf` reads it by these, so it is answered by the same card instead of stranded.
+ */
+const LEGACY_TASK_ACTION = "A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.";
+const LEGACY_PLANNING_WORDS = "Stopped: planning needs more than expected. Open the decision \"Planning needs more than expected\" to allow more, or close the task.";
+function legacyStopWords(stop: Stop): string | undefined {
+  if (stop.limit === "planning") return LEGACY_PLANNING_WORDS;
+  if (stop.limit !== "task") return undefined;
+  if (stop.overMicros !== undefined) return afterSpendWords("task", stop.overMicros).replace(AFTER_SPEND_ACTION.task!, LEGACY_TASK_ACTION);
+  return withFigureWords(`Stopped: this task reached its own spending limit. ${LEGACY_TASK_ACTION}`, spentOfLimitWords(stop.spentMicros, stop.limitMicros));
+}
+/** The task-limit or planning stop of a workflow blocked by the words those stops had before the one ceiling (see `legacyStopWords`); undefined for any other block. */
+export function legacyWorkflowStopOf(workflow: { state: string; blockReason?: string | undefined; stop?: { limit: string; overMicros?: number | undefined; spentMicros?: number | undefined; limitMicros?: number | undefined } | undefined }): Stop | undefined {
+  const stop = readStop(workflow.stop);
+  return stop !== undefined && workflow.state === "BLOCKED" && legacyStopWords(stop) === workflow.blockReason ? stop : undefined;
 }
 
 /** A stop's words as the sentence that follows "Rovara stopped this run.": a leading "Stopped: " is dropped (the line already says it) and the first letter is a capital. The worker writes it and the broker's check for a line already said uses it. */

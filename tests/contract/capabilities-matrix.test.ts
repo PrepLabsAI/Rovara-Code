@@ -100,6 +100,9 @@ const GRID: Readonly<Record<CapabilityId, string>> = {
   // Only the project's own administrator changes a project's settings; a company owner or admin who is not one changes only the per-task spending limit (the budget row).
   "project.settings.change":             "... Y... .... ... .",
   "project.settings.budget":             "YY. Y... .... ... .",
+  // The task limit (owner decisions 2026-12-06): the company's default is the company owner's alone; going past twice a task's limit is a company owner's or admin's.
+  "company.task_limit_default":          "Y.. .... .... ... .",
+  "task.keep_going_beyond":              "YY. Y... .... ... .",
   // Browser testing runs candidate code with the company's money: a company owner or admin only, NOT the project's administrator. Listing every project's compliance is a company owner or admin's too.
   "project.browser_testing":             "YY. .... .... ... .",
   "project.compliance":                  "YY. .... .... ... .",

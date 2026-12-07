@@ -8,7 +8,7 @@ import { costPartition } from "../../packages/broker/src/core/cost/ledger.js";
 import { chargeReceipt } from "./charge-receipt-fixture.js";
 import { fullPlanEstimate } from "../../packages/broker/src/core/task-flow/plan-price.js";
 import { estimateTask } from "../../packages/broker/src/core/cost/estimate-service.js";
-import { frozenTaskLimit, planEstimateOf, planLimit, recordRunCost, runEstimateFromStart, startAllowanceMicros } from "../../packages/broker/src/core/cost/estimate.js";
+import { limitAfterApproval, planEstimateOf, recordRunCost, runEstimateFromStart, startAllowanceMicros } from "../../packages/broker/src/core/cost/estimate.js";
 import { planSizeOf, planningScale, priceRestOfTask, requestFilesNamed } from "../../packages/broker/src/core/cost/plan-pricing.js";
 import { startEstimates } from "../../packages/broker/src/core/cost/start-estimates.js";
 import { readPlanSize, taskStageTokens, type StageTokens } from "../../packages/broker/src/core/cost/stage-tokens.js";
@@ -33,8 +33,8 @@ const files = (n: number): string[] => Array.from({ length: n }, (_, i) => `src/
 const SMALL = planOf(["README.md"]);
 const pricing = (plan: PlanDocument | undefined, extra: Partial<Parameters<typeof priceRestOfTask>[1]> = {}, store = new MemoryDocumentStore()) =>
   priceRestOfTask({ store }, { orgId: ORG, project: "web", path: "FULL", stages: sonnetStages(), plan, requestText: "Change the README", ...extra });
-const quoteOf = (inputText: string | undefined, store = new MemoryDocumentStore(), stages = sonnetStages()) =>
-  startEstimates({ store }, { orgId: ORG, project: "web", request: { quoteVersion: 2, ...(inputText === undefined ? {} : { inputText }) }, asOf: "2026-12-03T12:00:00.000Z", context: { policyRevision: "1", stages, limits: [] } });
+const quoteOf = (inputText: string | undefined, store = new MemoryDocumentStore(), stages = sonnetStages(), taskCeilingMicros?: number) =>
+  startEstimates({ store }, { orgId: ORG, project: "web", request: { quoteVersion: 2, ...(inputText === undefined ? {} : { inputText }) }, asOf: "2026-12-03T12:00:00.000Z", context: { policyRevision: "1", stages, limits: [], ...(taskCeilingMicros === undefined ? {} : { taskCeilingMicros }) } });
 
 describe("Start prices a Full task's planning alone", () => {
   it("the Full range is the planning stages' price, priced from the budgets for the chosen models; build, test and review wait for the plan", async () => {
@@ -51,26 +51,27 @@ describe("Start prices a Full task's planning alone", () => {
     expect(planningEstimateWords(usd(expected.upToMicros))).toBe(`Planning: up to about $${usd(expected.upToMicros).toFixed(2)}`);
   });
 
-  it("the limit at Start covers planning only: twice the planning up-to figure, never below the $1 floor, and it is the figure the admission hold and the task start with", async () => {
+  it("the limit at Start is the task ceiling, whatever the estimate: $10 by default, the project's own figure when it has one; it is the figure the admission hold and the task start with", async () => {
     const quote = await quoteOf("Fix the typo in README.md");
     const full = quote.options[1];
-    const up = full.range.state === "available" ? full.range.value.highMicros : 0;
     const allowance = full.planningAllowanceMicros.state === "available" ? full.planningAllowanceMicros.value : -1;
-    expect(allowance).toBe(frozenTaskLimit({ highUsd: usd(up) }, undefined)!.micros);
-    expect(allowance).toBeGreaterThanOrEqual(1_000_000);
-    // A much bigger request (more named files) prices more planning, so a larger limit.
+    expect(allowance).toBe(10_000_000);
+    // A much bigger request (more named files) prices more planning but starts with the same limit: the estimate does not size it.
     const bigger = (await quoteOf(`Change ${files(8).join(" ")}`)).options[1];
-    expect(bigger.range.state === "available" && bigger.range.value.highMicros).toBeGreaterThan(up);
+    expect(bigger.planningAllowanceMicros).toEqual(full.planningAllowanceMicros);
+    // The project's own ceiling is the limit its tasks start with.
+    const lower = await quoteOf("Fix the typo in README.md", new MemoryDocumentStore(), sonnetStages(), 3_000_000);
+    expect(startAllowanceMicros(lower, "FULL")).toBe(3_000_000);
+    expect(startAllowanceMicros(lower, "QUICK")).toBe(3_000_000);
     expect(startAllowanceMicros(quote, "FULL")).toBe(allowance);
-    expect(startAllowanceMicros(quote, "QUICK")).toBe(quote.options[0].planningAllowanceMicros.state === "available" ? quote.options[0].planningAllowanceMicros.value : -1);
-    // A task whose path Understand has yet to choose starts with the larger of the two.
-    expect(startAllowanceMicros(quote, undefined)).toBe(Math.max(allowance, startAllowanceMicros(quote, "QUICK")!));
+    // A task whose path Understand has yet to choose starts with the same ceiling.
+    expect(startAllowanceMicros(quote, undefined)).toBe(allowance);
     // Admission holds exactly that amount for the start, capped by the task cap.
     expect(holdMicrosOfStart({ path: "FULL", planningAllowanceMicros: allowance }, 50_000_000)).toBe(allowance);
     expect(holdMicrosOfStart({ path: "FULL", planningAllowanceMicros: allowance }, 500_000)).toBe(500_000);
-    expect(holdMicrosOfStart({ path: "FULL" }, 50_000_000)).toBe(6_000_000);
-    // An allowance of nothing is not a figure: the path's default is held, never a start that holds nothing.
-    expect(holdMicrosOfStart({ path: "FULL", planningAllowanceMicros: 0 }, 50_000_000)).toBe(6_000_000);
+    // No allowance (or one of nothing, which is not a figure): the task's own cap is held, never a start that holds nothing and never a figure of the path's own.
+    expect(holdMicrosOfStart({ path: "FULL" }, 10_000_000)).toBe(10_000_000);
+    expect(holdMicrosOfStart({ path: "FULL", planningAllowanceMicros: 0 }, 10_000_000)).toBe(10_000_000);
   });
 
   it("the start figure is never reused as a Full plan's price: the plan is priced from its own size", async () => {
@@ -144,49 +145,46 @@ describe("after the plan exists: priced from the plan", () => {
   });
 });
 
-describe("the limit is what is already spent plus the up-to figure", () => {
+describe("a Full plan's limit is the ceiling, raised to twice the up-to figure when that is higher", () => {
   const phase = (stage: string, state: string) => ({ stage, state }) as never;
   const approve = { before: phase("PLAN_REVIEW", "WAITING"), after: phase("IMPLEMENT", "READY") };
-  const planned = (highUsd: number) => ({ taskId: "t1", runEstimateFromPlan: true, runEstimate: { lowUsd: highUsd / 2, highUsd, runLimitUsd: 3, stopAtUsd: 3, basis: "default", samples: 0 } }) as never;
+  const planned = (highUsd: number, taskLimitMicros = 10_000_000) => ({ taskId: "t1", runEstimateFromPlan: true, taskLimitMicros, runEstimate: { lowUsd: highUsd / 2, highUsd, runLimitUsd: 3, stopAtUsd: 3, basis: "default", samples: 0 } }) as never;
+  const written = (ops: ReadonlyArray<{ op: string; path: readonly string[]; value?: unknown }>) => ops.find((op) => op.path[0] === "taskLimitMicros")?.value;
 
-  it("planLimit: spent plus up-to, rounded up to the cent, at least $1, never above the maximum or the $50 safety net", () => {
-    expect(planLimit({ upToUsd: 1.07, spentUsd: 0.32 })).toEqual({ micros: 1_390_000, usd: 1.39 });
-    expect(planLimit({ upToUsd: 0.2, spentUsd: 0.1 })).toEqual({ micros: 1_000_000, usd: 1 });
-    expect(planLimit({ upToUsd: 45, spentUsd: 20, maximumUsd: 50 })).toEqual({ micros: 50_000_000, usd: 50 });
-    expect(planLimit({ upToUsd: 3, spentUsd: 1, maximumUsd: 3 })?.usd).toBe(3);
-    expect(planLimit({ upToUsd: Number.NaN, spentUsd: 0 })).toBeUndefined();
+  it("limitAfterApproval: the limit it has, or twice the up-to figure rounded up to the cent, never above the maximum or the $50 safety net", () => {
+    expect(limitAfterApproval({ highUsd: 1.07 }, { currentLimitUsd: 10 })).toEqual({ micros: 10_000_000, usd: 10 });
+    expect(limitAfterApproval({ highUsd: 5.003 }, { currentLimitUsd: 10 })).toEqual({ micros: 10_010_000, usd: 10.01 });
+    expect(limitAfterApproval({ highUsd: 45 }, { currentLimitUsd: 10, maximumUsd: 50 })).toEqual({ micros: 50_000_000, usd: 50 });
+    expect(limitAfterApproval({ highUsd: 3 }, { currentLimitUsd: 2, maximumUsd: 3 })?.usd).toBe(3);
+    expect(limitAfterApproval({ highUsd: Number.NaN }, { currentLimitUsd: 10 })).toBeUndefined();
   });
 
-  it("approving a Full plan freezes spent-so-far plus the plan's up-to, read at that moment", async () => {
-    const freeze = taskLimitFreezeOps({ taskMaximumUsd: async () => 50, taskSpendUsd: async () => 0.37 });
-    const ops = await freeze({ task: planned(2.1), ...approve });
-    expect(JSON.stringify(ops)).toContain("2470000");
-    // The same plan approved after more was spent (a plan check, a re-plan) freezes a higher limit.
-    const later = await taskLimitFreezeOps({ taskMaximumUsd: async () => 50, taskSpendUsd: async () => 0.9 })({ task: planned(2.1), ...approve });
-    expect(JSON.stringify(later)).toContain("3000000");
-    // The $50 safety net (or a lower company or project maximum) still caps it.
-    const capped = await taskLimitFreezeOps({ taskMaximumUsd: async () => 2, taskSpendUsd: async () => 0.9 })({ task: planned(2.1), ...approve });
-    expect(JSON.stringify(capped)).toContain("2000000");
-    const huge = await taskLimitFreezeOps({ taskMaximumUsd: async () => 50, taskSpendUsd: async () => 30 })({ task: planned(400), ...approve });
-    expect(JSON.stringify(huge)).toContain("50000000");
+  it("approving a Full plan writes the limit from the plan's up-to figure alone: what is spent so far no longer sets it", async () => {
+    const freeze = taskLimitFreezeOps({ taskMaximumUsd: async () => 50, taskCapUsd: async () => 10 });
+    expect(written(await freeze({ task: planned(2.1), ...approve }))).toBe(10_000_000);
+    expect(written(await freeze({ task: planned(12.5), ...approve }))).toBe(25_000_000);
+    // The $50 safety net (or a lower maximum) still caps it.
+    expect(written(await taskLimitFreezeOps({ taskMaximumUsd: async () => 15, taskCapUsd: async () => 10 })({ task: planned(12.5), ...approve }))).toBe(15_000_000);
+    expect(written(await taskLimitFreezeOps({ taskMaximumUsd: async () => 50, taskCapUsd: async () => 10 })({ task: planned(400), ...approve }))).toBe(50_000_000);
   });
 
-  it("a spend that cannot be read keeps the limit the plan was shown with; a Quick estimate keeps the 2x rule", async () => {
-    const unread = await taskLimitFreezeOps({ taskMaximumUsd: async () => 50, taskSpendUsd: async () => { throw new Error("down"); } })({ task: planned(2.1), ...approve });
-    expect(JSON.stringify(unread)).toContain("3000000");
-    const quick = { taskId: "t2", runEstimate: { lowUsd: 1, highUsd: 2.5, runLimitUsd: 5, stopAtUsd: 5, basis: "default", samples: 0 } } as never;
-    expect(JSON.stringify(await taskLimitFreezeOps({ taskMaximumUsd: async () => 50, taskSpendUsd: async () => 4 })({ task: quick, ...approve }))).toContain("5000000");
+  it("a cap that cannot be read starts from the limit stored on the task; a Quick estimate follows the same rule", async () => {
+    const unread = await taskLimitFreezeOps({ taskMaximumUsd: async () => 50, taskCapUsd: async () => { throw new Error("down"); } })({ task: planned(1.5, 4_000_000), ...approve });
+    expect(written(unread)).toBe(4_000_000);
+    const quick = { taskId: "t2", taskLimitMicros: 10_000_000, runEstimate: { lowUsd: 1, highUsd: 2.5, runLimitUsd: 10, stopAtUsd: 10, basis: "default", samples: 0 } } as never;
+    expect(written(await taskLimitFreezeOps({ taskMaximumUsd: async () => 50, taskCapUsd: async () => 10 })({ task: quick, ...approve }))).toBe(10_000_000);
   });
 
-  it("a plan with no figure to freeze drops the planning allowance the task started with, so coding is not held to it", async () => {
-    const ops = await taskLimitFreezeOps({})({ task: { taskLimitMicros: 1_060_000 }, ...approve });
-    expect(JSON.stringify(ops)).toContain("taskLimitMicros");
+  it("a plan with no figure writes no limit and keeps the one the task has; the legacy planning allowance marks go", async () => {
+    expect(await taskLimitFreezeOps({})({ task: { taskLimitMicros: 10_000_000 }, ...approve })).toEqual([]);
+    const legacy = await taskLimitFreezeOps({})({ task: { taskLimitMicros: 1_060_000, planningAllowanceMicros: 1_060_000, planningMoreRevision: 2 }, ...approve });
+    expect(legacy.map((op) => [op.op, op.path[0]])).toEqual([["remove", "planningAllowanceMicros"], ["remove", "planningMoreRevision"]]);
     expect(await taskLimitFreezeOps({})({ task: {}, ...approve })).toEqual([]);
   });
 
   it("the plan card's words: 'This plan: usually about $Y, up to $Z'", () => {
-    const estimate = planEstimateOf(estimateTask({ path: "FULL", scope: "rest", size: planSizeFrom({ files: 1, workItems: 1, checks: 1 }), stages: sonnetStages() }), { spentUsd: 0.3, maximumUsd: 50 });
-    expect(estimate).toMatchObject({ lowUsd: 0.43, highUsd: 1.07, runLimitUsd: 1.37, stopAtUsd: 1.37 });
+    const estimate = planEstimateOf(estimateTask({ path: "FULL", scope: "rest", size: planSizeFrom({ files: 1, workItems: 1, checks: 1 }), stages: sonnetStages() }), { currentLimitUsd: 10, maximumUsd: 50 });
+    expect(estimate).toMatchObject({ lowUsd: 0.43, highUsd: 1.07, runLimitUsd: 10, stopAtUsd: 10 });
     // The flag that the figures are the plan's own is never inside the estimate (an older build's strict estimate has no such key).
     expect(Object.keys(estimate)).not.toContain("pricedFromPlan");
     expect(planEstimateWords(estimate.lowUsd, estimate.highUsd)).toBe("This plan: usually about $0.43, up to $1.07");
@@ -202,8 +200,8 @@ describe("Quick mode: priced whole from its request, no plan approval", () => {
     expect(one.range).toEqual({ state: "available", value: { lowMicros: whole.typicalMicros, highMicros: whole.upToMicros } });
     expect(one.stages.filter((s) => !s.optional).every((s) => s.included)).toBe(true);
     expect(five.range.state === "available" && five.range.value.highMicros).toBeGreaterThan(one.range.state === "available" ? one.range.value.highMicros : 0);
-    // Its starting limit is twice the up-to figure (the existing rule), sized from the same figures.
-    expect(startAllowanceMicros(await quoteOf("Fix README.md"), "QUICK")).toBe(frozenTaskLimit({ highUsd: usd(whole.upToMicros) }, undefined)!.micros);
+    // Its starting limit is the ceiling, whatever the figures say.
+    expect(startAllowanceMicros(await quoteOf("Fix README.md"), "QUICK")).toBe(10_000_000);
   });
 });
 
@@ -258,15 +256,15 @@ describe("in the task flow: what planning used and the spend are read from the t
   });
   const light = { input: 600, output: 200, cacheRead: 6000, cacheWrite: 600 };
 
-  it("a Full plan's estimate is the plan's price for the rest; its limit is the spend so far plus the up-to; the planning receipts scale it", async () => {
+  it("a Full plan's estimate is the plan's price for the rest; its limit is the ceiling or twice its up-to figure; the planning receipts scale it", async () => {
     const w = await world({ mode: "never", quote: true });
     w.h.deps.taskSpendUsd = async () => 0.4;
     const task = { ...(await taskOf(w)), taskId: "t-flow", companyId: ORG, project: "payments", workspaceId: w.workspaceId } as never;
     const plan = planOf(files(6));
-    const plain = await fullPlanEstimate(w.h.deps, task, { plan, stages: sonnetStages(), maximumUsd: 50 });
+    const plain = await fullPlanEstimate(w.h.deps, task, { plan, stages: sonnetStages(), limits: { currentLimitUsd: 2, maximumUsd: 50 } });
     const expected = estimateTask({ path: "FULL", scope: "rest", size: planSizeFrom({ files: 6, workItems: 6, checks: 1 }), stages: sonnetStages() });
     expect(plain).toMatchObject({ basis: "default", lowUsd: usd(expected.typicalMicros), highUsd: usd(expected.upToMicros) });
-    expect(plain.runLimitUsd).toBeCloseTo(Math.ceil((0.4 + usd(expected.upToMicros)) * 100) / 100, 2);
+    expect(plain.runLimitUsd).toBe(limitAfterApproval({ highUsd: usd(expected.upToMicros) }, { currentLimitUsd: 2 })!.usd);
     expect(plain.stopAtUsd).toBe(plain.runLimitUsd);
     // The task's planning receipts (a light understand and plan) lower the price of what follows.
     await w.h.store.put({ item: rowFor("op-understand", light) as never });
@@ -284,7 +282,7 @@ describe("in the task flow: what planning used and the spend are read from the t
     w.h.deps.taskSpendUsd = async () => { throw new Error("down"); };
     const started = await taskOf(w) as unknown as { startComparison: Parameters<typeof runEstimateFromStart>[0] };
     const task = { ...(await taskOf(w)), startComparison: started.startComparison } as never;
-    const estimate = await fullPlanEstimate(w.h.deps, task, { plan: SMALL, stages: sonnetStages(), maximumUsd: 50 });
+    const estimate = await fullPlanEstimate(w.h.deps, task, { plan: SMALL, stages: sonnetStages(), limits: { currentLimitUsd: 10, maximumUsd: 50 } });
     const option = started.startComparison!.options.find((o) => o.path === started.startComparison!.selectedPath)!;
     const planningUp = option.range.state === "available" ? usd(option.range.value.highMicros) : 0;
     expect(estimate.runLimitUsd).toBeGreaterThanOrEqual(Math.min(50, planningUp + estimate.highUsd));
@@ -313,7 +311,7 @@ describe("in the task flow: what planning used and the spend are read from the t
     expect(stored.runEstimateFromPlan).toBe(true);
     expect(Object.keys(stored.runEstimate)).not.toContain("pricedFromPlan");
     expect(stored.runEstimate.updatedAfterPlanning).toBeUndefined();
-    expect(stored.runEstimate.runLimitUsd).toBeCloseTo(Math.ceil((0.4 + usd(expected.upToMicros)) * 100) / 100, 2);
+    expect(stored.runEstimate.runLimitUsd).toBe(limitAfterApproval({ highUsd: usd(expected.upToMicros) }, undefined)!.usd);
   });
 
   it("the plan's size is written on the task with the plan, so the finished task's tokens are recorded against it", async () => {
@@ -377,10 +375,10 @@ describe("members see no dollars, and older builds still parse the task", () => 
     }
   });
 
-  it("runEstimateFromStart is untouched for Quick: the start figure and the 2x limit", async () => {
+  it("runEstimateFromStart keeps the start figure for Quick; its limit is the ceiling, or twice the up-to figure when that is higher", async () => {
     const quote = await quoteOf("Fix README.md");
     const estimate = runEstimateFromStart({ ...quote, selectedPath: "QUICK" }, "QUICK")!;
-    expect(estimate.runLimitUsd).toBe(frozenTaskLimit({ highUsd: estimate.highUsd }, undefined)!.usd);
+    expect(estimate.runLimitUsd).toBe(limitAfterApproval({ highUsd: estimate.highUsd }, undefined)!.usd);
     expect(Object.keys(estimate)).not.toContain("pricedFromPlan");
   });
 });
@@ -422,25 +420,27 @@ describe("the Start quote says what its Full range covers, without breaking a cl
   });
 });
 
-describe("a task that starts with the design review has it in its planning allowance", () => {
-  it("ticking the review at Start prices it into the planning range and the allowance", async () => {
+describe("a task that starts with the design review has it in its planning price", () => {
+  it("ticking the review at Start prices it into the planning range; the limit is the same ceiling", async () => {
     const store = new MemoryDocumentStore();
     const ask = (options?: { designReview: boolean }) => startEstimates({ store }, { orgId: ORG, project: "web", request: { quoteVersion: 2, inputText: "Fix README.md", ...(options === undefined ? {} : { options }) }, asOf: "2026-12-03T12:00:00.000Z", context: { policyRevision: "1", stages: sonnetStages(), limits: [] } });
     const without = (await ask()).options[1], reviewed = (await ask({ designReview: true })).options[1];
     const allowance = (option: typeof without) => (option.planningAllowanceMicros.state === "available" ? option.planningAllowanceMicros.value : 0);
-    expect(allowance(reviewed)).toBeGreaterThan(allowance(without));
+    expect(allowance(reviewed)).toBe(allowance(without));
+    expect(reviewed.range.state === "available" && reviewed.range.value.highMicros).toBeGreaterThan(without.range.state === "available" ? without.range.value.highMicros : 0);
     expect(reviewed.stages.some((stage) => stage.optional && stage.included)).toBe(true);
     expect(without.stages.some((stage) => stage.optional && stage.included)).toBe(false);
   });
 
-  it("a project whose review is always on, or a request that starts with `design first:`, starts its task with the larger allowance", async () => {
+  it("a project whose review is always on, or a request that starts with `design first:`, starts its task with the same ceiling and no planning allowance", async () => {
     const plain = await world({ mode: "never", quote: true });
     const always = await world({ mode: "always", quote: true });
-    expect((await taskOf(always)).taskLimitMicros!).toBeGreaterThan((await taskOf(plain)).taskLimitMicros!);
-    expect((await taskOf(always)).planningAllowanceMicros).toBe((await taskOf(always)).taskLimitMicros);
+    expect((await taskOf(always)).taskLimitMicros).toBe(10_000_000);
+    expect((await taskOf(plain)).taskLimitMicros).toBe(10_000_000);
+    expect((await taskOf(always)).planningAllowanceMicros).toBeUndefined();
     // A request that starts with `design first:` asks for the review whatever the project's setting says.
     const first = await plain.h.flow.start(plain.h.owner, { requestId: newRequestId(), project: "payments", instructions: "design first: Retry timed-out payments", workflow: true });
-    expect((await plain.h.store.get(taskKey(first.task.taskId)))!["taskLimitMicros"]).toBeGreaterThan((await taskOf(plain)).taskLimitMicros!);
+    expect((await plain.h.store.get(taskKey(first.task.taskId)))!["taskLimitMicros"]).toBe(10_000_000);
     // A review that cannot be read (the setting's read throws) leaves the plain quote and the task still starts.
     const unreadable = await world({ mode: "never", quote: true });
     unreadable.h.deps.designReview!.reviewAlwaysOn = async () => { throw new Error("down"); };

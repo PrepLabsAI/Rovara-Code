@@ -1237,10 +1237,11 @@ describe("start-estimates refresh boundary", () => {
   if (!("basis" in quickQuote) || !("planningAllowanceMicros" in fullQuote)) throw new Error("expected the full (unrestricted) quote");
   expect(quickQuote.basis).toMatchObject({ kind: "default", modelPriced: true, samples: 0 });
   expect(q.options[0].range).toEqual(av({ lowMicros: 510_000, highMicros: 1_260_000 }));
-  // A Full task's Start prices its planning alone; its starting limit is twice that up-to figure.
+  // A Full task's Start prices its planning alone; its starting limit is the task ceiling ($10 here), not a figure from the estimate.
   expect(q.options[1].range).toEqual(av({ lowMicros: 230_000, highMicros: 530_000 }));
-  expect(fullQuote.planningAllowanceMicros).toEqual(av(1_060_000));
-  expect(fullQuote.initialHoldMicros).toEqual(av(1_060_000));
+  expect(fullQuote.planningAllowanceMicros).toEqual(av(10_000_000));
+  // The start holds no more than the install's hold ceiling (here $5), under the $10 limit it starts with.
+  expect(fullQuote.initialHoldMicros).toEqual(av(5_000_000));
   expect(q.options[0].firstBindingLimit).toMatchObject({ state: "available", value: { scope: "engine_day", appliesAt: "start", blocked: true, reason: "held" } });
   const refreshed = await read({ quoteVersion: 2, options: { eval: true } });
   expect(refreshed.inputsDigest).not.toBe(q.inputsDigest);

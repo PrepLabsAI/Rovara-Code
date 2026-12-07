@@ -24,8 +24,8 @@ export const POLICY_FIELDS: readonly PolicyField[] = Object.freeze([
   field({ id: "ci_fix_rounds", companyBound: "limit", kind: "number", stricter: "lower", raisable: false, measured: false, lockable: true, ceilinged: false, today: CI_FIX_ROUNDS_MAX }),
   // contracts/src/test-environment.ts:42; worker/src/verification/selection.ts:276: 30 minutes.
   field({ id: "round_time_minutes", companyBound: "minimum", kind: "number", stricter: "higher", raisable: false, measured: true, lockable: true, ceilinged: false, today: 30 }),
-  // broker/src/core/cost/limits.ts:6,16–20: dynamic QUICK/FULL planning + task estimate, no universal scalar.
-  // null delegates to that existing calculation; it does NOT switch off the existing money guard.
+  // The task ceiling (owner decisions 2026-12-06): the flat per-task limit a project's tasks start with (task-ceiling.ts), stored as data.
+  // null means the project sets none: the company's default stands, else the $10 bootstrap; it does NOT switch off the existing money guard.
   field({ id: "model_budget_usd", companyBound: "limit", kind: "number", stricter: "lower", raisable: true, measured: true, lockable: true, ceilinged: true, today: null }),
   // Q1 compatibility: no current setting; feature not built yet. null means no per-task machine cap.
   field({ id: "machine_budget_minutes", companyBound: "limit", kind: "number", stricter: "lower", raisable: true, measured: true, lockable: true, ceilinged: true, today: null, compatibility: true }),
