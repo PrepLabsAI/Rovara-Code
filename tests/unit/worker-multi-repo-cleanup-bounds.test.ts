@@ -93,4 +93,14 @@ describe("a failed cleanup never changes the round", () => {
     await runChecks(plan, scoped, options());
     expect(await checkRoots(w.root)).toEqual([]);
   });
+  it("review probe: a leftover check root larger than the sweep's limits (a node_modules mirror a timed-out cleanup left) does not make the next round fall back", async () => {
+    const w = await workspace();
+    const leftover = join(w.root, ".agentx-check-leftover", "app", "node_modules", "big");
+    await mkdir(leftover, { recursive: true });
+    await Promise.all(Array.from({ length: 9_000 }, (_, index) => writeFile(join(leftover, `f${String(index)}.js`), "")));
+    const supplier = createRepositoryCheckSupplier({ live: true, rootPath: w.root, repositories: w.repositories });
+    const round = await runChecks(plan, supplier.scope(sandbox(w.root)), options());
+    expect(round.entries.map((entry) => entry.after)).toEqual(["passed"]);
+    expect(supplier.notes()).toEqual([]);
+  });
 });
