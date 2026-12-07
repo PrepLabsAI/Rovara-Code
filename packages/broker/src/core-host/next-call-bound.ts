@@ -2,7 +2,7 @@
 // of a call that did. It is the worker governors' own estimate (`estimateNextTurnCents`: the whole context at the dearest input rate, plus the full output cap at the output rate) over the rates the gateway quotes
 // the company's models at. A step with no quote is bounded at the dearest quoted model the company can use for that job (else the dearest in its price list), never left out. A figure that cannot be had at all is
 // undefined, and the check then STOPS the run as unknown spend (an unknown spending bound fails closed; the post-booking stop is the backstop either way).
-import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, agentModelIdentity, agentModelName, estimateNextTurnCents, modelCompany, STAGE_IDS, type InvocationModelRoute, type DocumentStore, type OrgId, type StageId, type TaskModelChange } from "@agentx/contracts";
+import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, agentModelIdentity, agentModelName, estimateNextTurnCents, modelCompany, STAGE_IDS, type InvocationModelRoute, type DocumentStore, type StageId, type TaskModelChange } from "@agentx/contracts";
 import type { StageRates, TokenRates } from "../core/cost/token-profile.js";
 import type { PreviewRateReader } from "./start-estimates-rate-read.js";
 import { hostedPreviewContext } from "./start-estimates.js";
@@ -45,18 +45,45 @@ async function checkState(store: Pick<DocumentStore, "get">, companyId: string, 
 
 /** The model names a company's sources offered at its last check (whatever its age), the stand-in's only source of models. Unreadable: none. */
 async function offeredNamesOf(store: DocumentStore, companyId: string): Promise<string[]> {
-  try { return ((await storedOfferedList({ store, companyId: companyId as OrgId })(companyId as OrgId)) as { models: Array<{ model: string }> }).models.map((entry) => entry.model); } catch { return []; }
+  try { return ((await storedOfferedList({ store, companyId: companyId })(companyId)) as { models: Array<{ model: string }> }).models.map((entry) => entry.model); } catch { return []; }
 }
 
 /** The names a job may run on by the company's rules: its locked model alone, else the offered models of the AI companies it allows. Unreadable rules: every offered model. */
 async function namesForJob(store: DocumentStore, companyId: string, stage: StageId, offered: readonly string[]): Promise<string[]> {
   try {
-    const policy = await readModelSelectionPolicy(store, companyId as OrgId);
+    const policy = await readModelSelectionPolicy(store, companyId);
     const setting = policy.stepOverrides[stage];
     if (setting?.locked === true && setting.model !== undefined) return [agentModelName(setting.model) ?? setting.model.modelId];
     const allowed = policy.rules.makersAllowed;
     return allowed === "all" ? [...offered] : offered.filter((name) => allowed.includes(modelCompany(agentModelIdentity(name))));
   } catch { return [...offered]; }
+}
+
+/**
+ * The most one call can cost over every step: the steps' own bounds, and for a step with no quote the dearest quoted model its job may run on, else the dearest the company's sources offer (and the install's own model). Undefined where a step has
+ * no quote and nothing at all is quoted (the bound is unknown).
+ */
+async function withStandIns(input: { store: DocumentStore; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined>; rateQuote: PreviewRateReader }, companyId: string, bounds: ReadonlyArray<number | undefined>): Promise<number | undefined> {
+  const known = bounds.filter((bound): bound is number => bound !== undefined);
+  if (known.length === bounds.length) return Math.max(...known);
+  const offered = await offeredNamesOf(input.store, companyId);
+  const alias = (await input.defaultRoute(companyId).catch(() => undefined))?.alias;
+  const quoted = new Map<string, Promise<number | undefined>>();
+  const boundOf = (name: string): Promise<number | undefined> => {
+    let pending = quoted.get(name);
+    if (pending === undefined) { pending = input.rateQuote(companyId, name).then((quote) => (quote === undefined ? undefined : nextCallMaxMicros(quote.rates)), () => undefined); quoted.set(name, pending); }
+    return pending;
+  };
+  const dearest = async (names: readonly string[]): Promise<number | undefined> => { const found = (await Promise.all(names.map(boundOf))).filter((bound): bound is number => bound !== undefined); return found.length === 0 ? undefined : Math.max(...found); };
+  const everyDearest = await dearest([...new Set([...offered, ...(alias === undefined ? [] : [alias])])]);
+  const standIns: number[] = [];
+  for (const [index, stage] of STAGE_IDS.entries()) {
+    if (bounds[index] !== undefined) continue;
+    const standIn = (await dearest(await namesForJob(input.store, companyId, stage, offered))) ?? everyDearest;
+    if (standIn === undefined) return undefined;
+    standIns.push(standIn);
+  }
+  return Math.max(...known, ...standIns);
 }
 
 /** How many companies' projects the memo holds at most (the latest reading of each is kept; the oldest goes first). */
@@ -79,28 +106,7 @@ export function nextCallReaderOver(input: { store: DocumentStore; now: () => Dat
     if (held !== undefined && held.key === key && input.now().getTime() - held.at < MEMO_MS) return held.micros;
     const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project, now: input.now, rateQuote, defaultRoute: () => input.defaultRoute(companyId), ...(modelChange === undefined ? {} : { modelChange }) });
     const bounds = STAGE_IDS.map((stage) => { const rates = context.stages[stage]?.rates; return rates === undefined ? undefined : nextCallMaxMicros(rates); });
-    const known = bounds.filter((bound): bound is number => bound !== undefined);
-    let micros: number | undefined = known.length === 0 ? undefined : Math.max(...known);
-    if (bounds.some((bound) => bound === undefined)) {
-      // A step with no quote: the dearest quoted model its job may run on, else the dearest the company's sources offer (and the install's own model).
-      const offered = await offeredNamesOf(input.store, companyId);
-      const alias = (await input.defaultRoute(companyId).catch(() => undefined))?.alias;
-      const everyName = [...new Set([...offered, ...(alias === undefined ? [] : [alias])])];
-      const quoted = new Map<string, Promise<number | undefined>>();
-      const boundOf = (name: string): Promise<number | undefined> => {
-        let pending = quoted.get(name);
-        if (pending === undefined) { pending = rateQuote(companyId, name).then((quote) => (quote === undefined ? undefined : nextCallMaxMicros(quote.rates)), () => undefined); quoted.set(name, pending); }
-        return pending;
-      };
-      const dearest = async (names: readonly string[]): Promise<number | undefined> => { const found = (await Promise.all(names.map(boundOf))).filter((bound): bound is number => bound !== undefined); return found.length === 0 ? undefined : Math.max(...found); };
-      const everyDearest = await dearest(everyName);
-      const standIns: Array<number | undefined> = [];
-      for (const [index, stage] of STAGE_IDS.entries()) {
-        if (bounds[index] !== undefined) continue;
-        standIns.push((await dearest(await namesForJob(input.store, companyId, stage, offered))) ?? everyDearest);
-      }
-      micros = standIns.some((bound) => bound === undefined) ? undefined : Math.max(...(known as number[]), ...(standIns as number[]));
-    }
+    const micros = await withStandIns({ ...input, rateQuote }, companyId, bounds);
     if (micros === undefined) { memo.delete(slot); return undefined; }
     memo.delete(slot);
     memo.set(slot, { key, at: input.now().getTime(), micros });

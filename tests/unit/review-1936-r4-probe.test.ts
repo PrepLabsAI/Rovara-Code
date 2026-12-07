@@ -70,7 +70,7 @@ describe("R4-B: the lock refusal at change time", () => {
   it("a rule that cannot be read when the change is made (MODEL_STALE) no longer lets a locked step's change be written: the lock is read from the company's setting itself", async () => {
     const h = await seeded();
     const sonnet = agentModelIdentity("claude-sonnet-5-5");
-    await h.store.transact(policyWrite({ orgId: COMPANY as OrgId, seenRevision: 0, rules: DEFAULT_MODEL_RULES, pins: { code_review: { model: sonnet, source: "rovara", by: "person-priya", at: "2026-12-06T00:00:00.000Z", locked: true } }, by: "person-priya", at: "2026-12-06T00:00:00.000Z" }));
+    await h.store.transact(policyWrite({ orgId: COMPANY, seenRevision: 0, rules: DEFAULT_MODEL_RULES, pins: { code_review: { model: sonnet, source: "rovara", by: "person-priya", at: "2026-12-06T00:00:00.000Z", locked: true } }, by: "person-priya", at: "2026-12-06T00:00:00.000Z" }));
     h.deps.stepModels = { choose: async () => ({ ok: false, code: "MODEL_STALE", words: "could not be checked" }) };
     await expect(setTaskModelChange(h.deps, { principal: person("task-owner", "Tara Owner"), companyRole: "member" } as never, taskId, { mode: "one_job", job: "code_review", model: { provider: "anthropic", modelId: "claude-opus-5-5" } })).rejects.toThrow(MODEL_CHANGE_LOCKED(modelDisplayName("claude-sonnet-5-5")));
     expect((await readTask(h.deps, taskId))!.modelChange).toBeUndefined();

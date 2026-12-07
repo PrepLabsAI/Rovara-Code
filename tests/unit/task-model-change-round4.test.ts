@@ -128,7 +128,7 @@ describe("a change for a task, made now", () => {
     h.deps.access.canAct = async (principal) => principal.companyId === COMPANY;
     return h;
   }
-  const lock = (h: Harness, stages: string[], model = SONNET) => h.store.transact(policyWrite({ orgId: COMPANY as OrgId, seenRevision: 0, rules: DEFAULT_MODEL_RULES, by: "person-priya", at: "2026-12-06T00:00:00.000Z",
+  const lock = (h: Harness, stages: string[], model = SONNET) => h.store.transact(policyWrite({ orgId: COMPANY, seenRevision: 0, rules: DEFAULT_MODEL_RULES, by: "person-priya", at: "2026-12-06T00:00:00.000Z",
     pins: Object.fromEntries(stages.map((stage) => [stage, { model, source: "rovara", by: "person-priya", at: "2026-12-06T00:00:00.000Z", locked: true }])) }));
 
   it("a model the gateway has no quote for is refused with a clear sentence, and nothing is written or audited", async () => {

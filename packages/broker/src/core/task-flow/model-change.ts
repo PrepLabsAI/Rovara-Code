@@ -1,7 +1,7 @@
 // A person's change to the models for ONE task (model system design 6.5): one model for one job. It is kept on the task record beside the workflow (`modelChange`) and read only by the model choice of a step of this task
 // (`core/model-selection`), never sent to a worker. Who may: the task's owner, or an admin (the same standing that may stop the task). A change that is not the person's to make, or on a task that is closed, writes nothing.
 // The change is recorded in the audit trail with who made it, and the next step of the task reads it; a step that already ran is not undone (the change takes hold at the next step).
-import { agentModelName, agentXError, change as op, modelDisplayName, TaskModelChangeInputSchema, when, type OrgId, type StageId, type TaskModelChange } from "@agentx/contracts";
+import { agentModelName, agentXError, change as op, modelDisplayName, TaskModelChangeInputSchema, when, type StageId, type TaskModelChange } from "@agentx/contracts";
 import { skippedPlanning } from "../decisions/change-tier.js";
 import { readModelSelectionPolicy } from "../model-selection/policy-store.js";
 import { stagedAudit } from "../second-review/mode.js";
@@ -44,7 +44,7 @@ export const MODEL_CHANGE_SECURITY_SHARES_REVIEW = "On the lighter flow the secu
  */
 async function lockedModelOf(deps: TaskFlowDeps, job: keyof typeof STAGE_OF_JOB): Promise<string | undefined> {
   let policy: Awaited<ReturnType<typeof readModelSelectionPolicy>>;
-  try { policy = await readModelSelectionPolicy(deps.store, deps.companyId as OrgId); } catch { return undefined; }
+  try { policy = await readModelSelectionPolicy(deps.store, deps.companyId); } catch { return undefined; }
   for (const stage of STAGES_OF_JOB[job]) {
     const setting = policy.stepOverrides[stage];
     if (setting?.locked === true) return setting.model === undefined ? "its own model" : modelDisplayName(agentModelName(setting.model) ?? setting.model.modelId);
