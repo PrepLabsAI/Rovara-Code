@@ -174,17 +174,17 @@ describe("the hosted start box through the answers gateway", () => {
     ["a rate limit", () => refused(429, "rate_limit_error")],
     ["a gateway fault", () => refused(503, "api_error")],
     ["a redirect", () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example" } })],
-  ])("%s: 'unavailable', Quick (the words name a change; never Just answer), with none of the gateway's words echoed", async (_name, answer) => {
+  ])("%s: 'unavailable' (nothing guessed: the stand-in pick the website reads, never Quick or Full), with none of the gateway's words echoed", async (_name, answer) => {
     const w = gatewayWorld(answer);
     const result = await w.post(A, "ada");
     expect(result.status).toBe(200);
-    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
+    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
     expect(result.raw).not.toMatch(/sk-ant|gateway words/u);
   });
 
-  it("a reply that is not exactly a route is 'failed' (the words name a change, so Quick; never a guessed Full)", async () => {
+  it("a reply that is not exactly a route is 'failed' (nothing guessed: never a Quick or Full pick on an unknown)", async () => {
     const w = gatewayWorld(() => messages("Sure! This looks like a small change."));
-    expect((await w.post(A, "ada")).body).toEqual({ kind: "unknown", classifier: "failed", pick: "quick" });
+    expect((await w.post(A, "ada")).body).toEqual({ kind: "unknown", classifier: "failed", pick: "answer" });
   });
 
   it("small talk is answered free: no gateway call, no counter row", async () => {
@@ -223,7 +223,7 @@ describe("the hosted route's hourly limit, stored", () => {
     const w = gatewayWorld();
     vi.spyOn(w.stores.get(A)!, "update").mockRejectedValue(new Error("db down secret"));
     const result = await w.post(A, "ada");
-    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
+    expect(result.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
     expect(result.raw).not.toContain("secret");
     expect(w.seen).toHaveLength(0);
   });
@@ -237,7 +237,7 @@ describe("the hosted route's hourly limit, stored", () => {
     expect(w.seen).toHaveLength(START_HINTS_PER_PERSON_PER_HOUR);
     const over = await w.post(A, "ada", hint);
     expect(over.status).toBe(200);
-    expect(over.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
+    expect(over.body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
     expect(w.seen).toHaveLength(START_HINTS_PER_PERSON_PER_HOUR);
     // Start's own allowance is untouched, another person, another project and the next hour are not held back.
     expect((await w.post(A, "ada")).body).toMatchObject({ classifier: "ok" });
@@ -249,7 +249,7 @@ describe("the hosted route's hourly limit, stored", () => {
   it("a hint counter that cannot be written is 'unavailable' too: nothing is asked of the gateway", async () => {
     const w = gatewayWorld();
     vi.spyOn(w.stores.get(A)!, "update").mockRejectedValue(new Error("db down"));
-    expect((await w.post(A, "ada", { ...body(), hint: true })).body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "quick" });
+    expect((await w.post(A, "ada", { ...body(), hint: true })).body).toEqual({ kind: "unknown", classifier: "unavailable", pick: "answer" });
     expect(w.seen).toHaveLength(0);
   });
 

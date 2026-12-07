@@ -28,7 +28,8 @@ import { COMPANY, record, whole } from "./model-gateway-token.js";
 import { serviceCallLimiter } from "./service-call.js";
 import type { SignedTokenKind } from "./token.js";
 import { modelShutDown } from "@preplabsai/rovara-gateway-client/retired-models";
-import { validPrice, type PriceSource } from "./price.js";
+import { dearerPrice, validPrice, type PriceSource, type ResolvedPrice } from "./price.js";
+import { resolvePrice } from "./price-sanity.js";
 import type { CatalogLive } from "./model-catalog-view.js";
 import type { CatalogModel, CatalogSource } from "./gateway-model-catalog.js";
 import type { RatedJob } from "./model-rating-view.js";
@@ -94,7 +95,7 @@ export function parseDisabledAgentModels(value: string | undefined): ReadonlySet
   return new Set(names);
 }
 
-export type OfferedModelsOutcome = { ok: true; models: string[] } | { ok: false; status: number; code: string; message: string };
+export type OfferedModelsOutcome = { ok: true; models: string[]; /** bedrock_byo only: the company's whole name-to-Bedrock-id map (as the agent route meters it), for the price shown. */ byoModels?: ReadonlyMap<string, string> } | { ok: false; status: number; code: string; message: string };
 const refusal = (status: number, code: string, message: string): OfferedModelsOutcome => ({ ok: false, status, code, message });
 export const OFFERED_BYO_OFF = refusal(403, "no_ai_key", "Choose AI for your agents: your own Bedrock is not available on this install.");
 export const OFFERED_BYO_NOT_CONNECTED = refusal(403, "no_ai_key", "Connect your Bedrock: this company chose its own Bedrock for its agents, and no AWS role is connected.");
@@ -169,7 +170,8 @@ export async function offeredByoModels(byo: Pick<ByoBedrock, "connection"> | und
   const found = await byo.connection(iss, cid);
   if (found === undefined) return OFFERED_BYO_NOT_CONNECTED;
   const names = Object.entries(found.connection.models).filter(([name, id]) => BEDROCK_CLAUDE_ID.test(id) && OFFERED_MODEL_NAME.test(name)).map(([name]) => name).slice(0, OFFERED_MODELS_MAX);
-  return names.length === 0 ? OFFERED_EMPTY : { ok: true, models: names };
+  // The whole map, not only the offered names: metering prices the dearer of the Bedrock row and the Anthropic row of EVERY name that stands for the same id (server.ts alsoPricedAs), so the price shown must read the same names.
+  return names.length === 0 ? OFFERED_EMPTY : { ok: true, models: names, byoModels: new Map(Object.entries(found.connection.models)) };
 }
 
 /**
@@ -249,7 +251,7 @@ export interface OfferedModelsHandlerOptions {
    * card only: `price: { inputUsdPerMillion, outputUsdPerMillion }`. Display only: a price that can't be read is left out, never a refusal. Absent: the
    * answer is exactly as before (Code accepts the field only from the release that added it, so it stays off until that release is installed).
    */
-  priceOf?: (model: string, source: AgentAiSource | undefined) => Promise<OfferedModelPrice | undefined>;
+  priceOf?: (model: string, source: AgentAiSource | undefined, byoModels?: ReadonlyMap<string, string>) => Promise<OfferedModelPrice | undefined>;
   /**
    * Each offered model's `displayName` (the name people read; the id stays the key): the catalog's stored name (the provider's own, else the prettified id), OpenRouter's own `name`, else the prettified id.
    * Absent: the answer carries no `displayName` and is exactly as before (a reader older than this change refuses a member it does not know, so a gateway sends it only where its catalog is on: process.ts).
@@ -335,7 +337,7 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   // DEC 254zzz84(4): with a saved fallback, every usable source of the company's order in turn (the agent route admits the first that serves the call's model),
   // its models in order, each once. Without one, the first choice alone, exactly as before. A read that fails anywhere is the fixed 503 (never a partial list).
   const order: Array<AgentAiSource | undefined> = [resolved.source, ...(resolved.fallback ?? [])];
-  const served: Array<{ source: AgentAiSource | undefined; models: string[] }> = [];
+  const served: Array<{ source: AgentAiSource | undefined; models: string[]; byoModels: ReadonlyMap<string, string> | undefined }> = [];
   let first: OfferedModelsOutcome | undefined;
   try {
     for (const source of order) {
@@ -343,7 +345,7 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
       if (order.length > 1 && !(await ownKeyConnected(options, source, claims.iss, claims.cid))) { first ??= OFFERED_KEY_NOT_CONNECTED; continue; }
       const outcome = await offeredForSource(options, source, claims.iss, claims.cid);
       first ??= outcome;
-      if (outcome.ok) served.push({ source, models: outcome.models });
+      if (outcome.ok) served.push({ source, models: outcome.models, byoModels: outcome.byoModels });
     }
   } catch { return ANSWERS.unavailable; }
   if (order.length === 1 || served.length === 0) {
@@ -362,9 +364,10 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   // The source each model is served from: the first in the order that lists it (the one the agent route admits a call on), so its price is that source's.
   const servedBy = new Map<string, AgentAiSource | undefined>();
   for (const { source, models: names } of served) for (const name of names) if (!servedBy.has(name)) servedBy.set(name, source);
+  const byoModels = served.find((one) => one.source === "bedrock_byo")?.byoModels;
   const entries = options.priceOf === undefined ? models.map((model) => ({ model })) : await Promise.all(models.map(async (model) => {
     let price: OfferedModelPrice | undefined;
-    try { price = await options.priceOf!(model, servedBy.get(model)); } catch { price = undefined; }
+    try { price = await options.priceOf!(model, servedBy.get(model), byoModels); } catch { price = undefined; }
     return price === undefined || !offeredPrice(price) ? { model } : { model, price: { inputUsdPerMillion: price.inputUsdPerMillion, outputUsdPerMillion: price.outputUsdPerMillion } };
   }));
   const identities = await Promise.all(entries.map(async (entry) => servedBy.get(entry.model) === "openrouter_key" ? await openRouterEntry(options, claims.iss, claims.cid, entry) : entry)).catch(() => undefined);
@@ -483,18 +486,42 @@ const usd = (value: unknown): value is number => typeof value === "number" && Nu
 const offeredPrice = (value: OfferedModelPrice): boolean => usd(value.inputUsdPerMillion) && usd(value.outputUsdPerMillion);
 /**
  * The list price shown for an offered name, as the agent route meters the source that serves it (server.ts): the company's own Anthropic key (or company-key
- * mode) on Anthropic's row; Rovara's AI on the Bedrock row of the id it calls; the company's own OpenAI key on OpenAI's row. No price for its own Bedrock (metered
- * at the dearer of two rows), OpenRouter or its own endpoint (their own catalog rows): never a price that could understate. Only an exact snapshot row: undefined
- * when the snapshot has none, or the row waits for an operator's review (never shown as a plain list price).
+ * mode) on Anthropic's row; Rovara's AI on the Bedrock row of the id it calls; the company's own OpenAI key on OpenAI's row; the company's own Bedrock at the dearer of its
+ * Bedrock row and the Anthropic row of every name that stands for the id (byoOfferedPrice). No price for OpenRouter or its own endpoint (their own catalog rows): never a price
+ * that could understate. Only an exact snapshot row: undefined when the snapshot has none, or the row waits for an operator's review (never shown as a plain list price).
  */
-export async function offeredModelPrice(prices: Pick<PriceSource, "priceFor">, model: string, source: AgentAiSource | undefined, rovaraModels?: ReadonlyMap<string, string>): Promise<OfferedModelPrice | undefined> {
+export async function offeredModelPrice(prices: Pick<PriceSource, "priceFor">, model: string, source: AgentAiSource | undefined, rovaraModels?: ReadonlyMap<string, string>, byoModels?: ReadonlyMap<string, string>): Promise<OfferedModelPrice | undefined> {
   let row: [string, string] | undefined;
   if (source === undefined || source === "anthropic_key") row = ["anthropic", model];
   else if (source === "openai_key") row = ["openai", model];
   else if (source === "rovara") { const id = rovaraModels?.get(model); row = id === undefined ? undefined : ["bedrock", id]; }
+  else if (source === "bedrock_byo") return byoOfferedPrice(prices, model, byoModels);
   if (row === undefined) return undefined;
   const price = await prices.priceFor(row[0], row[1]);
   if (price === undefined || !validPrice(price) || price.operatorReview === true) return undefined;
+  return { inputUsdPerMillion: price.inputMicrosPerMTok / 1_000_000, outputUsdPerMillion: price.outputMicrosPerMTok / 1_000_000 };
+}
+
+/** A row both the display and the meter may stand on: a snapshot row that is exact (not an estimate) and not waiting for an operator's review. */
+const exactRow = (price: ResolvedPrice): boolean => !price.estimated && price.operatorReview !== true;
+
+/**
+ * The price shown for a model on the company's own Bedrock: exactly the one metering uses (server.ts alsoPricedAs and dearerPrice, rate-quote.ts), the dearer rate of the Bedrock row of the id the
+ * company mapped the name to and the Anthropic row of every name mapped to that id. Metering drops an estimated row and charges the other; a display must never understate, so here BOTH rows must
+ * be exact (not an estimate, not under operator review, present): otherwise no price. Display only: metering and refusal are not changed by this.
+ */
+async function byoOfferedPrice(prices: Pick<PriceSource, "priceFor">, model: string, byoModels: ReadonlyMap<string, string> | undefined): Promise<OfferedModelPrice | undefined> {
+  const id = byoModels?.get(model);
+  if (id === undefined || !BEDROCK_CLAUDE_ID.test(id)) return undefined;
+  const names = [...byoModels!].filter(([, mapped]) => mapped === id).map(([name]) => name);
+  let price = await resolvePrice(prices, "bedrock", id);
+  if (!exactRow(price)) return undefined;
+  for (const name of names) {
+    const anthropic = await resolvePrice(prices, "anthropic", name);
+    if (!exactRow(anthropic)) return undefined;
+    price = dearerPrice(price, anthropic);
+  }
+  if (!exactRow(price) || !Number.isSafeInteger(price.inputMicrosPerMTok) || !Number.isSafeInteger(price.outputMicrosPerMTok)) return undefined;
   return { inputUsdPerMillion: price.inputMicrosPerMTok / 1_000_000, outputUsdPerMillion: price.outputMicrosPerMTok / 1_000_000 };
 }
 

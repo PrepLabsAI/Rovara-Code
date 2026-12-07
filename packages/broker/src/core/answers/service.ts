@@ -19,7 +19,7 @@ import {
 } from "@agentx/contracts";
 import { checkCitations, type CitationRef } from "../citations/citation-check.js";
 import { frameUntrusted, plainLine, storedWords } from "./frame.js";
-import { ANSWER_SYSTEM_RULES, parseTurn, type FinalAnswer } from "./protocol.js";
+import { ANSWER_SYSTEM_RULES, badReplyHint, parseTurn, type FinalAnswer, type ParsedTurn } from "./protocol.js";
 import { AnswerModelRefused, type AnswerAccess, type AnswerCodeSource, type AnswerModel, type AnswerModelSession } from "./ports.js";
 import { codeWasUnreadable, repositoryOverviewWithin } from "./overview.js";
 import { createAnswerRate } from "./rate.js";
@@ -101,13 +101,26 @@ function checkedWords(outcome: AnswerOutcome, checked: AnswerCheck | undefined) 
   return { sources, usedSources, text };
 }
 
-/** The one line of a "not found" answer: out of room, the code could not be read (never "I don't know": the code was not looked at), or the plain "I don't know". */
-const notFoundWords = (ranOut: boolean, unreadable: boolean): string => (ranOut ? ANSWER_WORDS.ranOut : unreadable ? ANSWER_WORDS.codeUnreadable : ANSWER_WORDS.notFound);
+/** Replies the model may get wrong in one answer before it is given up: each one after the first is told what was wrong. */
+const BAD_REPLIES_ALLOWED = 3;
 
-function honestyWords(outcome: AnswerOutcome, flagged: number, ranOut: boolean, unreadable: boolean): string | undefined {
+/** A reply that used its whole output allowance most likely ended mid-sentence. */
+function replyWasCutOff(tokens: { input: number; output: number } | undefined): boolean {
+  return tokens !== undefined && tokens.output >= ANSWER_LIMITS.outputTokens - 8;
+}
+
+/** What the log keeps of a reply that was given up on: only counts and fixed names, never the reply. */
+function givenUpDetail(turn: Extract<ParsedTurn, { kind: "bad" }>, cutOff: boolean, tokens: { input: number; output: number } | undefined): Record<string, string | number | boolean> {
+  return { reason: turn.reason, fields: turn.fields.join(","), cutOff, ...(tokens === undefined ? {} : { outputTokens: tokens.output }) };
+}
+
+/** The one line of a "not found" answer: out of room, the model gave no usable reply, the code could not be read (never "I don't know": the code was not looked at), or the plain "I don't know". */
+const notFoundWords = (ranOut: boolean, unreadable: boolean, unusable: boolean): string => (ranOut ? ANSWER_WORDS.ranOut : unusable ? ANSWER_WORDS.couldNotWrite : unreadable ? ANSWER_WORDS.codeUnreadable : ANSWER_WORDS.notFound);
+
+function honestyWords(outcome: AnswerOutcome, flagged: number, ranOut: boolean, unreadable: boolean, unusable: boolean): string | undefined {
   const lines: string[] = [];
   if (flagged > 0) lines.push(ANSWER_WORDS.wikiOutdated);
-  if (outcome === "not_found") lines.push(notFoundWords(ranOut, unreadable));
+  if (outcome === "not_found") lines.push(notFoundWords(ranOut, unreadable, unusable));
   else if (outcome === "partly") lines.push(ANSWER_WORDS.partly);
   return lines.length === 0 ? undefined : lines.join(" ");
 }
@@ -155,8 +168,8 @@ function transcriptOf(input: { question: string; context: string | undefined; ta
 
 export function createAnswerService(deps: AnswerServiceDeps) {
   const log = (entry: Record<string, unknown>): void => deps.log?.({ component: "answers", ...entry });
-  const failed = (cause: "access_unavailable" | "repository_unavailable" | "answer_store_unavailable" | "rate_limit_unavailable" | "model_unavailable" | "thread_unavailable" | "briefing_unavailable" | "code_lookup_unavailable" | "wiki_search_unavailable" | "wiki_read_unavailable" | "citation_read_unavailable" | "model_output_invalid"): void => {
-    try { log({ event: "answer.failed", cause }); } catch { /* diagnostic logging must not change the answer */ }
+  const failed = (cause: "access_unavailable" | "repository_unavailable" | "answer_store_unavailable" | "rate_limit_unavailable" | "model_unavailable" | "thread_unavailable" | "briefing_unavailable" | "code_lookup_unavailable" | "wiki_search_unavailable" | "wiki_read_unavailable" | "citation_read_unavailable" | "model_output_invalid", detail?: Record<string, string | number | boolean>): void => {
+    try { log({ event: "answer.failed", cause, ...detail }); } catch { /* diagnostic logging must not change the answer */ }
   };
   // Keep failure categories at the service logging boundary. Readers still reject so the
   // toolbox and citation checker retain their existing degraded, fail-closed responses.
@@ -328,6 +341,8 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       let final: FinalAnswer | undefined;
       let ranOut = false;
       let bad = 0;
+      // The model gave up without a usable reply: the answer then says so, never "I don't know" (the code was not looked at to a conclusion).
+      let unusable = false; // set only when the loop breaks on the last bad reply, so `final` is still undefined then
       for (let turn = 0; ; turn += 1) {
         if (session === undefined || !hasQuestionRoom(budget, ceilingCents, deps.now())) { ranOut = true; break; }
         const transcript = transcriptOf({ question: request.question, context: request.context, taskFrame, briefing, overview: overview.text, thread, exchanges, exhausted: toolbox.exhausted });
@@ -360,8 +375,9 @@ export function createAnswerService(deps: AnswerServiceDeps) {
         if (parsedTurn.kind === "final") { final = parsedTurn.final; break; }
         if (parsedTurn.kind === "bad") {
           bad += 1;
-          if (bad >= 2) { failed("model_output_invalid"); break; }
-          exchanges.push({ call: "(your reply)", result: "Your reply was not one JSON object of the kind described. Reply with exactly one JSON object." });
+          const cutOff = replyWasCutOff(reply.tokens);
+          if (bad >= BAD_REPLIES_ALLOWED) { unusable = true; failed("model_output_invalid", givenUpDetail(parsedTurn, cutOff, reply.tokens)); break; }
+          exchanges.push({ call: "(your reply)", result: badReplyHint(parsedTurn, cutOff) });
           continue;
         }
         if (parsedTurn.kind === "other_tool") {
@@ -391,7 +407,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
 
       const { sources, usedSources, text } = checkedWords(outcome, checked);
       const flagged = final !== undefined ? await flagOutdated({ project, answerId, final, droppedPlaces: checked?.droppedPlaces ?? [], seen: toolbox.claimsSeen, heads, code }) : 0;
-      const honesty = honestyWords(outcome, flagged, ranOut && final === undefined, codeWasUnreadable({ heads, overview, lookupsAnswered: toolbox.codeAnswered }));
+      const honesty = honestyWords(outcome, flagged, ranOut && final === undefined, codeWasUnreadable({ heads, overview, lookupsAnswered: toolbox.codeAnswered }), unusable);
       const unconfirmed = unconfirmedWords(outcome, final);
       const wikiPages = [...toolbox.pagesRead.entries()].slice(0, 20).map(([pageId, title]) => ({ pageId, title: plainLine(title, 120) || pageId }));
       const wantsTask = outcome === "partly" || outcome === "not_found" || final?.points_at_change === true;

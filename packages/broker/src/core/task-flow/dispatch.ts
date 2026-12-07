@@ -77,8 +77,14 @@ const CAPABILITY_SECONDS = 32_400;
 /** A queued cancel is tried this many times on a machine that is not ready. */
 const CANCEL_DELIVERY_ATTEMPTS = 5;
 const CLOSE_DELIVERY_ATTEMPTS = 5;
-/** After this many deliveries of one message the operation is given up on: the machine never became usable. */
-export const DISPATCH_ATTEMPTS_MAX = 20;
+/**
+ * After this many deliveries of one message the operation is given up on: the machine never became usable.
+ * The wait between tries is capped at DISPATCH_RETRY_DELAY_CAP_SECONDS, so the count is set to keep the total wait at least what it was when the cap was 60 s and the count 20:
+ * 2+4+8+16+32 + 15*60 = 962 s. With a 15 s cap: 2+4+8 + 64*15 = 974 s over 67 tries. (Keep CORE_DISPATCH_ATTEMPTS_MAX in contracts equal; the queue's redrive limit is that plus one.)
+ */
+export const DISPATCH_ATTEMPTS_MAX = 67;
+/** The longest a message waits between two tries: a machine that became ready is found within this, not up to a minute later. */
+export const DISPATCH_RETRY_DELAY_CAP_SECONDS = 15;
 /** The reason a run is ended with when its machine never became usable (merge of "the start was tried until its budget ran out"). */
 export const DISPATCH_EXHAUSTED_ERROR = "the worker machine did not become ready in time";
 const claimTimeField = (operation: OperationRecord): "deliveredAt" | "updatedAt" => operation.deliveredAt === undefined ? "updatedAt" : "deliveredAt";
@@ -124,7 +130,7 @@ export interface DispatchReport {
   queued?: number;
 }
 
-const retryDelay = (receiveCount: number): number => Math.min(60, 2 ** Math.min(receiveCount, 6));
+export const retryDelay = (receiveCount: number): number => Math.min(DISPATCH_RETRY_DELAY_CAP_SECONDS, 2 ** Math.min(receiveCount, 6));
 
 function parseMessage(body: unknown): (Omit<DispatchMessage, "companyId"> & { companyId: unknown }) | undefined {
   if (typeof body !== "object" || body === null) return undefined;

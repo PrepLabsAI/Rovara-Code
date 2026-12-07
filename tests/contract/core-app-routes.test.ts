@@ -108,6 +108,8 @@ describe("the /v1/app route table", () => {
     ["GET", "/v1/app/company/system-runs", "full"], ["PUT", "/v1/app/company/system-runs", "full"],
     // What Rovara may do on its own: the maximum autonomy of the company's guardrails.
     ["GET", "/v1/app/org/agent-guardrails", "full"], ["PUT", "/v1/app/org/agent-guardrails", "full"],
+    // Identity linking design 1207 (C2): the company's "Recognise people by their work email" switch.
+    ["GET", "/v1/app/org/identity-linking", "full"], ["PUT", "/v1/app/org/identity-linking", "full"],
     // PRIVATE-PACKAGES P1b: the company's package tokens (status line, set or replace, delete; no row answers a value).
     ["GET", "/v1/app/company/package-registries", "full"], ["PUT", "/v1/app/company/package-registries", "full"], ["DELETE", "/v1/app/company/package-registries", "full"],
     // L4-EVC (DEC 254zzz20): the eval card and its one approval.
