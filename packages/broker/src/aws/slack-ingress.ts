@@ -1394,8 +1394,9 @@ export function awsSlackRouterDependencies(transport: SlackRouterTransport, comp
   const threadsTableName = requiredEnvironment("SLACK_THREADS_TABLE_NAME");
   const brokerFunctionName = process.env.BROKER_FUNCTION_NAME;
   // Slack tasks (starting one, its Quick or Full choice, and its thread's notes) exist only where task threads can be
-  // read, which SHARED_TASKS says. Elsewhere (the legacy deployment) a plain mention is the chat agent's, as it always
-  // was: without this, every top-level mention there was refused with the task-threads-off notice.
+  // read, which SHARED_TASKS says. Every deployment sets it (the legacy one too, for both the Slack Lambda and the channel
+  // API); a process without it (an older deployment, a test) keeps a plain mention as the chat agent's, as it always was:
+  // without this, every top-level mention there was refused with the task-threads-off notice.
   const slackTasks = brokerFunctionName !== undefined && process.env.SHARED_TASKS === "enabled";
   const settings = slackIngressSettings(process.env);
   const checkMember = (userId: string) => transport.checkMember(userId);

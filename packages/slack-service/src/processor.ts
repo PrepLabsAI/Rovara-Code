@@ -23,6 +23,7 @@ import type { GateSession } from "@agentx/orchestrator/action-gate";
 import { EXPIRED_TEXT, checkConfirmation, settleConfirmations, type ConfirmationAnswer, type ConfirmationCheck, type ConfirmationStore } from "./confirmations.js";
 import { TurnRecorder } from "@agentx/orchestrator/turn-recorder";
 import { deterministicUuid, requestIdSequence } from "./ids.js";
+import { GENERIC_FAILURE_TEXT, abandonmentReport, leftForRedelivery } from "./error-fields.js";
 import { createLazyWorker } from "./lazy-worker.js";
 import { limitMessage, newWorkspaceMessage, preparationFailedMessage, stillPreparingMessage } from "./messages.js";
 import type { ConversationFormat } from "./conversation-format.js";
@@ -802,7 +803,8 @@ export async function processConversationRequest<Thread>(
       draft.error = errorSummary(error);
       log("task.failed", { eventId: message.eventId, errorName: errorName(error) });
       await finishProgress("stopped");
-      response = `Rovara could not complete the request: ${safeMessage(error)}`;
+      // The error's own message can carry a provider's or a model's words (a rejected key, a refusal), so it is never posted; the log has its name and the turn record its name and code.
+      response = `Rovara could not complete the request: ${GENERIC_FAILURE_TEXT}`;
     }
     // Formatted before anything is posted (spec 014 FR-022): the turn record keeps the formatted
     // text, and post() remembers each formatted chunk as lastPosted. When a confirmation stands as
@@ -902,16 +904,18 @@ export async function processConversationRequest<Thread>(
       finished = true;
       return;
     }
-    // Redelivery resumes the same operations because every request ID derives from the Slack event ID.
-    if (!options.finalAttempt) throw error;
+    // Redelivery resumes the same operations because every request ID derives from the Slack event ID. A refusal the control plane will repeat (FORBIDDEN and the like) is not left for redelivery:
+    // it is told now, on this delivery, instead of an hour of silent retries.
+    if (leftForRedelivery(error, options.finalAttempt)) throw error;
+    const report = abandonmentReport(error);
     draft.disposition = "abandoned";
     draft.error = errorSummary(error);
     // The member sees the abandonment notice, so the record keeps that rather than an unposted answer.
     delete draft.responseText;
-    log("request.abandoned", { eventId: message.eventId, errorName: errorName(error) });
+    log(report.event, { eventId: message.eventId, ...report.fields });
     // Issue 167: as at a final hand-off, the task this attempt started is stopped before it is forgotten.
     const cancelled = await cancelAbandonedTask();
-    const abandoned = `Rovara could not process this request: ${escapeText(safeMessage(error))}`;
+    const abandoned = `Rovara could not process this request: ${escapeText(report.text)}`;
     const after = cancelled === undefined
       ? undefined
       : { requested: ABANDONED_TASK_TEXT, finished: ABANDONED_TASK_FINISHED_TEXT, failed: ABANDONED_TASK_CANCEL_FAILED_TEXT }[cancelled];
@@ -1072,11 +1076,6 @@ function closeBlockedMessage(result: ReturnType<typeof WorkspaceClosePreflightRe
 function shortList(summaries: readonly string[], format: ConversationFormat): string {
   const shown = summaries.slice(0, 3).map((summary) => format.escape(summary.length > 80 ? `${summary.slice(0, 79)}…` : summary));
   return summaries.length > 3 ? `${shown.join("; ")} and ${summaries.length - 3} more` : shown.join("; ");
-}
-
-function safeMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : "unknown error";
-  return message.length > 500 ? `${message.slice(0, 500)}…` : message;
 }
 
 function errorName(error: unknown): string {

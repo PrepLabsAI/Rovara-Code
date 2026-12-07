@@ -1,6 +1,7 @@
 // tests/contract/slack-reply-characterization.test.ts
 // Pins how the Slack processor posts a turn's reply and what it records, before spec 014 phase 14d
 // adds the Details button. The harness never passes postWithBlocks, so these hold afterwards too.
+import { GENERIC_FAILURE_TEXT } from "../../packages/slack-service/src/error-fields.js";
 import { describe, expect, it, vi } from "vitest";
 import { type SlackRequestMessage, type SlackThreadWorkspaceResult } from "../../packages/contracts/src/index.js";
 import { processSlackRequest, type ProcessorDependencies, type TurnInput } from "../../packages/slack-service/src/slack-processor.js";
@@ -57,7 +58,7 @@ describe("reply posting and recording before the Details button (spec 014 phase 
   it("posts and records a turn that fails after a tool call", async () => {
     const { dependencies, posts, stored } = harness(turnWithCall(new Error("model down")));
     await processSlackRequest(message, dependencies, { finalAttempt: false });
-    expect(posts.at(-1)).toBe("Rovara could not complete the request: model down");
+    expect(posts.at(-1)).toBe(`Rovara could not complete the request: ${GENERIC_FAILURE_TEXT}`);
     expect(stored()[0]).toMatchObject({ disposition: "failed", calls: [expect.objectContaining({ name: "tracker__list_items" })] });
   });
 });
