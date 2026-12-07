@@ -42,11 +42,20 @@ export type ProfilePath = "QUICK" | "FULL" | "TASK" | "AGENT";
 export interface StageProfile { typical: TokenProfile; upTo: TokenProfile }
 export type ProfileSet = Readonly<Record<CallStage, StageProfile>>;
 
-/** The default per-call token mix: a coding step reads a long cached context and writes a short answer. At Sonnet's list price one default call is about $0.057. */
-const CALL_MIX = { input: 4_000, output: 1_200, cacheRead: 40_000, cacheWrite: 4_000 } as const;
-const callsOf = (calls: number): TokenProfile => {
+/**
+ * The default per-call token mix: a coding step reads a long cached context and writes an answer. The input side is the same for every stage; the OUTPUT is the stage's own (G1206-277: one flat 1,200 tokens a call priced a
+ * 12-06 one-line change at up to $1.10 when it cost $1.29, because a plan document, a diff and a review write several times what a classification does, and a reasoning model also writes the thinking it is billed for).
+ * Output per call by stage, in tokens: the plan document and the build's edits are the largest, a review's findings next, a pull request's description and a plain check the smallest. At Sonnet's list price one default
+ * call is about $0.06 to $0.12.
+ */
+const CALL_INPUT = { input: 4_000, cacheRead: 40_000, cacheWrite: 4_000 } as const;
+export const CALL_OUTPUT_TOKENS: Readonly<Record<CallStage, number>> = Object.freeze({
+  understand: 1_400, plan: 3_200, plan_check: 1_800, build: 2_200, checks: 600, code_review: 1_800, security_review: 1_500, pull_request: 700,
+});
+const CALL_MIX = { ...CALL_INPUT, output: 1_200 } as const;
+const callsOf = (calls: number, output: number = CALL_MIX.output): TokenProfile => {
   const n = Math.ceil(calls - 1e-9);
-  return { calls: n, input: Math.ceil(calls * CALL_MIX.input - 1e-9), output: Math.ceil(calls * CALL_MIX.output - 1e-9), cacheRead: Math.ceil(calls * CALL_MIX.cacheRead - 1e-9), cacheWrite: Math.ceil(calls * CALL_MIX.cacheWrite - 1e-9) };
+  return { calls: n, input: Math.ceil(calls * CALL_MIX.input - 1e-9), output: Math.ceil(calls * output - 1e-9), cacheRead: Math.ceil(calls * CALL_MIX.cacheRead - 1e-9), cacheWrite: Math.ceil(calls * CALL_MIX.cacheWrite - 1e-9) };
 };
 
 /** How big a plan is, as the units the budgets are per: the files it changes, its work items and its checks and tests (each at least 1: a plan is never smaller than one of each). */
@@ -71,6 +80,8 @@ const isPlanning = (stage: CallStage): boolean => PLANNING_CALL_STAGES.includes(
 
 /**
  * Call budgets per stage, typical (the median task) and up to (the 90th-percentile task), by path.
+ * G1206-277: every "up to" of a path that builds and reviews carries ONE review-fix round (a review finds something, the builder fixes it, the checks and the review run again): one more build call, one more review call and half
+ * a checks call on top of what it was, so a task that needed that round is inside the range as worded.
  * G1204-110: "typical" is the median task, which has no plan-format retry and one review round; the retries and extra rounds of a less ordinary task are what "up to" is for (the plan's up-to is three calls against one typical, the code review's two
  * against one, the build's about three times). A task that costs between the two, as a Full task with two format retries did ($0.75 between $0.35 and $1.00), is inside the estimate as worded. The figures are not moved for one task: a project's own
  * history replaces these defaults (`calibration.ts`) once it has completed tasks, which is where retries that really happen are counted. The plan-format retries themselves are rarer now (`tolerantPlanObject` reads the harmless shapes).
@@ -78,18 +89,18 @@ const isPlanning = (stage: CallStage): boolean => PLANNING_CALL_STAGES.includes(
 const UNIT_CALLS: Readonly<Record<ProfilePath, StageUnits>> = {
   FULL: stageUnits({
     understand: [unit(1, 0.25), unit(2, 0.75)], plan: [unit(1, 0.5), unit(3, 1)], plan_check: [unit(1, 0.25), unit(2, 0.5)],
-    build: [unit(1, 0.5, 2), unit(3, 1.5, 5)], checks: [unit(0.5, 0, 0, 0.5), unit(1, 0, 0, 1.5)], code_review: [unit(1, 0.25, 0.25), unit(2, 0.75, 0.5)],
+    build: [unit(1, 0.5, 2), unit(4, 1.5, 5)], checks: [unit(0.5, 0, 0, 0.5), unit(1.5, 0, 0, 1.5)], code_review: [unit(1, 0.25, 0.25), unit(3, 0.75, 0.5)],
     security_review: [unit(0.25, 0.1), unit(1, 0.25)], pull_request: [unit(1), unit(2)],
   }),
   QUICK: stageUnits({
     understand: [unit(0.75, 0.25), unit(2, 0.5)], plan: [unit(1, 0.5), unit(3, 1)], plan_check: [unit(0.5), unit(2)],
-    build: [unit(1, 0.5, 1.5), unit(3, 1, 3)], checks: [unit(0.5, 0, 0, 0.5), unit(1, 0, 0, 1)], code_review: [unit(0.5, 0.25, 0.25), unit(1.5, 0.5, 0.5)],
+    build: [unit(1, 0.5, 1.5), unit(4, 1, 3)], checks: [unit(0.5, 0, 0, 0.5), unit(1.5, 0, 0, 1)], code_review: [unit(0.5, 0.25, 0.25), unit(2.5, 0.5, 0.5)],
     security_review: [unit(0, 0.1), unit(0.5, 0.25)], pull_request: [unit(0.5), unit(1)],
   }),
   // A task with no workflow and an agent-step run have no plan to size: their budgets are a base only.
   TASK: stageUnits({
-    understand: [unit(1), unit(3)], plan: [unit(3), unit(7)], plan_check: [unit(2), unit(5)], build: [unit(11), unit(27)], checks: [unit(1), unit(3)],
-    code_review: [unit(3), unit(6)], security_review: [unit(1), unit(3)], pull_request: [unit(1), unit(3)],
+    understand: [unit(1), unit(3)], plan: [unit(3), unit(7)], plan_check: [unit(2), unit(5)], build: [unit(11), unit(28)], checks: [unit(1), unit(3)],
+    code_review: [unit(3), unit(7)], security_review: [unit(1), unit(3)], pull_request: [unit(1), unit(3)],
   }),
   AGENT: stageUnits({
     understand: [unit(0), unit(1)], plan: [unit(1), unit(3)], plan_check: [unit(0), unit(2)], build: [unit(4), unit(12)], checks: [unit(0), unit(1)],
@@ -112,7 +123,7 @@ export const stageDriverCalls = (path: ProfilePath, stage: CallStage, size: Plan
 export function defaultProfiles(path: ProfilePath, size: PlanSize = SMALLEST_PLAN): ProfileSet {
   const table = UNIT_CALLS[path];
   const sized = (stage: CallStage): PlanSize => (isPlanning(stage) ? { files: size.files, workItems: 0, checks: 0 } : size);
-  return Object.fromEntries(CALL_STAGES.map((stage) => [stage, { typical: callsOf(callsFor(table[stage].typical, sized(stage))), upTo: callsOf(callsFor(table[stage].upTo, sized(stage))) }])) as unknown as ProfileSet;
+  return Object.fromEntries(CALL_STAGES.map((stage) => [stage, { typical: callsOf(callsFor(table[stage].typical, sized(stage)), CALL_OUTPUT_TOKENS[stage]), upTo: callsOf(callsFor(table[stage].upTo, sized(stage)), CALL_OUTPUT_TOKENS[stage]) }])) as unknown as ProfileSet;
 }
 
 /** A profile with every token count multiplied by `factor` (rounded up; a profile with no calls stays empty): a stage's tokens scaled to a bigger or smaller plan, or to what this task's planning really used. */
@@ -131,13 +142,14 @@ const OPTIONAL_CALLS: Readonly<Record<OptionalStage, { typical: number; upTo: nu
   secondReview: { typical: 3, upTo: 6 },
   eval: { typical: 6, upTo: 20 },
 };
-export const optionalProfile = (stage: OptionalStage): StageProfile => ({ typical: callsOf(OPTIONAL_CALLS[stage].typical), upTo: callsOf(OPTIONAL_CALLS[stage].upTo) });
+const OPTIONAL_OUTPUT: Readonly<Record<OptionalStage, number>> = { designReview: CALL_OUTPUT_TOKENS.plan_check, secondReview: CALL_OUTPUT_TOKENS.code_review, eval: CALL_MIX.output };
+export const optionalProfile = (stage: OptionalStage): StageProfile => ({ typical: callsOf(OPTIONAL_CALLS[stage].typical, OPTIONAL_OUTPUT[stage]), upTo: callsOf(OPTIONAL_CALLS[stage].upTo, OPTIONAL_OUTPUT[stage]) });
 
 /**
  * The extra cost of the automatic mutation check ("test the tests"), counted in the Start quote's "up to" when the project's setting is Auto or Always: at most one extra builder turn, as `calls` model calls at the build
  * stage's rates. Up-to only (a typical task's tests catch the planted mistakes and need no extra turn). The test runs are compute, not model spend, so they add nothing here.
  */
-export const mutationExtraProfile = (calls: number): StageProfile => ({ typical: callsOf(0), upTo: callsOf(calls) });
+export const mutationExtraProfile = (calls: number): StageProfile => ({ typical: callsOf(0), upTo: callsOf(calls, CALL_OUTPUT_TOKENS.build) });
 
 const MILLION = 1_000_000n;
 
