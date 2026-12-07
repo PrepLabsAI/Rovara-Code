@@ -10,6 +10,7 @@ import { parseRovaraAiModels, ROVARA_AI_MODELS_MAX as PROCESS_MAX, ROVARA_AI_MOD
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { ROVARA_AI_PROVIDER_ACCESS as PROCESS_ACCESS } from "../../packages/model-gateway/src/model-catalog-discovery.js";
 import { rovaraAiContext } from "../../infra/lib/model-gateway-app.js";
+import { catalogKeysContextValue } from "../../scripts/model-gateway-release/context.js";
 import { MODEL_GATEWAY_ROVARA_AI, MODEL_GATEWAY_ROVARA_AI_DISABLED, modelGatewayCdkContext } from "../../scripts/model-gateway-release/context.js";
 import { CloudModelGatewayStack, MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, ModelGatewayImagesStack, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_MODELS_ENV_MAX_BYTES, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING, ROVARA_AI_PROVIDER_ACCESS, rovaraAiModelIds, type RovaraAiProps } from "../../infra/lib/model-gateway.js";
 
@@ -171,19 +172,20 @@ describe("per-provider IAM patterns grant only the way each provider is reached"
   it("profile grants name only the profile providers; the in-Region model grant names only the direct providers", () => {
     const viaProfile = ROVARA_AI_ALLOWED_PROVIDERS.filter((p) => ROVARA_AI_PROVIDER_ACCESS[p]!.includes("profile"));
     const direct = ROVARA_AI_ALLOWED_PROVIDERS.filter((p) => ROVARA_AI_PROVIDER_ACCESS[p]!.includes("direct"));
-    expect(viaProfile.sort()).toEqual(["amazon", "anthropic", "moonshotai"]);
+    expect(viaProfile.sort()).toEqual(["amazon", "anthropic", "moonshotai", "openai", "xai", "zai"]);
+    expect(direct.sort()).toEqual(["deepseek", "minimax", "mistral", "moonshot", "moonshotai", "openai", "qwen", "zai"]);
     const tail = (arn: string, marker: string) => /"([^"]*)"\]\]/u.exec(arn)![1]!.split(marker)[1];
     expect(flat(grant("RovaraAiProfiles")).map((arn) => tail(arn, "inference-profile/"))).toEqual(viaProfile.map((p) => `us.${p}.*`));
     expect(flat(grant("RovaraAiModels")).map((arn) => tail(arn, "foundation-model/"))).toEqual(direct.map((p) => `${p}.*`));
     expect(flat(grant("RovaraAiModels")).every((arn) => arn.includes(":bedrock:us-west-2::"))).toBe(true);
     expect(flat(grant("RovaraAiModels")).some((arn) => /foundation-model\/(anthropic|amazon)\./u.test(arn))).toBe(false);
-    expect(flat(grant("RovaraAiProfiles")).some((arn) => /inference-profile\/us\.(qwen|mistral|deepseek|minimax|moonshot|openai|zai)\./u.test(arn))).toBe(false);
+    expect(flat(grant("RovaraAiProfiles")).some((arn) => /inference-profile\/us\.(qwen|mistral|deepseek|minimax|moonshot)\./u.test(arn))).toBe(false);
   });
   it("the profile-model grant is only through the named profiles, in the profile's Regions, and never a wildcard provider, action or Region", () => {
     const s = grant("RovaraAiProfileModels");
-    // Nine pattern ARNs (three providers x three default Regions) and the one Region Ergo's route adds, for that model alone (ROVARA_AI_PROFILE_ROUTES).
-    expect(flat(s).filter((arn) => !/:bedrock:us-west-1::foundation-model\/amazon\.ergo-1\.0"\]\]/u.test(arn)).every((arn) => /:bedrock:(us-east-1|us-east-2|us-west-2)::foundation-model\/(amazon|anthropic|moonshotai)\.\*"\]\]/u.test(arn))).toBe(true);
-    expect(flat(s)).toHaveLength(10);
+    // Eighteen pattern ARNs (six providers x three default Regions) and the one Region Ergo's route adds, for that model alone (ROVARA_AI_PROFILE_ROUTES).
+    expect(flat(s).filter((arn) => !/:bedrock:us-west-1::foundation-model\/amazon\.ergo-1\.0"\]\]/u.test(arn)).every((arn) => /:bedrock:(us-east-1|us-east-2|us-west-2)::foundation-model\/(amazon|anthropic|moonshotai|openai|xai|zai)\.\*"\]\]/u.test(arn))).toBe(true);
+    expect(flat(s)).toHaveLength(19);
     expect(JSON.stringify(s.Condition)).toContain("bedrock:InferenceProfileArn");
     expect(JSON.stringify(statementsOf(t, "ServeTaskRole").filter((x) => x.Sid?.startsWith("RovaraAi")))).not.toMatch(/bedrock:\*|"\*"|foundation-model\/\*/u);
   });
@@ -224,7 +226,7 @@ describe("the release pipeline turns the catalog on for beta only", () => {
   });
   // The own-key sources on production (no catalog there), derived from mainline de663e6e8 before this change at the same two clocks: OpenAI still serves gpt-5 and gpt-5-mini until its 2026-12-11
   // shutdown, so an own-OpenAI-key company keeps them until that day; Anthropic's key (and no saved source) lists the five Claude models. Same names, same order.
-  it("production's offered list for own-key companies is today's, before and after OpenAI's 2026-12-11 shutdown", () => {
+  it("production's offered list for own-key companies is the seed list (the four GPT-6 models, then gpt-5 and gpt-5-mini until OpenAI's shutdown), before and after OpenAI's 2026-12-11 shutdown", () => {
     const env = taskEnv(pipelineSynth("production"), "ServeTask");
     const disabled = parseDisabledAgentModels(String(env[GATEWAY_ENV.agentModelsDisabled]));
     const claude = ["claude-haiku-4-5", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"];
@@ -232,8 +234,8 @@ describe("the release pipeline turns the catalog on for beta only", () => {
       vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(Date.parse(iso));
       try { const offered = offeredModelsFor(source, undefined, disabled); return offered.ok && offered.models; } finally { vi.useRealTimers(); }
     };
-    expect(at("2026-12-06T12:00:00Z", "openai_key")).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-5", "gpt-5-mini"]);
-    expect(at("2026-12-12T12:00:00Z", "openai_key")).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
+    expect(at("2026-12-06T12:00:00Z", "openai_key")).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6-luna", "gpt-5", "gpt-5-mini"]);
+    expect(at("2026-12-12T12:00:00Z", "openai_key")).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6-luna"]);
     for (const iso of ["2026-12-06T12:00:00Z", "2026-12-12T12:00:00Z"]) {
       expect(at(iso, "anthropic_key"), iso).toEqual(claude);
       expect(at(iso, undefined), iso).toEqual(claude);
@@ -254,5 +256,45 @@ describe("the release pipeline turns the catalog on for beta only", () => {
     // No discovery key on either: the catalog runs for Rovara's own Bedrock only.
     expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogOpenAiKeySecret]).toBeUndefined();
     expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogAnthropicKeySecret]).toBeUndefined();
+  });
+});
+
+// The catalog's discovery keys at deploy: the release step reads each key's secret ARN from a parameter in the TARGET account (no ARN is written in this public repository) and passes the object as ONE context value.
+describe("Rovara's own catalog discovery keys come in through the release context", () => {
+  const BETA_OPENAI = "arn:aws:secretsmanager:us-east-1:111111111111:secret:rovara/catalog/openai-discovery-key-AbCdEf";
+  const BETA_ROUTER = "arn:aws:secretsmanager:us-east-1:111111111111:secret:rovara/catalog/openrouter-key-GhIjKl";
+  const ssmOf = (values: Record<string, string>) => ({ ssm: { async get(name: string) { return values[name] ?? null; } } });
+  const betaSynth = (keys: string | undefined): Synth => Template.fromStack(buildAgentXApp({ ...modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40), keys) }).node.findChild("RovaraModelGateway") as Stack).toJSON() as Synth;
+  const read = (t: Synth) => statementsOf(t, "PriceFetchTaskRole").find((s) => s.Sid === "CatalogReadDiscoveryKeys");
+  it("absent: nothing is named, no key is read, the template is as before", async () => {
+    expect(await catalogKeysContextValue(ssmOf({}), "beta")).toBeUndefined();
+    expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))).not.toHaveProperty("rovaraModelGatewayCatalogKeys");
+    const t = betaSynth(undefined);
+    expect(read(t)).toBeUndefined();
+    expect(taskEnv(t, "PriceFetchTask")[GATEWAY_ENV.catalogOpenAiKeySecret]).toBeUndefined();
+    expect(taskEnv(t, "PriceFetchTask")[GATEWAY_ENV.catalogOpenRouterKeySecret]).toBeUndefined();
+  });
+  it("the operator's two parameters in the beta account become the job's two environment values and ONE GetSecretValue statement on exactly those two ARNs", async () => {
+    const keys = await catalogKeysContextValue(ssmOf({ "/rovara-cloud/beta/gateway/catalog-key/openai": `${BETA_OPENAI}\n`, "/rovara-cloud/beta/gateway/catalog-key/openrouter": BETA_ROUTER }), "beta");
+    expect(JSON.parse(keys!)).toEqual({ openAiKeySecretArn: BETA_OPENAI, openRouterKeySecretArn: BETA_ROUTER });
+    const t = betaSynth(keys);
+    const env = taskEnv(t, "PriceFetchTask");
+    expect(env[GATEWAY_ENV.catalogOpenAiKeySecret]).toBe(BETA_OPENAI);
+    expect(env[GATEWAY_ENV.catalogOpenRouterKeySecret]).toBe(BETA_ROUTER);
+    expect(env[GATEWAY_ENV.catalogAnthropicKeySecret]).toBeUndefined();
+    expect(read(t)).toMatchObject({ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: [BETA_OPENAI, BETA_ROUTER] });
+    expect(statementsOf(t, "ServeTaskRole").some((s) => s.Sid === "CatalogReadDiscoveryKeys")).toBe(false);
+  });
+  it("production runs no catalog, so it reads no parameter and takes no key", async () => {
+    let asked = 0;
+    expect(await catalogKeysContextValue({ ssm: { async get() { asked += 1; return BETA_OPENAI; } } }, "production")).toBeUndefined();
+    expect(asked).toBe(0);
+    expect(() => buildAgentXApp({ ...modelGatewayCdkContext("production", "us-east-1", "a".repeat(40), JSON.stringify({ openAiKeySecretArn: BETA_OPENAI })) })).toThrow(/catalog/u);
+  });
+  it("a wildcard, another service's ARN, an unknown name or a non-object is refused at synth", () => {
+    for (const bad of [{ openAiKeySecretArn: "arn:aws:secretsmanager:us-east-1:111111111111:secret:rovara/catalog/*" }, { openAiKeySecretArn: "arn:aws:iam::111111111111:role/x" }, { openAiKeySecretArn: "x" }, { otherKey: BETA_OPENAI }, { openAiKeySecretArn: 5 }]) {
+      expect(() => betaSynth(JSON.stringify(bad)), JSON.stringify(bad)).toThrow();
+    }
+    for (const bad of ["not json", "[]", "\"str\""]) expect(() => betaSynth(bad), bad).toThrow(/rovaraModelGatewayCatalogKeys/u);
   });
 });

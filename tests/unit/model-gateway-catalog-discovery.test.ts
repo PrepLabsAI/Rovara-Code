@@ -79,7 +79,21 @@ describe("Bedrock discovery", () => {
     expect(bedrockClaudeName("anthropic.claude-haiku-4-5-20251001-v1:0")).toBe("claude-haiku-4-5");
     expect(bedrockClaudeName("anthropic.claude-opus-5-5")).toBe("claude-opus-5-5");
   });
-  it("names exactly the providers the CDK grants", () => { expect([...ROVARA_AI_ALLOWED_PROVIDERS].sort()).toEqual(["amazon", "anthropic", "deepseek", "minimax", "mistral", "moonshot", "moonshotai", "openai", "qwen", "zai"]); });
+  it("names exactly the providers the CDK grants", () => { expect([...ROVARA_AI_ALLOWED_PROVIDERS].sort()).toEqual(["amazon", "anthropic", "deepseek", "minimax", "mistral", "moonshot", "moonshotai", "openai", "qwen", "xai", "zai"]); });
+});
+
+// Owner decision 2026-12-07: OpenAI's GPT models (profile only on Bedrock; gpt-oss is on demand), Z.ai (GLM 5.3 and 5.4 are profiles, GLM 4.7 and 5 on demand) and xAI (profile only) are reached through `us.` profiles too.
+describe("Bedrock discovery of OpenAI, Z.ai and xAI through profiles", () => {
+  const models = { modelSummaries: [
+    fm("openai.gpt-6.2-sol", { inferenceTypesSupported: ["INFERENCE_PROFILE"] }), fm("openai.gpt-6-luna", { inferenceTypesSupported: ["INFERENCE_PROFILE"] }),
+    fm("openai.gpt-oss-120b-1:0", { inferenceTypesSupported: ["ON_DEMAND"] }),
+    fm("zai.glm-5.3", { inferenceTypesSupported: ["INFERENCE_PROFILE"] }), fm("zai.glm-5", { inferenceTypesSupported: ["ON_DEMAND"] }),
+    fm("xai.grok-4.7", { inferenceTypesSupported: ["INFERENCE_PROFILE"] }), fm("xai.grok-9", { inferenceTypesSupported: ["INFERENCE_PROFILE"] }),
+  ] };
+  const profiles = { inferenceProfileSummaries: [profile("us.openai.gpt-6.2-sol"), profile("us.openai.gpt-6-luna"), profile("global.openai.gpt-6.2-sol"), profile("us.zai.glm-5.3"), profile("us.xai.grok-4.7"), profile("global.xai.grok-9")] };
+  it("offers each through its us. profile (a global. profile is not offered), and keeps the on-demand ids it already offered", () => {
+    expect(discoverBedrock(models, profiles, "us-east-1").map((m) => m.id)).toEqual(["openai.gpt-oss-120b-1:0", "us.openai.gpt-6-luna", "us.openai.gpt-6.2-sol", "us.xai.grok-4.7", "us.zai.glm-5.3", "zai.glm-5"]);
+  });
 });
 
 describe("OpenAI and Anthropic discovery", () => {
@@ -88,6 +102,10 @@ describe("OpenAI and Anthropic discovery", () => {
     expect(discoverOpenAi({ data }).map((m) => m.id)).toEqual(["gpt-5", "gpt-5-mini", "o3", "o4-mini"]);
     expect(discoverOpenAi({ data })[0]).toMatchObject({ version: "gpt-5@1000" });
     expect(discoverOpenAi("garbage")).toEqual([]);
+  });
+  it("never lists a -pro model: those answer on the Responses API only, so a probe on Chat Completions would fail", () => {
+    const data = ["gpt-6.2-sol", "gpt-5-pro", "gpt-5.5-pro", "gpt-5.4-pro", "gpt-5.2-pro", "gpt-6.2-sol-pro", "o3-pro", "gpt-6-luna", "gpt-6.2-astra", "gpt-5-pro-2025-10-06"].map((id) => ({ id }));
+    expect(discoverOpenAi({ data }).map((m) => m.id)).toEqual(["gpt-6-luna", "gpt-6.2-astra", "gpt-6.2-sol"]);
   });
   it("keeps claude-* from Anthropic's list and drops a dated twin of an offered name", () => {
     const found = discoverAnthropic({ data: [{ id: "claude-new-9", created_at: "2026-12-01T00:00:00Z" }, { id: "claude-haiku-4-5-20251001" }, { id: "other" }] });

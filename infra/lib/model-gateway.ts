@@ -93,6 +93,12 @@ export const MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY = "rovaraModelGatewayRov
  */
 export const MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY = "rovaraModelGatewayRovaraAiDisabled";
 /**
+ * `-c rovaraModelGatewayCatalogKeys=<json>`: Rovara's OWN catalog discovery keys, as one JSON object of secret ARNs (`openAiKeySecretArn`, `anthropicKeySecretArn`, `openRouterKeySecretArn`; each optional),
+ * for the daily price job (RovaraAiCatalogProps). Only with `-c rovaraModelGatewayRovaraAi=catalog`. The release step fills it from the target account's SSM parameters (scripts/model-gateway-release/context.ts), so
+ * no ARN is written in this repository. Absent (or a key absent from the object): that key is skipped, as before. An ARN is checked at synth (one secret, no wildcard).
+ */
+export const MODEL_GATEWAY_CATALOG_KEYS_CONTEXT_KEY = "rovaraModelGatewayCatalogKeys";
+/**
  * DEC 254zzz96 (2): `-c rovaraModelGatewayOfferedPrices=on` publishes each offered model's list price (GATEWAY_OFFERED_PRICES=on) for the company's
  * step models card. Turn it on only once the Code install's release accepts the optional price field. Absent: the template is exactly as without it.
  */
@@ -153,12 +159,13 @@ export const ROVARA_AI_PROFILE_REGIONS: Readonly<Record<string, readonly string[
  * The Bedrock providers (the vendor word of a model id) Rovara AI's IAM may invoke, and HOW each is reached: through a `<geo>.` system inference profile ("profile") and/or its own model id in this
  * Region ("direct"). The grant is a pattern per provider and per way, never wider: a provider reached only through a profile gets no in-Region model grant, and one reached only directly gets no profile
  * grant (a wider grant would let a model the catalog never offers be invoked). Today's list: Claude and Amazon (Nova, Ergo) are profile-only (DEC 243); Moonshot's Kimi K3 is a profile and Kimi K2.5 is
- * direct; every other provider's models are direct. The live catalog (packages/model-gateway/src/model-catalog-discovery.ts ROVARA_AI_PROVIDER_ACCESS) discovers only a model reached the way the
+ * direct; xAI (Grok) is profile-only; OpenAI (GPT-6 and 5.x on Bedrock are profile-only, gpt-oss is direct) and Z.ai (GLM 5.3 and 5.4 are profiles, GLM 4.7 and 5 are direct) are both (owner decision 2026-12-07; checked with
+ * `aws bedrock list-foundation-models` and `list-inference-profiles` in us-east-1: every `us.` profile of these three routes only to us-east-1, us-east-2 and us-west-2); every other provider's models are direct. The live catalog (packages/model-gateway/src/model-catalog-discovery.ts ROVARA_AI_PROVIDER_ACCESS) discovers only a model reached the way the
  * grant allows, and a contract test holds the two maps equal: a model the catalog offers can always be called. Adding a provider or a way is a code change and a deploy, an owner-reviewed IAM widening.
  */
 export type RovaraAiAccess = "profile" | "direct";
 export const ROVARA_AI_PROVIDER_ACCESS: Readonly<Record<string, readonly RovaraAiAccess[]>> = Object.freeze({
-  amazon: ["profile"], anthropic: ["profile"], deepseek: ["direct"], minimax: ["direct"], mistral: ["direct"], moonshot: ["direct"], moonshotai: ["profile", "direct"], openai: ["direct"], qwen: ["direct"], zai: ["direct"],
+  amazon: ["profile"], anthropic: ["profile"], deepseek: ["direct"], minimax: ["direct"], mistral: ["direct"], moonshot: ["direct"], moonshotai: ["profile", "direct"], openai: ["profile", "direct"], qwen: ["direct"], xai: ["profile"], zai: ["profile", "direct"],
 });
 export const ROVARA_AI_ALLOWED_PROVIDERS: readonly string[] = Object.freeze(Object.keys(ROVARA_AI_PROVIDER_ACCESS));
 const providersReachedBy = (access: RovaraAiAccess): string[] => ROVARA_AI_ALLOWED_PROVIDERS.filter((provider) => ROVARA_AI_PROVIDER_ACCESS[provider]!.includes(access));
