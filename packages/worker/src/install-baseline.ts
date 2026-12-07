@@ -72,21 +72,30 @@ async function readText(path: string): Promise<string | undefined> {
 const count = (value: unknown): number => (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1_000_000_000 ? value : 0);
 const PLAIN = /^[A-Za-z0-9._/-]{1,200}$/u;
 
+/** The recorded files of one repository: valid paths with valid fingerprints, at most the bound. */
+function recordedFilesOf(value: object): Record<string, FileFingerprint> {
+  const files: Record<string, FileFingerprint> = Object.create(null) as Record<string, FileFingerprint>;
+  let kept = 0;
+  for (const [path, fingerprint] of Object.entries(value)) {
+    if (kept >= INSTALL_BASELINE_MAX_PATHS) break;
+    if (typeof fingerprint === "string" && FINGERPRINT.test(fingerprint) && isBaselinePath(path)) { files[path] = fingerprint; kept += 1; }
+  }
+  return files;
+}
+
+function summaryOf(value: unknown): LeftOutSummary {
+  const summary = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const created = Array.isArray(summary["created"]) ? summary["created"].filter((path): path is string => typeof path === "string" && PLAIN.test(path)).slice(0, 5) : [];
+  return { created, createdCount: count(summary["createdCount"]), rewritten: count(summary["rewritten"]), removed: count(summary["removed"]), overflow: count(summary["overflow"]), noLockfile: summary["noLockfile"] === true };
+}
+
 function repositoryRecordOf(value: unknown): RepositoryRecord | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const held = value as { files?: unknown; claimed?: unknown; summary?: unknown; base?: unknown };
   if (typeof held.files !== "object" || held.files === null) return undefined;
-  const files: Record<string, FileFingerprint> = Object.create(null) as Record<string, FileFingerprint>;
-  let kept = 0;
-  for (const [path, fingerprint] of Object.entries(held.files)) {
-    if (kept >= INSTALL_BASELINE_MAX_PATHS) break;
-    if (typeof fingerprint === "string" && FINGERPRINT.test(fingerprint) && isBaselinePath(path)) { files[path] = fingerprint; kept += 1; }
-  }
   const claimed = Array.isArray(held.claimed) ? held.claimed.filter((path): path is string => typeof path === "string" && isBaselinePath(path)).slice(0, 1_000) : [];
-  const summary = (typeof held.summary === "object" && held.summary !== null ? held.summary : {}) as Record<string, unknown>;
-  const created = Array.isArray(summary["created"]) ? summary["created"].filter((path): path is string => typeof path === "string" && PLAIN.test(path)).slice(0, 5) : [];
   const base = typeof held.base === "string" && /^[0-9a-f]{40,64}$/u.test(held.base) ? held.base : undefined;
-  return { files, claimed, ...(base === undefined ? {} : { base }), summary: { created, createdCount: count(summary["createdCount"]), rewritten: count(summary["rewritten"]), removed: count(summary["removed"]), overflow: count(summary["overflow"]), noLockfile: summary["noLockfile"] === true } };
+  return { files: recordedFilesOf(held.files), claimed, ...(base === undefined ? {} : { base }), summary: summaryOf(held.summary) };
 }
 
 /** The whole record of a workspace, validated; undefined when absent or not a record. Only `<root>/.agentx/install-baseline.json` is read. */

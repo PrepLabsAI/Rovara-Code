@@ -97,16 +97,16 @@ export async function clearInstallBaseline(rootPath: string): Promise<void> {
 export async function loadOrCaptureBefore(rootPath: string, repositoryPaths: readonly string[]): Promise<Map<string, Map<string, FileFingerprint>>> {
   const file = join(rootPath, BEFORE_FILE);
   try {
-    const parsed = JSON.parse(await readFile(file, "utf8")) as { schemaVersion?: unknown; repositories?: Record<string, Record<string, string>> };
-    if (parsed.schemaVersion === 1 && typeof parsed.repositories === "object" && parsed.repositories !== null) {
-      return new Map(Object.entries(parsed.repositories).map(([key, files]) => [key, new Map(Object.entries(files ?? {}))]));
+    const parsed = JSON.parse(await readFile(file, "utf8")) as { schemaVersion?: unknown; changed?: Record<string, Record<string, string>> };
+    if (parsed.schemaVersion === 1 && typeof parsed.changed === "object" && parsed.changed !== null) {
+      return new Map(Object.entries(parsed.changed).map(([key, files]) => [key, new Map(Object.entries(files ?? {}))]));
     }
   } catch { /* not kept yet */ }
   const held = await captureChangedFiles(rootPath, repositoryPaths);
   try {
     await mkdir(dirname(file), { recursive: true });
     const temporary = `${file}.${randomUUID()}.tmp`;
-    await writeFile(temporary, `${JSON.stringify({ schemaVersion: 1, repositories: Object.fromEntries([...held].map(([key, files]) => [key, Object.fromEntries(files)])) })}\n`, { mode: 0o600 });
+    await writeFile(temporary, `${JSON.stringify({ schemaVersion: 1, changed: Object.fromEntries([...held].map(([key, files]) => [key, Object.fromEntries(files)])) })}\n`, { mode: 0o600 });
     await rename(temporary, file);
   } catch { /* the capture still serves this attempt */ }
   return held;
@@ -189,10 +189,17 @@ async function fileMadeByTask(root: string, key: string, record: RepositoryRecor
   return recorded === undefined ? now !== "deleted" : now !== recorded;
 }
 
+/** Whether a claim of `path` in the repository `key` is believed: one that names its repository is the coder's own word; a bare one only in a repository the task changed (or for a file it made or changed there). */
+async function claimBelieved(root: string, key: string, record: RepositoryRecord, path: string, named: boolean, changed: Map<string, boolean>): Promise<boolean> {
+  if (named) return true;
+  if (!changed.has(key)) changed.set(key, await repositoryChangedByTask(root, key, record));
+  return changed.get(key)! || fileMadeByTask(root, key, record, path);
+}
+
 /**
- * Takes the files the coder claimed out of the record for good: they are part of its change from now on, in every snapshot, even a lockfile the repository did not have. A claim reaches a repository only when the
+ * Takes the files the coder claimed out of the record for good: they are part of its change from now on, in every snapshot, even a lockfile the repository did not have. A bare claim reaches a repository only when the
  * task changed it (or made or changed that very file there): a repository the task never touched does not get a pull request for the install's file, whatever the claim says. `<repository path>/<file>` names one
- * repository; a bare `<file>` is tried in each. Never throws. Returns the claimed paths that were left out until now.
+ * repository. Never throws. Returns the claimed paths (with their repository) that were left out until now.
  */
 export async function claimInstallFiles(rootPath: string, paths: readonly string[]): Promise<string[]> {
   if (paths.length === 0) return [];
@@ -207,12 +214,8 @@ export async function claimInstallFiles(rootPath: string, paths: readonly string
       const target = claimTargetOf(keys, claim);
       for (const key of target.key === undefined ? keys : [target.key]) {
         const repository = record.repositories[key]!;
-        if (repository.claimed.includes(target.path) || (repository.files[target.path] === undefined && !isLockfilePath(target.path))) continue;
-        // A claim that names its repository is the coder's own word for it. A bare one is believed only in a repository the task changed (or for a file it made or changed there).
-        if (target.key === undefined) {
-          if (!changed.has(key)) changed.set(key, await repositoryChangedByTask(root, key, repository));
-          if (!changed.get(key)! && !(await fileMadeByTask(root, key, repository, target.path))) continue;
-        }
+        const known = repository.files[target.path] !== undefined || isLockfilePath(target.path);
+        if (repository.claimed.includes(target.path) || !known || !(await claimBelieved(root, key, repository, target.path, target.key !== undefined, changed))) continue;
         delete repository.files[target.path];
         repository.claimed.push(target.path);
         taken.push(`${key}/${target.path}`);

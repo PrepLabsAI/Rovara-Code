@@ -304,7 +304,7 @@ describe("what the install left is not the task's change", () => {
     const manifest = await prepareWorkspace({ rootPath: root, project, bestEffort: {}, materializer: async (_repository, destination) => { await execFile("git", ["clone", "--quiet", source, destination]); }, commandRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }) });
     expect(manifest.setupOutcome?.lockfileRule).toBe(true);
     expect(setupOutcomePullRequestLine(manifest.setupOutcome)).toContain("A lockfile a repository does not already have, in any folder, is left out of this change unless the task asks for it.");
-    const kept = JSON.parse(await readFile(join(root, ".agentx/install-before.json"), "utf8")) as { repositories: Record<string, unknown> };
-    expect(Object.keys(kept.repositories)).toEqual(["repo/orders"]);
+    const kept = JSON.parse(await readFile(join(root, ".agentx/install-before.json"), "utf8")) as { changed: Record<string, unknown> };
+    expect(Object.keys(kept.changed)).toEqual(["repo/orders"]);
   });
 });
