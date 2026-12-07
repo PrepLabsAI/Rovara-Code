@@ -82,7 +82,7 @@ export class DynamoReachableStore implements ReachableStore {
     const key = { pk: partition(iss, cid), sk: REACHABLE_BUDGET_SORT_KEY };
     const day = dayOf(nowMs);
     const options = signal === undefined ? {} : { signal };
-    // Two attempts: add to today's count under both limits; or start today (the stored day is another one, or there is none yet). A second task may start the day between the two, so the first is tried again once.
+    // Two attempts: add to today's count under both limits; or start today (there is no day yet, or the stored day is an earlier one: the day only moves forward, so a task whose clock runs behind cannot reset the count). A second task may start the day between the two, so the first is tried again once.
     for (let round = 0; round < 2; round++) {
       const added = await this.db.update(this.table, key,
         (e) => `SET ${e.name("checks")} = ${e.name("checks")} + ${e.value(1)}, ${e.name("micros")} = ${e.name("micros")} + ${e.value(micros)}`,
@@ -90,7 +90,7 @@ export class DynamoReachableStore implements ReachableStore {
       if (added) return { iss, cid, day };
       const started = await this.db.update(this.table, key,
         (e) => `SET ${e.name("day")} = ${e.value(day)}, ${e.name("checks")} = ${e.value(1)}, ${e.name("micros")} = ${e.value(micros)}, ${e.name("v")} = ${e.value(1)}, ${e.name("companyId")} = ${e.value(cid)}`,
-        (e) => `attribute_not_exists(${e.name("day")}) OR ${e.name("day")} <> ${e.value(day)}`, options);
+        (e) => `attribute_not_exists(${e.name("day")}) OR ${e.name("day")} < ${e.value(day)}`, options);
       if (started) return { iss, cid, day };
     }
     return undefined;
@@ -131,6 +131,7 @@ export class MemoryReachableStore implements ReachableStore {
     if (!whole(micros) || micros > limits.micros || limits.checks < 1) return undefined;
     const key = partition(iss, cid); const day = dayOf(nowMs);
     const row = this.#budget.get(key);
+    if (row !== undefined && row.day > day) return undefined; // the day only moves forward: a clock behind the stored day cannot reset the count
     if (row === undefined || row.day !== day) { this.#budget.set(key, { ...(row?.failedAt === undefined ? {} : { failedAt: row.failedAt }), day, checks: 1, micros }); return { iss, cid, day }; }
     if (row.checks > limits.checks - 1 || row.micros > limits.micros - micros) return undefined;
     row.checks += 1; row.micros += micros;

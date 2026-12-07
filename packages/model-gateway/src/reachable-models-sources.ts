@@ -103,6 +103,8 @@ export function openRouterAdapter(ports: { user(): Promise<unknown>; endpoints(m
           let facts: ReturnType<typeof openRouterEndpointFacts>;
           try { facts = openRouterEndpointFacts(await ports.endpoints(m.id)); } catch { return; }
           if (facts === undefined) return;
+          // An endpoint over the wire's price ceiling: the dearest endpoint is what a call may be billed at, so the model is left with no price (never checked, never proposed), not at the cheaper list price.
+          if (facts.absurd === true) { const { prices: _list, ...unpriced } = m; rows[i] = unpriced; return; }
           if (facts.endpoints === 0) { rows[i] = { ...m, availability: { state: "unavailable", reason: "provider_settings", message: `Your OpenRouter settings leave no provider for ${m.displayName ?? m.name}. Change them at openrouter.ai, or choose another model.` } }; return; }
           const dearest = facts.prices;
           const prices: ReachablePrices = dearest === undefined ? m.prices! : {

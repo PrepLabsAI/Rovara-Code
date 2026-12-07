@@ -116,7 +116,7 @@ export function openRouterReachable(answer: unknown, nowMs: number): { models: R
  * One OpenRouter model's endpoints (its providers): the dearest price of each class over the endpoints that serve it (the price a call may be billed at when OpenRouter picks the provider), and whether any endpoint
  * lists tools. undefined: not a readable endpoints answer.
  */
-export function openRouterEndpointFacts(answer: unknown): { prices?: ReachablePrices; tools: boolean; endpoints: number } | undefined {
+export function openRouterEndpointFacts(answer: unknown): { prices?: ReachablePrices; tools: boolean; endpoints: number; /** An endpoint's price is over the wire's ceiling: the model has no usable price (the adapter leaves it unpriced). */ absurd?: true } | undefined {
   const endpoints = record(record(answer)?.data)?.endpoints;
   if (!Array.isArray(endpoints)) return undefined;
   let input = 0; let output = 0; let read = 0; let write = 0; let tools = false; let priced = 0; let absurd = false;
@@ -137,7 +137,7 @@ export function openRouterEndpointFacts(answer: unknown): { prices?: ReachablePr
   const prices = priced > 0 && !absurd && perMTok(input) !== undefined && perMTok(output) !== undefined
     ? { inputMicrosPerMTok: input, outputMicrosPerMTok: output, basis: "endpoint_dearest" as const, ...(perMTok(read) === undefined ? {} : { cacheReadMicrosPerMTok: read }), ...(perMTok(write) === undefined ? {} : { cacheWriteMicrosPerMTok: write }) }
     : undefined;
-  return { ...(prices === undefined ? {} : { prices }), tools, endpoints: endpoints.length };
+  return { ...(prices === undefined ? {} : { prices }), tools, endpoints: endpoints.length, ...(absurd ? { absurd: true as const } : {}) };
 }
 
 // ---- Bedrock ----------------------------------------------------------------------------------------------------------------------

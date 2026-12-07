@@ -67,8 +67,9 @@ const rowKey = (m: Pick<ReachableModel, "source" | "id">): string => `${m.source
 /**
  * The checks already made, carried to the fresh rows: a row seen before with the same version keeps its tool and shape facts WHATEVER their age (`checkDue` alone says when a check is due, so a check that cannot be
  * made, a throttle or a provider that is down, leaves the old facts standing instead of hiding the model). A fresh `strict` word (the provider's own list) is kept unless the earlier check said the model does not fill a
- * shape. Access is carried only for a model a check refused: it stays unavailable for a day (so refused models do not use the run's checks at every refresh), and is asked again at once when a person pressed Check
- * again (`again`), as is a row whose check taught nothing (a 400, no usable answer). A model a call refused (`markDenied`) has no check time and is asked again at the next refresh.
+ * shape. Access is carried in two cases. A model a check refused stays unavailable for a day (so refused models do not use the run's checks at every refresh), and is asked again at once when a person pressed Check
+ * again (`again`), as is a row whose check taught nothing (a 400, no usable answer). A model a check made `ready` (its check passed, the same version) stays `ready` when the fresh row only says `unchecked`, which is
+ * what a source that does not list access (a key that cannot list models, a role made before the lists) always says: otherwise the next daily refresh would hide the model until its check is a week old. A model a call refused (`markDenied`) has no check time and is asked again at the next refresh.
  */
 export function carryChecks(fresh: readonly ReachableModel[], previous: readonly ReachableModel[], nowMs: number, versionOf: (m: ReachableModel) => string, again = false): ReachableModel[] {
   const before = new Map(previous.map((m) => [rowKey(m), m]));
@@ -82,7 +83,8 @@ export function carryChecks(fresh: readonly ReachableModel[], previous: readonly
       return { ...m, ...facts, availability: old.availability, structuredOutput: old.structuredOutput };
     }
     if (again && old.toolUse === "unchecked") return m;
-    return { ...m, ...facts, structuredOutput: m.structuredOutput === "strict" && old.structuredOutput !== "none" ? "strict" as const : old.structuredOutput };
+    const access = old.availability.state === "ready" && old.toolUse === "passed" && m.availability.state === "unchecked" ? { availability: old.availability } : {};
+    return { ...m, ...facts, ...access, structuredOutput: m.structuredOutput === "strict" && old.structuredOutput !== "none" ? "strict" as const : old.structuredOutput };
   });
 }
 
