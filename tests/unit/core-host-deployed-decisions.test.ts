@@ -233,6 +233,23 @@ describe("the deployed decision cards: what is listed", () => {
     expect((await view(t.otherDeps, "dev-a")).cards).toEqual([]);
   });
 
+  it("C-STOP review: the one-subject read a press makes (`only`) judges the named task like the full list, so naming another person's or another company's task draws nothing and its press is refused", async () => {
+    const t = await setup();
+    const own = await t.waitingTask("dev-a");
+    const otherCompany = await t.waitingTask("dev-x", OTHER);
+    // The owner's own one-subject read is their card alone.
+    expect((await t.deps.sources.list(cardCaller("dev-a"), undefined, { subjectId: own })).map((item) => item.subjectId)).toEqual([own]);
+    // A company admin who does not own the task, a person of another company, and a task id of another company: nothing (no setup asks or known failures either).
+    expect(await t.deps.sources.list(cardCaller("dev-b"), undefined, { subjectId: own })).toEqual([]);
+    expect(await t.deps.sources.list(cardCaller("dev-x", OTHER), undefined, { subjectId: own })).toEqual([]);
+    expect(await t.deps.sources.list(cardCaller("dev-a"), undefined, { subjectId: otherCompany })).toEqual([]);
+    // The press itself (shortcut, then the full-list fallback) is refused to the admin as a card that is not theirs, and the task is not approved.
+    const before = await t.stored(own);
+    const pressed = await call(t.deps, cardCaller("dev-b"), "POST", `${decisionCardPath(cardOf(own))}/approve`, { requestId: randomUUID(), shownDigest: "0".repeat(64) }).catch((error: unknown) => error);
+    expect(pressed).toMatchObject({ code: "NOT_FOUND" });
+    expect(await t.stored(own)).toEqual(before);
+  });
+
   it("reads a document's facts only from the task's own storage: a pointer elsewhere reads as unread", async () => {
     const t = await setup();
     await t.waitingTask("dev-a");
