@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { INDEX_EXPIRY_ATTRIBUTE, orgChannelLinkKey, type DocumentStore } from "@agentx/contracts";
-import { createSlackPersonResolver } from "../../packages/broker/src/aws/slack-person.js";
+import { SlackWorkspaceRefused } from "../../packages/broker/src/aws/slack-workspace-binding.js";
+import { createSlackPersonResolver, slackCompanyPerson } from "../../packages/broker/src/aws/slack-person.js";
 import { developerIdForSlackUser } from "../../packages/broker/src/aws/admin-actions.js";
 import { issueChannelLinkCode, redeemChannelLinkCode } from "../../packages/broker/src/core/channel/links.js";
 import { dynamoWorld } from "../support/ports/dynamodb-harness.js";
@@ -45,6 +46,22 @@ describe("one Slack person resolver", () => {
     expect(await h.resolve({ teamId: TEAM, userId: USER })).toEqual({ kind: "unlinked", companyId: A });
     const broken = { ...h.deps, store: { get: async () => { throw new Error("private link cause"); } } as unknown as DocumentStore };
     expect(await createSlackPersonResolver(broken)({ teamId: TEAM, userId: USER })).toEqual({ kind: "unlinked", companyId: A });
+  });
+  it("slackCompanyPerson throws a failed read instead of calling the person unlinked, and still answers a real not-linked and a refused workspace", async () => {
+    const h = world();
+    const cause = Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException" });
+    const company = (workspaces: { requireCompany(team: string): Promise<string> }, over: Record<string, unknown> = {}) =>
+      ({ workspaces: { ...workspaces, store: h.store }, companies: h.deps.companies, now: () => NOW, ...over }) as never;
+    h.deps.companies.companyOf = async () => { throw cause; };
+    await expect(slackCompanyPerson(company(h.deps.workspaces), TEAM, USER)).rejects.toBe(cause);
+    const brokenStore = { ...h.store, get: async () => { throw cause; } };
+    await expect(slackCompanyPerson({ workspaces: { ...h.deps.workspaces, store: brokenStore } as never, companies: h.deps.companies }, TEAM, USER)).rejects.toBe(cause);
+    // The workspace lookup refuses on any failure (the binding store turns every error into a refusal), and a refusal stays one.
+    await expect(slackCompanyPerson(company({ requireCompany: async () => { throw cause; } }), TEAM, USER)).rejects.toBeInstanceOf(SlackWorkspaceRefused);
+    await expect(slackCompanyPerson(company({ requireCompany: async () => { throw new SlackWorkspaceRefused(); } }), TEAM, USER)).rejects.toBeInstanceOf(SlackWorkspaceRefused);
+    // A person who is simply not linked is still unlinked.
+    h.deps.companies.companyOf = async () => undefined;
+    expect(await slackCompanyPerson(company(h.deps.workspaces), TEAM, USER)).toEqual({ kind: "unlinked", companyId: A });
   });
 });
 
