@@ -16,6 +16,8 @@ export interface ReadPlanCritiquePoint {
   severity: "blocking" | "note";
   text: string;
   claimId?: string;
+  /** The proposed check the point is about, by its id in the plan. */
+  checkId?: string;
 }
 export type ReadPlanCritique = { ok: true; verdict: "ok" | "revise"; points: ReadPlanCritiquePoint[] } | { ok: false; error: string };
 
@@ -24,6 +26,11 @@ const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/gu;
 const BIDI_CONTROLS = /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu;
 const PLAIN_ID = /^[A-Za-z0-9._-]{1,32}$/u;
 const PLAIN_CLAIM_ID = /^[1-9][0-9]{0,2}(\.[1-9][0-9]{0,2}){0,2}$/u;
+/** A proposed check's id in a plan: `proposed-1`, `feedback-1-2`. */
+export const PLAIN_CHECK_ID = /^[a-z][a-z0-9_-]{0,63}$/u;
+
+/** A point's reference to a claim or a check, kept only when it is written the plain way. */
+const plainRef = (key: "claimId" | "checkId", value: unknown, plain: RegExp): { claimId?: string; checkId?: string } => (typeof value === "string" && plain.test(value) ? { [key]: value } : {});
 
 function oneLine(value: string): string {
   const flat = redactText(value).replace(BIDI_CONTROLS, "").replace(CONTROL_CHARACTERS, " ").replace(/\s+/gu, " ").trim();
@@ -52,13 +59,13 @@ export function readPlanCritique(answer: string): ReadPlanCritique {
   const kept: ReadPlanCritiquePoint[] = [];
   for (const [index, entry] of (Array.isArray(points) ? points : []).entries()) {
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
-    const { id, severity, text, claimId } = entry as Record<string, unknown>;
+    const { id, severity, text, claimId, checkId } = entry as Record<string, unknown>;
     if ((severity !== "blocking" && severity !== "note") || typeof text !== "string") continue;
     const clean = oneLine(text);
     if (clean === "") continue;
     kept.push({
       id: typeof id === "string" && PLAIN_ID.test(id) ? id : `p${index + 1}`, severity, text: clean,
-      ...(typeof claimId === "string" && PLAIN_CLAIM_ID.test(claimId) ? { claimId } : {}),
+      ...plainRef("claimId", claimId, PLAIN_CLAIM_ID), ...plainRef("checkId", checkId, PLAIN_CHECK_ID),
     });
   }
   const ordered = [...kept.filter((entry) => entry.severity === "blocking"), ...kept.filter((entry) => entry.severity === "note")];

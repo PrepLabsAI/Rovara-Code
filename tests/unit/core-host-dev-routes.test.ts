@@ -523,7 +523,8 @@ describe("making a script token and acting on a decision card need no step-up", 
     const acted = await routes.route(post(`/v1/app/decisions/approve_plan/${randomUUID()}/reject`, { requestId: randomUUID(), reason: "not_now" }), caller);
     // The card is simply not waiting for them (the sources list is empty): nothing in front of the cards refused the act.
     expect(acted?.statusCode).toBe(404);
-    expect(list).toHaveBeenCalledTimes(1);
+    // The press reads its own card first, then (finding nothing) the whole list, as it always did.
+    expect(list).toHaveBeenCalledTimes(2);
     const seen = list.mock.calls[0]![0] as { principal: { authTime?: string; methods?: string[] }; stepUp?: unknown };
     expect(seen.principal.authTime).toBeUndefined();
     expect(seen.principal.methods).toBeUndefined();

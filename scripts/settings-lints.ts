@@ -27,8 +27,8 @@ export type LintName = keyof LintScan;
 export const BASELINE_PATH = "scripts/settings-lints-baseline.json";
 export const LINT_NAMES: readonly LintName[] = ["cfnParameter", "tryGetContext", "processEnv", "modelIdLiteral"];
 
-/** The files that ARE model data: exempt from the model id lint (the stop-gap seed (the gateway's, and Code's copy of the same rows), and the generated end-to-end model list). */
-export const MODEL_DATA_FILES: readonly string[] = ["packages/model-gateway/src/model-rating-seed.ts", "packages/contracts/src/stop-gap-ratings.ts", "packages/contracts/src/e2e-agent-models.generated.ts"];
+/** The files that ARE model data: exempt from the model id lint (the stop-gap seed (the gateway's, and Code's copy of the same rows), the generated end-to-end model list, and the maker reference list the setup's proposal prices). */
+export const MODEL_DATA_FILES: readonly string[] = ["packages/model-gateway/src/model-rating-seed.ts", "packages/contracts/src/stop-gap-ratings.ts", "packages/contracts/src/e2e-agent-models.generated.ts", "packages/broker/src/core-host/maker-reference-data.ts"];
 /** A model id as a string literal: Claude, GPT, Bedrock's Claude ids, Gemini, GLM and Kimi names. */
 export const MODEL_ID_LITERAL = /["'`](?:claude-(?:opus|sonnet|haiku|fable)[A-Za-z0-9._:-]*|gpt-\d[A-Za-z0-9._:-]*|(?:us|eu|apac|global)\.anthropic\.[A-Za-z0-9._:-]+|anthropic\.claude[A-Za-z0-9._:-]*|gemini-\d[A-Za-z0-9._-]*|glm-\d[A-Za-z0-9._-]*|kimi-[A-Za-z0-9._-]+)["'`]/gu;
 const inModelLogic = (file: string): boolean => /^packages\/[^/]+\/src\//u.test(file) && !MODEL_DATA_FILES.includes(file);

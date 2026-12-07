@@ -189,8 +189,15 @@ export const DecisionCardIdSchema = z.string().regex(DECISION_CARD_ID_PATTERN);
 
 /** The members only a coding plan's card carries, with what each says, for the card's own check. */
 const PLAN_ONLY_MEMBERS = [["runLimit", "a run limit"], ["planFeature", "a feature line"], ["needsAdmin", "who may approve it"], ["planPoints", "plan-check points"]] as const;
+/** A spend card only: the Keep going figures. */
+const KEEP_GOING_ONLY = "only a spend card carries the keep-going figures";
 const planOnlyMembers = (card: { kind: string } & Partial<Record<(typeof PLAN_ONLY_MEMBERS)[number][0], unknown>>): Array<{ member: string; what: string }> =>
   card.kind === "approve_plan" ? [] : PLAN_ONLY_MEMBERS.filter(([member]) => card[member] !== undefined).map(([member, what]) => ({ member, what }));
+/** The members a card carries that its kind does not own: the plan's own on another kind, and the keep-going figures anywhere but a spend card. */
+const misplacedMembers = (card: { kind: string; keepGoing?: unknown } & Partial<Record<(typeof PLAN_ONLY_MEMBERS)[number][0], unknown>>): Array<{ member: string; message: string }> => [
+  ...planOnlyMembers(card).map(({ member, what }) => ({ member, message: `only a coding plan's card carries ${what}` })),
+  ...(card.keepGoing !== undefined && card.kind !== "approve_spend" ? [{ member: "keepGoing", message: KEEP_GOING_ONLY }] : []),
+];
 
 export const DecisionCardSchema = z
   .object({
@@ -226,6 +233,11 @@ export const DecisionCardSchema = z
     planFeature: PlanFeatureSchema.optional(),
     /** A coding plan's card only: the plan's up-to figure is above the amount a company owner or admin alone may approve, and `viewerMay` is whether the person the card is drawn for is one. A card with `viewerMay: false` carries no Approve. Absent: any approver may approve. */
     needsAdmin: z.object({ viewerMay: z.boolean() }).strict().optional(),
+    /**
+     * A Keep going card only (the task reached its limit): the figures the card is drawn from, so no client reads them out of its words. `limitUsd` is the task's limit now, `moreUsd` what Approve adds, `answerer` who answers
+     * (the task's owner: D4, nobody goes past the company's per-task maximum), `companyMaxUsd` that maximum, `noRoom` is true when it leaves nothing to add (only Close is offered), and `unreadable` is true when the task's limit or that maximum could not be read just now (nothing can be added until it can; only Close is offered, and opening the task checks again). Only on a pending card for a person who may see money.
+     */
+    keepGoing: z.object({ limitUsd: z.number().min(0).max(1_000_000).optional(), moreUsd: z.number().min(0).max(1_000_000), answerer: z.literal("task_owner"), companyMaxUsd: z.number().min(0).max(1_000_000).optional(), noRoom: z.literal(true).optional(), unreadable: z.literal(true).optional() }).strict().optional(),
     /** A coding plan's card only: the points the plan check left open, blocking ones first (`PlanCheckPointSchema`). Absent when it left none. */
     planPoints: z.array(PlanCheckPointSchema).min(1).max(PLAN_CARD_POINTS_MAX).optional(),
     rejectReasons: z.array(DecisionRejectReasonSchema).max(6),
@@ -250,7 +262,7 @@ export const DecisionCardSchema = z
     if (card.risk === "high" && card.answeredByRule !== undefined) problem(["answeredByRule"], "a high-risk card is never answered by a rule");
     if ((card.status === "answered_by_rule") !== (card.answeredByRule !== undefined)) problem(["answeredByRule"], "answeredByRule is there exactly when a rule answered the card");
     if (card.status !== "pending" && card.actions.length > 0) problem(["actions"], "an answered card has no actions");
-    planOnlyMembers(card).forEach(({ member, what }) => problem([member], `only a coding plan's card carries ${what}`));
+    misplacedMembers(card).forEach(({ member, message }) => problem([member], message));
     if (card.actions.some((action) => action.kind === "reject") && card.rejectReasons.length === 0) problem(["rejectReasons"], "a card that can be rejected lists its reject reasons");
     if (new Set(card.rejectReasons).size !== card.rejectReasons.length) problem(["rejectReasons"], "reject reasons are unique");
   });

@@ -1901,7 +1901,7 @@ describe("Quick or Full buttons (gap 3)", () => {
     expect(h.ephemeral).toEqual(["I couldn't take that choice. Press the button again, or reply `answer`."]);
     expect(counts).toEqual([1, -1]);
     expect(sent).toEqual([]);
-    expect(await store.pending(thread)).toEqual({ choiceId, userId: requester, suggested: true });
+    expect(await store.pending(thread)).toEqual({ choiceId, userId: requester, suggested: true, suggestion: "unclear" });
     expect((await h.handler(press("agentx_workflow_path_answer"))).statusCode).toBe(200);
     expect(counts).toEqual([1, -1, 1]);
     expect(sent).toHaveLength(1);

@@ -2,7 +2,7 @@ import { ModelBudgetExhaustedError, type ModelProxyOptions } from "@agentx/model
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedReasonsOf, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
+import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -61,6 +61,7 @@ import { createKnowledgePropose } from "./knowledge-propose-tool.js";
 import { rovaraSkillFiles } from "./knowledge/skills.js";
 import { WIKI_READ_REPORT_FIELD, prepareWikiForStep } from "./wiki-agent.js";
 import { placeEvalFiles } from "./eval-files.js";
+import { claimInstallFiles, installLeftOutPrompt, setupFilesKeptOf } from "./install-baseline-record.js";
 import { discardCheckReports, hideCheckReports, holdTrackedReports, restoreTrackedReports, trackedReportRestoredLine } from "./verification/check-report-paths.js";
 import { runAgentStep, type AgentStepResult, type RunAgentStepInput } from "./agent-run/run-agent-step.js";
 import {
@@ -165,6 +166,8 @@ export interface TaskInvocationResult {
   mutationCheck?: MutationCheckReport;
   /** Plan-checked test changes: the coder's stated reasons for existing test changes (see `statedReasonsOf`); present only when it gave some. */
   testChangeReasons?: StatedTestChangeReason[];
+  /** 2.5: the checks Rovara wrote for the plan that the coder says are themselves wrong (`Disputed check: <id> :: <why>` lines, see `statedDisputesOf`); present only when it gave some. The broker reads them again. */
+  disputedChecks?: StatedCheckDispute[];
   workflowReviews?: WorkflowReviewReport[];
   /** SR-1: the second reviewer's outcome, beside `workflowReviews` and never inside it. Present exactly when the invocation asked for a second reviewer. */
   workflowSecondReview?: SecondReviewResult;
@@ -1047,7 +1050,10 @@ async function runTask(
     const knowledgeBlock = knowledgeStep === undefined ? "" : knowledgeStep.arm(learned.context);
     if (knowledgeStep !== undefined) await emit("progress", { [KNOWLEDGE_USE_REPORT_FIELD]: knowledgeStep.useReport() }).catch(() => undefined);
     const memorySection = [knowledgeBlock === "" ? learned.section : knowledgeBlock, wiki?.block ?? ""].filter((part) => part !== "").join("\n\n");
+    // The files the install and setup steps left in the repositories, and that are not part of the change: the agent is told which, and how to say one is (install-baseline-record.ts).
+    const leftOutNote = await installLeftOutPrompt(canonicalRoot, payloadMode ?? "");
     const taskPrompt = withLearnedBlock(ownerRedirectPrompt(invocation.payload.prompt, invocation.payload.ownerRedirect, payloadMode === "IMPLEMENT" ? "IMPLEMENT" : undefined, dependencies.cancellationController, invocation.operationId), memorySection)
+      + leftOutNote
       + (answerSpec === undefined ? "" : `\n\n${answerToolInstruction(answerSpec.name)}`)
       + absentAnswerToolNote({ hasAnswerTool: answerSpec !== undefined, planning, reopened: registered !== undefined, answerToolName: answerSpec?.name });
     let outcome: TaskUsageOutcome = "FAILED";
@@ -1588,7 +1594,7 @@ async function runTask(
       taskResult = await finishImplement({
         readReportedChecksCandidate: () => reportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks,
         verificationStop, conversationId, registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies,
-        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText),
+        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText), setupFilesKept: setupFilesKeptOf(finalText), disputedChecks: statedDisputesOf(finalText),
       });
       outcome = "SUCCEEDED";
       }
@@ -2345,7 +2351,10 @@ async function finishReview(stage: FinishReviewContext): Promise<TaskInvocationR
 }
 
 /** The coder's stated test-change reasons as a result field: absent when it gave none. */
-const reasonsField = (reasons: readonly StatedTestChangeReason[]): { testChangeReasons?: StatedTestChangeReason[] } => (reasons.length === 0 ? {} : { testChangeReasons: [...reasons] });
+export const reasonsField = (reasons: readonly StatedTestChangeReason[], disputes: readonly StatedCheckDispute[]): { testChangeReasons?: StatedTestChangeReason[]; disputedChecks?: StatedCheckDispute[] } => ({
+  ...(reasons.length === 0 ? {} : { testChangeReasons: [...reasons] }),
+  ...(disputes.length === 0 ? {} : { disputedChecks: [...disputes] }),
+});
 
 /** #1303: what the IMPLEMENT ending reads from the run around it. The checks' candidate can still change while checks run: `readReportedChecksCandidate`, never a copy. */
 interface FinishImplementContext extends FinishContext {
@@ -2364,6 +2373,10 @@ interface FinishImplementContext extends FinishContext {
   mutationResult: (candidate: readonly CandidateRepository[] | undefined) => { mutationCheck?: MutationCheckReport };
   /** Plan-checked test changes: why the coder said each existing test change follows from the request (`Test change reason: <test> :: <why>` lines of its final message). Untrusted; the broker reads them again. */
   testChangeReasons: readonly StatedTestChangeReason[];
+  /** The files setup left that the coder said are part of its task (`Setup file kept:` lines). */
+  setupFilesKept: readonly string[];
+  /** 2.5: the checks the coder disputes (`Disputed check: <id> :: <why>` lines of its final message). Untrusted; the broker reads them again. */
+  disputedChecks: readonly StatedCheckDispute[];
 }
 
 /**
@@ -2374,10 +2387,12 @@ interface FinishImplementContext extends FinishContext {
 async function finishImplement(stage: FinishImplementContext): Promise<TaskInvocationResult> {
   const {
     readReportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks, verificationStop, conversationId,
-    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons,
+    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons, setupFilesKept, disputedChecks,
   } = stage;
   // Only this ending's value: runTask's error path builds its own (UNKNOWN) one.
   let workflowDependenciesResult: WorkflowDependencyResult | undefined;
+  // A file setup left that the coder says is part of its task is part of the change from here on, in every snapshot (install-baseline.ts).
+  await claimInstallFiles(canonicalRoot, setupFilesKept, manifest.repositories.length);
   const { changed: dirty } = await publishWorkspaceDiff(dependencies.rootPath, artifactSink);
   await publishEvidence();
   await publishChecks();
@@ -2468,7 +2483,7 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
     ...(workflowCandidateRepositories === undefined || checksCandidateAtResult === undefined ? {} : { workflowCheckCandidateRepositories: checksCandidateAtResult }),
     // "Test strength": only the report made for exactly the code the final checks ran on.
     ...mutationResult(checksCandidateAtResult),
-    ...reasonsField(testChangeReasons),
+    ...reasonsField(testChangeReasons, disputedChecks),
   });
   const checksCandidateAtReturn = readReportedChecksCandidate();
   return {
@@ -2480,7 +2495,7 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
     ...(workflowDependenciesResult === undefined ? {} : { workflowDependenciesResult }),
     ...(workflowCandidateRepositories === undefined || checksCandidateAtReturn === undefined ? {} : { workflowCheckCandidateRepositories: checksCandidateAtReturn }),
     ...mutationResult(checksCandidateAtReturn),
-    ...reasonsField(testChangeReasons),
+    ...reasonsField(testChangeReasons, disputedChecks),
   };
 }
 
@@ -2768,7 +2783,7 @@ function candidateInputs(
       ?? (/^[a-f0-9]{40}$/.test(repository.resolvedCommit ?? "") ? repository.resolvedCommit : undefined);
     const directory = resolve(root, repository.path);
     return {
-      repositoryId: repository.name, directory,
+      repositoryId: repository.name, directory, installBaselineRoot: root,
       ...(baseCommitSha === undefined ? {} : { baseCommitSha }),
       ...(helpers?.sweep === undefined ? {} : { sweep: () => helpers.sweep!(directory) }),
       ...(helpers?.repair === undefined ? {} : { repair: helpers.repair(directory) }),

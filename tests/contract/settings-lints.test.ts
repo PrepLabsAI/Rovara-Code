@@ -90,8 +90,8 @@ describe("the model id lint: no model named in logic (model system, slice 1)", (
     expect(countMatches("const x = \"claude-code\"; const y = \"gpt\"; const z = \"a-claude-opus-5\"; // claude-opus-5 in prose", MODEL_ID_LITERAL)).toBe(0);
   });
 
-  it("exempts exactly the data files: the stop-gap seed and the generated end-to-end list, which hold literals today", () => {
-    expect(MODEL_DATA_FILES).toEqual(["packages/model-gateway/src/model-rating-seed.ts", "packages/contracts/src/stop-gap-ratings.ts", "packages/contracts/src/e2e-agent-models.generated.ts"]);
+  it("exempts exactly the data files: the stop-gap seed, the generated end-to-end list and the maker reference list, which hold literals today", () => {
+    expect(MODEL_DATA_FILES).toEqual(["packages/model-gateway/src/model-rating-seed.ts", "packages/contracts/src/stop-gap-ratings.ts", "packages/contracts/src/e2e-agent-models.generated.ts", "packages/broker/src/core-host/maker-reference-data.ts"]);
     for (const file of MODEL_DATA_FILES) expect(Object.keys(scan.modelIdLiteral), file).not.toContain(file);
     expect(Object.keys(scan.modelIdLiteral).some((file) => /\.test\.ts$|^tests\//u.test(file))).toBe(false);
   });

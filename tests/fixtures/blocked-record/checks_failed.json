@@ -1,0 +1,20 @@
+{
+  "kind": "checks_failed",
+  "reason": "The check \"Unit tests\" failed. Only a person can fix this; new code or a retry would not.",
+  "next": "Retry this step, or change the plan.",
+  "actions": [
+    "step.retry",
+    "plan.change"
+  ],
+  "primary": "step.retry",
+  "failedCheck": {
+    "name": "Unit tests",
+    "output": "line one\nFAIL src/a.test.ts\n1 failed"
+  },
+  "detail": [
+    {
+      "label": "Unit tests",
+      "output": "line one\nFAIL src/a.test.ts\n1 failed"
+    }
+  ]
+}

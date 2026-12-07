@@ -20,11 +20,12 @@ export const answerRateKey = (orgId: OrgId, personId: string, windowStart: numbe
 
 /** The partition of the company's per-person start box suggestion counters (L4-HC): `ORG#<company>#START_SUGGEST_RATE`, one row per project, person and hour. Ids only, never words. */
 export const startSuggestRatePartition = (orgId: OrgId): string => orgScoped(OrgIdSchema.parse(orgId), "START_SUGGEST_RATE");
-/** The sort-key prefix of one person's counters on one project (every hour of it): the company is the partition, the project and the person are both in the key. */
-export const startSuggestRatePrefix = (project: string, personId: string): string => `PROJECT#${z.string().regex(AGENTX_NAME_PATTERN).parse(project)}#PERSON#${PersonPart.parse(personId)}#`;
+/** The sort-key prefix of one person's counters on one project (every hour of it): the company is the partition, the project and the person are both in the key. A typing hint's counters (`kind: "hint"`) sit under `HINT#` after the project: no person id (letters, digits, `_`, `.`, `-`) can make a hint row look like a row of the press of Start, or the other way round. */
+export const startSuggestRatePrefix = (project: string, personId: string, kind: "suggest" | "hint" = "suggest"): string =>
+  `PROJECT#${z.string().regex(AGENTX_NAME_PATTERN).parse(project)}#${kind === "hint" ? "HINT#" : ""}PERSON#${PersonPart.parse(personId)}#`;
 /** One person's counter on one project for one hour (`windowStart` in milliseconds, a whole hour). */
-export const startSuggestRateKey = (orgId: OrgId, project: string, personId: string, windowStart: number): WikiKey => ({
-  pk: startSuggestRatePartition(orgId), sk: `${startSuggestRatePrefix(project, personId)}${String(z.number().int().min(0).parse(windowStart))}`,
+export const startSuggestRateKey = (orgId: OrgId, project: string, personId: string, windowStart: number, kind: "suggest" | "hint" = "suggest"): WikiKey => ({
+  pk: startSuggestRatePartition(orgId), sk: `${startSuggestRatePrefix(project, personId, kind)}${String(z.number().int().min(0).parse(windowStart))}`,
 });
 
 /** The sort-key family of thread memory inside a project's wiki partition. */

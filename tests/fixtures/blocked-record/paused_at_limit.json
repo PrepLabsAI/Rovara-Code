@@ -1,0 +1,13 @@
+{
+  "kind": "paused_at_limit",
+  "reason": "Paused at its limit (about $9.98 spent of $10.00). The task has not failed: nothing was lost.",
+  "next": "Choose Keep going to add more and continue, or close the task.",
+  "actions": [
+    "keep_going"
+  ],
+  "primary": "keep_going",
+  "keepGoing": {
+    "answerer": "task_owner",
+    "cardId": "approve_spend:<task id>"
+  }
+}

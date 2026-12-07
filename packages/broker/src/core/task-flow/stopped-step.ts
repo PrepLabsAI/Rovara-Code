@@ -5,7 +5,6 @@ import { readTask } from "./reads.js";
 import type { OperationRecord } from "./records.js";
 import { blockTaskWorkflow, commitWorkflow, readWorkspace } from "./stage-machine.js";
 import { keepGoingStopOf } from "./keep-going.js";
-import { noteKeepGoingForAdmins } from "./keep-going-admin.js";
 import { iso } from "./support.js";
 import { progressAfterStoppedRun } from "../work-breakdown/results.js";
 
@@ -23,7 +22,7 @@ export async function blockStoppedStep(deps: TaskFlowDeps, taskId: string, opera
   const workflow = after?.workflow;
   if (after === undefined || workflow === undefined || (workflow.state !== "RUNNING" && workflow.state !== "READY")) return reason;
   // A task that hit its limit waits on the "Keep going?" card, whose words say so (no Spending limits there).
-  const keepGoing = await keepGoingStopOf(deps, after, stop);
+  const keepGoing = keepGoingStopOf(stop);
   if (keepGoing !== undefined) { reason = stopWords(keepGoing); stop = keepGoing; }
   // An ordered run (spec 059) that was stopped marks the item it was on as unknown in the same write that blocks the task, so Retry resumes only from what was acknowledged as done.
   const now = iso(deps);
@@ -35,7 +34,5 @@ export async function blockStoppedStep(deps: TaskFlowDeps, taskId: string, opera
       if (!(error instanceof WorkflowTransitionError)) throw error;
     }
   } else await blockTaskWorkflow(deps, taskId, workflow.revision, reason, stop);
-  // An amount past twice the ceiling is an admin's to give: the card is pointed to for the company's admins too.
-  await noteKeepGoingForAdmins(deps, after, keepGoing);
   return reason;
 }

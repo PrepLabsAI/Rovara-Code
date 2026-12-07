@@ -61,6 +61,7 @@ export function passesBeforeAsItShouldNot(plan: PlanDocument, tried: ReadonlyArr
 /** The true reason one dropped check was left out: lint refused its command, its dry run could not run it, or it passed on the unchanged code although the plan said it should fail (the first that applies, in that order). */
 function droppedWhy(id: string, findings: readonly PlanQualityFinding[], passesBefore: readonly string[]): DroppedCheckWhy {
   const named = (code: PlanQualityFinding["code"]) => findings.some((finding) => finding.code === code && (finding.checkIds ?? []).includes(id));
+  if (findings.some((finding) => finding.code === "check-command-lint" && finding.lint === "reads-code-text" && (finding.checkIds ?? []).includes(id))) return "reads-code";
   return named("check-command-lint") ? "lint" : named("check-broken-on-base") ? "broken" : passesBefore.includes(id) ? "passes-before" : "broken";
 }
 

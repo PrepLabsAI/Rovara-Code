@@ -8,10 +8,13 @@ import {
   type ChannelAction, type ChannelQueueItem,
 } from "../../packages/contracts/src/index.js";
 import { createChannelIngressHandler } from "../../packages/broker/src/aws/channel-ingress.js";
-import { channelPressTransport, slackPressOfChannelAction } from "../../packages/broker/src/aws/slack-channel-presses.js";
+import { createSlackChannelForwarder } from "../../packages/broker/src/aws/slack-adapter.js";
+import { channelPressTransport, slackCompanyActionSurface, slackPressOfChannelAction } from "../../packages/broker/src/aws/slack-channel-presses.js";
 import { createSlackInteractivityHandler, createSlackPressDispatcher, workflowSlackHandlers, type SlackBlockAction } from "../../packages/broker/src/aws/slack-interactivity.js";
 import type { SlackNoticeChannel } from "../../packages/broker/src/aws/slack-notice-channel.js";
 import { ROUTED_SLACK_PRESSES, channelActionOfPress } from "../../packages/broker/src/aws/slack-press-routing.js";
+import { SLACK_LINK_ACCOUNT_WORDS } from "../../packages/broker/src/aws/slack-person.js";
+import { SLACK_WEB_SIGNIN_NOTICE } from "../../packages/broker/src/aws/slack-action-classes.js";
 import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const nowSeconds = 1_758_657_600;
@@ -122,6 +125,50 @@ describe("the channel API runs the press", () => {
   });
 });
 
+describe("the adapter hands a press to the channel API (the Start button, live beta 2026-12-07)", () => {
+  const builtIn = builtInAdapterRecord({ channel: "slack", callbackUrl: "https://api.example.com/v1/slack/channel-events", secretName: "agentx/test/channel-adapter/slack" });
+  /** The channel API's ingress with the press handler `surface`, and the adapter's forwarder talking to it as it does over HTTP. */
+  function wired(surface: (action: ChannelAction) => Promise<{ statusCode: number; body: string } | undefined>) {
+    const claims = new Set<string>();
+    const ingress = createChannelIngressHandler({
+      getAdapter: async () => builtIn, getSecret: async () => SECRET, getBinding: async (ref) => ({ ...ref, projectName: "web", updatedAt: "2026-11-01T00:00:00.000Z" }),
+      linkedDeveloper: vi.fn(), issueLinkCode: vi.fn(), linkUrl: (code) => code,
+      claim: async (key) => { if (claims.has(key)) return false; claims.add(key); return true; }, release: async (key) => { claims.delete(key); },
+      enqueue: vi.fn(), sendEvent: vi.fn(), actionSurfaces: { slack: surface }, now: () => NOW, log: () => undefined,
+    });
+    const forward = createSlackChannelForwarder({
+      channelApiUrl: "https://api.example.com", secret: async () => SECRET, now: () => NOW,
+      fetch: async (url, init) => {
+        const path = new URL(url instanceof Request ? url.url : url.toString()).pathname;
+        const response = await ingress({ rawPath: path, body: typeof init?.body === "string" ? init.body : "", headers: init?.headers as Record<string, string>, requestContext: { http: { method: "POST" } } });
+        return new Response(response.body, { status: response.statusCode });
+      },
+    });
+    return { forward };
+  }
+  const startPress = () => channelActionOfPress(press({ actionId: WORKFLOW_PATH_QUICK_ACTION, value: "{}" }))!;
+
+  it("takes the channel API's answer to a handled press as taken, so the hand-off is not run again", async () => {
+    const surface = vi.fn(async () => ({ statusCode: 200, body: "{\"status\":\"handled\"}" }));
+    const { forward } = wired(surface);
+    // Before: the forwarder threw "did not take the request: HTTP 200", Lambda ran the hand-off again, and the second run was refused.
+    await expect(forward(startPress())).resolves.toBeUndefined();
+    expect(surface).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives back the plain words of a refusal for the presser, and still does not run the press again", async () => {
+    const surface = vi.fn(async () => ({ statusCode: 200, body: JSON.stringify({ error: "Link your Slack account to Rovara first." }) }));
+    const { forward } = wired(surface);
+    await expect(forward(startPress())).resolves.toBe("Link your Slack account to Rovara first.");
+    expect(surface).toHaveBeenCalledTimes(1);
+  });
+
+  it("still throws when the channel API did not take a press, so it is tried again", async () => {
+    const { forward } = wired(async () => { throw new Error("press handler failed"); });
+    await expect(forward(startPress())).rejects.toThrow(/did not take the request/);
+  });
+});
+
 describe("Slack's interactivity with presses routed", () => {
   function signedPress(actionId: string) {
     const payload = { type: "block_actions", user: { id: requester, team_id: thread.teamId }, team: { id: thread.teamId },
@@ -158,4 +205,98 @@ describe("Slack's interactivity with presses routed", () => {
     expect(local).not.toHaveBeenCalled();
     expect(replies).toHaveLength(1);
   });
+});
+
+describe("#1944 review probe: the forwarder's reading of a press answer", () => {
+  const startPress = () => channelActionOfPress(press({ actionId: WORKFLOW_PATH_QUICK_ACTION, value: "{}" }))!;
+  const message = {
+    version: 2 as const, channel: "slack", eventId: "Ev0PROBE0001", text: "start", receivedAt: new Date(NOW).toISOString(),
+    conversation: { channel: "slack", tenant: thread.teamId, space: thread.channelId, thread: thread.threadTs },
+    actor: { channel: "slack", tenant: thread.teamId, userId: requester },
+  };
+  const answering = (status: number, body: unknown) => createSlackChannelForwarder({
+    channelApiUrl: "https://api.example.com", secret: async () => SECRET, now: () => NOW,
+    fetch: async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status }),
+  });
+
+  it("a 5xx on a press still throws, so Lambda retries", async () => {
+    for (const status of [500, 502, 503]) {
+      await expect(answering(status, { error: "try_again" })(startPress())).rejects.toThrow(/did not take/);
+      await expect(answering(status, { status: "handled" })(startPress())).rejects.toThrow(/did not take/);
+    }
+  });
+
+  it("a press refusal is never success: an empty or non-string error, or an unknown status, throws", async () => {
+    await expect(answering(200, { error: "" })(startPress())).rejects.toThrow(/did not take/);
+    await expect(answering(200, { error: { text: "x" } })(startPress())).rejects.toThrow(/did not take/);
+    await expect(answering(200, { status: "refused" })(startPress())).rejects.toThrow(/did not take/);
+    await expect(answering(200, "not json")(startPress())).rejects.toThrow(/did not take/);
+    await expect(answering(403, { error: "space_not_bound" })(startPress())).rejects.toThrow(/did not take/);
+  });
+
+  it("a handled or refused answer is read only for a press, never for a message", async () => {
+    await expect(answering(200, { status: "handled" })(message as never)).rejects.toThrow(/did not take/);
+    await expect(answering(200, { error: "Some refusal" })(message as never)).rejects.toThrow(/did not take/);
+    await expect(answering(202, { status: "accepted" })(message as never)).resolves.toBeUndefined();
+  });
+
+  it("a duplicate press is taken with no words for the presser", async () => {
+    await expect(answering(200, { status: "duplicate" })(startPress())).resolves.toBeUndefined();
+  });
+
+  // Item 7 of the review: slackCompanyActionSurface used to turn ANY throw (a DynamoDB throttle while checking the person) into a 200 { error }, which the forwarder takes as final.
+  it("a transient failure in the company press check is retried, not told to the presser as a refusal", async () => {
+    const company = slackCompanyFake({ teams: [thread.teamId], token: () => "xoxb-test" });
+    company.companies.companyOf = async () => { throw Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException" }); };
+    const next = vi.fn(async () => ({ statusCode: 200, body: "{\"status\":\"handled\"}" }));
+    const surface = slackCompanyActionSurface(company, next);
+    const answer = await surface(startPress(), { projectName: "web" });
+    expect(next).not.toHaveBeenCalled();
+    const forward = answering(answer!.statusCode, JSON.parse(answer!.body));
+    await expect(forward(startPress())).rejects.toThrow();
+  });
+  const throttled = () => Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException" });
+  const fresh = (options: Parameters<typeof slackCompanyFake>[0] = { teams: [thread.teamId], token: () => "xoxb-test" }) => slackCompanyFake(options);
+  const handled = () => vi.fn(async () => ({ statusCode: 200, body: "{\"status\":\"handled\"}" }));
+
+  it("a throttled project read, a throttled link read and a failing press are answered 5xx too, and the press never runs on a failed check", async () => {
+    const project = fresh();
+    project.workspaces.getProject = async () => { throw throttled(); };
+    const next = handled();
+    const second = await slackCompanyActionSurface(project, next)(startPress(), { projectName: "web" });
+    expect(second?.statusCode).toBe(503);
+    await expect(answering(second!.statusCode, JSON.parse(second!.body))(startPress())).rejects.toThrow(/did not take/);
+    const link = fresh();
+    link.store.get = async () => { throw throttled(); };
+    expect((await slackCompanyActionSurface(link, next)(startPress(), { projectName: "web" }))?.statusCode).toBe(503);
+    expect(next).not.toHaveBeenCalled();
+    // The press itself failing is not a refusal either.
+    const failing = vi.fn(async () => { throw throttled(); });
+    expect((await slackCompanyActionSurface(fresh(), failing)(startPress(), { projectName: "web" }))?.statusCode).toBe(503);
+  });
+
+  it("real refusals stay a final 200 { error }: an unknown project, another workspace, an outsider and no company wiring", async () => {
+    const next = handled();
+    const refused = { statusCode: 200, body: JSON.stringify({ error: "This Slack workspace is not available." }) };
+    expect(await slackCompanyActionSurface(fresh({ teams: [thread.teamId], projects: ["other"], token: () => "xoxb-test" }), next)(startPress(), { projectName: "web" })).toEqual(refused);
+    expect(await slackCompanyActionSurface(fresh({ teams: [thread.teamId], token: () => "xoxb-test" }), next)(startPress(), {})).toEqual(refused);
+    expect(await slackCompanyActionSurface(fresh({ teams: ["T0OTHERTEAM"], token: () => "xoxb-test" }), next)(startPress(), { projectName: "web" })).toEqual(refused);
+    expect(await slackCompanyActionSurface({}, next)(startPress(), { projectName: "web" })).toEqual(refused);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("an unlinked presser is given the link-account words, a linked one on an admin button the web sign-in words, and a linked member's press runs", async () => {
+    const next = handled();
+    const unlinked = await slackCompanyActionSurface(fresh({ teams: [thread.teamId], members: [], token: () => "xoxb-test" }), next)(startPress(), { projectName: "web" });
+    expect(unlinked?.statusCode).toBe(200);
+    const said = (answer: { body: string } | undefined): unknown => (JSON.parse(answer!.body) as { error?: unknown }).error;
+    expect(said(unlinked)).toBe(SLACK_LINK_ACCOUNT_WORDS);
+    expect(said(unlinked)).not.toMatch(/web sign-in/);
+    const admin = { ...startPress(), actionId: "agentx_admin_change_confirm" };
+    expect(said(await slackCompanyActionSurface(fresh(), next)(admin, { projectName: "web" }))).toBe(SLACK_WEB_SIGNIN_NOTICE);
+    expect(next).not.toHaveBeenCalled();
+    expect((await slackCompanyActionSurface(fresh(), next)(startPress(), { projectName: "web" }))?.statusCode).toBe(200);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
 });

@@ -1,7 +1,7 @@
 // S1: deciding the document a task waits on (a plan, the requirements or a design) as registry effects: approve, request changes, reject. The decision goes through the SAME approval gate as the web's, with the chat's method
 // (`chat-slack`): the live person, the task's owner by the `owner` rule, the project grant, the risk ladder and the stale-revision refusal are the gate's. This file only turns the registry's press into the gate's request, with what
 // the person saw (revision and document digest). Cut 1 offers low and medium risk only: a high risk document is decided on the web until the second cut.
-import { agentXError, type ActionBinding, type ActionValues, type ConfirmLines, type InputField, type TaskActionRisk } from "@agentx/contracts";
+import { agentXError, doubtedCheckSentence, type ActionBinding, type ActionValues, type ConfirmLines, type InputField, type TaskActionRisk } from "@agentx/contracts";
 import { currentDocumentType, waitingDocumentDigest } from "../../decisions/workflow-subject.js";
 import type { TaskRecord } from "../../task-flow/records.js";
 import type { ActionEnv, ActionCaller, Description, PlanFacts, PressContext, Performed } from "../types.js";
@@ -59,6 +59,16 @@ function optionalChecks(task: TaskRecord): InputField | undefined {
     options: policy.optional.map((check) => ({ value: check.id, label: inert(check.label, 100), selected: policy.selectedOptionalIds.includes(check.id) })) };
 }
 
+/** D3: the checks the plan check doubted, as a tick list. A ticked check counts as proof; an unticked one still runs, and is shown as doubted. Absent when the plan check doubted none. */
+export const TRUST_CHECKS_FIELD = "trust_checks";
+function doubtedChecks(task: TaskRecord): InputField | undefined {
+  const policy = task.workflow?.checkPolicy;
+  const doubted = policy?.doubted ?? [];
+  if (policy === undefined || doubted.length === 0 || currentDocumentType(task.workflow!) !== "plan") return undefined;
+  return { kind: "pick-many", id: TRUST_CHECKS_FIELD, label: "Checks the plan check doubted: trust any of these so they count as proof", min: 0, max: doubted.length,
+    options: doubted.map((entry) => ({ value: entry.checkId, label: inert(doubtedCheckSentence(entry, false), 400), selected: false })) };
+}
+
 /** The words of the question a plan that leaves parts out puts to the person (the Slack box and any surface that draws the registry's form). */
 export const LEFT_OUT_TITLE = "Approve this plan?";
 export const LEFT_OUT_HEADING = "This plan leaves out:";
@@ -71,6 +81,8 @@ export async function describeApprove(env: ActionEnv, caller: ActionCaller, task
   const fields: InputField[] = [];
   const checks = optionalChecks(task);
   if (checks !== undefined) fields.push(checks);
+  const trust = doubtedChecks(task);
+  if (trust !== undefined) fields.push(trust);
   if (facts?.reasonRequired === true) fields.push({ kind: "text", id: "reason", label: "A line on why (this design has an open blocker)", required: true, max: 500 });
   // A plan that leaves parts out is a question put to the person: what it leaves out (each ask and why, as the plan wrote it), then one required tick box. The same list and tick the web card shows.
   const leftOut = leavesOut(facts) ? { title: LEFT_OUT_TITLE } : {};
@@ -96,6 +108,14 @@ function requireLeftOutAcceptance(facts: PlanFacts, values: ActionValues): { ack
   return { acknowledgedNotInPlan: true };
 }
 
+/** The doubted checks a person ticked as trusted; anything the plan check did not doubt is refused. */
+function trustedChecksOf(ctx: PressContext): string[] {
+  const doubted = new Set((ctx.task.workflow?.checkPolicy?.doubted ?? []).map((entry) => entry.checkId));
+  const trusted = ctx.values[TRUST_CHECKS_FIELD] === undefined ? [] : listOf(ctx.values, TRUST_CHECKS_FIELD);
+  if (trusted.some((id) => !doubted.has(id))) throw agentXError("TASK_ACTION_NEEDS_INPUT", "trust only a check the plan check doubted", { reason: "needs_input", writes: "none" });
+  return trusted;
+}
+
 export async function performApprove(ctx: PressContext): Promise<Performed> {
   const host = ctx.env.plan!;
   const facts = await host.facts(ctx.caller, ctx.task);
@@ -106,9 +126,10 @@ export async function performApprove(ctx: PressContext): Promise<Performed> {
   const reason = textOf(ctx.values, "reason");
   if (facts.reasonRequired && reason === "") throw agentXError("TASK_ACTION_NEEDS_INPUT", "a line on why is needed", { reason: "needs_input", writes: "none" });
   const checks = ctx.values["checks"] === undefined ? undefined : listOf(ctx.values, "checks");
+  const trusted = trustedChecksOf(ctx);
   const result = await host.decide({
     caller: ctx.caller, task: ctx.task, outcome: "approve", binding: ctx.binding, requestId: ctx.requestId,
-    ...(reason === "" ? {} : { reason }), ...(checks === undefined ? {} : { selectedOptionalCheckIds: checks }), ...(acknowledged === undefined ? {} : { acknowledgedRunLimitUsd: acknowledged }),
+    ...(reason === "" ? {} : { reason }), ...(checks === undefined ? {} : { selectedOptionalCheckIds: checks }), ...(trusted.length === 0 ? {} : { trustedCheckIds: trusted }), ...(acknowledged === undefined ? {} : { acknowledgedRunLimitUsd: acknowledged }),
     ...accepted,
   });
   if (result.status === "refused") throw refusalOf(result.reason);

@@ -51,6 +51,9 @@ const TABLE: Record<string, [string | null, string]> = {
   "us.moonshotai.kimi-k3": [null, "kimi-k3"],
   "us.moonshotai.kimi-k3.1": [null, "kimi-k3-1"],
   "us.amazon.ergo-1.0": [null, "ergo-1-0"],
+  "us.openai.gpt-6.1-terra": [null, "gpt-6-1-terra"],
+  "us.openai.gpt-6.2-sol": [null, "gpt-6-2-sol"],
+  "us.openai.gpt-6-luna": [null, "gpt-6-luna"],
 };
 const offered = [...new Set([...parseRovaraAiModels(ROVARA_AI_US_MODELS, "us-west-2").values(), ...parseRovaraAiModels(ROVARA_AI_US_CONVERSE_MODELS, "us-west-2").values()])];
 /** fetchAWS's own folding of an AWS "model" attribute (price-sources.ts). */
