@@ -221,6 +221,11 @@ export interface RemovalBudget {
   /** `Date.now()` after which nothing more is removed. */
   deadline: number;
 }
+/**
+ * What removing a round's check root (or a leftover one) may spend: sized for a mirror of installed dependencies (the mirror's own cap is 200,000 entries, the candidate tree 50,000 files),
+ * with a depth that holds one descriptor per level. `ms` is how long it may take (a cleanup after a round: a minute); it never stalls the next round.
+ */
+export const cleanupBudget = (ms = 60_000): RemovalBudget => ({ depth: 256, entries: 500_000, deadline: Date.now() + ms });
 /** No entry or time limit, a depth that cannot be a real tree: for a removal of one link or a small folder. */
 export const unboundedRemoval = (): RemovalBudget => ({ depth: 256, entries: Number.POSITIVE_INFINITY, deadline: Number.POSITIVE_INFINITY });
 
