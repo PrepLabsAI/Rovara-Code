@@ -1,8 +1,8 @@
 // Task 21: sorts a plain top-level Slack request into a question, a small change, a large change or unclear, with the
 // action gate's own classifier model, runtime and deadline. It only suggests: nothing that changes code starts from it.
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { createModelRuntimeWithFallback } from "@agentx/model-runtime";
-import { REQUEST_ROUTER_SYSTEM_PROMPT, parseRequestRoute, requestRouterPrompt, type RequestRouteKind, type RequestRouteOutcome } from "@agentx/contracts";
+import { PROVIDER_BUSY_WORDS, createModelRuntimeWithFallback } from "@agentx/model-runtime";
+import { PROVIDER_REFUSED_DETAIL, REQUEST_ROUTER_SYSTEM_PROMPT, parseRequestRoute, requestRouterPrompt, type RequestRouteKind, type RequestRouteOutcome } from "@agentx/contracts";
 import { ClassifierError, ClassifierTimeoutError, completeBeforeDeadline, usableClassifierTimeout } from "./action-classifier.js";
 
 /** The router's sorting and how it went. Anything but a usable answer is `unclear`; never the model's reason. */
@@ -11,6 +11,18 @@ export interface RequestRoute {
   outcome: RequestRouteOutcome;
   /** Set when the company's gateway refused because its AI source cannot serve the call and an admin has something to fix (the card says what). Never the gateway's own words. */
   fix?: "source" | "model" | "role";
+  /**
+   * SLACK-UX-1208: set when the AI provider answered the call with one of its fixed ends: it `refused` the request (the gateway's 502 `provider_error`, header `x-rovara-provider-error: rejected`) or stayed `busy` through every
+   * retry. The card says which, in fixed words. Matched whole against the model runtime's own fixed sentences; never the provider's text.
+   */
+  provider?: "refused" | "busy";
+}
+
+/** The model runtime ends a provider-refused call in `<source label> request failed; <PROVIDER_REFUSED_DETAIL>` and a call whose provider stayed busy in PROVIDER_BUSY_WORDS: matched whole, anything else is neither. */
+const PROVIDER_REFUSED_END = new RegExp(`^[^;\\n]{1,60} request failed; ${PROVIDER_REFUSED_DETAIL}$`, "u");
+export function providerFailureOf(errorMessage: string | undefined): "refused" | "busy" | undefined {
+  if (errorMessage === PROVIDER_BUSY_WORDS) return "busy";
+  return errorMessage !== undefined && PROVIDER_REFUSED_END.test(errorMessage) ? "refused" : undefined;
 }
 
 export type RequestRouter = (message: string, signal?: AbortSignal) => Promise<RequestRoute>;
@@ -42,7 +54,10 @@ export async function createModelRequestRouter(options: {
         systemPrompt: REQUEST_ROUTER_SYSTEM_PROMPT,
         messages: [{ role: "user", content: requestRouterPrompt(message), timestamp: 0 }],
       }, { timeoutMs, signal, maxTokens: 120 });
-      if (answer.stopReason === "error" || answer.stopReason === "aborted") return { kind: "unclear", outcome: "invalid" };
+      if (answer.stopReason === "error" || answer.stopReason === "aborted") {
+        const provider = answer.stopReason === "error" ? providerFailureOf(answer.errorMessage) : undefined;
+        return { kind: "unclear", outcome: "invalid", ...(provider === undefined ? {} : { provider }) };
+      }
       const route = parseRequestRoute(answer.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n"));
       return route === undefined ? { kind: "unclear", outcome: "invalid" } : { kind: route.kind, outcome: "ok" };
     } catch (error) {

@@ -17,19 +17,29 @@ export type RequestRouteKind = (typeof REQUEST_ROUTE_KINDS)[number];
  * What a routed request's card suggests: a path, or none. `unclear`: the classifier read the request and could not tell what it needs (Just answer is suggested, as its words say). `unchecked`: the classifier
  * could not run (INTAKE-WORDING-1207), so the card says so and suggests nothing. Saved with the waiting choice, so the card reads the same when it is rebuilt.
  */
-export const REQUEST_SUGGESTIONS = ["small_change", "large_change", "unclear", "unchecked", "unchecked_source", "unchecked_model", "unchecked_role"] as const;
+export const REQUEST_SUGGESTIONS = ["small_change", "large_change", "unclear", "unchecked", "unchecked_source", "unchecked_model", "unchecked_role", "unchecked_refused", "unchecked_busy"] as const;
 export type RequestSuggestion = (typeof REQUEST_SUGGESTIONS)[number];
 /**
  * The classifier could not run: plain `unchecked` (a fault or a timeout), or because the company's AI cannot serve it and an admin has something to fix: `unchecked_source` (its first "Use AI from" source cannot answer),
- * `unchecked_model` (its own Bedrock lacks the model) or `unchecked_role` (AWS refused its Bedrock role). The card says which, in fixed words; none of these suggests a path.
+ * `unchecked_model` (its own Bedrock lacks the model) or `unchecked_role` (AWS refused its Bedrock role). SLACK-UX-1208: or because the AI provider itself answered: `unchecked_refused` (it refused the request) or `unchecked_busy` (it stayed
+ * busy through every retry). The card says which, in fixed words (never the provider's own text); none of these suggests a path.
  */
-export const isUncheckedSuggestion = (suggestion: RequestSuggestion | undefined): boolean => suggestion === "unchecked" || suggestion === "unchecked_source" || suggestion === "unchecked_model" || suggestion === "unchecked_role";
-const UNCHECKED_REASON: Readonly<Record<"unchecked" | "unchecked_source" | "unchecked_model" | "unchecked_role", string>> = {
+type UncheckedSuggestion = "unchecked" | "unchecked_source" | "unchecked_model" | "unchecked_role" | "unchecked_refused" | "unchecked_busy";
+const isUnchecked = (suggestion: RequestSuggestion | undefined): suggestion is UncheckedSuggestion => suggestion !== undefined && Object.hasOwn(UNCHECKED_REASON, suggestion);
+export const isUncheckedSuggestion = (suggestion: RequestSuggestion | undefined): boolean => isUnchecked(suggestion);
+const UNCHECKED_REASON: Readonly<Record<UncheckedSuggestion, string>> = {
   unchecked: " just now",
+  unchecked_refused: ": the AI provider refused it",
+  unchecked_busy: ": the AI provider was busy",
   unchecked_source: ": your company's first AI source can't answer here. A company admin can pick another under Use AI from in Rovara",
   unchecked_model: ": your company's Bedrock doesn't have the model I use. A company admin can add it to the connection in Rovara",
   unchecked_role: ": AWS refused Rovara's use of your company's Bedrock role. A company admin can test the connection in Rovara settings",
 };
+/**
+ * SLACK-UX-1208: said in the thread the moment a plain request is read, while the check runs; the same message is then edited in place (chat.update) into the card, the answer or the started notice, so the
+ * thread never waits in silence and never holds a second message for one request.
+ */
+export const ROUTE_LOOKING_TEXT = "Looking at this...";
 /** How one classification went: the model answered usably, answered something else, ran out of time, or could not be asked. */
 export type RequestRouteOutcome = "ok" | "invalid" | "timeout" | "unavailable";
 
@@ -208,7 +218,7 @@ const FULL_LINE = "*Full*: I write requirements, then a design, then a coding pl
 export function suggestionCardText(suggestion: RequestSuggestion): string {
   if (suggestion === "small_change") return "This looks like a small, clear change, so I'll do it as a quick change: plan → code → checks → draft PR.\nYou approve the plan before any code changes.";
   if (suggestion === "large_change") return "This looks like a bigger change (a feature, several parts, or decisions to make first), so I suggest Full: requirements → design → coding plan.\nYou approve each one before any code changes.";
-  if (suggestion === "unchecked" || suggestion === "unchecked_source" || suggestion === "unchecked_model" || suggestion === "unchecked_role") return `I couldn't check this request${UNCHECKED_REASON[suggestion]}. Choose how to handle it.\n• *Just answer*: I reply here and change no code.\n• ${QUICK_LINE}\n• ${FULL_LINE}`;
+  if (isUnchecked(suggestion)) return `I couldn't check this request${UNCHECKED_REASON[suggestion]}. Choose how to handle it.\n• *Just answer*: I reply here and change no code.\n• ${QUICK_LINE}\n• ${FULL_LINE}`;
   return `How should I handle this? I couldn't tell whether you want an answer or a code change. I suggest *Just answer*: it changes no code, and you can ask for a change after.\n• *Just answer*: I reply here and change no code.\n• ${QUICK_LINE}\n• ${FULL_LINE}`;
 }
 

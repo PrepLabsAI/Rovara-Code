@@ -11,6 +11,7 @@ import { ModelDisplayNameSchema } from "./model-display-name.js";
 import { OfferedLifecycleSchema, OfferedRatingsSchema, OfferedStatusSchema } from "./model-ratings.js";
 import { ModelSelectionStateSchema } from "./app-model-selection.js";
 import { OrgIdSchema } from "./company-scope.js";
+import { GATEWAY_AGENT_SOURCES } from "./model-gateway-token.js";
 import type { ModelIdentifier } from "./models-node.js";
 
 /** A gateway model name: legacy Claude/Bedrock names or an exact OpenRouter vendor/model ID. No URL, spaces or separators. */
@@ -29,6 +30,12 @@ export const OFFERED_AGENT_MODELS_BODY_MAX_BYTES = 512 * 3_072 + 64 * 512 + 4_09
  */
 export const OFFERED_FACTS_HEADER = "x-rovara-offered-facts";
 export const OFFERED_FACTS_HEADER_VALUE = "1";
+/**
+ * The request header a reader sends to ask the gateway to say, beside the flat list, which source offers which model (`sources`, below). OPT-IN for the same reason as the facts: the list is `.strict()`, so a broker older than
+ * `sources` refuses an answer that carries it. A gateway sends the groups only to a reader that asks and answers every other reader exactly as before.
+ */
+export const OFFERED_GROUPS_HEADER = "x-rovara-offered-groups";
+export const OFFERED_GROUPS_HEADER_VALUE = "1";
 /** The body limit of a reader that does not ask for the facts (every reader before slice 1): the gateway keeps an answer without facts under it. */
 export const OFFERED_AGENT_MODELS_BODY_MAX_BYTES_WITHOUT_FACTS = 512 * 2_048 + 64 * 512 + 4_096;
 /** The most hosted reviewer models one list may name (a review reserves its whole ceiling up front, so this stays the short curated cap). */
@@ -76,10 +83,27 @@ export const OfferedAgentModelSchema = z.object({
 });
 export type OfferedAgentModel = z.infer<typeof OfferedAgentModelSchema>;
 
+/** The plain label of each source's group, as a word the apps look up (never prose from the gateway): "Your Bedrock", "Rovara's AI", "Your OpenAI key", "Your OpenRouter key", "Your endpoint", "Your Anthropic key". */
+export const OFFERED_SOURCE_LABEL_KEYS = { rovara: "rovara_ai", anthropic_key: "own_anthropic_key", bedrock_byo: "own_bedrock", openai_key: "own_openai_key", openrouter_key: "own_openrouter_key", custom_endpoint: "own_endpoint" } as const;
+/**
+ * One source's models of the company's list, as the gateway's answer groups them (`sources`): the source that would run and pay for each model. The groups are in the company's saved source order and a model is in the FIRST
+ * source that offers it (the one the agent route admits a call on); a later source that also offers it does not repeat it. Only names of the flat list.
+ */
+export const OfferedSourceGroupSchema = z.object({
+  source: z.enum(GATEWAY_AGENT_SOURCES),
+  labelKey: z.enum(["rovara_ai", "own_anthropic_key", "own_bedrock", "own_openai_key", "own_openrouter_key", "own_endpoint"]),
+  models: z.array(z.string().regex(AGENT_MODEL_NAME)).min(1).max(OFFERED_AGENT_MODELS_MAX),
+}).strict().superRefine((group, context) => {
+  if (OFFERED_SOURCE_LABEL_KEYS[group.source] !== group.labelKey) context.addIssue({ code: "custom", path: ["labelKey"], message: "the label is the source's own" });
+});
+export type OfferedSourceGroup = z.infer<typeof OfferedSourceGroupSchema>;
+
 /** What the gateway offers one company's agents. Never empty (a gateway that offers none answers a refusal instead), and a model is listed once. */
 export const OfferedAgentModelsSchema = z.object({
   version: z.literal(1),
   models: z.array(OfferedAgentModelSchema).min(1).max(OFFERED_AGENT_MODELS_MAX),
+  /** Which source offers which model, in the company's saved source order (one group per usable source that offers any). Absent: a gateway older than this, or a reader that did not ask (OFFERED_GROUPS_HEADER); the flat `models` list is then all there is. */
+  sources: z.array(OfferedSourceGroupSchema).min(1).max(GATEWAY_AGENT_SOURCES.length).optional(),
   /** Models of the sources this company can use that their provider shut down lately, newest first, so a company still set to one is told what happened and what to switch to. Absent: none. */
   retired: z.array(RetiredAgentModelSchema).max(32).optional(),
   /** Gateway attestation from this company's connected providers and existing company budget. Absent: no hosted reviewer authority. */
@@ -90,6 +114,14 @@ export const OfferedAgentModelsSchema = z.object({
   }).strict().optional(),
 }).strict().superRefine((list, context) => {
   if (new Set(list.models.map((entry) => entry.model)).size !== list.models.length) context.addIssue({ code: "custom", path: ["models"], message: "a model is listed once" });
+  if (list.sources !== undefined) {
+    const listed = new Set(list.models.map((entry) => entry.model)), placed = new Set<string>();
+    if (new Set(list.sources.map((group) => group.source)).size !== list.sources.length) context.addIssue({ code: "custom", path: ["sources"], message: "a source is grouped once" });
+    for (const name of list.sources.flatMap((group) => group.models)) {
+      if (!listed.has(name) || placed.has(name)) context.addIssue({ code: "custom", path: ["sources"], message: "a grouped model is a listed model, in one group only" });
+      placed.add(name);
+    }
+  }
   if (list.reviewerAccess !== undefined && (new Set(list.reviewerAccess.models.map((entry) => entry.model)).size !== list.reviewerAccess.models.length || list.reviewerAccess.models.some((entry) => !list.models.some((offered) => offered.model === entry.model)))) context.addIssue({ code: "custom", path: ["reviewerAccess"], message: "connected models must be distinct offered models" });
 });
 export type OfferedAgentModels = z.infer<typeof OfferedAgentModelsSchema>;

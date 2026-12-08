@@ -357,6 +357,30 @@ describe("the gate's classifier and the message router use the same company runt
     expect(JSON.stringify(result)).not.toContain("sk-ant");
   });
 
+  // SLACK-UX-1208: the provider's own refusal or busy answer, passed on by the gateway as a 502 `provider_error` with its one fixed header, is named on the card; any other fault is not.
+  const providerAnswer = (status: number, header: "rejected" | "transient" | undefined, message: string) => () => Response.json({ error: { type: "provider_error", message } }, { status, headers: { ...(header === undefined ? {} : { "x-rovara-provider-error": header }) } });
+  it.each([
+    ["refused", providerAnswer(502, "rejected", "The AI provider refused this request.")],
+    ["busy", providerAnswer(502, "transient", "provider unavailable")],
+    ["busy", providerAnswer(503, "transient", "provider unavailable")],
+  ] as const)("a company gateway answer the AI provider ended as %s routes `unavailable` with the provider named, never the gateway's words", async (provider, answer) => {
+    const w = world({ gateway: answer });
+    const result = await routerOf(w, TEAM_A)("fix the bug");
+    expect(result).toEqual({ kind: "unclear", outcome: "unavailable", provider });
+    expect(JSON.stringify(result)).not.toContain("unavailable\"}");
+  });
+
+  it("any other gateway fault routes plain `unavailable`, naming no provider", async () => {
+    for (const answer of [providerAnswer(502, undefined, "provider unavailable"), providerAnswer(500, undefined, "boom"), () => new Response("{}", { status: 401 })]) {
+      expect(await routerOf(world({ gateway: answer }), TEAM_A)("fix the bug")).toEqual({ kind: "unclear", outcome: "unavailable" });
+    }
+  });
+
+  it("a company admin's fix is named before the provider", async () => {
+    const w = world({ gateway: () => paused(403, "byo_refused") });
+    expect(await routerOf(w, TEAM_A)("fix the bug")).toEqual({ kind: "unclear", outcome: "unavailable", fix: "role" });
+  });
+
   it("a thread that cannot be served routes `unavailable` with zero gateway calls, and never uses the install's router", async () => {
     install.mockClear();
     const w = world();
