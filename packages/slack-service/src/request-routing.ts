@@ -7,6 +7,7 @@ import { DeleteCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb"
 import {
   ANSWER_WORDS,
   quickAutoStartedMessage,
+  ROUTE_LOOKING_TEXT,
   routedChoiceId,
   slackThreadSubject,
   smallTalkOf,
@@ -33,13 +34,27 @@ export interface ChoiceOffer {
   instructions: string;
   choiceId: string;
   suggestion: RequestSuggestion;
+  /** SLACK-UX-1208: the "Looking at this..." message already in the thread. The card is edited into it (one message per request); absent: the card is posted new. */
+  lookingTs?: string;
+}
+
+/**
+ * SLACK-UX-1208: the one message the thread shows while a request is checked. `post` puts "Looking at this..." in the thread (answers its timestamp); `update` edits it in place (chat.update) into the card, the
+ * answer or the notice; `remove` takes it away when nothing is said in its place. Only where Slack's own messages can be edited (the Slack queue): the adapter's path posts no such line.
+ */
+export interface RoutingMessageEditor {
+  post(thread: SlackThread, text: string): Promise<string | undefined>;
+  update(thread: SlackThread, ts: string, text: string, blocks?: Array<Record<string, unknown>>): Promise<void>;
+  remove(thread: SlackThread, ts: string): Promise<void>;
 }
 
 export interface RequestRoutingDependencies {
   /** The classifier model's router. Absent (the classifier is not available here): every request gets the three-choice card. */
   route?: RequestRouter;
-  /** Saves the request for its requester's choice and posts its card. */
-  offer(input: ChoiceOffer): Promise<void>;
+  /** Saves the request for its requester's choice and posts its card. Answers `usedLooking: true` when it edited the `lookingTs` message into the card; otherwise that message is still there and is removed. */
+  offer(input: ChoiceOffer): Promise<void | { usedLooking: boolean }>;
+  /** SLACK-UX-1208: the editable "Looking at this..." message, posted at once while the classifier runs. Absent (the adapter cannot edit a message): nothing is said until the card or answer. */
+  editor?: RoutingMessageEditor;
   /** Posts in the thread: the small-talk reply, the auto-started notice (with its Stop button), or the card-failed notice. */
   notify(thread: SlackThread, text: string, blocks?: Array<Record<string, unknown>>): Promise<void>;
   /**
@@ -60,7 +75,7 @@ export interface RequestRoutingDependencies {
    * and nothing else is done for this request. `declined`: nothing was said, and the request goes the way it always did (the chat agent for a question, the card for an unclear message). Absent: every
    * request goes the way it always did. Never throws.
    */
-  justAnswer?(message: SlackRequestMessage, options?: { final?: boolean }): Promise<"handled" | "declined">;
+  justAnswer?(message: SlackRequestMessage, options?: { final?: boolean; looking?: string }): Promise<"handled" | "declined">;
   /** Tells the thread's queued-request count that this request is done (the chat agent's path does so itself). */
   finish(subject: string): Promise<void>;
   log: ServiceLog;
@@ -89,30 +104,86 @@ async function routeOnce(message: SlackRequestMessage, deps: RequestRoutingDepen
     await finishQuietly(message, deps);
     return;
   }
+  // SLACK-UX-1208: the thread hears "Looking at this..." at once, while the classifier runs (it takes seconds): both start together, so the ack adds no wait.
+  const acknowledging = acknowledge(message, deps);
   const route = await classify(message.text, deps);
+  const looking: Looking = { ts: await acknowledging };
+  try {
+    await routeClassified(message, route, looking, startedAt, deps);
+  } finally {
+    // Whatever was not edited into something is taken away: nothing is left saying "Looking at this..." for a request already dealt with.
+    await dropLooking(message, looking, deps);
+  }
+}
+
+/** The "Looking at this..." message; `ts` is undefined when none is there (no editor, the post failed, or it was used). */
+interface Looking { ts: string | undefined }
+
+/** Posts "Looking at this..." and answers its timestamp, or undefined. Never throws. */
+async function acknowledge(message: SlackRequestMessage, deps: RequestRoutingDependencies): Promise<string | undefined> {
+  if (deps.editor === undefined) return undefined;
+  try {
+    return await deps.editor.post(message.thread, ROUTE_LOOKING_TEXT);
+  } catch (error) {
+    deps.log("route.looking_failed", { eventId: message.eventId, errorName: errorName(error) });
+    return undefined;
+  }
+}
+
+/** Removes the "Looking at this..." message if it is still there. Never throws. */
+async function dropLooking(message: SlackRequestMessage, looking: Looking, deps: RequestRoutingDependencies): Promise<void> {
+  const ts = looking.ts;
+  looking.ts = undefined;
+  if (ts === undefined || deps.editor === undefined) return;
+  await deps.editor.remove(message.thread, ts)
+    .catch((error: unknown) => deps.log("route.looking_not_removed", { eventId: message.eventId, errorName: errorName(error) }));
+}
+
+/** Says `text` in the thread: edits the "Looking at this..." message into it where there is one (one new message only if the edit fails), else posts it. Never throws. */
+async function say(message: SlackRequestMessage, looking: Looking, deps: RequestRoutingDependencies, failedEvent: string, text: string, blocks?: Array<Record<string, unknown>>): Promise<void> {
+  const ts = looking.ts;
+  if (ts !== undefined && deps.editor !== undefined) {
+    try {
+      await deps.editor.update(message.thread, ts, text, blocks);
+      looking.ts = undefined;
+      return;
+    } catch (error) {
+      deps.log("route.looking_update_failed", { eventId: message.eventId, errorName: errorName(error) });
+    }
+  }
+  await deps.notify(message.thread, text, blocks)
+    .catch((error: unknown) => deps.log(failedEvent, { eventId: message.eventId, errorName: errorName(error) }));
+}
+
+async function routeClassified(message: SlackRequestMessage, route: RequestRoute, looking: Looking, startedAt: number, deps: RequestRoutingDependencies): Promise<void> {
+  const now = deps.now ?? Date.now;
   const choiceId = routedChoiceId(message.eventId);
   deps.log("route.classified", { eventId: message.eventId, choiceId, kind: route.kind, outcome: route.outcome, latencyMs: Math.max(0, now() - startedAt) });
   // A question is always done by answeredFirst.
-  if (await answeredFirst(message, route, choiceId, deps) || route.kind === "question") return;
-  if (await autoStarted(message, route, choiceId, deps)) return;
+  if (await answeredFirst(message, route, choiceId, looking, deps) || route.kind === "question") return;
+  if (await autoStarted(message, route, choiceId, looking, deps)) return;
   try {
-    await deps.offer({ thread: message.thread, userId: message.userId, instructions: message.text, choiceId, suggestion: suggestionOf(route) });
+    const offered = await deps.offer({ thread: message.thread, userId: message.userId, instructions: message.text, choiceId, suggestion: suggestionOf(route),
+      ...(looking.ts === undefined ? {} : { lookingTs: looking.ts }) });
+    if (offered !== undefined && offered.usedLooking) looking.ts = undefined;
   } catch (error) {
     // Never retried: a redelivery would only come after the queue's 15-minute visibility timeout. The requester is told
     // at once, and the request counts as done, as the chat agent's path does with a request it could not run.
     deps.log("route.offer_failed", { eventId: message.eventId, choiceId, ...errorFields(error) });
-    await deps.notify(message.thread, ROUTE_CARD_FAILED_TEXT)
-      .catch((postError: unknown) => deps.log("route.card_failed_notice_failed", { eventId: message.eventId, errorName: errorName(postError) }));
+    await say(message, looking, deps, "route.card_failed_notice_failed", ROUTE_CARD_FAILED_TEXT);
   }
   await finishQuietly(message, deps);
 }
 
+const UNCHECKED_OF_PROVIDER = { refused: "unchecked_refused", busy: "unchecked_busy" } as const;
 const UNCHECKED_OF = { source: "unchecked_source", model: "unchecked_model", role: "unchecked_role" } as const;
 /** What the card suggests: the path the classifier read, or (it could not run) "unchecked", naming the fix when the company's AI needs one. */
 function suggestionOf(route: RequestRoute): RequestSuggestion {
   // A question is answered before any card is offered, so the kind here is a change or unclear.
   if (route.kind !== "unclear" || route.outcome === "ok") return route.kind as RequestSuggestion;
-  return route.fix === undefined ? "unchecked" : UNCHECKED_OF[route.fix];
+  // An admin's fix is named first; then (SLACK-UX-1208) the AI provider's own refusal or busy answer; any other fault is the plain words.
+  if (route.fix !== undefined) return UNCHECKED_OF[route.fix];
+  return route.provider === undefined ? "unchecked" : UNCHECKED_OF_PROVIDER[route.provider];
 }
 
 /** The classifier's route; no classifier is `unavailable`, and one that threw is `invalid`. */
@@ -126,37 +197,48 @@ async function classify(text: string, deps: RequestRoutingDependencies): Promise
 }
 
 /**
+ * One try of the Just answer door. SLACK-UX-1208: the "Looking at this..." message goes to the door, which edits the answer into it; a door that declines (not final) leaves it for the card. A door that throws
+ * is a decline.
+ */
+async function askDoor(message: SlackRequestMessage, deps: RequestRoutingDependencies, input: { final: boolean; looking: string | undefined }): Promise<"handled" | "declined"> {
+  const options = { ...(input.final ? { final: true } : {}), ...(input.looking === undefined ? {} : { looking: input.looking }) };
+  try {
+    return Object.keys(options).length === 0 ? await deps.justAnswer!(message) : await deps.justAnswer!(message, options);
+  } catch (error) {
+    deps.log("route.just_answer_failed", { eventId: message.eventId, ...errorFields(error) });
+    return "declined";
+  }
+}
+
+/**
  * Answer first (DEC 254z): a question, or an unclear message the classifier read cleanly, is answered by the answer service. A classifier that failed (unavailable, invalid, timeout) still gets the
  * card. A question is always done here: answered, given to the chat agent where there is one, or (#1668, the Slack queue: nothing behind it) its decline said by the door and anything else said in the
  * fixed "couldn't answer" words. True when the request is done.
  */
-async function answeredFirst(message: SlackRequestMessage, route: RequestRoute, choiceId: string, deps: RequestRoutingDependencies): Promise<boolean> {
+async function answeredFirst(message: SlackRequestMessage, route: RequestRoute, choiceId: string, looking: Looking, deps: RequestRoutingDependencies): Promise<boolean> {
   if (deps.justAnswer !== undefined && (route.kind === "question" || (route.kind === "unclear" && route.outcome === "ok"))) {
-    const final = route.kind === "question" && deps.answer === undefined;
-    let outcome: "handled" | "declined" = "declined";
-    try {
-      outcome = final ? await deps.justAnswer(message, { final }) : await deps.justAnswer(message);
-    } catch (error) {
-      deps.log("route.just_answer_failed", { eventId: message.eventId, ...errorFields(error) });
-    }
+    const outcome = await askDoor(message, deps, { final: route.kind === "question" && deps.answer === undefined, looking: looking.ts });
     deps.log("route.just_answer", { eventId: message.eventId, choiceId, outcome });
     if (outcome === "handled") {
+      // The door edited the answer into the message, or took it away: nothing is left of it.
+      looking.ts = undefined;
       await finishQuietly(message, deps);
       return true;
     }
   }
   if (route.kind !== "question") return false;
   if (deps.answer !== undefined) {
+    await dropLooking(message, looking, deps);
     await deps.answer(message);
     return true;
   }
-  await notifyUnanswered(message, deps);
+  await say(message, looking, deps, "answer.unanswered_notice_failed", ANSWER_WORDS.unavailable);
   await finishQuietly(message, deps);
   return true;
 }
 
 /** Decision 134: only a usable "small change" answer is tried on its own; unclear, large, or any classifier failure never is. True when Quick started and the thread was told. */
-async function autoStarted(message: SlackRequestMessage, route: RequestRoute, choiceId: string, deps: RequestRoutingDependencies): Promise<boolean> {
+async function autoStarted(message: SlackRequestMessage, route: RequestRoute, choiceId: string, looking: Looking, deps: RequestRoutingDependencies): Promise<boolean> {
   if (route.kind !== "small_change" || route.outcome !== "ok" || deps.autoStart === undefined) return false;
   let result: QuickAutoStartResult | undefined;
   try {
@@ -167,8 +249,7 @@ async function autoStarted(message: SlackRequestMessage, route: RequestRoute, ch
   if (result?.started === true) {
     deps.log("route.auto_started", { eventId: message.eventId, choiceId, taskId: result.taskId });
     const started = quickAutoStartedMessage({ requesterId: message.userId, taskId: result.taskId });
-    await deps.notify(message.thread, started.text, started.blocks)
-      .catch((error: unknown) => deps.log("route.auto_started_notice_failed", { eventId: message.eventId, errorName: errorName(error) }));
+    await say(message, looking, deps, "route.auto_started_notice_failed", started.text, started.blocks);
     await finishQuietly(message, deps);
     return true;
   }
@@ -225,9 +306,11 @@ export function createChoiceOffer(deps: {
   tableName: string;
   /** Posts in the thread and answers the message's timestamp. */
   post(thread: SlackThread, text: string, blocks?: unknown[]): Promise<string | undefined>;
+  /** SLACK-UX-1208: edits the "Looking at this..." message (chat.update) into the card. Absent: the card is always posted new. */
+  update?(thread: SlackThread, ts: string, text: string, blocks?: unknown[]): Promise<void>;
   log: ServiceLog;
   now?: () => number;
-}): (input: ChoiceOffer) => Promise<void> {
+}): (input: ChoiceOffer) => Promise<{ usedLooking: boolean }> {
   const now = deps.now ?? Date.now;
   return async (input) => {
     try {
@@ -239,12 +322,23 @@ export function createChoiceOffer(deps: {
       if (!(error instanceof Error && error.name === "ConditionalCheckFailedException")) throw error;
       // This choice was answered already, or another one waits in the thread: nothing more to ask.
       deps.log("route.choice_not_saved", { choiceId: input.choiceId });
-      return;
+      return { usedLooking: false };
     }
     const card = suggestionCardMessage({ choiceId: input.choiceId, requesterId: input.userId, suggestion: input.suggestion });
     let ts: string | undefined;
+    let usedLooking = false;
     try {
-      ts = await deps.post(input.thread, card.text, card.blocks);
+      // The card goes into the "Looking at this..." message when there is one: the buttons appear where the requester is already looking, and the thread holds one message for the request. If the edit fails a new card is posted.
+      if (input.lookingTs !== undefined && deps.update !== undefined) {
+        try {
+          await deps.update(input.thread, input.lookingTs, card.text, card.blocks);
+          ts = input.lookingTs;
+          usedLooking = true;
+        } catch (updateError) {
+          deps.log("route.card_update_failed", { choiceId: input.choiceId, errorName: errorName(updateError) });
+        }
+      }
+      if (!usedLooking) ts = await deps.post(input.thread, card.text, card.blocks);
     } catch (error) {
       deps.log("route.card_failed", { choiceId: input.choiceId, errorName: errorName(error) });
       await deps.documentClient.send(new DeleteCommand({ TableName: deps.tableName, Key: workflowChoiceKey(input.thread),
@@ -252,13 +346,14 @@ export function createChoiceOffer(deps: {
         .catch((deleteError: unknown) => deps.log("route.choice_discard_failed", { choiceId: input.choiceId, errorName: errorName(deleteError) }));
       throw error;
     }
-    if (ts === undefined) return;
+    if (ts === undefined) return { usedLooking };
     try {
       await deps.documentClient.send(new UpdateCommand({ TableName: deps.tableName, ...workflowChoiceQuestionUpdate(input.thread, input.choiceId, ts) }));
     } catch (error) {
       // The card is asked; only its buttons stay after a typed answer.
       deps.log("route.card_unrecorded", { choiceId: input.choiceId, errorName: errorName(error) });
     }
+    return { usedLooking };
   };
 }
 

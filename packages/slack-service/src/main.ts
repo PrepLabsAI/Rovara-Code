@@ -540,13 +540,16 @@ log("service.started", {
   concurrency, channelAdapters: channelRequestQueueUrl !== undefined && channelEventQueueUrl !== undefined, provider: model.provider, model: model.modelId,
   classifierProvider: classifierModel.provider, classifierModel: classifierModel.modelId, classifierAvailable, requestRouting: requestRouter !== undefined,
 });
-const offerChoice = createChoiceOffer({ documentClient, tableName: threadsTableName, post: (thread, text, blocks) => postToSlack(thread, text, blocks), log });
+const offerChoice = createChoiceOffer({ documentClient, tableName: threadsTableName, post: (thread, text, blocks) => postToSlack(thread, text, blocks), update: (thread, ts, text, blocks) => slackDelivery.update(thread, ts, text, blocks), log });
+// SLACK-UX-1208: Slack's own queue says "Looking at this..." at once and edits that message into the card, the answer or the notice (the adapter path cannot edit a message and says nothing first).
+const routingEditor = { post: (thread: SlackThread, text: string) => postToSlack(thread, text), update: (thread: SlackThread, ts: string, text: string, blocks?: unknown[]) => slackDelivery.update(thread, ts, text, blocks),
+  remove: (thread: SlackThread, ts: string) => slackDelivery.delete(thread, ts) };
 const rememberAnswered = createContinuationRecorder({ documentClient, tableName: threadsTableName, log });
 // #1668: the Slack queue's requests go to the company's own services only (slack-queue.ts); none runs the chat agent, whose control-plane routes find a project by name alone and are refused.
 await runConsumer(queue, slackQueueHandler({
   routing: (message) => ({
     // Decision 147: the person AgentX answered here may reply without a mention for the next 24 hours.
-    answered: (request) => rememberAnswered(request.thread, request.userId), route: routerFor(message), offer: offerChoice, justAnswer: answerDoor,
+    answered: (request) => rememberAnswered(request.thread, request.userId), route: routerFor(message), offer: offerChoice, editor: routingEditor, justAnswer: answerDoor,
     notify: async (thread, text, blocks) => { await postToSlack(thread, text, blocks); },
     // Decision 134: a clear small change starts Quick on its own, through the broker's check and the requester's own start.
     autoStart: async ({ message: request, requestId }) => {

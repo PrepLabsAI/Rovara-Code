@@ -124,9 +124,10 @@ export function requestRouterFor(options: {
       // A refusal the company's gateway made (no AI connected, no room, a fault) is `unavailable`, as the hosted start box reads it, never a model that answered badly.
       const refusal = models.models.refusal();
       if (refusal === undefined) return routed;
-      // A refusal an admin can fix says so on the card; any other refusal is the plain "couldn't check".
+      // A refusal an admin can fix says so on the card; any other refusal is the plain "couldn't check", or (SLACK-UX-1208) says the AI provider refused it or was busy when the model runtime ended the call so.
       const fix = refusal === "sourceUnsupported" ? "source" : refusal === "byoModel" ? "model" : refusal === "byoRefused" ? "role" : undefined;
-      return fix === undefined ? UNAVAILABLE : { ...UNAVAILABLE, fix };
+      if (fix !== undefined) return { ...UNAVAILABLE, fix };
+      return refusal === "unavailable" && routed.provider !== undefined ? { ...UNAVAILABLE, provider: routed.provider } : UNAVAILABLE;
     } catch { return UNAVAILABLE; }
   };
 }
