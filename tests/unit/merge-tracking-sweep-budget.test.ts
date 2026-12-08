@@ -1,5 +1,5 @@
 // W1: the merge-tracking sweep's budgets, fairness, settle and rate-limit rules. The three reads of a row (verify, feedback, reconcile) are replaced by hooks so a test can make any of them stall, fail or answer.
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostRateLimitError, change, companyScoped, type ReadBudget } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
@@ -7,7 +7,7 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, wakeMergeTracking, DUE_CANDIDATES_MAX, SWEEP_MAX_ROWS } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, wakeMergeTracking, DUE_CANDIDATES_MAX, SWEEP_MAX_ROWS, VERIFY_OWED_FIRST_MAX, VERIFY_OWED_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
@@ -172,6 +172,76 @@ it("orders the due rows by failed attempts, then by the longest since the last a
   hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
   await w.tracking.sweep({ budgetMs: 2_000 });
   expect(order).toEqual([b, a, c, TASK_ID]);
+});
+
+// Beta 2026-12-08: a row whose `/files` read failed (attempts 1) sorted behind every row with fewer attempts, eight rows were deferred every pass, and its changed files were never read again (the description said "not tested").
+describe("a row whose changed files were not read is read again first (beta 2026-12-08)", () => {
+  const owe = (w: Awaited<ReturnType<typeof world>>, taskId: string, attempts: number, lastAttemptAt: number) =>
+    w.h.store.update({ key: recoveryRowKey(taskId), ops: [change.set("attempts", attempts), change.set("lastAttemptAt", lastAttemptAt), change.set("nextAttemptAt", 0), change.set("readState", "github_read_incomplete")] });
+
+  it("goes first in the next pass, ahead of twelve rows that have failed less, and is read at all", async () => {
+    const w = await world();
+    const others = await w.addTasks(12);
+    // The beta row: one failed attempt, tried just now; the rest never failed. By the fairness order alone it is the last of thirteen, and the pass reads ten.
+    await owe(w, others[11]!, 1, w.clock.ms);
+    const verifyOrder: string[] = [];
+    hooks.current.verify = async (taskId) => { verifyOrder.push(taskId); return "verified"; };
+    expect(await w.tracking.sweep({ budgetMs: 3_000 })).toEqual({ attempted: SWEEP_MAX_ROWS });
+    expect(verifyOrder[0]).toBe(others[11]);
+    expect(verifyOrder).toHaveLength(SWEEP_MAX_ROWS);
+    // The read finished: it is no longer owed.
+    expect((await w.row(others[11]!))["readState"]).toBeUndefined();
+  });
+
+  it("is read again however many other rows are deferred, pass after pass, until its read finishes", async () => {
+    const w = await world();
+    const others = await w.addTasks(12);
+    const owed = others[11]!;
+    await owe(w, owed, 1, w.clock.ms);
+    let finishes = false;
+    const reads: string[] = [];
+    hooks.current.verify = async (taskId) => { if (taskId === owed) { reads.push(taskId); return finishes ? "verified" : "unavailable"; } return "verified"; };
+    await w.tracking.sweep({ budgetMs: 3_000 });
+    expect(await w.row(owed)).toMatchObject({ attempts: 2, readState: "github_read_incomplete" });
+    w.clock.ms += 300_000;
+    await w.tracking.sweep({ budgetMs: 3_000 });
+    w.clock.ms += 300_000;
+    finishes = true;
+    await w.tracking.sweep({ budgetMs: 3_000 });
+    expect(reads).toHaveLength(3);
+    expect(await w.row(owed)).toMatchObject({ attempts: 0 });
+  });
+
+  it("reads on an allowance of its own: more requests than a plain row's half-share, from the sweep's own total", async () => {
+    const w = await world();
+    const others = await w.addTasks(12);
+    await owe(w, others[3]!, 2, w.clock.ms);
+    const allowed = new Map<string, number>();
+    hooks.current.verify = async (taskId, beforeRequest) => {
+      let count = 0;
+      try { for (let n = 0; n < 500; n += 1) { beforeRequest(); count += 1; } } catch { /* the allowance ended */ }
+      allowed.set(taskId, count);
+      return "verified";
+    };
+    await w.tracking.sweep({ budgetMs: 3_000 });
+    expect(allowed.get(others[3]!)).toBe(VERIFY_OWED_REQUESTS);
+    const plain = [...allowed.entries()].filter(([taskId]) => taskId !== others[3]).map(([, count]) => count);
+    expect(plain.length).toBeGreaterThan(0);
+    for (const count of plain) expect(count).toBeLessThan(VERIFY_OWED_REQUESTS / 2);
+  });
+
+  it("cannot take the whole pass: only the first owed rows go before the others, the rest follow the fairness order", async () => {
+    const w = await world();
+    const others = await w.addTasks(5);
+    for (const [index, taskId] of others.entries()) await owe(w, taskId, 7, 1_000 + index);
+    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", 0), change.set("attempts", 0)] });
+    const order: string[] = [];
+    hooks.current.verify = async (taskId) => { order.push(taskId); return "verified"; };
+    await w.tracking.sweep({ budgetMs: 3_000 });
+    expect(VERIFY_OWED_FIRST_MAX).toBe(1);
+    // The plain row (no failure) is read second; the other owed rows come after it, by the fairness order.
+    expect(order).toEqual([others[0], TASK_ID, ...others.slice(1)]);
+  });
 });
 
 it("reads at most DUE_CANDIDATES_MAX owned due rows before it picks, and still tracks only SWEEP_MAX_ROWS", async () => {

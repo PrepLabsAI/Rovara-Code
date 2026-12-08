@@ -16,7 +16,7 @@ import {
   type ChangeRequestRef, type CodeHost, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { codeHostForRecord, providerOf } from "../../plugins/routing.js";
-import { lessonsUsedOf, riskFromFiles, ticketIssueKeyOf, verifyPublishedChanges } from "./changed-files.js";
+import { lessonsUsedOf, recordPublishedDiff, riskFromFiles, ticketIssueKeyOf, verifyPublishedChanges } from "./changed-files.js";
 import { openBranchWriters } from "../branch-sync/branch-writers.js";
 import { linkedChangeRequestStep } from "../proof/revert/linked-change-requests.js";
 import { acceptedByOf } from "../task-flow/finding-accept.js";
@@ -382,6 +382,8 @@ export async function recordPublished(deps: TaskFlowDeps, task: TaskRecord, oper
     if (!(await commitWorkflow(deps, task, next, items))) return;
     // Rovara created this branch and opened its pull request: from now on a pass may tell whether anyone else wrote to it. Created once, so a repeat leaves it as it is.
     await openBranchWriters(deps.store, { orgId: deps.companyId, repositoryId: published.data.repository, branch: recorded.headBranch }, now);
+    // What the host says this pull request changes, kept now at the head just recorded, by the publication itself: the description's tier then never waits on a later pass's allowance (`recordPublishedDiff`).
+    await recordPublishedDiff(deps, task, { host, repositoryUrl: definition.url, repositoryId: published.data.repository, number: published.data.number, headSha: recorded.expectedHeadCommit, candidateDigest: workflow.candidate.digest });
     // The description was written before the host could say which files changed, so it says the risk is not judged yet. Once the last repository has its pull request, judge it now and rewrite the description,
     // so a person who opens the pull request straight away does not read "not judged yet" until the sweep's next turn.
     await judgeRiskAtOnce(deps, task.taskId, next);
