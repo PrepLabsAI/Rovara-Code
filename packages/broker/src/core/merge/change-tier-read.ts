@@ -51,7 +51,10 @@ const INSTRUCTION_ROOTS = [
   ".cursor/rules/main.mdc", ".cursor/rules/index.mdc", ".cursor/rules/rules.mdc", ".cursor/rules/project.mdc", ".cursor/rules/general.mdc", ".cursor/rules/global.mdc", ".cursor/rules/default.mdc", ".cursor/rules/coding.mdc",
   ".cursor/rules/repo.mdc", ".cursor/rules/main.md", ".cursor/rules/rules.md", ".claude/CLAUDE.md",
 ] as const;
-/** Folders where instruction files live and that the port cannot list: when one exists there may be files in it that were not read, and no document is cleared as plain docs. */
+/**
+ * Folders where instruction files live. One that exists is listed (the port's `directoryEntries`) and every file in it is read for the paths it names, like the root instruction files. One the host cannot list whole (no
+ * listing or no `pathKind`, a cut listing, a link or a submodule inside, more than `INSTRUCTION_FOLDER_FILES_MAX` files or `INSTRUCTION_FOLDER_DIRS_MAX` folders) may hold files that were not read, and no document is cleared as plain docs.
+ */
 const INSTRUCTION_FOLDERS = [".cursor", ".claude", ".github/instructions", ".windsurf", ".clinerules", ".continue", ".agents", ".codex", ".openhands", ".kilocode", ".amazonq", ".kiro", ".gemini", ".roo", ".cline", ".trae", ".junie"] as const;
 /** The instruction files an agent reads in the folders of the files it works on. */
 const NESTED_INSTRUCTION_NAMES = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"] as const;
@@ -64,6 +67,9 @@ const NESTED_FOLDERS_MAX = 30;
 /** Imports are followed this many links deep (Claude's own limit is five); a longer chain is not followed, and what cannot be followed is not cleared. */
 const IMPORT_DEPTH_MAX = 5;
 const IMPORTED_FILES_MAX = 40;
+/** The most files and folders read in all the instruction folders of one repository; past either, what is in them is not known. */
+const INSTRUCTION_FOLDER_FILES_MAX = 40;
+const INSTRUCTION_FOLDER_DIRS_MAX = 20;
 
 /**
  * The paths an instruction file names, in any form: `@path` imports, Markdown inline and reference links, HTML `href` and `src`, and a path written in plain words ("read docs/rules.md"). Each is resolved against the file's
@@ -129,6 +135,71 @@ async function readDocuments(target: TierReadTarget & { headSha: string }, docum
 }
 
 /**
+ * Every file under an instruction folder at the head, walked with the port's folder listing (memoised like the other head reads), or undefined when what is in it cannot be known whole: the host gives no listing, a
+ * listing failed or was cut, the folder or something in it is a link or a submodule, or there are more files or folders than are read.
+ */
+async function listInstructionFolder(target: TierReadTarget & { headSha: string }, scope: HostScope, folder: string, read: { files: number; folders: number }, beforeRequest?: () => void): Promise<string[] | undefined> {
+  if (target.host.directoryEntries === undefined || !(await isFolderAtHead(target, scope, folder, beforeRequest))) return undefined;
+  const files: string[] = [];
+  const pending = [folder];
+  while (pending.length > 0) {
+    const path = pending.shift()!;
+    const entries = ++read.folders > INSTRUCTION_FOLDER_DIRS_MAX ? undefined : await folderEntries(target, scope, path, beforeRequest);
+    if (entries === undefined) return undefined;
+    for (const raw of entries) {
+      const entry = plainEntryOf(raw);
+      if (entry === undefined) return undefined;
+      (entry.kind === "dir" ? pending : files).push(`${path}/${entry.name}`);
+    }
+    if (read.files + files.length > INSTRUCTION_FOLDER_FILES_MAX) return undefined;
+  }
+  read.files += files.length;
+  return files;
+}
+
+/** Whether a path is a folder at the head, not a link to one. A host that cannot tell (no `pathKind`) is never asked for a listing: a folder it cannot tell from a link is not cleared. */
+async function isFolderAtHead(target: TierReadTarget & { headSha: string }, scope: HostScope, path: string, beforeRequest?: () => void): Promise<boolean> {
+  const host = target.host;
+  if (host.pathKind === undefined) return false;
+  const ref = changeRequestRef(target.repositoryUrl, target.number);
+  const kind = await headFactRead(target, scope, ["kind", path], () => host.pathKind!(ref.repository, path, target.headSha, scope), beforeRequest, true);
+  return kind?.value === "dir";
+}
+
+/** A folder's direct children at the head, each kept as "<kind>/<name>"; undefined when the host could not list it or cut the listing (a cut listing is never the whole folder). */
+async function folderEntries(target: TierReadTarget & { headSha: string }, scope: HostScope, path: string, beforeRequest?: () => void): Promise<readonly string[] | undefined> {
+  const ref = changeRequestRef(target.repositoryUrl, target.number);
+  const got = await headFactRead(target, scope, ["list", path], async () => {
+    const listing = await target.host.directoryEntries!(ref.repository, path, target.headSha, scope);
+    return listing.complete ? listing.entries.map((entry) => `${entry.kind}/${entry.name}`) : undefined;
+  }, beforeRequest, true);
+  return got?.value;
+}
+
+/** A listed entry that is a plain file or folder with a plain name; a link, a submodule or a name that is not one path part gives undefined. */
+function plainEntryOf(raw: string): { kind: "dir" | "file"; name: string } | undefined {
+  const cut = raw.indexOf("/");
+  const kind = raw.slice(0, cut);
+  const name = raw.slice(cut + 1);
+  const plainName = name !== "" && !name.includes("/") && name !== "." && name !== "..";
+  return plainName && (kind === "dir" || kind === "file") ? { kind, name } : undefined;
+}
+
+/** Every file in the instruction folders that exist at the head, and whether each of them could be listed whole. */
+async function instructionFolderFiles(target: TierReadTarget & { headSha: string }, scope: HostScope, exists: (path: string) => Promise<boolean>, beforeRequest?: () => void): Promise<{ files: string[]; whole: boolean }> {
+  const files: string[] = [];
+  let whole = true;
+  const read = { files: 0, folders: 0 };
+  for (const folder of INSTRUCTION_FOLDERS) {
+    if (!(await exists(folder))) continue;
+    const listed = await listInstructionFolder(target, scope, folder, read, beforeRequest);
+    if (listed === undefined) whole = false;
+    else files.push(...listed);
+  }
+  return { files, whole };
+}
+
+/**
  * What the host knows of the code at each head commit, beyond the file list: parsed decisions for the documents the change touches (including the section around a changed line), which paths the instruction files import, and
  * which paths are symbolic links. A path kind the host cannot answer THROWS (the caller refuses, or leaves the tier unwritten); a document or an instruction file that cannot be read leaves that fact unknown, and the rules
  * then do not clear the document as plain docs. `files` are the tier files already read (each names its repository).
@@ -174,7 +245,10 @@ export async function readHeadFacts(targets: ReadonlyArray<TierReadTarget & { he
       }))];
       if (folders.length > NESTED_FOLDERS_MAX) importsKnown = false;
       const nested = folders.slice(0, NESTED_FOLDERS_MAX).flatMap((folder) => NESTED_INSTRUCTION_NAMES.map((name) => `${folder}/${name}`));
-      const queue: Array<{ path: string; depth: number }> = [...INSTRUCTION_ROOTS, ...nested].map((path) => ({ path, depth: 0 }));
+      // A folder that holds instruction files: listed, and every file in it read like a root instruction file. One that cannot be listed whole may hold files that were not read.
+      const inFolders = await instructionFolderFiles(target, scope, exists, beforeRequest);
+      if (!inFolders.whole) importsKnown = false;
+      const queue: Array<{ path: string; depth: number }> = [...INSTRUCTION_ROOTS, ...nested, ...inFolders.files].map((path) => ({ path, depth: 0 }));
       const seen = new Set<string>();
       let followed = 0;
       while (queue.length > 0) {
@@ -192,8 +266,6 @@ export async function readHeadFacts(targets: ReadonlyArray<TierReadTarget & { he
           else if (!seen.has(imported) && fileTypeOf(imported) !== "code") queue.push({ path: imported, depth: depth + 1 });
         }
       }
-      // A folder that holds instruction files and cannot be listed may hold files that were not read.
-      for (const folder of INSTRUCTION_FOLDERS) if (await exists(folder)) importsKnown = false;
       // A repository that builds a documentation site compiles or runs its documents.
       docsSite = false;
       for (const probe of DOCS_SITE_PROBES) if (await exists(probe)) { docsSite = true; break; }
