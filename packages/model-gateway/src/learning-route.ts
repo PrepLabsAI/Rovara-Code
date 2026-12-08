@@ -26,6 +26,7 @@ import type { ChargeReceiptV1 } from "./charge-receipt.js";
 import { pinnedOrder, allowedSourcesOf, providerAllowedByPin, ownPathServing } from "./source-pin.js";
 import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSourceReader, type ByoBedrock, type RovaraAi } from "./agent-ai.js";
 import { admitByo, failureByo, guardByo, keyByo, type ByoState } from "./answers-byo.js";
+import type { PriceSource } from "./price.js";
 import { validCaps, type Caps, type CapsScope, type CapsSource } from "./caps.js";
 import { guardRequest, type GuardFailure, type ModelLimitsSource } from "./guard.js";
 import { guardOpenAi, OpenAiUsageCollector } from "./learning-openai.js";
@@ -132,7 +133,7 @@ export interface LearningKeySource {
  */
 export interface RovaraDefaultOptions { ai: RovaraAi; sources: AgentAiSourceReader; disabled?: ReadonlySet<string>; switchedOn?: ReadonlySet<string> }
 /** The company's own Bedrock for the answers purpose (the agent route's ByoBedrock, the saved-order reader and the install's switched-on kinds). Absent: a company that chose its own Bedrock gets `source_unsupported`. */
-export interface ByoSourceOptions { byo: ByoBedrock; sources: AgentAiSourceReader; switchedOn?: ReadonlySet<string> }
+export interface ByoSourceOptions { byo: ByoBedrock; sources: AgentAiSourceReader; switchedOn?: ReadonlySet<string>; /** The gateway's price rows: with them, a token model the connection lacks is answered by its cheapest Claude model (byo-substitute.ts). Absent: such a call pauses as `byo_model`. */ prices?: PriceSource }
 export interface LearningRouteOptions {
   rovaraDefault?: RovaraDefaultOptions;
   /** Answers only (ignored by the learning purpose): serve a company whose "Use AI from" is its own Bedrock. */
@@ -277,7 +278,7 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
       /** The checked call as the admitted source sends it: the model is one of the token's; own Bedrock sends the id the company picked; Rovara's AI only an allow-listed model. */
       const forSource = (checked: RouteCall, claims: TaskClaims): RouteCall | GuardFailure => {
         if (!claims.mdl.includes(checked.model)) return notAllowed;
-        if (byo !== undefined) return guardByo(byo, checked);
+        if (byo !== undefined) return guardByo(byo, checked, options.modelLimits);
         if (rovara === undefined) return checked;
         return options.rovaraDefault?.disabled?.has(checked.model) === true ? notAllowed : rovaraGuard(checked, rovara.ai);
       };
@@ -358,6 +359,8 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
           return key;
         },
         notSent: () => notSent,
+        // One fixed-word line when the connection's cheapest Claude model answers in place of the token's: model names only.
+        admittedLog: (claims) => byo?.swapped === undefined ? undefined : { event: "answers_model_swapped", company: claims.cid, from: byo.swapped.from, to: byo.swapped.to },
         get transport() { return byo !== undefined ? byo.transport : rovara !== undefined ? rovara.ai.transport : transport; },
         line: (claims, model) => rovara === undefined ? undefined : { source: "rovara_ai", charge: rovara.ai.exempt.has(claims.cid) ? "exempt" : "customer", model },
         usage: () => provider === "anthropic" ? new UsageCollector() : provider === "openai" ? new OpenAiUsageCollector() : new GeminiUsageCollector(),

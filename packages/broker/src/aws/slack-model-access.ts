@@ -52,7 +52,7 @@ export async function askSlackModelAccessForIdentity(wiring: SlackModelAccessWir
     let tokens: TaskKeyTokens | undefined;
     try { tokens = wiring.taskTokens?.(); } catch { tokens = undefined; }
     if (tokens === undefined || typeof tokens.issuer !== "string" || tokens.issuer === "" || typeof tokens.signer?.sign !== "function" || typeof tokens.signer.publicJwk !== "function") return unavailable;
-    const token = await mintAnswersCallToken({ signer: tokens.signer, issuer: tokens.issuer, companyId: companyId, project: slack.binding.projectName, model, ...(tokens.sourcePin === undefined ? {} : { sourcePin: tokens.sourcePin }), runPrice: modelName => runPriceReader({ gatewayUrl: settings.gatewayUrl, ...tokens, ...(wiring.fetch === undefined ? {} : { fetch: wiring.fetch }), ...(wiring.now === undefined ? {} : { now: wiring.now }) })(companyId, modelName), ...(wiring.now === undefined ? {} : { now: wiring.now }) });
+    const token = await mintAnswersCallToken({ signer: tokens.signer, issuer: tokens.issuer, companyId: companyId, project: slack.binding.projectName, model, ...(tokens.sourcePin === undefined ? {} : { sourcePin: tokens.sourcePin }), runPrice: modelName => runPriceReader({ gatewayUrl: settings.gatewayUrl, ...tokens, ...(wiring.fetch === undefined ? {} : { fetch: wiring.fetch }), ...(wiring.now === undefined ? {} : { now: wiring.now }) }, "answers")(companyId, modelName), ...(wiring.now === undefined ? {} : { now: wiring.now }) });
     // The gateway origin plus the answers prefix is the base an Anthropic client adds `/v1/messages` to.
     return { status: "gateway", baseUrl: `${settings.gatewayUrl}${SLACK_GATEWAY_BASE_SUFFIX}`, model, token };
   } catch (error) {

@@ -678,7 +678,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   });
   const upkeepLimits: UpkeepLimits = deps.upkeepLimits ?? (standalone ? { limitFor: async () => undefined } : new CompanyUpkeepLimits(db, config.tables.companies!));
   // A company that chose its own Bedrock is answered on it, as its agents are (the same connection, role and sessions); only where the agent route offers own Bedrock (company-key mode with BYO built).
-  const answersByo = companyKeys === undefined || config.bedrockByo === undefined || deps.byoBedrock === undefined ? {} : { byoSource: { byo: deps.byoBedrock, sources: agentAiSources, switchedOn } };
+  const answersByo = companyKeys === undefined || config.bedrockByo === undefined || deps.byoBedrock === undefined ? {} : { byoSource: { byo: deps.byoBedrock, sources: agentAiSources, switchedOn, prices } };
   const answers = deps.answers === undefined ? undefined : createAnswersRoutes({
     ...rovaraDefault, ...answersByo,
     keys: deps.answers.keys, meter: deps.answers.meter, companyCaps: caps, limits: deps.answersLimits ?? answersLimits(db, config.tables.companies), transport,
