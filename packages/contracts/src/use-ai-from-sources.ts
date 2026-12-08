@@ -30,10 +30,13 @@ export function sourcesSaveable(next: unknown, current: unknown): boolean {
 /** The first choice and the sources after it, as the website's screens (and the old stored copy) say it. */
 export interface FirstChoiceAndFallback { source: UseAiFromSource; fallback: UseAiFromSource[] }
 
-/** A list as first choice and fallback; undefined for "all" (no order is saved) or a list that is not saveable. */
-export function firstChoiceOfSources(sources: unknown): FirstChoiceAndFallback | undefined {
+/**
+ * A list as first choice and fallback; "all" for everything connected (no order is saved). Undefined: a stored list this choice cannot hold (an old row with an unknown name, a repeat, an empty list). Undefined is NEVER
+ * "everything connected": the gateway allows only the known names in such a list (none when it names none), so a reader shows it as unreadable and asks for a new choice, never as the widest one.
+ */
+export function firstChoiceOfSources(sources: unknown): FirstChoiceAndFallback | "all" | undefined {
   const list = parseUseAiFromSources(sources);
-  return list === undefined || list === "all" ? undefined : { source: list[0]!, fallback: list.slice(1) };
+  return list === undefined || list === "all" ? list : { source: list[0]!, fallback: list.slice(1) };
 }
 
 /** First choice and fallback as the list a Save takes; undefined when they are not a saveable list (a repeat of the first choice in the fallback, an unknown source, too many). */
