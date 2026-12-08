@@ -15,7 +15,7 @@ import type { TaskActionAnswer, TaskActionInput } from "../core-host/task-action
 import type { SlackActionHandler, SlackBlockAction } from "./slack-interactivity.js";
 import { slackWebFetch } from "./slack-web.js";
 import { isCoreTask } from "./engine-boundary.js";
-import { answeredOrThrow, slackCompanyIdentity, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
+import { answeredOrThrow, slackCompanyIdentity, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
 import { slackWorkspaceToken } from "./slack-workspace-tokens.js";
 
 /** What the press asks of the broker: the same shape the core takes, plus the answer's `notLinked` (the account is linked to nobody). */
@@ -32,6 +32,8 @@ export interface TaskActionPressDeps {
   respondEphemeral(responseUrl: string, text: string, blocks?: unknown[]): Promise<void>;
   /** Replaces the card's message in place (Slack's `chat.update`, with the company's own token). */
   update(input: { channel: string; ts: string; text: string; blocks: unknown[] }): Promise<void>;
+  /** Says something in the task's thread, for everyone (Slack's `chat.postMessage` with the company's own token). Best effort: a post that fails changes nothing about the move. */
+  post?(input: { channel: string; threadTs: string; text: string }): Promise<void>;
   /** The notice an unlinked account is shown (its link instructions); absent: the plain words. */
   linkNotice?(thread: SlackBlockAction["thread"], userId: string): Promise<string | undefined>;
   /**
@@ -76,6 +78,33 @@ export function isHandedOffTaskAction(event: unknown): event is HandedOffTaskAct
 }
 
 /**
+ * The ack, first. A press of a button that opens no form (Approve, Stop, Retry, ...) is handed on the moment Slack's signature is verified: before the workspace, the company and the person are looked up (those reads were ~0.7 s on
+ * a cold Lambda and ~1.3 s on a warm one, which with the cold start itself is over Slack's three seconds: the warning sign next to the buttons). Nothing is decided by this: the asynchronous half looks the person up exactly as
+ * the first look did (`runHandedOffTaskAction`: linked in the workspace's company, told how to link when not), and the core judges the press again. A press that opens a form, an older card's Stop button, a malformed press and
+ * a hand-over that failed all stay with the first look. Answers true when the press was handed on (Slack is then answered with an empty 200).
+ */
+export function earlyTaskHandOff(input: { handOff: (action: SlackBlockAction) => Promise<void>; log: NonNullable<TaskActionPressDeps["log"]> }): (rawBody: string, parse: (payload: Record<string, unknown>) => { actions: SlackBlockAction[] } | { reason: string }) => Promise<boolean> {
+  return async (rawBody, parse) => {
+    let payload: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(new URLSearchParams(rawBody).get("payload") ?? "");
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) || (parsed as Record<string, unknown>).type !== "block_actions") return false;
+      payload = parsed as Record<string, unknown>;
+    } catch { return false; }
+    const parsed = parse(payload);
+    if ("reason" in parsed || parsed.actions.length !== 1) return false;
+    const action = parsed.actions[0]!;
+    const pressed = taskActionOfButtonId(action.actionId) === undefined ? undefined : pressedOf(action);
+    if (pressed === undefined || pressed.dialog) return false;
+    // A press from another workspace is answered by the first look, in its own words.
+    if (action.userTeamId !== action.thread.teamId || (action.workspaceTeamId !== "" && action.workspaceTeamId !== action.thread.teamId)) return false;
+    try { await input.handOff(action); } catch (error) { input.log("task_action.hand_off_failed", { errorName: errorName(error), early: true }); return false; }
+    input.log("interaction.handed_off", { actionId: action.actionId.slice(0, 64), early: true });
+    return true;
+  };
+}
+
+/**
  * The asynchronous half of a handed-on press: the person is checked again (linked in the workspace's company), then the press runs with the longer wait, answering the presser privately through its response URL. Never throws: a press that
  * could not be taken says Rovara is still confirming (the person must not press again), because nothing is known about it.
  */
@@ -88,7 +117,11 @@ export async function runHandedOffTaskAction(input: {
     if (company.workspaces === undefined || handler === undefined) return;
     const team = press.workspaceTeamId === "" ? press.thread.teamId : press.workspaceTeamId;
     const person = answeredOrThrow(await slackCompanyIdentity(company, team, press.userId, press.userTeamId));
-    if (person.answer !== "linked") return;
+    if (person.answer !== "linked") {
+      // The press was handed on before the person was looked up (`earlyTaskHandOff`), so the answer the first look would have given is given here: an account not linked yet is told how, an outsider is told nothing.
+      if (person.answer === "needs_confirm" || person.answer === "not_member") await respondEphemeralBlocks(press.responseUrl, (await slackLinkNotice(company, team, press.userId).catch(() => undefined)) ?? taskActionRefusalWords("not_linked")).catch(() => undefined);
+      return;
+    }
     const token = await slackWorkspaceToken(company.workspaces, team);
     await slackRequestWorkspace.run({ teamId: team, companyId: person.companyId, token }, () => handler.handleHandedOff(press));
   } catch (error) {
@@ -164,7 +197,12 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
     if (result.status === "refused") { await tell(action.responseUrl, afterUnknown && result.writes === "none" && MAYBE_TAKEN_REASONS.has(result.reason) ? TASK_ACTION_MAYBE_TAKEN_WORDS : taskActionRefusalWords(result.reason, result.writes)); return; }
     if (result.status === "replayed") { await tell(action.responseUrl, TASK_ACTION_REPLAYED_WORDS); return; }
     if (result.said !== undefined) { const next = result.status === "done" ? result.next : undefined; await tell(action.responseUrl, result.said, next === undefined ? undefined : nextBlocks(next, taskId, result.said)); return; }
-    try { await deps.update({ channel: action.thread.channelId, ts: action.messageTs, ...decidedCard(action.messageText, taskActionDoneLine(id)) }); } catch (error) { log("task_action.card_update_failed", { errorName: errorName(error) }); }
+    const decided = { channel: action.thread.channelId, ts: action.messageTs, ...decidedCard(action.messageText, taskActionDoneLine(id)) };
+    await Promise.all([
+      deps.update(decided).catch((error: unknown) => log("task_action.card_update_failed", { errorName: errorName(error) })),
+      // The task's thread says who approved and what happens next (the presser got nothing but a card line before, and, when the core was slow, a warning that said "still confirming").
+      id === "plan.approve" && result.status === "started" ? deps.post?.({ channel: action.thread.channelId, threadTs: action.thread.threadTs, text: `Approved by <@${action.userId}>, building now.` }).catch((error: unknown) => log("task_action.thread_post_failed", { errorName: errorName(error) })) : undefined,
+    ]);
   }
 
   /** The press as a button, for the person to press again when the core wants a form the card did not say it needed and the trigger of the first press is gone (the new button carries one). */
@@ -348,7 +386,7 @@ export function taskActionSubmission(deps: TaskActionPressDeps): (payload: Recor
  */
 export function taskActionDepsFrom(input: {
   invokeBroker(event: Record<string, unknown>, timeoutMs: number): Promise<{ statusCode?: number | undefined; body?: string | undefined }>;
-  api(method: "views.open" | "views.update" | "chat.update", body: unknown, timeoutMs?: number): Promise<unknown>;
+  api(method: "views.open" | "views.update" | "chat.update" | "chat.postMessage", body: unknown, timeoutMs?: number): Promise<unknown>;
   respondEphemeral(responseUrl: string, text: string, blocks?: unknown[]): Promise<void>;
   isCoreTask(taskId: string): Promise<boolean>;
   linkNotice?: TaskActionPressDeps["linkNotice"];
@@ -372,6 +410,7 @@ export function taskActionDepsFrom(input: {
     updateView: async (viewId, view) => { await input.api("views.update", { view_id: viewId, view }); },
     respondEphemeral: (url, text, blocks) => input.respondEphemeral(url, text, blocks),
     update: async (update) => { await input.api("chat.update", update); },
+    post: async (message) => { await input.api("chat.postMessage", { channel: message.channel, thread_ts: message.threadTs, text: message.text }); },
     ...(input.linkNotice === undefined ? {} : { linkNotice: input.linkNotice }),
     ...(input.handOff === undefined ? {} : { handOff: input.handOff }),
     log: input.log,
@@ -423,12 +462,12 @@ export function awsTaskActionPress(input: {
   stateTable: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string | undefined };
   handOff?: TaskActionPressDeps["handOff"];
   log: NonNullable<TaskActionPressDeps["log"]>;
-}): { handler: ReturnType<typeof taskActionPressHandler>; submission: ReturnType<typeof taskActionSubmission> } | undefined {
+}): { handler: ReturnType<typeof taskActionPressHandler>; submission: ReturnType<typeof taskActionSubmission>; early: ReturnType<typeof earlyTaskHandOff> | undefined } | undefined {
   if (!input.enabled) return undefined;
   const deps = taskActionDepsFrom({
     invokeBroker: (event, timeoutMs) => input.invokeBroker(event, timeoutMs), api: async (method, body, timeoutMs) => slackApiResult(await input.token(), method, body, fetch, timeoutMs),
     respondEphemeral: (url, text, blocks) => respondEphemeralBlocks(url, text, blocks), log: input.log, ...(input.handOff === undefined ? {} : { handOff: input.handOff }),
     isCoreTask: async (taskId) => input.stateTable.tableName !== undefined && await isCoreTask({ documentClient: input.stateTable.documentClient, tableName: input.stateTable.tableName }, taskId),
   });
-  return { handler: taskActionPressHandler(deps), submission: taskActionSubmission(deps) };
+  return { handler: taskActionPressHandler(deps), submission: taskActionSubmission(deps), early: input.handOff === undefined ? undefined : earlyTaskHandOff({ handOff: input.handOff, log: input.log }) };
 }
