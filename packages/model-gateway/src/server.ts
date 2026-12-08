@@ -1389,6 +1389,8 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       failedFirst = { status: provider.status, bytes: await failureBytesOf(provider) };
       const again = route.retryRefused(failedFirst.status, failedFirst.bytes, guarded);
       if (again !== undefined) {
+        // The refused answer is done with: its connection is closed before the retry replaces it (the finally only cancels the last answer).
+        try { provider.cancel?.(); } catch { /* Fixed log fields only; no provider text. */ }
         try { provider = await wait(route.transport({ body: again.bytes, headers: again.headers, key, signal: controller.signal, ...(again.path === undefined ? {} : { path: again.path }) })); }
         catch (error) { if (error instanceof NotSentError) { cost = 0; estimated = false; notSentState = true; } else if (!controller.signal.aborted) { providerFault = true; answerBroke = error instanceof AnswerBrokeError; } throw error; }
         log({ event: "strict_tools_retried", route: "agent", ...(route.payer !== undefined && PAYER.test(route.payer) ? { payer: route.payer } : {}), upstreamStatus: failedFirst.status, retriedStatus: provider.status });

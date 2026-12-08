@@ -200,6 +200,23 @@ describe("the grammar budget (STRICT_GRAMMAR_BUDGET): the size of the compiled g
     expect(bedrockSafeTools([tool("nine", 9)]).report.unstrict).toEqual(["nine"]);
   });
 
+  it("the budget is inclusive, to the unit: a tool costing exactly `tool` stays strict and one unit more does not; strict tools costing exactly `total` together all stay strict, one unit more and the later one goes", () => {
+    // The stated numbers (a change to them is a decision, not a drift): 8 optional parameters in one object fit, 9 do not.
+    expect(STRICT_GRAMMAR_BUDGET).toEqual({ tool: 512, total: 1024 });
+    // A plain object of n required fields costs n + 2 ** 0 (no optional one): n = 511 is exactly 512.
+    const exact = (name: string, cost: number): Record<string, unknown> => {
+      const names = Array.from({ length: cost - 1 }, (_, index) => `f${index}`);
+      return { name, description: name, strict: true, input_schema: { type: "object", required: names, additionalProperties: false, properties: Object.fromEntries(names.map((field) => [field, { type: "string" }])) } };
+    };
+    expect(sizeOf(exact("a", STRICT_GRAMMAR_BUDGET.tool))).toBe(STRICT_GRAMMAR_BUDGET.tool);
+    expect(strictToolsFit([exact("a", STRICT_GRAMMAR_BUDGET.tool)])).toBe(true);
+    expect(bedrockSafeTools([exact("a", STRICT_GRAMMAR_BUDGET.tool + 1)]).report.unstrict).toEqual(["a"]);
+    const half = STRICT_GRAMMAR_BUDGET.total / 2;
+    expect(strictToolsFit([exact("a", half), exact("b", half)])).toBe(true);
+    expect(bedrockSafeTools([exact("a", half), exact("b", half)]).report.unstrict).toEqual([]);
+    expect(bedrockSafeTools([exact("a", half), exact("b", half), exact("c", 2)]).report.unstrict).toEqual(["b"]);
+  });
+
   it("holds the strict tools TOGETHER to the total: the biggest loses strict first, the later one on a tie, until they fit", () => {
     // Wide tools (many plain required fields, no optional one) are far under the per-tool budget and under every count, so only the total can bind: 11 of them cost 101 each, 1111 > 1024.
     const wide = (name: string, fields: number): Record<string, unknown> => {

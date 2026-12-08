@@ -833,6 +833,19 @@ describe("Rovara AI: a refused strict-tool grammar is sent once more without str
     expect(g.logs.filter((line) => (line as { event?: unknown }).event === "strict_tools_retried")).toEqual([]);
   });
 
+  it("the refused answer's connection is closed before the retry is sent (only the last answer is left to the call's own clean-up)", async () => {
+    const order: string[] = [];
+    let n = 0;
+    const g = gateway({ rovara: { exempt: new Set() }, bedrock: async () => {
+      n += 1; order.push(`send ${n}`);
+      if (n === 1) { const first = await refusal(); return { ...first, cancel: () => { order.push("cancel 1"); } }; }
+      return { status: 200, body: answer(), cancel: () => { order.push(`cancel ${n}`); } };
+    } });
+    g.choices.saved.set(cidA, "rovara");
+    expect((await call(g.deps, withTools)).status).toBe(200);
+    expect(order).toEqual(["send 1", "cancel 1", "send 2", "cancel 2"]);
+  });
+
   it("a streamed call is retried the same way (the refusal comes as a status before any stream)", async () => {
     let n = 0;
     const g = gateway({ bedrock: async () => (++n === 1 ? refusal() : { status: 200, body: answer() }) });
