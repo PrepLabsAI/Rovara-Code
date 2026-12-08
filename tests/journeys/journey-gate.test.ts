@@ -58,10 +58,11 @@ describe("the journeys' gate", () => {
     expect(testFiles.length, "the journeys are there").toBeGreaterThanOrEqual(6);
   });
 
-  it("is selected by the plan of any affected run, even one whose change reaches no journey", () => {
+  it("is selected by the plan of any affected run in the merge queue, even one whose change reaches no journey", () => {
     const sources = new Map<string, string>(testFiles.map((path) => [path, source(path)]));
     sources.set("tests/unit/unrelated.test.ts", "expect(1).toBe(1);");
-    const plan = planCi({ event: "pull_request", labels: [], title: "An unrelated change", changed: ["scripts/an-unrelated-tool.ts"], testSources: sources, packages: [] });
+    // The tests run once, in the merge queue (a pull request's ordinary run has none): the queue's plan is the one that selects the journeys.
+    const plan = planCi({ event: "merge_group", labels: [], title: "", changed: ["scripts/an-unrelated-tool.ts"], testSources: sources, packages: [] });
     expect(plan).toMatchObject({ mode: "affected", tests: "changed" });
     expect(plan.extraTests).toEqual(expect.arrayContaining(testFiles));
     expect(journeyTests(sources)).toEqual([...testFiles].sort());
@@ -73,7 +74,7 @@ describe("the journeys' gate", () => {
     const fromCheckout = journeyTests(readTestSources());
     expect(fromCheckout.length, "the gate is never silently empty").toBeGreaterThanOrEqual(7);
     expect(fromCheckout).toEqual([...testFiles].sort());
-    const plan = planCi({ event: "pull_request", labels: [], title: "An unrelated change", changed: ["scripts/an-unrelated-tool.ts"], testSources: readTestSources(), packages: [] });
+    const plan = planCi({ event: "merge_group", labels: [], title: "", changed: ["scripts/an-unrelated-tool.ts"], testSources: readTestSources(), packages: [] });
     expect(plan.extraTests).toEqual(expect.arrayContaining(fromCheckout));
   });
 

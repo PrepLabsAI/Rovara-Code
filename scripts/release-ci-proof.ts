@@ -4,6 +4,8 @@
 // file trees are identical, which holds whenever the pull request was up to date with mainline when it merged. So the proof is:
 //   1. a candidate commit whose tree is byte-for-byte the release commit's tree: the release commit itself, or its second parent
 //      (the pull request's head, for a merge commit);
+//      (A pull request head counts only when its own run ran the tests: the tests run once, in the merge queue, so a head whose run shows no `test (n/m)` shard is not proof; the
+//      queue's commit, which is the release commit itself, is.)
 //   2. that candidate's latest `local` check run (CI's gate job, scripts/ci-gate.ts) completed with success, reported by GitHub Actions —
 //      or, when `--ignore-linux-runtime` is passed (used by `.github/workflows/release.yml`, which does not run `linux-runtime`), its latest `local`
 //      failed solely because `linux-runtime` failed/timed out while every full-run non-Linux check in that same check suite succeeded.
@@ -53,6 +55,8 @@ export interface ProofInput {
   git: (...args: string[]) => string | undefined;
   checkRuns: (sha: string) => Promise<CheckRun[] | undefined>;
   suiteCheckRuns?: (suiteId: number) => Promise<CheckRun[] | undefined>;
+  /** Every check run of one check suite, used only to tell whether a pull request head's run ran the tests (a `test (n/m)` shard): without it a head is never proof. */
+  testShardRuns?: (suiteId: number) => Promise<CheckRun[] | undefined>;
 }
 export type Proof = { proven: true; candidate: string; reason: string } | { proven: false; reason: string };
 export interface ReleaseGateVerdict { ok: boolean; path: "proof" | "full" | "failed"; reason: string }
@@ -86,6 +90,22 @@ export function fullNonLinuxSuitePassed(runs: readonly CheckRun[]): boolean {
   return true;
 }
 
+/** A check run of one test shard, as the workflow names them: `test (1/8)`, `test (2/2)`. */
+const TEST_SHARD_CHECK = /^test \(\d+\/\d+\)$/u;
+
+/**
+ * The tests run once, in the merge queue: a pull request's ordinary run runs the fast checks only, so its `local` passing says nothing about the tests. A pull request head used as a candidate
+ * therefore proves the release only when its check suite shows a test shard that succeeded (a full or batch pull request run). The merge-queue commit's own run is never judged this way:
+ * the queue is where the tests run (or where a Markdown-only change needs none).
+ */
+async function testsRanInSuite(gate: CheckRun, input: ProofInput): Promise<boolean> {
+  const suiteId = gate.check_suite?.id;
+  if (input.testShardRuns === undefined || typeof suiteId !== "number") return false;
+  const runs = await input.testShardRuns(suiteId);
+  if (runs === undefined) return false;
+  return [...latestSuiteRunsByName(runs)].some(([name, check]) => TEST_SHARD_CHECK.test(name) && isCompletedWith(check, ["success"]));
+}
+
 async function evaluateCandidate(commit: string, tree: string, candidate: string, input: ProofInput): Promise<Proof | string> {
   if (input.git("rev-parse", `${candidate}^{tree}`) !== tree) return `${candidate.slice(0, 9)}: different code (it was behind mainline)`;
   const runs = await input.checkRuns(candidate);
@@ -93,6 +113,7 @@ async function evaluateCandidate(commit: string, tree: string, candidate: string
   const gate = latestGateRun(runs);
   if (gate === undefined) return `${candidate.slice(0, 9)}: no CI gate run`;
   if (isCompletedWith(gate, ["success"])) {
+    if (candidate !== commit && !(await testsRanInSuite(gate, input))) return `${candidate.slice(0, 9)}: the pull request's run shows no test shard (it ran the fast checks only; the tests run in the merge queue)`;
     return { proven: true, candidate, reason: `${commit.slice(0, 9)} has the same code as ${candidate.slice(0, 9)}, whose CI gate passed at ${gate.completed_at ?? "?"}` };
   }
   const suiteId = gate.check_suite?.id;
@@ -259,6 +280,7 @@ async function runCli(argv: readonly string[]): Promise<number> {
     commit: at("--commit") ?? "HEAD",
     git,
     checkRuns: githubCheckRuns(repository, fetch, token),
+    testShardRuns: githubSuiteCheckRuns(repository, fetch, token),
     ...(ignoreLinux ? { suiteCheckRuns: githubSuiteCheckRuns(repository, fetch, token) } : {}),
   });
   const outPath = at("--out");
