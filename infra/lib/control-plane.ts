@@ -775,7 +775,7 @@ export class ControlPlaneStack extends Stack {
     const slackIngress = packagedFunction(
       this,
       "SlackIngress",
-      "packages/broker/src/aws/slack-ingress.ts",
+      "packages/broker/src/aws/slack-ack-handler.ts",
       {
         STATE_TABLE_NAME: state.tableName,
         SLACK_THREADS_TABLE_NAME: slackThreads.tableName,
@@ -1467,8 +1467,10 @@ export function brokerFunctionName(naming: AgentXNaming): string {
 
 /**
  * COLDSTART-1208: the Slack ingress Lambda's memory, which is also its CPU. Slack wants an acknowledgement within 3 s and a cold start measured in beta (Init Duration, 83 cold starts over two days) a median of 2.26 s at 512 MB
- * (0.29 vCPU) before the first request is even read, then 0.94 s more for that request. Init is single-threaded module loading (the contracts' zod schemas are about half of it), so it runs in proportion to the CPU share: 1769 MB is
- * one full vCPU, the most a single thread can use. It is not provisioned concurrency: nothing runs between requests, and the same work in a third of the time bills about the same.
+ * before the first request is even read. 1769 MB (one full vCPU, #1998) did not fix it: init was still 1.7 to 2.2 s, so it is not CPU-bound. It is module evaluation: the whole bundle is 4.3 MB and the contracts' zod schemas
+ * (a single schema pulls in 110+ modules) are about half of it, with no network call at init. The fix is the entry (packages/broker/src/aws/slack-ack-handler.ts): it imports no contracts and answers a signed event from the
+ * AWS clients alone, so init is a quarter of what it was, and the whole ingress loads only for a request that needs it. The memory stays, since that request and the handed-off events run on it.
+ * It is not provisioned concurrency: nothing runs between requests.
  */
 export const SLACK_INGRESS_MEMORY_MB = 1769;
 

@@ -304,7 +304,8 @@ export const CONTROL_PLANE_LAMBDAS = {
   // #1963: the model-access helper (runs as the broker role; redoes an expired model check for the dispatcher). A code-only change set moves it with the broker so it never parses documents with old contracts.
   "broker-model-access": { logicalId: "BrokerModelAccessFunctionBD364E1E", entry: "packages/broker/src/aws/broker-model-access.ts" },
   "outbox-publisher": { logicalId: "OutboxPublisherD572F72E", entry: "packages/broker/src/aws/outbox-publisher.ts" },
-  "slack-ingress": { logicalId: "SlackIngress5C88FFA0", entry: "packages/broker/src/aws/slack-ingress.ts" },
+  // COLDSTART-1208: the entry answers a signed Slack event without the contracts and loads the whole ingress (slack-ingress.ts) on first use.
+  "slack-ingress": { logicalId: "SlackIngress5C88FFA0", entry: "packages/broker/src/aws/slack-ack-handler.ts", loadsLater: ["packages/broker/src/aws/slack-ingress.ts"] },
   "developer-sign-in": { logicalId: "DeveloperSignInFunction10B62B05", entry: "packages/broker/src/aws/developer-identity.ts" },
   "developer-task-notifier": { logicalId: "DeveloperTaskNotifierFunction551419CC", entry: "packages/broker/src/aws/developer-task-notifier.ts" },
   "event-collector": { logicalId: "EventLogCollector2D5935DA", entry: "packages/broker/src/aws/event-collector.ts" },
