@@ -23,6 +23,7 @@ import { openRouterAdmittedPolicy, openRouterCapOrder, openRouterRates, type Ope
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type AgentAiSourceReader, type ByoBedrock } from "./agent-ai.js";
 import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
+import { BEDROCK_CONVERSE_ID, BEDROCK_GLOBAL_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 import type { LearningKeySource } from "./learning-route.js";
 import { COMPANY, record, whole, type AgentSourceName } from "./model-gateway-token.js";
 import { pinsNone, serviceClaimCount, sourceOrderOf } from "./source-pin.js";
@@ -172,7 +173,8 @@ export async function offeredByoModels(byo: Pick<ByoBedrock, "connection"> | und
   if (byo === undefined) return OFFERED_BYO_OFF;
   const found = await byo.connection(iss, cid);
   if (found === undefined) return OFFERED_BYO_NOT_CONNECTED;
-  const names = Object.entries(found.connection.models).filter(([name, id]) => BEDROCK_CLAUDE_ID.test(id) && OFFERED_MODEL_NAME.test(name)).map(([name]) => name).slice(0, OFFERED_MODELS_MAX);
+  // Claude, and any other maker's model the company picked (parseBedrockConnect has already refused an id the agent route could not call).
+  const names = Object.entries(found.connection.models).filter(([name, id]) => (BEDROCK_CLAUDE_ID.test(id) || BEDROCK_CONVERSE_ID.test(id) || BEDROCK_GLOBAL_CONVERSE_ID.test(id)) && OFFERED_MODEL_NAME.test(name)).map(([name]) => name).slice(0, OFFERED_MODELS_MAX);
   // The whole map, not only the offered names: metering prices the dearer of the Bedrock row and the Anthropic row of EVERY name that stands for the same id (server.ts alsoPricedAs), so the price shown must read the same names.
   return names.length === 0 ? OFFERED_EMPTY : { ok: true, models: names, byoModels: new Map(Object.entries(found.connection.models)) };
 }

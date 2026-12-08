@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Rovara: lets Rovara's agents call Amazon Bedrock in this account, on the models you chose, and nothing else. Bedrock bills this account.",
+  "Description": "Rovara: lets Rovara's agents call Amazon Bedrock in this account, on the models you chose, and read which models this account can use. Nothing else. Bedrock bills this account.",
   "Parameters": {
     "CompanyId": {
       "Type": "String",
@@ -48,7 +48,7 @@
         "RoleName": {
           "Fn::Sub": "RovaraBedrockInvoke-${CompanyId}"
         },
-        "Description": "Rovara agents call Bedrock with this role (invoke only, on the chosen models).",
+        "Description": "Rovara agents call Bedrock with this role (invoke on the chosen models, and read-only model lists).",
         "MaxSessionDuration": 3600,
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
@@ -91,6 +91,16 @@
                   "Resource": {
                     "Ref": "ModelResourceArns"
                   }
+                },
+                {
+                  "Sid": "ListModelsReadOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "bedrock:ListFoundationModels",
+                    "bedrock:ListInferenceProfiles",
+                    "bedrock:GetFoundationModelAvailability"
+                  ],
+                  "Resource": "*"
                 },
                 {
                   "Fn::If": [

@@ -49,6 +49,25 @@ describe("the export of the company's own records", () => {
   });
 });
 
+describe("the gateway's own reachable-models records (C-DISCOVER)", () => {
+  const snapshotItem = (who: string, takenAt: number) => ({ pk: partition(who), sk: "REACHABLE#models", v: 1, companyId: who, takenAt, snapshot: "{}" });
+  const budgetItem = (who: string, checks: number) => ({ pk: partition(who), sk: "REACHABLE#budget", v: 1, companyId: who, day: "2026-12-07", checks, micros: checks * 1000, failedAt: 5 });
+  it("are exported as their own kinds, rewritten by the gateway at every refresh and check as an allowed move, and a deleted one still fails the check", async () => {
+    const { records, options, connections } = await recordsWorld([snapshotItem(A, 1), budgetItem(A, 3)]);
+    const before = await takeSnapshot(connections, options);
+    expect(before.companyRecords.filter((row) => row.kind.startsWith("COMPANY_REACHABLE")).map((row) => [row.kind, row.sk])).toEqual([["COMPANY_REACHABLE_BUDGET", "REACHABLE#budget"], ["COMPANY_REACHABLE_MODELS", "REACHABLE#models"]]);
+    await records.put({ item: snapshotItem(A, 2) });
+    await records.put({ item: budgetItem(A, 9) });
+    const moved = compareSnapshots(before, await takeSnapshot(connections, options));
+    expect(moved.failures).toEqual([]);
+    expect(moved.changedByAPerson).toEqual([]);
+    expect(moved.moved).toBeGreaterThan(0);
+    await records.delete({ key: { pk: partition(A), sk: "REACHABLE#budget" } });
+    const lost = compareSnapshots(before, await takeSnapshot(connections, options));
+    expect(lost.failures.map((finding) => `${finding.kind} ${finding.sk}`)).toEqual(["COMPANY_REACHABLE_BUDGET REACHABLE#budget"]);
+  });
+});
+
 describe("a Cloud row that names another company", () => {
   it("is exported by key and kind only (never its values), so the company move can refuse that company", async () => {
     const w = await world();

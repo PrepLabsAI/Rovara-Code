@@ -19,6 +19,7 @@ import type { VertexTokenSource } from "./product-vertex-token.js";
 import type { ProductKeyRow } from "./product-seal.js";
 import type { CredentialSource } from "./aws.js";
 import { parseBedrockConnect, type BedrockConnection } from "./bedrock-byo.js";
+import { BEDROCK_CLAUDE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 import { BEDROCK_MODEL_ACCESS_WORDS, type BedrockSessionSource } from "./bedrock-byo-sessions.js";
 import { BedrockUsage, bedrockFailureKind, bedrockFamily, bedrockMarker, bedrockUsageKind, guardBedrockProduct, parseBedrockProductPath, PRODUCT_BEDROCK_FEATURE, PRODUCT_BEDROCK_MODEL_NOT_ENABLED, PRODUCT_BEDROCK_NOT_CONNECTED, PRODUCT_BEDROCK_QUOTA, PRODUCT_BEDROCK_REFUSED, PRODUCT_BEDROCK_THROTTLED, type BedrockFamily, type BedrockProductPath } from "./product-bedrock.js";
 import { NotSentError } from "./provider.js";
@@ -399,7 +400,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
         },
         async overReservation(claims) { await options.overrun.block(claims.iss, claims.cid, claims.tid); },
         // Bedrock: Claude is also priced at the Anthropic row of each model name the company's agents use for that id (never below either).
-        ...(provider === "bedrock" ? { alsoPricedAs: (model: string) => Object.entries(bedrock?.connection.models ?? {}).filter(([, id]) => id === model).map(([name]) => ({ provider: "anthropic", model: name })) } : {}),
+        ...(provider === "bedrock" ? { alsoPricedAs: (model: string) => Object.entries(bedrock?.connection.models ?? {}).filter(([, id]) => id === model && BEDROCK_CLAUDE_ID.test(id)).map(([name]) => ({ provider: "anthropic", model: name })) } : {}),
         // Vertex: never below its own rows either (LiteLLM keys them bare or as vertex_ai/<model>).
         ...(provider === "vertex" ? { alsoPricedAs: (model: string) => [{ provider: "vertex", model }, { provider: "vertex", model: `vertex_ai/${model}` }] } : {}),
       };

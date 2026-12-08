@@ -67,6 +67,9 @@ export const ATTRIBUTE_RULES: readonly AttributeRule[] = [
   { attr: "*", kinds: ["PRODUCT_KEY_DOC"], as: "person", failsOnRemoval: true },
   // The company's own limits, AI choice and lessons switch (COMPANY-MOVE) are saved by its admins and never lose an attribute (a removed limit keeps its item); the install pause is changed by the operator.
   { attr: "*", kinds: ["COMPANY_LIMIT", "COMPANY_AI_SOURCE", "COMPANY_LEARNING_SWITCH", "COMPANY_RECORD_OTHER"], as: "person", failsOnRemoval: true },
+  // The gateway's own reachable-models records (C-DISCOVER: the company's snapshot and its day of model checks) are rewritten by the gateway at every refresh and every check, never by a person: an allowed move. They are
+  // derived (the next refresh makes the snapshot again), but a row that is deleted still fails the check, like every row.
+  { attr: "*", kinds: ["COMPANY_REACHABLE_MODELS", "COMPANY_REACHABLE_BUDGET"], as: "moves" },
   // The pause is present or absent as a fact; either way it is the operator's to change, and a change is the person's, never a loss.
   { attr: "*", kinds: ["COMPANY_RECORDS_PAUSE"], as: "person" },
   ...rulesFor(["v", "expiresAt", "f_stage", "f_purgeAfter"], ["PRODUCT_KEY"], "person"),

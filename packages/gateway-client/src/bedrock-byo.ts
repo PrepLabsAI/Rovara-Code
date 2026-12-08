@@ -13,8 +13,9 @@
 //    "models":{"claude-sonnet-5-5":"us.anthropic.claude-sonnet-5-5"},"allowGlobal":false}
 // Parsing is strict and total: anything unexpected is refused as a whole.
 import { createHash } from "node:crypto";
-import { BEDROCK_CLAUDE_ID, BEDROCK_CONVERSE_ID } from "./bedrock-model-ids.js";
+import { BEDROCK_CLAUDE_ID, BEDROCK_CONVERSE_ID, BEDROCK_GLOBAL_CONVERSE_ID } from "./bedrock-model-ids.js";
 import { normalizeBedrockModel } from "./price-identity.js";
+import { BEDROCK_DISCOVERY_ACTIONS } from "./reachable-models.js";
 import { COMPANY, PROJECT, record, whole } from "./model-gateway-token.js";
 
 /** Every customer role's name starts with this; the broker may assume nothing else (infra/lib/model-gateway.ts). */
@@ -26,15 +27,20 @@ export const BEDROCK_BYO_ROLE_PREFIX = "RovaraBedrockInvoke-";
 export const BEDROCK_BYO_ROLE_ARN = /^arn:aws:iam::([0-9]{12}):role\/(RovaraBedrockInvoke-[A-Za-z0-9+=,.@_-]{1,44})$/u;
 /** A commercial Region the customer's Bedrock runs in (GovCloud and China are other partitions: not offered). */
 export const BEDROCK_BYO_REGION = /^(?:us|eu|ap|ca|sa|me|af|il|mx)-[a-z]+-[1-9]$/u;
-/** At most this many models per connection (each becomes up to three IAM resource ARNs in the template's 4,096-byte parameter). */
-export const BEDROCK_BYO_MODELS_MAX = 8;
+/**
+ * At most this many agent models per connection (each becomes up to three IAM resource ARNs in the template's 4,096-byte parameter, which stays the real bound: `bedrockSetupCommand` refuses a list that does not fit).
+ * It was 8 while only Claude was offered; the agents may now use any maker's model on the company's own Bedrock (Converse), so a company's list is longer. A connection saved before has at most 8 and reads unchanged.
+ */
+export const BEDROCK_BYO_MODELS_MAX = 24;
 /**
  * Slice 2 (the product route): the Bedrock models a company's tests may call besides its agents' Claude picks (any family through
  * Converse, Claude through either, Titan text embeddings through InvokeModel). At most this many, and at most BEDROCK_BYO_ALL_MODELS_MAX
  * different ids in all, so the template's 4,096-byte ARN parameter always holds.
  */
 export const BEDROCK_PRODUCT_MODELS_MAX = 8;
-export const BEDROCK_BYO_ALL_MODELS_MAX = 12;
+export const BEDROCK_BYO_ALL_MODELS_MAX = 24;
+/** A connection with at most this many ids is exactly what was allowed before 2026-12-07 (12): it is never held to the ARN-size check below. */
+const BEDROCK_BYO_LEGACY_IDS_MAX = 12;
 /** Amazon Titan Text Embeddings (V1, V2): the embedding models the product route serves (their answer carries the token count). */
 export const BEDROCK_EMBEDDING_ID = /^amazon\.titan-embed-text-v(?:1|2:0)$/u;
 const AGENT_MODEL = /^claude-[a-z0-9-]{1,80}$/u;
@@ -111,15 +117,29 @@ export function allowedProductModel(id: string, region: string, allowGlobal: boo
   return geo === undefined || geographiesOf(region).includes(geo);
 }
 
+/**
+ * Whether a non-Claude id may be named as an AGENT model on the company's own Bedrock: a Converse id in the Region or a profile of the Region's geography, or a `global.` profile only when the admin allowed global routing.
+ * The agent's name for it is the id itself (as Rovara's AI names its Converse models).
+ */
+export function allowedAgentConverseModel(id: string, region: string, allowGlobal: boolean): boolean {
+  if (typeof id !== "string") return false;
+  if (BEDROCK_GLOBAL_CONVERSE_ID.test(id)) return allowGlobal;
+  if (!BEDROCK_CONVERSE_ID.test(id)) return false;
+  const geo = profileGeography(id);
+  return geo === undefined || geographiesOf(region).includes(geo);
+}
 function validModels(value: unknown, region: string, allowGlobal: boolean): value is Record<string, string> {
   const models = record(value);
   if (models === undefined) return false;
   const entries = Object.entries(models);
   return entries.length >= 1 && entries.length <= BEDROCK_BYO_MODELS_MAX
-    && entries.every(([name, id]) => AGENT_MODEL.test(name) && typeof id === "string" && allowedBedrockModel(id, region, allowGlobal)
-      // The agent's name must be the SAME model as the Bedrock id (dates, versions and the profile prefix aside), so a call is
-      // never sent to, or priced as, a different model than the one the agent asked for.
-      && normalizeBedrockModel(name) === normalizeBedrockModel(id));
+    && entries.every(([name, id]) => typeof id === "string" && (BEDROCK_CLAUDE_ID.test(id)
+      ? AGENT_MODEL.test(name) && allowedBedrockModel(id, region, allowGlobal)
+        // The agent's name must be the SAME model as the Bedrock id (dates, versions and the profile prefix aside), so a call is
+        // never sent to, or priced as, a different model than the one the agent asked for.
+        && normalizeBedrockModel(name) === normalizeBedrockModel(id)
+      // Any other maker's model: named by the id it is called by, never by a Claude name.
+      : name === id && allowedAgentConverseModel(id, region, allowGlobal)));
 }
 /** The product models (slice 2): distinct, valid for the Region, and at most BEDROCK_BYO_ALL_MODELS_MAX different ids with the agents' picks. */
 function validProductModels(value: unknown, models: Readonly<Record<string, string>>, region: string, allowGlobal: boolean): value is string[] {
@@ -132,9 +152,16 @@ export function bedrockConnectionIds(c: Pick<BedrockConnection, "models" | "prod
   return [...new Set([...Object.values(c.models), ...(c.productModels ?? [])])];
 }
 
+/** Whether the connection's resource ARNs fit CloudFormation's one 4,096-byte parameter. A connection of at most the old 12 ids is not checked (it was never held to this, and reads exactly as before). */
+function arnsFit(c: Pick<BedrockConnection, "region" | "models" | "productModels">): boolean {
+  const ids = bedrockConnectionIds(c);
+  return ids.length <= BEDROCK_BYO_LEGACY_IDS_MAX || Buffer.byteLength(bedrockResourceArns(c).join(","), "utf8") <= PARAMETER_BYTES_MAX;
+}
+
 /** The connection a company admin sends (connect or rotate), or undefined. */
 export function parseBedrockConnect(text: string): BedrockConnection | undefined {
-  if (typeof text !== "string" || text.length > 4096) return undefined;
+  // Eight models of Claude fit in 4,096 characters; the 24 any-maker models of a company's own list need more (the ARN parameter below stays the real bound).
+  if (typeof text !== "string" || text.length > 12_288) return undefined;
   let v: unknown;
   try { v = JSON.parse(text) as unknown; } catch { return undefined; }
   const r = record(v);
@@ -144,6 +171,8 @@ export function parseBedrockConnect(text: string): BedrockConnection | undefined
   if (typeof r.roleArn !== "string" || !BEDROCK_BYO_ROLE_ARN.test(r.roleArn) || typeof r.region !== "string" || !BEDROCK_BYO_REGION.test(r.region) || typeof r.allowGlobal !== "boolean") return undefined;
   if (!validModels(r.models, r.region, r.allowGlobal)) return undefined;
   if (Object.hasOwn(r, "productModels") && !validProductModels(r.productModels, r.models, r.region, r.allowGlobal)) return undefined;
+  // A longer list than before must still fit the template's one ARN parameter: a connection whose set-up command could not be made is never saved.
+  if (!arnsFit({ region: r.region, models: r.models, ...(Array.isArray(r.productModels) ? { productModels: r.productModels as string[] } : {}) })) return undefined;
   return { scheme: "assume_role", roleArn: r.roleArn, region: r.region, models: sortedModels(r.models), allowGlobal: r.allowGlobal, ...(Array.isArray(r.productModels) ? { productModels: [...(r.productModels as string[])].sort() } : {}) };
 }
 const sortedModels = (models: Readonly<Record<string, string>>): Record<string, string> => Object.fromEntries(Object.entries(models).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
@@ -246,7 +275,7 @@ export function bedrockResourceArns(c: Pick<BedrockConnection, "region" | "model
 export function bedrockRoleTemplate(): Record<string, unknown> {
   return {
     AWSTemplateFormatVersion: "2010-09-09",
-    Description: "Rovara: lets Rovara's agents call Amazon Bedrock in this account, on the models you chose, and nothing else. Bedrock bills this account.",
+    Description: "Rovara: lets Rovara's agents call Amazon Bedrock in this account, on the models you chose, and read which models this account can use. Nothing else. Bedrock bills this account.",
     Parameters: {
       CompanyId: { Type: "String", AllowedPattern: "^org_[0-9a-z]{20}$", Description: "Your Rovara company id (Rovara's session name in your CloudTrail)." },
       ExternalId: { Type: "String", AllowedPattern: "^rvb-[0-9a-f]{40}$", Description: "Your company's external id, shown in Rovara's settings." },
@@ -260,7 +289,7 @@ export function bedrockRoleTemplate(): Record<string, unknown> {
         Type: "AWS::IAM::Role",
         Properties: {
           RoleName: { "Fn::Sub": `${BEDROCK_BYO_ROLE_PREFIX}\${CompanyId}` },
-          Description: "Rovara agents call Bedrock with this role (invoke only, on the chosen models).",
+          Description: "Rovara agents call Bedrock with this role (invoke on the chosen models, and read-only model lists).",
           MaxSessionDuration: 3600,
           AssumeRolePolicyDocument: {
             Version: "2012-10-17",
@@ -275,6 +304,8 @@ export function bedrockRoleTemplate(): Record<string, unknown> {
               Version: "2012-10-17",
               Statement: [
                 { Sid: "InvokeChosenModels", Effect: "Allow", Action: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"], Resource: { Ref: "ModelResourceArns" } },
+                // Read-only lists, so Rovara can show which models this account can use (C-DISCOVER). They list and check access; they cannot call a model or change anything.
+                { Sid: "ListModelsReadOnly", Effect: "Allow", Action: [...BEDROCK_DISCOVERY_ACTIONS], Resource: "*" },
                 { "Fn::If": ["DenyGlobalRouting", { Sid: "NoGlobalRouting", Effect: "Deny", Action: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"], Resource: "*", Condition: { StringEquals: { "aws:RequestedRegion": "unspecified" } } }, { Ref: "AWS::NoValue" }] },
               ],
             },
