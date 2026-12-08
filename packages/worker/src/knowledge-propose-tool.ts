@@ -1,5 +1,6 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { oneOfStrings } from "./string-enum-schema.js";
 import { KNOWLEDGE_PROPOSAL_TYPES, KNOWLEDGE_PROPOSALS_PER_TASK_MAX, KnowledgeProposalSchema, type KnowledgeProposal } from "@agentx/contracts";
 
 /** The modes whose agent may suggest team knowledge: the ones that work on the code (understand, plan, build and fix). Judging steps (plan check, review) and every setup, wiki or spec step never get the tool. */
@@ -29,7 +30,7 @@ export function createKnowledgePropose(input: { mode: string | undefined; emit: 
       advice: Type.String({ minLength: 8, maxLength: 80, description: "One imperative sentence, 8 to 80 characters." }),
       why: Type.Optional(Type.String({ maxLength: 160, description: "The reason, at most 160 characters." })),
       when: Type.Optional(Type.String({ maxLength: 200, description: "Where or when it applies, at most 200 characters." })),
-      type: Type.Optional(Type.Union(KNOWLEDGE_PROPOSAL_TYPES.map((value) => Type.Literal(value)), { description: "convention, pitfall, procedure, preference or fact." })),
+      type: Type.Optional(oneOfStrings(KNOWLEDGE_PROPOSAL_TYPES, { description: "convention, pitfall, procedure, preference or fact." })),
       paths: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 5, description: "Up to 5 file or folder patterns it is about, relative to the repository." })),
     }),
     execute: async (_toolCallId, parameters) => {

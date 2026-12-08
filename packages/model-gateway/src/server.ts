@@ -18,7 +18,7 @@ import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
 import { chatDeniedWhy, notifyModelDenied, type ModelDenied } from "./model-denied.js";
 import { ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
 import { retiredModelWords, type RetiredModelRow } from "@preplabsai/rovara-gateway-client/retired-models";
-import { byoCall, byoServable, claudePricedAs, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
+import { bedrockValidationReason, byoCall, byoServable, claudePricedAs, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
 export { BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_FEATURE, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE } from "./rovara-ai-call.js";
 import { validCaps, withTaskLimit, type Caps, type CapsSource } from "./caps.js";
 import type { EndedTasks } from "./ended.js";
@@ -54,7 +54,7 @@ export interface GatewaySink { head(status: number, headers: Readonly<Record<str
  * (task, person, project, upkeep, company), `route` the route that answered and `payer` who pays for the call's AI (the source word, set once the company's choice
  * is read). Fixed words and numbers only: never a token, key, prompt, provider text, company or task id.
  */
-export type RefusedLogReason = "bedrock_401" | "bedrock_403" | "bedrock_429" | "bedrock_other" | "meter_busy" | RunPriceRefusedReason;
+export type RefusedLogReason = "bedrock_401" | "bedrock_403" | "bedrock_429" | "bedrock_other" | "upstream_validation" | "upstream_validation_tool_unions" | "meter_busy" | RunPriceRefusedReason;
 /**
  * Which run-price check refused a `run_price_authorization_required` call. Log only: the client's body, status and code never change. One fixed word per check
  * (a stable list: add, never rename): `signed_price_missing` the token carries no run price for a source that needs one; the `rovara_*`, `receipts_unavailable`
@@ -738,7 +738,9 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         }
         if (status === 401 || status === 403) { byo.deps.sessions.forget(byo.row); void byo.deps.refused?.(byo.row.iss, byo.row.cid, byo.row).catch(() => undefined); return { charged: false, refusal: BYO_BEDROCK_REFUSED }; }
         if (status === 429 && BEDROCK_BYO_REGION.test(byo.connection.region)) return { charged: false, refusal: byoBedrockQuota(byo.connection.region), reason: "bedrock_429" };
-        return { charged: false, refusal: PROVIDER_ERROR };
+        // A 400 is Bedrock's ValidationException on the request itself: logged as a fixed class (never its text or the request), the answer to the caller unchanged.
+        const validation = bedrockValidationReason(status, body);
+        return { charged: false, refusal: PROVIDER_ERROR, ...(validation === undefined ? {} : { reason: validation }) };
       }
       if (rovara !== undefined) return rovaraProviderFailure(status, body);
       // The provider refused the company's key: an explicit rejection before any generation, free; the company must connect a working key.

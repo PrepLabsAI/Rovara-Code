@@ -5,6 +5,7 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { redactText } from "@agentx/contracts";
+import { oneOfStrings } from "./string-enum-schema.js";
 
 export const REPORT_OUTCOMES = ["ok", "limits", "needs_you", "failed"] as const;
 export const ASK_KINDS = ["token", "secret", "address", "version", "choice"] as const;
@@ -45,9 +46,9 @@ export function createEnvironmentTools(): EnvironmentTools {
       install: Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), { maxItems: 64, description: "Install lines in the order they run, as you ran them." }),
       checks: Type.Array(Type.Object({
         id: Type.String({ pattern: "^[a-z][a-z0-9_-]{0,63}$" }), label: Type.String({ minLength: 1, maxLength: 80 }), text: Type.String({ minLength: 1, maxLength: 1024 }),
-        kind: Type.Optional(Type.Union(["test", "lint", "typecheck", "security", "migration", "build", "smoke", "other"].map((value) => Type.Literal(value)))),
+        kind: Type.Optional(oneOfStrings(["test", "lint", "typecheck", "security", "migration", "build", "smoke", "other"])),
       }), { maxItems: 32 }),
-      outcome: Type.Union(REPORT_OUTCOMES.map((value) => Type.Literal(value))),
+      outcome: oneOfStrings(REPORT_OUTCOMES),
       limit: Type.Optional(Type.String({ maxLength: 200, description: "What is left out, in a few words." })),
     }),
     execute: async (_toolCallId, parameters) => {
@@ -63,7 +64,7 @@ export function createEnvironmentTools(): EnvironmentTools {
     label: "Ask a person",
     description: "Say what only a person can give you: a token or secret (by its NAME, for example NPM_TOKEN), an address the install must reach (a host name), a tool version, or a choice. You never receive the value. Then report the repository with outcome needs_you.",
     parameters: Type.Object({
-      kind: Type.Union(ASK_KINDS.map((value) => Type.Literal(value))),
+      kind: oneOfStrings(ASK_KINDS),
       name: Type.Optional(Type.String({ maxLength: 100 })), host: Type.Optional(Type.String({ maxLength: 253 })), why: Type.Optional(Type.String({ maxLength: 300 })),
     }),
     execute: async (_toolCallId, parameters) => {
