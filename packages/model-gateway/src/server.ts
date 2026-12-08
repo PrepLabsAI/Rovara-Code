@@ -40,7 +40,7 @@ import { AnswerBrokeError, CALL_HARD_CEILING_MS, callDurationMs, MAX_RESPONSE_BY
 import { AUTH_ERROR, TASK_TOKEN_SECONDS, consumeReviewerGrant, type TaskClaims, type TaskTokenVerifier } from "./token.js";
 import { closeReviewSession, REVIEW_SESSION_CLOSE_GRACE_MS, REVIEW_SESSION_SECONDS, type ReviewerGrantStore } from "./reviewer-grants.js";
 import { hasUsage, settleAmount, validUsage } from "./reported-cost.js";
-import { cutCallMicros, errorHeadReleasesHold, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
+import { cutCallMicros, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
 import type { ResolvedPrice } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
 import type { CatalogSource, ProbeReason } from "./gateway-model-catalog.js";
@@ -167,8 +167,8 @@ export interface UsageReader { actualInputTokens?(): number | undefined; /** The
  */
 export const CHARGED_FAULT_HEADER = "x-rovara-call-charged";
 /**
- * The positive mark the runtime needs before it sends a 5xx again: a 5xx answer of the gateway that left NOTHING charged (nothing was sent, or the provider answered an error head whose hold is released: `errorHeadReleasesHold`). It is
- * fail-safe: a 5xx without it (a load balancer's 502/503/504 in front of the gateway, a charged error head such as an own Anthropic 400 answered as 502, a call that broke after the send) may have been sent and charged, and is one send.
+ * The positive mark the runtime needs before it sends a 5xx again: a 5xx answer of the gateway that left NOTHING charged (nothing was sent, or the provider answered an error head whose hold is released: any error head on an Anthropic key (agent and learning routes), `errorHeadReleasesHold` for the learning route's other providers and the product route). It is
+ * fail-safe: a 5xx without it (a load balancer's 502/503/504 in front of the gateway, a charged error head such as a Gemini or OpenAI 408 on the learning route answered as 502, a call that broke after the send) may have been sent and charged, and is one send.
  */
 export const RELEASED_FAULT_HEADER = "x-rovara-call-released";
 /** The released mark for a gateway answer: only a 5xx whose call was never sent, or was released (`notSentState`). */
@@ -441,10 +441,11 @@ function installKeyAgentRoute(deps: GatewayDependencies): GatewayRoute {
     admit: async (claims) => sourceAllowed(allowedSourcesOf(claims), "anthropic_key") ? undefined : sourceNotAllowed(claims.mdl),
     transport: deps.transport,
     usage: () => new UsageCollector(),
-    // An error answer head (a 429, or any 5xx: 500 to 599, 529 included) means the provider had not started the answer: no output, no usage, nothing used. It uses the not-sent accounting rule for BOTH input and output, like every other source's error
-    // answers (`rovaraProviderFailure`, own Bedrock, own OpenAI and OpenRouter keys, an endpoint), so the hold is released and a second send of the same request cannot be counted twice (RETRY-PARITY-1204; before it, only 429 and 529 were free).
-    // A 4xx other than 401, 403 and 429 keeps its earlier accounting; a stream that broke AFTER the answer began is settled in `settleOnce`, never here.
-    providerFailure: (status) => ({ charged: !errorHeadReleasesHold(status), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } }),
+    // ANTHROPIC-FREE-ERRORS-1208: an error answer head (any 4xx or 5xx: a 400 the API refused, a 404, 413, 422, a 429, a 5xx, a 529) means the provider had not started the answer: no output, no usage, nothing used, and the Anthropic API bills
+    // no error response. It uses the not-sent accounting rule for BOTH input and output, like every other source's error answers (`rovaraProviderFailure`, own Bedrock, own OpenAI and OpenRouter keys, an endpoint): the hold is released, 0 is
+    // committed, no billable line is written, and a second send of the same request cannot be counted twice (RETRY-PARITY-1204). A refused key (401, 403) is free too; the company-key route marks it and says to connect a working one.
+    // A stream that broke AFTER the answer began is settled in `settleOnce`, never here.
+    providerFailure: () => ({ charged: false, refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } }),
   };
 }
 /**

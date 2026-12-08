@@ -249,10 +249,23 @@ describe("learning providers: one route, the company's own key per provider", ()
       expect((await learn(g.deps, GEMINI_PATH, geminiBody)).status).toBe(502);
       expect((await row(g.learningMeter, "company"))!.spentMicros).toBe(0);
     });
-    it("golden: Anthropic keeps its rule (a 400 is charged); a 5xx on every provider is free", async () => {
-      const a = gateway({ transports: { anthropic: failing(400) } });
-      await learn(a.deps, LEARNING_PATH, { model: "claude-sonnet-4-5", messages: [{ role: "user", content: "hi" }], max_tokens: 10, stream: true });
-      expect((await row(a.learningMeter, "company"))!.spentMicros).toBeGreaterThan(0);
+    // ANTHROPIC-FREE-ERRORS-1208: the company's own Anthropic key charges no error head (the Anthropic API bills none), as on the agent route.
+    it.each([400, 404, 408, 409, 413, 422, 429, 500, 529])("golden: an Anthropic %i on the company's own key is free (held, released, 0 committed), a fixed 502, no pause", async (status) => {
+      let sends = 0;
+      const a = gateway({ transports: { anthropic: async () => { sends += 1; return failing(status, "ANTHROPIC-CANARY")(); } } });
+      const sink = await learn(a.deps, LEARNING_PATH, { model: "claude-sonnet-4-5", messages: [{ role: "user", content: "hi" }], max_tokens: 10, stream: true });
+      expect(sends).toBe(1);
+      expect(sink.status).toBe(502);
+      expect(error(sink)).toEqual({ type: "provider_error", message: "provider unavailable" });
+      expect(sink.text()).not.toContain("ANTHROPIC-CANARY");
+      expect(await row(a.learningMeter, "company")).toMatchObject({ committed: 0, spentMicros: 0, reservedMicros: 0 });
+      expect((await a.agentMeter.read(agentScope)).find((r) => r.item === "company")?.spentMicros ?? 0).toBe(0);
+      expect(a.keys.refusedBy).toEqual([]);
+    });
+    it("golden: other providers keep their rule (a 408 is charged at the hold); a 5xx on every provider is free", async () => {
+      const o = gateway({ transports: { openai: failing(408) } });
+      await learn(o.deps, OPENAI_PATH, openAiBody);
+      expect((await row(o.learningMeter, "company"))!.spentMicros).toBeGreaterThan(0);
       for (const [provider, path, body] of CASES) {
         const g = gateway({ transports: { [provider]: failing(500) } });
         await learn(g.deps, path, body);
