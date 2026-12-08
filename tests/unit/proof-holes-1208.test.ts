@@ -2,7 +2,7 @@
 //   (a) A model-written `sh -c <the built-in script> sh <text> <path>` was read as Rovara's own file check, without the built-in rules for the file and the text (an absolute path, `..`, a secret file, an empty text that makes
 //       `file-contains` always pass). It is now a file check only if its file and text pass the SAME schema rules as the structured built-in check; otherwise it is a plain command and no reader.
 //   (b) "Proven by reading the file" never looked at what the check did on the unchanged document: a reader planned with `expectOnBase: "pass"` (or none) that already passed there counted. Reading now proves only a check
-//       expected to FAIL on the unchanged code that, when the plan's dry run tried it, did.
+//       expected to FAIL on the unchanged code that, when the plan's dry run tried it, did; and since 2026-12-08 only one whose recorded dry run on the unchanged code failed (a prediction with no recorded run proves nothing).
 //   (c) The built-in script tested only the last part of the path for a symbolic link: a symlinked FOLDER above the file was followed. Run here in real shells (sh, dash, bash).
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import { NOT_PROVEN_WHY_WORDS, WORKFLOW_BUILTIN_CHECK_KINDS, WorkflowBuiltinCheckInputSchema, builtinFileCheckCommand, builtinFileCheckOf, type PlanDocument, type WorkflowBuiltinCheckKind } from "../../packages/contracts/src/index.js";
 import { isStaticReaderCommand } from "../../packages/broker/src/developer/plan-quality.js";
 import { buildProofTable, type ProofTableInput } from "../../packages/broker/src/core/proof/proof-table.js";
+import { proofContextWithBaseRuns } from "../../packages/broker/src/core/build-step/plan-input.js";
 
 const CWD = "repo/sample";
 const LINE = "Beta check Full 1208.";
@@ -81,7 +82,8 @@ describe("(a) a model-written command with the built-in script is a file check o
         claims: [{ id: "1", text: "README.md contains the new line" }],
         checks: { proposed: [{ id: "c1", label: "README contains the new line", command: { cwd: CWD, ...command, timeoutSeconds: 30 } }], proves: { c1: ["1"] }, expectOnBase: { c1: "fail" } },
       };
-      return buildProofTable({ plan, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "c1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: undefined });
+      // The dry run on the unchanged code is recorded as failed, so what these cases test is the command itself: only Rovara's own check, or a plain reader that names its file and text, proves.
+      return buildProofTable({ plan, docsOnly: true, changedDocuments: ["README.md"], checkBaseRuns: { c1: "failed" }, checkResults: [{ checkId: "c1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: undefined });
     };
 
     it("Rovara's own file check proves by reading; the same script with an empty text, an absolute path or a secret file does not", () => {
@@ -128,11 +130,12 @@ describe("(b) reading proves only a check that fails without the change", () => 
     schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], notChanging: [], risks: [], decisions: [], claims: [{ id: "1", text: claim }],
     checks: { proposed: [{ id: "c1", label: "README check", command: { ...builtinFileCheckCommand({ kind, cwd: CWD, path: "README.md", text: LINE }), timeoutSeconds: 30 } }], proves: { c1: ["1"] }, ...(expectOnBase === undefined ? {} : { expectOnBase }) },
   });
+  const RECORDED_FAILED = { checkBaseRuns: { c1: "failed" } } as const;
   const rowOf = (document: PlanDocument, extra: Partial<ProofTableInput> = {}) => buildProofTable({ plan: document, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "c1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: undefined, ...extra }).rows[0]!;
 
   it("a check planned to fail on the unchanged code proves (the beta case: a README line appended, `file-ends-with`, expected to fail)", () => {
-    expect(rowOf(plan("file-ends-with", { c1: "fail" }))).toMatchObject({ result: "proven", basis: "file_content" });
-    expect(rowOf(plan("file-contains", { c1: "fail" }))).toMatchObject({ result: "proven", basis: "file_content" });
+    expect(rowOf(plan("file-ends-with", { c1: "fail" }), RECORDED_FAILED)).toMatchObject({ result: "proven", basis: "file_content" });
+    expect(rowOf(plan("file-contains", { c1: "fail" }), RECORDED_FAILED)).toMatchObject({ result: "proven", basis: "file_content" });
   });
 
   it("a check planned to PASS on the unchanged code (the text was already there) is checked, not proven, and the row says why", () => {
@@ -161,10 +164,32 @@ describe("(b) reading proves only a check that fails without the change", () => 
     expect(broken.basis).toBeUndefined();
   });
 
+  // Owner decision 2026-12-08: the plan's prediction alone no longer proves. Reading proves only when a recorded run of the check on the unchanged code failed.
+  const NO_RECORD_WORDS = "it passed, but nothing shows it would fail without the change";
+  it("a check predicted to fail, with NO recorded run on the unchanged code, is not proven, and the row says nothing shows it fails without the change", () => {
+    for (const checkBaseRuns of [undefined, {}, { other: "failed" as const }]) {
+      const row = rowOf(plan("file-contains", { c1: "fail" }), checkBaseRuns === undefined ? {} : { checkBaseRuns });
+      expect(row.result).toBe("passed");
+      expect(row.basis).toBeUndefined();
+      expect(row.notProvenWhy).toBeUndefined();
+      expect(NOT_PROVEN_WHY_WORDS.no_failing_run).toBe(NO_RECORD_WORDS);
+    }
+    const asked = buildProofTable({ plan: plan("file-contains", { c1: "fail" }), docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "c1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: undefined });
+    expect(asked.rows[0]).toMatchObject({ result: "passed" });
+  });
+
+  it("a recorded failed run proves; a recorded passed run does not, and says it also passes without the change", () => {
+    expect(rowOf(plan("file-contains", { c1: "fail" }), RECORDED_FAILED)).toMatchObject({ result: "proven", basis: "file_content" });
+    const passed = rowOf(plan("file-contains", { c1: "fail" }), { checkBaseRuns: { c1: "passed" } });
+    expect(passed).toMatchObject({ result: "passed", notProvenWhy: "passes_without_change" });
+    expect(passed.basis).toBeUndefined();
+  });
+
   it("a text requirement about a comment in a code change is held to the same rule", () => {
     const claim = "A comment 'Beta check Full 1208.' is at the top of README.md";
     const code = (expectOnBase: Record<string, "pass" | "fail">) => ({ ...plan("file-contains", expectOnBase, claim) });
-    expect(rowOf(code({ c1: "fail" }), { docsOnly: false })).toMatchObject({ result: "proven", basis: "file_content" });
+    expect(rowOf(code({ c1: "fail" }), { docsOnly: false, ...RECORDED_FAILED })).toMatchObject({ result: "proven", basis: "file_content" });
+    expect(rowOf(code({ c1: "fail" }), { docsOnly: false }).result).toBe("passed");
     expect(rowOf(code({ c1: "pass" }), { docsOnly: false })).toMatchObject({ result: "passed", notProvenWhy: "passes_without_change" });
     expect(rowOf(code({ c1: "fail" }), { docsOnly: false, checkBaseRuns: { c1: "passed" } }).result).toBe("passed");
   });
@@ -178,9 +203,57 @@ describe("(b) reading proves only a check that fails without the change", () => 
         proves: { c1: ["1.1"], c2: ["1.2"] }, expectOnBase: { c1: "fail", c2: second },
       },
     });
-    const table = (document: PlanDocument) => buildProofTable({ plan: document, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "c1", status: "PASS" }, { checkId: "c2", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: undefined });
+    const table = (document: PlanDocument) => buildProofTable({ plan: document, docsOnly: true, changedDocuments: ["README.md"], checkBaseRuns: { c1: "failed", c2: document.checks?.expectOnBase?.c2 === "fail" ? "failed" : "passed" }, checkResults: [{ checkId: "c1", status: "PASS" }, { checkId: "c2", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: undefined });
     expect(table(children("fail")).rows.map((row) => [row.claimId, row.result])).toEqual([["1", "proven"], ["1.1", "proven"], ["1.2", "proven"]]);
     expect(table(children("pass")).rows.map((row) => [row.claimId, row.result])).toEqual([["1", "passed"], ["1.1", "proven"], ["1.2", "passed"]]);
+  });
+});
+
+describe("(d) the recorded run on the unchanged code is the plan artifact's own (owner decision 2026-12-08)", () => {
+  const KEY = "private/o/w/plan-documents/a1.json";
+  const SHA = "a".repeat(64);
+  const document = (): PlanDocument => ({
+    schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], notChanging: [], risks: [], decisions: [],
+    claims: [{ id: "1", text: `README.md contains the line '${LINE}'` }],
+    checks: { proposed: [{ id: "c1", label: "README check", command: { ...builtinFileCheckCommand({ kind: "file-contains", cwd: CWD, path: "README.md", text: LINE }), timeoutSeconds: 30 } }], proves: { c1: ["1"] }, expectOnBase: { c1: "fail" } },
+  });
+  const record = (artifactSha256: string, cls: "passed" | "failed" | "broken" = "failed") => JSON.stringify({ schemaVersion: 1, status: "checked", artifactId: "plan-v1", artifactSha256, checkedAt: "2026-12-08T12:00:00.000Z", findings: [], notes: [], autoRevisions: 0, tried: [{ checkId: "c1", class: cls }] });
+  const storeOf = (files: Record<string, string>) => ({ get: async (key: string) => (files[key] === undefined ? undefined : new TextEncoder().encode(files[key])) });
+  const workflowOf = (sha256: string) => ({ artifacts: [{ artifactId: "plan-v1", type: "plan", version: 1, objectKey: KEY, sha256, createdAt: "2026-12-08T12:00:00.000Z" }] }) as never;
+  const rowThrough = async (files: Record<string, string>, sha256 = SHA) => {
+    const context = await proofContextWithBaseRuns(storeOf(files), workflowOf(sha256), undefined, { structured: document() });
+    return { context, row: buildProofTable({ plan: document(), docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "c1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: undefined, checkBaseRuns: context?.checkBaseRuns }).rows[0]! };
+  };
+
+  it("the beta README case: the plan's dry run recorded it failed on the unchanged code, so it is proven 1 of 1", async () => {
+    const { context, row } = await rowThrough({ "private/o/w/plan-documents/a1.quality.json": record(SHA, "failed") });
+    expect(context?.checkBaseRuns).toEqual({ c1: "failed" });
+    expect(row).toMatchObject({ result: "proven", basis: "file_content" });
+  });
+
+  it("no record at all (the plan check was off, the dry run never ran or timed out, the record could not be written): not proven", async () => {
+    const { context, row } = await rowThrough({});
+    expect(context?.checkBaseRuns).toBeUndefined();
+    expect(row.result).toBe("passed");
+    expect(row.basis).toBeUndefined();
+  });
+
+  it("a check the record says passed on the unchanged code is not proven", async () => {
+    const { row } = await rowThrough({ "private/o/w/plan-documents/a1.quality.json": record(SHA, "passed") });
+    expect(row).toMatchObject({ result: "passed", notProvenWhy: "passes_without_change" });
+  });
+
+  it("a record for another plan revision (another digest) is ignored: the approved plan has none, so it is not proven", async () => {
+    const { context, row } = await rowThrough({ "private/o/w/plan-documents/a1.quality.json": record("b".repeat(64), "failed") });
+    expect(context?.checkBaseRuns).toBeUndefined();
+    expect(row.result).toBe("passed");
+    expect(row.basis).toBeUndefined();
+  });
+
+  it("a record that says the plan was not checked (checks carried into a revision, the plan check off) records no run", async () => {
+    const notChecked = JSON.stringify({ schemaVersion: 1, status: "not-checked", reason: "disabled", artifactId: "plan-v1", artifactSha256: SHA, checkedAt: "2026-12-08T12:00:00.000Z", findings: [], notes: [], autoRevisions: 0 });
+    const { row } = await rowThrough({ "private/o/w/plan-documents/a1.quality.json": notChecked });
+    expect(row.result).toBe("passed");
   });
 });
 

@@ -26,6 +26,7 @@ import { droppedCheckSentence, flaggedOwnCheckIds } from "../../packages/broker/
 import { passesBeforeAsItShouldNot } from "../../packages/broker/src/core/plan/process.js";
 import { requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
 import { proofParts } from "../../packages/broker/src/core/proof/proof-section.js";
+import { failedOnBase } from "../support/recorded-base-runs.js";
 import { requirementsOf } from "../../packages/broker/src/core/proof/pull-request-layout.js";
 import { judgeBuiltTestChanges, type TestChangeFacts } from "../../packages/broker/src/core/build-step/test-change-gate.js";
 import { observedTestChanges } from "../../packages/broker/src/core/proof/test-change-check.js";
@@ -326,11 +327,11 @@ describe("5. a requirement about the text of a file is proven by a passing check
     checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: checks, selectedProposedIds: checks.map((check) => check.id) },
     verification: { candidateDigest: candidate.digest, producer: "worker", environmentId: "env", recordedAt: "2026-12-06T12:00:00.000Z", results: checks.map((check) => ({ checkId: check.id, status })) },
   });
-  const summaryOf = (plan: never, workflow = workflowOf()) => requirementSummaryOf(proofParts(workflow, { plan, planOnly: true }, files));
+  const summaryOf = (plan: never, workflow = workflowOf()) => requirementSummaryOf(proofParts(workflow, { plan, planOnly: true, checkBaseRuns: failedOnBase(plan) }, files));
 
   it("L6: 'A comment ... is at the top of app/calc.py' with a passing check that reads app/calc.py is proven, by reading the file", () => {
     const plan = planOf("A comment 'No-setup check L6 1206.' is at the top of app/calc.py");
-    const parts = proofParts(workflowOf(), { plan, planOnly: true }, files);
+    const parts = proofParts(workflowOf(), { plan, planOnly: true, checkBaseRuns: failedOnBase(plan) }, files);
     expect(parts?.table.rows[0]).toMatchObject({ result: "proven", basis: "file_content" });
     expect(requirementSummaryOf(parts)?.results).toEqual([expect.objectContaining({ id: "1", result: "proven", basis: "file_content" })]);
     expect(requirementSummaryOf(parts)?.results[0]).not.toHaveProperty("reason");

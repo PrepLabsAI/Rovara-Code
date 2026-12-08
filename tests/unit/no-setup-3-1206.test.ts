@@ -27,6 +27,7 @@ import { SHELL_SESSION_SCRIPT } from "../../packages/worker/src/shell-session.js
 import { scanRepositoryOf, type ScanRepositoryHandle } from "../../packages/broker/src/core/environment/scan.js";
 import { changedFilesFromHostFiles, parseChangedFiles } from "../../packages/broker/src/core/proof/changed-files.js";
 import { proofParts } from "../../packages/broker/src/core/proof/proof-section.js";
+import { failedOnBase } from "../support/recorded-base-runs.js";
 import { buildProofTable, NOT_TESTED_REASONS } from "../../packages/broker/src/core/proof/proof-table.js";
 import { requirementsOf } from "../../packages/broker/src/core/proof/pull-request-layout.js";
 import { ALREADY_FAILING_REPORT_REASON, verificationReport } from "../../packages/broker/src/core/proof/verification-report.js";
@@ -401,7 +402,7 @@ const B_FAILED_BEFORE = workflowWith([CALC, suite], [{ checkId: "calc", status: 
 const B_REGRESSION = workflowWith([CALC, suite], [{ checkId: "calc", status: "PASS" }, { checkId: "suite", status: "FAILED" }]);
 const COMMENT_ONLY = changedFilesFromHostFiles("app", [{ path: "app/calc.py", status: "modified", additions: 1, deletions: 0, patch: "@@ -1,2 +1,3 @@\n+# No-setup check L6 rerun 1206.\n def add(a, b):\n     return a + b" }], true);
 const task = { title: "Add a comment" } as never;
-const bodyOf = (workflow: WorkflowSnapshot, plan: PlanDocument, changedFiles: unknown) => workflowPullRequestBody(task, workflow, "# Plan\n", undefined, { changedFiles, proof: { plan, planOnly: true } } as never);
+const bodyOf = (workflow: WorkflowSnapshot, plan: PlanDocument, changedFiles: unknown) => workflowPullRequestBody(task, workflow, "# Plan\n", undefined, { changedFiles, proof: { plan, planOnly: true, checkBaseRuns: failedOnBase(plan) } } as never);
 const lineOf = (body: string, start: string) => body.split("\n").find((line) => line.startsWith(start)) ?? "";
 
 describe("3. B: a check that was already failing before the change is not a failure of the change", () => {
@@ -432,7 +433,7 @@ describe("3. B: a check that was already failing before the change is not a fail
     const own = { id: "own", label: "Lint passes", command: { cwd: CWD, executable: "uvx", args: ["ruff", "check"], timeoutSeconds: 60 } };
     const plan = planOf({ claims: [{ id: "1", text: "The project's checks pass" }], checks: { proposed: [suite, own], proves: { suite: ["1"], own: ["1"] } } });
     const workflow = workflowWith([suite, own], [{ checkId: "suite", status: "FAILED", alreadyFailing: true }, { checkId: "own", status: "FAILED" }]);
-    const parts = proofParts(workflow, { plan, planOnly: true }, COMMENT_ONLY)!;
+    const parts = proofParts(workflow, { plan, planOnly: true, checkBaseRuns: failedOnBase(plan) }, COMMENT_ONLY)!;
     expect(parts.table.rows[0]).toMatchObject({ result: "failed" });
     expect(requirementsOf(parts)![0]).toMatchObject({ result: "failed" });
     expect(requirementsOf(parts)![0]!.checkAlreadyFailing).toBeUndefined();
@@ -463,7 +464,7 @@ describe("3. B: a check that was already failing before the change is not a fail
   it("one requirement with a passing check and an already-failing one is partly tested; the evidence index sends the plain reason", () => {
     const plan = planOf({ claims: [{ id: "1", text: "It works" }], checks: { proposed: [CALC, suite], proves: { calc: ["1"], suite: ["1"] } } });
     const workflow = B_FAILED_BEFORE;
-    const parts = proofParts(workflow, { plan, planOnly: true }, COMMENT_ONLY)!;
+    const parts = proofParts(workflow, { plan, planOnly: true, checkBaseRuns: failedOnBase(plan) }, COMMENT_ONLY)!;
     const requirements = requirementsOf(parts)!;
     expect(requirements[0]).toMatchObject({ result: "partly_tested" });
     expect(requirements[0]!.checkAlreadyFailing).toBeUndefined();
