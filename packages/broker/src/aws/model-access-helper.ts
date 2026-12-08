@@ -10,6 +10,11 @@ import { adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment }
 import { publishAgentModelChoice } from "../core-host/stored-agent-model-choice.js";
 import { nextCallReaderFromEnvironment } from "../core-host/next-call-bound.js";
 import { answerNextCallBound, nextCallBoundEventOf, type NextCallBoundDeps } from "./next-call-bound-request.js";
+import { answerEndpointHosts, endpointHostsEventOf, type EndpointHostsDeps } from "./endpoint-hosts-request.js";
+import { answerCompanyTaskCap, companyTaskCapEventOf, type CompanyTaskCapDeps } from "./company-task-cap-request.js";
+import { endpointHostsReader } from "../core-host/endpoint-hosts-http.js";
+import { companyTaskFiguresStrictReader } from "../core-host/company-task-cap-read.js";
+import { readGatewayUrl } from "../core-host/gateway-model-access.js";
 
 export interface ModelAccessAnswer { statusCode: number; body: string }
 /** One source's handler: gets the event only after the allowlist passed; returns the answer's body, or throws (answered as a 500 with fixed words). A source with none is "not wired". */
@@ -83,5 +88,45 @@ export function nextCallBoundDepsFromEnvironment(input: { env: NodeJS.ProcessEnv
   return {
     store: async () => input.store(),
     reader: (store) => (reader ??= nextCallReaderFromEnvironment(input.env, () => taskTokensFromEnvironment(input.env, input.kms()), store as DocumentStore, () => new Date(input.now()), adminOfferedModelsFromEnvironment(input.env, () => taskTokensFromEnvironment(input.env, input.kms())))),
+  };
+}
+
+/** The endpoint-hosts event: exactly `{ source, companyId, project }` (anything else is refused, never acted on); then the host names the gateway gave (known), or unknown with a fixed reason. */
+export function endpointHostsHandler(deps: EndpointHostsDeps): (event: unknown) => Promise<Record<string, unknown>> {
+  return async (event) => {
+    if (endpointHostsEventOf(event) === undefined) throw new RefusedEvent();
+    return { ...await answerEndpointHosts(event, deps) };
+  };
+}
+
+/** The deployed host reader: the gateway's address and the task key (signed by the broker's role), the function's own four environment values; none where either is not set up (unknown). The KMS client is built only for an event that passed the allowlist. */
+export function endpointHostsDepsFromEnvironment(input: { env: NodeJS.ProcessEnv; kms: () => Parameters<typeof taskTokensFromEnvironment>[1] }): EndpointHostsDeps {
+  return {
+    reader: (companyId) => {
+      const gatewayUrl = readGatewayUrl(input.env);
+      const tokens = typeof gatewayUrl === "string" ? taskTokensFromEnvironment(input.env, input.kms()) : undefined;
+      return typeof gatewayUrl === "string" && tokens !== undefined ? endpointHostsReader({ gatewayUrl, ...tokens }, companyId) : undefined;
+    },
+  };
+}
+
+/** The company-task-cap event: exactly `{ source, companyId, taskId, project? }` (anything else is refused, never acted on); then the gateway's figures for the task's own project (known), or unknown with a fixed reason. */
+export function companyTaskCapHandler(deps: CompanyTaskCapDeps): (event: unknown) => Promise<Record<string, unknown>> {
+  return async (event) => {
+    if (companyTaskCapEventOf(event) === undefined) throw new RefusedEvent();
+    return { ...await answerCompanyTaskCap(event, deps) };
+  };
+}
+
+/** The deployed company-budget answer: the company's task rows from the State table, the figures from the gateway over the task key (the STRICT reader: a read that fails is unknown, never "no cap"). */
+export function companyTaskCapDepsFromEnvironment(input: { env: NodeJS.ProcessEnv; store: () => Pick<DocumentStore, "get">; kms: () => Parameters<typeof taskTokensFromEnvironment>[1] }): CompanyTaskCapDeps {
+  let reader: ReturnType<typeof companyTaskFiguresStrictReader> | undefined;
+  return {
+    store: async () => input.store(),
+    figures: () => {
+      const gatewayUrl = readGatewayUrl(input.env);
+      const tokens = typeof gatewayUrl === "string" ? taskTokensFromEnvironment(input.env, input.kms()) : undefined;
+      return typeof gatewayUrl === "string" && tokens !== undefined ? (reader ??= companyTaskFiguresStrictReader({ gatewayUrl, ...tokens })) : undefined;
+    },
   };
 }

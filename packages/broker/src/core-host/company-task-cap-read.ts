@@ -21,7 +21,7 @@ const KNOWN_FOR_MS = 30_000;
 const UNKNOWN_FOR_MS = 10_000;
 
 /** The company's per-task cap in micros, or undefined when none is known. Never throws. */
-export type CompanyTaskCapReader = (companyId: string, project: string) => Promise<number | undefined>;
+export type CompanyTaskCapReader = (companyId: string, project: string, taskId?: string) => Promise<number | undefined>;
 /** The company's default task limit in micros (the ceiling of a project that sets none), or undefined when it sets none or none is known. Never throws. */
 export type CompanyTaskDefaultReader = CompanyTaskCapReader;
 /** What one ask of the gateway answers: the per-task hard cap and the default task limit, each undefined when none is known. */
@@ -34,19 +34,37 @@ export function companyTaskCapReader(input: OfferedModelsHttpInputs): CompanyTas
   return async (companyId, project) => (await figures(companyId, project)).capMicros;
 }
 
+export const COMPANY_TASK_CAP_READ_FAILED = "the company's per-task budget could not be read";
+/** One ask of the gateway, STRICT: the figures, or a throw for anything but a 200 with exactly the expected body (a company that sets no cap answers 200 with a null cap: that is a figure, not a failure). */
+async function askCompanyTaskFigures(input: OfferedModelsHttpInputs, companyId: string, project: string): Promise<CompanyTaskFigures> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), input.timeoutMs ?? 4_000);
+  try {
+    const token = await signServiceToken(input, companyId, TASK_CAP_READ_AUDIENCE);
+    const response = await (input.fetch ?? fetch)(`${input.gatewayUrl.replace(/\/+$/u, "")}/v1/service/companies/${companyId}/task-cap/${project}`, { method: "GET", redirect: "error", signal: abort.signal, headers: { accept: "application/json", authorization: `Bearer ${token}` } });
+    if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); throw new Error(COMPANY_TASK_CAP_READ_FAILED); }
+    const parsed = answer.safeParse(JSON.parse(await boundedText(response, 4_096)));
+    if (!parsed.success || parsed.data.company !== companyId || parsed.data.project !== project) throw new Error(COMPANY_TASK_CAP_READ_FAILED);
+    return { capMicros: parsed.data.taskCapMicros ?? undefined, defaultMicros: parsed.data.taskDefaultMicros };
+  } catch { throw new Error(COMPANY_TASK_CAP_READ_FAILED); } finally { clearTimeout(timer); }
+}
+
+/**
+ * The strict reader for one install's gateway and task key (what the helper function answers with): the figures, or a throw (fixed words) when the company or project is malformed, the gateway cannot be asked, does not
+ * answer in time, or answers anything but a valid 200. Nothing is remembered: the caller decides how long an answer stands.
+ */
+export function companyTaskFiguresStrictReader(input: OfferedModelsHttpInputs): (companyId: string, project: string) => Promise<CompanyTaskFigures> {
+  return async (companyId, project) => {
+    if (!OrgIdSchema.safeParse(companyId).success || !PROJECT.test(project)) throw new Error(COMPANY_TASK_CAP_READ_FAILED);
+    return askCompanyTaskFigures(input, companyId, project);
+  };
+}
+
 export function companyTaskFiguresReader(input: OfferedModelsHttpInputs): (companyId: string, project: string) => Promise<CompanyTaskFigures> {
   const now = input.now ?? Date.now;
   const remembered = new Map<string, { value: CompanyTaskFigures; until: number }>();
   const ask = async (companyId: string, project: string): Promise<CompanyTaskFigures> => {
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), input.timeoutMs ?? 4_000);
-    try {
-      const token = await signServiceToken(input, companyId, TASK_CAP_READ_AUDIENCE);
-      const response = await (input.fetch ?? fetch)(`${input.gatewayUrl.replace(/\/+$/u, "")}/v1/service/companies/${companyId}/task-cap/${project}`, { method: "GET", redirect: "error", signal: abort.signal, headers: { accept: "application/json", authorization: `Bearer ${token}` } });
-      if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); return NONE; }
-      const parsed = answer.safeParse(JSON.parse(await boundedText(response, 4_096)));
-      return parsed.success && parsed.data.company === companyId && parsed.data.project === project ? { capMicros: parsed.data.taskCapMicros ?? undefined, defaultMicros: parsed.data.taskDefaultMicros } : NONE;
-    } catch { return NONE; } finally { clearTimeout(timer); }
+    try { return await askCompanyTaskFigures(input, companyId, project); } catch { return NONE; }
   };
   return async (companyId, project) => {
     if (!OrgIdSchema.safeParse(companyId).success || !PROJECT.test(project)) return NONE;
@@ -83,10 +101,10 @@ export function companyTaskReadersFromEnvironment(env: NodeJS.ProcessEnv, taskTo
 export function withCompanyTaskCap(projectTaskCap: ProjectTaskCap, company: CompanyTaskCapReader | undefined, companyDefault?: CompanyTaskDefaultReader): ProjectTaskCap {
   if (company === undefined) return projectTaskCap;
   // The hard cap rides along (`ProjectTaskCap.hardCap`), so the most a task's limit may be raised to is never above what the gateway holds the task to.
-  return Object.assign(async (companyId: string, project: string) => {
-    const own = await projectTaskCap(companyId, project);
-    const cap = await company(companyId, project);
-    const base = own ?? await companyDefault?.(companyId, project);
+  return Object.assign(async (companyId: string, project: string, taskId?: string) => {
+    const own = await projectTaskCap(companyId, project, taskId);
+    const cap = await company(companyId, project, taskId);
+    const base = own ?? await companyDefault?.(companyId, project, taskId);
     // No project figure and no company default: the bootstrap ceiling is what a task has, and a lower hard cap still bounds it.
     if (base === undefined) return cap === undefined ? undefined : Math.min(cap, TASK_CEILING_BOOTSTRAP_USD * 1_000_000);
     return cap === undefined ? base : Math.min(base, cap);

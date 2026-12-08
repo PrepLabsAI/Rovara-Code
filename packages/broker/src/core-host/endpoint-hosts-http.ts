@@ -8,9 +8,12 @@ import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./o
 export const ENDPOINT_HOSTS_AUDIENCE = "rovara-model-gateway-endpoint-hosts";
 export const ENDPOINT_HOSTS_READ_FAILED = "the project's own AI address hosts could not be read";
 const BODY_MAX_BYTES = 8_192;
-const HOSTS_MAX = 8;
-const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
-const PROJECT = /^[a-z][a-z0-9-]{0,62}$/u;
+export const ENDPOINT_HOSTS_MAX = 8;
+const HOSTS_MAX = ENDPOINT_HOSTS_MAX;
+/** What a host name of the answer must look like (shared with the helper's answer shape). */
+export const ENDPOINT_HOST_NAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
+/** A project name as the gateway route carries it. */
+export const ENDPOINT_PROJECT_NAME = /^[a-z][a-z0-9-]{0,62}$/u;
 const failed = (): Error => new Error(ENDPOINT_HOSTS_READ_FAILED);
 
 /** The reader for one company: the project's host names, or a throw. The company is checked before anything is signed or sent. */
@@ -18,7 +21,7 @@ export function endpointHostsReader(input: OfferedModelsHttpInputs, companyId: s
   const checked = OrgIdSchema.safeParse(companyId);
   const origin = input.gatewayUrl.replace(/\/+$/u, "");
   return async (project) => {
-    if (!checked.success || !PROJECT.test(project)) throw failed();
+    if (!checked.success || !ENDPOINT_PROJECT_NAME.test(project)) throw failed();
     const company: string = checked.data;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -31,7 +34,7 @@ export function endpointHostsReader(input: OfferedModelsHttpInputs, companyId: s
       if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); throw failed(); }
       const body = JSON.parse(await boundedText(response, BODY_MAX_BYTES)) as { hosts?: unknown } | null;
       const hosts = body?.hosts;
-      if (!Array.isArray(hosts) || hosts.length > HOSTS_MAX || !hosts.every((host): host is string => typeof host === "string" && HOST.test(host))) throw failed();
+      if (!Array.isArray(hosts) || hosts.length > HOSTS_MAX || !hosts.every((host): host is string => typeof host === "string" && ENDPOINT_HOST_NAME.test(host))) throw failed();
       return hosts;
     };
     try { return await Promise.race([read(), deadline]); } catch { throw failed(); } finally { clearTimeout(timer); }
