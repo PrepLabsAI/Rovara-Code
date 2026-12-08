@@ -257,7 +257,7 @@ it("the company session pass starts no session it has no room left to finish: a 
   const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
   const w = await host();
   // More open sessions than one pass's operation allowance covers, each with after-refresh work that fits the room a session is given.
-  for (let n = 0; n < 40; n++) await w.h.store.put({ item: { pk: "OPEN_AGENT_SESSIONS", sk: `${ORG}#room-${String(n).padStart(3, "0")}`, orgId: ORG, sessionId: `ses_${String(n).padStart(20, "0")}` } });
+  for (let n = 0; n < 40; n++) await w.h.store.put({ item: { pk: "OPEN_AGENT_SESSIONS", sk: `${ORG}#ses_${String(n).padStart(20, "0")}`, orgId: ORG, sessionId: `ses_${String(n).padStart(20, "0")}` } });
   const started = new Set<string>(), finished = new Set<string>();
   const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people,
     summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, now: () => new Date(w.clock.ms),

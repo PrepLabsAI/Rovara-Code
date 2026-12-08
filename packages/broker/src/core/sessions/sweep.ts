@@ -54,17 +54,24 @@ async function stampSwept(run: SweepRun, orgId: OrgId, sessionId: SessionId): Pr
   }
 }
 
-/** Refreshes one listed session. True when the pass has no allowance left for it or the sessions after it (this session was not refreshed). */
+/**
+ * Refreshes one listed session. True when the pass has no allowance left for it or the sessions after it (this session was not refreshed). The FIRST session of a pass is moved back before it is refreshed: when it alone costs more
+ * than a whole pass, the pass's store refuses every write after it, so a stamp written afterwards would never land and every later pass would start at it again and refresh nothing else. It then counts as failed.
+ */
 async function refreshListed(run: SweepRun, row: Row): Promise<boolean> {
   run.scanned += 1;
   const { orgId, sessionId } = row;
   if (run.options.companyId !== undefined && orgId !== run.options.companyId) return false;
   if (typeof orgId !== "string" || typeof sessionId !== "string") return false;
+  const first = run.result.visited === 0;
+  if (first) await stampSwept(run, orgId, sessionId);
   run.result.visited += 1;
   try { if (await refreshSessionSummary(run.deps, orgId, sessionId) === "updated") run.result.updated += 1; } catch (error) {
-    if (error instanceof PassBudgetExhausted) { run.result.visited -= 1; return true; }
+    const exhausted = error instanceof PassBudgetExhausted;
+    if (exhausted && !first) { run.result.visited -= 1; return true; }
     run.result.failed += 1;
-    run.log({ event: "agent_session.sweep_refresh_failed", sessionId, error: error instanceof Error ? error.name : "unknown" });
+    run.log({ event: "agent_session.sweep_refresh_failed", sessionId, error: exhausted ? "too_large" : error instanceof Error ? error.name : "unknown" });
+    if (exhausted) return true;
   }
   await stampSwept(run, orgId, sessionId);
   return false;
