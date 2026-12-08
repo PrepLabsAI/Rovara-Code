@@ -7,7 +7,7 @@
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
 import { NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type TestProof } from "@agentx/contracts";
-import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
+import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
 import { testProofPullRequestLines } from "../../developer/test-proof-lines.js";
@@ -547,7 +547,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   // without the host's list of changed documents none is (a check could be reading a file the change never touched).
   // Reading proves only a check that fails without the change: the plan said it does (`expectOnBase: "fail"`) and, if the plan's dry run tried it on the unchanged code, it did. A reader that also passes there is no proof of the change.
   const { failsWithoutChange, passesWithoutChange } = baseRulesOf(plan, input.checkBaseRuns);
-  const readingProofs = proposed.filter((check) => failsWithoutChange(check.id));
+  // A check whose file or text the reader rule cannot see (a hand-written shell script given them as its arguments, an empty argument) is never proof by reading, whatever it predicted.
+  const readingProofs = proposed.filter((check) => failsWithoutChange(check.id) && !readerArgumentsUnchecked(check.command));
   const readers = new Set(readingProofs.filter((check) => readsChangedDocument(check.command, input.changedDocuments ?? [])).map((check) => check.id));
   const contentOnly = input.docsOnly === true;
   const staticChecks = new Set(proposed.filter((check) => isStaticReaderCommand(check.command)).map((check) => check.id));

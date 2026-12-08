@@ -23,7 +23,8 @@ const CODE = createCandidateManifest([{ repositoryId: "sample", commitSha: "1".r
 const cwd = "repo/sample-agent-py";
 const LINE = "Beta check Quick 1204e.";
 
-const reads = (id: string, label: string, text: string, path = "README.md") => ({ id, label, command: { cwd, executable: "sh", args: ["-c", 'test ! -L "$2" && grep -qF -e "$1" -- "$2"', "sh", text, path], timeoutSeconds: 30 } });
+/* Rovara's own file check, as the planner writes it (the scripts before #1993 read their file and text as shell arguments, which never prove by reading). */
+const reads = (id: string, label: string, text: string, path = "README.md") => ({ id, label, command: { ...builtinFileCheckCommand({ kind: "file-contains", cwd, path, text }), timeoutSeconds: 30 } });
 /** The check the beta task wrote: python reading the end of the file. Not a command the broker can show only reads. */
 const pythonTail = { id: "py", label: "README ends with the new line", command: { cwd, executable: "python3", args: ["-c", `with open('README.md','rb') as f: f.seek(-100, 2); exit(0 if b'${LINE}' in f.read() else 1)`], timeoutSeconds: 30 } };
 

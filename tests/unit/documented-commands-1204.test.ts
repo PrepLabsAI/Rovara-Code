@@ -3,7 +3,7 @@
 // The case is PR 15's shape: CONTRIBUTING.md with fenced `uv sync` and `uv run pytest`, and a README link.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import type { PlanDocument } from "../../packages/contracts/src/index.js";
+import { builtinFileCheckCommand, type PlanDocument } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { documentFactsOf, factKey, recordTier, tierFromDiff, type HeadFacts } from "../../packages/broker/src/core/decisions/change-tier.js";
 import { changedFilesFromHostFiles } from "../../packages/broker/src/core/proof/changed-files.js";
@@ -24,7 +24,8 @@ const now = "2026-12-04T12:00:00.000Z";
 const CODE = createCandidateManifest([{ repositoryId: "sample", commitSha: "1".repeat(40), treeSha: "1".repeat(40), baseCommitSha: "e".repeat(40) }]);
 const cwd = "repo/sample";
 const command = (executable: string, ...args: string[]) => ({ cwd, executable, args, timeoutSeconds: 60 });
-const reads = (id: string, label: string, text: string, path: string) => ({ id, label, command: { cwd, executable: "sh", args: ["-c", 'test ! -L "$2" && grep -qF -e "$1" -- "$2"', "sh", text, path], timeoutSeconds: 30 } });
+/* Rovara's own file check, as the planner writes it (the scripts before #1993 read their file and text as shell arguments, which never prove by reading). */
+const reads = (id: string, label: string, text: string, path: string) => ({ id, label, command: { ...builtinFileCheckCommand({ kind: "file-contains", cwd, path, text }), timeoutSeconds: 30 } });
 
 const CONTRIBUTING = ["# Contributing", "", "## Setup", "", "```bash", "uv sync", "```", "", "## Running tests", "", "```", "$ uv run pytest", "```", "", "Keep changes small."];
 const LINK = "For contribution guidelines, see CONTRIBUTING.md";

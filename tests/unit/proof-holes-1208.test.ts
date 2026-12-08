@@ -92,6 +92,34 @@ describe("(a) a model-written command with the built-in script is a file check o
         expect(row.basis).toBeUndefined();
       }
     });
+
+    // Review of #1993: the scripts before the folder-link test (what in-flight plans hold, and what a model can copy by hand) still read as `test` and `grep`, so they are readers; with an empty text they always pass.
+    // A shell script given its file and text as its own arguments, or a command with an empty argument, is never proof by reading: only Rovara's own check, held to its rules, is.
+    const EARLIER = {
+      contains: 'test ! -L "$2" && grep -qF -e "$1" -- "$2"',
+      notContains: 'test ! -L "$2" && { grep -qF -e "$1" -- "$2"; test "$?" -eq 1; }',
+      quoteFree: 'test -f "$2" && test -r "$2" && test ! -L "$2" && tr \'"\' "\'" < "$2" | grep -qF -e "$(printf %s "$1" | tr \'"\' "\'")"',
+    };
+    it("an earlier built-in script, or any shell script that reads its own arguments, proves nothing by reading, with any text", () => {
+      for (const [name, script] of Object.entries(EARLIER)) {
+        for (const text of [LINE, ""]) {
+          const command = { executable: "sh", args: ["-c", script, "sh", text, "README.md"] };
+          expect(isStaticReaderCommand(command), `${name} is still a reader`).toBe(true);
+          const row = table(command).rows[0]!;
+          expect(row.result, `${name} ${JSON.stringify(text)}`).toBe("passed");
+          expect(row.basis).toBeUndefined();
+        }
+      }
+      for (const command of [
+        { executable: "bash", args: ["-c", 'grep -qF -e "$1" -- "$2"', "bash", LINE, "README.md"] },
+        { executable: "sh", args: ["-c", 'grep -q "${1}" README.md'] },
+        { executable: "sh", args: ["-c", 'for f in "$@"; do grep -q x "$f"; done', "sh", "README.md"] },
+        { executable: "sh", args: ["-c", `sh -c 'grep -qF -e "$1" -- "$2"' sh '' README.md`] },
+        { executable: "grep", args: ["-qF", "-e", "", "README.md"] },
+      ]) expect(table(command).rows[0]!.result, command.args.join(" ")).toBe("passed");
+      // A plain reader that names its file and text in full still proves.
+      expect(table({ executable: "grep", args: ["-qF", "-e", LINE, "README.md"] }).rows[0]).toMatchObject({ result: "proven", basis: "file_content" });
+    });
   });
 });
 
