@@ -3,7 +3,8 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MODEL_RULES, USE_AI_FROM_INVALID, USE_AI_FROM_MAX, USE_AI_FROM_SOURCES, firstChoiceOfSources, parseUseAiFromSources, sourcesOfFirstChoice, sourcesSaveable, type ModelRules } from "@agentx/contracts";
 import { AGENT_AI_SOURCES } from "../../packages/model-gateway/src/agent-ai.js";
-import { owner, world } from "../support/model-setup-world.js";
+import { modelSelectionPolicyKey } from "../../packages/broker/src/core/model-selection/policy-store.js";
+import { ORG, owner, world } from "../support/model-setup-world.js";
 
 const rules = (sources: unknown): ModelRules => ({ ...DEFAULT_MODEL_RULES, sources: sources as ModelRules["sources"] });
 
@@ -42,12 +43,13 @@ describe("the website's first choice and fallback, and the list", () => {
     expect(firstChoiceOfSources(["rovara"])).toEqual({ source: "rovara", fallback: [] });
     expect(sourcesOfFirstChoice({ source: "anthropic_key", fallback: ["rovara", "bedrock_byo"] })).toEqual(["anthropic_key", "rovara", "bedrock_byo"]);
     expect(sourcesOfFirstChoice({ source: "rovara" })).toEqual(["rovara"]);
-    for (const list of [["rovara"], ["openai_key", "rovara"], [...USE_AI_FROM_SOURCES]] as const) expect(sourcesOfFirstChoice(firstChoiceOfSources(list)!)).toEqual([...list]);
+    for (const list of [["rovara"], ["openai_key", "rovara"], [...USE_AI_FROM_SOURCES]] as const) expect(sourcesOfFirstChoice(firstChoiceOfSources(list) as { source: unknown; fallback: unknown })).toEqual([...list]);
   });
 
-  it("says nothing for everything connected (no order is saved) and refuses what is not a list: the first choice again in the fallback, an unknown source, too many, a fallback that is not a list", () => {
-    expect(firstChoiceOfSources("all")).toBeUndefined();
+  it("says everything connected as its own answer (never the same as a list it cannot read) and refuses what is not a list: the first choice again in the fallback, an unknown source, too many, a fallback that is not a list", () => {
+    expect(firstChoiceOfSources("all")).toBe("all");
     expect(firstChoiceOfSources([])).toBeUndefined();
+    expect(firstChoiceOfSources(["anthropic"])).toBeUndefined();
     expect(sourcesOfFirstChoice({ source: "rovara", fallback: ["rovara"] })).toBeUndefined();
     expect(sourcesOfFirstChoice({ source: "mystery" })).toBeUndefined();
     expect(sourcesOfFirstChoice({ source: "rovara", fallback: ["anthropic_key", "bedrock_byo", "openai_key", "openrouter_key", "custom_endpoint", "rovara"] })).toBeUndefined();
@@ -99,8 +101,16 @@ describe("Preview and Save of the choice (the calls the website makes as the sig
     const w = world();
     // The old row, written before the check: a name the gateway has no source for.
     await w.saveOk({ rules: rules(["rovara"]) });
+    const key = modelSelectionPolicyKey(ORG);
+    const row = await w.store.get(key);
+    await w.store.put({ item: { ...row!, rules: { ...(row!["rules"] as object), sources: ["anthropic"] } } });
     const read = await w.selection.record();
     if (!read.ok) throw new Error("unreadable");
-    expect(await w.selection.save(owner, { expectedRevision: read.current.revision, rules: { ...read.current.rules, minimumTier: "small" }, pins: {} }, { fresh: true })).toMatchObject({ ok: true });
+    expect(read.current.rules.sources).toEqual(["anthropic"]);
+    expect(await w.selection.save(owner, { expectedRevision: read.current.revision, rules: { ...read.current.rules, minimumTier: "standard" }, pins: {} }, { fresh: true })).toMatchObject({ ok: true });
+    expect(await w.selection.record()).toMatchObject({ ok: true, current: { rules: { sources: ["anthropic"], minimumTier: "standard" } } });
+    // Changing the list is checked: another unknown name is refused, a list the choice can hold is saved.
+    expect(await w.save({ rules: rules(["anthropic", "rovara"]) })).toEqual({ ok: false, code: "invalid", words: USE_AI_FROM_INVALID });
+    await w.saveOk({ rules: rules(["rovara"]) });
   });
 });
