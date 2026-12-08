@@ -95,7 +95,7 @@ describe("the group a model sits in is the source the agent route admits it on",
   for (const saved of ORDERS) for (const srcs of PINS) for (const [keyConnected, byoConnected] of [[true, true], [false, true], [true, false], [false, false]]) {
     const label = `saved ${saved === undefined ? "none" : [saved.source, ...saved.fallback].join(">")}; pin ${srcs?.join(",") ?? "none"}; key ${keyConnected}; byo ${byoConnected}`;
     it(label, async () => {
-      const world: World = { saved, srcs, keyConnected: keyConnected!, byoConnected: byoConnected! };
+      const world: World = { saved, ...(srcs === undefined ? {} : { srcs }), keyConnected: keyConnected!, byoConnected: byoConnected! };
       let result: Awaited<ReturnType<typeof check>>;
       try { result = await check(world); } catch (error) {
         // A world where the gateway offers nothing at all (refusal) has nothing to compare.
