@@ -470,6 +470,36 @@ describe("sampling controls a model refuses are never sent (answers, agent and o
   });
 });
 
+// The same substitute decides the `thinking` setting: a classifier body built for the install's Sonnet 4.5 with `enabled` + `budget_tokens` (a 400 on Haiku 5.5) is sent adaptive; an older model keeps it.
+describe("thinking settings a model refuses are rewritten for the model that answers (answers substitute)", () => {
+  const rows: Row[] = [
+    { provider: "bedrock", id: HAIKU_ID, input: 1_000_000, output: 5_000_000 }, { provider: "anthropic", id: HAIKU, input: 1_000_000, output: 5_000_000 },
+  ];
+  const budget = { type: "enabled", budget_tokens: 1024 };
+  const sentBody = (g: World) => JSON.parse(Buffer.from(g.sent[0]!.request.body).toString("utf8")) as Record<string, unknown>;
+  it("a body built for the token's model with budget thinking, answered by the Haiku 5.5 substitute, is sent adaptive with no budget", async () => {
+    const g = await world({ connection: connection({ [HAIKU]: HAIKU_ID }), rows });
+    expect((await g.send({}, ANSWERS_PATHS[0], false, { ...requestBody, thinking: budget })).status).toBe(200);
+    expect(g.logs.filter(swapped)).toEqual([{ event: "answers_model_swapped", company: cid, from: model, to: HAIKU }]);
+    expect(sentBody(g)).toEqual({ anthropic_version: BEDROCK_ANTHROPIC_VERSION, messages: requestBody.messages, max_tokens: requestBody.max_tokens, thinking: { type: "adaptive" } });
+  });
+  it("the company's own Anthropic key (learning route): Haiku 5.5 is sent adaptive, disabled is left out on Opus 5.5, and an older Sonnet keeps what it was sent", async () => {
+    const g = await world({ saved: "anthropic_key", rows: [...rows, { provider: "anthropic", id: model, input: 1_000_000, output: 2_000_000 }, { provider: "anthropic", id: OPUS, input: 1_000_000, output: 5_000_000 }] });
+    const own = (at: number) => JSON.parse(Buffer.from(g.anthropicSent[at]!.body).toString("utf8")) as Record<string, unknown>;
+    expect((await g.send({ mdl: [HAIKU], srcs: ["anthropic_key"] }, ANSWERS_PATHS[0], false, { ...requestBody, model: HAIKU, thinking: budget })).status).toBe(200);
+    expect(own(0)).toMatchObject({ model: HAIKU, thinking: { type: "adaptive" } });
+    expect((await g.send({ mdl: [OPUS], srcs: ["anthropic_key"] }, ANSWERS_PATHS[0], false, { ...requestBody, model: OPUS, thinking: { type: "disabled" } })).status).toBe(200);
+    expect(own(1)).not.toHaveProperty("thinking");
+    expect((await g.send({ srcs: ["anthropic_key"] }, ANSWERS_PATHS[0], false, { ...requestBody, thinking: budget })).status).toBe(200);
+    expect(own(2)).toMatchObject({ thinking: budget });
+  });
+  it("the company's own pick of the install's model (an older Sonnet) keeps the budget thinking it was sent", async () => {
+    const g = await world();
+    expect((await g.send({}, ANSWERS_PATHS[0], true, { ...requestBody, thinking: budget })).status).toBe(200);
+    expect(sentBody(g)).toMatchObject({ thinking: budget });
+  });
+});
+
 describe("answers on its own Bedrock: the Use AI from pin", () => {
   it("a pin that names only bedrock_byo serves it whatever the saved order says", async () => {
     const g = await world({ saved: "anthropic_key" });

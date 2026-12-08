@@ -33,6 +33,7 @@ import { guardOpenAi, OpenAiUsageCollector } from "./learning-openai.js";
 import type { Meter, MeterItem } from "./meter.js";
 import type { ProviderTransport } from "./provider.js";
 import { dropRefusedSampling } from "./sampling-params.js";
+import { dropRefusedThinking } from "./thinking-params.js";
 import { claudePricedAs, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
 import type { TaskClaims } from "./model-gateway-token.js";
 import { GeminiUsageCollector, guardGemini, parseGeminiPath } from "./product-gemini.js";
@@ -280,8 +281,8 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
       const forSource = (checked: RouteCall, claims: TaskClaims): RouteCall | GuardFailure => {
         if (!claims.mdl.includes(checked.model)) return notAllowed;
         if (byo !== undefined) return guardByo(byo, checked, options.modelLimits);
-        // The company's own Anthropic key: sent as checked, except that a model which refuses sampling controls is sent none (sampling-params.ts).
-        if (rovara === undefined) return provider === "anthropic" ? dropRefusedSampling(checked, checked.model) : checked;
+        // The company's own Anthropic key: sent as checked, except that a model which refuses sampling controls is sent none (sampling-params.ts) and one that refuses the `thinking` setting is sent the one it takes (thinking-params.ts).
+        if (rovara === undefined) return provider === "anthropic" ? dropRefusedThinking(dropRefusedSampling(checked, checked.model), checked.model) : checked;
         return options.rovaraDefault?.disabled?.has(checked.model) === true ? notAllowed : rovaraGuard(checked, rovara.ai);
       };
       const route: GatewayRoute = {
