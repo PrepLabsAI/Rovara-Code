@@ -14,6 +14,11 @@ import {
 export interface SlackAdapterClient {
   /** Posts in the thread and answers the message's timestamp. */
   post(thread: SlackThread, text: string, blocks?: unknown[]): Promise<string | undefined>;
+  /**
+   * SLACK-ADAPTER-ACK-1208: edits a message the adapter posted (`update_message`, which Slack's chat.update runs), so the "Looking at this..." line becomes the card, the answer or the notice.
+   * Throws when the adapter refuses or does not answer; the caller falls back to a new message.
+   */
+  update(thread: SlackThread, ts: string, text: string, blocks?: unknown[]): Promise<void>;
   /** A message only `userId` sees in the thread. */
   postPrivate(thread: SlackThread, userId: string, text: string): Promise<void>;
 }
@@ -30,6 +35,10 @@ export function createSlackAdapterClient(deps: { commandsUrl: string; secret(): 
       // A card the adapter cannot read back goes as its text alone.
       const message = (blocks === undefined ? undefined : channelMessageOfSlackBlocks(text, blocks)) ?? { text };
       return (await send("post_message", { tenant: thread.teamId, space: thread.channelId, thread: thread.threadTs, message })).messageId;
+    },
+    async update(thread, ts, text, blocks) {
+      const message = (blocks === undefined ? undefined : channelMessageOfSlackBlocks(text, blocks)) ?? { text };
+      await send("update_message", { tenant: thread.teamId, space: thread.channelId, messageId: ts, message });
     },
     async postPrivate(thread, userId, text) {
       await send("post_message", { tenant: thread.teamId, space: thread.channelId, thread: thread.threadTs, message: { text },
