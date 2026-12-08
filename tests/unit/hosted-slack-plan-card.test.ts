@@ -176,6 +176,26 @@ describe("the plan card on a hosted Slack thread", () => {
     expect(JSON.stringify(w.slack.posts)).not.toContain("slack.com/docs/");
   });
 
+  it.each([
+    { phase: "REQUIREMENTS", type: "requirements", words: 'The requirements for "' , verb: "are ready for review" },
+    { phase: "DESIGN", type: "design", words: 'The design for "', verb: "is ready for review" },
+    { phase: "IMPLEMENTATION_PLAN", type: "plan", words: 'The plan for "', verb: "is ready for review" },
+  ] as const)("a Full task waiting on its $type is told to the thread as a card that names the $type (never 'the plan'), claimed once", async ({ phase, type, words, verb }) => {
+    const w = await world();
+    const workflow = await w.stepWorkflow();
+    const stored = (await w.store.get(taskKey(w.task.taskId)))!;
+    const full = { ...workflow, path: "FULL", reviewPhase: phase, artifacts: workflow.artifacts.map((artifact) => ({ ...artifact, type })) };
+    await w.store.put({ item: { ...stored, workflow: JSON.parse(JSON.stringify(full)) as JsonValue } });
+    await w.handler.on(w.milestone("plan_ready"));
+    await w.handler.on(w.milestone("plan_ready"));
+    expect(w.slack.posts).toHaveLength(1);
+    expect(w.slack.posts[0]!.text).toContain(words);
+    expect(w.slack.posts[0]!.text).toContain(verb);
+    expect(w.slack.posts[0]!.thread_ts).toBe(TS);
+    if (type !== "plan") expect(w.slack.posts[0]!.text).not.toContain("The plan for");
+    expect(await cardIds(w)).toHaveLength(1);
+  });
+
   it("xcompany C2: a milestone naming another company's task emits no hosted notification", async () => {
     const w = await world();
     const key = taskKey(w.task.taskId);
