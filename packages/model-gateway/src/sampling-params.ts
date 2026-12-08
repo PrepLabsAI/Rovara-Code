@@ -19,6 +19,12 @@ const ALWAYS_REFUSING = /(?:^|[./])claude-(?:fable|mythos)(?:-|$)/u;
 /** The first version of each other family that refuses sampling controls, as [major, minor]. */
 const FIRST_REFUSING: Readonly<Record<string, readonly [number, number]>> = Object.freeze({ opus: [4, 7], sonnet: [5, 0], haiku: [5, 0] });
 
+/** The family and version of a recognisable Claude name or Bedrock id (`claude-sonnet-5-5` is sonnet 5.5, `claude-opus-4` is opus 4.0), else undefined. Fable and Mythos are not here: they have no per-version rule (`ALWAYS_REFUSING`). */
+export function claudeVersion(model: string): { readonly family: string; readonly major: number; readonly minor: number } | undefined {
+  const found = FAMILY.exec(model);
+  return found === null ? undefined : { family: found[1]!, major: Number(found[2]), minor: Number(found[3] ?? "0") };
+}
+
 /** Whether this Claude model (an Anthropic name or a Bedrock id) refuses `temperature`, `top_p` and `top_k`. A name that is not a recognisable Claude name never does: its request is left as it was. */
 export function refusesSampling(model: string): boolean {
   if (ALWAYS_REFUSING.test(model)) return true;
