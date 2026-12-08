@@ -7,14 +7,16 @@
 //   - a submitted form is described again with what was entered: when the move now needs its confirm, the form is shown again with the confirm and what was typed (the digest of what it showed rides in the form); a submit that carries
 //     the matching digest is the press. The core refuses a missing or wrong digest before any write, whatever this file does.
 // Nothing here compares a message or checks a role. The Stop button of an older card (`agentx_workflow_stop`) is taken here only for a task the core owns (the old path refuses a core task); a task of the old workflow keeps its old path.
-import { WORKFLOW_STOP_ACTION, ACTION_WORDS, SLACK_CHANNEL, TaskActionValueSchema, taskActionOfButtonId, type ActionOffer, type ActionResult, type ActionValues, type TaskActionId } from "@agentx/contracts";
+import { WORKFLOW_STOP_ACTION, ACTION_WORDS, SLACK_CHANNEL, SlackThreadSchema, SlackUserIdSchema, TaskActionValueSchema, taskActionOfButtonId, type ActionOffer, type ActionResult, type ActionValues, type TaskActionId } from "@agentx/contracts";
 import {
-  TASK_ACTION_EXPIRED_WORDS, TASK_ACTION_FORM, TASK_ACTION_REPLAYED_WORDS, escapeText, loadingTaskModal, messageTaskModal, taskActionDoneLine, taskActionModal, taskActionRefusalWords, taskFormContextOf, valuesOfSubmission, type TaskFormContext,
+  TASK_ACTION_EXPIRED_WORDS, TASK_ACTION_FORM, TASK_ACTION_MAYBE_TAKEN_WORDS, TASK_ACTION_REPLAYED_WORDS, TASK_ACTION_UNCONFIRMED_WORDS, escapeText, loadingTaskModal, messageTaskModal, taskActionDoneLine, taskActionModal, taskActionRefusalWords, taskFormContextOf, valuesOfSubmission, type TaskFormContext,
 } from "../plugins/channel/slack/index.js";
 import type { TaskActionAnswer, TaskActionInput } from "../core-host/task-action-routes.js";
 import type { SlackActionHandler, SlackBlockAction } from "./slack-interactivity.js";
 import { slackWebFetch } from "./slack-web.js";
 import { isCoreTask } from "./engine-boundary.js";
+import { answeredOrThrow, slackCompanyIdentity, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
+import { slackWorkspaceToken } from "./slack-workspace-tokens.js";
 
 /** What the press asks of the broker: the same shape the core takes, plus the answer's `notLinked` (the account is linked to nobody). */
 export type TaskActionAsk = (press: TaskActionInput, timeoutMs: number) => Promise<TaskActionAnswer | { notLinked: true }>;
@@ -32,6 +34,11 @@ export interface TaskActionPressDeps {
   update(input: { channel: string; ts: string; text: string; blocks: unknown[] }): Promise<void>;
   /** The notice an unlinked account is shown (its link instructions); absent: the plain words. */
   linkNotice?(thread: SlackBlockAction["thread"], userId: string): Promise<string | undefined>;
+  /**
+   * Hands a press that opens no form to this Lambda's own asynchronous half, so Slack has its answer at once and the core gets a longer wait (`handleHandedOff`). Absent, or a hand-over that failed: the press is taken while Slack waits.
+   * Only the press is handed over; who pressed was checked first, and the core judges it again.
+   */
+  handOff?: ((action: SlackBlockAction) => Promise<void>) | undefined;
   now?: () => number;
   log?: (event: string, fields: Readonly<Record<string, string | number | boolean>>) => void;
 }
@@ -39,8 +46,69 @@ export interface TaskActionPressDeps {
 const SECTION_MAX = 3_000;
 /** Slack lets a view open for three seconds after a press; the core gets most of them. */
 const TRIGGER_MS = 2_700;
+/** What a describe or a form's first look says when the core did not answer: nothing was written, so pressing again is true advice. A PERFORM that did not answer says `TASK_ACTION_UNCONFIRMED_WORDS` instead (it may have been taken). */
 const NOT_TAKEN_WORDS = "I couldn't take that. Press the button again.";
 const errorName = (error: unknown): string => (error instanceof Error ? error.name : "unknown");
+/** The wait a press gets while Slack waits for its answer (three seconds), and in the asynchronous half, inside the ingress Lambda's own ten. */
+const INLINE_ASK_MS = 2_800;
+const HANDED_OFF_ASK_MS = 6_000;
+const HANDED_OFF_DEADLINE_MS = 8_800;
+/** Kept back from the deadline to tell the presser, and the least a second look at the core is worth. */
+const TELL_RESERVE_MS = 1_500;
+const MIN_SECOND_LOOK_MS = 800;
+/** An abort or a timeout says the core was slow, not that it did nothing: it may have finished. */
+const waitedOut = (error: unknown): boolean => error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+/** Refusals that a press repeated a moment after an unanswered one most likely owes to that first press having been taken. */
+const MAYBE_TAKEN_REASONS: ReadonlySet<string> = new Set(["not_offered", "stale", "busy", "closed"]);
+
+/** One Slack press, handed to this Lambda's own asynchronous half after Slack has its answer (the same way a Quick or Full start is). */
+export interface HandedOffTaskAction { source: "agentx.slack-interactivity"; action: "take-task-action"; press: SlackBlockAction }
+
+export function isHandedOffTaskAction(event: unknown): event is HandedOffTaskAction {
+  if (!event || typeof event !== "object") return false;
+  const value = event as Record<string, unknown>;
+  if (value.source !== "agentx.slack-interactivity" || value.action !== "take-task-action" || value.requestContext !== undefined) return false;
+  const press = value.press as Record<string, unknown> | null | undefined;
+  return typeof press === "object" && press !== null && SlackThreadSchema.safeParse(press.thread).success && SlackUserIdSchema.safeParse(press.userId).success
+    && typeof press.actionId === "string" && typeof press.value === "string" && typeof press.userTeamId === "string" && typeof press.workspaceTeamId === "string"
+    && typeof press.messageTs === "string" && typeof press.messageText === "string" && typeof press.requestStartedAt === "number"
+    && typeof press.responseUrl === "string" && press.responseUrl.startsWith("https://hooks.slack.com/") && typeof press.triggerId === "string";
+}
+
+/**
+ * The asynchronous half of a handed-on press: the person is checked again (linked in the workspace's company), then the press runs with the longer wait, answering the presser privately through its response URL. Never throws: a press that
+ * could not be taken says Rovara is still confirming (the person must not press again), because nothing is known about it.
+ */
+export async function runHandedOffTaskAction(input: {
+  press: SlackBlockAction; company: SlackCompanyDependencies; handler: { handleHandedOff(action: SlackBlockAction): Promise<void> } | undefined;
+  log: NonNullable<TaskActionPressDeps["log"]>;
+}): Promise<void> {
+  const { press, company, handler, log } = input;
+  try {
+    if (company.workspaces === undefined || handler === undefined) return;
+    const team = press.workspaceTeamId === "" ? press.thread.teamId : press.workspaceTeamId;
+    const person = answeredOrThrow(await slackCompanyIdentity(company, team, press.userId, press.userTeamId));
+    if (person.answer !== "linked") return;
+    const token = await slackWorkspaceToken(company.workspaces, team);
+    await slackRequestWorkspace.run({ teamId: team, companyId: person.companyId, token }, () => handler.handleHandedOff(press));
+  } catch (error) {
+    log("interaction.failed", { actionId: press.actionId.slice(0, 64), errorName: errorName(error), handedOff: true });
+    await respondEphemeralBlocks(press.responseUrl, TASK_ACTION_UNCONFIRMED_WORDS).catch(() => undefined);
+  }
+}
+
+/**
+ * A Stop names no revision (its card never goes stale, `stopWhen`), so the card alone would make every later Stop on it a repeat of the first, which the engine answers as replayed and stops nothing (a task stopped while nothing ran, then
+ * started again). Its press keeps Slack's click time: a second click is a second stop, which is harmless. Every retry of ONE click (the second look, Lambda's own retry, the inline fallback) carries the same click time, so it stays one request.
+ */
+const neverStale = (pressed: Pick<Pressed, "id" | "revision" | "digest">): boolean => pressed.id === "task.stop";
+
+/**
+ * What makes a button press THIS press: the card, the button, the person and what the card named (revision and digest). Not the click's time, so a second click on the same card (pressed again while the first is still being taken,
+ * or told to press again by an older release) is the same request as the first and the engine answers it once.
+ */
+export const pressKeyOf = (action: Pick<SlackBlockAction, "messageTs" | "actionId" | "userId" | "actionTs">, pressed: Pick<Pressed, "id" | "revision" | "digest">): string =>
+  `button:${action.messageTs}:${action.actionId}:${action.userId}:${String(pressed.revision)}:${pressed.digest ?? ""}${neverStale(pressed) ? `:${action.actionTs ?? ""}` : ""}`;
 
 interface Pressed { id: TaskActionId; taskId: string; revision: number; digest?: string | undefined; dialog: boolean }
 
@@ -81,7 +149,7 @@ function nextBlocks(next: readonly ActionOffer[], taskId: string, said: string):
   return [{ type: "section", text: { type: "mrkdwn", text: escapeText(said).slice(0, SECTION_MAX) } }, ...(elements.length === 0 ? [] : [{ type: "actions", elements }])];
 }
 
-export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHandler & { claims(action: SlackBlockAction): Promise<boolean> } {
+export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHandler & { claims(action: SlackBlockAction): Promise<boolean>; handleHandedOff(action: SlackBlockAction): Promise<void> } {
   const now = deps.now ?? Date.now;
   const log = deps.log ?? (() => undefined);
   const tell = async (responseUrl: string, text: string, blocks?: unknown[]): Promise<void> => {
@@ -90,33 +158,61 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
   const remaining = (action: SlackBlockAction): number => Math.max(500, TRIGGER_MS - (now() - action.requestStartedAt));
 
   /** What a result becomes: the card's line, or private words. Never anything in the channel for a refusal. */
-  async function settle(action: SlackBlockAction, id: TaskActionId, taskId: string, result: ActionResult | { notLinked: true }): Promise<void> {
+  async function settle(action: SlackBlockAction, id: TaskActionId, taskId: string, result: ActionResult | { notLinked: true }, afterUnknown = false): Promise<void> {
     if ("notLinked" in result) { await tell(action.responseUrl, (await deps.linkNotice?.(action.thread, action.userId).catch(() => undefined)) ?? taskActionRefusalWords("not_linked")); return; }
-    if (result.status === "refused") { await tell(action.responseUrl, taskActionRefusalWords(result.reason, result.writes)); return; }
+    // The first look at this press never answered, so "not offered" or "out of date" may be the press itself having been taken: say that, never "the task moved on" as if it were someone else's doing.
+    if (result.status === "refused") { await tell(action.responseUrl, afterUnknown && result.writes === "none" && MAYBE_TAKEN_REASONS.has(result.reason) ? TASK_ACTION_MAYBE_TAKEN_WORDS : taskActionRefusalWords(result.reason, result.writes)); return; }
     if (result.status === "replayed") { await tell(action.responseUrl, TASK_ACTION_REPLAYED_WORDS); return; }
     if (result.said !== undefined) { const next = result.status === "done" ? result.next : undefined; await tell(action.responseUrl, result.said, next === undefined ? undefined : nextBlocks(next, taskId, result.said)); return; }
     try { await deps.update({ channel: action.thread.channelId, ts: action.messageTs, ...decidedCard(action.messageText, taskActionDoneLine(id)) }); } catch (error) { log("task_action.card_update_failed", { errorName: errorName(error) }); }
   }
 
-  async function direct(action: SlackBlockAction, pressed: Pressed): Promise<void> {
-    let answer: TaskActionAnswer | { notLinked: true };
+  /** The press as a button, for the person to press again when the core wants a form the card did not say it needed and the trigger of the first press is gone (the new button carries one). */
+  async function offerForm(action: SlackBlockAction, pressed: Pressed): Promise<void> {
+    const label = ACTION_WORDS[pressed.id].label;
+    const said = "That needs one more step first. Press this button to open it.";
+    const value = JSON.stringify({ t: pressed.taskId, r: pressed.revision, ...(pressed.digest === undefined ? {} : { d: pressed.digest }), n: 1 });
+    await tell(action.responseUrl, said, [{ type: "section", text: { type: "mrkdwn", text: escapeText(said) } }, { type: "actions", elements: [{ type: "button", action_id: `rovara_task:${pressed.id}`, text: { type: "plain_text", text: label.slice(0, 70) }, value }] }]);
+  }
+
+  /**
+   * Asks the core to make the move. Nothing here knows whether a slow or failed call was taken, so then the person is NEVER told to press again: the same press is asked once more when time allows (the same request key, so the engine takes
+   * it at most once), else they are told Rovara is still confirming (and the task's own thread update says it once it is known). Undefined: the person was told.
+   */
+  async function askPress(action: SlackBlockAction, press: TaskActionInput, handedOff: boolean): Promise<{ answer: Awaited<ReturnType<TaskActionAsk>>; afterUnknown: boolean } | undefined> {
+    const startedAt = now();
     try {
-      answer = await deps.ask({
-        mode: "perform", actionId: pressed.id, taskId: pressed.taskId, binding: { revision: pressed.revision, ...(pressed.digest === undefined ? {} : { digest: pressed.digest }) },
-        requestKey: `button:${action.messageTs}:${action.actionTs ?? ""}:${action.actionId}:${action.userId}`, ...presserOf(action),
-      }, 2_800);
+      return { answer: await deps.ask(press, handedOff ? HANDED_OFF_ASK_MS : INLINE_ASK_MS), afterUnknown: false };
     } catch (error) {
-      // Nothing is known to be done: the person may press again (a press that did commit is answered again as the repeat it is).
-      log("task_action.failed", { errorName: errorName(error) });
-      await tell(action.responseUrl, NOT_TAKEN_WORDS);
-      return;
+      log("task_action.outcome_unknown", { errorName: errorName(error), handedOff });
+      const left = HANDED_OFF_DEADLINE_MS - TELL_RESERVE_MS - (now() - startedAt);
+      // A core that was waited out is busy, not gone, and asking again at once only adds to it; a call that failed outright is asked once more, when there is time.
+      if (!handedOff || waitedOut(error) || left < MIN_SECOND_LOOK_MS) { await tell(action.responseUrl, TASK_ACTION_UNCONFIRMED_WORDS); return undefined; }
+      try { return { answer: await deps.ask(press, left), afterUnknown: true }; } catch (again) {
+        log("task_action.outcome_unknown", { errorName: errorName(again), handedOff, second: true });
+        await tell(action.responseUrl, TASK_ACTION_UNCONFIRMED_WORDS);
+        return undefined;
+      }
     }
-    if ("notLinked" in answer) { await settle(action, pressed.id, pressed.taskId, answer); return; }
-    if (answer.mode !== "perform") { await tell(action.responseUrl, NOT_TAKEN_WORDS); return; }
-    // The core wants a form or a confirm the card did not say it needed: while the trigger lives, open it (the press is described, not made).
-    if (answer.result.status === "refused" && answer.result.reason === "needs_input" && action.triggerId !== "" && now() - action.requestStartedAt < TRIGGER_MS - 500) { await dialog(action, pressed); return; }
-    log("task_action.answered", { action: pressed.id, status: answer.result.status, ...(answer.result.status === "refused" ? { reason: answer.result.reason, writes: answer.result.writes } : {}) });
-    await settle(action, pressed.id, pressed.taskId, answer.result);
+  }
+
+  /** The press is the move. */
+  async function direct(action: SlackBlockAction, pressed: Pressed, handedOff: boolean): Promise<void> {
+    const asked = await askPress(action, {
+      mode: "perform", actionId: pressed.id, taskId: pressed.taskId, binding: { revision: pressed.revision, ...(pressed.digest === undefined ? {} : { digest: pressed.digest }) },
+      requestKey: pressKeyOf(action, pressed), ...presserOf(action),
+    }, handedOff);
+    if (asked === undefined) return;
+    const { answer, afterUnknown } = asked;
+    if ("notLinked" in answer) { await settle(action, pressed.id, pressed.taskId, answer, afterUnknown); return; }
+    if (answer.mode !== "perform") { await tell(action.responseUrl, TASK_ACTION_UNCONFIRMED_WORDS); return; }
+    // The core wants a form or a confirm the card did not say it needed (the press is described, not made). While the trigger lives the form opens; once it is gone (the press was handed on) the person gets a button that opens it.
+    if (answer.result.status === "refused" && answer.result.reason === "needs_input") {
+      if (action.triggerId !== "" && now() - action.requestStartedAt < TRIGGER_MS - 500) { await dialog(action, pressed); return; }
+      if (handedOff) { await offerForm(action, pressed); return; }
+    }
+    log("task_action.answered", { action: pressed.id, status: answer.result.status, handedOff, ...(answer.result.status === "refused" ? { reason: answer.result.reason, writes: answer.result.writes } : {}) });
+    await settle(action, pressed.id, pressed.taskId, answer.result, afterUnknown);
   }
 
   async function dialog(action: SlackBlockAction, pressed: Pressed): Promise<void> {
@@ -157,16 +253,24 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
       // A stamp that cannot be read is claimed too: the older path would refuse a core task with "Only the task owner can stop this task", which is not true; `handle` says the real reason.
       return pressed !== undefined && await deps.isCoreTask(pressed.taskId).catch(() => true);
     },
-    async handle(action) {
-      const pressed = pressedOf(action);
-      if (pressed === undefined) { await tell(action.responseUrl, TASK_ACTION_EXPIRED_WORDS); return; }
-      // The person's own workspace is the thread's (a guest from a shared channel, or a click through another workspace, gets nothing); the core checks it again.
-      if (action.userTeamId !== action.thread.teamId || (action.workspaceTeamId !== "" && action.workspaceTeamId !== action.thread.teamId)) { log("task_action.other_workspace", {}); await tell(action.responseUrl, taskActionRefusalWords("not_found")); return; }
-      // An older Stop card whose task's engine could not be read: nothing was done, and the person is told so (a stable reason), not that they are not the owner.
-      if (action.actionId === WORKFLOW_STOP_ACTION && !(await deps.isCoreTask(pressed.taskId).catch(() => false))) { await tell(action.responseUrl, taskActionRefusalWords("unavailable")); return; }
-      if (pressed.dialog && action.triggerId !== "") await dialog(action, pressed); else await direct(action, pressed);
-    },
+    handle: (action) => take(action, false),
+    handleHandedOff: (action) => take(action, true),
   };
+
+  /** One press, checked as ever; then a form is opened while Slack waits, and any other press is handed on (or, with nowhere to hand it, taken at once). */
+  async function take(action: SlackBlockAction, handedOff: boolean): Promise<void> {
+    const pressed = pressedOf(action);
+    if (pressed === undefined) { await tell(action.responseUrl, TASK_ACTION_EXPIRED_WORDS); return; }
+    // The person's own workspace is the thread's (a guest from a shared channel, or a click through another workspace, gets nothing); the core checks it again.
+    if (action.userTeamId !== action.thread.teamId || (action.workspaceTeamId !== "" && action.workspaceTeamId !== action.thread.teamId)) { log("task_action.other_workspace", {}); await tell(action.responseUrl, taskActionRefusalWords("not_found")); return; }
+    // An older Stop card whose task's engine could not be read: nothing was done, and the person is told so (a stable reason), not that they are not the owner.
+    if (action.actionId === WORKFLOW_STOP_ACTION && !(await deps.isCoreTask(pressed.taskId).catch(() => false))) { await tell(action.responseUrl, taskActionRefusalWords("unavailable")); return; }
+    if (!handedOff && pressed.dialog && action.triggerId !== "") { await dialog(action, pressed); return; }
+    if (!handedOff && deps.handOff !== undefined) {
+      try { await deps.handOff(action); log("interaction.handed_off", { actionId: action.actionId.slice(0, 64) }); return; } catch (error) { log("task_action.hand_off_failed", { errorName: errorName(error) }); }
+    }
+    await direct(action, pressed, handedOff);
+  }
 }
 
 /** What a form submission is judged as: the form's own context, the person who sent it, what was entered, and who the core is told is pressing. */
@@ -190,9 +294,16 @@ async function submitForm(deps: TaskActionPressDeps, sent: Submitted, viewId: st
   if (description.status === "refused") return refusedView(sent.label, taskActionRefusalWords(description.reason));
   if (description.confirm !== undefined && description.confirmDigest !== context.c) return formAgain(sent, "Review this, then press the button again to go ahead.", description);
   const requestKey = `view:${viewId}:${context.a}:${String(context.r)}:${context.d ?? ""}`;
-  const done = await deps.ask({ mode: "perform", actionId: context.a, taskId: context.t, binding: sent.binding, values: sent.values, ...(context.c === undefined ? {} : { confirmDigest: context.c }), requestKey, ...sent.presser }, 2_600);
+  // From here the move may be made: a call that fails or is waited out says nothing about it, so the person is never told to press again (the form is answered within Slack's three seconds, so it cannot wait longer).
+  let done: Awaited<ReturnType<TaskActionAsk>>;
+  try {
+    done = await deps.ask({ mode: "perform", actionId: context.a, taskId: context.t, binding: sent.binding, values: sent.values, ...(context.c === undefined ? {} : { confirmDigest: context.c }), requestKey, ...sent.presser }, 2_600);
+  } catch (error) {
+    (deps.log ?? (() => undefined))("task_action.outcome_unknown", { errorName: errorName(error), handedOff: false, form: true });
+    return refusedView(sent.label, TASK_ACTION_UNCONFIRMED_WORDS);
+  }
   if ("notLinked" in done) return refusedView(sent.label, taskActionRefusalWords("not_linked"));
-  if (done.mode !== "perform") return refusedView(sent.label, NOT_TAKEN_WORDS);
+  if (done.mode !== "perform") return refusedView(sent.label, TASK_ACTION_UNCONFIRMED_WORDS);
   return await settleSubmitted(deps, sent, done.result, { ...description, confirmDigest: context.c });
 }
 
@@ -241,6 +352,7 @@ export function taskActionDepsFrom(input: {
   respondEphemeral(responseUrl: string, text: string, blocks?: unknown[]): Promise<void>;
   isCoreTask(taskId: string): Promise<boolean>;
   linkNotice?: TaskActionPressDeps["linkNotice"];
+  handOff?: TaskActionPressDeps["handOff"];
   log: NonNullable<TaskActionPressDeps["log"]>;
 }): TaskActionPressDeps {
   return {
@@ -261,6 +373,7 @@ export function taskActionDepsFrom(input: {
     respondEphemeral: (url, text, blocks) => input.respondEphemeral(url, text, blocks),
     update: async (update) => { await input.api("chat.update", update); },
     ...(input.linkNotice === undefined ? {} : { linkNotice: input.linkNotice }),
+    ...(input.handOff === undefined ? {} : { handOff: input.handOff }),
     log: input.log,
   };
 }
@@ -308,12 +421,13 @@ export function awsTaskActionPress(input: {
   token(): Promise<string>;
   /** The state table, whose engine stamp says whether the core owns a task (an older card's Stop button is taken only then). */
   stateTable: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string | undefined };
+  handOff?: TaskActionPressDeps["handOff"];
   log: NonNullable<TaskActionPressDeps["log"]>;
 }): { handler: ReturnType<typeof taskActionPressHandler>; submission: ReturnType<typeof taskActionSubmission> } | undefined {
   if (!input.enabled) return undefined;
   const deps = taskActionDepsFrom({
     invokeBroker: (event, timeoutMs) => input.invokeBroker(event, timeoutMs), api: async (method, body, timeoutMs) => slackApiResult(await input.token(), method, body, fetch, timeoutMs),
-    respondEphemeral: (url, text, blocks) => respondEphemeralBlocks(url, text, blocks), log: input.log,
+    respondEphemeral: (url, text, blocks) => respondEphemeralBlocks(url, text, blocks), log: input.log, ...(input.handOff === undefined ? {} : { handOff: input.handOff }),
     isCoreTask: async (taskId) => input.stateTable.tableName !== undefined && await isCoreTask({ documentClient: input.stateTable.documentClient, tableName: input.stateTable.tableName }, taskId),
   });
   return { handler: taskActionPressHandler(deps), submission: taskActionSubmission(deps) };

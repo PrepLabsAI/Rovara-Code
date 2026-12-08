@@ -69,6 +69,34 @@ describe("a button that needs no form: the press is the move", () => {
   });
 });
 
+describe("pressing the same button twice is one move (a person told 'press again' by an older release, or one who pressed while the first was still being taken)", () => {
+  it("takes the move once when the same button is pressed twice at the same time: the second is the same request, so it is answered as the first and nothing is done twice", async () => {
+    const { world, dispatcher } = await setup(reviewFailed);
+    const offer = (await offersFor(world, OWNER)).find((entry) => entry.id === "task.review")!;
+    const value = buttonValueOf(world.task.taskId, offer);
+    await Promise.all(["1695500002.000003", "1695500002.900009"].map((actionTs) => dispatcher.press(slackPress({ actionId: "rovara_task:task.review", value, userId: OWNER, actionTs }))));
+    expect(await operations(world, "REVIEW")).toHaveLength(1);
+    // Both presses end the card in the same one line (the second says it again); neither is told an error or to press again.
+    expect(new Set(dispatcher.updates.map((update) => update.text)).size).toBe(1);
+    expect(dispatcher.updates.length).toBeGreaterThan(0);
+    for (const text of dispatcher.said) expect(text).not.toMatch(/went wrong|error|press (the button )?again/iu);
+  });
+
+  it("takes the move once when the button is pressed again after the first was taken", async () => {
+    const { world, dispatcher } = await setup(reviewFailed);
+    const offer = (await offersFor(world, OWNER)).find((entry) => entry.id === "task.review")!;
+    const value = buttonValueOf(world.task.taskId, offer);
+    await dispatcher.press(slackPress({ actionId: "rovara_task:task.review", value, userId: OWNER, actionTs: "1695500002.000003" }));
+    const stageAfterFirst = (await workflowOf(world)).stage;
+    await dispatcher.press(slackPress({ actionId: "rovara_task:task.review", value, userId: OWNER, actionTs: "1695500009.000009" }));
+    expect(await operations(world, "REVIEW")).toHaveLength(1);
+    expect((await workflowOf(world)).stage).toBe(stageAfterFirst);
+    expect(dispatcher.updates).toHaveLength(1);
+    expect(dispatcher.said).toHaveLength(1);
+    expect(dispatcher.said[0]).not.toMatch(/went wrong|error|press (the button )?again/iu);
+  });
+});
+
 describe("a refusal on a public card is shown only to the presser", () => {
   it("tells an unlinked Slack account to link, a colleague who is no owner who may act, and another workspace's guest nothing at all; nothing is written", async () => {
     const { world, dispatcher } = await setup(findingsCode);

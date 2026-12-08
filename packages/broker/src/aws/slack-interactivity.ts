@@ -79,7 +79,7 @@ import {
 import { confirmationAction, slackChannelActionClientFromEnvironment, slackChannelForwarderFromEnvironment } from "./slack-adapter.js";
 import { FORM_SLACK_PRESSES, channelActionOfAdminPress, channelActionOfPress, channelActionOfSubmission } from "./slack-press-routing.js";
 import { slackWebFetch } from "./slack-web.js";
-import { awsTaskActionPress, firstSubmission, registryHandlerFor } from "./slack-task-actions.js";
+import { awsTaskActionPress, firstSubmission, registryHandlerFor, runHandedOffTaskAction, type HandedOffTaskAction } from "./slack-task-actions.js";
 import { PROJECT_TASKS_DISABLED_TEXT, WORKFLOW_APPROVAL_OUT_OF_DATE, WORKFLOW_BUTTON_OUT_OF_DATE } from "../developer/workflow-actions.js";
 import { FEEDBACK_REVIEW_RETRY_ACTION, WORKFLOW_ACTION_IDS, answeredWorkflowCard, cleanLine, slackText, workflowModalCopy } from "../developer/workflow-messages.js";
 
@@ -1103,7 +1103,7 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
   const corePlan = company.workspaces === undefined || brokerFunctionName === undefined ? undefined : corePlanDepsFrom({ invokeBroker, api: async (method, body, timeoutMs) => slackApi(await slackCompanyToken(company), method, body, fetch, timeoutMs), respondEphemeral, log });
   // S1: the task action registry's presses (company mode only, like the plan card's). A task is the core's by its engine stamp in the state table; an older card's Stop button is taken only then.
   const taskPress = awsTaskActionPress({
-    enabled: company.workspaces !== undefined && brokerFunctionName !== undefined, invokeBroker, token: async () => slackCompanyToken(company), log,
+    enabled: company.workspaces !== undefined && brokerFunctionName !== undefined, invokeBroker, token: async () => slackCompanyToken(company), log, handOff: (press) => handOffToSelf(lambda, { source: "agentx.slack-interactivity", action: "take-task-action", press }),
     stateTable: { documentClient, tableName: process.env.STATE_TABLE_NAME },
   });
   const interactivity = createSlackInteractivityHandler({
@@ -1172,7 +1172,7 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
       log,
     })],
   });
-  return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptFinish): Promise<HttpResponse> => {
+  return Object.assign(async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptFinish): Promise<HttpResponse> => {
     if (isHandedOffWorkflowStart(event)) {
       // #1650: a start is a company person's, in their company's workspace; with no Slack company wiring, nobody's.
       if (company.workspaces === undefined) return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
@@ -1186,14 +1186,14 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
     // #1650: ChatGPT is connected on the website in a company.
     if (isHandedOffChatGptFinish(event)) return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
     return interactivity(event);
-  };
+  }, { takeTaskAction: (press: SlackBlockAction) => runHandedOffTaskAction({ press, company, handler: taskPress?.handler, log }) });
 }
 
 /** How long a handed-off Quick or Full start waits for the broker, inside the ingress Lambda's 10-second timeout. */
 const HANDED_OFF_START_TIMEOUT_MS = 7_000;
 
 /** This Lambda's own name, as Lambda sets it; a Quick or Full start is handed to an asynchronous invoke of it. */
-async function handOffToSelf(lambda: LambdaClient, event: HandedOffWorkflowStart | HandedOffChatGptFinish | RovaraHandOff): Promise<void> {
+async function handOffToSelf(lambda: LambdaClient, event: HandedOffWorkflowStart | HandedOffChatGptFinish | RovaraHandOff | HandedOffTaskAction): Promise<void> {
   const functionName = process.env.AWS_LAMBDA_FUNCTION_NAME;
   if (functionName === undefined) throw new Error("AWS_LAMBDA_FUNCTION_NAME is not set");
   const response = await lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "Event", Payload: Buffer.from(JSON.stringify(event)) }));
