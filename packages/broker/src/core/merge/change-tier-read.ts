@@ -71,12 +71,21 @@ const IMPORTED_FILES_MAX = 40;
 const INSTRUCTION_FOLDER_FILES_MAX = 40;
 const INSTRUCTION_FOLDER_DIRS_MAX = 20;
 
+/** A path an instruction file names, resolved against the file's folder and against the repository root (an agent may read either), in the normalized form. */
+function resolvedNames(instructionPath: string, target: string): string[] {
+  const folder = instructionPath.includes("/") ? instructionPath.slice(0, instructionPath.lastIndexOf("/") + 1) : "";
+  return (target.startsWith("/") || folder === "" ? [""] : [folder, ""]).map((base) => {
+    const resolved: string[] = [];
+    for (const part of `${base}${target.replace(/^\//u, "")}`.split("/")) { if (part === "..") resolved.pop(); else if (part !== "." && part !== "") resolved.push(part); }
+    return normalizedTierPath(resolved.join("/"));
+  });
+}
+
 /**
  * The paths an instruction file names, in any form: `@path` imports, Markdown inline and reference links, HTML `href` and `src`, and a path written in plain words ("read docs/rules.md"). Each is resolved against the file's
  * folder and against the repository root (an agent may read either), and written in the normalized form.
  */
 export function importsOf(instructionPath: string, text: string): string[] {
-  const folder = instructionPath.includes("/") ? instructionPath.slice(0, instructionPath.lastIndexOf("/") + 1) : "";
   const targets = [
     ...[...text.matchAll(/(?:^|[\s(])@([\w@./-]+\.[A-Za-z0-9]{1,6})\b/gu)].map((match) => match[1]!),
     ...[...text.matchAll(/\]\(<?([^)#\s>]+)(?:#[^)\s]*)?>?[^)]*\)/gu)].map((match) => match[1]!),
@@ -84,16 +93,33 @@ export function importsOf(instructionPath: string, text: string): string[] {
     ...[...text.matchAll(/\b(?:href|src)\s*=\s*["']([^"'#]+)/giu)].map((match) => match[1]!),
     ...[...text.matchAll(/(?:^|[\s("'`<])((?:[\w@.-]+\/)*[\w@.-]+\.(?:md|mdx|markdown|rst|adoc|txt|ya?ml|json|toml))(?=$|[\s)"'`>,.;:])/gmu)].map((match) => match[1]!),
   ];
-  const out = new Set<string>();
-  for (const target of targets) {
-    if (/^[a-z][a-z0-9+.-]*:/iu.test(target)) continue;
-    for (const base of target.startsWith("/") ? [""] : folder === "" ? [""] : [folder, ""]) {
-      const resolved: string[] = [];
-      for (const part of `${base}${target.replace(/^\//u, "")}`.split("/")) { if (part === "..") resolved.pop(); else if (part !== "." && part !== "") resolved.push(part); }
-      out.add(normalizedTierPath(resolved.join("/")));
-    }
-  }
-  return [...out];
+  return [...new Set(targets.filter((target) => !/^[a-z][a-z0-9+.-]*:/iu.test(target)).flatMap((target) => resolvedNames(instructionPath, target)))];
+}
+
+/** A glob in a read's list of named paths: kept after this mark, so one read of an instruction file gives both its paths and its globs. */
+const GLOB_MARK = "\u0000glob:";
+
+/**
+ * The path globs an instruction file writes (`*.md`, `docs/**`, `**\/*.{md,txt}`): a glob names every file it matches, so an agent told "read docs/**" reads a changed document there. Only a path-like word with a `*` (it
+ * also holds a `.` or a `/`) counts; a brace group is read as `*` (wider, never narrower). Each is resolved like `importsOf` (the file's folder and the root), and one with no `/` matches at any depth.
+ */
+export function globsOf(instructionPath: string, text: string): string[] {
+  const globs = [...text.replace(/\{[^{}\s]*\}/gu, "*").matchAll(/(?:^|[\s("'`<[=:])([\w@./*-]*\*[\w@./*-]*)/gmu)].map((match) => match[1]!.replace(/[.:]+$/u, ""));
+  const pathLike = globs.filter((glob) => /[./]/u.test(glob.replaceAll("*", "")));
+  return [...new Set(pathLike.flatMap((glob) => resolvedNames(instructionPath, glob.includes("/") ? glob : `**/${glob}`)))];
+}
+
+/** A glob as a whole-path pattern: `**` crosses folders, `*` and `?` do not; everything else is literal. */
+function globPattern(glob: string): RegExp {
+  const source = glob.split(/(\*\*\/|\*\*|\*|\?)/u).map((part) => part === "**/" ? "(?:.*/)?" : part === "**" ? ".*" : part === "*" ? "[^/]*" : part === "?" ? "[^/]" : part.replace(/[.+^${}()|[\]\\]/gu, "\\$&")).join("");
+  return new RegExp(`^${source}$`, "u");
+}
+
+/** A read's plain named paths; the changed paths (normalized) its globs match are added to `out` as instruction imports. */
+function namedPathsOf(named: readonly string[], changed: readonly string[], out: Set<string>, repositoryId: string): string[] {
+  const patterns = named.filter((entry) => entry.startsWith(GLOB_MARK)).map((entry) => globPattern(entry.slice(GLOB_MARK.length)));
+  for (const path of changed) if (patterns.some((pattern) => pattern.test(path))) out.add(factKey(repositoryId, path));
+  return named.filter((entry) => !entry.startsWith(GLOB_MARK));
 }
 
 export interface TierReadInput { diff: DiffInput; head: HeadFacts }
@@ -234,12 +260,13 @@ export async function readHeadFacts(targets: ReadonlyArray<TierReadTarget & { he
       const read = async (path: string): Promise<{ imports: readonly string[] | undefined } | undefined> => {
         const got = await headFactRead(target, scope, ["imports", path], async () => {
           const body = await target.host.fileAtRevision(ref.repository, path, target.headSha, scope, { maxBytes: INSTRUCTION_READ_MAX_BYTES });
-          return body === undefined ? undefined : importsOf(path, body);
+          return body === undefined ? undefined : [...importsOf(path, body), ...globsOf(path, body).map((glob) => `${GLOB_MARK}${glob}`)];
         }, beforeRequest, true);
         return got === undefined ? undefined : { imports: got.value };
       };
       // Instruction files: the roots, the ones in the folders of the changed files, then what each of them imports, to a depth of five.
-      const folders = [...new Set(all.flatMap((file) => [file.path, ...(file.previousPath === undefined ? [] : [file.previousPath])]).flatMap((path) => {
+      const names = all.flatMap((file) => [file.path, ...(file.previousPath === undefined ? [] : [file.previousPath])]);
+      const folders = [...new Set(names.flatMap((path) => {
         const parts = path.split("/").slice(0, -1);
         return parts.map((_part, index) => parts.slice(0, index + 1).join("/"));
       }))];
@@ -249,6 +276,9 @@ export async function readHeadFacts(targets: ReadonlyArray<TierReadTarget & { he
       const inFolders = await instructionFolderFiles(target, scope, exists, beforeRequest);
       if (!inFolders.whole) importsKnown = false;
       const queue: Array<{ path: string; depth: number }> = [...INSTRUCTION_ROOTS, ...nested, ...inFolders.files].map((path) => ({ path, depth: 0 }));
+      // A file the listing showed is there: one that then reads as nothing (a submodule GitHub lists as a file, a link out of the repository) was not read.
+      const listedFiles = new Set(inFolders.files);
+      const changedNames = [...new Set(names.map((path) => normalizedTierPath(path)))];
       const seen = new Set<string>();
       let followed = 0;
       while (queue.length > 0) {
@@ -258,8 +288,8 @@ export async function readHeadFacts(targets: ReadonlyArray<TierReadTarget & { he
         if (depth > 0 && ++followed > IMPORTED_FILES_MAX) { importsKnown = false; break; }
         const got = await read(path);
         if (got === undefined) { importsKnown = false; continue; }
-        const importedPaths = got.imports;
-        if (importedPaths === undefined) continue;
+        if (got.imports === undefined) { importsKnown &&= !listedFiles.has(path); continue; }
+        const importedPaths = namedPathsOf(got.imports, changedNames, imports, target.repositoryId);
         for (const imported of importedPaths) {
           imports.add(factKey(target.repositoryId, imported));
           if (depth + 1 > IMPORT_DEPTH_MAX) importsKnown = false;

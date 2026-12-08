@@ -161,7 +161,9 @@ describe("an instruction folder that cannot be read whole still keeps every docu
   });
   it("a folder with more files than are read", async () => {
     const many = Array.from({ length: 60 }, (_, index) => ({ name: `c${String(index)}.md`, kind: "file" as const }));
-    await notCleared(hostOf({ tree: { ".claude/commands": { entries: many, complete: true } } }));
+    // Every one of them readable and naming nothing: only the count keeps the folder from being cleared.
+    const files = Object.fromEntries(many.map((entry) => [`.claude/commands/${entry.name}`, "Run the collector.\n"]));
+    await notCleared(hostOf({ files, tree: { ".claude/commands": { entries: many, complete: true } } }));
   });
   it("a file in the folder that names README.md makes it an instruction: risky, not documents only", async () => {
     const { head, tier } = await diffTierOf(hostOf({ files: { ".claude/commands/collect.md": "First read README.md, then run the collector.\n" } }));
@@ -169,5 +171,71 @@ describe("an instruction folder that cannot be read whole still keeps every docu
     expect(tier.level).toBe("risky");
     expect(tier.reasons.map((reason) => reason.code)).toContain("instruction_import");
     expect(isContentOnlyChange(workflowAt(tier), CHANGED)).toBe(false);
+  });
+});
+
+describe("adversarial review: an instruction folder file names a document indirectly, or is itself the change", () => {
+  const namesReadme = async (text: string, file = ".claude/commands/collect.md") => {
+    const { head, tier } = await diffTierOf(hostOf({ files: { [file]: text } }));
+    expect([...(head.instructionImports ?? [])], text).toContain(`${REPO}\u0000readme.md`);
+    expect(tier.level, text).toBe("risky");
+    expect(isContentOnlyChange(workflowAt(tier), CHANGED), text).toBe(false);
+  };
+  it("a glob that matches README.md counts as naming it", async () => {
+    await namesReadme("Before you start, read every *.md file in the repository.\n");
+    await namesReadme("Follow the docs in **/*.md.\n");
+    await namesReadme("Load `*.{md,txt}` first.\n");
+    await namesReadme("Read /READ*.md first.\n");
+  });
+  it("a relative path and another case count as naming it", async () => {
+    await namesReadme("Read ../../README.md first.\n");
+    await namesReadme("Read [the guide](../../ReadMe.MD) first.\n");
+  });
+  it("a glob that cannot match README.md leaves it plain docs", async () => {
+    const { head, tier } = await diffTierOf(hostOf({ files: { ".claude/commands/collect.md": "Lint src/**/*.ts and docs/*.md, then **run** the collector.\n" } }));
+    expect(head.importsKnown).toBe(true);
+    expect(tier).toMatchObject({ level: "small", kinds: ["docs"] });
+  });
+  it("a listed folder file that then reads as nothing (a submodule GitHub lists as a file) is not cleared", async () => {
+    const host = hostOf();
+    const { head, tier } = await diffTierOf({ ...host, fileAtRevision: async (_repository: unknown, path: string) => (path === ".claude/commands/collect.md" ? undefined : REPO_FILES[path]) });
+    expect(head.importsKnown).toBe(false);
+    expect(tier.kinds).not.toEqual(["docs"]);
+  });
+  it("more folders than are read is not cleared", async () => {
+    const dirs = Array.from({ length: 25 }, (_, index) => `d${String(index)}`);
+    const tree: Record<string, DirectoryRead> = { ".claude": { entries: dirs.map((name) => ({ name, kind: "dir" as const })), complete: true } };
+    for (const name of dirs) tree[`.claude/${name}`] = { entries: [], complete: true };
+    const { head } = await diffTierOf(hostOf({ tree }));
+    expect(head.importsKnown).toBe(false);
+  });
+  it("an instruction folder that is itself a link is not listed through, and not cleared", async () => {
+    const host = hostOf();
+    const { head, tier } = await diffTierOf({ ...host, pathKind: async (repository: never, path: string, revision: string, scope: never) => (path === ".claude" ? "symlink" : host.pathKind!(repository, path, revision, scope)) });
+    expect(head.importsKnown).toBe(false);
+    expect(tier.kinds).not.toEqual(["docs"]);
+  });
+  it("a glob with no folder matches a changed document at any depth", async () => {
+    const files = [{ path: "docs/guide.md", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n x\n+y", entry: { head: "file", base: "file" } }] as unknown as ChangeRequestFile[];
+    const read = tierFilesOfRead(REPO, { files, complete: true });
+    const host = hostOf({ files: { "docs/guide.md": "x\ny\n", ".claude/commands/collect.md": "Read every *.md file first.\n" } });
+    const head = await readHeadFacts([{ host, repositoryId: REPO, repositoryUrl: "https://github.com/acme/seller-intel.git", number: 11, headSha: HEAD }], read.files, { orgId: "org" });
+    expect([...(head.instructionImports ?? [])]).toContain(`${REPO}\u0000docs/guide.md`);
+  });
+  it("the listing is read at the pull request's head commit", async () => {
+    const revisions = new Set<string>();
+    const host = hostOf();
+    await diffTierOf({ ...host, directoryEntries: async (repository: never, path: string, revision: string, scope: never) => { revisions.add(revision); return host.directoryEntries!(repository, path, revision, scope); } });
+    expect([...revisions]).toEqual([HEAD]);
+  });
+  it("a change to a file inside an instruction folder is an instruction change, never documents only", async () => {
+    for (const path of [".claude/commands/collect.md", ".cursor/rules/style.mdc", ".github/copilot-instructions.md", "AGENTS.md", "docs/CLAUDE.md"]) {
+      const files = [{ path, status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n x\n+y", entry: { head: "file", base: "file" } }] as unknown as ChangeRequestFile[];
+      const read = tierFilesOfRead(REPO, { files, complete: true });
+      const head = await readHeadFacts([{ host: hostOf({ files: { [path]: "x\ny\n" } }), repositoryId: REPO, repositoryUrl: "https://github.com/acme/seller-intel.git", number: 11, headSha: HEAD }], read.files, { orgId: "org" });
+      const tier = tierFromDiff({ files: read.files, complete: true }, { headSha: HEAD, mergeBase: BASE, at: now, head });
+      expect(tier.level, path).toBe("risky");
+      expect(tier.reasons.map((reason) => reason.code), path).toContain("instruction_file");
+    }
   });
 });
