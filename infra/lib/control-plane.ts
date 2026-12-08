@@ -37,7 +37,7 @@ import { inApiAddressStack } from "./api-address.js";
 import { EgressAlarms } from "./egress-alarms.js";
 import { type AgentXNaming, legacyNaming } from "./naming.js";
 import { ChannelAdapters } from "./channel-adapters.js";
-import { CoreEngine, TEST_SERVICES_PARAMETER, TEST_SERVICE_IMAGES_PARAMETER } from "./core-engine.js";
+import { BrokerModelAccess, CoreEngine, TEST_SERVICES_PARAMETER, TEST_SERVICE_IMAGES_PARAMETER } from "./core-engine.js";
 import { CompanySecrets } from "./company-secrets.js";
 import { SlackCompanyTokenReader } from "./slack-company-token-reader.js";
 import { addGithubWebhookSecret, GITHUB_WEBHOOK_ROUTE, guardGithubWebhookRoute } from "./github-webhook.js";
@@ -1027,8 +1027,10 @@ export class ControlPlaneStack extends Stack {
       channelAdapters.ingress.addEnvironment("AGENTX_ENV", naming.env ?? "production");
     }
     if (taskParameters !== undefined) {
+      // The helper the dispatcher invokes to have the broker's role redo an expired model check (core-engine.ts): it runs as the broker's role, so the task key's "only the broker signs" is unchanged.
+      const modelAccess = new BrokerModelAccess(this, "BrokerModelAccess", { broker, stateTableName: state.tableName });
       const developerSignIn = new DeveloperSignIn(this, "DeveloperSignIn", {
-        naming, env: naming.env ?? "production", api, stage: defaultStage, brokerIntegration: integration, broker, dispatcher, slackSecret, parameters: signInParameters, turnRecords, stateTable: state, alerts: operatorAlerts,
+        naming, env: naming.env ?? "production", api, stage: defaultStage, brokerIntegration: integration, broker, dispatcher, modelAccess: modelAccess.function, slackSecret, parameters: signInParameters, turnRecords, stateTable: state, alerts: operatorAlerts,
         company: companySignIn,
       });
       // The dispatcher's lessons people port (a worker step's source lessons need the project roster): the sign-in table's name and two projected GetItem reads of it, from the real table, both layouts, no switch.
@@ -1083,7 +1085,7 @@ export class ControlPlaneStack extends Stack {
       // Spec 025 phase 25c: sharing, named environments only (D14).
       const notifier = new DeveloperTaskNotifier(this, "DeveloperTaskNotifier", { naming, coreBroker: broker, controlPlaneUrl: publicApiBase(api), state, artifactBucket: artifacts, slackSecret, taskPeopleChangesEnabled: taskParameters.taskPeopleChangesEnabled, notifyOperator });
       // Migration plan v3.2 lane E2: the core engine's dispatch queue and its scheduled jobs (core-engine.ts), for every install (#1148: the legacy install too, under "production").
-      const coreEngineJobs = new CoreEngine(this, "CoreEngineJobs", { naming, env: naming.env ?? "production", broker, dispatcher, notifyOperator });
+      const coreEngineJobs = new CoreEngine(this, "CoreEngineJobs", { naming, env: naming.env ?? "production", broker, dispatcher, notifyOperator, modelAccess });
       // The web app's origin for the broker (Slack account linking: a link notice points at the person's Account page in the app, and the old browser pages redirect there): the same value the attention
       // email's links use, the CoreAttentionEmailHost parameter (the web app's host, no scheme), packed as WEB_APP_ORIGIN; while it is empty the variable is empty and the broker keeps the API host's own pages.
       addBrokerSetting(broker, naming, "webAppOrigin", coreEngineJobs.attentionEmail.host.valueAsString);
@@ -1475,8 +1477,11 @@ export function packagedFunction(
   memorySize = 512,
   /** Second bundles built beside the handler, as [repo-relative entry, name in the bundle] (a worker thread's entry file). */
   builtFiles: ReadonlyArray<readonly [string, string]> = [],
+  /** An existing role to run as (BrokerModelAccess runs as the broker's own role, the only one the task key lets sign). Absent: the function's own role, as always. */
+  role?: iam.IRole,
 ): lambdaNodejs.NodejsFunction {
   return new lambdaNodejs.NodejsFunction(scope, id, {
+    ...(role === undefined ? {} : { role }),
     runtime: lambda.Runtime.NODEJS_22_X,
     entry: resolve(process.cwd(), entry),
     handler: "handler",

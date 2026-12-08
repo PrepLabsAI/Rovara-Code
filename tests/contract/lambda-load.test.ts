@@ -37,6 +37,8 @@ describe("the real control-plane Lambdas (I-1 LAMBDALOAD gate)", () => {
       { name: "broker", entry: "packages/broker/src/aws/broker-handler.ts" },
       { name: "broker:broker.ts", entry: "packages/broker/src/aws/broker.ts" },
       { name: "broker:scan-thread", entry: "packages/environment/src/scan/thread.ts", thread: true },
+      // #1963: the model-access helper (runs as the broker role) is its own bundle, loaded on its own.
+      { name: "broker-model-access", entry: "packages/broker/src/aws/broker-model-access.ts" },
     ]);
   });
 

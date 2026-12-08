@@ -301,6 +301,8 @@ export const CONTROL_PLANE_LAMBDAS = {
   broker: { logicalId: "BrokerE1355FD6", entry: "packages/broker/src/aws/broker-handler.ts", loadsLater: ["packages/broker/src/aws/broker.ts"], builtFiles: [{ entry: "packages/environment/src/scan/thread.ts", name: "scan-thread.js" }] },
   // SCAN: the dispatcher scans a task's repository too (a task with no saved setup detects its install), so the scan thread's bundle ships beside its handler as well.
   dispatcher: { logicalId: "DispatcherD4A12972", entry: "packages/broker/src/aws/dispatcher.ts", builtFiles: [{ entry: "packages/environment/src/scan/thread.ts", name: "scan-thread.js" }] },
+  // #1963: the model-access helper (runs as the broker role; redoes an expired model check for the dispatcher). A code-only change set moves it with the broker so it never parses documents with old contracts.
+  "broker-model-access": { logicalId: "BrokerModelAccessFunctionBD364E1E", entry: "packages/broker/src/aws/broker-model-access.ts" },
   "outbox-publisher": { logicalId: "OutboxPublisherD572F72E", entry: "packages/broker/src/aws/outbox-publisher.ts" },
   "slack-ingress": { logicalId: "SlackIngress5C88FFA0", entry: "packages/broker/src/aws/slack-ingress.ts" },
   "developer-sign-in": { logicalId: "DeveloperSignInFunction10B62B05", entry: "packages/broker/src/aws/developer-identity.ts" },

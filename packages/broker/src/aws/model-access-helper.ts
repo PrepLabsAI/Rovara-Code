@@ -1,0 +1,65 @@
+// The helper function's logic (BrokerModelAccess, entry broker-model-access.ts). It runs as the broker's own role, because only that role may sign for the model gateway, so what it answers is the whole of what the
+// dispatcher's invoke permission reaches. It therefore accepts ONLY the events of MODEL_ACCESS_SOURCES, each in its own strict shape, and answers anything else with a 400 before reading, signing or writing. It never calls the
+// broker's router or HTTP adapter, reads no `requestContext` or claims, and has no Slack, GitHub or admin path.
+import type { DocumentStore, InvocationModelRoute, OrgId } from "@agentx/contracts";
+import { MODEL_ACCESS_SOURCES, modelCheckRefreshCompanyOf, type ModelAccessSource } from "./model-check-refresh.js";
+import { companyEngineModelRoute, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
+import { createOfferedModelsView, type OfferedModelsReader } from "../core-host/gateway-model-selection.js";
+import { gatewayModelAccessFromEnvironment, gatewayModelRoute, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
+import { adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment } from "../core-host/offered-models-http.js";
+import { publishAgentModelChoice } from "../core-host/stored-agent-model-choice.js";
+
+export interface ModelAccessAnswer { statusCode: number; body: string }
+/** One source's handler: gets the event only after the allowlist passed; returns the answer's body, or throws (answered as a 500 with fixed words). A source with none is "not wired". */
+export type ModelAccessHandlers = { [S in ModelAccessSource]?: (event: unknown) => Promise<Record<string, unknown>> };
+
+const answer = (statusCode: number, body: Record<string, unknown>): ModelAccessAnswer => ({ statusCode, body: JSON.stringify(body) });
+
+/** The helper function's handler over its handlers. Anything outside the allowlist is a 400 whatever else the event carries. */
+export function createModelAccessHandler(handlers: ModelAccessHandlers): (event: unknown) => Promise<ModelAccessAnswer> {
+  return async (event) => {
+    const source = event !== null && typeof event === "object" && !Array.isArray(event) ? (event as { source?: unknown }).source : undefined;
+    if (typeof source !== "string" || !(MODEL_ACCESS_SOURCES as readonly string[]).includes(source)) return answer(400, { error: "unsupported_event" });
+    const handler = handlers[source as ModelAccessSource];
+    if (handler === undefined) return answer(400, { error: "not_wired" });
+    try { return answer(200, await handler(event)); } catch (error) {
+      return error instanceof RefusedEvent ? answer(400, { error: "unsupported_event" }) : answer(500, { error: "failed" });
+    }
+  };
+}
+
+/** The event is not the exact shape its source names (an extra key, a missing or malformed company). */
+export class RefusedEvent extends Error {}
+
+/** The model-check refresh event: exactly `{ source, companyId }` (anything else is refused, never acted on); then `republish` for that company. */
+export function modelCheckRefreshHandler(republish: (companyId: OrgId) => Promise<void>): (event: unknown) => Promise<Record<string, unknown>> {
+  return async (event) => {
+    const companyId = modelCheckRefreshCompanyOf(event);
+    if (companyId === undefined) throw new RefusedEvent();
+    await republish(companyId);
+    return { refreshed: true };
+  };
+}
+
+/**
+ * Publishes the company's validated model choice again, exactly as the broker does before a handoff (`publishAgentModelChoice`): the company's list read now through the given reader, the install default as the broker
+ * names it (the company's own engine model, else the gateway's agent model), the same validation and the same revision-fenced write. Throws when any part fails, and writes nothing then.
+ */
+export async function publishFreshModelCheck(input: { store: Pick<DocumentStore, "get" | "put" | "transact">; companyId: OrgId; reader: OfferedModelsReader; engineOffered?: EngineModelOfferedReader | undefined; install: { route(): Promise<InvocationModelRoute | undefined> }; now: () => number }): Promise<void> {
+  const modelAccess = companyEngineModelRoute({ store: input.store, companyId: input.companyId, offered: input.engineOffered, install: input.install, now: input.now });
+  const declared = await modelAccess.route();
+  if (declared === undefined) throw new Error("no default model");
+  const models = await createOfferedModelsView({ reader: input.reader, companyId: input.companyId, now: input.now }).list();
+  await publishAgentModelChoice({ store: input.store, companyId: input.companyId, offered: { version: 1, models }, defaultModel: declared.alias, now: input.now });
+}
+
+/** The deployed republish: the broker's own readers and signing, built from the function's environment (the task key, the issuer, the gateway). Throws when the gateway or the signer is not set up. */
+export function republisherFromEnvironment(input: { env: NodeJS.ProcessEnv; store: Pick<DocumentStore, "get" | "put" | "transact">; kms: Parameters<typeof taskTokensFromEnvironment>[1]; now: () => number }): (companyId: OrgId) => Promise<void> {
+  return async (companyId) => {
+    const settings = gatewayModelAccessFromEnvironment(input.env);
+    const tokens = () => taskTokensFromEnvironment(input.env, input.kms);
+    const reader = offeredModelsReaderFromEnvironment(input.env, tokens);
+    if (settings === undefined || reader === undefined) throw new Error("the model gateway is not set up here");
+    await publishFreshModelCheck({ store: input.store, companyId, reader, engineOffered: adminOfferedModelsFromEnvironment(input.env, tokens), install: gatewayModelRoute(settings), now: input.now });
+  };
+}

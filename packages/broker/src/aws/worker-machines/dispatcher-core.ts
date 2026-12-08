@@ -44,6 +44,8 @@ import type { MoneyStop } from "../../core/task-flow/money-stop.js";
 import { gatewayModelAccessFromEnvironment, gatewayModelRoute, readGatewayUrl } from "../../core-host/gateway-model-access.js";
 import { companyEngineModelRoute } from "../../core-host/company-engine-model.js";
 import { hostedSystemRunsFor, readSystemRunsSwitch } from "../../core-host/system-runs.js";
+import type { LambdaClient } from "@aws-sdk/client-lambda";
+import { modelCheckRefreshFromEnvironment } from "../model-check-refresh.js";
 import { dispatcherStoredAgentModelChoice, storedOfferedList } from "../../core-host/stored-agent-model-choice.js";
 import { createCompanyTaskSpend } from "../../core-host/company-task-spend.js";
 import { createUnreportedRunSettler } from "../../core-host/unreported-run-settle.js";
@@ -159,6 +161,16 @@ export function hostedDispatcherFlow(env: NodeJS.ProcessEnv, learned?: RegistryT
   return { standingInstructions: standingOf(false), modelAccess, learned: null };
 }
 
+/** Who asks the model-access helper (the function that runs as the broker's role): the given asker, else one built from the dispatcher's environment (the helper function the infrastructure names; none named: undefined). */
+export function brokerModelCheckAsker(inputs: Pick<DispatcherCoreInputs, "env" | "refreshModelCheck" | "brokerClient">): ((companyId: OrgId) => Promise<void>) | undefined {
+  return inputs.refreshModelCheck ?? modelCheckRefreshFromEnvironment(inputs.env, inputs.env.AWS_REGION === undefined ? {} : { region: inputs.env.AWS_REGION }, inputs.brokerClient);
+}
+
+/** The step rule's `refresh` option: asks the helper about this company, only where the install gave the dispatcher the way to ask (otherwise `{}`, and an expired check is not redone here). */
+export function refreshOption(ask: ((companyId: OrgId) => Promise<void>) | undefined, companyId: OrgId): { refresh?: () => Promise<void> } {
+  return ask === undefined ? {} : { refresh: () => ask(companyId) };
+}
+
 /** The dispatcher's `evalGatewayUrl` flow option: the gateway's checked https origin, only where a model route is configured; `{}` otherwise (also for an unset or malformed setting). */
 export function evalGatewayOf(env: NodeJS.ProcessEnv, modelAccess: unknown): { evalGatewayUrl?: string } {
   if (modelAccess === null || modelAccess === undefined) return {};
@@ -230,6 +242,10 @@ export interface DispatcherCoreInputs {
   machines: DispatcherMachineOps;
   /** SQS ChangeMessageVisibility on the core dispatch queue. */
   changeVisibility: (receiptHandle: string, seconds: number) => Promise<void>;
+  /** Asks the model-access helper (BrokerModelAccess, which runs as the broker's role, the only signer for the model gateway) to redo a company's model check that ran out while a step waited; resolves once it published it again, throws otherwise. Absent: built from `env` (BROKER_MODEL_ACCESS_FUNCTION_NAME, set by the infrastructure beside the broker's invoke permission); where the install gave the dispatcher no broker function an expired check is not redone here (the step stops or uses the default as before). */
+  refreshModelCheck?: ((companyId: OrgId) => Promise<void>) | undefined;
+  /** The Lambda client the environment-built asker invokes the helper with (a seam for tests; absent: the real client). */
+  brokerClient?: Pick<LambdaClient, "send"> | undefined;
   /** The flow inputs every worker job carries, each declared (see DISPATCHER_FLOW_DECLARATIONS). Absent, or any key missing: every company's runtime is refused and its records come back. */
   flow?: DispatcherFlowWiring | ((registry: AdapterRegistry, companyId: OrgId) => DispatcherFlowWiring | undefined);
   /** The points Code's AWS modules do not fill (admission, metering, identity, approvers, audit-sink, model keys: lane E2 step 5), added after them. Absent: the registry refuses by name. */
@@ -275,6 +291,7 @@ export function createDispatcherCoreHost(inputs: DispatcherCoreInputs): { app: C
   const deadLetterUrl = required(env[CORE_DISPATCH_DEAD_LETTER_URL_VARIABLE]);
   const tableName = required(env.STATE_TABLE_NAME);
   const callbackSigningKey = required(inputs.callbackSigningKey);
+  const refreshModelCheck = brokerModelCheckAsker(inputs);
   const bucket = required(env.ARTIFACT_BUCKET_NAME);
   const subnets = required(env.EC2_WORKER_SUBNETS);
   const launchTemplateId = required(env.EC2_WORKER_LAUNCH_TEMPLATE_ID);
@@ -329,7 +346,9 @@ export function createDispatcherCoreHost(inputs: DispatcherCoreInputs): { app: C
         // The customer's own AI addresses are refused to the project's sandboxes by name (AI-STORES V3-4 round 4): only where the deployment gave a reader.
         ...gatewayHostsOf(inputs.endpointHosts?.(companyId, env)),
         // The broker's switch controls whether it writes fresh validation rows. The dispatcher always uses a fresh row when present and otherwise its configured default.
-        stepModels: dispatcherStoredAgentModelChoice({ store: registry.require("storage"), companyId, now: () => now().getTime(), defaultRoute: async () => modelAccess?.route(), log: inputs.log }),
+        // A check that ran out while the step waited is redone by the helper function (the dispatcher asks it; a failure of any part leaves the step stopped as before), then decided on the fresh row.
+        stepModels: dispatcherStoredAgentModelChoice({ store: registry.require("storage"), companyId, now: () => now().getTime(), defaultRoute: async () => modelAccess?.route(), log: inputs.log,
+          ...refreshOption(refreshModelCheck, companyId) }),
         ...(learned === null || learned === undefined ? {} : { learned }),
         // Lead 4 A1: the project wiki, for this company only (its own store, its own id); it gives nothing unless the project's "Give the wiki to agents" switch is on.
         wiki: createWikiForStep({ store: registry.require("storage"), companyId, now: () => now().getTime() }),
