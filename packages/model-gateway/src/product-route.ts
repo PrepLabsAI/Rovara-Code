@@ -141,14 +141,14 @@ function chargeSourceOf(wire: ProductWire | undefined, resolution: ProductSource
 /** Company coding keys are NEVER borrowed (owner 2026-11-29): a resolved source must be this provider's and this project's own (the store's `resolve` returns nothing else since S4; this is the second lock). */
 const notTheProjectsOwn = (resolution: ProductSourceResolution, provider: ProductProvider, project: string): boolean => resolution.provider !== provider || resolution.owner !== project;
 /** A provider's non-2xx answer other than a refused key (401/403) and Bedrock's own: nothing generated costs nothing, and a 5xx head is free too (RETRY-PARITY-1204); any other unknown failure keeps the hold. */
-function plainFailure(provider: ProductProvider, status: number, body: Uint8Array | undefined): { charged: boolean; refusal: RouteRefusal } {
+function plainFailure(provider: ProductProvider, status: number, body: Uint8Array | undefined): { charged: boolean; refusal: RouteRefusal; quotaSpent?: boolean } {
   const free = (refusal: RouteRefusal) => ({ charged: false, refusal });
   if (status === 400 || status === 404 || status === 413 || status === 422) return free({ ok: false, status: 400, code: "provider_refused", message: PRODUCT_PROVIDER_REFUSED });
   // OpenRouter's own "insufficient credits" (402): nothing was generated, and the project's key has no balance left.
   if (status === 402 && provider === "openrouter") return free({ ok: false, status: 429, code: "provider_quota", message: PRODUCT_PROVIDER_QUOTA });
   if (status === 429) {
     const kind = productLimitKind(body);
-    if (kind === "quota") return free({ ok: false, status: 429, code: "provider_quota", message: PRODUCT_PROVIDER_QUOTA });
+    if (kind === "quota") return { ...free({ ok: false, status: 429, code: "provider_quota", message: PRODUCT_PROVIDER_QUOTA }), quotaSpent: true };
     if (kind === "overloaded") return free({ ok: false, status: 429, code: "provider_overloaded", message: PRODUCT_PROVIDER_OVERLOADED, headers: { "retry-after": "5" } });
     return free({ ok: false, status: 429, code: "provider_limited", message: PRODUCT_PROVIDER_LIMITED, headers: { "retry-after": "5" } });
   }
@@ -286,7 +286,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
        * Bedrock's error answers (class read from the error type and words, never echoed). A refusal of the role or a model, a throttle,
        * a quota and a validation error carry no output: free, and so is any 5xx (RETRY-PARITY-1204). A 408 or 424 (a model timeout or a failed dependency: Bedrock may have run the model) keeps the hold.
        */
-      const bedrockFailure = (status: number, body: Uint8Array | undefined): { charged: boolean; refusal: RouteRefusal } => {
+      const bedrockFailure = (status: number, body: Uint8Array | undefined): { charged: boolean; refusal: RouteRefusal; quotaSpent?: boolean } => {
         const kind = bedrockFailureKind(status, body, BEDROCK_MODEL_ACCESS_WORDS);
         if (kind === "not_enabled") return { charged: false, refusal: { ok: false, status: 403, code: "model_not_enabled", message: PRODUCT_BEDROCK_MODEL_NOT_ENABLED } };
         if (kind === "refused") {
@@ -295,7 +295,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
           if (bedrock !== undefined) { try { options.bedrock?.sessions.forget(bedrock.row); } catch { /* Never changes the call. */ } }
           return { charged: false, refusal: { ok: false, status: 502, code: "product_key_refused", message: PRODUCT_BEDROCK_REFUSED } };
         }
-        if (kind === "quota") return { charged: false, refusal: { ok: false, status: 429, code: "provider_quota", message: PRODUCT_BEDROCK_QUOTA } };
+        if (kind === "quota") return { charged: false, refusal: { ok: false, status: 429, code: "provider_quota", message: PRODUCT_BEDROCK_QUOTA }, quotaSpent: true };
         if (kind === "throttled") return { charged: false, refusal: { ok: false, status: 429, code: "provider_limited", message: PRODUCT_BEDROCK_THROTTLED, headers: { "retry-after": "5" } } };
         if (kind === "invalid") return { charged: false, refusal: { ok: false, status: 400, code: "provider_refused", message: PRODUCT_PROVIDER_REFUSED } };
         if (status === 503) return { charged: !errorHeadReleasesHold(status), refusal: { ok: false, status: 503, code: "provider_overloaded", message: PRODUCT_PROVIDER_OVERLOADED, headers: { "retry-after": "5" } } };

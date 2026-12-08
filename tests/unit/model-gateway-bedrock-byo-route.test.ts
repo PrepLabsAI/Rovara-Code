@@ -577,3 +577,32 @@ describe("Bedrock's limit on union-typed tool parameters (the company's own Bedr
     }
   });
 });
+
+// PROVIDER-RETRY-1208: the own-Bedrock route says which Bedrock answers are worth another try. ServiceUnavailableException (503), InternalServerException (500) and ThrottlingException / ModelNotReadyException (429) are
+// transient and free; a ValidationException (400), a refused role or a missing model are not.
+describe("own Bedrock: a transient Bedrock answer is marked, a refused request is not (PROVIDER-RETRY-1208)", () => {
+  it.each([[500, 502], [503, 502], [504, 502], [429, 429]])("a %i from Bedrock reaches the runtime as %i, marked transient, free, with no Bedrock text", async (status, passedOn) => {
+    const g = gateway({ bedrock: () => failing(status, "BEDROCK-CANARY ServiceUnavailableException") });
+    g.choices.saved.set(cidA, "bedrock_byo");
+    const sink = await call(g.deps);
+    expect(sink.status).toBe(passedOn);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("transient");
+    expect(await committed(g.meter)).toBe(0);
+    expect(sink.text()).not.toContain("BEDROCK-CANARY");
+  });
+  it.each([400, 404, 408, 413, 424])("a %i is rejected: the same request is refused again", async (status) => {
+    const g = gateway({ bedrock: () => failing(status, "{}") });
+    g.choices.saved.set(cidA, "bedrock_byo");
+    const sink = await call(g.deps);
+    expect(sink.status).toBe(502);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("rejected");
+    expect(await committed(g.meter)).toBe(0);
+  });
+  it("a refused role (401, 403) is rejected", async () => {
+    for (const status of [401, 403]) {
+      const g = gateway({ bedrock: () => failing(status, "{}") });
+      g.choices.saved.set(cidA, "bedrock_byo");
+      expect((await call(g.deps)).headers["x-rovara-provider-error"], String(status)).toBe("rejected");
+    }
+  });
+});

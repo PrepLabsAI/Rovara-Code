@@ -56,9 +56,12 @@ async function world(family: Family, durable = false, reasoning = false, modelOv
   let frames: Buffer[] = [];
   // RETRY-PARITY-1204: when set, the provider answers with this error status and no output at all.
   let failStatus: number | undefined;
+  // PROVIDER-RETRY-1208: when set, the error answer's own bytes, passed on raw as the live chat and endpoint transports do for a non-2xx head.
+  let failBody: string | undefined;
   const transport: ProviderTransport = async (request) => {
     forwarded.push(request);
     if (failStatus !== undefined) {
+      if (failBody !== undefined) { const raw = failBody; return { status: failStatus, body: (async function* () { yield Buffer.from(raw); })() }; }
       const empty = (async function* () { /* an error answer: no output */ })();
       return family === "openrouter" || family === "endpoint" ? translatedAnswer(family === "endpoint" ? "endpoint" : "openrouter", { model: MODEL[family], streaming: true }, failStatus, empty, () => undefined) : { status: failStatus, body: empty };
     }
@@ -120,10 +123,10 @@ async function world(family: Family, durable = false, reasoning = false, modelOv
     return { sink, held, receipt, bytes: forwarded.at(-1)!.body.length, rows: await meter.read(scope), reasons: (w.logs as Array<{ event: string; reason?: string }>).filter((l) => l.event === "provider_error").map((l) => l.reason) };
   }
   /** RETRY-PARITY-1204: the provider answers `status` with no output; the call settles. */
-  async function fail(status: number) {
-    failStatus = status;
+  async function fail(status: number, body?: string) {
+    failStatus = status; failBody = body;
     const sink = await call(w.deps, { ...requestBody, model, max_tokens: 4_096, stream: true, messages: [{ role: "user", content: "Please read a.ts and tell me what it exports. ".repeat(20) }] }, token);
-    failStatus = undefined;
+    failStatus = undefined; failBody = undefined;
     return { sink, rows: await meter.read(scope), receipt: settleV2.mock.calls.at(-1)?.[0].receipt };
   }
   return { ...w, meter, cut, fail, reserve, settle, settleV2, forwarded };
@@ -261,6 +264,34 @@ describe("a 5xx with no output is free on every source (the retry parity)", () =
     // Charged once: the one answered call's usage (1000 input at $1 and 20 output at $2 a million), nothing carried over from the 5xx.
     expect(spent(out.rows)[0]).toBe(1_000 + 20 * 2);
     expect(out.rows.every((r) => r.reservedMicros === 0)).toBe(true);
+  });
+});
+
+// PROVIDER-RETRY-1208 (owner 2026-12-08): a company's own endpoint's 429 is a throttle, marked transient (the runtime sends it again), unless its fixed fields say the quota or billing is used up.
+describe("a custom endpoint's 429 is marked for the runtime", () => {
+  const mark = (out: { sink: MemorySink }) => out.sink.headers["x-rovara-provider-error"];
+  it("a 429 with no body, a body that is not JSON, or a rate-limit code is transient: free, passed on as the gateway's 502, no endpoint text", async () => {
+    const w = await world("endpoint");
+    for (const body of [undefined, "ENDPOINT-CANARY slow down", JSON.stringify({ error: { message: "ENDPOINT-CANARY", type: "requests", code: "rate_limit_exceeded" } })]) {
+      const out = await w.fail(429, body);
+      expect(out.sink.status, String(body)).toBe(502);
+      expect(mark(out), String(body)).toBe("transient");
+      expect(out.sink.text()).not.toContain("ENDPOINT-CANARY");
+      expect(out.rows.every((r) => r.reservedMicros === 0 && r.spentMicros === 0)).toBe(true);
+    }
+  });
+  it("a 429 whose fixed fields say the quota or billing is used up is rejected", async () => {
+    const w = await world("endpoint");
+    for (const error of [{ code: "insufficient_quota", type: "insufficient_quota" }, { code: null, type: "billing_hard_limit_reached" }]) {
+      const out = await w.fail(429, JSON.stringify({ error: { ...error, message: "ENDPOINT-CANARY" } }));
+      expect(mark(out), JSON.stringify(error)).toBe("rejected");
+      expect(out.sink.text()).not.toContain("ENDPOINT-CANARY");
+    }
+  });
+  it("a 5xx from an endpoint stays transient and a 400 stays rejected", async () => {
+    const w = await world("endpoint");
+    expect(mark(await w.fail(503))).toBe("transient");
+    expect(mark(await w.fail(400, JSON.stringify({ error: { code: "invalid_request_error" } })))).toBe("rejected");
   });
 });
 

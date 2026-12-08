@@ -744,3 +744,19 @@ describe("Bedrock's limit on union-typed tool parameters (Rovara's own Bedrock)"
     }
   });
 });
+
+// PROVIDER-RETRY-1208: Rovara's own Bedrock account: the same marks as every other source.
+describe("Rovara AI: a transient Bedrock answer is marked, a refused request is not (PROVIDER-RETRY-1208)", () => {
+  it.each([500, 503, 504, 429])("a %i is marked transient and free", async (status) => {
+    const g = gateway({ bedrock: failing(status) }); g.choices.saved.set(cidA, "rovara");
+    const sink = await call(g.deps);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("transient");
+    expect(await committed(g.meter)).toBe(0);
+  });
+  it.each([400, 401, 403, 404, 408, 424])("a %i is rejected", async (status) => {
+    const g = gateway({ bedrock: failing(status) }); g.choices.saved.set(cidA, "rovara");
+    const sink = await call(g.deps);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("rejected");
+    expect(await committed(g.meter)).toBe(0);
+  });
+});
