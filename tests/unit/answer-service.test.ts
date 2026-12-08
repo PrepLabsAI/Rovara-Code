@@ -1406,3 +1406,96 @@ describe("BETA-ANSWERS-1208: a repository that defines no test command", () => {
     expect(code.calls.overview!.map((read) => read.path)).not.toContain(".github/workflows/ci.yml");
   });
 });
+
+describe("BETA-ANSWERS-1208: a question with two parts", () => {
+  const QUESTION = "What does this repo do, and which file is the main entry point? Question only, no code change.";
+  const FILES = {
+    "web/README.md": "# Demo Collector\n\nA small data collector that scrapes listings and saves them.",
+    "web/package.json": '{\n  "name": "demo-collector",\n  "main": "src/collector/run.js",\n  "bin": { "collect": "src/collector/cli.js" }\n}',
+  };
+  const WHAT = { text: "It is a small data collector that scrapes listings and saves them.", cites: [{ repo: "web", path: "README.md", line: 3, quote: "A small data collector that scrapes listings and saves them." }] };
+  const ENTRY = { text: "The main entry point is `src/collector/run.js`.", cites: [{ repo: "web", path: "package.json", line: 3, quote: '  "main": "src/collector/run.js",' }] };
+  const WRONG_ENTRY = { text: "The main entry point is `src/main.ts`.", cites: [{ repo: "web", path: "package.json", line: 3, quote: '  "main": "src/main.ts",' }] };
+
+  it("the model is told to find the parts, answer each with its own sentence, open the manifest, and name a part it could not confirm in a short line", () => {
+    expect(ANSWER_SYSTEM_RULES).toContain("A question can have several parts");
+    expect(ANSWER_SYSTEM_RULES).toContain("each part gets its own sentence with its own citation");
+    expect(ANSWER_SYSTEM_RULES).toContain("package.json");
+    expect(ANSWER_SYSTEM_RULES).toContain("is never left out in silence");
+    expect(ANSWER_SYSTEM_RULES).toMatch(/at most 14 words/u);
+  });
+
+  it("both parts answered: two sentences, each with its own source, and nothing left to confirm", async () => {
+    const w = ready();
+    const result = await w.service({ model: scriptedModel([answer([WHAT, ENTRY])]), code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(AnswerResponseSchema.parse(result)).toMatchObject({ outcome: "answered", unconfirmed: [] });
+    expect(result.text).toContain("collector");
+    expect(result.text).toContain("main entry point");
+    expect(result.sources.map((source) => ("path" in source ? source.path : ""))).toEqual(["README.md", "package.json"]);
+  });
+
+  it("the second part could not be confirmed and the model said so: one short line that names the part, and the first part is kept", async () => {
+    const w = ready();
+    const model = scriptedModel([answer([WHAT], { not_confirmed: ["Main entry point: no file I read names one."] })]);
+    const result = await w.service({ model, code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result).toMatchObject({ outcome: "partly", honesty: ANSWER_WORDS.partly, unconfirmed: ["Main entry point: no file I read names one."] });
+    expect(result.text).toContain("data collector");
+    expect(result.text).not.toContain("entry point");
+  });
+
+  it("the second part was written but its place is not in the code (the beta case): it is named as not confirmed, never shown as a claim, and the model need not have said so", async () => {
+    const w = ready();
+    const result = await w.service({ model: scriptedModel([answer([WHAT, WRONG_ENTRY])]), code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result).toMatchObject({ outcome: "partly", honesty: ANSWER_WORDS.partly });
+    expect(result.text).toContain("data collector");
+    expect(result.text).not.toContain("src/main.ts");
+    // The person is told WHICH part is missing, in the words the model wrote for it, as something that was not confirmed.
+    expect(result.unconfirmed).toEqual(["The main entry point is `src/main.ts`."]);
+    expect(w.logs.find((entry) => entry.event === "answer.done")).toMatchObject({ outcome: "partly", written: 2, kept: 1, dropped: 1, notConfirmed: 1 });
+  });
+
+  it("when the model already named the missing part, the removed sentence is not repeated", async () => {
+    const w = ready();
+    const model = scriptedModel([answer([WHAT, WRONG_ENTRY], { not_confirmed: ["Main entry point: not found."] })]);
+    const result = await w.service({ model, code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result.unconfirmed).toEqual(["Main entry point: not found."]);
+  });
+
+  it("when the model named one removed part and a second part was removed too, the second is added and the first is not repeated", async () => {
+    const w = ready();
+    const second = { text: "The test command is `npm run check`.", cites: [{ repo: "web", path: "package.json", line: 3, quote: '  "test": "npm run check",' }] };
+    const named = { text: "The package is named demo-collector.", cites: [{ repo: "web", path: "package.json", line: 2, quote: '  "name": "demo-collector",' }] };
+    const model = scriptedModel([answer([WHAT, named, WRONG_ENTRY, second], { not_confirmed: ["The main entry point is `src/main.ts`."] })]);
+    const result = await w.service({ model, code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result.outcome).toBe("partly");
+    expect(result.unconfirmed).toEqual(["The main entry point is `src/main.ts`.", "The test command is `npm run check`."]);
+  });
+
+  it("a removed sentence is added only to a partly answer, never to a not-found one (an answer that has nothing to stand on repeats no claim)", async () => {
+    const w = ready();
+    const result = await w.service({ model: scriptedModel([answer([WRONG_ENTRY])]), code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result).toMatchObject({ outcome: "not_found", unconfirmed: [] });
+    expect(JSON.stringify(result)).not.toContain("src/main.ts");
+  });
+
+  it("every could-not-confirm line is short: cut at a word with an ellipsis, at most 90 characters, at most three lines", async () => {
+    const w = ready();
+    const long = "Main entry point: the repository has several launch scripts and none of the files I read says which one is the main one for the whole project";
+    const result = await w.service({ model: scriptedModel([answer([WHAT], { not_confirmed: [long, "Second part is also long and rambles on and on without ever getting to the point of what was missing here", "c", "d"] })]), code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result.unconfirmed).toHaveLength(3);
+    for (const line of result.unconfirmed) expect(Array.from(line).length).toBeLessThanOrEqual(90);
+    expect(result.unconfirmed[0]).toMatch(/^Main entry point: the repository has several launch scripts and none of the files I read/u);
+    expect(result.unconfirmed[0]).toMatch(/…$/u);
+    expect(result.unconfirmed[0]).not.toMatch(/ …$/u);
+  });
+
+  it("a removed sentence's source markers are made inert before it is shown as not confirmed (the Slack door escapes the rest)", async () => {
+    const w = ready();
+    const evil = { text: "The entry point is [7] `src/x.ts`.", cites: [{ repo: "web", path: "package.json", line: 3, quote: '  "main": "src/x.ts",' }] };
+    const result = await w.service({ model: scriptedModel([answer([WHAT, evil])]), code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result.outcome).toBe("partly");
+    expect(result.unconfirmed).toHaveLength(1);
+    expect(result.unconfirmed[0]).not.toMatch(/\[7\]/u);
+    expect(result.unconfirmed[0]).toBe("The entry point is (7) `src/x.ts`.");
+  });
+});
