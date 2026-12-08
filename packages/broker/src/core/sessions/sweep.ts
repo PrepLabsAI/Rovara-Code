@@ -1,12 +1,16 @@
 // The session sweep (lane L6b, inventory B6): refreshes every open session on a timer, so a change nothing told the projector about (a worker that died, a clock) still shows, and then lets the notification
 // delivery run. The caller's timer calls it (the broker's scheduler is not a port yet); it stops starting new work at its deadline and the next call goes on.
-import { OrgIdSchema, openAgentSessionKey } from "@agentx/contracts";
+import { OrgIdSchema, change, openAgentSessionKey, when, type OrgId, type SessionId } from "@agentx/contracts";
 import { refreshSessionSummary, type SummaryDependencies } from "./summary.js";
 
 export const SESSION_SWEEP_PAGE = 100;
 export const SESSION_SWEEP_BUDGET_MS = 20_000;
 
-export interface SweepResult { visited: number; updated: number; failed: number; complete: boolean }
+/** `open` is how many open sessions the pass read, `deferred` how many it did not get to (the next pass starts with them), `neverSwept` how many of the open ones no pass had yet refreshed. */
+export interface SweepResult { visited: number; updated: number; failed: number; complete: boolean; open: number; deferred: number; neverSwept: number; resumedFrom: string }
+
+/** The most open sessions one pass reads to put in order (a company with more waits for the oldest-first order to reach the rest). */
+export const SESSION_SWEEP_READ_MAX = 500;
 
 /**
  * What a pass's bounded store throws when the pass has used its allowance of time, operations, items or bytes (`aws/core-job-pass.ts`). The sweep stops at once and the next pass goes on at the session it stopped at: it is
@@ -19,84 +23,77 @@ export class PassBudgetExhausted extends Error {
   }
 }
 
-/**
- * Where the sweep goes on. `cursor` is the store's cursor of the page the last pass stopped in, and `resume` the list key (`sk`) of the first session of that page the pass had not refreshed yet: the next pass reads that page again and
- * starts at `resume`. Without it a pass that ran out of allowance started at the top of the list again, so the sessions at the end of a long list were never refreshed (nothing then told their thread that a person was needed).
- */
-export interface SweepScan { cursor: string | undefined; resume?: string | undefined }
-
-interface SweepOptions { budgetMs?: number; pageSize?: number; companyId?: string; maxItems?: number; scan?: SweepScan; hasRoom?: () => boolean }
-interface SweepRun {
-  deps: SummaryDependencies; options: SweepOptions; now: () => Date; deadline: number; maxItems: number; scanned: number; result: SweepResult;
-  log: (entry: Record<string, unknown>) => void;
-}
-type Item = { sk?: unknown; orgId?: unknown; sessionId?: unknown };
+interface SweepOptions { budgetMs?: number; pageSize?: number; companyId?: string; maxItems?: number; hasRoom?: () => boolean }
+interface SweepRun { deps: SummaryDependencies; options: SweepOptions; now: () => Date; deadline: number; maxItems: number; scanned: number; result: SweepResult; log: (entry: Record<string, unknown>) => void }
+type Row = { pk?: unknown; sk?: unknown; orgId?: unknown; sessionId?: unknown; sweptAt?: unknown };
 
 /** No further session may be started: out of time, out of items, or the pass's own allowance is nearly spent (`hasRoom`). */
 const outOfRoom = (run: SweepRun): boolean => run.now().getTime() >= run.deadline || run.scanned >= run.maxItems || run.options.hasRoom?.() === false;
 
-/**
- * Refreshes one listed session. `"here"` when the pass ran out of allowance in it (it was not refreshed: the next pass starts at it). `"after"` when it was the first session of the pass and still ran out: it alone
- * costs more than a whole pass, so starting the next pass at it again would wedge the sweep on it for good. It counts as failed and the next pass starts after it (the next round of the list tries it again).
- */
-async function refreshListed(run: SweepRun, item: Item): Promise<false | "here" | "after"> {
+/** When the pass last refreshed this row's session: "" for a session no pass has reached yet, which sorts first. */
+const sweptAtOf = (row: Row): string => (typeof row.sweptAt === "string" ? row.sweptAt : "");
+
+/** Reads the open sessions, in the order the sweep takes them: the ones refreshed longest ago (or never) first, so no session waits behind the others however many there are. */
+async function readOpenRows(run: SweepRun, pk: string): Promise<Row[]> {
+  const rows: Row[] = [];
+  let cursor: string | undefined;
+  do {
+    if (run.now().getTime() >= run.deadline) { run.result.complete = false; break; }
+    const page = await run.deps.store.query({ pk, ...(run.options.companyId === undefined ? {} : { sk: { op: "beginsWith" as const, prefix: `${run.options.companyId}#` } }), limit: run.options.pageSize ?? SESSION_SWEEP_PAGE, ...(cursor === undefined ? {} : { cursor }) });
+    rows.push(...page.items);
+    cursor = page.cursor;
+  } while (cursor !== undefined && rows.length < SESSION_SWEEP_READ_MAX);
+  return rows.sort((a, b) => sweptAtOf(a).localeCompare(sweptAtOf(b)) || String(a.sk).localeCompare(String(b.sk)));
+}
+
+/** Notes on the row that the session was looked at now, so the next pass starts with the ones looked at longest ago. A row that was just taken off the list stays off it. */
+async function stampSwept(run: SweepRun, orgId: OrgId, sessionId: SessionId): Promise<void> {
+  try { await run.deps.store.update({ key: openAgentSessionKey(orgId, sessionId), ops: [change.set("sweptAt", run.now().toISOString())], condition: when.present() }); } catch (error) {
+    if (error instanceof PassBudgetExhausted) return;
+    run.log({ event: "agent_session.sweep_stamp_failed", error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
+/** Refreshes one listed session. True when the pass has no allowance left for it or the sessions after it (this session was not refreshed). */
+async function refreshListed(run: SweepRun, row: Row): Promise<boolean> {
   run.scanned += 1;
-  const { orgId, sessionId } = item;
+  const { orgId, sessionId } = row;
   if (run.options.companyId !== undefined && orgId !== run.options.companyId) return false;
   if (typeof orgId !== "string" || typeof sessionId !== "string") return false;
   run.result.visited += 1;
   try { if (await refreshSessionSummary(run.deps, orgId, sessionId) === "updated") run.result.updated += 1; } catch (error) {
-    const exhausted = error instanceof PassBudgetExhausted;
-    if (exhausted && run.result.visited > 1) { run.result.visited -= 1; return "here"; }
+    if (error instanceof PassBudgetExhausted) { run.result.visited -= 1; return true; }
     run.result.failed += 1;
-    run.log({ event: "agent_session.sweep_refresh_failed", sessionId, error: exhausted ? "too_large" : error instanceof Error ? error.name : "unknown" });
-    if (exhausted) return "after";
+    run.log({ event: "agent_session.sweep_refresh_failed", sessionId, error: error instanceof Error ? error.name : "unknown" });
   }
+  await stampSwept(run, orgId, sessionId);
   return false;
 }
 
-/** One page of the list, from the session `resume` names on. Returns where it stopped (the list key of the first session not refreshed) when it did not finish the page. */
-async function sweepPage(run: SweepRun, items: readonly Item[], resume: string | undefined): Promise<{ stopped: false } | { stopped: true; at: string | undefined }> {
-  for (const item of items) {
-    const key = typeof item.sk === "string" ? item.sk : undefined;
-    if (resume !== undefined && key !== undefined && key < resume) continue;
-    // A session started with no allowance left could be cut off after its summary was written but before its moments were (and those are told only on a change).
-    if (outOfRoom(run)) return { stopped: true, at: key };
-    const cut = await refreshListed(run, item);
-    // "\u0000" sorts right after `key` and before every later key: the next pass begins with the session after this one.
-    if (cut !== false) return { stopped: true, at: cut === "here" || key === undefined ? key : `${key}\u0000` };
-  }
-  return { stopped: false };
-}
-
 /**
- * `scan` is where the sweep goes on: the store's cursor of the page the last pass stopped in, and `resume`, the list key of the first session of that page it had not refreshed yet. Without `resume` a pass that ran out
- * of allowance (the deployed pass has a fixed one) began at the top of the page again, so the sessions at the end of a long list were never refreshed, and nothing then told their thread that a person was needed.
+ * Refreshes the open sessions, the one refreshed longest ago first. A pass has a fixed allowance (operations, items, bytes, time) and a company can have more open sessions than one pass can refresh, so the order is kept
+ * on the list rows themselves (`sweptAt`), in the store, where every pass (a different function instance each time) sees it: the sessions a pass did not reach are the first of the next. Before, the list was taken from
+ * the top each time, so the sessions at its end were never refreshed, and nothing told their chat thread that a person was needed.
  */
 export async function sweepOpenSessions(deps: SummaryDependencies & { afterSweep?: (deadlineMs: number) => Promise<void> }, options: SweepOptions = {}): Promise<SweepResult> {
   const now = deps.now ?? (() => new Date());
   const deadline = now().getTime() + (options.budgetMs ?? SESSION_SWEEP_BUDGET_MS);
   const pk = openAgentSessionKey("org_00000000000000000000", "x").pk;
   const log = deps.log ?? ((entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "broker", ...entry })));
-  const run: SweepRun = { deps, options, now, deadline, maxItems: options.maxItems ?? Number.POSITIVE_INFINITY, scanned: 0, result: { visited: 0, updated: 0, failed: 0, complete: true }, log };
+  const result: SweepResult = { visited: 0, updated: 0, failed: 0, complete: true, open: 0, deferred: 0, neverSwept: 0, resumedFrom: "never" };
+  const run: SweepRun = { deps, options, now, deadline, maxItems: options.maxItems ?? Number.POSITIVE_INFINITY, scanned: 0, result, log };
   if (options.companyId !== undefined && !OrgIdSchema.safeParse(options.companyId).success) throw new Error("the session sweep company is invalid");
-  let cursor: string | undefined = options.scan?.cursor;
-  let resume: string | undefined = options.scan?.resume;
-  do {
-    if (now().getTime() >= deadline || run.scanned >= run.maxItems) { run.result.complete = false; break; }
-    const page = await deps.store.query({ pk, ...(options.companyId === undefined ? {} : { sk: { op: "beginsWith" as const, prefix: `${options.companyId}#` } }), limit: Math.min(options.pageSize ?? SESSION_SWEEP_PAGE, run.maxItems - run.scanned), ...(cursor === undefined ? {} : { cursor }) });
-    const done = await sweepPage(run, page.items, resume);
-    resume = undefined;
-    if (done.stopped) {
-      run.result.complete = false;
-      // Stopped inside this page: the next pass reads it again and goes on at the first session this pass did not do.
-      if (options.scan !== undefined && done.at !== undefined) { options.scan.cursor = cursor; options.scan.resume = done.at; }
-      break;
-    }
-    cursor = page.cursor;
-    if (options.scan !== undefined) { options.scan.cursor = cursor; options.scan.resume = undefined; }
-  } while (cursor !== undefined);
+  const rows = await readOpenRows(run, pk);
+  result.open = rows.length;
+  result.neverSwept = rows.filter((row) => sweptAtOf(row) === "").length;
+  if (rows[0] !== undefined && sweptAtOf(rows[0]) !== "") result.resumedFrom = sweptAtOf(rows[0]);
+  let done = 0;
+  for (const row of rows) {
+    if (outOfRoom(run) || await refreshListed(run, row)) { result.complete = false; break; }
+    done += 1;
+  }
+  result.deferred = rows.length - done;
   // Delivery runs even when the refreshes ran out of time: a person waiting for a notice should not wait for the slowest session.
   try { await deps.afterSweep?.(deadline); } catch (error) { log({ event: "agent_session.after_sweep_failed", error: error instanceof Error ? error.name : "unknown" }); }
-  return run.result;
+  return result;
 }

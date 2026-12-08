@@ -117,6 +117,29 @@ it("runs the deployed session defaults over a real flow task and cost ledger", a
   expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 1, failed: 1, updated: 0 });
 });
 
+it("the session sweep tells its pass in counts only, so a sweep that reached few of the open sessions can be told from one that reached all", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { createHarness, COMPANY } = await import("../support/task-flow-harness.js");
+  const { createHostedMetering } = await import("../../packages/broker/src/core-host/hosted-modules.js");
+  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
+  const { soleOwnerPeople } = await import("../../packages/broker/src/core/merge/people.js");
+  const h = createHarness();
+  await h.registerProject();
+  const started = await h.flow.start(h.owner, { requestId: randomUUID(), project: "payments", instructions: "Make a change" });
+  await h.store.transact(createTaskSessionItems({ orgId: COMPANY, sessionId: taskSessionId(started.task.taskId), taskId: started.task.taskId, project: "payments", agent: { agentId: "rovara-code", name: "Rovara Code", version: 1 }, title: "Work", owner: h.owner.principal, origin: "app", payer: { kind: "member", developerId: "a".repeat(64) } as never, now: new Date(h.clock.now).toISOString() }));
+  const registry = createAdapterRegistry();
+  registry.register("metering", "test", createHostedMetering());
+  const lines: Array<Record<string, unknown>> = [];
+  const services = createBrokerCoreServices({ companyId: COMPANY, flow: h.flow, registry, ciMode: async () => "their_ci_fix" as const, people: soleOwnerPeople, now: () => new Date(h.clock.now), log: (entry) => lines.push(entry) });
+  await services["session-sweep"].pass({ budgetMs: 1000 });
+  const pass = lines.find((entry) => entry["event"] === "agent_session.sweep_pass");
+  expect(pass).toEqual({ event: "agent_session.sweep_pass", companyId: COMPANY, open: 1, refreshed: 1, updated: 1, failed: 0, deferred: 0, neverSwept: 1, resumedFrom: "never", complete: true });
+  await services["session-sweep"].pass({ budgetMs: 1000 });
+  const second = lines.filter((entry) => entry["event"] === "agent_session.sweep_pass")[1];
+  expect(second).toMatchObject({ open: 1, refreshed: 1, neverSwept: 0, deferred: 0 });
+  expect(String(second!["resumedFrom"])).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
+});
+
 it("rejects malformed company scopes before any queue read", async () => {
   const store = new MemoryDocumentStore();
   const query = vi.spyOn(store, "query");
