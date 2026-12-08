@@ -23,7 +23,7 @@ type TaskLike = { taskId: string; developerId: string };
 type WorkflowFacts = Pick<WorkflowSnapshot, "stage" | "state" | "revision">;
 
 /** The people whose lists a task's decision belongs on, and the fence that holds them (the People list's revision) for the puts. */
-export async function decisionOwnersOf(deps: Deps, task: TaskLike): Promise<{ owners: string[]; fence?: TransactItem }> {
+export async function decisionOwnersOf(deps: Deps, task: TaskLike): Promise<{ owners: string[]; fence?: TransactItem; /** The People revision the fence holds ("absent": no list). */ seen?: number | "absent" }> {
   let row: Awaited<ReturnType<Deps["store"]["get"]>>;
   try {
     row = await deps.store.get(peopleListKey(task.taskId));
@@ -32,7 +32,7 @@ export async function decisionOwnersOf(deps: Deps, task: TaskLike): Promise<{ ow
     return { owners: [task.developerId] };
   }
   // No list: the task's own person is its only owner (a laptop's task, or a task People was never opened on).
-  if (row === undefined) return { owners: [task.developerId], fence: { kind: "check", key: peopleListKey(task.taskId), condition: when.absent() } };
+  if (row === undefined) return { owners: [task.developerId], fence: { kind: "check", key: peopleListKey(task.taskId), condition: when.absent() }, seen: "absent" };
   const list = Array.isArray(row["people"]) ? row["people"] as unknown[] : [];
   const owners: string[] = [];
   for (const entry of list) {
@@ -40,7 +40,7 @@ export async function decisionOwnersOf(deps: Deps, task: TaskLike): Promise<{ ow
     if (person !== null && typeof person === "object" && person.role === "owner" && typeof person.developerId === "string" && !owners.includes(person.developerId)) owners.push(person.developerId);
   }
   const revision = row["revision"];
-  return { owners: owners.slice(0, WAITING_OWNERS_MAX), ...(typeof revision === "number" ? { fence: { kind: "check" as const, key: peopleListKey(task.taskId), condition: when.eq("revision", revision) } } : {}) };
+  return { owners: owners.slice(0, WAITING_OWNERS_MAX), ...(typeof revision === "number" ? { fence: { kind: "check" as const, key: peopleListKey(task.taskId), condition: when.eq("revision", revision) }, seen: revision } : {}) };
 }
 
 /**
@@ -48,12 +48,20 @@ export async function decisionOwnersOf(deps: Deps, task: TaskLike): Promise<{ ow
  * neither starts nor ends a wait makes none (and reads nothing); a close always removes. Starting or staying in a wait puts each owner's row at the new revision (a re-plan replaces the row it supersedes); ending one removes them.
  */
 export async function decisionIndexItems(deps: Deps, input: { task: TaskLike; before?: WorkflowFacts | undefined; after?: WorkflowFacts | undefined; closing?: boolean }): Promise<TransactItem[]> {
+  return (await decisionIndexSteps(deps, input)).items;
+}
+
+/** The index steps, and the People revision their fence holds when they carry one (`peopleFenceMoved` tells a commit that failed on that fence alone from one whose task moved on). */
+export interface DecisionIndexSteps { items: TransactItem[]; fenced?: { taskId: string; seen: number | "absent" } }
+
+/** As `decisionIndexItems`, with what the fence holds. */
+export async function decisionIndexSteps(deps: Deps, input: { task: TaskLike; before?: WorkflowFacts | undefined; after?: WorkflowFacts | undefined; closing?: boolean }): Promise<DecisionIndexSteps> {
   const was = nominatesDecision({ workflow: input.before });
   const will: WaitingKind | undefined = input.closing === true ? undefined : nominatesDecision({ workflow: input.after });
   // A close removes the rows whatever the workflow it read says: the task may have started waiting between that read and the close, and a closed task waits on no one.
-  if (was === undefined && will === undefined && input.closing !== true) return [];
-  if (will !== undefined && was !== undefined && input.before !== undefined && input.after !== undefined && input.before.revision === input.after.revision && was === will) return [];
-  const { owners, fence } = await decisionOwnersOf(deps, input.task);
+  if (was === undefined && will === undefined && input.closing !== true) return { items: [] };
+  if (will !== undefined && was !== undefined && input.before !== undefined && input.after !== undefined && input.before.revision === input.after.revision && was === will) return { items: [] };
+  const { owners, fence, seen } = await decisionOwnersOf(deps, input.task);
   const items: TransactItem[] = [];
   const at = iso(deps);
   const nowMs = Date.parse(at);
@@ -66,8 +74,26 @@ export async function decisionIndexItems(deps: Deps, input: { task: TaskLike; be
       log(deps, { event: "decisions.index_row_refused", taskId: input.task.taskId });
     }
   }
-  if (will !== undefined && fence !== undefined && items.length > 0) items.push(fence);
-  return items;
+  if (will !== undefined && fence !== undefined && items.length > 0) {
+    items.push(fence);
+    return { items, ...(seen === undefined ? {} : { fenced: { taskId: input.task.taskId, seen } }) };
+  }
+  return { items };
+}
+
+/**
+ * Whether the People list moved since `steps` read it (a person added, removed or demoted between the read and the commit), so that a commit refused with these steps may have failed on their fence alone. The caller then
+ * reads the owners again and commits once more, after checking its task has not moved on (that is never retried). False when the steps carry no fence or the list cannot be read.
+ */
+export async function peopleFenceMoved(deps: Pick<Deps, "store">, steps: DecisionIndexSteps): Promise<boolean> {
+  if (steps.fenced === undefined) return false;
+  try {
+    const row = await deps.store.get(peopleListKey(steps.fenced.taskId));
+    const now = row === undefined ? "absent" : typeof row["revision"] === "number" ? row["revision"] : undefined;
+    return now !== undefined && now !== steps.fenced.seen;
+  } catch {
+    return false;
+  }
 }
 
 const keyText = (item: TransactItem): string => { const key = item.kind === "put" ? item.item : item.key; return `${key.pk}\u0000${key.sk}`; };
@@ -92,7 +118,12 @@ export async function decisionIndexItemsOfTask(deps: Deps, input: { taskId: stri
 
 /** The index steps of a step's own workflow transition (a step with no workflow change makes none). */
 export async function decisionIndexItemsOfStep(deps: Deps, task: TaskLike, workflow: { current: WorkflowFacts; next: WorkflowFacts } | undefined): Promise<TransactItem[]> {
-  return workflow === undefined ? [] : await decisionIndexItems(deps, { task, before: workflow.current, after: workflow.next });
+  return (await decisionIndexStepsOfStep(deps, task, workflow)).items;
+}
+
+/** As `decisionIndexItemsOfStep`, with what the fence holds. */
+export async function decisionIndexStepsOfStep(deps: Deps, task: TaskLike, workflow: { current: WorkflowFacts; next: WorkflowFacts } | undefined): Promise<DecisionIndexSteps> {
+  return workflow === undefined ? { items: [] } : await decisionIndexSteps(deps, { task, before: workflow.current, after: workflow.next });
 }
 
 /** The same for a writer that holds the task's stored record as a bare object (the decision gate's, the design review's): a record with no person has no rows to keep. */

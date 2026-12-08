@@ -22,7 +22,7 @@ import {
   type AdapterRegistry, type OrgId, type OrgRole, type Principal, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema, when } from "@agentx/contracts";
-import { dropWaitingRow, listWaitingRows, nominatesDecision, waitingIndexBackfilled, waitingRowKey, waitingRowPut } from "../core/decisions/waiting-index.js";
+import { WAITING_ROWS_SCAN_MAX, dropWaitingRow, listWaitingRows, nominatesDecision, renewWaitingRow, waitingIndexBackfilled, waitingRowKey, waitingRowOf, waitingRowPut } from "../core/decisions/waiting-index.js";
 import { createDecisionService, type DecisionService, type DecisionServiceOptions } from "../services/decisions.js";
 import { auditViaCaller } from "../core/audit-read/index.js";
 import { hostedKnownFailing } from "./known-failing.js";
@@ -236,7 +236,7 @@ export function approvalDecisionProofs(key: Buffer, nowMs: () => number): Decisi
 const APPROVAL_KIND_OF: Readonly<Partial<Record<string, "plan" | "requirements" | "design">>> = { approve_plan: "plan", approve_requirements: "requirements", approve_design: "design" };
 
 /** What one person's reconcile found: how many tasks it judged, how many should be nominated, how many of those draw a card, how many had no row (and how many of those a card), and how many rows it wrote. Counts only. */
-export interface ReconcileCounts { scanned: number; nominated: number; cards: number; missing: number; missingCards: number; repaired: number }
+export interface ReconcileCounts { scanned: number; nominated: number; cards: number; missing: number; missingCards: number; repaired: number; /** Rows confirmed and given a new expiry. */ renewed: number }
 
 /** Most task index rows the reconcile's scan reads for one person (five pages of a hundred, as the laptop's pending list). A listing no longer reads them: it reads the person's "waiting on you" rows. */
 export const DECISION_SOURCE_TASKS_MAX = 500;
@@ -549,7 +549,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   const reconcilePerson = async (caller: DeployedDecisionCaller): Promise<ReconcileCounts | undefined> => {
     const person = await forPerson(caller);
     if (person === undefined) return undefined;
-    const counts: ReconcileCounts = { scanned: 0, nominated: 0, cards: 0, missing: 0, missingCards: 0, repaired: 0 };
+    const counts: ReconcileCounts = { scanned: 0, nominated: 0, cards: 0, missing: 0, missingCards: 0, repaired: 0, renewed: 0 };
     const seen = new Set<string>();
     for await (const ids of scanTaskIds(caller)) {
       const fresh = ids.filter((id) => !seen.has(id));
@@ -564,7 +564,22 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       counts.cards += judged.filter((entry) => entry.item !== undefined).length;
       await repairMissingRows(person.personId, judged, counts);
     }
+    await confirmUnscannedRows(person, seen, counts);
     return counts;
+  };
+
+  /**
+   * The person's rows whose task the scan did not reach (a task older than the scan's newest 500, or one they were made an owner of long ago): each is judged like any card; a row that still nominates is kept and its expiry
+   * renewed, a stale one is removed. So a task that waits for a very long time keeps its row whatever its age.
+   */
+  const confirmUnscannedRows = async (person: NonNullable<Awaited<ReturnType<typeof forPerson>>>, seen: ReadonlySet<string>, counts: ReconcileCounts): Promise<void> => {
+    const { rows } = await listWaitingRows(deps.store, companyId, person.personId, WAITING_ROWS_SCAN_MAX);
+    for (const row of rows) {
+      if (seen.has(row.taskId)) continue;
+      const judged = await person.judge(row.taskId);
+      if (judged.stale) await dropWaitingRow(deps.store, row).catch(() => false);
+      else if (await renewWaitingRow(deps.store, row, nowMs()).catch(() => false)) counts.renewed += 1;
+    }
   };
 
   /** The tasks judged to wait on the person that have no row: counted as misses, and each row written (never over a newer one). */
@@ -572,7 +587,11 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     if (judged.length === 0) return;
     const have = await deps.store.getMany(judged.map((entry) => waitingRowKey({ companyId, personId, taskId: entry.taskId })));
     for (const [index, entry] of judged.entries()) {
-      if (have[index] !== undefined) continue;
+      const stored = have[index];
+      // A row that is there and still nominates: its expiry is renewed (a long wait never loses its row to the expiry).
+      const row = stored === undefined ? undefined : waitingRowOf(stored, companyId, personId);
+      if (row !== undefined && await renewWaitingRow(deps.store, row, nowMs()).catch(() => false)) counts.renewed += 1;
+      if (stored !== undefined) continue;
       counts.missing += 1;
       if (entry.item !== undefined) counts.missingCards += 1;
       if (await writeMissingRow(personId, entry.taskId)) counts.repaired += 1;

@@ -11,7 +11,7 @@ import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-c
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { companyMemberActionsThroughLambda } from "../../packages/broker/src/aws/company-member-forwarding.js";
 import { FINISH_BODY, HANDOVER_IN_PROGRESS, HANDOVER_UNFINISHED, MEMBERS_UNAVAILABLE, MEMBER_NOT_FOUND, NO_PENDING_HANDOVER, NOT_FOUND, OWNER_ONLY, PREVIEW_QUERY, REMOVAL_CHANGED, REQUEST_REUSED, SUCCESSOR_INVALID, TOO_MUCH_WORK, routeCompanyMembers, type CompanyMemberRouteContext } from "../../packages/broker/src/aws/company-member-routes.js";
-import { HANDOVER_LIMITS, HANDOVER_TOO_BIG, memberRemovalKey, pendingHandOverKey } from "../../packages/broker/src/aws/company-member-handover.js";
+import { HANDOVER_LIMITS, HANDOVER_TOO_BIG, handOverTooBigMessage, memberRemovalKey, pendingHandOverKey } from "../../packages/broker/src/aws/company-member-handover.js";
 import { grantKeyFor, projectMemberRowKeyFor } from "../../packages/broker/src/aws/company-layout.js";
 import { CompanySignInStore } from "../../packages/broker/src/developer/company-membership.js";
 import { companyOperator } from "../../packages/broker/src/developer/company-operator.js";
@@ -524,7 +524,11 @@ describe("a task that waits on a decision carries the successor's 'waiting on yo
     for (let n = 1; n <= 13; n++) expect(rowOf(fits, n), `task ${String(n)}`).toMatchObject({ taskId: taskId(n), kind: "document" });
     const over = world();
     for (let n = 1; n <= 14; n++) waiting(over, n);
-    expect(await over.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toEqual(refusal(400, "CONFIG_INVALID", HANDOVER_TOO_BIG, "too_much_work"));
+    // The refusal says how many tasks wait on a decision and what to do about them, in the hand-over and in its preview.
+    const words = `${HANDOVER_TOO_BIG} 14 of their open tasks wait on a decision, and each of those takes more room to hand over. Decide or close some of them (or hand them over one at a time from each task's People), then try again.`;
+    expect(handOverTooBigMessage(HANDOVER_TOO_BIG, 14)).toBe(words);
+    expect(await over.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toEqual(refusal(400, "CONFIG_INVALID", words, "too_much_work"));
+    expect(await over.preview(LEAVER, PEER)).toEqual(refusal(400, "CONFIG_INVALID", handOverTooBigMessage(TOO_MUCH_WORK, 14), "too_much_work"));
     expect(over.revoked(LEAVER)).toBe(false);
     expect(rowOf(over, 1)).toBeUndefined();
   });
@@ -546,8 +550,9 @@ describe("bounds", () => {
   it("open tasks count toward the one transaction BEFORE anyone is removed (review H1)", async () => {
     const h = world();
     for (let i = 0; i < 25; i++) h.task(`${String(i).padStart(8, "0")}-0000-4000-8000-000000000000`);
-    expect(await h.preview(LEAVER, PEER)).toEqual(refusal(400, "CONFIG_INVALID", TOO_MUCH_WORK, "too_much_work"));
-    expect(await h.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toEqual(refusal(400, "CONFIG_INVALID", HANDOVER_TOO_BIG, "too_much_work"));
+    // The test's tasks wait on a plan decision: the refusal says how many (25) and what to do.
+    expect(await h.preview(LEAVER, PEER)).toEqual(refusal(400, "CONFIG_INVALID", handOverTooBigMessage(TOO_MUCH_WORK, 25), "too_much_work"));
+    expect(await h.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toEqual(refusal(400, "CONFIG_INVALID", handOverTooBigMessage(HANDOVER_TOO_BIG, 25), "too_much_work"));
     expect(h.revoked(LEAVER)).toBe(false); expect(h.forwarded).toEqual([]); expect(h.registered).toEqual([]);
   });
 

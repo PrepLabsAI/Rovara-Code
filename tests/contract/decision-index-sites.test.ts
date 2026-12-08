@@ -17,7 +17,7 @@ const sources: Array<{ path: string; text: string }> = [];
   }
 })(SRC);
 
-const HELPER = /\b(decisionIndex(Items|CloseItems|ItemsOfTask|ItemsOfStep|ItemsOfRecord)|decisionItems)\b/;
+const HELPER = /\b(decisionIndex(Items|CloseItems|ItemsOfTask|ItemsOfStep|ItemsOfRecord|Steps|StepsOfStep)|decisionItems)\b/;
 const textOf = (path: string): string => sources.find((source) => source.path === path)?.text ?? "";
 /** Code lines only: not a comment, not an import. */
 const codeOf = (text: string): string => text.split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*|import\b)/.test(line)).join("\n");

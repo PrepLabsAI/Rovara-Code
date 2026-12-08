@@ -12,6 +12,7 @@
 // transaction that moves everything and writes the audit record. So the moves are all or nothing, a retry with the same request id finishes or repeats nothing,
 // and a request id reused for another removal is refused. The transaction is DynamoDB's (at most 100 steps): a hand-over larger than one transaction is refused
 // BEFORE anyone is removed ("hand some of it over first").
+import { nominatesDecision } from "../core/decisions/waiting-index.js";
 import { randomUUID } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
@@ -36,7 +37,20 @@ const READ_BATCH = 25;
 /** Fixed words: the hand-over does not fit in one transaction, or one of its lists is past its bound. Nothing has been removed when this is said. */
 export const HANDOVER_TOO_BIG = "This person owns too much to hand over in one go. Hand some of it over first.";
 
-export class HandOverTooBig extends Error { constructor() { super(HANDOVER_TOO_BIG); } }
+/**
+ * The refusal's words when some of the person's tasks wait on a decision: each of those moves the successor's "waiting on you" row with it (one more step), so it says how many there are and what to do. `base` is the
+ * refusal it adds to (the hand-over's or the preview's).
+ */
+export function handOverTooBigMessage(base: string, waiting: number): string {
+  if (!Number.isSafeInteger(waiting) || waiting <= 0) return base;
+  const many = waiting === 1 ? "1 of their open tasks waits" : `${String(waiting)} of their open tasks wait`;
+  return `${base} ${many} on a decision, and each of those takes more room to hand over. Decide or close some of them (or hand them over one at a time from each task's People), then try again.`;
+}
+export class HandOverTooBig extends Error {
+  /** How many of the person's open tasks wait on a decision (0 when the refusal came before they were counted). */
+  readonly waiting: number;
+  constructor(waiting = 0) { super(handOverTooBigMessage(HANDOVER_TOO_BIG, waiting)); this.waiting = waiting; }
+}
 /** A row moved or a list changed between the plan and the commit; the caller plans again. */
 export class HandOverRaced extends Error { constructor() { super("hand-over raced"); } }
 
@@ -289,7 +303,7 @@ export async function planHandOver(ctx: HandOverContext, input: { companyId: str
   const chains = await ownedRecords(ctx, "chain", companyId, input.leaverId, input.successorId);
   const projects = await administeredProjects(ctx, companyId, input.leaverId, input.successorId);
   const steps: Write[] = [...agents, ...chains, ...projects.steps];
-  let tasks = 0, tasksLeft = 0, taskSteps = 0;
+  let tasks = 0, tasksLeft = 0, taskSteps = 0, waiting = 0;
   const slots = slotLedger(ctx.tableName);
   const asked = { leaverId: input.leaverId, successorId: input.successorId, removalId: input.removalId, by: input.by };
   for (const task of await openTasks(ctx, companyId, input.leaverId)) {
@@ -297,6 +311,7 @@ export async function planHandOver(ctx: HandOverContext, input: { companyId: str
     // The successor is registered only on a task that would be handed to them (registration grants nothing, but it is a row the task did not need otherwise).
     const would = await taskOwnershipHandOverSteps(ctx.tasks.deps, task, { ...asked, preview: true });
     if ("skipped" in would) { if (would.skipped !== ("not_their_task" satisfies TaskHandOverSkip)) tasksLeft++; continue; }
+    if (nominatesDecision(task) !== undefined) waiting++;
     if (!input.commit) { tasks++; taskSteps += would.steps; slots.add(would.slot); continue; }
     try { await ctx.tasks.register(task, input.successorId); } catch { /* not registrable now: the steps below skip the task */ }
     const handOver = await taskOwnershipHandOverSteps(ctx.tasks.deps, task, asked);
@@ -306,7 +321,7 @@ export async function planHandOver(ctx: HandOverContext, input: { companyId: str
   // The slots' two counters, once per pair by the number of tasks (a counter is one item); the preview counts them as the commit writes them.
   taskSteps += slots.close(input.commit, steps);
   // The record's finish, the audit record, the pending row's delete and a finish receipt share the transaction; the preview counts the task steps the commit will write.
-  if (steps.length + (input.commit ? 0 : taskSteps) + 4 > HANDOVER_LIMITS.transactionSteps) throw new HandOverTooBig();
+  if (steps.length + (input.commit ? 0 : taskSteps) + 4 > HANDOVER_LIMITS.transactionSteps) throw new HandOverTooBig(waiting);
   return { agents: agents.length, chains: chains.length, projects: projects.count, tasks, tasksLeft, steps };
 }
 

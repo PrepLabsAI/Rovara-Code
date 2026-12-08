@@ -62,7 +62,7 @@ export function indexMetricEntry(name: string, count: number, namespace: string)
   return { _aws: { Timestamp: Date.now(), CloudWatchMetrics: [{ Namespace: namespace, Dimensions: [[]], Metrics: [{ Name: name, Unit: "Count" }] }] }, component: "broker", event: "metric", ...Object.fromEntries([[name, count]]) };
 }
 
-const noCounts = (): ReconcileCounts => ({ scanned: 0, nominated: 0, cards: 0, missing: 0, missingCards: 0, repaired: 0 });
+const noCounts = (): ReconcileCounts => ({ scanned: 0, nominated: 0, cards: 0, missing: 0, missingCards: 0, repaired: 0, renewed: 0 });
 
 /** One person's reconcile, counted into `totals`. False: it failed (logged, never a name or an id). */
 async function reconcileOne(options: DecisionsReconcileOptions, personId: string, totals: ReconcileCounts): Promise<boolean> {

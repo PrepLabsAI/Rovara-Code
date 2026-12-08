@@ -5,8 +5,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import {
-  PLAN_NEEDS_ADMIN_WORDS, DecisionCardSchema, agentXError, blockWorkflow, canonicalPlanJson, spendUnreadableWords, stopWords, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, submitWorkflowArtifact, change,
-  type AdapterRegistry, type ApprovalProof, type ApprovalRequest, type Approvers, type JsonValue, type OrgId, type OrgRole, type Principal, type ProjectDefinition, type WorkflowSnapshot,
+  INDEX_EXPIRY_ATTRIBUTE, PLAN_NEEDS_ADMIN_WORDS, DecisionCardSchema, agentXError, blockWorkflow, canonicalPlanJson, spendUnreadableWords, stopWords, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, submitWorkflowArtifact, change,
+  type AdapterRegistry, type TransactItem, type ApprovalProof, type ApprovalRequest, type Approvers, type JsonValue, type OrgId, type OrgRole, type Principal, type ProjectDefinition, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { coreAdapter } from "../../packages/broker/src/core-host/registry.js";
@@ -1541,6 +1541,80 @@ describe("the 'waiting on you' index", () => {
     expect((await call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/approve`, { requestId: randomUUID(), shownDigest }))?.statusCode).toBe(200);
     expect(await rowsOf(t, PA)).toEqual([]);
     expect(await rowsOf(t, PB)).toEqual([]);
+  });
+
+  it("a People change that lands between the owners' read and the commit: the commit is tried once more with the owners read again, and the new co-owner gets their row; a task that moved on is never retried", async () => {
+    const t = await hexSetup({ people: true });
+    const taskId = await t.waitingTask(PA, ORG, { notWaiting: true });
+    await t.seedPeople(taskId, [[PA, "owner"]]);
+    t.proof.set(PB, { eligible: true, channelMember: true });
+    const peopleWith = (revision: number) => ({ pk: `DEVTASK#${taskId}`, sk: "PEOPLE", schemaVersion: 1, revision, orphaned: false, people: [PA, PB].map((developerId) => ({ developerId, slackUserId: `U0${developerId.slice(0, 8).toUpperCase()}`, name: `Person ${developerId.slice(0, 4)}`, role: "owner" })) });
+    const real = t.world.store.transact.bind(t.world.store);
+    // The People change commits after the transition read the owners (PA alone) and before its commit.
+    // Counts the transition's own commits (those that write the task's workflow), not the writes that follow a commit.
+    const writesTask = (items: readonly TransactItem[], id: string) => items.some((item) => item.kind === "update" && item.key.pk === taskKey(id).pk && item.key.sk === taskKey(id).sk && item.ops.some((op) => (op.path as readonly unknown[])[0] === "workflow"));
+    let calls = 0;
+    const spy = vi.spyOn(t.world.store, "transact").mockImplementation(async (items) => { if (writesTask(items, taskId)) { calls += 1; if (calls === 1) await t.world.store.put({ item: peopleWith(4) }); } return await real(items); });
+    const { task, next } = await submitPlan(t, taskId, 1);
+    expect(await commitWorkflow(t.runtime.flow.deps, task, next)).toBe(true);
+    expect(calls).toBe(2);
+    spy.mockRestore();
+    expect((await t.stored(taskId)).revision).toBe(next.revision);
+    expect(await rowOf(t, PA, taskId)).toMatchObject({ revision: next.revision });
+    expect(await rowOf(t, PB, taskId)).toMatchObject({ revision: next.revision });
+    expect((await view(t.deps, PB)).cards.map((card) => card.id)).toEqual([cardOf(taskId)]);
+    // The same race while another writer moved the task on: the commit is refused and NOT tried again (its writer reads the task again).
+    const other = await t.waitingTask(PA, ORG, { notWaiting: true });
+    await t.seedPeople(other, [[PA, "owner"]]);
+    const moved = await submitPlan(t, other, 1);
+    calls = 0;
+    const racing = vi.spyOn(t.world.store, "transact").mockImplementation(async (items) => {
+      if (!writesTask(items, other)) return await real(items);
+      calls += 1;
+      if (calls === 1) {
+        await t.world.store.put({ item: { ...peopleWith(4), pk: `DEVTASK#${other}` } });
+        await t.world.store.update({ key: taskKey(other), ops: [change.set(["workflow", "revision"], moved.task.workflow!.revision + 7)] });
+      }
+      return await real(items);
+    });
+    expect(await commitWorkflow(t.runtime.flow.deps, moved.task, moved.next)).toBe(false);
+    expect(calls).toBe(1);
+    racing.mockRestore();
+  });
+
+  it("the listing judges the NEWEST waiting rows when a person has more than it reads: a crowd of older rows never cuts the latest cards", async () => {
+    const t = await setup();
+    // Older rows (their task ids sort FIRST, so a listing in key order would read only them) and three real tasks that started waiting after them.
+    const old = Array.from({ length: WAITING_ROWS_MAX + 100 }, (_, n) => `${String(n).padStart(8, "0")}-0000-4000-8000-000000000000`);
+    for (const id of old) await t.world.store.put({ item: waitingRowPut({ companyId: ORG, personId: "dev-a", taskId: id, revision: 1, kind: "document", at: "2026-01-01T00:00:00.000Z", nowMs: t.world.clock.now }).item });
+    const newest = [await t.waitingTask("dev-a"), await t.waitingTask("dev-a"), await t.waitingTask("dev-a")];
+    const listedRows = await listWaitingRows(t.world.store, ORG, "dev-a");
+    expect(listedRows.cut).toBe(true);
+    expect(listedRows.rows).toHaveLength(WAITING_ROWS_MAX);
+    expect(listedRows.rows.slice(0, 3).map((row) => row.taskId).sort()).toEqual(newest.slice().sort());
+    expect((await view(t.deps, "dev-a")).cards.map((card) => card.id).sort()).toEqual(newest.map(cardOf).sort());
+    expect(t.log).toHaveBeenCalledWith(expect.objectContaining({ event: "core_engine.decision_cards_cut" }));
+  });
+
+  it("the reconcile renews the expiry of a row it confirms (scanned or not), so a task that waits longer than the retention keeps its row; its write time and place stay", async () => {
+    const t = await hexSetup({ people: true });
+    const taskId = await t.waitingTask(PA, ORG, { notWaiting: true });
+    await t.seedPeople(taskId, [[PA, "owner"], [PB, "owner"]]);
+    const { task, next } = await submitPlan(t, taskId, 1);
+    expect(await commitWorkflow(t.runtime.flow.deps, task, next)).toBe(true);
+    const day = 86_400_000;
+    // Both rows written 390 days ago: ten days of the 400 left.
+    for (const person of [PA, PB]) {
+      const row = (await rowOf(t, person, taskId))!;
+      await t.world.store.put({ item: { ...row, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor((t.world.clock.now - 390 * day) / 1000) + 400 * 86_400 } });
+    }
+    const before = (await rowOf(t, PB, taskId))!;
+    // PA's scan reaches the task (their own); PB's does not (no involved rows here): the row is confirmed from the index itself.
+    for (const person of [PA, PB]) expect(await t.deps.reconcilePerson(cardCaller(person))).toMatchObject({ renewed: 1, missing: 0 });
+    for (const person of [PA, PB]) expect((await rowOf(t, person, taskId))![INDEX_EXPIRY_ATTRIBUTE]).toBeGreaterThanOrEqual(Math.floor(t.world.clock.now / 1000) + 399 * 86_400);
+    expect((await rowOf(t, PB, taskId))!["at"]).toBe(before["at"]);
+    // A row with most of its time left is not written again.
+    expect(await t.deps.reconcilePerson(cardCaller(PA))).toMatchObject({ renewed: 0 });
   });
 
   it("two companies never share a row: the partition names the company, a row of one company is never read for the other, and the same task id in both is kept apart", async () => {
