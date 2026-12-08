@@ -11,6 +11,9 @@ import { OperationJournal, createWorkerServerState, handleWorkerRequest } from "
 import { WorkerOperationCancelledError } from "../../packages/worker/src/cancel.js";
 import { WORKER_ERROR_CLASSES, logInvocationStarted, logWorkerStarted, readPiAiVersion, type WorkerLogSink } from "../../packages/worker/src/worker-log.js";
 
+// The invocation settles through real journal file writes. vi.waitFor defaults to 1 s, which a loaded CI runner running the whole importer batch can exceed (the file took 17 s there instead of 8 s); a generous bound costs nothing when the work is quick.
+const SETTLE_MS = { timeout: 20_000 };
+
 interface Captured { level: "info" | "error"; line: string; json: Record<string, unknown> }
 
 function capture(): { sink: WorkerLogSink; lines: Captured[] } {
@@ -144,7 +147,7 @@ describe("worker invocation log lines", () => {
     const journal = new OperationJournal(root);
     const state = createWorkerServerState(journal, { execute }, { log: sink, retrySleep: () => Promise.resolve() });
     await handleWorkerRequest(invocationRequest(invocation), state);
-    await vi.waitFor(() => expect(state.activeOperations.size).toBe(0));
+    await vi.waitFor(() => expect(state.activeOperations.size).toBe(0), SETTLE_MS);
     return { lines, invocation };
   }
 
@@ -330,7 +333,7 @@ describe("worker invocation log lines", () => {
       log: (_level, line) => { order.push(`log:${(JSON.parse(line) as { outcome?: string }).outcome ?? "started"}`); },
     });
     await handleWorkerRequest(invocationRequest(taskInvocation()), state);
-    await vi.waitFor(() => expect(order).toContain("log:cancelled"));
+    await vi.waitFor(() => expect(order).toContain("log:cancelled"), SETTLE_MS);
     expect(order.indexOf("journal:CANCELLED")).toBeGreaterThan(-1);
     expect(order.indexOf("journal:CANCELLED")).toBeLessThan(order.indexOf("log:cancelled"));
 
@@ -340,7 +343,7 @@ describe("worker invocation log lines", () => {
     vi.spyOn(faultyJournal, "transition").mockImplementation((id, status, ...rest) => status === "CANCELLED" ? Promise.reject(new Error("disk full")) : real(id, status, ...rest));
     const faultyState = createWorkerServerState(faultyJournal, { execute: async () => { throw new WorkerOperationCancelledError("c"); } }, { log: (_level, line) => { faulty.push(line); } });
     await handleWorkerRequest(invocationRequest(taskInvocation()), faultyState);
-    await vi.waitFor(() => expect(faulty.some((line) => line.includes("invocation.finished") && line.includes('"outcome":"cancelled"'))).toBe(true));
+    await vi.waitFor(() => expect(faulty.some((line) => line.includes("invocation.finished") && line.includes('"outcome":"cancelled"'))).toBe(true), SETTLE_MS);
   });
 
   it("cannot throw out of the start line, whatever the invocation looks like", () => {
@@ -377,7 +380,7 @@ describe("worker invocation log lines", () => {
     const state = createWorkerServerState(journal, { execute: async () => "ok" }, { log: () => { throw new Error("stdout closed"); } });
     const invocation = taskInvocation();
     await handleWorkerRequest(invocationRequest(invocation), state);
-    await vi.waitFor(async () => expect((await journal.get(invocation.operationId))?.status).toBe("SUCCEEDED"));
+    await vi.waitFor(async () => expect((await journal.get(invocation.operationId))?.status).toBe("SUCCEEDED"), SETTLE_MS);
   });
 });
 
@@ -391,7 +394,7 @@ describe("a terminal callback the worker could not deliver (gap C)", () => {
     const state = createWorkerServerState(journal, { execute }, { log: sink, onTerminal: async () => { attempts += 1; await onTerminal(); }, retrySleep: async (ms) => { waits.push(ms); } });
     const invocation = taskInvocation();
     await handleWorkerRequest(invocationRequest(invocation), state);
-    await vi.waitFor(() => expect(state.activeOperations.size).toBe(0));
+    await vi.waitFor(() => expect(state.activeOperations.size).toBe(0), SETTLE_MS);
     await new Promise((resolve) => setTimeout(resolve, 20));
     return { lines, invocation, waits, attempts: () => attempts };
   }
@@ -438,7 +441,7 @@ describe("a terminal callback the worker could not deliver (gap C)", () => {
     const journal = new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-worker-terminal-none-")));
     const state = createWorkerServerState(journal, { execute: async () => "ok" }, { log: sink });
     await handleWorkerRequest(invocationRequest(taskInvocation()), state);
-    await vi.waitFor(() => expect(state.activeOperations.size).toBe(0));
+    await vi.waitFor(() => expect(state.activeOperations.size).toBe(0), SETTLE_MS);
     expect(lines.map((entry) => entry.json.event)).toEqual(["invocation.started", "invocation.finished"]);
   });
 
@@ -447,8 +450,8 @@ describe("a terminal callback the worker could not deliver (gap C)", () => {
     const state = createWorkerServerState(journal, { execute: async () => "ok" }, { log: () => { throw new Error("stdout closed"); }, onTerminal: async () => { throw new Error("down"); }, retrySleep: () => Promise.resolve() });
     const invocation = taskInvocation();
     await handleWorkerRequest(invocationRequest(invocation), state);
-    await vi.waitFor(async () => expect((await journal.get(invocation.operationId))?.status).toBe("SUCCEEDED"));
-    await vi.waitFor(() => expect(state.activeOperations.size).toBe(0));
+    await vi.waitFor(async () => expect((await journal.get(invocation.operationId))?.status).toBe("SUCCEEDED"), SETTLE_MS);
+    await vi.waitFor(() => expect(state.activeOperations.size).toBe(0), SETTLE_MS);
   });
 });
 
