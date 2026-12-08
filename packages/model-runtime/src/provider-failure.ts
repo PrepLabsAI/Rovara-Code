@@ -1,4 +1,4 @@
-import { E2E_MODEL_FAILURE_SIGNAL_PATTERN, GATEWAY_STOPS, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_REASON, MODEL_NOT_ENABLED_CODE, gatewayStopOfAnswer, type GatewayStopCode, type E2EModelFailure, type E2EModelFailureClass, type ModelProvider } from "@agentx/contracts";
+import { E2E_MODEL_FAILURE_SIGNAL_PATTERN, GATEWAY_STOPS, PROVIDER_REFUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_REASON, MODEL_NOT_ENABLED_CODE, gatewayStopOfAnswer, type GatewayStopCode, type E2EModelFailure, type E2EModelFailureClass, type ModelProvider } from "@agentx/contracts";
 
 /**
  * Provider-neutral failure classes (M1.4 Task 4.10B, plan D-5). One pure function from what a failed provider call showed (an HTTP status, the error's own name or code, a network
@@ -190,4 +190,16 @@ export function gatewayQuotaBody(body: string): boolean {
   const { type, code, message } = error as { type?: unknown; code?: unknown; message?: unknown };
   if (type !== GATEWAY_QUOTA_ERROR_TYPE && code !== GATEWAY_QUOTA_ERROR_TYPE) return false;
   return typeof message === "string" && (GATEWAY_QUOTA_ANSWERS.includes(message) || GATEWAY_QUOTA_OWN_BEDROCK.test(message));
+}
+
+// ---- the gateway's fixed "the AI provider refused this request" sentence (a 502 `provider_error` for a request the provider itself called invalid)
+
+/** Whether a gateway 502 body is its fixed provider-refused answer: `{ error: { type | code: "provider_error", message: PROVIDER_REFUSED_MESSAGE } }`. Only matched; nothing of the body is kept. */
+export function gatewayProviderRefusedBody(body: string): boolean {
+  let parsed: unknown;
+  try { parsed = JSON.parse(body); } catch { return false; }
+  const error = parsed !== null && typeof parsed === "object" ? (parsed as { error?: unknown }).error : undefined;
+  if (error === null || typeof error !== "object") return false;
+  const { type, code, message } = error as { type?: unknown; code?: unknown; message?: unknown };
+  return (type === "provider_error" || code === "provider_error") && message === PROVIDER_REFUSED_MESSAGE;
 }

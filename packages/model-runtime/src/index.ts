@@ -22,10 +22,10 @@ export { createE2EProviderInvoke } from "./e2e-provider-invoke.js";
 export type { E2EProviderInvoke, E2EProviderInvokeDependencies } from "./e2e-provider-invoke.js";
 export * from "./e2e-environment-guard.js";
 export * from "./e2e-route-derive.js";
-export { classifyProviderFailure, isNetworkCode, signalPattern, BEDROCK_SIGNAL_PATTERN, KEYED_SIGNAL_PATTERN, MODEL_NOT_ENABLED_SIGNAL, MODEL_NOT_OFFERED_SIGNAL, RUN_PRICE_REFUSED_CODE, RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_REFUSED_SIGNAL, runPriceRefusedBody, runPriceRoseBody, runPriceRefusalOf, COMPANY_LIMIT_NOT_SET_CODE, COMPANY_LIMIT_NOT_SET_SIGNAL, companyLimitNotSetBody, gatewayStopBody, GATEWAY_QUOTA_ANSWERS, MODEL_QUOTA_DETAIL, MODEL_QUOTA_SIGNAL, gatewayQuotaBody } from "./provider-failure.js";
-import { MODEL_QUOTA_DETAIL as QUOTA_DETAIL, gatewayQuotaBody, gatewayStopBody, runPriceRefusalOf } from "./provider-failure.js";
+export { classifyProviderFailure, isNetworkCode, signalPattern, BEDROCK_SIGNAL_PATTERN, KEYED_SIGNAL_PATTERN, MODEL_NOT_ENABLED_SIGNAL, MODEL_NOT_OFFERED_SIGNAL, RUN_PRICE_REFUSED_CODE, RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_REFUSED_SIGNAL, runPriceRefusedBody, runPriceRoseBody, runPriceRefusalOf, COMPANY_LIMIT_NOT_SET_CODE, COMPANY_LIMIT_NOT_SET_SIGNAL, companyLimitNotSetBody, gatewayStopBody, GATEWAY_QUOTA_ANSWERS, MODEL_QUOTA_DETAIL, MODEL_QUOTA_SIGNAL, gatewayQuotaBody, gatewayProviderRefusedBody } from "./provider-failure.js";
+import { MODEL_QUOTA_DETAIL as QUOTA_DETAIL, gatewayProviderRefusedBody, gatewayQuotaBody, gatewayStopBody, runPriceRefusalOf } from "./provider-failure.js";
 export type { ProviderFailureFacts } from "./provider-failure.js";
-import { CHATGPT_PLAN_LIMIT_ERROR, GATEWAY_STOPS, KEYED_MODEL_PROVIDERS, isGatewayStopStatus, MODEL_FALLBACK_NONE, MODEL_FALLBACK_PATTERN, ROVARA_AI_PAUSED_MESSAGE, isRovaraAiPaused, agentXError, isClaudeAgentModel, isKeyedModelProvider, isOpenAiAgentModel, type RunPrice, type RateQuoteV1 as RateQuote, type InvocationModelRoute, type GatewayStopCode, type KeyedModelProvider, type ModelIdentifier, type ThinkingLevel } from "@agentx/contracts";
+import { CHATGPT_PLAN_LIMIT_ERROR, PROVIDER_REFUSED_DETAIL, GATEWAY_STOPS, KEYED_MODEL_PROVIDERS, isGatewayStopStatus, MODEL_FALLBACK_NONE, MODEL_FALLBACK_PATTERN, ROVARA_AI_PAUSED_MESSAGE, isRovaraAiPaused, agentXError, isClaudeAgentModel, isKeyedModelProvider, isOpenAiAgentModel, type RunPrice, type RateQuoteV1 as RateQuote, type InvocationModelRoute, type GatewayStopCode, type KeyedModelProvider, type ModelIdentifier, type ThinkingLevel } from "@agentx/contracts";
 import { InMemoryCredentialStore, createAssistantMessageEventStream, type Api, type Model, type SimpleStreamOptions, type TranscriptContext, type AssistantMessage, type AssistantMessageEvent, type AssistantMessageEventStream, type OpenAICompletionsCompat } from "@earendil-works/pi-ai";
 import { streamSimple as openAICompletionsStream } from "@earendil-works/pi-ai/api/openai-completions";
 import { streamSimple as anthropicMessagesStream } from "@earendil-works/pi-ai/api/anthropic-messages";
@@ -564,6 +564,14 @@ async function* replayed<T>(first: IteratorResult<T>, rest: AsyncIterator<T>): A
 /** A routed call that holds tool calls or results and declares no tools (tool-history.ts). Never sent. */
 class ToolDeclarationsMissing extends Error {}
 
+/** Whether a hosted-gateway 502 (the gateway route, not a ChatGPT plan) is its fixed "the AI provider refused this request" answer (read, matched whole, never kept). */
+async function providerRefusedOf(response: Response, api: string | undefined, plan: unknown): Promise<boolean> {
+  return api === "anthropic-messages" && plan === undefined && response.status === 502 && gatewayProviderRefusedBody((await response.clone().text().catch(() => "")).slice(0, 65_536));
+}
+
+/** What the failed call is called in its fixed sentences: a routed model is a company's source, whichever API it speaks, so it is not named after a provider it may not be. */
+const sourceLabel = (provider: KeyedModelProvider, routed: boolean): string => routed ? "Model source" : KEYED_MODEL_PROVIDERS[provider].label;
+
 async function installPauseOf(response: Response, routed: boolean, chatgpt: boolean): Promise<boolean> {
   if (response.status !== 403 || !routed || chatgpt) return false;
   return isRovaraAiPaused(response.status, (await response.clone().text().catch(() => "")).slice(0, 65_536));
@@ -624,6 +632,9 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   let notOffered = false;
   // Set when the model gateway answered 429 in its fixed quota sentence (a Bedrock throttle: the model's AWS quota is used up or set to 0).
   let quotaUsedUp = false;
+  // Set while the latest answer is the model gateway's 502 in its fixed "the AI provider refused this request" sentence (the provider called the request itself invalid). It only words the end of the call; whether a send is
+  // sent again is decided elsewhere (what the gateway says of a provider error answer, see `transientGatewayFault`), never by this.
+  let providerRefused = false;
   let installPaused = false;
   // Set once a response whose stream may carry content was handed on (an OK answer with a body). An error before it is a call that failed BEFORE any response: the provider returned nothing, with or
   // without an HTTP status, and the failed message says so by a stable code (`markFailedBeforeResponse`), never by its words.
@@ -632,7 +643,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   let runPriceRefused: string | undefined;
   // Set when the model gateway answered one of its fixed company stops (GATEWAY_STOPS; today 403 `company_limit_not_set`, DEC 254zzz491). A stop, never a retry, in Code's fixed sentence (never the gateway's body).
   let gatewayStop: GatewayStopCode | undefined;
-  const errorText = (ordinary: string): string => installPaused ? ROVARA_AI_PAUSED_MESSAGE : runPriceRefused ?? (gatewayStop !== undefined ? GATEWAY_STOPS[gatewayStop].message : ordinary);
+  const errorText = (ordinary: string): string => installPaused ? ROVARA_AI_PAUSED_MESSAGE : runPriceRefused ?? (gatewayStop !== undefined ? GATEWAY_STOPS[gatewayStop].message : providerRefused && failureStatus === 502 && options?.signal?.aborted !== true ? `${sourceLabel(provider, route !== undefined)} request failed; ${PROVIDER_REFUSED_DETAIL}` : ordinary);
   let returnedModel: string | undefined;
   let returnedProvider: string | undefined;
   // #1690: set per request from the proxy key's answer: the address's origin, trusting only its own authority. Otherwise the ordinary transport.
@@ -652,6 +663,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
     if (response.status === 400 && route?.api === "anthropic-messages" && plan === undefined) notOffered = gatewayModelNotOfferedBody((await response.clone().text().catch(() => "")).slice(0, 65_536)) || notOffered;
     // The gateway's fixed 429 quota answer is read (matched against its exact words, never kept) on the hosted gateway route only; any other 429 stays the generic rate limit.
     if (response.status === 429 && route?.api === "anthropic-messages" && plan === undefined) quotaUsedUp = gatewayQuotaBody((await response.clone().text().catch(() => "")).slice(0, 65_536)) || quotaUsedUp;
+    // The gateway's fixed 502 for a request the provider refused as invalid is read (matched against its exact words, never kept) on the hosted gateway route only; any other 502 stays an outage.
+    providerRefused = await providerRefusedOf(response, route?.api, plan);
     // The gateway's 409 for a run whose price authorization no longer fits the call is a STOP: the same grant is refused again. The body is matched (never kept) on the hosted gateway route only. The
     // answer is handed on with `x-should-retry: false` so the Anthropic client does not retry it, and its error text is the fixed sentence, which Pi's retry list does not match: one call, no retry.
     runPriceRefused = await runPriceRefusalOf(response, route !== undefined && plan === undefined);
@@ -881,7 +894,7 @@ const overOf = (over: number | undefined, error: unknown): number | undefined =>
 /** A diagnostic chosen from the HTTP status alone, so provider error bodies (which can echo prompts) never surface. */
 function safeError(provider: KeyedModelProvider, aborted: boolean, status?: number, chatgpt = false, exhausted?: ModelBudgetScope, routed = false, notEnabled = false, notOffered = false, quotaUsedUp = false, exhaustedOverMicros?: number, exhaustedFigures?: TaskFiguresRead, busy = false): string {
   // A routed model is a company's source, whichever API it speaks: it is not named after a provider it may not be.
-  const label = routed ? "Model source" : KEYED_MODEL_PROVIDERS[provider].label;
+  const label = sourceLabel(provider, routed);
   if (aborted) return `${label} request cancelled`;
   // The proxy's budget refusal: the worker ends the task on this text (see budgetExhaustedFromMarker).
   if (exhausted !== undefined) return budgetExhaustedMarker(exhausted, exhaustedOverMicros, exhaustedFigures);
