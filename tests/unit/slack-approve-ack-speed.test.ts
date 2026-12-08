@@ -130,6 +130,11 @@ describe("the thread says who approved", () => {
     const replayed = world({ status: "replayed" }, async (message) => { posted.push(message.text); });
     await taskActionPressHandler(replayed.deps).handleHandedOff(press);
     expect(posted).toEqual([]);
+    // Another move the core started (a retry, a stop) is not an approval: the thread is not told one was made.
+    const retried = world({ status: "started" }, async (message) => { posted.push(message.text); });
+    await taskActionPressHandler(retried.deps).handleHandedOff({ ...press, actionId: "rovara_task:step.retry", value: JSON.stringify({ t: TASK, r: 4 }) });
+    expect(retried.updated).toHaveLength(1);
+    expect(posted).toEqual([]);
     const failing = world({ status: "started" }, async () => { throw new Error("channel_not_found"); });
     await taskActionPressHandler(failing.deps).handleHandedOff(press);
     expect(failing.updated).toHaveLength(1);
