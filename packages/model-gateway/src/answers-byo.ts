@@ -6,6 +6,7 @@ import type { ByoBedrock } from "./agent-ai.js";
 import type { AwsCredentials } from "./aws.js";
 import { BEDROCK_BYO_REGION } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
+import { byoUsable, cheapestClaude } from "./byo-substitute.js";
 import type { ChargeSource } from "./charge-producer.js";
 import type { GuardFailure } from "./guard.js";
 import type { ByoSourceOptions, RoutePauseReason } from "./learning-route.js";
@@ -16,30 +17,34 @@ import type { RouteCall, RouteRefusal } from "./server.js";
 import { randomUUID } from "node:crypto";
 
 /** The own-Bedrock state of one admitted call (as the agent route holds it). */
-export interface ByoState { deps: ByoBedrock; row: Parameters<ByoBedrock["sessions"]["credentials"]>[0]; connection: Parameters<ByoBedrock["sessions"]["credentials"]>[1]; marker: string; transport: ProviderTransport; credentials?: AwsCredentials }
+export interface ByoState { deps: ByoBedrock; row: Parameters<ByoBedrock["sessions"]["credentials"]>[0]; connection: Parameters<ByoBedrock["sessions"]["credentials"]>[1]; marker: string; transport: ProviderTransport; credentials?: AwsCredentials; /** The token's model was not one the connection can send: the Claude model it answers with instead (byo-substitute.ts). */ swapped?: { from: string; to: string } }
 type Pause = (reason: RoutePauseReason) => RouteRefusal;
 
 /** An own-Bedrock call naming a model the connection did not pick (admission has already paused such a token; this holds the guard on its own). Before any hold. */
 const MODEL_GUARD: GuardFailure = Object.freeze({ ok: false as const, status: 400, code: "invalid_request", message: "This model is not one your company picked for its Bedrock connection." });
 
 /**
- * Admits the call on the company's own Bedrock: only the verified company's own connection (the token's iss and cid), and only models it picked (every model the token names), before any hold or send.
- * No connection is `no_provider`; a model the connection lacks is `byo_model`. A read that fails throws (the route answers 503).
+ * Admits the call on the company's own Bedrock: only the verified company's own connection (the token's iss and cid), before any hold or send.
+ * No connection is `no_provider`. When a model of the token is not one the connection picked and can send, the call is answered by the cheapest Claude model the connection allows (byo-substitute.ts); only a connection
+ * with no sendable Claude model is `byo_model`. A read that fails throws (the route answers 503).
  */
 export async function admitByo(source: ByoSourceOptions, claims: TaskClaims, signal: AbortSignal | undefined, paused: Pause): Promise<{ state: ByoState; charge: ChargeSource } | RouteRefusal> {
   const found = await source.byo.connection(claims.iss, claims.cid, signal);
   if (found === undefined) return paused("no_provider");
-  const { models, allowGlobal, region } = found.connection;
-  if (!claims.mdl.every((m) => Object.hasOwn(models, m) && byoServable(models[m]!, allowGlobal))) return paused("byo_model");
-  const state = { deps: source.byo, row: found.row, connection: found.connection, marker: `byo-bedrock-${randomUUID()}` } as ByoState;
+  const { region } = found.connection;
+  const lacking = claims.mdl.find((m) => !byoUsable(found.connection, m));
+  const to = lacking === undefined || source.prices === undefined ? undefined : await cheapestClaude(found.connection, source.prices, signal);
+  if (lacking !== undefined && to === undefined) return paused("byo_model");
+  const state = { deps: source.byo, row: found.row, connection: found.connection, marker: `byo-bedrock-${randomUUID()}`, ...(lacking === undefined || to === undefined ? {} : { swapped: { from: lacking, to } }) } as ByoState;
   // The transport signs with the session `key` assumed (after the hold); without one, nothing is sent.
   state.transport = source.byo.transport(region, async () => { if (state.credentials === undefined) throw new Error("no session"); return state.credentials; });
   return { state, charge: { source: { kind: "company_key", id: found.row.sourceId, name: "Company Bedrock", provider: "bedrock", connectionRevision: found.row.versionId }, billing: "external_provider" } };
 }
 
-/** The checked call as the company's Bedrock takes it: only a model the company picked, as the id it picked for it (Claude through InvokeModel, any other maker's through Converse). */
+/** The checked call as the company's Bedrock takes it: only a model the company picked (or the Claude model admission chose in its place, so the id, the price and the receipt are the substitute's), as the id it picked for it (Claude through InvokeModel, any other maker's through Converse). */
 export function guardByo(state: ByoState, checked: RouteCall): RouteCall | GuardFailure {
-  const id = Object.hasOwn(state.connection.models, checked.model) ? state.connection.models[checked.model] : undefined;
+  const name = byoUsable(state.connection, checked.model) ? checked.model : state.swapped?.to;
+  const id = name === undefined ? undefined : state.connection.models[name];
   if (id === undefined || !byoServable(id, state.connection.allowGlobal)) return MODEL_GUARD;
   return byoCall(checked, id, state.connection.allowGlobal);
 }

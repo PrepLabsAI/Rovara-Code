@@ -235,6 +235,6 @@ export function hostedAnswersModel(env: NodeJS.ProcessEnv, taskTokens: (() => Ta
   let tokens: TaskKeyTokens | undefined;
   try { tokens = taskTokens?.(); } catch { return undefined; }
   if (tokens === undefined || typeof tokens.issuer !== "string" || tokens.issuer === "" || typeof tokens.signer?.sign !== "function" || typeof tokens.signer.publicJwk !== "function") return undefined;
-  const gateway = createHttpAnswersGateway({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer, model, ...(tokens.sourcePin === undefined ? {} : { sourcePin: tokens.sourcePin }), runPrice: runPriceReader({ gatewayUrl: settings.gatewayUrl, ...tokens, ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) }), ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) });
+  const gateway = createHttpAnswersGateway({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer, model, ...(tokens.sourcePin === undefined ? {} : { sourcePin: tokens.sourcePin }), runPrice: runPriceReader({ gatewayUrl: settings.gatewayUrl, ...tokens, ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) }, "answers"), ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) });
   return (companyId) => (OrgIdSchema.safeParse(companyId).success ? createGatewayAnswerModel(gateway, companyId) : undefined);
 }

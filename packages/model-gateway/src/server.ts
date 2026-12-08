@@ -73,7 +73,7 @@ const REFUSAL_CODE = /^[a-z0-9_]{1,64}$/u;
 /** A refusal code as it is logged: a fixed lower-case word, or "other" for anything else (a code never carries provider text). */
 export const logCode = (code: string): string => REFUSAL_CODE.test(code) ? code : "other";
 const PAYER = /^[a-z0-9_]{1,32}$/u;
-export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
+export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
   catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed" | "retiredAt" | "loaded">>;
@@ -190,6 +190,8 @@ export interface GatewayRoute {
   scope(claims: TaskClaims): MeterScope;
   /** Before the hold. A refusal here moves no money. */
   admit?(claims: TaskClaims, signal: AbortSignal): Promise<RouteRefusal | undefined>;
+  /** After a successful admit: one fixed-word log line about how the call was admitted (answers: the model swapped on the company's own Bedrock). Model ids only, never company text. */
+  admittedLog?(claims: TaskClaims): GatewayLogEvent | undefined;
   caps(scope: MeterScope, claims: TaskClaims, signal: AbortSignal): Promise<Caps | RouteRefusal>;
   key(claims: TaskClaims, signal: AbortSignal): Promise<string>;
   transport: ProviderTransport;
@@ -1094,6 +1096,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     }
     if (route === undefined) { await respond(404, "not_found", "not found"); return; }
     if (route.admit !== undefined) { const refused = await wait(route.admit(claims, controller.signal)); if (refused !== undefined) { refusedReason = refused.reason; await respond(refused.status, refused.code, refused.message, refused.headers); return; } }
+    const admittedLog = route.admittedLog?.(claims); if (admittedLog !== undefined) log(admittedLog);
     // Every resolved Rovara purpose, including exempt companies, before holds, reviewer
     // debits or sends. A pause never falls back or retries.
     if (route.chargeSource?.source.kind === "rovara_ai") {

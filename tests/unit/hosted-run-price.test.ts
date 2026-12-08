@@ -66,6 +66,19 @@ describe("signed gateway price read", () => {
       expect(asked).toEqual([`https://gateway.example/v1/service/companies/${price.companyId}/rate-quote?model=${route.alias}&runPrice=1`]);
     }
   });
+  it("the answers purpose sends the quote-purpose header (the gateway's own name for it), and the other readers never do", async () => {
+    const { runPriceReader, QUOTE_PURPOSE_HEADER } = await import("../../packages/broker/src/core-host/run-price-http.js");
+    const { RATE_QUOTE_PURPOSE_HEADER } = await import("../../packages/model-gateway/src/rate-quote.js");
+    expect(QUOTE_PURPOSE_HEADER).toBe(RATE_QUOTE_PURPOSE_HEADER);
+    const signed = signingWorld();
+    const seen: Array<{ url: string; purpose: string | null }> = [];
+    const reader = (purpose?: "answers") => runPriceReader({ gatewayUrl: "https://gateway.example", issuer: "https://install.example/v1/auth", signer: signed.signer,
+      fetch: async (url, init) => { seen.push({ url: typeof url === "string" ? url : url instanceof URL ? url.href : url.url, purpose: new Headers(init?.headers).get(QUOTE_PURPOSE_HEADER) }); return Response.json({ runPrice: price }); } }, purpose);
+    expect(await reader("answers")(price.companyId, route.alias)).toEqual(price);
+    expect(await reader()(price.companyId, route.alias)).toEqual(price);
+    const url = `https://gateway.example/v1/service/companies/${price.companyId}/rate-quote?model=${route.alias}&runPrice=1`;
+    expect(seen).toEqual([{ url, purpose: "answers" }, { url, purpose: null }]);
+  });
 });
 
 

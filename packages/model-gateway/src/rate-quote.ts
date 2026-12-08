@@ -4,6 +4,8 @@ import { openRouterAdmittedPolicy, type OpenRouterRows } from "./openrouter-poli
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
 import { resolveAgentSource, agentSourceSwitchedOn, type AgentSourcePorts, type ByoBedrock } from "./agent-ai.js";
+import type { BedrockConnection } from "./bedrock-byo.js";
+import { byoUsable, cheapestClaude } from "./byo-substitute.js";
 import type { SnapshotPriceSource } from "./price-index.js";
 import { resolvePrice, dearerPrice } from "./price.js";
 import { completePrice, type RateKey } from "./price-tiers.js";
@@ -66,6 +68,14 @@ function pooledBounds(base: Rates, longContext: ReadonlyArray<{ rates: Rates }>,
 }
 /** A signed run price lives five minutes; for the other providers it also ends with the price snapshot's own age limit (the live OpenRouter list has none). */
 const runPriceEnds = (provider: string, now: number, basisFetchedAt: number): number => provider === "openrouter" ? now + 300_000 : Math.min(now + 300_000, basisFetchedAt + STALE_ALARM_MS);
+/** The Bedrock id the company's own connection serves `model` with; for the answers purpose (`answers`) a model it lacks or cannot send is served by its cheapest Claude model, as the call itself does. */
+async function byoModelId(connection: BedrockConnection, model: string, answers: boolean, prices: SnapshotPriceSource): Promise<string | undefined> {
+  if (!answers) return connection.models[model];
+  const name = byoUsable(connection, model) ? model : await cheapestClaude(connection, prices);
+  return name === undefined ? undefined : connection.models[name];
+}
+/** The header the hosted answers and the Slack chat send with their quote read: a model the company's own Bedrock lacks is then quoted as the Claude model the answers call will use instead (byo-substitute.ts). Agents and learning never send it. */
+export const RATE_QUOTE_PURPOSE_HEADER = "x-rovara-quote-purpose";
 export async function answerRateQuote(options: RateQuoteOptions, request: { method: string; url: string; headers: Readonly<Record<string, string | string[] | undefined>> }): Promise<{ status: number; body: unknown }> {
   const target = RATE_QUOTE_PATH.exec(request.url);
   if (target === null) return { status: 404, body: { error: { type: "not_found" } } };
@@ -78,6 +88,7 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
   const url = new URL(request.url, "https://gateway.invalid");
   const model = url.searchParams.get("model");
   if (model === null || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/u.test(model) || [...url.searchParams.keys()].some((k) => k !== "model" && k !== "runPrice") || url.searchParams.getAll("model").length !== 1 || url.searchParams.getAll("runPrice").length > 1 || (url.searchParams.has("runPrice") && url.searchParams.get("runPrice") !== "1")) return unavailable;
+  const answers = request.headers[RATE_QUOTE_PURPOSE_HEADER] === "answers";
   try {
     const resolved = await resolveAgentSource({ sources: options.sources, keys: options.keys, ...(options.rovara === undefined ? {} : { exempt: options.rovara.exempt }) }, claims.iss, claims.cid);
     // SOURCE-PIN: only the sources the company's "Use AI from" choice allows are quoted (the same order the call itself is admitted on).
@@ -105,7 +116,7 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
         const found = await options.byo?.connection(claims.iss, claims.cid);
         if (found === undefined) continue;
         if (found.row.cid !== claims.cid || found.row.iss !== claims.iss) return unavailable;
-        const mapped = found.connection.models[model];
+        const mapped = await byoModelId(found.connection, model, answers, options.prices);
         if (mapped === undefined) continue;
         selected = { source, provider: "bedrock", modelId: mapped, region: found.connection.region, id: found.row.sourceId, revision: found.row.versionId,
           aliases: Object.entries(found.connection.models).filter(([, id]) => id === mapped).map(([name]) => name) };
