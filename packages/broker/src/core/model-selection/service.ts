@@ -9,25 +9,27 @@
 // A model's price decides one thing here: where a cap applies (a run limit is held on the model proxy), a model with no price is not a candidate, exactly as the proxy would refuse it (`model_not_priced`).
 import { createHash } from "node:crypto";
 import {
-  ACCEPT_WORDS_VERSION, ModelPolicyDraftSchema, ModelSelectionBodySchema, STAGE_EDIT_GROUPS, STAGE_IDS, STAGE_REFERENCE, StageModelOverridesSchema, canonicalModelName, modelCompany, modelDisplayName, sameModelOrUnrecognised, strengthOrderFor,
-  type ModelPick, type TaskModelChange,
+  ACCEPT_WORDS_VERSION, ModelPolicyDraftSchema, ModelSelectionBodySchema, NO_STEP_UP_FACTS, STAGE_EDIT_GROUPS, STAGE_IDS, STAGE_REFERENCE, StageModelOverridesSchema, canonicalModelName, effectiveModelRules, modelCompany, modelDisplayName, patternSlot, setupViewOf, stepUpFor, strengthOrderFor,
+  type ModelPick, type ModelSetup, type ModelSetupInput, type SetupSlot, type SetupSlots, type StepUpFacts, type StepUpTrigger, type TaskModelChange,
   type ApprovalRequest, type Approvers, type AuditSink, type InvocationModelRoute, type ModelChoiceView, type ModelFallback, type ModelIdentifier, type ModelPin, type ModelPinInput, type ModelPins, type ModelPolicyChange,
   type ModelPolicyCurrent, type ModelPolicyPreview, type ModelRules, type ModelSelectionState, type ModelStepView, type OrgId, type Principal, type StageId, type StageModelChoice, type StageModelRefusalCode, type DocumentStore, type ThinkingLevel,
 } from "@agentx/contracts";
 import { usdPerMillion, type ModelPrices } from "../cost/price-table.js";
 import { stagedAudit } from "../second-review/mode.js";
-import { classifyStageChoiceChange, weakerChecker } from "./classify.js";
+import { classifyStageChoiceChange } from "./classify.js";
 import { migrateRecord, type MigrationFacts } from "./migration.js";
 import { DEFAULT_PIN_SOURCE, PolicyUnreadable, pinsToOverrides, policyWrite, readModelSelectionPolicy, type ModelSelectionPolicy, type StepOverrides } from "./policy-store.js";
 import { newAccepts, viewJson } from "./policy-audit.js";
 import { describeChanges, ruleLessSafe, sameChoice, type RecordView } from "./policy-words.js";
+import { TASK_CHANGE_SOURCE_OFF, modelsInUse, offSlotOf, setupLessSafe, sourcesLessSafe, turnedOffBy, turnedOffWords } from "./use-rules.js";
 import { belowTheBar, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
-import { changeRecordFor, pinRecordFor, taskChangeFor } from "./pick-record.js";
+import { changeRecordFor, pinRecordFor, setupRecordFor, stepUpRecordFor, taskChangeFor } from "./pick-record.js";
 import { resolveStageModel, type StageDecisionReason, type StageModelInput, type VerifiedStageCandidate } from "./resolver.js";
 import type { UsableModels } from "./usable-models.js";
 
 /** The most models the pool of a choice holds (the models a setting names, the install's own, and the strongest the install could serve). */
 export const STAGE_POOL_MAX = 23;
+const SLOT_NAME: Readonly<Record<SetupSlot, string>> = { strong: "The Strong", fast: "The Fast" };
 const poolKey = (model: ModelIdentifier): string => canonicalModelName(model);
 /** The wire's word for how a step nobody pinned is decided: `install-model` (the install's one model). `different-company` is the word of a rule that no longer exists (owner decision 2026-12-07); the wire keeps it so older readers parse it. */
 export type ReviewDefault = "install-model" | "different-company";
@@ -87,7 +89,7 @@ export interface StepModel {
   /** A checking step on the same model as the step it checks. */
   sameModelAsChecked: boolean;
   route: InvocationModelRoute;
-  /** What the step runs on and why, when a person set it (a pin, kept from before, or a change for this task). Absent: nobody set it (the install's one model ran it). */
+  /** What the step runs on and why, when a person or the setup set it (a pin, kept from before, a change for this task, the company's setup, or a step-up on evidence). Absent: nobody set it (the install's one model ran it). */
   pick?: ModelPick | undefined;
 }
 
@@ -96,7 +98,7 @@ export type TaskChangeRefusalCode = "maker_not_allowed" | "model_not_offered";
 /** `retry`: the refusal is only that a person's change for the task could not be checked just now (waiting may mend it); every other refusal is final for the step. */
 export type StepChoice = { ok: true; step: StepModel } | { ok: false; code: StageModelRefusalCode | "NO_MODEL" | TaskChangeRefusalCode; words: string; retry?: true };
 
-export type ChangeFailure = "reauth_required" | "stale" | "invalid" | "model_unavailable" | "same_model" | "second_person_required" | "approval_unavailable" | "settings_unreadable" | "accept_needs_owner" | "maker_not_allowed";
+export type ChangeFailure = "reauth_required" | "stale" | "invalid" | "model_unavailable" | "second_person_required" | "approval_unavailable" | "settings_unreadable" | "accept_needs_owner" | "maker_not_allowed";
 /** `cause` (only on `model_unavailable`, and only when the model could not be called at all): `not_offered` (the list was read and the model is not on it) or `list_unreadable` (it could not be read). */
 export type ModelUnavailableCause = "not_offered" | "list_unreadable";
 /** Said once `canServe` has said no: the list could not be read, or it was read and the model is not on it (a seam that cannot tell says the latter). */
@@ -124,6 +126,11 @@ export interface ModelSelectionService {
     denied?: readonly ModelIdentifier[] | undefined;
     /** A person's change for the task this step is of (the model of one job). Absent: none. */
     change?: TaskModelChange | undefined;
+    /**
+     * What the broker knows of the task that can move a step to the company's Strong model (`stepUpFor`): read only when the company has a setup with a Strong model and the step could move, so a company without one
+     * never pays for the read. Absent, or a read that fails: no step-up (a missing fact is never a reason to spend more).
+     */
+    stepUpFacts?: (() => Promise<StepUpFacts>) | undefined;
   }): Promise<StepChoice>;
   state(): Promise<ModelSelectionState>;
   apply(owner: Principal, body: unknown, context: { fresh: boolean }): Promise<ChangeResult>;
@@ -142,7 +149,6 @@ export interface ModelSelectionService {
 export const TASK_CHANGE_NOT_OFFERED = "The model chosen for this task is not offered to this company, so this task cannot run on it. Choose another model for this task, or go back to the company's settings.";
 /** Said when a person's change for one task names a model from an AI company the company does not allow. */
 export const TASK_CHANGE_MAKER_NOT_ALLOWED = "The model chosen for this task is from an AI company this company does not allow. Choose another model, or ask an owner or admin to allow it in the rules.";
-const CHECKING_STAGES = ["plan_check", "code_review", "security_review"] as const;
 const CHECKING: ReadonlySet<StageId> = new Set<StageId>(["plan_check", "code_review", "security_review"]);
 /** The reasons a step runs on the install default: what the migration keeps. */
 const KEPT_REASONS: ReadonlySet<string> = new Set(["INSTALL_MODEL", "BUILTIN_DEFAULT"]);
@@ -191,6 +197,7 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     const pool = new Map<string, ModelIdentifier>();
     const add = (model: ModelIdentifier | undefined): void => { if (model !== undefined) pool.set(`${model.provider}\0${model.modelId}`, { provider: model.provider, modelId: model.modelId }); };
     for (const override of Object.values(policy.stepOverrides)) { add(override?.model); add(override?.fallbackModel); }
+    add(policy.setup?.slots?.strong); add(policy.setup?.slots?.fast);
     add(install);
     add(named);
     const have = new Set([...pool.values()].map(poolKey));
@@ -199,10 +206,12 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     for (const extra of extras) add(extra);
     if (pool.size > STAGE_POOL_MAX) throw new PolicyUnreadable();
     const candidates: VerifiedStageCandidate[] = [];
+    // A company with a saved setup runs under its "Use AI from" choice (the one derivation the Preview and the Save read too): a model of a source or an AI company the choice does not use is not a candidate, and nothing stands in for it.
+    const use = effectiveModelRules(policy.rules, policy.setup);
     for (const model of pool.values()) {
       const callable = await deps.seams.canServe(model).catch(() => false);
       // Where a cap applies, a model with no price cannot be held to it: it is not a candidate (the proxy would refuse every call to it).
-      const enabled = callable && (!capApplies || pricedInDollars(model));
+      const enabled = callable && (!capApplies || pricedInDollars(model)) && (!use.fromSources || turnedOffBy(use, model) === undefined);
       candidates.push({
         model, sourceId: "rovara", enabled, inEffectiveOrder: true,
         evidence: { orgId, sourcesRevision: 0, kind: "rovara_catalog" },
@@ -215,7 +224,13 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
   type Context = Awaited<ReturnType<typeof context>>;
 
   /** The words for a refusal. Where a limit is held and a model that could be called has no price, they name it: that is the one thing the owner can fix at once. */
-  function refusalWords(code: StageModelRefusalCode, ctx: Context): string {
+  function refusalWords(code: StageModelRefusalCode, ctx: Context, via?: { kind: "setup"; setup: ModelSetup; slot: SetupSlot } | { kind: "step_up"; setup: ModelSetup }): string {
+    // A model of the company's setup that cannot be called now: say which slot and where to change it. Rovara never swaps it by itself (a company that chose one provider stays on it).
+    if (via !== undefined && (code === "MODEL_NOT_VERIFIED" || code === "LOCK_UNSATISFIABLE" || code === "NO_VERIFIED_CANDIDATE")) {
+      const slot: SetupSlot = via.kind === "setup" ? via.slot : "strong";
+      const model = via.setup.slots?.[slot];
+      return `${SLOT_NAME[slot]} model of your model setup${model === undefined ? "" : `, ${modelDisplayName(model.modelId)},`} cannot be used now. Choose another model for it in your model setup.`;
+    }
     if (deps.words?.refusals?.[code] !== undefined) return deps.words.refusals[code];
     const unpriced = ctx.capApplies && (code === "NO_VERIFIED_CANDIDATE" || code === "MODEL_NOT_VERIFIED") ? ctx.candidates.find((entry) => !pricedInDollars(entry.model)) : undefined;
     return unpriced === undefined ? WORDS[code] : `${label(unpriced.model)} has no price, and a run limit is held, so it cannot be used: add its price to its model provider, or set ROVARA_RUN_LIMIT=0 to run without a limit.`;
@@ -236,13 +251,20 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     return { ok: true, step: { ...found, model, route } };
   }
 
-  type Tries = { denied?: readonly ModelIdentifier[] | undefined; change?: TaskModelChange | undefined };
+  /** A model known to cost more than another (both priced); an unpriced one is never called dearer. */
+  const dearerThan = (a: ModelIdentifier, b: ModelIdentifier): boolean => {
+    const x = viewOfPrice(a), y = viewOfPrice(b);
+    return x !== undefined && y !== undefined && x.input + x.output > y.input + y.output;
+  };
+
+  type Tries = { denied?: readonly ModelIdentifier[] | undefined; change?: TaskModelChange | undefined; facts?: (() => Promise<StepUpFacts>) | undefined };
   const noModel = (code: "NO_MODEL" | "NO_VERIFIED_CANDIDATE" | "MODEL_NOT_VERIFIED"): StepChoice => ({ ok: false, code, words: wordsFor(code) });
 
   /** The model a checking step is told it checks: the step it checks, chosen as it would run now, else the install's own model. */
-  async function checkedModel(ctx: Context, stage: StageId, reference: ModelIdentifier | undefined, depth: number, change: TaskModelChange | undefined): Promise<ModelIdentifier | undefined> {
+  async function checkedModel(ctx: Context, stage: StageId, reference: ModelIdentifier | undefined, depth: number, change: TaskModelChange | undefined, facts: Tries["facts"]): Promise<ModelIdentifier | undefined> {
     if (!CHECKING.has(stage) || reference !== undefined || depth !== 0) return reference;
-    const checked = await choose(ctx, STAGE_REFERENCE[stage as keyof typeof STAGE_REFERENCE], undefined, 1, { change });
+    // The step it checks is chosen as it would run for this task, step-up included (a checking step must never land on the model a stepped-up build ran on).
+    const checked = await choose(ctx, STAGE_REFERENCE[stage as keyof typeof STAGE_REFERENCE], undefined, 1, { change, facts });
     return checked.ok ? checked.step.model : ctx.install;
   }
 
@@ -256,13 +278,39 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     return routed(candidate.model, { thinkingLevel: null, reason: "INSTALL_MODEL", sameModelAsChecked: referenceModel !== undefined && same(candidate.model, referenceModel) });
   }
 
+  /** The task's facts a step-up reads, once per choice; a read that fails is no facts (never a reason to spend more). */
+  async function factsOf(tries: Tries): Promise<StepUpFacts> {
+    if (tries.facts === undefined) return NO_STEP_UP_FACTS;
+    return tries.facts().catch(() => NO_STEP_UP_FACTS);
+  }
+
+  /** How a model came to be a step's: the company's pin (the default), a slot of its setup, or a step-up of one step to its Strong model. */
+  type Via = { kind: "setup"; setup: ModelSetup; slot: SetupSlot; highRisk: boolean } | { kind: "step_up"; setup: ModelSetup; trigger: StepUpTrigger };
+
   /** Why a person's change for one task cannot run: a maker the company does not allow (as a Save of that pin is refused), or a model its sources do not offer. Undefined: it can. */
   async function refuseTaskChange(ctx: Context, change: TaskModelChange): Promise<StepChoice | undefined> {
-    if (ctx.policy.rules.makersAllowed !== "all" && !ctx.policy.rules.makersAllowed.includes(modelCompany(change.model))) return { ok: false, code: "maker_not_allowed", words: TASK_CHANGE_MAKER_NOT_ALLOWED };
+    const off = turnedOffBy(effectiveModelRules(ctx.policy.rules, ctx.policy.setup), change.model);
+    if (off !== undefined) return { ok: false, code: "maker_not_allowed", words: off === "maker" ? TASK_CHANGE_MAKER_NOT_ALLOWED : TASK_CHANGE_SOURCE_OFF };
     if (await deps.seams.canServe(change.model).catch(() => false)) return undefined;
     // The list could not be read: it may well be offered, so the step says it could not be checked (never "not offered").
     if ((await whyNotCallable(deps.seams)) === "list_unreadable") return { ok: false, code: "MODEL_STALE", words: wordsFor("MODEL_STALE"), retry: true };
     return { ok: false, code: "model_not_offered", words: TASK_CHANGE_NOT_OFFERED };
+  }
+
+  /**
+   * The setup a step may move under to the company's Strong model on evidence, or undefined when it may not: the company has a setup with two models and step-up on; nobody changed the step for this task and it is not locked; it is not on Strong already.
+   * In Customize a step moves only when it is unpinned or pinned to the Fast slot's model: a model a person chose for the step is never replaced, and one dearer than Strong is never moved down. A checking step is never moved
+   * onto the model of the step it checks.
+   */
+  function stepUpSetup(input: { setup: ModelSetup | undefined; setting: StepOverrides[StageId]; change: TaskModelChange | undefined; effective: StepOverrides[StageId]; checking: boolean; referenceModel: ModelIdentifier | undefined }): (ModelSetup & { slots: SetupSlots }) | undefined {
+    const { setup, setting, change, effective, checking, referenceModel } = input;
+    if (change !== undefined || setting?.locked === true || setup?.slots === undefined || !setup.stepUp) return undefined;
+    const { strong, fast } = setup.slots;
+    const model = effective?.model;
+    if (model !== undefined && same(model, strong)) return undefined;
+    if (setup.pattern === "customize" && model !== undefined && !(same(model, fast) && !dearerThan(model, strong))) return undefined;
+    if (checking && referenceModel !== undefined && same(referenceModel, strong)) return undefined;
+    return { ...setup, slots: setup.slots };
   }
 
   async function choose(ctx: Context, stage: StageId, reference?: ModelIdentifier, depth = 0, tries: Tries = {}): Promise<StepChoice> {
@@ -274,17 +322,37 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     // A person's change for one task never goes past the company's rules, and never names a model nobody can call: it is refused with the reason, never run and never quietly swapped.
     const refused = change === undefined ? undefined : await refuseTaskChange(ctx, change);
     if (refused !== undefined) return refused;
-    const effective = change === undefined ? setting : { ...setting, model: change.model, thinkingLevel: null, locked: false };
+    // The company's setup decides a step nobody changed for this task: a pattern gives the step the model of a slot (the per-step pins wait while a pattern is chosen; Customize reads the pins).
+    const setup = ctx.policy.setup;
+    const patterned = change === undefined && setting?.locked !== true && setup !== undefined && setup.pattern !== "customize" && setup.slots !== undefined;
+    let via: Via | undefined;
+    let effective = change === undefined ? setting : { ...setting, model: change.model, thinkingLevel: null, locked: false };
+    if (patterned && setup.slots !== undefined && setup.pattern !== "customize") {
+      const highRisk = setup.pattern === "lowest_cost" && stage === "security_review" ? (await factsOf(tries)).highRisk : false;
+      const slot = patternSlot(setup.pattern, stage, { highRisk });
+      via = { kind: "setup", setup, slot, highRisk };
+      effective = { model: setup.slots[slot], locked: false };
+    }
     // Nothing set for this step and the install has no model at all (no key): there is no model to choose.
     if (ctx.install === undefined && effective?.model === undefined) return noModel("NO_MODEL");
-    const referenceModel = await checkedModel(ctx, stage, reference, depth, tries.change);
+    const referenceModel = await checkedModel(ctx, stage, reference, depth, tries.change, tries.facts);
+    // One step moves to the company's Strong model on evidence (never for a job a person changed for this task by hand (that job only; the task's other jobs can still move), never for a locked step, never because of money).
+    const mover = stepUpSetup({ setup, setting, change, effective, checking, referenceModel });
+    if (mover !== undefined) {
+      const trigger = stepUpFor(stage, await factsOf(tries));
+      if (trigger !== undefined) {
+        const moved = await resolvedStep(ctx, { stage, setting: { model: mover.slots.strong, locked: false }, referenceModel, denied, change: undefined, via: { kind: "step_up", setup: mover, trigger } });
+        // The Strong model cannot be called now: the step stays where it was (the company's own source is never left for it).
+        if (moved.ok) return moved;
+      }
+    }
     // A checking step nobody set, on an install that keeps one model for everything: the install's model.
     if (checking && effective?.model === undefined && effective?.differentFrom === undefined) return installOnly(ctx, denied, referenceModel);
-    return resolvedStep(ctx, { stage, setting: effective, referenceModel, denied, change });
+    return resolvedStep(ctx, { stage, setting: effective, referenceModel, denied, change, via });
   }
 
-  /** What somebody SET (a lock, a project's choice, a company pin, a person's change for this task) and the rules on them, by the resolver; a pinned model is recorded as its pin. */
-  async function resolvedStep(ctx: Context, own: { stage: StageId; setting: StepOverrides[StageId]; referenceModel: ModelIdentifier | undefined; denied: readonly ModelIdentifier[]; change: TaskModelChange | undefined }): Promise<StepChoice> {
+  /** What somebody SET (a lock, a project's choice, a company pin, a slot of the company's setup, a person's change for this task) and the rules on them, by the resolver; the model is recorded with who or what set it. */
+  async function resolvedStep(ctx: Context, own: { stage: StageId; setting: StepOverrides[StageId]; referenceModel: ModelIdentifier | undefined; denied: readonly ModelIdentifier[]; change: TaskModelChange | undefined; via?: Via | undefined }): Promise<StepChoice> {
     const { stage, setting, referenceModel, denied } = own;
     const input: StageModelInput = {
       orgId, stage, sourcesRevision: 0, candidates: ctx.candidates, forbidden: [],
@@ -296,12 +364,15 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
       ...(denied.length === 0 ? {} : { deniedModels: denied }),
     };
     const result = resolveStageModel(input);
-    if (result.kind === "refusal") return { ok: false, code: result.code, words: refusalWords(result.code, ctx) };
-    // A model somebody set is recorded with who set it: a person's change for this task, else the company's pin (the pin's own words: pinned by, or kept from before).
+    if (result.kind === "refusal") return { ok: false, code: result.code, words: refusalWords(result.code, ctx, own.via) };
+    // A model somebody set is recorded with who set it: a step-up, a slot of the setup, a person's change for this task, else the company's pin (the pin's own words: pinned by, kept from before).
     const viaPin = result.reason === "COMPANY_DEFAULT" || result.reason === "COMPANY_LOCK";
-    const pinRecord = own.change === undefined
-      ? pinRecordFor({ stage, pin: ctx.policy.pins[stage], chosen: result.model, viaPin })
-      : changeRecordFor({ stage, change: own.change, chosen: result.model, source: result.sourceId });
+    const via = own.via;
+    const pinRecord = via?.kind === "step_up" ? stepUpRecordFor({ stage, setup: via.setup, trigger: via.trigger, chosen: result.model, source: result.sourceId })
+      : via?.kind === "setup" ? setupRecordFor({ stage, setup: via.setup, slot: via.slot, chosen: result.model, source: result.sourceId, highRisk: via.highRisk })
+      : own.change === undefined
+        ? pinRecordFor({ stage, pin: ctx.policy.pins[stage], chosen: result.model, viaPin })
+        : changeRecordFor({ stage, change: own.change, chosen: result.model, source: result.sourceId });
     return routed(result.model, {
       thinkingLevel: result.thinkingLevel, reason: result.reason, ...(result.fallback === undefined ? {} : { fallback: result.fallback }),
       sameModelAsChecked: CHECKING.has(stage) && referenceModel !== undefined && same(result.model, referenceModel), ...(pinRecord === undefined ? {} : { pick: pinRecord }),
@@ -341,19 +412,19 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
         ...(price === undefined ? {} : { priceUsdPerMillion: price }), usable: entry.accountCannotUse !== true,
       };
     });
-    return { version: 1, revision: ctx.policy.revision, reviewDefault: "install-model", runLimit: { enforced: ctx.capApplies }, install: ctx.install ?? null, steps, models };
+    const hasPersonPins = Object.values(personPins(ctx.policy.pins)).some((pin) => pin !== undefined);
+    return { version: 1, revision: ctx.policy.revision, reviewDefault: "install-model", runLimit: { enforced: ctx.capApplies }, install: ctx.install ?? null, steps, setup: setupViewOf(ctx.policy.setup, hasPersonPins), models };
   }
 
   const refuse = (code: ChangeFailure, words: string): ChangeRefused => ({ ok: false, code, words });
   const STALE = "The model setting changed since this page was drawn. Reload it and try again.";
-  const makerAllowed = (rules: ModelRules, model: ModelIdentifier): boolean => rules.makersAllowed === "all" || rules.makersAllowed.includes(modelCompany(model));
   /** The pins a person made: a pin the migration kept from before is the install default written down, not a setting anyone chose, so it counts as nothing set where a change is judged. */
   const personPins = (pins: ModelPins): ModelPins => Object.fromEntries(Object.entries(pins).filter(([, pin]) => pin?.keptFromBefore !== true));
   const samePin = (a: ModelPin | undefined, b: ModelPin | undefined): boolean => (a === undefined || b === undefined ? a === b : sameChoice(a, b) && JSON.stringify(a.accept) === JSON.stringify(b.accept));
 
   /** The approval request a less-safe change is asked under, bound to exactly this change (the stages and the setting they get, and the rules). */
-  function approvalRequest(next: StepOverrides, rules: ModelRules, revision: number, owner: Principal): ApprovalRequest {
-    const digest = createHash("sha256").update(JSON.stringify(["model-selection", revision, next, rules])).digest("hex");
+  function approvalRequest(next: StepOverrides, rules: ModelRules, setup: ModelSetup | undefined, revision: number, owner: Principal): ApprovalRequest {
+    const digest = createHash("sha256").update(JSON.stringify(setup === undefined ? ["model-selection", revision, next, rules] : ["model-selection", revision, next, rules, setup.pattern, setup.slots, setup.stepUp, setup.replaced])).digest("hex");
     return { companyId: orgId, requestId: `model-selection:${digest.slice(0, 32)}`, kind: "setting", subject: { type: "model-selection", id: "company" }, revision, artifactDigest: digest, requestedBy: owner, risk: "high" };
   }
 
@@ -388,16 +459,18 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
   interface Planned {
     ctx: Context; at: string; migrated: boolean; legacyEngine: ModelSelectionPolicy["legacyEngine"];
     base: RecordView; next: RecordView; nextOverrides: StepOverrides; changes: ModelPolicyChange[]; personChanges: number; lessSafe: Set<string>;
+    /** The first slot of the setup this change leaves on a model the "Use AI from" choice turns off: a Preview shows it, a Save refuses it. */
+    offSlot?: ReturnType<typeof offSlotOf>;
   }
   /** A change, MERGED onto the current record: no `rules` keeps them; a job not named keeps its pin as it is (a pin kept from before stays kept); a job named `null` is "Let Rovara pick" (its pin goes). */
-  type Draft = { rules?: ModelRules | undefined; pins: Partial<Record<StageId, ModelPinInput | null>> };
+  type Draft = { rules?: ModelRules | undefined; pins: Partial<Record<StageId, ModelPinInput | null>>; setup?: ModelSetupInput | undefined };
 
   /** The record as the first write would make it: the migration of 2.4 when the row is not version 2 yet (what a company saved is already a pin; the install-default jobs are kept; an own-key or unknown company
    * starts on "never"), else the stored record as it is. Reads only. */
   async function migratedBase(ctx: Context, at: string): Promise<RecordView> {
     const policy = ctx.policy;
     const migration = migrateRecord(policy, policy.stored === "v2" ? { installDefault: {}, onOwnKey: false } : await migrationFacts(ctx), at);
-    return { rules: migration.rules, pins: migration.pins };
+    return { rules: migration.rules, pins: migration.pins, ...(policy.setup === undefined ? {} : { setup: policy.setup }) };
   }
 
   /** The draft's pins merged onto the current ones. A job not named keeps its pin exactly as it is (who made it, when, kept from before, an accept); only an explicit null clears it. */
@@ -412,6 +485,25 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     return pins;
   }
 
+  /** The setup a draft names, made by this person now: the one already saved when nothing about it changed (who and when kept), else a new one. Its two models are checked like any model a setting names. */
+  async function setupFrom(input: ModelSetupInput | undefined, prior: ModelSetup | undefined, rules: ModelRules, ctx: Context, owner: Principal, at: string): Promise<ModelSetup | undefined | ChangeRefused> {
+    if (input === undefined) return prior;
+    const candidate: ModelSetup = {
+      pattern: input.pattern, stepUp: input.stepUp ?? prior?.stepUp ?? true, by: owner.personId, at,
+      ...(input.slots === undefined ? {} : { slots: input.slots }), ...(input.replaced === undefined ? {} : { replaced: input.replaced }),
+    };
+    const unchanged = prior !== undefined && JSON.stringify([prior.pattern, prior.slots, prior.stepUp, prior.replaced]) === JSON.stringify([candidate.pattern, candidate.slots, candidate.stepUp, candidate.replaced]);
+    if (unchanged) return prior;
+    for (const model of [candidate.slots?.strong, candidate.slots?.fast]) {
+      if (model === undefined) continue;
+      const callable = await deps.seams.canServe(model).catch(() => false);
+      if (!callable || (ctx.capApplies && !pricedInDollars(model))) return await unavailable(deps, ctx, model, callable);
+      const off = turnedOffBy(effectiveModelRules(rules, candidate), model);
+      if (off !== undefined) return refuse("maker_not_allowed", turnedOffWords(model, off));
+    }
+    return candidate;
+  }
+
   async function plan(owner: Principal, expectedRevision: number, edit: (base: RecordView) => Draft | ChangeRefused): Promise<{ ok: true; planned: Planned } | ChangeRefused> {
     let ctx: Context;
     try { ctx = await context(true); } catch { return refuse("settings_unreadable", "The model setting could not be read, so it was not changed."); }
@@ -424,7 +516,13 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     if ("ok" in drafted) return drafted;
     const pins = mergedPins(drafted, base, owner, at);
     if ("ok" in pins) return pins;
-    const next: RecordView = { rules: drafted.rules ?? base.rules, pins };
+    const rulesNext = drafted.rules ?? base.rules;
+    const setupNext = await setupFrom(drafted.setup, base.setup, rulesNext, ctx, owner, at);
+    if (setupNext !== undefined && "ok" in setupNext) return setupNext;
+    const next: RecordView = { rules: rulesNext, pins, ...(setupNext === undefined ? {} : { setup: setupNext }) };
+    // A setup is never SAVED standing on a model the "Use AI from" choice turns off (the choice and the two models change together, or the Save says which model to change). A Preview of such a draft is answered, with the
+    // slot marked and the proposal that replaces it (the page's "Was X"), so a person can see what to change.
+    const offSlot = drafted.setup !== undefined || drafted.rules !== undefined ? offSlotOf(next.rules, next.setup) : undefined;
     const changed = new Set(STAGE_IDS.filter((stage) => !samePin(base.pins[stage], pins[stage])));
     for (const stage of STAGE_IDS) {
       const pin = pins[stage];
@@ -433,34 +531,23 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
         const callable = await deps.seams.canServe(model).catch(() => false);
         if (!callable || (ctx.capApplies && !pricedInDollars(model))) return await unavailable(deps, ctx, model, callable);
       }
-      if (pin.model !== undefined && !makerAllowed(next.rules, pin.model)) return refuse("maker_not_allowed", `${modelDisplayName(pin.model.modelId)} is from an AI company this company does not allow. Allow it in the rules first.`);
+      const off = pin.model === undefined ? undefined : turnedOffBy(effectiveModelRules(next.rules, next.setup), pin.model);
+      if (pin.model !== undefined && off !== undefined) return refuse("maker_not_allowed", turnedOffWords(pin.model, off));
     }
     const checkedOverrides = StageModelOverridesSchema.safeParse(pinsToOverrides(pins));
     if (!checkedOverrides.success) return refuse("invalid", "That setting is not valid for these steps.");
     const nextOverrides: StepOverrides = checkedOverrides.data;
-    // A checking step is set to a model other than the one that writes what it checks: the plan check against the plan, the reviews against the build. The step it checks is read as it would run under the new
-    // setting (an unset step runs on the install's model), so a check cannot be saved that the dispatch would refuse every time.
-    const nextCtx: Context = { ...ctx, policy: { ...policy, rules: next.rules, pins, stepOverrides: nextOverrides } };
-    for (const stage of CHECKING_STAGES) {
-      const named = [pins[stage]?.model, pins[stage]?.fallbackModel].filter((model): model is ModelIdentifier => model !== undefined);
-      if (named.length === 0 || (!changed.has(stage) && !changed.has(STAGE_REFERENCE[stage]))) continue;
-      const checked = await choose(nextCtx, STAGE_REFERENCE[stage], undefined, 1);
-      const reference = checked.ok ? checked.step.model : pins[STAGE_REFERENCE[stage]]?.model;
-      if (reference !== undefined && named.some((model) => sameModelOrUnrecognised(model, reference))) return refuse("same_model", "A checking step must use a different model than the step it checks. Choose another model.");
-    }
-    const lessSafe = new Set(classifyStageChoiceChange({ kind: "company", before: pinsToOverrides(personPins(base.pins)), after: nextOverrides }, ratings));
-    // A weaker model for a check that had none set (it ran on whatever the default chose), which the classifier cannot see from the settings alone.
-    for (const stage of CHECKING_STAGES) {
-      const now = pins[stage]?.model;
-      if (now === undefined || personPins(base.pins)[stage]?.model !== undefined) continue;
-      const was = await choose(ctx, stage, undefined, 0);
-      if (was.ok && weakerChecker(now, was.step.model, stage, ratings)) lessSafe.add(`Moves the company ${stage} default to a weaker model`);
-    }
-    for (const found of ruleLessSafe(base.rules, next.rules)) lessSafe.add(found);
+    // A checking step set to the same model as the step it checks is a normal choice, not a refusal (owner decision D14, 2026-12-07): the check runs in a separate session, the task and the pull request say "same model",
+    // and the page shows a caution beside the step. Nothing about it is judged here, and no guessed rating decides a Save: the Save asks for approval only where data goes to a new AI company (below).
+    const lessSafe = new Set(classifyStageChoiceChange({ kind: "company", before: pinsToOverrides(personPins(base.pins)), after: nextOverrides }, ratings, { judgeModelQuality: false }));
+    // The rules as the steps run under them (the one derivation of the "Use AI from" choice): what is less safe, and what is told, is judged on those, so the Preview, the Save and the resolver agree.
+    const [useBefore, useAfter] = [effectiveModelRules(base.rules, base.setup), effectiveModelRules(next.rules, next.setup)];
+    for (const found of setupLessSafe(base.setup, next.setup, modelsInUse(base.pins, ctx.install))) lessSafe.add(found);
+    for (const found of [...ruleLessSafe(useBefore.rules, useAfter.rules), ...sourcesLessSafe(useBefore, useAfter)]) lessSafe.add(found);
     const words = { ratings, servable: ctx.servable };
-    const personChanges = describeChanges({ before: base, after: next, ...words });
+    const personChanges = describeChanges({ before: { ...base, rules: useBefore.rules }, after: { ...next, rules: useAfter.rules }, ...words });
     const migrationChanges = policy.stored === "v2" ? [] : describeChanges({ before: stored, after: base, ...words });
-    return { ok: true, planned: { ctx, at, migrated: policy.stored !== "v2", legacyEngine: policy.legacyEngine, base, next, nextOverrides, changes: [...migrationChanges, ...personChanges], personChanges: personChanges.length, lessSafe } };
+    return { ok: true, planned: { ctx, at, migrated: policy.stored !== "v2", legacyEngine: policy.legacyEngine, base, next, nextOverrides, changes: [...migrationChanges, ...personChanges], personChanges: personChanges.length, lessSafe, ...(offSlot === undefined ? {} : { offSlot }) } };
   }
 
   async function commit(owner: Principal, planned: Planned): Promise<SaveResult> {
@@ -472,13 +559,13 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
       // A less-safe change (a weaker model for a check, a new AI company, the same model as the step it checks, more of Rovara's AI) is made only when this install's approval rules let the owner approve their own change; rules that
       // need a different person cannot be met on a laptop, and the change is not made.
       try {
-        const requirement = await deps.approvers.requirement(approvalRequest(nextOverrides, next.rules, policy.revision, owner));
+        const requirement = await deps.approvers.requirement(approvalRequest(nextOverrides, next.rules, next.setup, policy.revision, owner));
         if (requirement.minApprovers > 1 || !requirement.selfApprovalAllowed) return refuse("second_person_required", "This change needs a different person to confirm it, and this install has no second person. It was not made.");
       } catch { return refuse("approval_unavailable", "The approval rules could not be read, so the change was not made."); }
     }
     const atMs = deps.now();
     const items = [
-      ...policyWrite({ orgId, seenRevision: policy.revision, rules: next.rules, pins: next.pins, by: owner.personId, at: new Date(atMs).toISOString(), legacyEngine: policy.legacyEngine }),
+      ...policyWrite({ orgId, seenRevision: policy.revision, rules: next.rules, pins: next.pins, setup: next.setup, by: owner.personId, at: new Date(atMs).toISOString(), legacyEngine: policy.legacyEngine }),
       ...stagedAudit({ audit: deps.audit, companyId: orgId }, {
         action: "model.policy.changed", subject: { type: "company", id: orgId.slice(0, 100) },
         details: {
@@ -512,7 +599,7 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     let ctx: Context;
     try { ctx = await context(true); } catch { return refuse("settings_unreadable", "The model setting could not be read just now."); }
     const base = await migratedBase(ctx, new Date(deps.now()).toISOString());
-    return { ok: true, current: { revision: ctx.policy.revision, rules: base.rules, pins: base.pins, migratesOnSave: ctx.policy.stored !== "v2" } };
+    return { ok: true, current: { revision: ctx.policy.revision, rules: base.rules, pins: base.pins, ...(base.setup === undefined ? {} : { setup: base.setup }), migratesOnSave: ctx.policy.stored !== "v2" } };
   }
 
   async function save(owner: Principal, body: unknown, ctxIn: { fresh: boolean }): Promise<SaveResult> {
@@ -521,7 +608,10 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     // Every change is the owner's own act in a page session opened within ten minutes, never a token's.
     if (!ctxIn.fresh) return REAUTH();
     const planned = await plan(owner, parsed.data.expectedRevision, () => parsed.data);
-    return planned.ok ? commit(owner, planned.planned) : planned;
+    if (!planned.ok) return planned;
+    const off = planned.planned.offSlot;
+    if (off !== undefined) return refuse("maker_not_allowed", `The ${off.slot === "strong" ? "Strong" : "Fast"} model of the setup: ${turnedOffWords(off.model, off.off)}`);
+    return commit(owner, planned.planned);
   }
 
   /** The old one-step change (`set` or `clear` of a step), as an edit of the company record. DEPRECATED with its callers (the prod web card and the CLI); see the Cloud follow-up. */
@@ -546,7 +636,10 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     async choose(input) {
       let ctx: Context;
       try { ctx = await context(false, input.change?.model); } catch { return { ok: false, code: "MODEL_STALE", words: wordsFor("MODEL_STALE") }; }
-      return choose(ctx, input.stage, input.reference, 0, { denied: input.denied, change: input.change });
+      // The facts are read once for this choice, though the step it checks is chosen with them too.
+      const read = input.stepUpFacts;
+      let held: Promise<StepUpFacts> | undefined;
+      return choose(ctx, input.stage, input.reference, 0, { denied: input.denied, change: input.change, facts: read === undefined ? undefined : () => (held ??= read()) });
     },
     state,
     apply,

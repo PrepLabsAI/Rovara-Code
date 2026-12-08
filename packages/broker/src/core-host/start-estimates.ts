@@ -1,6 +1,7 @@
 import { TASK_CEILING_BOOTSTRAP_USD, agentModelName, type MutationCheckSetting, type TaskModelChange } from "@agentx/contracts";
 import { mutationQuoteExtra } from "../core/cost/mutation-quote.js";
-import { RATE_READ_FAILED, quoteOfRead, readStateOf, type PreviewRateReader } from "./start-estimates-rate-read.js";
+import { RATE_READ_FAILED, quoteOfRead, readStateOf, type PreviewRateQuote, type PreviewRateReader } from "./start-estimates-rate-read.js";
+import type { StageIdentity } from "../core/cost/estimate-service.js";
 import { createHash } from "node:crypto";
 import { type DocumentStore, type OrgId, type InvocationModelRoute } from "@agentx/contracts";
 import type { PreviewContext } from "../core/cost/start-estimates.js";
@@ -12,6 +13,8 @@ import type { HostedAdmissionSettings, ProjectTaskCap } from "./hosted-modules.j
 const av = <T>(value: T) => ({ state: "available" as const, value });
 const un = { state: "unavailable", reason: "not_measured" } as const;
 const unreadable = { state: "unavailable", reason: "unreadable" } as const;
+/** A stage's identity from the gateway's rate quote of its model: the one place a quote becomes what an estimate prices (the start estimate and the price a pattern is shown at read it the same way). */
+export const identityOfQuote = (quote: PreviewRateQuote): StageIdentity => ({ model: av(quote.model), source: av(quote.source), price: av(quote.ref), rates: quote.rates });
 export async function hostedPreviewContext(input: { store: DocumentStore; companyId: OrgId; project: string; now: () => Date; rateQuote?: PreviewRateReader | undefined; /** Told, for each step whose model was read at the gateway, how the read came out (a failed read is not an unpriced model: the next-call bound fails closed on it); a step whose model choice threw is told "read_failed" too. */ onRateRead?: ((stage: string, state: "quoted" | "not_priced" | "read_failed") => void) | undefined; workflowVersion?: string; settings?: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined; defaultRoute: () => Promise<InvocationModelRoute | undefined>; /** A person's change of the models for the task this reads for (the next call is priced on the model the change names). */ modelChange?: TaskModelChange | undefined; /** The project's "test the tests" setting (the code settings' record): Auto or Always puts its extra builder turn into the quotes' "up to". A setting that cannot be read counts as Auto, the default. */ mutationCheck?: ((project: string) => Promise<MutationCheckSetting | undefined>) | undefined }): Promise<PreviewContext> {
  const { store, companyId, project, settings } = input;
  const stages: PreviewContext["stages"] = {};
@@ -38,7 +41,7 @@ export async function hostedPreviewContext(input: { store: DocumentStore; compan
    input.onRateRead?.(stage, readStateOf(read));
    const quote = quoteOfRead(read);
    if (quote === undefined) return;
-   stages[stage] = { model: av(quote.model), source: av(quote.source), price: av(quote.ref), rates: quote.rates };
+   stages[stage] = identityOfQuote(quote);
    if (expiresAt === undefined || Date.parse(quote.expiresAt) < Date.parse(expiresAt)) expiresAt = quote.expiresAt;
   }));
  }

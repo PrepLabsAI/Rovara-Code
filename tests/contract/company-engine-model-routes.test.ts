@@ -265,6 +265,17 @@ describe("the company record is the one source of truth", () => {
     expect(Object.keys((await recordOf(w, A)).pins).sort()).toEqual(["build", "code_review", "security_review"]);
   });
 
+  // The deprecated engine-model PUT rewrites the whole company record (it builds the row itself, not through the record's Save). A company's saved model SETUP (a pattern and its two models) lives on that same row, so the PUT must carry it
+  // across (`policyRow` without `setup` would erase the setup on the first engine-model write, and every step would silently fall back to its own pin).
+  it("the old web's engine-model PUT keeps the company's saved model setup (it rewrites the row, and carries `setup` across)", async () => {
+    const w = world();
+    const setup = { pattern: "balanced", slots: { strong: { provider: "anthropic", modelId: "claude-sonnet-5-5" }, fast: { provider: "amazon-bedrock", modelId: "zai.glm-5" } }, stepUp: true, by: PERSON_B, at: TIME };
+    w.h.db.set({ ...orgSettingsKey(A, "MODEL_SELECTION_POLICY"), entityType: "MODEL_SELECTION_POLICY", orgId: A, version: 2, revision: 3, rankingVersion: "g3-v1",
+      rules: { sources: "all", rovaraAi: "never", makersAllowed: "all", minimumTier: "small" }, updatedAt: TIME, updatedBy: PERSON_B, pins: {}, setup });
+    expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    expect(w.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")).toMatchObject({ revision: 4, setup });
+  });
+
   it("a row under the company's key that names another company is unreadable: a fixed 503, nothing echoed, the row untouched", async () => {
     const w = world();
     const foreign = { pk: `ORG#${A}#SETTINGS`, sk: "MODEL_SELECTION_POLICY", entityType: "MODEL_SELECTION_POLICY", orgId: B, revision: 1, agentModelValidation: { choice: {} } };

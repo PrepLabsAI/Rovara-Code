@@ -135,7 +135,8 @@ export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, ca
   const migrated = record.stored === "v2" ? { rules: record.rules, pins: record.pins } : migrateRecord(record, { installDefault: todayDefaultJobs(record.pins, previous, installModel(), list), onOwnKey: list.onOwnKey }, at);
   const rules = migrated.rules;
   const pins = engineModelPins(migrated.pins, chosen, caller.developerId, at) ?? migrated.pins;
-  const row = policyRow({ orgId: company, revision: record.revision + 1, rules, pins, by: caller.developerId, at });
+  // The row is rebuilt whole, so the company's saved model setup (two models and a pattern) is carried across: this old route changes the engine model pins and never the setup.
+  const row = policyRow({ orgId: company, revision: record.revision + 1, rules, pins, setup: record.setup, by: caller.developerId, at });
   // The audit event of the change (an outbox row in this table, in this same transaction): the model before and after, and who.
   const audit = companyEventStep(ctx.tableName, { action: "model.policy.changed", company, at, actor: caller.developerId, changes: change("model", chosen, previous ?? null) });
   const guard = record.revision === 0

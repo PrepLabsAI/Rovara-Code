@@ -10,13 +10,15 @@
 //   PUT /v1/dev/company/model-policy  <ModelPolicyDraft>                          owner or admin (the same rule as the engine-model PUT): the Save, against the revision the draft names, audited with before and after.
 //        The draft is a MERGE: a job it does not name keeps its pin (kept-from-before pins included), `null` is the explicit "Let Rovara pick", and no `rules` keeps the rules.
 //        An accept of a model Rovara has not rated for a checking job needs an OWNER (the live role), whatever the admin's other rights.
+// The preview's answer is `{ preview, lessSafe, setup? }`: `setup` (additive) is the setup of the record AFTER the draft, with the proposal made from what the draft's "Use AI from" leaves on.
 //
 // The company is the caller's membership (the dev routes read it); the rule, the list and the setting are that company's own. Every refusal is a fixed sentence: no company id or cause is echoed (a refused model is named only back to the caller who named it).
-import { routeNotServed, agentXError, type AuditSink, type OrgRole, type Principal } from "@agentx/contracts";
+import { routeNotServed, agentXError, setupViewOf, type AuditSink, type ModelPolicyPreview, type ModelSetupView, type OrgRole, type Principal } from "@agentx/contracts";
 import type { BrokerResponse } from "../handler.js";
 import { OfferedModelsUnavailable, OFFERED_MODELS_UNAVAILABLE, type AgentModelChoice } from "./gateway-model-selection.js";
 import { roleMay } from "../developer/role-may.js";
 import type { PreviewResult, RecordResult, SaveResult } from "../core/model-selection/service.js";
+import { setupViewWith } from "./setup-view.js";
 
 export const AGENT_MODELS_PATH = "/v1/app/agent-models";
 export const MODEL_POLICY_PATH = "/v1/dev/company/model-policy";
@@ -35,8 +37,10 @@ export interface AgentModelRequest {
   choice: AgentModelChoice;
   /** The audit sink for this caller (the wiring's `auditFor`), or the company's own. */
   audit: AuditSink | undefined;
-  /** The raw query string of the request (the preview reads its `draft`). */
+  /** The raw query string of the request (the preview reads its `draft`; the page's read reads an optional `project`). */
   query?: string | undefined;
+  /** The clock, for the retirement banner. Absent: the real one. */
+  now?: (() => number) | undefined;
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
@@ -51,7 +55,12 @@ export async function agentModelRoute(request: AgentModelRequest): Promise<Broke
     try {
       const service = request.choice.service();
       const [state, offered] = await Promise.all([service.state(), request.choice.offered()]);
-      return json(200, { state, offered: { version: 1, models: offered } });
+      // The setup (additive, inside `state`): Rovara's proposal for the two models, the retirement banner and the pattern cards with their prices. A failure of the extras leaves the setup as the record holds it.
+      const project = new URLSearchParams(request.query ?? "").get("project") ?? undefined;
+      // The proposal is made from what the company's "Use AI from" choice leaves on (its rules, as saved).
+      const rules = await service.record().then((record) => (record.ok ? record.current.rules : undefined)).catch(() => undefined);
+      const setup = await setupViewWith({ state, offered, nowMs: (request.now ?? Date.now)(), priceSetup: request.choice.priceSetup, project, rules }).catch(() => state.setup);
+      return json(200, { state: setup === undefined ? state : { ...state, setup }, offered: { version: 1, models: offered } });
     } catch (error) {
       if (error instanceof OfferedModelsUnavailable) throw agentXError("RUNTIME_UNAVAILABLE", OFFERED_MODELS_UNAVAILABLE, { reason: "models_unavailable" });
       throw agentXError("RUNTIME_UNAVAILABLE", "The model setting could not be read just now.");
@@ -84,6 +93,25 @@ function draftOf(query: string | undefined): unknown {
   try { return JSON.parse(raw) as unknown; } catch { throw agentXError("CONFIG_INVALID", BODY_INVALID); }
 }
 
+/** The setup of the record AFTER a draft: its pattern and two models, the proposal and the marks of the draft's "Use AI from" choice, and the pattern cards priced as the page's read prices them. */
+async function draftSetupView(request: AgentModelRequest, preview: ModelPolicyPreview, project: string | undefined): Promise<ModelSetupView | undefined> {
+  const after = preview.after;
+  const offered = await request.choice.offered();
+  const hasPersonPins = Object.values(after.pins).some((pin) => pin !== undefined && pin.keptFromBefore !== true);
+  return setupViewWith({ state: { setup: setupViewOf(after.setup, hasPersonPins) }, offered, nowMs: (request.now ?? Date.now)(), priceSetup: request.choice.priceSetup, project, rules: after.rules });
+}
+
+/**
+ * The preview answer: `{ preview, lessSafe, setup? }`. `setup` is additive: the setup the DRAFT would leave, drawn the way the page's read draws it (a fresh proposal from what the draft's "Use AI from" leaves on, "Was X" for a replaced
+ * slot model, the slot models the draft turns off), with the pattern prices for the draft's own two models (else for that fresh proposal). A failure of the extras leaves the answer as it always was.
+ */
+async function previewRoute(request: AgentModelRequest, service: ReturnType<AgentModelRequest["choice"]["service"]>): Promise<BrokerResponse> {
+  const result: PreviewResult = await service.preview(draftOf(request.query), principalOf(request));
+  if (!result.ok) throw refusalOf(result);
+  const setup = await draftSetupView(request, result.preview, new URLSearchParams(request.query ?? "").get("project") ?? undefined).catch(() => undefined);
+  return json(200, { preview: result.preview, lessSafe: result.lessSafe, ...(setup === undefined ? {} : { setup }) });
+}
+
 /** `GET .../model-policy` and `GET .../model-policy/preview` (any member; neither writes) and `PUT .../model-policy` (owner or admin). The service plans Preview and Save the same way, so what Preview shows is what Save writes. */
 export async function modelPolicyRoute(request: AgentModelRequest, which: "record" | "preview" | "save"): Promise<BrokerResponse> {
   let service;
@@ -96,9 +124,7 @@ export async function modelPolicyRoute(request: AgentModelRequest, which: "recor
   }
   if (which === "preview") {
     if (request.method !== "GET") throw routeNotServed();
-    const result: PreviewResult = await service.preview(draftOf(request.query), principalOf(request));
-    if (!result.ok) throw refusalOf(result);
-    return json(200, { preview: result.preview, lessSafe: result.lessSafe });
+    return previewRoute(request, service);
   }
   if (request.method !== "PUT") throw routeNotServed();
   // The live role first, then the body: nobody learns more than "owner or admin".
@@ -117,7 +143,6 @@ function refusalOf(result: Refused) {
     case "second_person_required": return agentXError("FORBIDDEN", result.words, { reason: "second_person_required" });
     case "approval_unavailable": case "settings_unreadable": return agentXError("RUNTIME_UNAVAILABLE", result.words);
     case "accept_needs_owner": return agentXError("FORBIDDEN", result.words, { reason: "owner_only" });
-    case "same_model": return agentXError("CONFIG_INVALID", result.words, { reason: "same_model" });
     // No reason when the model is on the list but cannot be priced.
     case "model_unavailable": return agentXError("CONFIG_INVALID", result.words, modelReason(result.cause));
     default: return agentXError("CONFIG_INVALID", result.words);

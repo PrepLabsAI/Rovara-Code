@@ -17,11 +17,17 @@ function pinJson(pin: ModelPin): JsonValue {
 
 const rulesJson = (rules: ModelRules): JsonValue => ({ sources: rules.sources, rovaraAi: rules.rovaraAi, makersAllowed: rules.makersAllowed, minimumTier: rules.minimumTier });
 
-/** The record as the audit holds it: the rules, and per job the pin (a model as `provider/id`). */
+const setupJson = (setup: NonNullable<RecordView["setup"]>): JsonValue => ({
+  pattern: setup.pattern, stepUp: setup.stepUp, by: setup.by, at: setup.at,
+  ...(setup.slots === undefined ? {} : { slots: { strong: nameOf(setup.slots.strong), fast: nameOf(setup.slots.fast) } }),
+  ...(setup.replaced === undefined ? {} : { replaced: { ...(setup.replaced.strong === undefined ? {} : { strong: nameOf(setup.replaced.strong) }), ...(setup.replaced.fast === undefined ? {} : { fast: nameOf(setup.replaced.fast) }) } }),
+});
+
+/** The record as the audit holds it: the rules, the setup when there is one, and per job the pin (a model as `provider/id`). */
 export function viewJson(view: RecordView): JsonValue {
   const pins: Record<string, JsonValue> = {};
   for (const [stage, pin] of Object.entries(view.pins)) if (pin !== undefined) pins[stage] = pinJson(pin);
-  return { rules: rulesJson(view.rules), pins };
+  return { rules: rulesJson(view.rules), pins, ...(view.setup === undefined ? {} : { setup: setupJson(view.setup) }) };
 }
 
 /** The accepts a write makes (a pin that carries an accept it did not carry before): the words version is recorded with the name and the date. */

@@ -7,6 +7,7 @@ import { ModelIdentifierSchema, ThinkingLevelSchema } from "./models.js";
 import { StageIdSchema, ModelFallbackSchema, STAGE_MODEL_REFUSAL_CODES } from "./stage-model-shared.js";
 import { StageModelChoiceSchema } from "./stage-models.js";
 import { ModelPickSchema } from "./model-pick.js";
+import { ModelSetupInputSchema, ModelSetupSchema, ModelSetupViewSchema } from "./model-setup.js";
 
 const Line = z.string().min(1).max(400);
 
@@ -68,6 +69,8 @@ export const ModelSelectionStateSchema = z.object({
   runLimit: z.object({ enforced: z.boolean() }).strict(),
   install: ModelIdentifierSchema.nullable(),
   steps: z.array(ModelStepViewSchema).max(7),
+  /** The company's setup (two models and a pattern, or Customize): what the record holds, or a Customize setup standing for the company's own pins. Additive: an older reader ignores it. */
+  setup: ModelSetupViewSchema.optional(),
   /** The models a step could be set to: what this install can call now, at most 23. */
   models: z.array(ModelChoiceViewSchema).max(23),
 }).strict();
@@ -121,7 +124,7 @@ export const ModelPinsSchema = z.partialRecord(StageIdSchema, ModelPinSchema);
 export type ModelPins = z.infer<typeof ModelPinsSchema>;
 
 /** The company record as the broker keeps it (`ORG#<company>#SETTINGS` / `MODEL_SELECTION_POLICY`, version 2). */
-export const ModelPolicyRecordSchema = z.object({ version: z.literal(2), revision: Revision, rules: ModelRulesSchema, pins: ModelPinsSchema }).strict();
+export const ModelPolicyRecordSchema = z.object({ version: z.literal(2), revision: Revision, rules: ModelRulesSchema, pins: ModelPinsSchema, /** The company's setup (two models and a pattern); absent until a person saves one. Additive to version 2. */ setup: ModelSetupSchema.optional() }).strict();
 export type ModelPolicyRecord = z.infer<typeof ModelPolicyRecordSchema>;
 
 /**
@@ -130,11 +133,11 @@ export type ModelPolicyRecord = z.infer<typeof ModelPolicyRecordSchema>;
  */
 export const ModelPinInputSchema = StageModelChoiceSchema.extend({ accept: z.literal(true).optional() }).strict();
 export type ModelPinInput = z.infer<typeof ModelPinInputSchema>;
-export const ModelPolicyDraftSchema = z.object({ expectedRevision: Revision, rules: ModelRulesSchema.optional(), pins: z.partialRecord(StageIdSchema, ModelPinInputSchema.nullable()) }).strict();
+export const ModelPolicyDraftSchema = z.object({ expectedRevision: Revision, rules: ModelRulesSchema.optional(), pins: z.partialRecord(StageIdSchema, ModelPinInputSchema.nullable()), /** The company's setup: absent keeps it as it is. Who and when are written by the server. */ setup: ModelSetupInputSchema.optional() }).strict();
 export type ModelPolicyDraft = z.infer<typeof ModelPolicyDraftSchema>;
 
 /** What a record reads as to a person: the rules and, per job, the pinned model. */
-export const ModelPolicyViewSchema = z.object({ revision: Revision, rules: ModelRulesSchema, pins: ModelPinsSchema }).strict();
+export const ModelPolicyViewSchema = z.object({ revision: Revision, rules: ModelRulesSchema, pins: ModelPinsSchema, setup: ModelSetupSchema.optional() }).strict();
 export type ModelPolicyView = z.infer<typeof ModelPolicyViewSchema>;
 /** `GET /v1/dev/company/model-policy`: the record as it reads now (what the page draws and drafts against). `migratesOnSave`: the stored row is not version 2 yet, so the pins kept from before and the rules shown are
  * what the first Save will write (the migration of design 2.4); nothing is written by the read. */

@@ -547,6 +547,8 @@ export * from "./review-gate.js";
 export * from "./model-ratings.js";
 export * from "./rating-book.js";
 export * from "./model-pick.js";
+export * from "./model-setup.js";
+export * from "./model-use-rules.js";
 export * from "./company-engine-model.js";
 export * from "./company-learning-model.js";
 export * from "./company-details.js";

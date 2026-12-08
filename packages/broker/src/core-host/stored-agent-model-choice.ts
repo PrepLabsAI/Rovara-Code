@@ -19,6 +19,8 @@ const Validation = z.object({ choice: Choice, offered: OfferedAgentModelsSchema,
   validatedAt: z.number().int().nonnegative(), expiresAt: z.number().int().nonnegative() }).strict();
 /** Said when a person's change for the task cannot be checked against the company's list now (the broker's check is out of date or missing): the step stops; it never runs on another model. */
 export const STORED_TASK_CHANGE_UNCHECKED = "The model chosen for this task could not be checked against the company's list just now, so this step did not run. Try it again in a moment, or go back to the company's settings for this task.";
+/** Said when the company has saved a setup and the broker's check of its models is missing or has run out: the step stops and the dispatch tries again; it never runs on the install's default model. */
+export const STORED_SETUP_UNCHECKED = "The company's saved model setup could not be checked against its list just now, so this step did not run. Try it again in a moment.";
 const refused = () => ({ ok: false as const, code: "MODEL_STALE" as const, words: STORED_MODEL_CHOICE_UNAVAILABLE });
 
 /** Publish only after the broker has checked every saved choice (and its fallback) against this company's list. Fence concurrent policy changes. */
@@ -69,8 +71,8 @@ export function storedAgentModelChoice(input: { store: Pick<DocumentStore, "get"
           canServe: async (model) => names.has(agentModelName(model) ?? ""), route: async (model) => { const name = agentModelName(model); return name === undefined || !names.has(name) ? undefined : { alias: name, api: "anthropic-messages", catalog: name, ...(offered.models.find(entry => entry.model === name)?.identity === undefined ? {} : { identity: offered.models.find(entry => entry.model === name)!.identity! }) }; } },
       });
       const chosen = await service.choose(request);
-      // A refusal of a person's change for the task says what is wrong with it (the maker, or not offered); every other refusal is the generic one.
-      if (!chosen.ok) return chosen.code === "maker_not_allowed" || chosen.code === "model_not_offered" ? chosen : refused();
+      // A step of the company's setup whose model cannot be used says so in the setup's own words (which slot, and where to change it); a refusal of a person's change for the task says what is wrong with it (the maker, or not offered); every other refusal stays the one fixed sentence.
+      if (!chosen.ok) return policy.setup !== undefined || chosen.code === "maker_not_allowed" || chosen.code === "model_not_offered" ? chosen : refused();
       const dropped = left.dropped.find((entry) => entry.stage === request.stage);
       if (dropped === undefined || chosen.step.fallback !== undefined) return chosen;
       return { ...chosen, step: { ...chosen.step, fallback: noLongerOfferedNote(request.stage, dropped.wanted, chosen.step.model) } };
@@ -91,7 +93,15 @@ export function storedOfferedList(input: { store: Pick<DocumentStore, "get">; co
   };
 }
 
-/** Dispatcher policy: only absence or expiry uses the install's configured default; malformed and off-list state still refuses. */
+const setupUnchecked = () => ({ ok: false as const, code: "MODEL_STALE" as const, words: STORED_SETUP_UNCHECKED });
+
+/** The install's default model for a company with no saved setup; a saved setup is never answered with it (the step stops with MODEL_STALE and the dispatch tries again). */
+async function defaultUnlessSetup(input: { store: Pick<DocumentStore, "get">; companyId: OrgId; defaultRoute: () => Promise<InvocationModelRoute | undefined> }, request: Parameters<ModelSelectionService["choose"]>[0], known?: { setup?: unknown }): Promise<StepChoice> {
+  const policy = known ?? await readModelSelectionPolicy(input.store, input.companyId);
+  return policy.setup !== undefined ? setupUnchecked() : dispatcherDefault(input.defaultRoute, request);
+}
+
+/** Dispatcher policy: absence or expiry of the broker's check uses the install's configured default ONLY for a company with no saved setup (a saved setup stops the step with MODEL_STALE, so the dispatch retries); malformed and off-list state still refuses. */
 export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentStore, "get">; companyId: OrgId; now: () => number; defaultRoute: () => Promise<InvocationModelRoute | undefined>; log: (entry: Record<string, unknown>) => void }): Pick<ModelSelectionService, "choose"> {
   const validated = storedAgentModelChoice(input);
   return { async choose(request) {
@@ -102,8 +112,8 @@ export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentSt
       if (row !== undefined) return refused();
       return dispatcherDefault(input.defaultRoute, request);
     }
-    // A company's model rule without a validated choice (the broker's model choice is off, or never published): no stored choice, so the default model.
-    if (row["agentModelValidation"] === undefined) return dispatcherDefault(input.defaultRoute, request);
+    // A company's model rule without a validated choice (the broker's model choice is off, or never published): no stored choice, so the default model. A saved setup is never answered with the default: the step stops (MODEL_STALE) and the dispatch tries again.
+    if (row["agentModelValidation"] === undefined) return defaultUnlessSetup(input, request);
     const parsed = Validation.safeParse(row["agentModelValidation"]);
     if (!parsed.success) return refused();
     const { choice, offered, validatedAt, expiresAt } = parsed.data;
@@ -115,7 +125,7 @@ export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentSt
       || !names.has(choice.defaultModel) || Object.values(choice.stepOverrides).some((setting) => [setting?.model, setting?.fallbackModel].some((model) => model !== undefined && !names.has(agentModelName(model) ?? "")))) return refused();
     if (expiresAt <= now && expiresAt > validatedAt && expiresAt - validatedAt <= VALIDATION_TTL_MS) {
       input.log({ component: "dispatcher", event: "core_engine.model_choice_expired" });
-      return dispatcherDefault(input.defaultRoute, request);
+      return defaultUnlessSetup(input, request, policy);
     }
     const chosen = await validated.choose(request);
     // The step's saved model is no longer offered: it ran on the source's default, which is said once in the log (the step's own record carries the fallback note).

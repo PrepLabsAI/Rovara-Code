@@ -4,7 +4,7 @@
 // undefined, and the check then STOPS the run as unknown spend (an unknown spending bound fails closed; the post-booking stop is the backstop either way).
 import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, agentModelIdentity, agentModelName, estimateNextTurnCents, modelCompany, STAGE_IDS, type InvocationModelRoute, type DocumentStore, type StageId, type TaskModelChange } from "@agentx/contracts";
 import type { StageRates, TokenRates } from "../core/cost/token-profile.js";
-import { quoteOfRead, readStateOf, type PreviewRateReader } from "./start-estimates-rate-read.js";
+import { RATE_READ_FAILED, quoteOfRead, readStateOf, type PreviewRateReader } from "./start-estimates-rate-read.js";
 import { hostedPreviewContext } from "./start-estimates.js";
 import { modelSelectionPolicyKey, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { storedOfferedList } from "./stored-agent-model-choice.js";
@@ -70,7 +70,7 @@ async function namesForJob(store: DocumentStore, companyId: string, stage: Stage
  * own model). Undefined where a step has no price and nothing at all is quoted, and wherever a quote read for a stand-in FAILED (the dearest of what could be read may be lower than the one that could not: the bound is unknown).
  * The same where the company's model setting or its stored list cannot be read (a lock or a dearer model cannot be ruled out). (A step's own failed read never reaches here: the reader answers unknown before it.)
  */
-async function withStandIns(input: { store: DocumentStore; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined>; rateQuote: PreviewRateReader }, companyId: string, bounds: ReadonlyArray<number | undefined>): Promise<number | undefined> {
+async function withStandIns(input: { store: DocumentStore; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined>; rateQuote: PreviewRateReader }, companyId: string, bounds: ReadonlyArray<number | undefined>, jobs: readonly StageId[] = STAGE_IDS): Promise<number | undefined> {
   const known = bounds.filter((bound): bound is number => bound !== undefined);
   if (known.length === bounds.length) return Math.max(...known);
   const offered = await offeredNamesOf(input.store, companyId);
@@ -95,7 +95,7 @@ async function withStandIns(input: { store: DocumentStore; defaultRoute: (compan
   let every: Promise<number | undefined | typeof FAILED> | undefined;
   const everyDearest = (): Promise<number | undefined | typeof FAILED> => (every ??= dearest([...new Set([...offered, ...(alias === undefined ? [] : [alias])])]));
   const standIns: number[] = [];
-  for (const [index, stage] of STAGE_IDS.entries()) {
+  for (const [index, stage] of jobs.entries()) {
     if (bounds[index] !== undefined) continue;
     const names = await namesForJob(input.store, companyId, stage, offered);
     const own = names === FAILED ? FAILED : await dearest(names);
@@ -104,6 +104,29 @@ async function withStandIns(input: { store: DocumentStore; defaultRoute: (compan
     standIns.push(standIn);
   }
   return Math.max(...known, ...standIns);
+}
+
+/**
+ * The company's Strong model when a step of its setup may move to it on evidence (step-up on, or Lowest cost's security review of a High risk change): no step's choice reads it until that evidence is in, so the bound counts it
+ * as one more call a task may make next (a build that steps up). No setup, or no Strong that a step can move to: undefined. A setting that cannot be read: FAILED (a dearer Strong cannot be ruled out).
+ */
+async function stepUpStrongOf(store: DocumentStore, companyId: string): Promise<string | undefined | typeof FAILED> {
+  try {
+    const setup = (await readModelSelectionPolicy(store, companyId)).setup;
+    const strong = setup?.slots?.strong;
+    if (setup === undefined || strong === undefined || (!setup.stepUp && setup.pattern !== "lowest_cost")) return undefined;
+    return agentModelName(strong) ?? strong.modelId;
+  } catch { return FAILED; }
+}
+
+/** The Strong model's own bound (`stepUpStrongOf`): undefined with no Strong to move to, `{ bound: undefined }` when the gateway has no price for it (stood in for like an unpriced step), FAILED when it could not be read. */
+async function stepUpStrongBound(store: DocumentStore, rateQuote: PreviewRateReader, companyId: string): Promise<{ bound: number | undefined } | undefined | typeof FAILED> {
+  const strong = await stepUpStrongOf(store, companyId);
+  if (strong === undefined || strong === FAILED) return strong;
+  const read = await rateQuote(companyId, strong).catch(() => RATE_READ_FAILED);
+  if (readStateOf(read) === "read_failed") return FAILED;
+  const quote = quoteOfRead(read);
+  return { bound: quote === undefined ? undefined : nextCallMaxMicros(quote.rates) };
 }
 
 /** How many companies' projects the memo holds at most (the latest reading of each is kept; the oldest goes first). */
@@ -129,7 +152,10 @@ export function nextCallReaderOver(input: { store: DocumentStore; now: () => Dat
     const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project, now: input.now, rateQuote, onRateRead: (_stage, state) => { if (state === "read_failed") failedRead = true; }, defaultRoute: () => input.defaultRoute(companyId), ...(modelChange === undefined ? {} : { modelChange }) });
     if (failedRead) { memo.delete(slot); return undefined; }
     const bounds = STAGE_IDS.map((stage) => { const rates = context.stages[stage]?.rates; return rates === undefined ? undefined : nextCallMaxMicros(rates); });
-    const micros = await withStandIns({ ...input, rateQuote }, companyId, bounds);
+    // A step that may move to the company's Strong model counts it too (as a build would run it): a failed read of it is unknown, an unpriced one is stood in for like any unpriced step.
+    const strong = await stepUpStrongBound(input.store, rateQuote, companyId);
+    if (strong === FAILED) { memo.delete(slot); return undefined; }
+    const micros = await withStandIns({ ...input, rateQuote }, companyId, strong === undefined ? bounds : [...bounds, strong.bound], strong === undefined ? STAGE_IDS : [...STAGE_IDS, "build"]);
     if (micros === undefined) { memo.delete(slot); return undefined; }
     memo.delete(slot);
     memo.set(slot, { key, at: input.now().getTime(), micros });

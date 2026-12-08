@@ -9,7 +9,7 @@
 // No row is a virtual default (revision 0); a row that cannot be read is an error, never the default. A write is conditional on the revision it was made against.
 import {
   DEFAULT_MODEL_RULES, ModelPolicyRecordSchema, ModelSelectionPolicyResponseSchema, agentModelIdentity, isCoreAgentModelId, legacyEngineModelKey, orgSettingsKey, when,
-  type DocumentStore, type JsonValue, type ModelPin, type ModelPins, type ModelRules, type OrgId, type StageId, type StoredDocument, type TransactItem,
+  type DocumentStore, type JsonValue, type ModelPin, type ModelPins, type ModelRules, type ModelSetup, type OrgId, type StageId, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
 import type { z } from "zod";
 
@@ -24,6 +24,8 @@ export interface ModelSelectionPolicy {
   revision: number;
   rules: ModelRules;
   pins: ModelPins;
+  /** The company's setup (two models and a pattern, or Customize), when a person saved one. Absent: pins alone decide, as before. */
+  setup?: ModelSetup | undefined;
   /** The pins as the choice function reads a setting (what `stepOverrides` always was). Derived, never stored. */
   stepOverrides: StepOverrides;
   /** What the row is today: absent, the hosted version 1 shape, or version 2. A write always makes version 2. */
@@ -76,9 +78,9 @@ async function readLegacyEngine(store: Pick<DocumentStore, "get">, orgId: OrgId)
 
 /** Version 2: the record as it is stored. */
 function readV2(item: StoredDocument): ModelSelectionPolicy {
-  const parsed = ModelPolicyRecordSchema.safeParse({ version: item["version"], revision: item["revision"], rules: item["rules"], pins: item["pins"] });
+  const parsed = ModelPolicyRecordSchema.safeParse({ version: item["version"], revision: item["revision"], rules: item["rules"], pins: item["pins"], ...(item["setup"] === undefined ? {} : { setup: item["setup"] }) });
   if (!parsed.success) throw new PolicyUnreadable();
-  return { revision: parsed.data.revision, rules: parsed.data.rules, pins: parsed.data.pins, stepOverrides: pinsToOverrides(parsed.data.pins), stored: "v2" };
+  return { revision: parsed.data.revision, rules: parsed.data.rules, pins: parsed.data.pins, ...(parsed.data.setup === undefined ? {} : { setup: parsed.data.setup }), stepOverrides: pinsToOverrides(parsed.data.pins), stored: "v2" };
 }
 
 /** Version 1: what the company saved reads as pins by the person who saved it. */
@@ -111,10 +113,10 @@ export async function readModelSelectionPolicy(store: Pick<DocumentStore, "get">
 }
 
 /** The row as version 2 (the one place its shape is written). */
-export function policyRow(input: { orgId: OrgId; revision: number; rules: ModelRules; pins: ModelPins; by: string; at: string }): StoredDocument {
+export function policyRow(input: { orgId: OrgId; revision: number; rules: ModelRules; pins: ModelPins; setup?: ModelSetup | undefined; by: string; at: string }): StoredDocument {
   return {
     ...modelSelectionPolicyKey(input.orgId), entityType: "MODEL_SELECTION_POLICY", orgId: input.orgId, version: 2, revision: input.revision, rankingVersion: "g3-v1",
-    rules: input.rules, pins: input.pins as unknown as JsonValue, updatedAt: input.at, updatedBy: input.by,
+    rules: input.rules, pins: input.pins as unknown as JsonValue, ...(input.setup === undefined ? {} : { setup: input.setup as unknown as JsonValue }), updatedAt: input.at, updatedBy: input.by,
   };
 }
 
@@ -122,7 +124,7 @@ export function policyRow(input: { orgId: OrgId; revision: number; rules: ModelR
 export const revisionCondition = (seenRevision: number) => (seenRevision === 0 ? when.or(when.absent(), when.eq("revision", 0)) : when.eq("revision", seenRevision));
 
 /** The transaction steps that write the next record, conditional on `seenRevision`; they also delete the old engine-model row when the migration folded it into pins. */
-export function policyWrite(input: { orgId: OrgId; seenRevision: number; rules: ModelRules; pins: ModelPins; by: string; at: string; legacyEngine?: { stamp?: JsonValue | undefined } | undefined }): TransactItem[] {
+export function policyWrite(input: { orgId: OrgId; seenRevision: number; rules: ModelRules; pins: ModelPins; setup?: ModelSetup | undefined; by: string; at: string; legacyEngine?: { stamp?: JsonValue | undefined } | undefined }): TransactItem[] {
   const put: TransactItem = { kind: "put", item: policyRow({ ...input, revision: input.seenRevision + 1 }), condition: revisionCondition(input.seenRevision) };
   return input.legacyEngine === undefined ? [put] : [put, { kind: "delete", key: legacyEngineModelKey(input.orgId), condition: legacyEngineCondition(input.legacyEngine.stamp) }];
 }
@@ -134,6 +136,6 @@ export const legacyEngineCondition = (stamp: JsonValue | undefined) => (stamp ==
  * A read-only copy of the company record whose pins are `pins` (a choice made through a list of models the sources still offer reads the record with the others left out; the saved record is never changed).
  * Always version 2, so reading it never looks for the old engine-model row again.
  */
-export function policyViewRow(orgId: OrgId, policy: Pick<ModelSelectionPolicy, "revision" | "rules">, pins: ModelPins): StoredDocument {
-  return policyRow({ orgId, revision: policy.revision, rules: policy.rules, pins, by: "view", at: new Date(0).toISOString() });
+export function policyViewRow(orgId: OrgId, policy: Pick<ModelSelectionPolicy, "revision" | "rules" | "setup">, pins: ModelPins): StoredDocument {
+  return policyRow({ orgId, revision: policy.revision, rules: policy.rules, pins, setup: policy.setup, by: "view", at: new Date(0).toISOString() });
 }

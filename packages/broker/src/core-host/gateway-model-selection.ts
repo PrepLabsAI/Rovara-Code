@@ -12,13 +12,17 @@ import { publishAgentModelChoice } from "./stored-agent-model-choice.js";
 // Nothing here is built without a reader: a deployment without one keeps the single-model route of L2b (gateway-model-access.ts), byte for byte.
 import {
   OfferedAgentModelsSchema, agentModelIdentity, agentModelName, canonicalModelName, modelDisplayName,
-  type AuditSink, type Approvers, type DocumentStore, type InvocationModelRoute, type ModelIdentifier, type ModelSelectionState, type OfferedAgentModel, type OrgId,
+  type AuditSink, type Approvers, type DocumentStore, type InvocationModelRoute, type ModelIdentifier, type ModelSelectionState, type MutationCheckSetting, type OfferedAgentModel, type OrgId, type SetupSlots,
 } from "@agentx/contracts";
 import { createModelSelection, type ModelSelectionSeams, type ModelSelectionService } from "../core/model-selection/service.js";
 import { modelSelectionPolicyKey, policyViewRow, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { GATE_RATINGS } from "../core/model-selection/ratings.js";
 import { usePersonNames } from "../core/model-selection/person-names.js";
 import { noLongerOfferedNote, pinsWithoutUnofferedModels, tellOnce, type DroppedStepModel } from "./unoffered-step-models.js";
+import { patternPrices, type PatternPrice } from "../core/cost/start-estimates.js";
+import { mutationQuoteExtra } from "../core/cost/mutation-quote.js";
+import { identityOfQuote } from "./start-estimates.js";
+import { quoteOfRead, type PreviewRateReader } from "./start-estimates-rate-read.js";
 
 /** Reads the models the gateway offers ONE company's agents, as the contract's `OfferedAgentModels` (a wrong shape is refused here, never trusted). */
 export interface OfferedModelsReader {
@@ -123,6 +127,11 @@ export interface AgentModelChoice {
   service(audit?: AuditSink): ModelSelectionService;
   /** Every model the gateway offers the company now (the picker's whole list). Throws OfferedModelsUnavailable. */
   offered(): Promise<readonly OfferedAgentModel[]>;
+  /**
+   * What each pattern costs for two models (a small change and a standard one), priced the way the start estimate prices a task: the gateway's own rate quotes and the project's own history (`project`) or the default profile.
+   * Absent where no rate reader is wired: the setup's pattern cards then carry no price.
+   */
+  priceSetup?: ((slots: SetupSlots, project?: string) => Promise<PatternPrice[]>) | undefined;
 }
 
 export interface AgentModelChoiceInputs {
@@ -140,6 +149,12 @@ export interface AgentModelChoiceInputs {
   readTimeoutMs?: number;
   /** Told once per company, step and model when a saved step model that is no longer offered runs on the default instead. */
   log?: (entry: Record<string, unknown>) => void;
+  /** The gateway's rate quote of a model (the same reader the start estimate prices with): what the pattern cards' prices are worked out at. Absent: no price on the cards. */
+  rateQuote?: PreviewRateReader | undefined;
+  /** The company's finished tasks (for the project's own token history behind a price). Absent: the default profile. */
+  history?: Pick<DocumentStore, "query"> | undefined;
+  /** The project's "test the tests" setting (the code settings' record), read as the Start estimate reads it: Auto or Always puts its extra builder turn into a pattern's "up to" too. Absent: an install with no code settings, priced without it. */
+  mutationCheck?: ((project: string) => Promise<MutationCheckSetting | undefined>) | undefined;
   /** The name the company shows for a person: told to the pick lines, so a pin is said by name in the task and the pull request, never by id. */
   personName?: (personId: string) => Promise<string | undefined>;
 }
@@ -256,7 +271,17 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
     try { await publish(); } catch { return { ok: false, code: "MODEL_STALE", words: HOSTED_MODEL_WORDS.refusals.MODEL_STALE }; }
     return chosen;
   };
-  return { stepModels: { choose }, service, offered: () => view.list() };
+  const rateQuote = inputs.rateQuote;
+  const history = inputs.history;
+  const priceSetup: AgentModelChoice["priceSetup"] = rateQuote === undefined || history === undefined ? undefined : async (slots, project) => {
+    const read = (model: ModelIdentifier) => { const name = agentModelName(model); return name === undefined ? Promise.resolve(undefined) : rateQuote(inputs.companyId, name).then(quoteOfRead, () => undefined); };
+    const [strong, fast] = await Promise.all([read(slots.strong), read(slots.fast)]);
+    const quoteOf = (model: ModelIdentifier) => (canonicalModelName(model) === canonicalModelName(slots.strong) ? strong : canonicalModelName(model) === canonicalModelName(slots.fast) ? fast : undefined);
+    // The same "test the tests" reading the Start estimate takes (`mutationQuoteExtra`), so the figure shown is the figure Start shows. A screen with no project of its own reads the default, Auto.
+    const mutation = inputs.mutationCheck === undefined ? {} : await mutationQuoteExtra(project === undefined ? async () => undefined : inputs.mutationCheck, project ?? "");
+    return patternPrices({ store: history }, { orgId: inputs.companyId, project, slots, mutationCheck: mutation.mutationCheck, identityOf: (model) => { const quote = quoteOf(model); return quote === undefined ? undefined : identityOfQuote(quote); } });
+  };
+  return { stepModels: { choose }, service, offered: () => view.list(), ...(priceSetup === undefined ? {} : { priceSetup }) };
 }
 
 /**
@@ -271,10 +296,12 @@ export function agentModelChoiceFromRegistry(input: {
   now: () => number;
   log?: (entry: Record<string, unknown>) => void;
   personName?: (personId: string) => Promise<string | undefined>;
+  rateQuote?: PreviewRateReader | undefined;
+  mutationCheck?: ((project: string) => Promise<MutationCheckSetting | undefined>) | undefined;
 }): AgentModelChoice | undefined {
   if (input.reader === undefined) return undefined;
   return createAgentModelChoice({
-    store: input.registry.require("storage"), companyId: input.companyId, audit: input.registry.require("audit-sink"), approvers: input.registry.require("approvers"), reader: input.reader, now: input.now, ...(input.personName === undefined ? {} : { personName: input.personName }), ...(input.log === undefined ? {} : { log: input.log }),
+    store: input.registry.require("storage"), companyId: input.companyId, audit: input.registry.require("audit-sink"), approvers: input.registry.require("approvers"), reader: input.reader, now: input.now, history: input.registry.require("storage"), ...(input.rateQuote === undefined ? {} : { rateQuote: input.rateQuote }), ...(input.mutationCheck === undefined ? {} : { mutationCheck: input.mutationCheck }), ...(input.personName === undefined ? {} : { personName: input.personName }), ...(input.log === undefined ? {} : { log: input.log }),
     defaultModel: async () => {
       const declared = await input.modelAccess.route();
       if (declared === undefined) throw new OfferedModelsUnavailable();
@@ -288,7 +315,7 @@ export function agentModelChoiceFromRegistry(input: {
  * Every company's step rule in one deployment root (the broker's): one rule per company, built on its own registry and kept for that company's page routes, so the engine and the page of a
  * company always read the same rule and no company ever reaches another's.
  */
-export function createCompanyModelChoices(input: { reader: OfferedModelsReader | undefined; now: () => number; log?: ((entry: Record<string, unknown>) => void) | undefined; personName?: ((personId: string) => Promise<string | undefined>) | undefined }): {
+export function createCompanyModelChoices(input: { reader: OfferedModelsReader | undefined; rateQuote?: PreviewRateReader | undefined; /** The company's project setting "test the tests", for a pattern's price (as Start reads it). */ mutationCheck?: ((companyId: string, project: string) => Promise<MutationCheckSetting | undefined>) | undefined; now: () => number; log?: ((entry: Record<string, unknown>) => void) | undefined; personName?: ((personId: string) => Promise<string | undefined>) | undefined }): {
   /** The flow options of a company's runtime: the gateway wiring's own object while no reader is wired (nothing changes), else a copy with the company's step rule. */
   flowOptionsFor<O extends { modelAccess: { route(): Promise<InvocationModelRoute | undefined> } }>(registry: Parameters<typeof agentModelChoiceFromRegistry>[0]["registry"], companyId: OrgId, options: O): O & { stepModels?: AgentModelChoice["stepModels"] };
   /** The company's rule for its page's routes (undefined until its runtime was built, and without a reader). */
@@ -297,7 +324,7 @@ export function createCompanyModelChoices(input: { reader: OfferedModelsReader |
   const choices = new Map<string, AgentModelChoice>();
   return {
     flowOptionsFor(registry, companyId, options) {
-      const choice = agentModelChoiceFromRegistry({ registry, companyId, reader: input.reader, modelAccess: options.modelAccess, now: input.now, ...(input.log === undefined ? {} : { log: input.log }), ...(input.personName === undefined ? {} : { personName: input.personName }) });
+      const choice = agentModelChoiceFromRegistry({ registry, companyId, reader: input.reader, modelAccess: options.modelAccess, now: input.now, ...(input.rateQuote === undefined ? {} : { rateQuote: input.rateQuote }), ...(input.mutationCheck === undefined ? {} : { mutationCheck: (project: string) => input.mutationCheck!(companyId, project) }), ...(input.log === undefined ? {} : { log: input.log }), ...(input.personName === undefined ? {} : { personName: input.personName }) });
       if (choice === undefined) return options;
       choices.set(companyId, choice);
       return { ...options, stepModels: choice.stepModels };

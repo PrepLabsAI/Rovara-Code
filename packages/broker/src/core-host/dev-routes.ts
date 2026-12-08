@@ -1045,7 +1045,7 @@ async function handleDecisionsAndModelsRoute(ctx: RouteContext): Promise<RouteOu
   if (ctx.path === AGENT_MODELS_PATH) {
     const choice = requireWired(ctx.target.wiring.modelChoice);
     return await agentModelRoute({
-      method: ctx.request.method, body: ctx.request.body, principal: ctx.caller.principal, role: ctx.membership.role, choice,
+      method: ctx.request.method, body: ctx.request.body, query: ctx.request.path.split("?")[1], principal: ctx.caller.principal, role: ctx.membership.role, choice,
       audit: ctx.target.wiring.auditFor === undefined ? undefined : ctx.target.wiring.auditFor(ctx.caller, ctx.target.runtime.flow.deps.audit),
     });
   }

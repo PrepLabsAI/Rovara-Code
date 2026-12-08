@@ -152,6 +152,18 @@ describe("rovara company model set", () => {
 });
 
 describe("rovara company models", () => {
+  it("says 'Step-up model' (not 'Strongest'), the 'was' line for a model the Use AI from choice turned off, and what the price on each pattern card is of", async () => {
+    const price = { small: { typicalMicros: 120_000, upToMicros: 300_000 }, standard: { typicalMicros: 900_000, upToMicros: 2_000_000 }, priced: true, basis: "default" as const, basisWords: "Priced as a Quick task (the whole run)." };
+    const card = (pattern: string, name: string) => ({ pattern, name, forWords: "x", steps: Object.fromEntries(STAGE_IDS.map((stage) => [stage, "fast"])), separateSession: [], price });
+    const setup = { pattern: null, stepUp: true, proposal: { pattern: "balanced", slots: { strong: OPUS, fast: SONNET }, oneModel: false, stepUp: { provider: "anthropic", modelId: "claude-fable-5-2" }, was: { strong: { provider: "openai", modelId: "gpt-6.2-sol" } } }, patterns: [card("balanced", "Balanced")] };
+    const h = await cli((call) => call.method === "GET" && call.path === "/v1/app/agent-models" ? { body: { state: { ...STATE, setup }, offered: OFFERED } } : undefined);
+    expect(await h.run(["company", "models"]), h.errors()).toBe(0);
+    expect(h.text()).toContain("Step-up model you can choose: ");
+    expect(h.text()).not.toContain("Strongest model you can choose");
+    expect(h.text()).toMatch(/Strong: was .*sol/iu);
+    expect(h.text()).toContain("Priced as a Quick task (the whole run).");
+  });
+
   it("lists each step's model and why, the shared settings, and the models a step can be set to", async () => {
     const h = await cli();
     expect(await h.run(["company", "models"]), h.errors()).toBe(0);
