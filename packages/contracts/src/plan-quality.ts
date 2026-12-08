@@ -45,6 +45,7 @@ export type PlanQualityCode = (typeof PLAN_QUALITY_CODES)[number];
 /** The forms of command `check-command-lint` knows. */
 export const PLAN_QUALITY_LINTS = [
   "reads-code-text",
+  "text-by-script",
   "grep-files-without-match-count",
   "grep-files-without-match",
   "grep-count-absence",
@@ -144,6 +145,10 @@ const LINT_SENTENCES: Record<PlanQualityLint, { owner: string; planner: string }
   "reads-code-text": {
     owner: "only reads the text of a code file, which does not show what the code does",
     planner: "only reads the text of a code file (a file check, grep, sed or awk), which does not show what the code does. Prove the claim by running it: a test run with the project's test runner on the test file (expectOnBase \"fail\"), or a call to the thing. A text check proves only a document, a comment, a constant or a Not changing line",
+  },
+  "text-by-script": {
+    owner: "proves a requirement about the text of a file with a script, which Rovara cannot show only reads it, so it cannot prove the text is there",
+    planner: "proves a requirement about the text of a file (a line it must end with or hold, text it must not hold) with a script or program that runs code. Rovara can prove such a requirement only with its own file check: write it with `kind` \"file-ends-with\" (the last line of the file is exactly the text), \"file-contains\" or \"file-not-contains\", plus `cwd`, `path` and the exact `text`, and no `executable` or `args`",
   },
   "grep-files-without-match-count": {
     owner: "uses grep -L together with -c, which prints counts and gives an exit code that means different things on different systems",

@@ -79,26 +79,26 @@ describe("the plan check and the planner are told what a usable check is", () =>
     expect(planChecksInstructions(["repo"])).toContain(CHECK_RUNNABLE_GUIDANCE);
     const instructions = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true });
     expect(instructions).toContain(CHECK_RUNNABLE_GUIDANCE);
-    for (const phrase of ["never a sentence", "ONE argument", "grep", "-qxF", "uv run pytest", "$ROVARA_BASE_SHA", "never by typing a commit id"]) expect(CHECK_RUNNABLE_GUIDANCE).toContain(phrase);
+    for (const phrase of ["never a sentence", "ONE argument", "grep", "file-ends-with", "built-in file check", "never a script", "uv run pytest", "$ROVARA_BASE_SHA", "never by typing a commit id"]) expect(CHECK_RUNNABLE_GUIDANCE).toContain(phrase);
   });
 
-  it("the guidance's own examples are valid: the python check is one argument and passes the plan lint, and it really runs", () => {
+  it("the guidance's own example is valid: the python check is one argument that RUNS code, passes the plan lint, and really runs; a text in a file is never taught as a script", () => {
     const python = /\{"executable":"python3","args":\[.*?"\]\}/u.exec(CHECK_RUNNABLE_GUIDANCE)![0];
-    const grep = /\{"executable":"grep","args":\[.*?"\]\}/u.exec(CHECK_RUNNABLE_GUIDANCE)![0];
-    const checks = [python, grep].map((json, index) => {
-      const command = JSON.parse(json) as { executable: string; args: string[] };
-      return { id: `proposed-${index + 1}`, label: "README ends with the line", command: { cwd: "repo", ...command, timeoutSeconds: 60 } } satisfies WorkflowCheck;
-    });
-    const findings = planQualityFindings(planDocument({ checks: { proposed: checks, proves: { "proposed-1": ["1.1"], "proposed-2": ["1.1"] } } }), { kind: "plan" });
+    const check = { id: "proposed-1", label: "add works", command: { cwd: "repo", ...(JSON.parse(python) as { executable: string; args: string[] }), timeoutSeconds: 60 } } satisfies WorkflowCheck;
+    const findings = planQualityFindings(planDocument({ checks: { proposed: [check], proves: { "proposed-1": ["1.1"] } } }), { kind: "plan" });
     expect(findings.filter((finding) => finding.code === "check-command-lint")).toEqual([]);
+    // The example reads no file: it calls the project's code, which is what a script is for.
+    expect(python).not.toMatch(/open\(|read_text|README/u);
+    expect(CHECK_RUNNABLE_GUIDANCE).not.toMatch(/"executable":"grep"/u);
     const folder = mkdtempSync(join(tmpdir(), "plan-check-quality-"));
-    writeFileSync(join(folder, "README.md"), "first\nThe new line.\n");
-    const command = JSON.parse(python) as { executable: string; args: string[] };
-    const run = (text: string): number => {
-      try { execFileSync(command.executable, command.args.map((arg) => arg.replace("<the exact line>", text)), { cwd: folder, stdio: "ignore" }); return 0; } catch (error) { return (error as { status?: number }).status ?? 2; }
+    writeFileSync(join(folder, "calc.py"), "def add(a, b):\n    return a + b\n");
+    const run = (cwd: string): number => {
+      try { execFileSync(check.command.executable, check.command.args, { cwd, stdio: "ignore" }); return 0; } catch (error) { return (error as { status?: number }).status ?? 2; }
     };
-    expect(run("The new line.")).toBe(0);
-    expect(run("Another line.")).toBe(1);
+    expect(run(folder)).toBe(0);
+    const broken = mkdtempSync(join(tmpdir(), "plan-check-quality-"));
+    writeFileSync(join(broken, "calc.py"), "def add(a, b):\n    return a - b\n");
+    expect(run(broken)).toBe(1);
   });
 
   it("says Rovara, never AgentX, in the text a planner is sent", () => {

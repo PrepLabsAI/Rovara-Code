@@ -5,7 +5,7 @@ import { redactText } from "./redaction.js";
 import { shellCommandText } from "./check-command-text.js";
 import { WorkflowCheckSchema, WORKFLOW_PROPOSED_CHECKS_MAX, type WorkflowCheck } from "./task-workflow.js";
 import { type WorkflowCheckProposal } from "./task-workflow-node.js";
-import { builtinFileCheckOf } from "./workflow-check-input.js";
+import { WORKFLOW_BUILTIN_CHECK_VERBS, builtinFileCheckOf } from "./workflow-check-input.js";
 import { readerChecksShapeIssues } from "./workflow-check-shape-issues.js";
 import { WorkflowCheckExpectOnBaseSchema, extractProposedChecks, hasControlCharacter, isNotChangingReference, lastFencedBlockOrJson, notChangingReference, proposedCheckProblem, proposedCheckTextIssues, replaceLastFencedBlockOrJson } from "./workflow-proposed-checks.js";
 import { TaskGraphV1Schema, taskGraphOrder, type TaskGraphV1 } from "./workflow-dependencies-node.js";
@@ -833,7 +833,7 @@ function inlineCode(value: string): string {
 export function plainCheckCommand(command: { cwd: string; executable: string; args: readonly string[] }): string {
   const builtin = builtinFileCheckOf(command);
   if (builtin !== undefined) {
-    return `the file ${inlineCode(line(builtin.path))} ${builtin.kind === "file-contains" ? "contains" : "does not contain"} ${inlineCode(line(builtin.text))} in ${inlineCode(line(command.cwd))}`;
+    return `the file ${inlineCode(line(builtin.path))} ${WORKFLOW_BUILTIN_CHECK_VERBS[builtin.kind]} ${inlineCode(line(builtin.text))} in ${inlineCode(line(command.cwd))}`;
   }
   return `${inlineCode(line(shellCommandText(command)))} in ${inlineCode(line(command.cwd))}`;
 }

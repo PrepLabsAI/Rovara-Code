@@ -51,8 +51,8 @@ Checks passing with a Rovara-made mock are not Proven.
 | --- | --- | --- |
 | 1: The invoice page shows subtotal, tax and total. | Unit tests (failed) | ❌ failed |
 | 2: The PDF shows the same three lines. | with a Rovara-made mock; not Proven: Integration tests (passed) | Checked, not proven: it was tested only against a Rovara-made mock |
-| 3: An order with no tax shows a zero tax line. | Lint (passed) | Checked, not proven: this kind of check can't prove it |
-| 4: The tax line follows the customer's region. | Type check (passed) | Checked, not proven: this kind of check can't prove it |
+| 3: An order with no tax shows a zero tax line. | Lint (passed) | Checked, not proven: it passed, but nothing shows it would fail without the change |
+| 4: The tax line follows the customer's region. | Type check (passed) | Checked, not proven: it passed, but nothing shows it would fail without the change |
 
 What wasn't tested:
 - Mocked service Stripe is mocked (answered from made-up responses)

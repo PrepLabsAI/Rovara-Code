@@ -94,7 +94,8 @@ describe("the planner's prompt and the plan reader agree on checks", () => {
   const prompt = `${planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true, requiredParts: true })}\n${planChecksInstructions([REPO])}`;
   it("describes expectOnBase as the result on today's code and shows the file-check form", () => {
     expect(prompt).toMatch(/expectOnBase[^\n]*(today|unchanged|before)/iu);
-    expect(prompt).toContain("\"kind\": \"file-contains\"");
+    expect(prompt).toContain("\"kind\": \"file-ends-with\"");
+    expect(prompt).toContain("`file-contains`");
     expect(prompt).toContain("relative to `cwd`");
   });
   it("every check member the prompt names is one the reader accepts", () => {

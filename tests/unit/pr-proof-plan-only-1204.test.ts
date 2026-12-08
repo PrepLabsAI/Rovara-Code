@@ -65,7 +65,7 @@ describe("the description of a task whose proof context is the plan alone", () =
     expect(body).toContain("**Proven** 0 of 1 requirements proven. 1 checked, not proven.");
     expect(body).not.toContain("not matched to individual checks");
     expect(body).toContain("| 1: README.md ends with the line Beta check. |");
-    expect(body).toContain("| Checked, not proven: this kind of check can't prove it |");
+    expect(body).toContain("| Checked, not proven: this check runs code, so it can't show the text is there |");
   });
   it("counts the Not changing item beside the requirement, as the plan card lists it (G1204-68)", () => {
     const body = bodyWith(planOnly(plan({ unit: ["1"], int: ["nc1"] })));

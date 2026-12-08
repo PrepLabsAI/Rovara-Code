@@ -43,6 +43,23 @@ export function textRequirementFiles(text: string, ancestors: readonly string[] 
   return [];
 }
 
+/** Words that say a file HOLDS, ENDS WITH or LACKS some text, or that a line is added to it: the shape of a requirement the built-in file check proves. */
+const FILE_TEXT_CLAIM = /\b(?:ends?\s+with|ending\s+with|(?:does\s+not|doesn't|must\s+not|never)\s+(?:contain|include|have|hold)|contains?|includes?|holds?|has\s+(?:the\s+|a\s+)?(?:line|text|sentence)|appends?|appended|(?:last|final|closing)\s+line|(?:add|adds|added)\s+(?:the\s+|a\s+|one\s+)?(?:new\s+)?(?:line|sentence|text))\b/iu;
+
+/** Words that say the text is what code PRODUCES or READS (a script writes a file, a parser reads one, a command prints a table): a requirement about what code does, proved by running it, never sent back for a script. */
+const PRODUCED_TEXT_WORDS = /\b(?:running|ran|produces?|produced|generates?|generated|writes?|written|outputs?|prints?|printed|reads?|parses?|parsed|emits?|emitted|compiles?|compiled|migrations?)\b/iu;
+
+/**
+ * The files a requirement names when it is about the text of a file that is not code: a document or a config file "ends with the line ...", "contains ...", "does not contain ...", a line "appended to the end of README.md". The
+ * built-in file check (`file-ends-with`, `file-contains`, `file-not-contains`) is the proof of such a requirement, so the plan check sends back a plan that proves one with a script (owner, 2026-12-08). Empty for a requirement about
+ * behaviour (a user, a return value, a "when"), for one that names no file, and for one that names only code files (what code does is proved by running it; a comment or a constant has `textRequirementFiles`).
+ */
+export function fileTextRequirementFiles(text: string): string[] {
+  const outsideQuotes = text.replace(/(['"`])[^'"`]*\1/gu, " ");
+  if (!FILE_TEXT_CLAIM.test(outsideQuotes) || BEHAVIOUR_WORDS.test(outsideQuotes) || PRODUCED_TEXT_WORDS.test(outsideQuotes)) return [];
+  return [...new Set([...text.matchAll(NAMED_FILE)].map((match) => match[1]!.replace(/^\.\//u, "")).filter((file) => !/^\d/u.test(file) && !isCodeFile(file)))];
+}
+
 /** Whether two paths name the same file (one may be written with more leading folders than the other). */
 export const samePathEnd = (left: string, right: string): boolean => { const a = left.replace(/^\.\//u, ""); const b = right.replace(/^\.\//u, ""); return a !== "" && b !== "" && (a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`)); };
 

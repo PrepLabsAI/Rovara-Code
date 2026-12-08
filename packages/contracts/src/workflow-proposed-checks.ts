@@ -3,11 +3,11 @@ import { WORKFLOW_PROPOSED_CHECKS_MAX, WorkflowCheckProposalSchema, type Workflo
 import { type WorkflowCheckProposal } from "./task-workflow-node.js";
 import {
   WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS, WorkflowBuiltinCheckInputSchema, WorkflowCheckExpectOnBaseSchema, WorkflowProposedCheckInputSchema as ProposedCheckInputSchema, builtinFileCheckCommand,
-  hasControlCharacter, type WorkflowCheckExpectOnBase,
+  hasControlCharacter, type WorkflowBuiltinCheckKind, type WorkflowCheckExpectOnBase,
 } from "./workflow-check-input.js";
 
 export {
-  WORKFLOW_BUILTIN_CHECK_KINDS, WORKFLOW_BUILTIN_CHECK_TEXT_MAX, WORKFLOW_FEEDBACK_CHECK_COMMAND_MAX, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS, WorkflowBuiltinCheckInputSchema, WorkflowCheckExpectOnBaseSchema,
+  WORKFLOW_BUILTIN_CHECK_KINDS, WORKFLOW_BUILTIN_CHECK_TEXT_MAX, WORKFLOW_BUILTIN_CHECK_VERBS, WORKFLOW_FEEDBACK_CHECK_COMMAND_MAX, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS, WorkflowBuiltinCheckInputSchema, WorkflowCheckExpectOnBaseSchema,
   WorkflowProposedCheckInputSchema, builtinFileCheckCommand, builtinFileCheckOf, feedbackReplacementCheckProblem, hasControlCharacter, proposedCheckExecutableAllowed, proposedCheckProblem,
   type WorkflowBuiltinCheckInput, type WorkflowBuiltinCheckKind, type WorkflowCheckExpectOnBase, type WorkflowProposedCheckInput,
 } from "./workflow-check-input.js";
@@ -207,7 +207,7 @@ export function extractProposedChecks(json: unknown, input: ProposedChecksInput 
   const parsed = (withProves ? ProposedChecksWithProvesBlockSchema : ProposedChecksBlockSchema).safeParse(json);
   if (!parsed.success) return unreadable;
   const checks: Array<{ label: string; cwd: string; timeoutSeconds?: number | undefined; proves?: string[]; expectOnBase?: WorkflowCheckExpectOnBase | undefined } & (
-    { executable: string; args: string[] } | { kind: "file-contains" | "file-not-contains"; path: string; text: string }
+    { executable: string; args: string[] } | { kind: WorkflowBuiltinCheckKind; path: string; text: string }
   )> = parsed.data.checks;
   const insideRepository = (cwd: string) => input.repositoryPaths.some((path) => cwd === path || cwd.startsWith(`${path}/`));
   if (checks.some((check) => !insideRepository(check.cwd))) return unreadable;

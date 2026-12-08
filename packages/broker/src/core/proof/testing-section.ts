@@ -52,7 +52,7 @@ export function whatOf(command: { executable: string; args: readonly string[] })
   if (builtin === undefined) return undefined;
   const text = atWordBoundary(plainText(builtin.text, 10_000).replaceAll('"', "'"), WHAT_TEXT_MAX);
   const path = plainText(builtin.path, 80);
-  return plainText(builtin.kind === "file-contains" ? `Looks for the text "${text}" in ${path}` : `Checks that the text "${text}" is not in ${path}`, TESTING_WHAT_MAX);
+  return plainText(builtin.kind === "file-contains" ? `Looks for the text "${text}" in ${path}` : builtin.kind === "file-ends-with" ? `Checks that the last line of ${path} is "${text}"` : `Checks that the text "${text}" is not in ${path}`, TESTING_WHAT_MAX);
 }
 
 /** A row's `command` and `what` fields, from the check's command. */
