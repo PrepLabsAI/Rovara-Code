@@ -14,8 +14,8 @@ export const MAX_UNCONFIRMED_LINES = 3;
 /** The room a model's own line gets before the files Code adds, and the room those files get. */
 const OWN_LINE_CHARS = 100;
 const FILES_CHARS = 28;
-/** Under the answer record's 200 for one line. */
-const TOTAL_CHARS = 180;
+/** A line, files included, never runs past the limit above (the answer record's own limit is 200). */
+const TOTAL_CHARS = UNCONFIRMED_LINE_CHARS;
 const FILES_SHOWN = 3;
 const PART_SHOWN = 40;
 
@@ -42,7 +42,9 @@ export interface PartsView {
   unanswered: string[];
 }
 
-export function partsOf(final: FinalAnswer | undefined, checked: Pick<AnswerCheck, "keptParts" | "droppedSentenceParts"> | undefined): PartsView {
+export function partsOf(final: FinalAnswer | undefined, checked: Pick<AnswerCheck, "kept" | "keptParts" | "droppedSentenceParts"> | undefined): PartsView {
+  // A kept sentence that names no part cannot be tied to one: which parts are answered is then unknown, so no part is called missing and the answer is read as it was without parts.
+  if (checked !== undefined && checked.kept.length > checked.keptParts.length) return { parts: [], unanswered: [] };
   const names: string[] = [];
   const add = (name: string | undefined): void => {
     if (name === undefined || names.length >= MAX_PARTS || names.some((own) => samePart(keyOf(own), keyOf(name)))) return;
@@ -71,7 +73,7 @@ function filesNote(opened: readonly string[]): string {
  * What the answer says it could not confirm, as inert short lines. For each part with no kept sentence there is exactly one line that names it: the model's own line for it when it wrote one, or a line Code writes. The model's other
  * lines follow. With no parts known the old rule applies: the model's lines first, then (partly answers only) the words of the sentences the check removed, as something that was NOT confirmed and never as a claim.
  */
-export function unconfirmedWords(input: { final: FinalAnswer | undefined; checked: Pick<AnswerCheck, "keptParts" | "droppedSentences" | "droppedSentenceParts"> | undefined; outcome: string; opened: readonly string[] }): string[] {
+export function unconfirmedWords(input: { final: FinalAnswer | undefined; checked: Pick<AnswerCheck, "kept" | "keptParts" | "droppedSentences" | "droppedSentenceParts"> | undefined; outcome: string; opened: readonly string[] }): string[] {
   const { final, checked, outcome, opened } = input;
   const own = (final?.not_confirmed ?? []).map((item) => shortLine(item, UNCONFIRMED_LINE_CHARS)).filter((item) => item !== "");
   const { parts, unanswered } = partsOf(final, checked);

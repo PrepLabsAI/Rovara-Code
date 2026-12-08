@@ -1594,4 +1594,30 @@ describe("BETA-ANSWERS-1208: every part of a question is answered or named, with
     for (const line of result.unconfirmed) { expect(Array.from(line).length).toBeLessThanOrEqual(200); expect(line).not.toMatch(HIDDEN); }
     expect(result.outcome).toBe("not_found");
   });
+
+  it("the model names parts but labels no sentence: nothing is called missing that a kept sentence may have answered", async () => {
+    const result = await ask(ready(), [answer([{ text: TEST.text, cites: TEST.cites }, { text: DATABASE.text, cites: DATABASE.cites }], { parts: PARTS })]);
+    expect(result).toMatchObject({ outcome: "answered", unconfirmed: [] });
+    expect(result.honesty).toBeUndefined();
+  });
+
+  it("some kept sentences are labelled and some are not: the same safe reading, no part is called missing", async () => {
+    const result = await ask(ready(), [answer([TEST, { text: DATABASE.text, cites: DATABASE.cites }], { parts: PARTS })]);
+    expect(result).toMatchObject({ outcome: "answered", unconfirmed: [] });
+  });
+
+  it("a line that names a part and the files checked is at most 150 characters, files included", async () => {
+    const opens = ["pyproject.toml", "README.md", "config.py"];
+    const result = await ask(ready(), [answer([TEST], { parts: PARTS, not_confirmed: ["Database: I found nothing at all that could possibly be a database setting in any file that I read for this project, sorry"] })], opens);
+    expect(result.unconfirmed).toHaveLength(1);
+    expect(Array.from(result.unconfirmed[0]!).length).toBeLessThanOrEqual(150);
+    expect(result.unconfirmed[0]).toMatch(/\(checked: pyproject\.toml, README\.md, config\.py\)$/u);
+  });
+
+  it("a file that was not there, or is secret-shaped, is never listed as checked", async () => {
+    const result = await ask(ready(), [answer([], { parts: PARTS })], ["nothere.py", ".env", "config.py"]);
+    expect(result.unconfirmed).toEqual(["Test command (checked: config.py)", "Database (checked: config.py)"]);
+    expect(JSON.stringify(result)).not.toContain("nothere");
+    expect(JSON.stringify(result)).not.toContain(".env");
+  });
 });
