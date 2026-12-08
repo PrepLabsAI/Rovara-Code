@@ -130,9 +130,10 @@ describe("the shared gateway install stop in Code", () => {
     const w = world();
     w.roles.add(`${A}/alpha/ada`);
     let calls = 0;
+    // The call bound uses the dearest of the input, cache-write and cache-read rates on every byte; all three are small here so the 15-cent ceiling is never what ends turn 1, however long the answer rules are.
     const gateway = createHttpAnswersGateway({ gatewayUrl: "https://gateway.example", issuer: "https://issuer.example", model: MODEL,
       signer: taskKeySigner({ sign: async () => Buffer.from("test-signature"), publicJwk: async () => ({ kty: "RSA", kid: "test-signing-key", alg: "RS256", use: "sig", n: "test", e: "AQAB" }) }),
-      runPrice: async () => ({ ...runPriceFor(MODEL), companyId: A, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.2 }),
+      runPrice: async () => ({ ...runPriceFor(MODEL), companyId: A, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.2, cacheWriteUsdPerMillion: 0.1, cacheReadUsdPerMillion: 0.1 }),
       fetch: async () => calls++ === stoppedTurn ? refusal() : Response.json({ model: MODEL, content: [{ type: "text", text: tool({ tool: "wiki_search", query: "refund" }) }], usage: { input_tokens: 1, output_tokens: 1 } }),
     });
     const model = createGatewayAnswerModel(gateway, A);
@@ -148,7 +149,7 @@ describe("the shared gateway install stop in Code", () => {
     let paused = true;
     const gateway = createHttpAnswersGateway({ gatewayUrl: "https://gateway.example", issuer: "https://issuer.example", model: MODEL,
       signer: taskKeySigner({ sign: async () => Buffer.from("test-signature"), publicJwk: async () => ({ kty: "RSA", kid: "test-signing-key", alg: "RS256", use: "sig", n: "test", e: "AQAB" }) }),
-      runPrice: async () => ({ ...runPriceFor(MODEL), companyId: A, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.2 }),
+      runPrice: async () => ({ ...runPriceFor(MODEL), companyId: A, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.2, cacheWriteUsdPerMillion: 0.1, cacheReadUsdPerMillion: 0.1 }),
       fetch: async () => paused ? refusal() : Response.json({ model: MODEL, content: [{ type: "text", text: finalAnswer([goodSentence]) }], usage: { input_tokens: 1, output_tokens: 1 } }),
     });
     const service = w.service({ model: createGatewayAnswerModel(gateway, A), over: { perPersonPerHour: 1 } });

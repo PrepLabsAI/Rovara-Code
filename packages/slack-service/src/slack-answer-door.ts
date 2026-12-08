@@ -75,7 +75,9 @@ export function answerSlackText(answer: AnswerResponse): string {
   if (answer.text !== "") lines.push(slackPlain(answer.text));
   if (answer.honesty !== undefined && answer.honesty !== "") lines.push(answer.text === "" ? slackPlain(answer.honesty) : `_${slackPlain(answer.honesty)}_`);
   // BETA-ANSWERS-1208: what the model could not confirm (for "not found": what it checked and did not find) is said, as plain words, never as a claim.
-  if (answer.unconfirmed.length > 0) lines.push(`_Could not confirm: ${answer.unconfirmed.map(slackPlain).join(" · ")}_`);
+  // One short line says it alone; several are a short list, one line each, so they never run on into one long italic paragraph.
+  if (answer.unconfirmed.length === 1) lines.push(`_Could not confirm: ${slackPlain(answer.unconfirmed[0]!)}_`);
+  else if (answer.unconfirmed.length > 1) lines.push(`_Could not confirm:_\n${answer.unconfirmed.map((item) => `• ${slackPlain(item)}`).join("\n")}`);
   if (answer.sources.length > 0) lines.push(`Sources: ${answer.sources.map((source) => `[${String(source.n)}] \`${slackPlain(place(source))}\``).join(" · ")}`);
   const page = answer.wikiPages[0];
   if (page !== undefined) lines.push(`Wiki: ${slackPlain(page.title)}`);

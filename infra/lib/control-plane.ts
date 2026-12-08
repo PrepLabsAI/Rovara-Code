@@ -785,6 +785,8 @@ export class ControlPlaneStack extends Stack {
         SLACK_THREAD_TURNS_PER_MINUTE: threadTurnsPerMinute.valueAsString,
       },
       Duration.seconds(10),
+      [],
+      SLACK_INGRESS_MEMORY_MB,
     );
     // #1650: no State-table read of the old no-company channel bindings (SLACK_BINDING#<team>): a channel's binding is its company's own (SlackCompanyBindings below).
     slackThreads.grantReadWriteData(slackIngress);
@@ -1462,6 +1464,13 @@ export function brokerRoleName(naming: AgentXNaming): string {
 export function brokerFunctionName(naming: AgentXNaming): string {
   return `${naming.resourcePrefix}-broker`;
 }
+
+/**
+ * COLDSTART-1208: the Slack ingress Lambda's memory, which is also its CPU. Slack wants an acknowledgement within 3 s and a cold start measured in beta (Init Duration, 83 cold starts over two days) a median of 2.26 s at 512 MB
+ * (0.29 vCPU) before the first request is even read, then 0.94 s more for that request. Init is single-threaded module loading (the contracts' zod schemas are about half of it), so it runs in proportion to the CPU share: 1769 MB is
+ * one full vCPU, the most a single thread can use. It is not provisioned concurrency: nothing runs between requests, and the same work in a third of the time bills about the same.
+ */
+export const SLACK_INGRESS_MEMORY_MB = 1769;
 
 /** How a second bundle beside a handler is built (`builtFiles`): the same options as the handler's own bundle (scripts/lambda-load-check.ts `LAMBDA_BUNDLE_OPTIONS`, which the test-deploy zip and the load check use; a contract test keeps the two equal). */
 export const BUILT_FILE_ESBUILD_FLAGS = ["--bundle", "--platform=node", "--target=node22", "--minify"] as const;

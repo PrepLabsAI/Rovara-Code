@@ -18,7 +18,7 @@ import {
   type AnswerAction, type AnswerCitation, type AnswerHistoryResponse, type AnswerOutcome, type AnswerResponse, type DocumentStore, type OrgId, type WikiAnswerRecord, type WikiStore,
 } from "@agentx/contracts";
 import { checkCitations, type CitationRef } from "../citations/citation-check.js";
-import { frameUntrusted, plainLine, storedWords } from "./frame.js";
+import { frameUntrusted, neutralizeSourceMarkers, plainLine, storedWords } from "./frame.js";
 import { ANSWER_SYSTEM_RULES, badReplyHint, parseTurn, type FinalAnswer, type ParsedTurn } from "./protocol.js";
 import { AnswerModelRefused, type AnswerAccess, type AnswerCodeSource, type AnswerModel, type AnswerModelSession } from "./ports.js";
 import { codeWasUnreadable, repositoryOverviewWithin } from "./overview.js";
@@ -125,12 +125,31 @@ function honestyWords(outcome: AnswerOutcome, flagged: number, ranOut: boolean, 
   return lines.length === 0 ? undefined : lines.join(" ");
 }
 
+/** The longest a "could not confirm" line is (characters): it names a part and what is missing, so it fits one line of a Slack message. */
+export const UNCONFIRMED_LINE_CHARS = 90;
+const MAX_UNCONFIRMED_LINES = 3;
+
+/** One line cut at a word, never in the middle of one, with an ellipsis when something was left off. */
+function shortLine(text: string, max: number): string {
+  const line = plainLine(text, 1_000);
+  const points = Array.from(line);
+  if (points.length <= max) return line;
+  const cut = points.slice(0, max - 1).join("");
+  const at = cut.lastIndexOf(" ");
+  return `${(at > max / 2 ? cut.slice(0, at) : cut).replace(/[\s,;:.-]+$/u, "")}…`;
+}
+
 /**
- * What the model said it could not confirm, as inert lines. A "not found" answer keeps them too (BETA-ANSWERS-1208): when the code was read and the thing is simply not there (no test command is defined), that line is
- * the only place the answer can say what was checked, instead of a bare "I don't know".
+ * What the answer says it could not confirm, as inert short lines (BETA-ANSWERS-1208). The model's own lines come first; they are cut to one short line each, so a line names the part and does not run on. A "not found" answer keeps
+ * them too: when the code was read and the thing is simply not there (no test command is defined), that line is the only place the answer can say what was checked, instead of a bare "I don't know".
+ * A sentence the check removed (its place was not found) is a part of the question the model tried to answer and Code could not confirm: when the model did not name every such part itself, the removed sentences' own words
+ * are shown here, as what could NOT be confirmed, so the person is told which part is missing instead of being left to notice it. Only a "partly" answer does this; a "not found" one keeps just the model's lines.
  */
-function unconfirmedWords(final: FinalAnswer | undefined): string[] {
-  return final === undefined ? [] : final.not_confirmed.map((item) => plainLine(item, 160)).filter((item) => item !== "").slice(0, 3);
+function unconfirmedWords(final: FinalAnswer | undefined, checked: { droppedSentences: readonly string[] } | undefined, outcome: AnswerOutcome): string[] {
+  const own = final === undefined ? [] : final.not_confirmed.map((item) => shortLine(item, UNCONFIRMED_LINE_CHARS)).filter((item) => item !== "");
+  const removed = outcome !== "partly" || checked === undefined ? [] : checked.droppedSentences.map((sentence) => shortLine(neutralizeSourceMarkers(sentence), UNCONFIRMED_LINE_CHARS)).filter((item) => item !== "");
+  const lines = own.length >= removed.length ? own : [...own, ...removed.filter((line) => !own.includes(line))];
+  return lines.slice(0, MAX_UNCONFIRMED_LINES);
 }
 
 interface Exchange { call: string; result: string }
@@ -411,7 +430,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
 
       const { sources, usedSources, text } = checkedWords(outcome, checked);
       const flagged = final !== undefined ? await flagOutdated({ project, answerId, final, droppedPlaces: checked?.droppedPlaces ?? [], seen: toolbox.claimsSeen, heads, code }) : 0;
-      const unconfirmed = unconfirmedWords(final);
+      const unconfirmed = unconfirmedWords(final, checked, outcome);
       // The model finished, wrote nothing it could cite, and said what it checked: the answer says the code was looked at (never the bare "I don't know").
       const honesty = honestyWords(outcome, flagged, ranOut && final === undefined, codeWasUnreadable({ heads, overview, lookupsAnswered: toolbox.codeAnswered }), unusable, unconfirmed.length > 0);
       const wikiPages = [...toolbox.pagesRead.entries()].slice(0, 20).map(([pageId, title]) => ({ pageId, title: plainLine(title, 120) || pageId }));
