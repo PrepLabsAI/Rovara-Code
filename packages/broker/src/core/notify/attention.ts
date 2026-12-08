@@ -16,10 +16,10 @@
 import { createHash } from "node:crypto";
 import { applicationNoticeText } from "../e2e/application-notices.js";
 import {
-  NOTICE_WORDS, OrgIdSchema, DOCUMENT_STORE_LIMITS, EmailError, INDEX_EXPIRY_ATTRIBUTE, NOTIFY_BATCH_MINUTES, NOTIFY_ITEMS_MAX, UPKEEP_NOTICE_WORDS, agentSessionKey, change, defaultNotifyChannel, effectiveNotify, hideEmailAddresses, isPlainEmailAddress, isRealtimeNotice,
+  NOTICE_WORDS, OrgIdSchema, DOCUMENT_STORE_LIMITS, companyScoped, EmailError, INDEX_EXPIRY_ATTRIBUTE, NOTIFY_BATCH_MINUTES, NOTIFY_ITEMS_MAX, UPKEEP_NOTICE_WORDS, agentSessionKey, change, defaultNotifyChannel, effectiveNotify, hideEmailAddresses, isPlainEmailAddress, isRealtimeNotice,
   sessionTaskStatus, taskStatusText, upkeepMonthOf, upkeepSubjectId, upkeepSubjectOf, when,
   type AgentSessionRecord, type ChannelAdapter, type ChannelEvent, type ConversationRef, type DocumentStore, type EmailSender, type OrgId, type RealtimeEntry, type RealtimePublisher, type RegistryView,
-  type SessionSummary, type StoredDocument, type UpkeepPauseReason,
+  type SessionSummary, type SortKeyRange, type StoredDocument, type UpkeepPauseReason,
 } from "@agentx/contracts";
 import type { SessionChange } from "../sessions/summary.js";
 import { SessionStore } from "../sessions/store.js";
@@ -472,7 +472,8 @@ function emailSenderOf(registry: Pick<RegistryView, "get" | "names">): EmailSend
   return names.length === 1 ? registry.get("email", names[0]!) : undefined;
 }
 
-export interface AttentionBudget { deadlineMs?: number | undefined; companyId?: OrgId; maxItems?: number; scan?: { cursor: string | undefined } }
+/** `resume`: with a company, the place in the company's queue is kept in the store (`scanKey`), so each pass goes on where the last one stopped, on whichever function instance runs it. */
+export interface AttentionBudget { deadlineMs?: number | undefined; companyId?: OrgId; maxItems?: number; resume?: boolean }
 export interface AttentionOutcome { complete?: boolean; people: number; sent: number; emails: number; dropped: number; failed: number; gaveUp: number; unreachable: number; held: number }
 
 async function withApplicationNoticeSummaries(deps: AttentionDeliveryDependencies, owed: ReadonlyArray<{ row: PendingRow }>, allowedSessions: ReadonlyMap<string, AgentSessionRecord>, text: string, maxLength: number): Promise<string> {
@@ -545,30 +546,89 @@ interface PersonDeliveryContext {
 const errorName = (error: unknown): string => (error instanceof Error ? error.name : "unknown");
 const emailErrorCode = (error: unknown): string => (error instanceof EmailError ? error.code : errorName(error));
 
-async function queryPendingPage(store: Pick<DocumentStore, "query">, companyId: OrgId | undefined, limit: number, cursor: string | undefined) {
+/**
+ * Where the last pass of a company's delivery stopped reading the queue: the key of the last row it read (`after`). The queue is read in key order, at most `maxItems` rows a pass, and a company can have
+ * more rows than that which are NOT due (a person inside the batching window, in quiet hours, waiting for a retry), so the rows behind them were never reached when every pass began at the top (a
+ * deployed pass is usually a cold or different function instance, so a cursor kept in memory was nearly always lost). Kept in the store, each pass starts after the row the last stopped at, wraps round, and so
+ * every row is read within ceil(rows / maxItems) passes however the others stand. The row is the company's own (its partition is company-scoped); a lost or failed write only means one pass reads rows again.
+ */
+export const notifyScanKey = (companyId: OrgId) => ({ pk: companyScoped(companyId, "NOTIFY_SCAN"), sk: "QUEUE" });
+const SCAN_KEEP_SECONDS = 3 * 86_400;
+/** Above every character of a key's text: the top of a company's prefix. */
+const KEY_TEXT_END = "\uffff";
+
+async function readScanAfter(store: Pick<DocumentStore, "get">, companyId: OrgId): Promise<string | undefined> {
+  const row = await store.get(notifyScanKey(companyId)).catch(() => undefined);
+  const after = row?.["after"];
+  return row?.["entityType"] === "NOTIFY_SCAN" && row["orgId"] === companyId && typeof after === "string" && after.startsWith(`${companyId}#`) ? after : undefined;
+}
+
+async function queryPendingPage(store: Pick<DocumentStore, "query">, range: PendingRange, limit: number, cursor: string | undefined) {
   return store.query({
     pk: PENDING_PK,
-    ...(companyId === undefined ? {} : { sk: { op: "beginsWith" as const, prefix: `${companyId}#` } }),
+    ...range,
     limit,
     ...(cursor === undefined ? {} : { cursor }),
   });
 }
 
+/** The part of the queue's query that picks a range of its sort keys (none: all of the partition). */
+type PendingRange = { sk?: SortKeyRange };
+interface ScanState { read: number; /** The key of the last row looked at (valid or not). */ last: string | undefined }
+
 function collectPendingPage(
   items: readonly StoredDocument[],
   byPerson: Map<string, PendingRow[]>,
-  state: { read: number },
-  limits: { maxItems: number; nowSeconds: number; companyId: OrgId | undefined },
+  state: ScanState,
+  limits: { maxItems: number; nowSeconds: number; companyId: OrgId | undefined; skip: string | undefined },
   late: () => boolean,
 ): boolean {
   for (const item of items) {
+    // The row the range starts at is the one the last pass ended with: already read.
+    if (limits.skip !== undefined && item.sk === limits.skip) continue;
     if (state.read >= limits.maxItems || late()) return false;
     state.read += 1;
+    if (typeof item.sk === "string") state.last = item.sk;
     const row = pendingRowOf(item, limits.nowSeconds);
     if (row === undefined || (limits.companyId !== undefined && row.orgId !== limits.companyId)) continue;
     const key = `${row.orgId}#${row.developerId}`;
     byPerson.set(key, [...(byPerson.get(key) ?? []), row]);
   }
+  return true;
+}
+
+/** The ranges of the queue one pass reads, in order: without a place to resume from, the whole queue (the company's part of it); with one, the rest after it, then (wrapping round) the part up to it. */
+function scanRanges(companyId: OrgId | undefined, after: string | undefined): PendingRange[] {
+  if (companyId === undefined) return [{}];
+  const prefix = `${companyId}#`;
+  if (after === undefined) return [{ sk: { op: "beginsWith", prefix } }];
+  return [{ sk: { op: "between", low: after, high: `${prefix}${KEY_TEXT_END}` } }, { sk: { op: "between", low: prefix, high: after } }];
+}
+
+/** Keeps the place the pass stopped at, for the next one. A pass that read the whole queue starts the next one at the top again (the place is removed). */
+async function keepScanPlace(deps: AttentionDeliveryDependencies, companyId: OrgId, after: string | undefined, last: string | undefined, finished: boolean): Promise<void> {
+  if (finished) {
+    if (after !== undefined) await deps.store.delete({ key: notifyScanKey(companyId) }).catch(() => undefined);
+    return;
+  }
+  if (last === undefined || last === after) return;
+  const nowMs = deps.now();
+  await deps.store.put({ item: { ...notifyScanKey(companyId), entityType: "NOTIFY_SCAN", orgId: companyId, after: last, updatedAt: new Date(nowMs).toISOString(), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + SCAN_KEEP_SECONDS } }).catch(() => undefined);
+}
+
+/** One range of the queue, page by page. False when the pass had to stop inside it (its allowance or its time). */
+async function readRange(
+  store: Pick<DocumentStore, "query">,
+  range: PendingRange,
+  read: { byPerson: Map<string, PendingRow[]>; state: ScanState; limits: Parameters<typeof collectPendingPage>[3]; late: () => boolean },
+): Promise<boolean> {
+  let cursor: string | undefined;
+  do {
+    if (read.late() || read.state.read >= read.limits.maxItems) return false;
+    const page = await queryPendingPage(store, range, Math.min(PENDING_PAGE, read.limits.maxItems - read.state.read), cursor);
+    if (!collectPendingPage(page.items, read.byPerson, read.state, read.limits, read.late)) return false;
+    cursor = page.cursor;
+  } while (cursor !== undefined);
   return true;
 }
 
@@ -581,18 +641,17 @@ async function scanPendingQueue(
 ): Promise<{ byPerson: Map<string, PendingRow[]>; scanComplete: boolean | undefined }> {
   const maxItems = Math.min(ATTENTION_READ_MAX, budget.maxItems ?? ATTENTION_READ_MAX);
   const byPerson = new Map<string, PendingRow[]>();
-  const state = { read: 0 };
+  const state: ScanState = { read: 0, last: undefined };
+  const after = budget.resume === true && budget.companyId !== undefined && !late() ? await readScanAfter(deps.store, budget.companyId) : undefined;
   const limits = { maxItems, nowSeconds: Math.floor(nowMs / 1000), companyId: budget.companyId };
-  let cursor: string | undefined = budget.scan?.cursor;
-  do {
-    if (late() || state.read >= maxItems) break;
-    const page = await queryPendingPage(deps.store, budget.companyId, Math.min(PENDING_PAGE, maxItems - state.read), cursor);
-    if (!collectPendingPage(page.items, byPerson, state, limits, late)) break;
-    cursor = page.cursor;
-    if (budget.scan !== undefined) budget.scan.cursor = cursor;
-  } while (cursor !== undefined && state.read < maxItems && !late());
-  const scanComplete = budget.companyId === undefined ? undefined : cursor === undefined && state.read < maxItems && !late();
-  if (cursor !== undefined) log({ event: "attention.queue_truncated", read: state.read });
+  let finished = true;
+  // The row the resumed range starts at is the one the last pass ended with (already read); the wrapped range ends at it, so it is read there.
+  for (const [index, range] of scanRanges(budget.companyId, after).entries()) {
+    if (!await readRange(deps.store, range, { byPerson, state, limits: { ...limits, skip: index === 0 ? after : undefined }, late })) { finished = false; break; }
+  }
+  if (budget.resume === true && budget.companyId !== undefined) await keepScanPlace(deps, budget.companyId, after, state.last, finished && state.read < maxItems && !late());
+  if (!finished) log({ event: "attention.queue_truncated", read: state.read });
+  const scanComplete = budget.companyId === undefined ? undefined : finished && state.read < maxItems && !late();
   return { byPerson, scanComplete };
 }
 
@@ -1056,7 +1115,7 @@ async function deliverForPerson(
 }
 
 /**
- * The sweep's delivery. The queue is read in pages (at most `ATTENTION_READ_MAX` rows; rows past their expiry are left out). People still inside their batching window are set aside BEFORE the
+ * The sweep's delivery. The queue is read in pages (at most `ATTENTION_READ_MAX` rows; rows past their expiry are left out; with `resume`, from where the last pass of the company stopped, kept in the store: `notifyScanKey`). People still inside their batching window are set aside BEFORE the
  * `PEOPLE_PER_SWEEP_MAX` people of this sweep are chosen, and those are taken oldest-waiting first, so nobody's rows are starved by others'. Rows a person's quiet hours or digest hold (`holdOf`) stay
  * queued unless urgent; a person with nothing to send now takes no place. For each person, one event per target lists what is still current and still theirs to read. The targets are their chats
  * and/or email as they chose (`effectiveNotify`: email only when the email point can send and they have an address, else the chats). Each target is sent on its own: a failing one never holds back

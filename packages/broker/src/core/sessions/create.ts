@@ -84,6 +84,7 @@ export function createTaskSessionItems(input: TaskSessionInput): TransactItem[] 
     putNew(mySessionsKey(orgId, record.owner.developerId, input.now, sessionId), "MY_SESSION", { orgId, sessionId, developerId: record.owner.developerId, createdAt: input.now }),
     putNew(projectSessionsKey(orgId, input.project, input.now, sessionId), "PROJECT_SESSION", { orgId, sessionId, project: input.project, createdAt: input.now }),
     putNew(liveSessionKey(orgId, sessionId), "LIVE_SESSION", { orgId, sessionId, kind: "task", project: input.project, ownerId: record.owner.developerId, status: "starting", createdAt: input.now, updatedAt: input.now }),
-    putNew(openAgentSessionKey(orgId, sessionId), "OPEN_AGENT_SESSION", { orgId, sessionId }),
+    // The task is named on the list row so the sweep can read its stamp without reading the session; the row has no stamp yet, so the first pass refreshes the new session at once.
+    putNew(openAgentSessionKey(orgId, sessionId), "OPEN_AGENT_SESSION", { orgId, sessionId, taskId: input.taskId }),
   ];
 }

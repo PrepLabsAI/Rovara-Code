@@ -4625,7 +4625,7 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
         "GroupName": {
           "Ref": "CoreEngineJobsScheduleGroupABAD63AF",
         },
-        "ScheduleExpression": "rate(5 minutes)",
+        "ScheduleExpression": "rate(1 minute)",
         "State": "ENABLED",
         "Target": {
           "Arn": {

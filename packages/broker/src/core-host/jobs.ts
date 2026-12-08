@@ -3,8 +3,8 @@
 //
 // One table names every job: how it is triggered, and what it calls. It runs for every company the root serves. A new job is one row.
 //
-// Per-company isolation: each company runs in its own try/catch, so one company's failure never skips the others, and the order rotates by run so a time budget never defers the same tail
-// companies every time.
+// Per-company isolation: each company runs in its own try/catch, so one company's failure never skips the others, and the order rotates by the run's own time (`rotationAt`: no counter in memory, because a
+// deployed run is usually a cold or different function instance) so a time budget never defers the same tail companies every time.
 import { CORE_JOB_EVENT_SOURCE, EVENT_STREAM_RELAY_LIMIT, UPKEEP_NIGHT_JOB } from "@agentx/contracts";
 import type { CoreRuntime, CoreServiceName } from "./core-runtime.js";
 
@@ -36,7 +36,8 @@ export const CORE_JOBS: readonly CoreJob[] = [
   { name: "machine-queue", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: async (runtime) => ({ ...(await runtime.flow.machineQueueOnce()) }) },
   // Merge tracking's sweep. Its own exit margin (10 s of the 30 s function) gives the sweep a 20 s pass: reads, then its settle writes.
   { name: "merge-tracking", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("merge-tracking") },
-  { name: "session-sweep", trigger: { kind: "schedule", rate: "rate(5 minutes)" }, run: service("session-sweep") },
+  // Every minute: a pass over sessions whose task did not change is a list read and a batch read of the task records (`core/sessions/sweep.ts`), so the minute is what a changed session waits for (its requirements, design or plan card in the thread).
+  { name: "session-sweep", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: service("session-sweep") },
   { name: "notify-deliver", trigger: { kind: "schedule", rate: "rate(5 minutes)" }, run: service("notify-deliver") },
   // A hold whose caller died is closed by the admission adapter's own sweep, on a schedule.
   { name: "admission-hold-sweep", trigger: { kind: "schedule", rate: "rate(15 minutes)" }, run: service("admission-hold-sweep") },
@@ -65,6 +66,26 @@ export function isCoreJobEvent(event: unknown): event is { source: typeof CORE_S
   return event !== null && typeof event === "object" && (event as { source?: unknown }).source === CORE_SCHEDULE_SOURCE && typeof (event as { job?: unknown }).job === "string";
 }
 
+const RATE_PERIOD = /^rate\((\d+) (minute|minutes|hour|hours|day|days)\)$/u;
+const UNIT_MS = { minute: 60_000, hour: 3_600_000, day: 86_400_000 } as const;
+/** A stream job has no period: it runs when rows arrive, so its turns are told apart by the second. */
+const STREAM_TURN_MS = 1_000;
+
+/** How far apart one job's runs are (its schedule's rate), so that the run before and the run after fall in neighbouring turns. A rate this table cannot read counts as one minute (the schedules' minimum). */
+export function jobPeriodMs(trigger: JobTrigger): number {
+  if (trigger.kind === "stream") return STREAM_TURN_MS;
+  const found = RATE_PERIOD.exec(trigger.rate);
+  const count = found === null ? 0 : Number(found[1]);
+  return found === null || count < 1 ? UNIT_MS.minute : count * UNIT_MS[found[2]!.replace(/s$/u, "") as keyof typeof UNIT_MS];
+}
+
+/**
+ * Which turn a run is, from its clock alone: the number of whole job periods since the epoch. Consecutive runs of a job get consecutive numbers on any instance, warm or cold, so `runPerCompany` (which
+ * starts at that number modulo the companies) hands every company the first place in turn, and a budget that runs out defers a different tail each time. An in-memory counter did not: a cold instance
+ * always began with 0, and a deployed schedule is usually served by a cold or a different instance.
+ */
+export const rotationAt = (trigger: JobTrigger, nowMs: number): number => Math.floor(nowMs / jobPeriodMs(trigger));
+
 export interface CompanyRunReport {
   companyId: string;
   outcome: "ran" | "failed" | "deferred";
@@ -74,14 +95,16 @@ export interface CompanyRunReport {
 }
 
 /**
- * Runs `work` for each company, isolated: a throw is recorded for that company only. The start rotates by `rotation` (the caller passes a counter), and a company not reached before the budget
- * runs out is `deferred`, not failed. Each company's work is told the time that is LEFT of the budget, not the whole of it.
+ * Runs `work` for each company, isolated: a throw is recorded for that company only. The companies are put in one fixed order (sorted: two instances given the same list agree), the start rotates by
+ * `rotation` (the caller passes `rotationAt`'s turn number, never a counter it keeps), and a company not reached before the budget runs out is `deferred`, not failed. Each company's work is told the
+ * time that is LEFT of the budget, not the whole of it.
  */
 export async function runPerCompany(companies: readonly string[], work: (companyId: string, leftMs: number) => Promise<Record<string, unknown>>, options: { rotation: number; budgetMs: number; nowMs: () => number }): Promise<CompanyRunReport[]> {
   const count = companies.length;
   if (count === 0) return [];
+  const fixed = [...companies].sort();
   const start = ((options.rotation % count) + count) % count;
-  const ordered = [...companies.slice(start), ...companies.slice(0, start)];
+  const ordered = [...fixed.slice(start), ...fixed.slice(0, start)];
   const deadline = options.nowMs() + options.budgetMs;
   const reports: CompanyRunReport[] = [];
   for (const companyId of ordered) {

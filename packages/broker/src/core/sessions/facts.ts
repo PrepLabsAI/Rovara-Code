@@ -43,11 +43,24 @@ export interface SessionTaskFacts {
   /** When the work ended or last changed, for an ended session's time. */
   endedAt?: string | undefined;
   updatedAt: string;
+  /**
+   * A cheap stamp of the task's own record, read BEFORE the rest of the facts (so a change made while the facts were read moves it past this one and is seen next time). The session sweep keeps it on the session's open-list row and
+   * skips the session while the task's stamp is still the same (`TaskFactsSource.stamps`). Absent: the source keeps no stamp, so nothing is ever skipped.
+   */
+  stamp?: string | undefined;
 }
+
+/** The stamp of a task the source cannot read (it is not there, or it is another company's): equal reads of it are equal, and the task appearing moves it. */
+export const TASK_STAMP_ABSENT = "absent";
 
 export interface TaskFactsSource {
   /** The task's facts, or undefined when the task is not there or belongs to another company. */
   read(companyId: string, taskId: string): Promise<SessionTaskFacts | undefined>;
+  /**
+   * The current stamps of these tasks (at most 100), in the order asked, in ONE read of their own records and none of the rest of the facts. A task that is not there or not this company's reads `TASK_STAMP_ABSENT`. Optional: a source
+   * without it is never skipped by the sweep. A stamp must move whenever the task's own record changes what `read` says; what only other records say (a run's events, the cost) is caught by the sweep's age limit instead.
+   */
+  stamps?(companyId: string, taskIds: readonly string[]): Promise<(string | undefined)[]>;
 }
 
 /** What the session shows as cost: the cost ledger's total for the task, in dollars. */

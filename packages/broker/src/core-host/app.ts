@@ -12,7 +12,7 @@ import { createCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from "./
 import { listCoreInUse } from "./core-task-mark.js";
 import { CoreWiringIncompleteError, coreWiringGaps } from "./core-wiring-guard.js";
 import { CORE_AREAS, type CoreSwitch } from "./flags.js";
-import { CORE_JOBS, isCoreJobEvent, runPerCompany, type CompanyRunReport, type CoreJob } from "./jobs.js";
+import { CORE_JOBS, isCoreJobEvent, rotationAt, runPerCompany, type CompanyRunReport, type CoreJob } from "./jobs.js";
 import { buildCoreRegistry, type CoreAdapterContext, type CoreAdapterModule } from "./registry.js";
 
 export interface CoreHostAppOptions {
@@ -76,7 +76,6 @@ export function createCoreHostApp(options: CoreHostAppOptions): CoreHostApp {
   let context: CoreAdapterContext | undefined;
   let registryPromise: Promise<AdapterRegistry> | undefined;
   const runtimes = new Map<string, Promise<CoreRuntime>>();
-  let rotation = 0;
 
   const contextOnce = (): CoreAdapterContext => (context ??= options.context());
   const modulesOf = (): readonly CoreAdapterModule[] => (typeof options.modules === "function" ? options.modules() : options.modules);
@@ -133,7 +132,7 @@ export function createCoreHostApp(options: CoreHostAppOptions): CoreHostApp {
         const asked = nowMs();
         const runtime = await runtimeFor(companyId);
         return await job.run(runtime, Math.max(0, leftMs - (nowMs() - asked)));
-      }, { rotation: rotation++, budgetMs, nowMs });
+      }, { rotation: rotationAt(job.trigger, nowMs()), budgetMs, nowMs });
       return { job: job.name, companies };
     },
     async relayOutbox(companies) {
@@ -142,7 +141,7 @@ export function createCoreHostApp(options: CoreHostAppOptions): CoreHostApp {
       if (relay === undefined) return [];
       const served = [...new Set(companies)];
       const budgetMs = options.jobBudgetMs ?? 50_000;
-      return await runPerCompany(served, async (companyId) => await relay.run(await runtimeFor(companyId), budgetMs), { rotation: rotation++, budgetMs, nowMs });
+      return await runPerCompany(served, async (companyId) => await relay.run(await runtimeFor(companyId), budgetMs), { rotation: rotationAt(relay.trigger, nowMs()), budgetMs, nowMs });
     },
   };
 }

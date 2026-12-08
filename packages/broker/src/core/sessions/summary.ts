@@ -14,10 +14,12 @@ import {
 import { AgentSessionRecordSchema } from "@agentx/contracts";
 import { blockedOnSpend } from "../task-view/state.js";
 import { defaultTaskDisplay } from "./display.js";
-import type { SessionCostSource, SessionTaskFacts, TaskFactsSource } from "./facts.js";
+import { TASK_STAMP_ABSENT, type SessionCostSource, type SessionTaskFacts, type TaskFactsSource } from "./facts.js";
 import { SessionStore, jsonOf, sessionEventItem } from "./store.js";
 
 type Log = (entry: Record<string, unknown>) => void;
+/** The refresh's log: the caller's, or one JSON line on the console. */
+const logOf = (deps: { log?: Log | undefined }): Log => deps.log ?? ((entry) => console.log(JSON.stringify({ component: "broker", ...entry })));
 
 /** What changed in one committed refresh. */
 export interface SessionChange {
@@ -215,16 +217,21 @@ export function computeTaskState(facts: SessionTaskFacts, costUsd: number, previ
   return { summary: assemble({ status, step: openStep, peek, lastRunFailed, workflowBlocked, needsPeople, pendingApprovals: facts.pendingApprovals ?? 0, display, ...costs }, nowMs) };
 }
 
+/** The summary of a session from its source records, and the stamp of the task's own record the facts were read from (`undefined`: the source keeps none, or the session is not a task's). */
+async function computeWithStamp(deps: SummaryDependencies, session: AgentSessionRecord): Promise<{ state: Computed | undefined; stamp: string | undefined }> {
+  if (session.subject.kind !== "task") return { state: undefined, stamp: undefined };
+  const facts = await deps.facts.read(session.orgId, session.subject.taskId);
+  // A task of another company is not this session's task.
+  if (facts === undefined || facts.companyId !== session.orgId || facts.taskId !== session.subject.taskId) return { state: undefined, stamp: deps.facts.stamps === undefined ? undefined : TASK_STAMP_ABSENT };
+  const costUsd = await deps.cost.costUsd(session.orgId, facts.taskId);
+  return { state: computeTaskState(facts, costUsd, session.summary, (deps.now ?? (() => new Date()))().getTime()), stamp: facts.stamp };
+}
+
 /**
  * The summary of a session from its source records only (each read re-checks the company). A session whose source can't be read keeps the summary it has.
  */
 export async function computeSessionSummary(deps: SummaryDependencies, session: AgentSessionRecord): Promise<Computed | undefined> {
-  if (session.subject.kind !== "task") return undefined;
-  const facts = await deps.facts.read(session.orgId, session.subject.taskId);
-  // A task of another company is not this session's task.
-  if (facts === undefined || facts.companyId !== session.orgId || facts.taskId !== session.subject.taskId) return undefined;
-  const costUsd = await deps.cost.costUsd(session.orgId, facts.taskId);
-  return computeTaskState(facts, costUsd, session.summary, (deps.now ?? (() => new Date()))().getTime());
+  return (await computeWithStamp(deps, session)).state;
 }
 
 // ---- the refresh
@@ -256,37 +263,73 @@ function tileOf(session: AgentSessionRecord, summary: SessionSummary, revision: 
  * `status` or `step` event when either changed (its id comes from the new revision, so it is told once). The first ended summary also sets `endedAt`, takes the session out of the sweep's list and sets
  * its retention. An ended session never reopens, and keeps the status it ended with while its cost catches up.
  */
-export async function refreshSessionSummary(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId): Promise<"unchanged" | "updated"> {
-  const result = await refreshSessionSummaryOnce(deps, orgId, sessionId);
+export async function refreshSessionSummary(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId, options: RefreshOptions = {}): Promise<"unchanged" | "updated"> {
+  const { result, source } = await refreshSessionSummaryOnce(deps, orgId, sessionId);
+  let afterDone = true;
   if (deps.afterRefresh !== undefined) {
-    try { await deps.afterRefresh(orgId, sessionId); } catch (error) { (deps.log ?? ((entry) => console.log(JSON.stringify({ component: "broker", ...entry }))))({ event: "agent_session.after_refresh_failed", sessionId, error: error instanceof Error ? error.name : "unknown" }); }
+    try { await deps.afterRefresh(orgId, sessionId); } catch (error) {
+      afterDone = false;
+      logOf(deps)({ event: "agent_session.after_refresh_failed", sessionId, error: error instanceof Error ? error.name : "unknown" });
+    }
   }
+  // Only the sweep keeps the stamp (its own hooks did the after-refresh work), and only when every step of this refresh finished: a refresh that did not is looked at again at the next pass, never skipped.
+  if (options.recordStamp === true && afterDone && source !== undefined) await recordSourceStamp(deps, orgId, sessionId, source);
   return result;
 }
 
-async function refreshSessionSummaryOnce(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId): Promise<"unchanged" | "updated"> {
+/** What a refresh read the session's task at: the task and the stamp of its record, taken before the facts. */
+interface RefreshSource { taskId: string; stamp: string }
+interface RefreshOutcome { result: "unchanged" | "updated"; source?: RefreshSource }
+const outcome = (result: RefreshOutcome["result"], source: RefreshSource | undefined): RefreshOutcome => (source === undefined ? { result } : { result, source });
+/** What the refresh keeps for the sweep: only a task's session, and only when the fact source gave a stamp. */
+const sourceOf = (session: AgentSessionRecord, stamp: string | undefined): RefreshSource | undefined => (stamp !== undefined && session.subject.kind === "task" ? { taskId: session.subject.taskId, stamp } : undefined);
+export interface RefreshOptions {
+  /** The sweep asks for this: keep the stamp of the task's record (and the time of this full refresh) on the session's open-list row, so the next passes can skip the session while the task is as it was. */
+  recordStamp?: boolean;
+}
+
+/**
+ * Writes the stamp, the task and the time of a full refresh on the session's open-list row (the row the sweep already reads, so a pass learns a session's state at no extra read). Only while the row is there (an ended session has none).
+ * A write that fails is logged and never thrown: the session then has no current stamp and the next pass refreshes it in full, which is the same as before the stamp existed.
+ */
+async function recordSourceStamp(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId, source: RefreshSource): Promise<void> {
+  try {
+    await deps.store.update({
+      key: openAgentSessionKey(orgId, sessionId),
+      ops: [change.set("taskId", source.taskId), change.set("stamp", source.stamp), change.set("fullAt", (deps.now ?? (() => new Date()))().toISOString())],
+      condition: when.and(when.present(), when.eq("orgId", orgId)),
+    });
+  } catch (error) {
+    logOf(deps)({ event: "agent_session.stamp_write_failed", error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
+async function refreshSessionSummaryOnce(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId): Promise<RefreshOutcome> {
   const sessions = new SessionStore(deps.store);
-  const log: Log = deps.log ?? ((entry) => console.log(JSON.stringify({ component: "broker", ...entry })));
+  const log: Log = logOf(deps);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const session = await sessions.get(orgId, sessionId);
-    if (session === undefined) return "unchanged";
-    const state = await computeSessionSummary(deps, session);
-    if (state === undefined) return "unchanged";
+    if (session === undefined) return { result: "unchanged" };
+    const { state, stamp } = await computeWithStamp(deps, session);
+    // What this read of the task was taken at: kept only when the refresh finishes (a session whose refresh did not is never skipped), and only for a task's session.
+    const source = sourceOf(session, stamp);
+    if (state === undefined) return outcome("unchanged", source);
     const wasEnded = session.endedAt !== undefined;
     if (wasEnded && state.ended === undefined) {
       log({ event: "agent_session.reopen_refused", orgId, sessionId });
-      return "unchanged";
+      return outcome("unchanged", source);
     }
     // An ended session keeps the status it ended with.
     const summary = wasEnded && state.summary.status !== session.summary.status
       ? assemble({ ...state.summary, status: session.summary.status }, Date.parse(state.summary.computedAt))
       : state.summary;
-    if (summary.digest === session.summary.digest) return "unchanged";
+    if (summary.digest === session.summary.digest) return outcome("unchanged", source);
     // What is written must be a summary the schema accepts: a committed one that fails it would make the session unreadable and no refresh could fix it.
     const valid = SessionSummarySchema.safeParse(summary);
     if (!valid.success) {
       log({ event: "agent_session.summary_invalid", orgId, sessionId, problem: valid.error.issues[0]?.path.join(".") ?? "summary" });
-      return "unchanged";
+      // The same record gives the same summary: the age limit looks again, not every pass.
+      return outcome("unchanged", source);
     }
 
     const revision = session.summaryRevision + 1;
@@ -318,13 +361,14 @@ async function refreshSessionSummaryOnce(deps: SummaryDependencies, orgId: OrgId
       written = AgentSessionRecordSchema.parse({ ...session, summary, summaryRevision: revision, updatedAt: summary.computedAt, ...(endedAt === undefined ? {} : { endedAt }) });
     } catch (error) {
       log({ event: "agent_session.notice_record_invalid", orgId, sessionId, error: error instanceof Error ? error.name : "unknown" });
-      return "updated";
+      return outcome("updated", source);
     }
     const committed: SessionChange = { orgId, sessionId, session: written, previous: session.summary, summary, summaryRevision: revision, statusChanged, stepChanged, ended: ending, at: summary.computedAt };
     for (const hook of deps.onChange ?? []) {
       try { await hook(committed); } catch (error) { log({ event: "agent_session.notice_hook_failed", sessionId, error: error instanceof Error ? error.name : "unknown" }); }
     }
-    return "updated";
+    return outcome("updated", source);
   }
-  return "unchanged";
+  // Both reads lost their race: nothing was written, so no stamp is kept and the next pass refreshes the session again.
+  return { result: "unchanged" };
 }

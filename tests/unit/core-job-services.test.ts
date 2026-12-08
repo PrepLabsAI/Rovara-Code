@@ -1,7 +1,7 @@
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import type { DocumentStore } from "@agentx/contracts";
 import { expect, it, vi } from "vitest";
-import { sweepOpenSessions } from "../../packages/broker/src/core/sessions/sweep.js";
+import { SESSION_FULL_REFRESH_MS, sweepOpenSessions } from "../../packages/broker/src/core/sessions/sweep.js";
 import { deliverAttention } from "../../packages/broker/src/core/notify/attention.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
@@ -60,6 +60,26 @@ it("composes exactly the three L3 company passes and rejects a flow from another
   expect(() => createBrokerCoreServices({ ...options, companyId: B })).toThrow("the core job company does not match its flow");
 });
 
+it("the deployed notify-deliver pass goes on where the last one stopped, on a fresh instance each time", async () => {
+  const { host, ORG } = await import("../support/service-host.js");
+  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
+  const { notifySentKey } = await import("../../packages/broker/src/core/notify/attention.js");
+  const w = await host();
+  w.clock.ms = Date.now(); // The fixture store expires notification rows against the real clock.
+  // 105 people inside their batching window (more than the pass's 100 rows), then one who is due for a session that is gone: the row behind the first hundred.
+  for (let n = 0; n < 105; n++) {
+    const developerId = `p${String(n).padStart(3, "0")}`;
+    await w.h.store.put({ item: { pk: "NOTIFY_PENDING", sk: `${ORG}#${developerId}#session#ready`, orgId: ORG, developerId, sessionId: "session", kind: "ready", at: "2026-11-09T10:00:00.000Z" } });
+    await w.h.store.put({ item: { ...notifySentKey(ORG, developerId), entityType: "NOTIFY_SENT", orgId: ORG, developerId, lastAt: w.clock.ms, failures: {}, retryAt: {} } });
+  }
+  await w.h.store.put({ item: { pk: "NOTIFY_PENDING", sk: `${ORG}#zz-due#session#ready`, orgId: ORG, developerId: "zz-due", sessionId: "session", kind: "ready", at: "2026-11-09T10:00:00.000Z" } });
+  const options = { companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, notification: { companyOf: async () => ORG }, now: () => new Date(w.clock.ms) };
+  const first = await createBrokerCoreServices(options)["notify-deliver"].pass({ budgetMs: 1000 });
+  expect(first).toMatchObject({ dropped: 0, complete: false });
+  // A new instance (new services, no memory of the first pass) reads the rest.
+  expect(await createBrokerCoreServices(options)["notify-deliver"].pass({ budgetMs: 1000 })).toMatchObject({ dropped: 1 });
+});
+
 it("refuses an unscoped notification transport with fixed words", async () => {
   const { host, ORG } = await import("../support/service-host.js");
   const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
@@ -114,6 +134,9 @@ it("runs the deployed session defaults over a real flow task and cost ledger", a
   expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 1, failed: 0 });
   expect(started.task.taskId).toBeTruthy();
   await h.store.put({ item: { pk: `ORG#${COMPANY}#COST#${started.task.taskId}`, sk: "TOTAL", currency: "EUR", micros: 100 } });
+  // The cost is not in the stamp of the task's record: a session whose task did not change reads it again once its last full refresh is older than the age limit (never later), and before that it is skipped.
+  expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 0, failed: 0, skipped: 1 });
+  h.clock.now += SESSION_FULL_REFRESH_MS + 1000;
   expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 1, failed: 1, updated: 0 });
 });
 
@@ -133,10 +156,11 @@ it("the session sweep tells its pass in counts only, so a sweep that reached few
   const services = createBrokerCoreServices({ companyId: COMPANY, flow: h.flow, registry, ciMode: async () => "their_ci_fix" as const, people: soleOwnerPeople, now: () => new Date(h.clock.now), log: (entry) => lines.push(entry) });
   await services["session-sweep"].pass({ budgetMs: 1000 });
   const pass = lines.find((entry) => entry["event"] === "agent_session.sweep_pass");
-  expect(pass).toEqual({ event: "agent_session.sweep_pass", companyId: COMPANY, open: 1, refreshed: 1, updated: 1, failed: 0, deferred: 0, neverSwept: 1, resumedFrom: "never", complete: true });
+  expect(pass).toEqual({ event: "agent_session.sweep_pass", companyId: COMPANY, open: 1, refreshed: 1, updated: 1, failed: 0, deferred: 0, skipped: 0, due: 0, neverSwept: 1, resumedFrom: "never", complete: true });
   await services["session-sweep"].pass({ budgetMs: 1000 });
   const second = lines.filter((entry) => entry["event"] === "agent_session.sweep_pass")[1];
-  expect(second).toMatchObject({ open: 1, refreshed: 1, neverSwept: 0, deferred: 0 });
+  // The session's task did not change and its full refresh is recent: the stamp lets the second pass skip it.
+  expect(second).toMatchObject({ open: 1, refreshed: 0, skipped: 1, due: 0, neverSwept: 0, deferred: 0 });
   expect(String(second!["resumedFrom"])).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
 });
 

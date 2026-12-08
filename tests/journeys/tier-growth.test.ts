@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { GROWTH_WORDS, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
+import { SESSION_FULL_REFRESH_MS } from "../../packages/broker/src/core/sessions/sweep.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
 import { tierReviewTask } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
@@ -185,7 +186,8 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     expect(pullRequest.draft.state).toBe("open");
     expect(await standingOf(w, taskId)).toEqual(RETRYING("standard").standing);
     expect(await stateOf(w, taskId)).toEqual(OWNER_STATE);
-    await w.runJobs();
+    // The review's own records are not in the stamp of the task's record: the session is read again once its last full refresh is older than the age limit.
+    await w.runJobs(SESSION_FULL_REFRESH_MS / 1000 + 1);
     expect(await whatTheOwnerSees(w, taskId), "no 'Ready to merge'").toEqual({ summary: { status: "waiting", step: "The standard reviews could not run; trying again", state: "checking", next: GROWTH_WORDS.nextTryingAgain }, cards: [] });
     // The reviewer is back: the next pass runs both reviews on this head and records the tier review.
     reviewer.mode = "ok";
@@ -284,7 +286,7 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     // Rollback: the stored kind is still the one word `cap`; whose limit it was rides beside it in a `limit=` token.
     expect(JSON.stringify((await flowOf(w, taskId))?.quickChecks), "the record keeps the old kind and a separate limit token").toMatch(/did not run \(cap\); runs=0; limit=room_short/u);
     expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(words, GROWTH_WORDS.nextRaiseLimit));
-    await w.runJobs();
+    await w.runJobs(SESSION_FULL_REFRESH_MS / 1000 + 1);
     expect((await whatTheOwnerSees(w, taskId)).summary, "the list says it too (the stored summary is refreshed by the session sweep)").toMatchObject(owedSummary("standard", "needs_you"));
     expect(pullRequest.draft.state).toBe("open");
     reviewer.spend = true;
