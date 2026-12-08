@@ -56,7 +56,8 @@ async function world(options: { pollMs?: number; drift?: boolean } = {}) {
   const tracking = createMergeTrackingService({
     flow: w.h.deps, registry: w.registry, companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now }), people: w.people,
     settings: fixedCodeSettings({ allowSelfApproval: true, mergeMethod: "squash", codeReviewers: [], revision: 1 }), now,
-    requestScope: withGithubRequestContext, log: (entry) => entries.push(entry), ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
+    // These sweeps run over many rows in a few hundred fake milliseconds: the least time a row is given (`ROW_MIN_MS`) is off here, and tested in core-job-sweep-attempts.test.ts.
+    requestScope: withGithubRequestContext, log: (entry) => entries.push(entry), rowMinMs: 0, ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
   });
   const taskIds: string[] = [TASK_ID];
   const addTasks = async (count: number): Promise<string[]> => {

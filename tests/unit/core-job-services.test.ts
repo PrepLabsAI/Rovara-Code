@@ -298,3 +298,10 @@ it("a cold hosted job with a missing spend seam never recovers a collecting paid
   expect((await readTask(w.h.deps, w.task.taskId))!.workflow).toMatchObject(before.workflow!);
   expect(w.read).not.toHaveBeenCalled(); expect(w.put).not.toHaveBeenCalled(); expect(admit).not.toHaveBeenCalled();
 });
+
+it("the deployed broker gives the core job services a company-scoped log sink (a failed merge-tracking pass was built and then dropped without one)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../../packages/broker/src/aws/broker.ts", import.meta.url), "utf8");
+  const call = /createHostedBrokerCoreServices\(\{[\s\S]*?\n {4}\}\),/u.exec(source)?.[0];
+  expect(call).toContain("log: companyLog(companyId, brokerLogLine)");
+});

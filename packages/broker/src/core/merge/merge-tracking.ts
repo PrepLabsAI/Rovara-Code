@@ -56,6 +56,7 @@ import { ciFixComment, postCiFixComment } from "./pr-comments.js";
 import { SWEEP_INTERVAL_MS, type MergeReadBudget, type MergeRecoveryResult } from "./budget.js";
 import { approvalStandingOf, humanApprovalOf, latestReviewers, requesterHostIds, type RepositoryPermission } from "./approval.js";
 import { approvalReviewsOf, changeRequestRef, rateLimitRetryAt, type RepositoryResolver } from "./host-port.js";
+import { failureClassOf, type PassFailureClass } from "./failure-class.js";
 import { orderHoldsReady, providersWaitingFor } from "./order-watch.js";
 import { requireRepositoryKey } from "./repository-key.js";
 import { SETTINGS_UNKNOWN, ciEvidencePass, readEvidenceSettings } from "../ci-evidence/tracking.js";
@@ -463,17 +464,37 @@ export interface TrackingInputs {
   now: number;
   /** TE-E0 option A: the marked checks (none: today's reading). */
   marked?: ReadonlyArray<{ name: string; source?: string | undefined }> | undefined;
+  /**
+   * When the pull request was opened (the time Rovara published it: its tracking row's `createdAt`). The first read of a pull request starts Rovara's push clock here when the workflow records no `pullRequestUpdatedAt`
+   * (the core's publish step does not), so the wait for a CI that never reports starts when the pull request opened and not when a sweep first managed to read it.
+   */
+  openedAt?: number | undefined;
 }
 
 /** A pull request recorded as merged never goes back to open: a read that has not caught up with a merge just made (G1205-249: the Merge press records it first) is not news. */
 const stateKept = (prior: MergeTrackingItem | undefined, status: ChangeRequestStatus): ChangeRequestStatus["state"] => (prior?.state === "merged" && status.state === "open" ? "merged" : status.state);
+
+/**
+ * Where the push clock of a head Rovara pushed starts: the workflow's own pull request time when it records one, else (only the first read of the pull request) the time it opened. A later head of a pull request
+ * already read starts at `now` (undefined here).
+ */
+function pushClockSeedOf(workflow: WorkflowSnapshot, prior: MergeTrackingItem | undefined, openedAt: number | undefined): number | undefined {
+  if (workflow.pullRequestUpdatedAt !== undefined) return Date.parse(workflow.pullRequestUpdatedAt);
+  return prior === undefined ? openedAt : undefined;
+}
+
+/** When the pull request opened, from its tracking row: the row is written when Rovara publishes the pull request. Undefined when the row has no readable time. */
+function openedAtOf(row: Record<string, unknown> | undefined): number | undefined {
+  const written = typeof row?.["createdAt"] === "string" ? Date.parse(row["createdAt"]) : NaN;
+  return Number.isFinite(written) ? written : undefined;
+}
 
 /** The tracking item for what GitHub says now, without its version, digest and read time. Everything the pass does not decide (nudges, syncs, the merge claim, ...) is kept from `prior`. */
 export function deriveTrackingFields(input: TrackingInputs): Omit<MergeTrackingItem, "version" | "decisionDigest" | "observedAt"> {
   const { task, pullRequest, status, prior, now } = input;
   const headByRovara = readHeadByRovara({ prior: prior?.headByRovara, head: status.headRevision, recorded: [pullRequest.headSha, input.recordedHead], pushPending: rovaraPushPending(task.workflow) });
   const newRovaraHead = headByRovara && (prior === undefined || prior.headSha !== status.headRevision);
-  const updatedAt = task.workflow.pullRequestUpdatedAt === undefined ? undefined : Date.parse(task.workflow.pullRequestUpdatedAt);
+  const updatedAt = pushClockSeedOf(task.workflow, prior, input.openedAt);
   const lastRovaraPushAt = newRovaraHead
     ? (updatedAt !== undefined && Number.isFinite(updatedAt) && updatedAt <= now && updatedAt > Date.parse(prior?.lastRovaraPushAt ?? "1970-01-01T00:00:00.000Z") ? updatedAt : now)
     : prior?.lastRovaraPushAt === undefined ? undefined : Date.parse(prior.lastRovaraPushAt);
@@ -704,6 +725,7 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
   // A pass that ran out of requests part-way starts the next one at the pull request it stopped at, so the rest is reached, not read again from the first.
   const rowKey = recoveryRowKey(taskId);
   const row = await deps.store.get(rowKey);
+  const openedAt = openedAtOf(row);
   const cursor = typeof row?.["trackingCursor"] === "number" && Number.isInteger(row["trackingCursor"]) && row["trackingCursor"] >= 0 && row["trackingCursor"] < listed.length ? row["trackingCursor"] : 0;
   // The pass that resumes reads only from the pull request it stopped at to the end: the ones before it were read by the pass that stopped.
   const pullRequests = listed.slice(cursor);
@@ -724,7 +746,7 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
     let one: Awaited<ReturnType<typeof trackOne>>;
     const seen: PassSeen = {};
     try {
-      one = await trackOne(deps, { ...task, orgId, workflow: task.workflow }, pullRequest, settings, budget, standings, seen);
+      one = await trackOne(deps, { ...task, orgId, workflow: task.workflow }, pullRequest, settings, budget, standings, seen, openedAt);
     } catch (error) {
       if (error instanceof TrackingRequestCapError) await setCursor(cursor + position);
       throw error;
@@ -797,6 +819,7 @@ async function trackOne(
   budget: MergeReadBudget | undefined,
   standings: Map<string, Promise<RepositoryStanding>>,
   seen: PassSeen,
+  openedAt?: number,
 ): Promise<{ changed: boolean; notOpen: boolean; acted: boolean; recheckAt?: number }> {
   // The code host is the one the repository's record names (an unknown kind is refused here, before anything is read).
   const home = await deps.repository(task.project, task.startingRevision, pullRequest.repositoryId, task.orgId);
@@ -850,7 +873,7 @@ async function trackOne(
   if (read === SETTINGS_UNKNOWN) throw agentXError("RUNTIME_UNAVAILABLE", "the project's CI evidence settings could not be read");
   const evidence = read;
   const marked = evidence === undefined || evidence.markedChecks.length === 0 ? undefined : evidence.markedChecks;
-  const reviewsOf = (reviews: ReviewReading) => deriveTrackingFields({ task, pullRequest, status, prior, recordedHead, reviews, now, ...(marked === undefined ? {} : { marked }) });
+  const reviewsOf = (reviews: ReviewReading) => deriveTrackingFields({ task, pullRequest, status, prior, recordedHead, reviews, now, ...(marked === undefined ? {} : { marked }), ...(openedAt === undefined ? {} : { openedAt }) });
   // What does not depend on the reviews comes first: whether to mark ready needs only the checks and the head. The effects come before the reviews' permission lookups so
   // that a pass that runs out of requests there has already done what it could.
   const early = reviewsOf({ review: "not_requested" });
@@ -1148,9 +1171,9 @@ const RETRY_SOON_MS = 60_000;
  */
 export async function reconcileTrackingTask(deps: TrackingReconcileDependencies, taskId: string, budget: MergeReadBudget): Promise<MergeRecoveryResult> {
   const rowKey = recoveryRowKey(taskId);
-  const retry = (): MergeRecoveryResult => ({ kind: "RETRY", retryAt: deps.now() + RETRY_SOON_MS, scope: "task" });
+  const retry = (reason: PassFailureClass): MergeRecoveryResult => ({ kind: "RETRY", retryAt: deps.now() + RETRY_SOON_MS, scope: "task", reason });
   const limited = (error: unknown): MergeRecoveryResult | undefined =>
-    rateLimitRetryAt(error) !== undefined ? { kind: "RETRY", retryAt: rateLimitRetryAt(error)!, scope: "github-global" } : undefined;
+    rateLimitRetryAt(error) !== undefined ? { kind: "RETRY", retryAt: rateLimitRetryAt(error)!, scope: "github-global", reason: "rate_limited" } : undefined;
   // Tracking and the merge observation are independent: whatever tracking does (a refusal from GitHub, a permission an installation has not accepted, an answer that does
   // not parse), the observation that records a merge a webhook missed still runs when it is due. Only GitHub's rate limit and a spent sweep budget stop both.
   let outcome: TrackOutcome | undefined;
@@ -1160,8 +1183,9 @@ export async function reconcileTrackingTask(deps: TrackingReconcileDependencies,
   } catch (error) {
     const shared = limited(error);
     if (shared !== undefined) return shared;
-    if (!(error instanceof TrackingRequestCapError)) deps.log?.("merge_tracking.pass_failed", { taskId, error: error instanceof Error ? error.name : "unknown" });
-    failure = retry();
+    const reason = failureClassOf(error);
+    if (!(error instanceof TrackingRequestCapError)) deps.log?.("merge_tracking.pass_failed", { taskId, error: error instanceof Error ? error.name : "unknown", reason });
+    failure = retry(reason);
     if (error instanceof Error && error.name === "GithubBudgetExhaustedError") return failure;
   }
   try {
@@ -1174,7 +1198,7 @@ export async function reconcileTrackingTask(deps: TrackingReconcileDependencies,
       await deps.store.update({ key: rowKey, ops: [change.set(["mergeObservedAt"], deps.now())], condition: when.present() }).catch(() => undefined);
     }
   } catch (error) {
-    return limited(error) ?? failure ?? retry();
+    return limited(error) ?? failure ?? retry(failureClassOf(error));
   }
   return failure ?? { kind: "OBSERVED", ...(outcome?.recheckAt === undefined ? {} : { nextAt: outcome.recheckAt }) };
 }

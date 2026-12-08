@@ -1,5 +1,6 @@
 // Port lane L7a: the read allowance of a tracking pass and the answer of a sweep step. Same shapes as Cloud's `aws/workflow-merge-recovery.ts` (the sweep itself is the runtime's).
 import type { ReadBudget } from "@agentx/contracts";
+import type { PassFailureClass } from "./failure-class.js";
 
 /** A tracking pass's allowance of requests to the code host (one `beforeRequest` for each), and the signal that stops them. */
 export type MergeReadBudget = ReadBudget;
@@ -7,7 +8,8 @@ export type MergeReadBudget = ReadBudget;
 export type MergeRecoveryResult =
   /** `nextAt` (a tracking row only): when the row must be looked at again if nothing wakes it sooner. */
   | { kind: "OBSERVED"; nextAt?: number }
-  | { kind: "RETRY"; retryAt: number; scope: "task" | "github-global" }
+  /** `reason`: why the pass failed, as a fixed class (never the error's own words); the sweep logs it and no more. */
+  | { kind: "RETRY"; retryAt: number; scope: "task" | "github-global"; reason?: PassFailureClass }
   | { kind: "TERMINAL"; release: "confirmed" | "queued" }
   | { kind: "MISSING" };
 

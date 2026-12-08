@@ -134,7 +134,7 @@ import { answerSlackCorePress, isSlackCorePressEvent } from "./slack-core-decisi
 import { recordRetiredSlackButtonNote } from "./slack-retired-buttons.js";
 import { RETIRED_SLACK_BUTTON_ANSWER } from "./slack-retired-buttons.js";
 import { isStoredAdministratorGrant } from "../developer/task-project-access.js";
-import { channelBindingAttributes } from "@agentx/contracts";
+import { channelBindingAttributes, companyLog } from "@agentx/contracts";
 import { observeConnectorRoute } from "./connector-metrics.js";
 import { channelThreadReleaseItems } from "./channel-conversation.js";
 import { withCoreRoutes } from "./core-engine-root.js";
@@ -7444,6 +7444,8 @@ function buildBrokerHandler(callbackSigningKey: string) {
       notification: { ...(wiring.notification ?? {}), ...(wiring.upkeep === undefined ? {} : { upkeep: wiring.upkeep }), adminNotice: async (orgId, developerId) => (await builtCoreRoot?.adminNotice?.(orgId, developerId)) === true },
       // Model retirement notices (the provider's own dates from the gateway's offered answer, told to the company's admins 30 days, 7 days and on the day).
       ...(companyEngineModelOffered === undefined ? {} : { modelRetirement: { offered: companyEngineModelOffered, admins: async (companyId: OrgId) => (await builtCoreRoot?.adminsOf?.(companyId)) ?? [] } }),
+      // The sweep's fixed-word lines (what failed and why, how long a row took) reach the broker log. Without a sink they were built and dropped, and a failing pass left only a counter on its row.
+      log: companyLog(companyId, brokerLogLine),
     }),
     // L4-LPPL: who approves, who is on a project's roster and who a lesson may name, from the install's own live member and grant records (aws/hosted-lessons-people.ts). Without the sign-in table
     // (no company layer) nothing is given, so lessons stay unbuilt and are reported (core_engine.lessons_not_wired), never built over no people.

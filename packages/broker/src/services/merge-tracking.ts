@@ -26,6 +26,7 @@ import {
   type Autonomy, type Condition, type OrgId, type ReadBudget, type RegistryView, type TransactItem, type UpdateOp, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { SWEEP_INTERVAL_MS, type MergeRecoveryResult } from "../core/merge/budget.js";
+import { failureClassOf } from "../core/merge/failure-class.js";
 import type { RepositoryResolver } from "../core/merge/host-port.js";
 import { changeRequestRef } from "../core/merge/host-port.js";
 import { storeLinkedChangeRequests } from "../core/merge/linked.js";
@@ -64,6 +65,12 @@ export const TRACKING_FAILURE_MAX_MS = TRACKING_HEARTBEAT_MINUTES * 60_000;
 export const SWEEP_MAX_ROWS = 10;
 export const SWEEP_MAX_REQUESTS = 256;
 export const SWEEP_MAX_MS = 20_000;
+/**
+ * The least time one row needs to read its pull request (changed files, feedback, checks and reviews are three phases of GitHub calls). A sweep reads only as many due rows as fit its reads window at this time each: more
+ * rows only shrink every row's slice below what a read needs, and then every row spends its whole slice, times out and fails (beta 2026-12-08: five rows of 3.4 s each all failed, for days; rows with 6 s or more finished).
+ * The rows left over wait for the next pass, the fewest failed attempts first and then the one tried longest ago.
+ */
+export const ROW_MIN_MS = 6_000;
 /** The sweep's reads end this long before the pass deadline (a smaller share of a short pass), so its settle writes always fit. */
 export const SETTLE_RESERVE_MS = 3_000;
 export const SETTLE_RESERVE_SHARE = 0.15;
@@ -262,6 +269,8 @@ export interface MergeTrackingServiceOptions {
   /** Overrides, for tests: the rows' first wait and the quiet cap. */
   pollMs?: number;
   quietMaxMs?: number;
+  /** Overrides `ROW_MIN_MS` (the least time a row is given). */
+  rowMinMs?: number;
 }
 
 export interface MergeTrackingService {
@@ -370,6 +379,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const timeline = options.timeline ?? sessionTimeline();
   const pollMs = options.pollMs ?? TRACKING_POLL_MS;
   const quietMaxMs = options.quietMaxMs ?? TRACKING_QUIET_MAX_MS;
+  const rowMinMs = options.rowMinMs ?? ROW_MIN_MS;
 
   const loadTask = async (taskId: string): Promise<(MergeTask & { orgId: OrgId }) | undefined> => {
     // D1-2 (ruling g): a task with no core mark is the retired old workflow's. It reads as absent here, so the sweep, the observation and the hooks never touch its row (no read of GitHub, no
@@ -553,7 +563,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     return { nextAttemptAt: Math.max(result.retryAt, at + Math.min(pollMs * attempts, TRACKING_FAILURE_MAX_MS)), attempts, updatedAt: new Date(at).toISOString(), lastAttemptAt: at };
   };
 
-  const settle = async (row: DueRow, result: MergeRecoveryResult, changed: boolean, readState?: ReadState): Promise<void> => {
+  const settle = async (row: DueRow, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }): Promise<void> => {
     const key = recoveryRowKey(row.taskId);
     if (result.kind === "TERMINAL" || result.kind === "MISSING") {
       // The task is over (merged, closed, gone): no more passes. The row goes; the task's history stays on the task.
@@ -561,6 +571,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       return;
     }
     const at = now();
+    // A failed pass says so, in fixed words: its class (never the error's own text), how many passes in a row have failed, and what time it had against what it used. `attempts` on the row says how many; this says why.
+    if (result.kind === "RETRY") log({ component: "merge_tracking", event: "sweep.pass_failed", taskId: row.taskId, reason: result.reason ?? "unknown", scope: result.scope, attempts: row.attempts + 1, ...(readState === undefined ? {} : { readState }), ...(timing === undefined ? {} : timing) });
     if (result.kind === "RETRY" && result.scope === "github-global") { cooldownUntil = Math.max(cooldownUntil ?? 0, result.retryAt); await remember(cooldownUntil); }
     const fields = settleFields(row, result, changed, at);
     const ops = (values: Record<string, number | string>): UpdateOp[] => [...Object.entries(values).map(([name, value]) => change.set(name, value)), ...(readState === undefined ? [change.remove("readState")] : [change.set("readState", readState)])];
@@ -689,7 +701,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     } catch (error) {
       const limitedUntil = hostRateLimitRetryAt(error);
       if (limitedUntil === undefined) log({ component: "merge_tracking", event: "sweep.row_failed", taskId: row.taskId, error: error instanceof Error ? error.name : "unknown" });
-      return { result: limitedUntil !== undefined ? { kind: "RETRY", retryAt: limitedUntil, scope: "github-global" } : { kind: "RETRY", retryAt: now() + pollMs, scope: "task" } };
+      return { result: limitedUntil !== undefined ? { kind: "RETRY", retryAt: limitedUntil, scope: "github-global", reason: "rate_limited" } : { kind: "RETRY", retryAt: now() + pollMs, scope: "task", reason: failureClassOf(error) } };
     }
   };
 
@@ -730,10 +742,13 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const left = readsEnd - now();
     if (left <= 0) return { attempted: 0 };
     const { budget, stop } = createReadBudget(now, { requests: SWEEP_MAX_REQUESTS, ms: left });
+    // Only as many rows as the reads window gives their minimum time to (at least one): the rest are due again at the next pass, in the same fairness order.
+    const batch = rows.slice(0, Math.max(1, Math.floor(left / rowMinMs)));
+    if (batch.length < rows.length) scan.complete = false;
     let attempted = 0;
     let reached = 0;
     try {
-      for (const row of rows) {
+      for (const row of batch) {
         // A code host that said "slow down" in this sweep pauses the rest of it.
         if (cooldownUntil !== undefined || budget.signal.aborted || now() >= readsEnd) { scan.complete = false; break; }
         reached += 1;
@@ -741,11 +756,12 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
         attempted += 1;
         const versionBefore = await trackingVersions(row.taskId);
         // A row owns a bounded share of the requests and an equal share of the time left (a row that stalls cannot take the time of the rows after it).
-        const requests = Math.floor(SWEEP_MAX_REQUESTS / rows.length);
-        const rowEnd = now() + Math.floor((readsEnd - now()) / (rows.length - reached + 1));
+        const requests = Math.floor(SWEEP_MAX_REQUESTS / batch.length);
+        const startedAt = now();
+        const rowEnd = startedAt + Math.floor((readsEnd - startedAt) / (batch.length - reached + 1));
         const outcome = await attemptRow(row, rowBudget(budget, requests), requests, rowEnd);
         // Did the pass change anything? Its tracking item's version moves whenever it wrote.
-        await settle(row, outcome.result, await trackingVersions(row.taskId) !== versionBefore, outcome.readState);
+        await settle(row, outcome.result, await trackingVersions(row.taskId) !== versionBefore, outcome.readState, { ms: now() - startedAt, sliceMs: rowEnd - startedAt });
         if (outcome.result.kind === "RETRY" && outcome.result.scope === "github-global") break;
         if (await pauseForRateReserve()) { scan.complete = false; break; }
       }
