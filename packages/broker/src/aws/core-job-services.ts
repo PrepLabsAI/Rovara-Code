@@ -228,8 +228,8 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     "session-refresh": { async pass({ budgetMs, changes }) {
       if (changes === undefined || changes.length === 0) return { skipped: "no_changes" };
       return await pass(async (store, _deadlineMs, hasRoom) => {
-        const projected = await sessionsIn(store).project(changes, { companyId, hasRoom, concurrency: 1, recordStamp: true });
-        options.log?.({ event: "agent_session.change_pass", companyId, refreshed: projected.refreshed, failed: projected.failed, deferred: projected.deferred ?? 0 });
+        const projected = await sessionsIn(store).project(changes, { companyId, hasRoom, concurrency: 1, recordStamp: true, skipUnchanged: true });
+        options.log?.({ event: "agent_session.change_pass", companyId, refreshed: projected.refreshed, failed: projected.failed, deferred: projected.deferred ?? 0, skipped: projected.skipped ?? 0 });
         return { ...projected };
       }).pass({ budgetMs });
     } },

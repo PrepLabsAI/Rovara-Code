@@ -1,7 +1,7 @@
 // The projector (lane L6b, inventory B6): keeps summaries current by listening to the task's changes. In the hosted product it reads the table's stream; here it is a consumer of the document store's change
 // feed (the port's replacement for the stream readers). It works out which sessions a batch touches and refreshes each once; a refresh recomputes from the source records, so a stale, repeated or out-of-order
 // batch only means looking again. The session sweep (sweep.ts) catches whatever a batch missed.
-import { companyOfChange, type DocumentChange, type OrgId, type SessionId } from "@agentx/contracts";
+import { companyOfChange, openAgentSessionKey, type DocumentChange, type OrgId, type SessionId } from "@agentx/contracts";
 import { taskSessionId } from "./create.js";
 import { refreshSessionSummary, type SummaryDependencies } from "./summary.js";
 
@@ -53,11 +53,32 @@ export interface ProjectOptions {
   concurrency?: number;
   /** Keep the stamp of the task's record on the session's open-list row, as the sweep does, so the sweep's next passes skip a session this refresh just read. */
   recordStamp?: boolean;
+  /**
+   * Skip a session whose task's record still has the stamp its open-list row keeps (the sweep's own test): a repeated write, or a write of a field the stamp does not follow, costs one row read and one stamp read, not a
+   * full refresh. A row with no stamp, a source with no stamps and a probe that fails are a full refresh; what the stamp cannot see is the sweep's three-minute "due" refresh.
+   */
+  skipUnchanged?: boolean;
+}
+
+/** True when the session's open-list row keeps a stamp and the task's record still has it. A failed read is never a reason to skip. */
+async function stampUnchanged(deps: SummaryDependencies, target: SessionTarget): Promise<boolean> {
+  const stamps = deps.facts.stamps?.bind(deps.facts);
+  if (stamps === undefined) return false;
+  try {
+    const row = await deps.store.get(openAgentSessionKey(target.orgId, target.sessionId));
+    const taskId = row?.["taskId"], stamp = row?.["stamp"];
+    if (row?.["orgId"] !== target.orgId || typeof taskId !== "string" || typeof stamp !== "string" || typeof row["fullAt"] !== "string") return false;
+    const [current] = await stamps(target.orgId, [taskId]);
+    return current !== undefined && current === stamp;
+  } catch {
+    return false;
+  }
 }
 
 /** One session's refresh: what became of it. A refresh that fails is logged, never thrown. */
-async function refreshTarget(deps: SummaryDependencies, target: SessionTarget, options: ProjectOptions): Promise<"refreshed" | "failed" | "deferred"> {
+async function refreshTarget(deps: SummaryDependencies, target: SessionTarget, options: ProjectOptions): Promise<"refreshed" | "failed" | "deferred" | "skipped"> {
   if (options.hasRoom?.() === false) return "deferred";
+  if (options.skipUnchanged === true && await stampUnchanged(deps, target)) return "skipped";
   try {
     await refreshSessionSummary(deps, target.orgId, target.sessionId, options.recordStamp === true ? { recordStamp: true } : {});
     return "refreshed";
@@ -72,16 +93,16 @@ async function refreshTarget(deps: SummaryDependencies, target: SessionTarget, o
  * Runs the refreshes of a batch, a few at a time. A refresh that fails is logged and the rest go on; the batch handler throws only when every refresh failed, so the feed retries it. A repeated or stale batch is only a
  * reason to look again: `refreshSessionSummary` recomputes from the source records and writes only when the summary's digest differs, so a refresh with nothing new writes nothing.
  */
-export async function projectChanges(deps: SummaryDependencies, changes: readonly DocumentChange[], options: ProjectOptions = {}): Promise<{ refreshed: number; failed: number; deferred?: number }> {
+export async function projectChanges(deps: SummaryDependencies, changes: readonly DocumentChange[], options: ProjectOptions = {}): Promise<{ refreshed: number; failed: number; deferred?: number; skipped?: number }> {
   const targets = sessionTargetsOf(changes, options.companyId);
-  const counts = { refreshed: 0, failed: 0, deferred: 0 };
+  const counts = { refreshed: 0, failed: 0, deferred: 0, skipped: 0 };
   let next = 0;
   const worker = async (): Promise<void> => {
     for (let index = next++; index < targets.length; index = next++) counts[await refreshTarget(deps, targets[index]!, options)] += 1;
   };
   await Promise.all(Array.from({ length: Math.min(options.concurrency ?? CONCURRENCY, targets.length) }, worker));
   if (targets.length > 0 && counts.failed === targets.length) throw new Error("no session could be refreshed");
-  return { refreshed: counts.refreshed, failed: counts.failed, ...(counts.deferred === 0 ? {} : { deferred: counts.deferred }) };
+  return { refreshed: counts.refreshed, failed: counts.failed, ...(counts.deferred === 0 ? {} : { deferred: counts.deferred }), ...(counts.skipped === 0 ? {} : { skipped: counts.skipped }) };
 }
 
 /** Subscribes the projector to the store's change feed. A store without one answers `undefined`: the sweep alone keeps summaries current. */

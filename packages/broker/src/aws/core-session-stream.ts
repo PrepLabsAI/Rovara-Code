@@ -86,20 +86,26 @@ const consumerOf = (companyId: string): string => `session-projector:${companyId
  */
 export async function projectTaskChangeStream(
   event: unknown,
-  refresh: (companyId: string, changes: readonly DocumentChange[]) => Promise<CompanyRunReport>,
-  options: { retryDelayMs?: number } = {},
+  refresh: (companyId: string, changes: readonly DocumentChange[], leftMs: number) => Promise<CompanyRunReport>,
+  options: { retryDelayMs?: number; budgetMs?: number; nowMs?: () => number } = {},
 ): Promise<TaskChangeResult | undefined> {
   const records = taskChangeRecordsOf(event);
   if (records.length === 0) return undefined;
   const companies = [...new Set(records.map((record) => text(record.dynamodb?.NewImage, "companyId")).filter((company): company is string => company !== undefined))].sort();
   const result: TaskChangeResult = { records: records.length, companies: companies.length, refreshed: 0, failed: 0, deferred: 0, unreadable: 0, ambiguous: 0, poisoned: 0 };
+  // ONE deadline for the batch: a company's retry is given only what is left of it, never a fresh budget, so a slow first attempt and its retry together still end inside the broker's own timeout.
+  const nowMs = options.nowMs ?? Date.now;
+  const deadline = nowMs() + Math.min(options.budgetMs ?? TASK_CHANGE_BUDGET_MS, TASK_CHANGE_BUDGET_MS);
   // One feed for this batch. Every consumer is a company's view of it (`companyChangeFeed`), so no handler can be handed a record another company owns.
   const feed = new DynamoStreamChangeFeed({ consumers: companies.map(consumerOf), maxAttempts: 2, retryDelayMs: options.retryDelayMs ?? 100, onUnreadable: () => { result.unreadable += 1; } });
   const subscriptions = [];
   try {
     for (const companyId of companies) {
       subscriptions.push(await companyChangeFeed(feed, companyId, () => { result.ambiguous += 1; }).subscribe(consumerOf(companyId), async (changes) => {
-        const report = await refresh(companyId, changes);
+        const leftMs = deadline - nowMs();
+        // No time left for this company (its first attempt took it all): counted, and left to the sweep.
+        if (leftMs <= 0) { result.deferred += 1; return; }
+        const report = await refresh(companyId, changes, leftMs);
         if (report.outcome !== "ran") throw new Error("the sessions could not be refreshed");
         const counts = report.report ?? {};
         for (const name of ["refreshed", "failed", "deferred"] as const) result[name] += typeof counts[name] === "number" ? counts[name] : 0;

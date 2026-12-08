@@ -160,13 +160,35 @@ describe("a task record's change refreshes its session at once, without the swee
     expect(settled).toMatchObject({ sessions: { refreshed: 1 } });
     // The same record again (an at-least-once stream), then an out-of-order older record (the task's row is still at the plan): the refresh reads the task's row, never the record, so each is a look and nothing else.
     const again = await deliver(s, [planRecord, planRecord]);
-    expect(again).toMatchObject({ sessions: { records: 2, refreshed: 1, failed: 0 } });
+    // The repeated record finds the task's record at the stamp the first refresh kept: no full refresh at all (one row read and one stamp read).
+    expect(again).toMatchObject({ sessions: { records: 2, refreshed: 0, failed: 0 } });
     const older = streamRecord(undefined, { ...(await taskRow(s, taskId)), workflow: { ...(await taskRow(s, taskId)).workflow, stage: "IMPLEMENT", state: "RUNNING" } }, "150", "INSERT");
-    expect(await deliver(s, [older])).toMatchObject({ sessions: { refreshed: 1, failed: 0 } });
+    expect(await deliver(s, [older])).toMatchObject({ sessions: { refreshed: 0, failed: 0 } });
     const after = await sessionOf(s, sessionId);
     expect(after.summaryRevision).toBe(revision);
     expect(after.summary.status).toBe("needs_person");
     expect(planComments(s)).toHaveLength(1);
+  });
+
+  it("two writes that leave the task as it was cost one refresh; a real change after them still refreshes", async () => {
+    const s = await setup();
+    const { taskId, sessionId } = await started(s);
+    stepTo(s);
+    const first = await moveTask(s, taskId, "PLAN_REVIEW", "WAITING", "251");
+    expect(await deliver(s, [first])).toMatchObject({ sessions: { refreshed: 1 } });
+    const planned = await sessionOf(s, sessionId);
+    // The same row written again (nothing the stamp follows moved), in a later batch: skipped on the stamp, nothing written, nothing told.
+    const row = await taskRow(s, taskId);
+    await s.world.store.put({ item: row as never });
+    expect(await deliver(s, [streamRecord(row, row, "252")])).toMatchObject({ sessions: { refreshed: 0, failed: 0 } });
+    expect((await sessionOf(s, sessionId)).summaryRevision).toBe(planned.summaryRevision);
+    expect(planComments(s)).toHaveLength(1);
+    // A real change of the task: its stamp moved, so the session is refreshed in full.
+    stepTo(s);
+    expect(await deliver(s, [await moveTask(s, taskId, "IMPLEMENT", "RUNNING", "253")])).toMatchObject({ sessions: { refreshed: 1, failed: 0 } });
+    const moved = await sessionOf(s, sessionId);
+    expect(moved.summaryRevision).toBe(planned.summaryRevision + 1);
+    expect(moved.summary.status).not.toBe(planned.summary.status);
   });
 
   it("a record for a session that has ended, or never existed, writes nothing and brings back no row", async () => {
@@ -213,6 +235,26 @@ describe("one company's record never does work for another", () => {
     expect(seen.get(B)).toEqual([`DEVTASK#${IDS.b1}`]);
     expect(JSON.stringify([...seen.values()])).not.toContain(IDS.forged);
     expect(result).toMatchObject({ records: 4, companies: 2, refreshed: 3, ambiguous: 2 });
+  });
+
+  it("a company's retry is given only what is left of the batch's budget, never a fresh one; with nothing left it is not called", async () => {
+    const id = "eeeeeeee-0000-4000-8000-000000000001";
+    const row = { pk: `DEVTASK#${id}`, sk: "META", entityType: "DEVELOPER_TASK", companyId: A, taskId: id };
+    let clock = 1_000_000;
+    const given: number[] = [];
+    // The first attempt takes 12 s and fails: the retry gets the 8 s left of a 20 s budget.
+    const slow = async (companyId: string, _changes: unknown, leftMs: number) => { given.push(leftMs); clock += 12_000; return { companyId, outcome: given.length === 1 ? "failed" as const : "ran" as const }; };
+    expect(await projectTaskChangeStream({ Records: [streamRecord(row, row, "1")] }, slow, { budgetMs: 20_000, nowMs: () => clock, retryDelayMs: 0 })).toMatchObject({ poisoned: 0, deferred: 0 });
+    expect(given).toEqual([20_000, 8_000]);
+    // A budget larger than the trigger's own cap is cut to it.
+    given.length = 0;
+    await projectTaskChangeStream({ Records: [streamRecord(row, row, "2")] }, slow, { budgetMs: 60_000, nowMs: () => clock, retryDelayMs: 0 });
+    expect(given[0]).toBe(20_000);
+    // The first attempt takes the whole budget: no retry is started, the company is counted deferred and left to the sweep.
+    given.length = 0;
+    const spent = async (companyId: string, _changes: unknown, leftMs: number) => { given.push(leftMs); clock += 20_000; return { companyId, outcome: "failed" as const }; };
+    expect(await projectTaskChangeStream({ Records: [streamRecord(row, row, "3")] }, spent, { budgetMs: 20_000, nowMs: () => clock, retryDelayMs: 0 })).toMatchObject({ deferred: 1, poisoned: 0 });
+    expect(given).toEqual([20_000]);
   });
 
   it("a task row whose two owner fields disagree stays ownerless after the notifier cuts it down, so it reaches nobody", async () => {
