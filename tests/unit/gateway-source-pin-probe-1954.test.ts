@@ -164,6 +164,8 @@ describe("every Code-side reader of the gateway signs a pinned company's list", 
     expect(unwrapped("broker.ts").filter(({ text }) => !/taskTokens: \(\) => taskTokensFromEnvironment\(/u.test(text)).map(({ text }) => text.trim().slice(0, 60))).toEqual([]);
     // dispatcher.ts: the endpoint-hosts read (no source is picked), and the task-cap reader built in this file.
     for (const { text } of unwrapped("dispatcher.ts")) expect(text).toMatch(/endpointHosts|const tokens = settings/u);
+    // model-access-helper.ts (the broker-role helper of #1963 and #1964: the republish's offered list and the next-call bound's rate quote): every reader takes its tokens through withSourcePin.
+    expect(unwrapped("model-access-helper.ts").map(({ text }) => text.trim().slice(0, 60))).toEqual([]);
   });
 });
 
