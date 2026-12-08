@@ -170,20 +170,33 @@ const ALWAYS_EXIT_ZERO = new Set(["true", ":", "echo", "printf"]);
 /** A whole one-line script that does nothing but succeed (shell, python, node), and the tail of a shell script that makes any earlier failure not count (`|| true`, `; exit 0`). */
 const SUCCEEDS_ALONE = /^\s*(?:true|:|exit(?:\s+0)?|pass|exit\(0?\)|sys\.exit\(0?\)|process\.exit\(0?\)|assert\s+True)\s*;?\s*$/u;
 const SUCCEEDS_AT_END = /(?:\|\||;)\s*(?:true|:|exit(?:\s+0)?)\s*;?\s*$/u;
+/** A shell script that can still stop with a failure before its last word: `set -e`, or an `exit`/`return` with a code other than 0. Its `; exit 0` or `; true` at the end does not make it always pass. */
+const FAILS_BEFORE_END = /\bset\s+-[A-Za-z]*e|\bset\s+-o\s+errexit|\b(?:exit|return)\s+(?!0\b)\S/u;
 const INLINE_RUNNERS = new Set(["python", "python3", "node", "ruby", "perl"]);
+/** The flags after which an inline runner takes its whole program as the next argument. */
+const INLINE_PROGRAM_FLAGS = new Set(["-c", "-e", "--eval"]);
 
 /**
- * True when a check cannot fail: a program that always exits 0 (`true`, `echo`), a script that is only `exit 0`, or a shell script whose last word is `|| true` or `; exit 0`. Read for the row's reason ("this check always passes"); a check it
- * does not recognise is not said to pass always. The command is Rovara's own reading of the planned command, never run.
+ * True when a check cannot fail: a program that always exits 0 (`true`, `echo`), a script that is only `exit 0`, or a shell script whose last word is `|| true` or `; exit 0` and that cannot stop earlier (no `set -e`, no
+ * `exit 1`). Only the script itself is read, never the arguments given to it, and Rovara's own file checks are never said to pass always. Read for the row's reason ("this check always passes"); a check it does not recognise
+ * is not said to pass always. The command is Rovara's own reading of the planned command, never run.
  */
 export function checkAlwaysPasses(command: Pick<WorkflowCheck["command"], "executable" | "args">): boolean {
   const program = baseName(command.executable);
   if (ALWAYS_EXIT_ZERO.has(program)) return true;
+  if (builtinFileCheckOf(command) !== undefined) return false;
   if (SHELLS.has(program)) {
+    const flag = command.args.findIndex((arg) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(arg));
+    const script = flag < 0 ? undefined : command.args[flag + 1];
+    if (script === undefined) return false;
+    const exitsOnError = command.args.slice(0, flag + 1).some((arg) => /^-[A-Za-z]*e/u.test(arg)) || FAILS_BEFORE_END.test(script);
     const commands = simpleCommands(command);
-    return (commands.length > 0 && commands.every((item) => ALWAYS_EXIT_ZERO.has(item.executable))) || command.args.some((arg) => SUCCEEDS_ALONE.test(arg) || SUCCEEDS_AT_END.test(arg));
+    return (commands.length > 0 && commands.every((item) => ALWAYS_EXIT_ZERO.has(item.executable))) || SUCCEEDS_ALONE.test(script) || (!exitsOnError && SUCCEEDS_AT_END.test(script));
   }
-  return INLINE_RUNNERS.has(program) && command.args.some((arg) => SUCCEEDS_ALONE.test(arg));
+  if (!INLINE_RUNNERS.has(program)) return false;
+  const flag = command.args.findIndex((arg) => INLINE_PROGRAM_FLAGS.has(arg));
+  const inline = flag < 0 ? undefined : command.args[flag + 1];
+  return inline !== undefined && SUCCEEDS_ALONE.test(inline);
 }
 
 /** True when a command only reads files (a built-in file check, `grep`, `git grep`, `sed -n`...): it cannot show that code ran. Anything not recognised counts as running code. */

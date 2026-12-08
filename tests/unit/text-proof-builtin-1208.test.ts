@@ -59,6 +59,19 @@ describe("the built-in file-ends-with check: the file's LAST line is exactly the
     expect(run("ends.md", "Some text.")).not.toBe(0);
   });
 
+  it("reads only ONE carriage return at the end as the line's ending: a carriage return inside the line, several at its end, or a NUL byte in it is never dropped to make the text match", () => {
+    put("cr-inside.md", "# Title\nBeta check\r Full 1208.\n");
+    expect(run("cr-inside.md", "Beta check Full 1208.")).not.toBe(0);
+    put("cr-only.md", `old line\r${LINE}`);
+    expect(run("cr-only.md", `old line${LINE}`)).not.toBe(0);
+    put("crs.md", `# Title\n${LINE}\r\r\n`);
+    expect(run("crs.md", LINE)).not.toBe(0);
+    put("cr-no-newline.md", `# Title\r\n${LINE}\r`);
+    expect(run("cr-no-newline.md", LINE)).toBe(0);
+    put("nul.md", "# Title\nBeta check\u0000 Full 1208.\n");
+    expect(run("nul.md", "Beta check Full 1208.")).not.toBe(0);
+  });
+
   it("fails for a file it cannot prove anything about: a missing file, a folder, a symbolic link", () => {
     expect(run("missing.md", LINE)).not.toBe(0);
     expect(run("dir", LINE)).not.toBe(0);
@@ -147,6 +160,10 @@ describe("the planner is told to use the file check for text, and the plan check
     expect(fileTextRequirementFiles("README.md ends with the line 'x' when a user signs in")).toEqual([]);
     expect(fileTextRequirementFiles("app.py contains the function add")).toEqual([]);
     expect(fileTextRequirementFiles("The response contains the order id")).toEqual([]);
+    // Text that code produces or reads is about what the code does: a check that runs it is never sent back.
+    expect(fileTextRequirementFiles("The parser reads settings.toml and includes the new key in its output")).toEqual([]);
+    expect(fileTextRequirementFiles("The build produces dist/report.json which includes the version")).toEqual([]);
+    expect(fileTextRequirementFiles("Running the export writes out.csv that contains a total row")).toEqual([]);
   });
 });
 
@@ -159,6 +176,10 @@ describe("a check that always passes is told apart from one that can fail", () =
     for (const command of [
       { executable: "grep", args: ["-qF", "x", "README.md"] }, { executable: "sh", args: ["-c", "grep -q x README.md"] }, { executable: "python3", args: ["-c", "import sys; sys.exit(1)"] }, { executable: "python3", args: ["-c", "import sys; sys.exit(0)"] },
       { executable: "npm", args: ["test"] }, builtinFileCheckCommand({ kind: "file-ends-with", cwd: ".", path: "README.md", text: LINE }),
+      // A script that can still fail before its last word, an argument given to a script, and Rovara's own file check of a text that happens to be a word like "pass".
+      { executable: "sh", args: ["-c", "if ! grep -q x README.md; then exit 1; fi; exit 0"] }, { executable: "sh", args: ["-c", "set -e; grep -q x README.md; exit 0"] }, { executable: "sh", args: ["-ec", "grep -q x README.md; true"] },
+      { executable: "sh", args: ["-c", "grep -qx \"$1\" README.md", "sh", "true"] }, { executable: "python3", args: ["-m", "pytest", "-k", "pass"] },
+      builtinFileCheckCommand({ kind: "file-contains", cwd: ".", path: "README.md", text: "pass" }),
     ]) expect(checkAlwaysPasses(command), JSON.stringify(command)).toBe(false);
   });
 });

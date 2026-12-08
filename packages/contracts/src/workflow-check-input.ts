@@ -67,8 +67,9 @@ const BUILTIN_SCRIPTS: Record<WorkflowBuiltinCheckKind, string> = {
   "file-contains": 'test ! -L "$2" && grep -qF -e "$1" -- "$2"',
   // grep exits 1 for "no match" and 2 for a trouble (such as a missing file); only "no match" passes.
   "file-not-contains": 'test ! -L "$2" && { grep -qF -e "$1" -- "$2"; test "$?" -eq 1; }',
-  // The last line of a plain readable file, with a Windows line ending read as the same line, is exactly the text. A last line that is blank (a file ending in an empty line) is not the text. No symbolic link is followed.
-  "file-ends-with": 'test -f "$2" && test -r "$2" && test ! -L "$2" && [ "$(tail -n 1 -- "$2" | tr -d \'\\r\')" = "$1" ]',
+  // The last line of a plain readable file is exactly the text: one carriage return at its end (a Windows line ending) is the line's ending, any other carriage return is part of the line, and a last line holding a NUL byte
+  // fails (the shell would drop it and read "Hel<NUL>lo" as "Hello"). A last line that is blank (a file ending in an empty line) is not the text. No symbolic link is followed.
+  "file-ends-with": 'test -f "$2" && test -r "$2" && test ! -L "$2" && [ "$(tail -n 1 -- "$2" | wc -c)" -eq "$(tail -n 1 -- "$2" | tr -d \'\\000\' | wc -c)" ] && l="$(tail -n 1 -- "$2")" && r="$(printf \'\\r\')" && [ "${l%"$r"}" = "$1" ]',
 };
 
 /** The `file-contains` script that reads both quote characters as one (see above). A file that is not a plain readable file fails it; no symbolic link is followed. */
