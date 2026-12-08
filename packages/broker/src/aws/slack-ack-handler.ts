@@ -5,7 +5,8 @@
 // requests and commands, which answer with their own words or open a form inside Slack's 3 s, the channel API's calls, the other hand-offs) goes to the whole ingress as before.
 //
 // A request the whole ingress could not take answers 5xx; Slack used to retry it, so the handed-off copy throws instead and Lambda runs it again (then the failure queue and its alarm, SlackHandOffFailures). A signed request that
-// does not pass the check the second time (older than five minutes) is dropped with its log line, as Slack's own retry of it would have been.
+// passed the check here but not the second time (Lambda ran it more than five minutes after Slack signed it: a queue delay or a late retry, or the signing secret changed in between) is a lost event, not a forgery: Slack's own
+// retries were signed afresh and would have been taken. So it throws too, and after Lambda's retries it reaches the failure queue and its alarm; it is never dropped with only a log line.
 //
 // Keep this file's imports free of ./lambda.js (value imports), @agentx/contracts and slack-ingress.ts: tests/contract/slack-ack-handler.test.ts measures the module graph. slack-ingress.ts is imported with import(), which the
 // bundle evaluates on its first use; test-deploy's load check loads it too (scripts/test-deploy.ts loadsLater).
@@ -47,6 +48,8 @@ export function createSlackAckHandler(dependencies: SlackAckDependencies): (even
       const response = await (await dependencies.loadFull())(event.event as never, context);
       // Slack's own retry of a request answered 5xx is Lambda's retry of this one.
       if (response.statusCode >= 500) throw new Error(`the Slack event was not taken (${response.statusCode})`);
+      // Verified when Slack sent it, refused now: lost, so it goes to the failure queue and its alarm (see the header).
+      if (response.statusCode === 401) throw new Error("the handed-off Slack event no longer passed the signature check (401)");
       return response;
     }
     const request = event as HttpApiV2Event;

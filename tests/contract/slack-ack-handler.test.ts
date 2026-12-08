@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LAMBDA_BUNDLE_OPTIONS } from "../../scripts/lambda-load-check.js";
 import { CONTROL_PLANE_LAMBDAS } from "../../scripts/test-deploy.js";
 import { createSlackAckHandler, isHandedOffSlackEvent, SLACK_EVENTS_PATH, type HandedOffSlackEvent } from "../../packages/broker/src/aws/slack-ack-handler.js";
-import { parseSlackSecrets, validSignature } from "../../packages/broker/src/aws/slack-ingress.js";
+import { createSlackIngressHandler, parseSlackSecrets, validSignature } from "../../packages/broker/src/aws/slack-ingress.js";
 import * as signing from "../../packages/broker/src/aws/slack-signing.js";
 import { signedSlackRequest, slackEventEnvelope, slackMentionEvent } from "../support/slack-deliveries.js";
 
@@ -126,6 +126,16 @@ describe("the Slack Lambda's entry answering a Slack event", () => {
     }
   });
 
+  it("refuses a timestamp that is not plain digits, even with a signature made over it (it would escape the five-minute window)", () => {
+    const body = JSON.stringify(mention);
+    for (const timestamp of ["NaN", "abc", " 1800000000", "1.8e9", "-1800000000"]) {
+      const signature = `v0=${createHmac("sha256", signingSecret).update(`v0:${timestamp}:${body}`).digest("hex")}`;
+      expect(validSignature(signingSecret, timestamp, signature, body, now())).toBe(false);
+    }
+    const timestamp = String(NOW_SECONDS);
+    expect(validSignature(signingSecret, timestamp, `v0=${createHmac("sha256", signingSecret).update(`v0:${timestamp}:${body}`).digest("hex")}`, body, now())).toBe(true);
+  });
+
   it("checks the signature of a body Slack's gateway sent base64 encoded", async () => {
     const { handler, handOff } = ack();
     const request = signedRequest(mention);
@@ -180,6 +190,7 @@ describe("the Slack Lambda's entry taking a handed-off event", () => {
     expect(isHandedOffSlackEvent(handedOff({}))).toBe(true);
     expect(isHandedOffSlackEvent({ source: "agentx.slack-adapter", kind: "forward", message: {} })).toBe(false);
     expect(isHandedOffSlackEvent({ source: "agentx.slack-ack", kind: "event" })).toBe(false);
+    expect(isHandedOffSlackEvent({ source: "agentx.slack-adapter", kind: "event", event: {} })).toBe(false);
     expect(isHandedOffSlackEvent(null)).toBe(false);
     expect(isHandedOffSlackEvent(signedRequest(mention))).toBe(false);
   });
@@ -193,13 +204,31 @@ describe("the Slack Lambda's entry taking a handed-off event", () => {
     expect(handOff).not.toHaveBeenCalled();
   });
 
+  it("trusts nothing on the hand-off alone: the real ingress checks the carried signature and timestamp again", async () => {
+    const claimEvent = vi.fn(async () => true);
+    const ingress = createSlackIngressHandler({ secrets: async () => ({ signingSecret, botToken: "xoxb-1" }), now, claimEvent } as never);
+    const handler = createSlackAckHandler({ secrets: async () => ({ signingSecret }), handOff: async () => undefined, loadFull: async () => ingress as never, now });
+    for (const forged of [
+      { ...signedRequest(mention), body: JSON.stringify({ ...mention, event_id: "Ev2" }) },
+      signedRequest(mention, { secret: "another-signing-secret-1234" }),
+      signedRequest(mention, { nowSeconds: NOW_SECONDS - 301 }),
+      { ...signedRequest(mention), headers: {} },
+    ]) await expect(handler(handedOff(forged))).rejects.toThrow(/401/);
+    expect(claimEvent).not.toHaveBeenCalled();
+  });
+
   it("throws when the ingress answers 5xx, so Lambda runs the event again (Slack's retry, before)", async () => {
     const { handler } = ack(async () => ({ statusCode: 500, body: "{}" }));
     await expect(handler(handedOff(signedRequest(mention)))).rejects.toThrow(/500/);
   });
 
-  it("returns a refusal (4xx) without a retry: it would be refused the same way again", async () => {
+  it("throws when the ingress refuses the signature it was handed (late or the secret changed), so the lost event reaches the failure queue and its alarm", async () => {
     const { handler } = ack(async () => ({ statusCode: 401, body: "{}" }));
-    expect((await handler(handedOff(signedRequest(mention)))).statusCode).toBe(401);
+    await expect(handler(handedOff(signedRequest(mention)))).rejects.toThrow(/401/);
+  });
+
+  it("returns any other refusal (4xx) without a retry: it would be refused the same way again", async () => {
+    const { handler } = ack(async () => ({ statusCode: 400, body: "{}" }));
+    expect((await handler(handedOff(signedRequest(mention)))).statusCode).toBe(400);
   });
 });
