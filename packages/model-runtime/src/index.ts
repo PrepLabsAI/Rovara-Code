@@ -420,14 +420,18 @@ export const CUT_BEFORE_ANSWER_WORDS = "The connection to the model was cut befo
 /**
  * Whether this run's calls are pinned to ONE source, read from what pays for the run (the quote's source), never from the model's name. The gateway settles a 5xx at zero on EVERY source (Rovara AI, a company's own Anthropic, Bedrock, OpenAI or
  * OpenRouter key, an endpoint: RETRY-PARITY-1204), so who pays no longer decides whether a send is safe. What still decides is the signed run price: only a run price for the same source and provider pins every call to the quoted source (the gateway
- * refuses a call admitted on any other, `runPriceDenial`); without one a company's saved fallback could put a send on another key or source. A quote or run price that is missing, partial or does not match is not a yes (see `transientGatewayFault`).
+ * refuses a call admitted on any other, `runPriceDenial`); without one a company's saved fallback could put a send on another key or source. A run price that is missing or partial, or a quote that is present and does not match it, is not a yes (see `transientGatewayFault`).
  */
 async function isPinnedToQuotedSource(proxy: ModelProxyOptions): Promise<boolean> {
   try {
     const stated = await proxy.gatewayPricing?.();
     const source = stated?.rateQuote?.source;
     const grant = stated?.runPrice;
-    if (source === undefined || grant === undefined || typeof source.id !== "string" || grant.sourceId !== source.id || typeof source.provider !== "string" || grant.provider !== source.provider) return false;
+    // The signed run price is what pins the run: the gateway refuses a call admitted on any other source (`runPriceDenial`). The quote is a second witness, not a second condition: a run with NO quote (its read failed, or the
+    // model has none) is still pinned by its run price, so a transient provider answer is not turned into a blocked task by a missing quote (PROVIDER-RETRY-1208). A quote that IS there must agree with the run price.
+    if (grant === undefined || typeof grant.sourceId !== "string" || grant.sourceId === "" || typeof grant.provider !== "string" || grant.provider === "") return false;
+    if (stated?.rateQuote === undefined) return true;
+    if (source === undefined || typeof source.id !== "string" || grant.sourceId !== source.id || typeof source.provider !== "string" || grant.provider !== source.provider) return false;
     return source.kind === "rovara_ai" || source.kind === "company_key";
   } catch { return false; }
 }
@@ -497,6 +501,18 @@ export const RELEASED_FAULT_HEADER = "x-rovara-call-released";
 export const GATEWAY_5XX_RETRY: { readonly retriesMax: number; delaysMs: readonly number[] } = { retriesMax: 2, delaysMs: [1_000, 2_000] };
 /** The server faults of the gateway or the provider behind it that are worth another try: Bedrock's 500 comes back as the gateway's 502, an outage as 503 or 504. */
 const TRANSIENT_GATEWAY_STATUSES: readonly number[] = Object.freeze([500, 502, 503, 504]);
+/**
+ * PROVIDER-RETRY-1208: the gateway tells a provider's error answer apart by ONE fixed header (model-gateway/server.ts PROVIDER_ERROR_HEADER; a test pins the two names equal). `transient`: the provider answered a busy or
+ * failing head (Bedrock 500/503/429, Anthropic 500/529, OpenAI 500/503) and nothing was charged. `rejected`: the provider answered any other error head (a 400 it refused, a refused key): the same request is refused again, and a
+ * gateway 502 of that kind is NEVER sent again. No header: not a provider answer (the gateway's own fault), and the released mark alone decides. The header carries no provider text.
+ */
+export const PROVIDER_ERROR_HEADER = "x-rovara-provider-error";
+/** The statuses a `transient` provider answer reaches the caller as: the gateway's 502, its own 503, and a Bedrock throttle's 429. */
+const TRANSIENT_PROVIDER_ANSWER_STATUSES: readonly number[] = Object.freeze([429, 500, 502, 503, 504]);
+/** The plain words after the retries ran out on a busy provider (the UI maps the monitor's `provider-outage ProviderBusy` for it). It does not match Pi's own retry list, so Pi never sends the step again on top. */
+export const PROVIDER_BUSY_WORDS = "The AI provider was busy. Retry the step.";
+/** The stable token the model-call note carries for those words (letters only, so it passes the failure-signal allow-list): class `provider-outage`, signal `ProviderBusy`. */
+export const PROVIDER_BUSY_SIGNAL = "ProviderBusy";
 
 /**
  * Whether a failed call is a transient gateway fault to send again. Only an answer with one of `TRANSIENT_GATEWAY_STATUSES`, on the hosted gateway route (not a ChatGPT plan, not a direct provider key), before any of the answer began.
@@ -506,9 +522,24 @@ const TRANSIENT_GATEWAY_STATUSES: readonly number[] = Object.freeze([500, 502, 5
  * that is missing or does not match is one send. A failure AFTER any token or tool call came (`began`) is never sent again: its reported usage is counted once by the gateway.
  * FAIL-SAFE: only a 5xx the gateway marked released (RELEASED_FAULT_HEADER: nothing sent, or an error head whose hold it released) is sent again; an unmarked 5xx (a load balancer's, or a charged one) is one send.
  */
-async function transientGatewayFault(input: { routed: { pinnedToSource?: () => Promise<boolean> } | undefined; plan: boolean; status: number | undefined; began: boolean; charged: boolean; released: boolean }): Promise<boolean> {
-  if (input.routed === undefined || input.plan || input.began || input.charged || !input.released || input.status === undefined || !TRANSIENT_GATEWAY_STATUSES.includes(input.status)) return false;
+async function transientGatewayFault(input: { routed: { pinnedToSource?: () => Promise<boolean> } | undefined; plan: boolean; status: number | undefined; began: boolean; charged: boolean; released: boolean; providerError?: string | undefined }): Promise<boolean> {
+  if (input.routed === undefined || input.plan || input.began || input.charged || input.status === undefined) return false;
+  // PROVIDER-RETRY-1208: a provider's error answer is judged by what the gateway said of it. `rejected` (a 400 it refused, a refused key) is never sent again, whatever status it was passed on as; `transient` (busy, failing,
+  // throttled; nothing charged: the gateway marks nothing else) is sent again. Without the header the old rule stands: only a 5xx the gateway marked released (its own fault, nothing sent).
+  if (input.providerError === "rejected") return false;
+  if (input.providerError === "transient" ? !TRANSIENT_PROVIDER_ANSWER_STATUSES.includes(input.status) : !input.released || !TRANSIENT_GATEWAY_STATUSES.includes(input.status)) return false;
   return await input.routed.pinnedToSource?.() === true;
+}
+
+/** What the gateway said of a provider's error answer (PROVIDER_ERROR_HEADER): `transient`, `rejected`, or nothing (a word it does not know is nothing). */
+function providerErrorOf(response: Response): "transient" | "rejected" | undefined {
+  const said = response.headers.get(PROVIDER_ERROR_HEADER);
+  return said === "transient" || said === "rejected" ? said : undefined;
+}
+
+/** Whether the call ended on a provider the gateway called busy (`transient`) before any output: a throttle the gateway worded as a used-up quota keeps the quota words. */
+function stayedBusy(providerError: string | undefined, began: boolean, status: number | undefined, quotaUsedUp: boolean): boolean {
+  return providerError === "transient" && !began && status !== undefined && (status >= 500 || !quotaUsedUp);
 }
 
 /** Waits `ms` or until the caller stops the call, whichever is first. */
@@ -576,6 +607,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   let failureCharged = false;
   // The gateway said this 5xx left nothing charged (RELEASED_FAULT_HEADER): the only 5xx that is sent again.
   let failureReleased = false;
+  // What the gateway said of a provider's error answer (PROVIDER_ERROR_HEADER): `transient`, `rejected`, or nothing.
+  let failureProviderError: string | undefined;
   // The fetch to the gateway threw an error that proves the connection was never made (connectionNeverMade): nothing was sent, so the call is sent once more.
   let failureNeverSent = false;
   // Set when the proxy answered 422 budget_exceeded. The response is returned to Pi untouched rather than thrown: the
@@ -608,7 +641,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
     let response: Response;
     try { response = await (pinned ?? transport)(input, init); } catch (error) { failureNeverSent = connectionNeverMade(error); throw error; }
     installPaused = await installPauseOf(response, route !== undefined, plan !== undefined);
-    if (!response.ok) { failureStatus = response.status; failureCharged = response.headers.get(CHARGED_FAULT_HEADER) === "1"; failureReleased = response.headers.get(RELEASED_FAULT_HEADER) === "1"; }
+    if (!response.ok) { failureStatus = response.status; failureCharged = response.headers.get(CHARGED_FAULT_HEADER) === "1"; failureReleased = response.headers.get(RELEASED_FAULT_HEADER) === "1"; failureProviderError = providerErrorOf(response); }
     // The proxy's body is read for a 422 only (never a stream), classified and dropped.
     if (response.status === 422) ({ scope: exhausted, over: exhaustedOver, figures: exhaustedFigures } = await readBudgetRefusal(response, exhausted, exhaustedOver, exhaustedFigures));
     // A ChatGPT refusal is told apart by its body, which is read here and never kept, logged or shown.
@@ -700,7 +733,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       const sentTranscript = transcriptSentTo(provider, viaGateway, route, model, context);
       const open = async () => {
         // Each send starts with no failure status: a retry that answers must not carry the status of the send before it.
-        failureStatus = undefined; failureCharged = false; failureReleased = false; failureNeverSent = false;
+        failureStatus = undefined; failureCharged = false; failureReleased = false; failureProviderError = undefined; failureNeverSent = false;
         // A proxy key is asked for each time too: it is minted for an hour, and a task can run longer.
         if (proxyKey !== undefined) {
           const proxied = await proxyKey(model);
@@ -719,7 +752,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       const stopped = () => options?.signal?.aborted === true;
       const { upstream, first, events } = await openWithRetry(open, async (event, retried) => {
         if (event.type !== "error" || stopped()) return false;
-        if (retried < GATEWAY_5XX_RETRY.retriesMax && await transientGatewayFault({ routed: route, plan: plan !== undefined, status: failureStatus, began: streamBegan, charged: failureCharged, released: failureReleased })) return true;
+        if (retried < GATEWAY_5XX_RETRY.retriesMax && await transientGatewayFault({ routed: route, plan: plan !== undefined, status: failureStatus, began: streamBegan, charged: failureCharged, released: failureReleased, providerError: failureProviderError })) return true;
         return retried === 0 && failureNeverSent && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan);
       }, async (retried) => {
         await waitUnlessStopped(GATEWAY_5XX_RETRY.delaysMs[retried] ?? 0, options?.signal);
@@ -735,7 +768,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         started = true;
         if (event.type === "error") {
           const cutBeforeAnswer = cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan);
-          event.error.errorMessage = errorText(cutBeforeAnswer ? CUT_BEFORE_ANSWER_WORDS : safeError(provider, event.reason === "aborted", failureStatus, chatgpt, exhausted, route !== undefined, notEnabled, notOffered, quotaUsedUp, exhaustedOver, exhaustedFigures));
+          event.error.errorMessage = errorText(cutBeforeAnswer ? CUT_BEFORE_ANSWER_WORDS : safeError(provider, event.reason === "aborted", failureStatus, chatgpt, exhausted, route !== undefined, notEnabled, notOffered, quotaUsedUp, exhaustedOver, exhaustedFigures, stayedBusy(failureProviderError, streamBegan, failureStatus, quotaUsedUp)));
           if (event.reason !== "aborted" && !streamBegan) markFailedBeforeResponse(event.error, failureStatus);
         }
         if (event.type === "done" || event.type === "error") {
@@ -846,12 +879,14 @@ const figuresOf = (figures: TaskFiguresRead | undefined, error: unknown): TaskFi
 /** By how much the stopped call passed its limit: what the gateway said, else what the budget error being reported already carries. */
 const overOf = (over: number | undefined, error: unknown): number | undefined => over ?? (error instanceof ModelBudgetExhaustedError ? error.stop.overMicros : undefined);
 /** A diagnostic chosen from the HTTP status alone, so provider error bodies (which can echo prompts) never surface. */
-function safeError(provider: KeyedModelProvider, aborted: boolean, status?: number, chatgpt = false, exhausted?: ModelBudgetScope, routed = false, notEnabled = false, notOffered = false, quotaUsedUp = false, exhaustedOverMicros?: number, exhaustedFigures?: TaskFiguresRead): string {
+function safeError(provider: KeyedModelProvider, aborted: boolean, status?: number, chatgpt = false, exhausted?: ModelBudgetScope, routed = false, notEnabled = false, notOffered = false, quotaUsedUp = false, exhaustedOverMicros?: number, exhaustedFigures?: TaskFiguresRead, busy = false): string {
   // A routed model is a company's source, whichever API it speaks: it is not named after a provider it may not be.
   const label = routed ? "Model source" : KEYED_MODEL_PROVIDERS[provider].label;
   if (aborted) return `${label} request cancelled`;
   // The proxy's budget refusal: the worker ends the task on this text (see budgetExhaustedFromMarker).
   if (exhausted !== undefined) return budgetExhaustedMarker(exhausted, exhaustedOverMicros, exhaustedFigures);
+  // PROVIDER-RETRY-1208: a provider that stayed busy through every try ends in plain words.
+  if (busy) return PROVIDER_BUSY_WORDS;
   // A ChatGPT plan has no API key or credit balance: its refusals are the plan's.
   if (chatgpt && (status === 401 || status === 403)) return "ChatGPT request failed; the ChatGPT connection was refused, so connect ChatGPT again";
   if (chatgpt && status === 429) return "ChatGPT request failed; your ChatGPT plan's usage limit may be reached, see https://chatgpt.com/settings/usage";

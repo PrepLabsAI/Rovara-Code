@@ -724,3 +724,23 @@ describe("the gateway process serves the own-key sources", () => {
     expect(off.sent).toEqual([]);
   });
 });
+
+// PROVIDER-RETRY-1208: the company's own OpenAI key: 500 and 503 are transient; a 400, and a 429 (which can be a spent quota), are not.
+describe("own OpenAI key: a transient answer is marked, a refused request is not (PROVIDER-RETRY-1208)", () => {
+  const run = async (status: number) => {
+    const r = route({ transport: () => async () => ({ status, body: (async function* () { yield Buffer.from("PROVIDER-CANARY"); })() }) });
+    const sink = await call(r.deps, { ...anthropicBody, model: "gpt-4.1" }, mint({ cid: cidA, mdl: ["gpt-4.1"] }));
+    return { sink, spent: await committedOf(r.meter) };
+  };
+  it.each([500, 502, 503, 504])("a %i is marked transient, free", async (status) => {
+    const { sink, spent } = await run(status);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("transient");
+    expect(spent).toBe(0);
+    expect(sink.text()).not.toContain("PROVIDER-CANARY");
+  });
+  it.each([400, 422, 429])("a %i is rejected", async (status) => {
+    const { sink, spent } = await run(status);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("rejected");
+    expect(spent).toBe(0);
+  });
+});

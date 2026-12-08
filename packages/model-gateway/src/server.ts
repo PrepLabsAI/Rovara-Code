@@ -175,6 +175,18 @@ export const RELEASED_FAULT_HEADER = "x-rovara-call-released";
 function releasedMark(status: number, sent: boolean, released: boolean): Readonly<Record<string, string>> {
   return status >= 500 && (!sent || released) ? { [RELEASED_FAULT_HEADER]: "1" } : {};
 }
+/**
+ * PROVIDER-RETRY-1208: how the gateway tells the runtime what kind of error the PROVIDER answered, in fixed words (never the provider's text). `transient`: a busy or failing head the same request may get past on another try (a
+ * 500, 502, 503, 504 or 529; a 429 throttle from Bedrock, Anthropic or OpenRouter, never OpenAI's 429, which can be a spent quota) AND nothing was charged. `rejected`: any other error head (a 400 the provider refused, a refused key,
+ * a missing model), or one that was charged: the same request is refused again, so the runtime never sends it again even though the gateway passes it on as a 502. The runtime reads the same name (model-runtime PROVIDER_ERROR_HEADER).
+ */
+export const PROVIDER_ERROR_HEADER = "x-rovara-provider-error";
+const TRANSIENT_PROVIDER_STATUSES: ReadonlySet<number> = new Set([500, 502, 503, 504, 529]);
+const THROTTLED_RETRY_PROVIDERS: ReadonlySet<string> = new Set(["bedrock", "anthropic", "openrouter"]);
+export function providerErrorMark(status: number, charged: boolean, provider: string): Readonly<Record<string, string>> {
+  const transient = !charged && (TRANSIENT_PROVIDER_STATUSES.has(status) || (status === 429 && THROTTLED_RETRY_PROVIDERS.has(provider)));
+  return { [PROVIDER_ERROR_HEADER]: transient ? "transient" : "rejected" };
+}
 /** A fixed refusal a route answers before any money moves. */
 export interface RouteRefusal { ok: false; status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; /** W-STOP: the limit this refusal names (`task|person|project|upkeep|company|reviewer|stage`), sent as `error.limit` beside the unchanged words. A refusal that is not a spending limit has none. */ limit?: string; /** Logged with the refusal only; never sent. */ reason?: RefusedLogReason }
 /** Everything that differs between the agent route and the product route. The money core (hold, settle, deadline, scan) is shared. */
@@ -1337,7 +1349,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       if (Number.isInteger(provider.status) && provider.status >= 100 && provider.status <= 599) refusedUpstream = provider.status;
       if (!failure.charged) { cost = 0; estimated = false; notSentState = true; }
       if (route.product && (provider.status === 401 || provider.status === 403)) log({ event: "product_key_refused" });
-      await respond(failure.refusal.status, failure.refusal.code, failure.refusal.message, failure.refusal.headers); return; }
+      await respond(failure.refusal.status, failure.refusal.code, failure.refusal.message, { ...failure.refusal.headers, ...providerErrorMark(provider.status, failure.charged, route.provider) }); return; }
     const scanner = AnswerScanner.forAnswer(key, token, route, guarded.streaming);
     usage = route.usage();
     const output: Uint8Array[] = []; let total = 0;
