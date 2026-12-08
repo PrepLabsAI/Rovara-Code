@@ -2,7 +2,6 @@
 // (core/people/connected-identity.ts), and NOTHING a person sees changes. One table per entry point: for each of five cases (a linked member, an account nobody linked, an
 // account of another workspace, a removed member, a read that fails) the entry point's observable outcome is written down here. These tables were recorded by running this very file
 // against the tree BEFORE the resolver existed (the merge base of this PR), so a row that differs after C1 is a change of behaviour, not an updated expectation.
-import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { ActorRef, OrgId, Principal } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -22,6 +21,7 @@ import { linearAccountResolver, linearCommentAuthorResolver, linearLinkResolver 
 import { createHostedIntake, intakeFenceKeyOf, type HostedIntakeCompany } from "../../packages/broker/src/aws/hosted-intake.js";
 import type * as SlackAdapter from "../../packages/broker/src/aws/slack-adapter.js";
 import { slackTokens } from "../../packages/testing/src/channel/slack-world.js";
+import { signedSlackRequest, slackEventEnvelope, slackMentionEvent } from "../support/slack-deliveries.js";
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId, B = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
 const TEAM = "T0AAAAAAA", OTHER = "T0BBBBBBB", USER = "U0SHARED00", CHANNEL = "C0SHARED00", DM = "D0DIRECT00", TS = "1700000000.000001";
@@ -56,11 +56,7 @@ async function slackWorld(scenario: Scenario) {
 }
 const eventTeam = (scenario: Scenario) => (scenario === "outsider" ? { user_team: OTHER } : {});
 
-function signed(payload: unknown, form = false) {
-  const body = form ? new URLSearchParams({ payload: JSON.stringify(payload) }).toString() : JSON.stringify(payload);
-  const timestamp = String(NOW / 1000);
-  return { body, headers: { "x-slack-request-timestamp": timestamp, "x-slack-signature": `v0=${createHmac("sha256", SECRET).update(`v0:${timestamp}:${body}`).digest("hex")}` }, requestContext: { http: { method: "POST" } } };
-}
+const signed = (payload: unknown, form = false) => signedSlackRequest(payload, { secret: SECRET, nowMs: NOW, form });
 const answerOf = async (run: () => Promise<{ statusCode: number; body?: string }>): Promise<unknown> => {
   try { const answer = await run(); return { status: answer.statusCode, body: plain(answer.body) }; } catch (error) { return { threw: (error as Error).message }; }
 };
@@ -74,7 +70,7 @@ async function olderFront(scenario: Scenario): Promise<unknown> {
     getBinding: async (teamId: string, channelId: string) => ({ teamId, channelId, projectName: "payments", updatedAt: new Date(NOW).toISOString(), companyId: A }),
     claimEvent: claim, releaseEvent: vi.fn(), changePending: pending, enqueue: queue, postMessage: post, postEphemeral: notice,
     stopTask: vi.fn(), chatgpt: vi.fn(async () => ({ ok: true as const, value: {} })), threadContinuation: async () => ({ assistant: true }) } as unknown as Parameters<typeof createSlackIngressHandler>[0]);
-  const result = await answerOf(() => handler(signed({ type: "event_callback", event_id: "EvTABLE0001", team_id: TEAM, event: { type: "app_mention", channel: CHANNEL, user: USER, ts: TS, thread_ts: TS, text: "hello", ...eventTeam(scenario) } })));
+  const result = await answerOf(() => handler(signed(slackEventEnvelope("EvTABLE0001", TEAM, slackMentionEvent({ channel: CHANNEL, user: USER, ts: TS, threadTs: TS, text: "hello", extra: eventTeam(scenario) })))));
   return { result, queued: queue.mock.calls.length, claimed: claim.mock.calls.length, notices: notice.mock.calls.map((call) => plain(call[0].text)) };
 }
 
@@ -84,7 +80,7 @@ async function adapterFront(scenario: Scenario): Promise<unknown> {
   const handler = createSlackAdapterFront({ ...w, secrets: async () => ({ signingSecret: SECRET }), now: () => NOW,
     getBinding: async () => ({ teamId: TEAM, channelId: CHANNEL, projectName: "payments", updatedAt: new Date(NOW).toISOString(), companyId: A }),
     isRovaraThread: async () => true, handOff, postEphemeral: notice });
-  const result = await answerOf(() => handler(signed({ type: "event_callback", event_id: "EvTABLE0002", team_id: TEAM, event: { type: "app_mention", channel: CHANNEL, user: USER, ts: TS, text: "hello", ...eventTeam(scenario) } })));
+  const result = await answerOf(() => handler(signed(slackEventEnvelope("EvTABLE0002", TEAM, slackMentionEvent({ channel: CHANNEL, user: USER, ts: TS, text: "hello", extra: eventTeam(scenario) })))));
   return { result, handedOff: handOff.mock.calls.length, notices: notice.mock.calls.map((call) => plain(call[0].text)) };
 }
 
@@ -93,8 +89,9 @@ async function directFront(scenario: Scenario): Promise<unknown> {
   const handOff = vi.fn(async () => ({ outcome: "captured" as const, notice: "note_saved" as const })), posted: string[] = [];
   const handler = createSlackAdapterFront({ ...w, secrets: async () => ({ signingSecret: SECRET }), now: () => NOW, isRovaraThread: async () => false, handOff: async () => undefined,
     direct: { handOff, post: async (input: { text: string }) => { posted.push(String(plain(input.text))); } }, log: () => undefined });
-  const result = await answerOf(() => handler(signed({ type: "event_callback", event_id: "EvTABLE0003", team_id: TEAM, api_app_id: "A0ROVARA", authorizations: [{ user_id: "U0ROVARABOT", is_bot: true }],
-    event: { type: "message", channel_type: "im", channel: DM, user: USER, ts: TS, text: "also log the request id", ...eventTeam(scenario) } })));
+  const result = await answerOf(() => handler(signed(slackEventEnvelope("EvTABLE0003", TEAM,
+    { type: "message", channel_type: "im", channel: DM, user: USER, ts: TS, text: "also log the request id", ...eventTeam(scenario) },
+    { api_app_id: "A0ROVARA", authorizations: [{ user_id: "U0ROVARABOT", is_bot: true }] }))));
   return { result, handedOff: handOff.mock.calls.length, posted };
 }
 
