@@ -1,9 +1,8 @@
 import "./broker-environment-init.js"; import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { KMSClient, SignCommand } from "@aws-sdk/client-kms";
 import { gatewayModelAccessFromEnvironment, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
-import { hostedSourcePinFromEnvironment, withSourcePin } from "../core-host/gateway-source-pin.js";
 import { endpointHostsReader } from "../core-host/endpoint-hosts-http.js";
-import { nextCallReaderFromEnvironment } from "../core-host/next-call-bound.js";
+import { dispatcherSecurityModules } from "./dispatcher-security-modules.js";
 import { S3Client } from "@aws-sdk/client-s3";
 import { ChangeMessageVisibilityCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
@@ -20,7 +19,7 @@ import { guardTaskDispatch, isTaskDispatchGuardRetryError } from "./task-dispatc
 import { createTaskAuthorityAdmission } from "./task-authority-admission.js";
 import type { CoreDispatchHost } from "./worker-machines/core-dispatch-host.js";
 import { coreDispatchQueueArn, createDispatcherCoreHost, dispatcherStopInstance, hostedDispatcherFlow, withCoreDispatch } from "./worker-machines/dispatcher-core.js"; import { loadCallbackSigningKey } from "./callback-signing-key.js"; import { createDispatcherLessonsPeople } from "./worker-machines/dispatcher-people.js"; // one line: no line of dispatcher.ts moves (the company inventory pins its sites by line)
-import { createHostedMoneyStop, gatewayModelKeysModules, hostedSecurityModules, hostedTaskCapUsd, readHostedAdmissionSettings, runStopWiredFrom } from "../core-host/hosted-modules.js"; import { dispatcherProjectTaskCap } from "./engine-policy-hook.js";
+import { createHostedMoneyStop, hostedTaskCapUsd, readHostedAdmissionSettings, runStopWiredFrom } from "../core-host/hosted-modules.js"; import { dispatcherProjectTaskCap } from "./engine-policy-hook.js";
 import { sessionWorkerPing, type SessionWorkerPing } from "./worker-machines/session-worker-machines.js"; import { dispatcherMachineChecks } from "./machine-check-aws.js"; let checks: ReturnType<typeof dispatcherMachineChecks> | undefined; const machineChecks = () => (checks ??= dispatcherMachineChecks({ documentClient, tableName, sessions: dispatcherSessions })); // built on first use (the State table name is required then, never an empty string)
 
 const DEFAULT_MAX_DISPATCH_ATTEMPTS = 5;
@@ -243,6 +242,8 @@ const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient(awsClientC
 /** Authority-only reads/fences do not silently consume retry time from the shared SDK client. */
 const taskAuthorityDocumentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ ...awsClientConfiguration, maxAttempts: 1 }));
 const kms = new KMSClient(awsClientConfiguration);
+/** The dispatcher's one log sink for the core host: one JSON line on stderr, as logDispatchFailure's fallback (fixed fields only; every caller names its company in its own entry). */
+function dispatcherLogLine(entry: Record<string, unknown>): void { process.stderr.write(`${JSON.stringify({ component: "dispatcher", ...entry })}\n`); }
 /** The project's own per-task limit as the dispatcher reads it (the company rules service, through this function's own signer): the one reader its Admission and automatic fixing's cap (L4-TA6) share. Built per call; unusable settings refuse. */
 function dispatcherProjectTaskCapOf(): ReturnType<typeof dispatcherProjectTaskCap> {
   return dispatcherProjectTaskCap(process.env, { documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), now: () => Date.now() }, kms);
@@ -502,7 +503,8 @@ export const handler = withCoreDispatch(workflowHandler, {
           });
         },
         // A dispatch decides nothing for a person, so the identity point names nobody here, and the approvers point (lane L2a) gets no proof key: it refuses every proof.
-        extraModules: [...hostedSecurityModules({ env: process.env, identity: { membershipOf: async () => undefined, displayNameOf: async () => undefined }, runStopWired: runStopWiredFrom(process.env), nextCall: (store, env) => nextCallReaderFromEnvironment(env, dispatcherPinnedTokens(env, store), store, () => new Date()), projectTaskCap: dispatcherProjectTaskCapOf() /* L2-5 (b), CORE-DISPATCH-HOOK-SIGNER-20261117: the project's limit through the company rules service, as the broker resolves it (this function's own signer over the policy hook key); unusable: refused */ }), ...gatewayModelKeysModules(process.env)],
+        // The bound of the next call is the BROKER's to work out (it alone may sign for the model gateway): the dispatcher asks its helper function (dispatcher-security-modules.ts), and an answer it cannot get is unknown spend.
+        extraModules: dispatcherSecurityModules({ env: process.env, runStopWired: runStopWiredFrom(process.env), clientConfiguration: awsClientConfiguration, log: dispatcherLogLine, projectTaskCap: dispatcherProjectTaskCapOf() /* L2-5 (b), CORE-DISPATCH-HOOK-SIGNER-20261117: the project's limit through the company rules service, as the broker resolves it (this function's own signer over the policy hook key); unusable: refused */ }),
         // The per-run stop's dispatch side (core-money-stop): each model run is admitted and goes only to a worker that reports its usage while it runs; a queued cancel is delivered.
         moneyStop: (registry, companyId) => {
           const read = readHostedAdmissionSettings(process.env);
@@ -520,7 +522,7 @@ export const handler = withCoreDispatch(workflowHandler, {
           const tokens = settings === undefined ? undefined : taskTokensFromEnvironment(env, new KMSClient(awsClientConfiguration));
           return settings === undefined || tokens === undefined ? undefined : endpointHostsReader({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer }, companyId);
         },
-        log: dispatcherLogLine, // one JSON line on stderr, as logDispatchFailure's fallback (fixed fields only)
+        log: dispatcherLogLine,
       }).host;
     }).catch((error: unknown) => {
       // Not kept: the next core batch tries again.
@@ -530,25 +532,6 @@ export const handler = withCoreDispatch(workflowHandler, {
     return coreDispatch;
   },
 });
-
-/**
- * SOURCE-PIN: the dispatcher's next-call bound reads the gateway's rate quote, which prices only the sources the company's "Use AI from" choice allows, so it signs the same list as the broker's readers (one reader per process, so its
- * memory of the gateway's answer holds; it reads the company's policy row through the store this dispatch was given). A pin that cannot be read refuses the quote: the bound is then unknown and the check does not run (the post-booking stop stands).
- */
-/**
- * The one stderr sink the core host and the source-pin reader share (one JSON line, component "dispatcher"). The source-pin reader's lines carry only fixed words: event (source_pin_refused / source_pin_gateway_unconfirmed),
- * the company id it read (a validated org id, the company's own) and a fixed reason (gateway_not_confirmed / gateway_unconfirmed / last_yes_kept); no email, secret, token or foreign id.
- */
-function dispatcherLogLine(entry: Record<string, unknown>): void {
-  process.stderr.write(`${JSON.stringify({ component: "dispatcher", ...entry })}\n`);
-}
-let dispatcherPinStore: DocumentStore | undefined;
-let dispatcherSourcePin: ReturnType<typeof hostedSourcePinFromEnvironment>;
-function dispatcherPinnedTokens(env: NodeJS.ProcessEnv, store: DocumentStore) {
-  dispatcherPinStore = store;
-  dispatcherSourcePin ??= hostedSourcePinFromEnvironment(env, { store: async () => dispatcherPinStore!, log: dispatcherLogLine });
-  return withSourcePin(() => taskTokensFromEnvironment(env, kms), dispatcherSourcePin);
-}
 
 /** The worker's /ping, read for the core's machines adapter (any HTTP status: a failed boot answers 503 with its status). Undefined when the worker does not answer. */
 async function pingWorker(url: string): Promise<SessionWorkerPing | undefined> {

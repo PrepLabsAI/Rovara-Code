@@ -8,6 +8,8 @@ import { createOfferedModelsView, type OfferedModelsReader } from "../core-host/
 import { gatewayModelAccessFromEnvironment, gatewayModelRoute, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
 import { adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment } from "../core-host/offered-models-http.js";
 import { publishAgentModelChoice } from "../core-host/stored-agent-model-choice.js";
+import { nextCallReaderFromEnvironment } from "../core-host/next-call-bound.js";
+import { answerNextCallBound, nextCallBoundEventOf, type NextCallBoundDeps } from "./next-call-bound-request.js";
 
 export interface ModelAccessAnswer { statusCode: number; body: string }
 /** One source's handler: gets the event only after the allowlist passed; returns the answer's body, or throws (answered as a 500 with fixed words). A source with none is "not wired". */
@@ -61,5 +63,25 @@ export function republisherFromEnvironment(input: { env: NodeJS.ProcessEnv; stor
     const reader = offeredModelsReaderFromEnvironment(input.env, tokens);
     if (settings === undefined || reader === undefined) throw new Error("the model gateway is not set up here");
     await publishFreshModelCheck({ store: input.store, companyId, reader, engineOffered: adminOfferedModelsFromEnvironment(input.env, tokens), install: gatewayModelRoute(settings), now: input.now });
+  };
+}
+
+/** The next-call bound event: exactly `{ source, companyId, taskId, project? }` (anything else is refused, never acted on); then the broker's own answer (known, or unknown with a fixed reason). */
+export function nextCallBoundHandler(deps: NextCallBoundDeps): (event: unknown) => Promise<Record<string, unknown>> {
+  return async (event) => {
+    if (nextCallBoundEventOf(event) === undefined) throw new RefusedEvent();
+    return { ...await answerNextCallBound(event, deps) };
+  };
+}
+
+/**
+ * The deployed next-call answer: the company's rows are read from the State table through the given store, and the bound is the broker's own reader over it (the gateway's rate quotes signed with the task key, the company's
+ * engine model route), so the function's environment is the republish's (the store and the KMS client are built only when an event has passed the allowlist and its strict shape): STATE_TABLE_NAME, the gateway settings (AGENTX_SETTINGS), TASK_TOKEN_KEY_ARN and DEVELOPER_TOKEN_ISSUER. One reader is kept (its one-minute memo too).
+ */
+export function nextCallBoundDepsFromEnvironment(input: { env: NodeJS.ProcessEnv; store: () => Pick<DocumentStore, "get" | "put" | "transact" | "query">; kms: () => Parameters<typeof taskTokensFromEnvironment>[1]; now: () => number }): NextCallBoundDeps {
+  let reader: ReturnType<typeof nextCallReaderFromEnvironment>;
+  return {
+    store: async () => input.store(),
+    reader: (store) => (reader ??= nextCallReaderFromEnvironment(input.env, () => taskTokensFromEnvironment(input.env, input.kms()), store as DocumentStore, () => new Date(input.now()), adminOfferedModelsFromEnvironment(input.env, () => taskTokensFromEnvironment(input.env, input.kms())))),
   };
 }
