@@ -543,6 +543,7 @@ export const ROUTES: readonly Route[] = [
   // #1175: the company's per-step agent model choice (core-host/agent-model-routes.ts): full access only, then the core reads the live role (any member reads,
   // an owner or admin changes). Without these rows the broker answered 404 before auth, and Cloud's "AI and spending" step could never finish.
   // Code API 1.31: the answer (and the engine and learning model reads) also name `displayName` for every model, the name people read beside the id (optional, read tolerantly; the id stays the key).
+  // Also optional and read tolerantly (this row names no schema, so the digest and the version are unchanged): `offered.sources`, which source offers which model, `[{ source, labelKey, models: [name] }]` in the company's saved source order, a model under the first source that offers it. Absent from a gateway older than the groups; `offered.models` is still the whole list.
   { method: "GET", path: "/v1/app/agent-models", requires: "full" },
   { method: "POST", path: "/v1/app/agent-models", requires: "full" },
   { method: "GET", path: "/v1/app/script-tokens", requires: "full" },
