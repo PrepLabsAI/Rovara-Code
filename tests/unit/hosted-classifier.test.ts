@@ -82,9 +82,15 @@ describe("the router: one small call, the same fixed prompt Slack uses", () => {
     expect(JSON.stringify(out)).not.toContain("CANARY");
   });
 
-  it.each([["prose", "I think this is a question"], ["extra key", JSON.stringify({ kind: "question", reason: "x", extra: 1 })], ["unknown kind", ROUTE("delete_everything")], ["empty", ""], ["two objects", `${ROUTE("question")}${ROUTE("large_change")}`]])("a reply that is not exactly one route object (%s) is 'invalid', and the call is still closed", async (_name, text) => {
+  it.each([["prose", "I think this is a question"], ["repeated kind", `{"kind":"question","reason":"x","kind":"large_change"}`], ["unknown kind", ROUTE("delete_everything")], ["empty", ""], ["two objects", `${ROUTE("question")}${ROUTE("large_change")}`]])("a reply that is not exactly one route object (%s) is 'invalid', and the call is still closed", async (_name, text) => {
     const s = scripted(text);
     expect(await run(s)).toEqual({ kind: "unclear", outcome: "invalid" });
+    expect(s.finished).toHaveLength(1);
+  });
+
+  it.each([["a code fence", `\`\`\`json\n${ROUTE("small_change")}\n\`\`\``], ["a sentence first", `Here is the sorting: ${ROUTE("small_change")}`], ["an extra key", JSON.stringify({ kind: "small_change", reason: "x", extra: 1 })]])("a route the model fenced or led with a sentence (%s) is still read", async (_name, text) => {
+    const s = scripted(text);
+    expect(await run(s)).toEqual({ kind: "small_change", outcome: "ok" });
     expect(s.finished).toHaveLength(1);
   });
 

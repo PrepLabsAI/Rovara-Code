@@ -167,8 +167,14 @@ describe("the Slack service's routing (Task 21)", () => {
       expect(card.text).toContain("I couldn't check this request just now. Choose how to handle it.");
       expect(JSON.stringify(card.blocks)).not.toContain("\"style\":\"primary\"");
       expect(logs[0]).toEqual({ event: "route.classified", fields: { eventId: message.eventId, choiceId: routedChoiceId(message.eventId), kind: "unclear",
-        outcome: route === undefined ? "unavailable" : "invalid", latencyMs: expect.any(Number) as number } });
+        outcome: route === undefined ? "unavailable" : "invalid", ...(route === undefined ? {} : { invalidReason: "call_failed" }), latencyMs: expect.any(Number) as number } });
     }
+  });
+
+  it("logs why a reply was not a route as a fixed word, and nothing the model said", async () => {
+    const { logs, log, offer, notify } = setup();
+    await routeSlackRequest(message, { route: async () => ({ kind: "unclear", outcome: "invalid", invalidReason: "truncated" }), offer, notify, answer: async () => undefined, finish: async () => undefined, log });
+    expect(logs[0]).toEqual({ event: "route.classified", fields: { eventId: message.eventId, choiceId: routedChoiceId(message.eventId), kind: "unclear", outcome: "invalid", invalidReason: "truncated", latencyMs: expect.any(Number) as number } });
   });
 
   it.each([

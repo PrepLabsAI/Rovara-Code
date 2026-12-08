@@ -134,26 +134,84 @@ export function requestRouterPrompt(message: string): string {
   return `<message>\n${capped.replace(/</g, "‹").replace(/>/g, "›")}\n</message>`;
 }
 
-const RouteVerdictSchema = z.object({ kind: z.enum(REQUEST_ROUTE_KINDS), reason: z.string().max(REQUEST_ROUTE_REASON_MAX) }).strict();
-const FENCED = /^```(?:json)?[ \t]*\n([\s\S]*)\n[ \t]*```$/;
+/**
+ * Why a reply was not a route, as a fixed word (never any of the model's text), so a log line can say what shape the reply had:
+ * `empty` no text at all; `thinking_only` no text but the model did think (its thinking used the output cap); `truncated` the object was cut off (an unclosed object, or the cap was reached with no object);
+ * `prose` text with no object in it; `malformed` an object that is not JSON, or that repeats `kind`; `unknown_kind` an object whose `kind` is missing or not one of the four; `ambiguous` objects that name different kinds;
+ * `provider_error` the call itself ended in an error; `call_failed` the call threw.
+ */
+export const REQUEST_ROUTE_INVALID_REASONS = ["empty", "thinking_only", "truncated", "prose", "malformed", "unknown_kind", "ambiguous", "provider_error", "call_failed"] as const;
+export type RequestRouteInvalidReason = (typeof REQUEST_ROUTE_INVALID_REASONS)[number];
+
+export type RequestRouteRead = { ok: true; route: { kind: RequestRouteKind; reason: string } } | { ok: false; reason: RequestRouteInvalidReason };
+
+const ROUTE_KIND_SET: ReadonlySet<string> = new Set(REQUEST_ROUTE_KINDS);
+
+/** Where the object that opens at `from` closes (string-aware brace matching), or -1 when it never does. */
+function objectEnd(text: string, from: number): number {
+  const token = /"(?:[^"\\]|\\.)*"|[{}]/g;
+  token.lastIndex = from;
+  let depth = 0;
+  for (let found = token.exec(text); found !== null; found = token.exec(text)) {
+    if (found[0] === "{") depth++;
+    else if (found[0] === "}" && --depth === 0) return found.index;
+  }
+  return -1;
+}
+
+/** The JSON objects at the top level of `text`, and whether one was left open at the end. */
+function topLevelObjects(text: string): { objects: string[]; open: boolean } {
+  const objects: string[] = [];
+  for (let from = text.indexOf("{"); from >= 0; from = text.indexOf("{", from)) {
+    const end = objectEnd(text, from);
+    if (end < 0) return { objects, open: true };
+    objects.push(text.slice(from, end + 1));
+    from = end + 1;
+  }
+  return { objects, open: false };
+}
 
 /**
- * Reads `{"kind": ..., "reason": ...}` from the model's text, or undefined. The whole answer must be that one object,
- * optionally inside one code fence; a repeated key (JSON.parse keeps the last) is refused too.
+ * Reads the route out of the model's text. The model's FORMAT is not trusted to be exactly one bare object (a Claude 5.x model may wrap it in a code fence or say a sentence first, and its reason can run past
+ * the limit), so the first object that names a route is taken wherever it sits: inside any fence, before or after prose. Still refused: no object, an object that is not JSON or repeats `kind`, a `kind` that is not one
+ * of the four, and objects that name different kinds (the reply could be quoting the message). `reason` is only ever dropped by the callers, so it is capped and never a cause of refusal.
  */
-export function parseRequestRoute(text: string): { kind: RequestRouteKind; reason: string } | undefined {
-  const trimmed = text.trim();
-  const body = (FENCED.exec(trimmed)?.[1] ?? trimmed).trim();
-  if (!body.startsWith("{") || !body.endsWith("}")) return undefined;
-  if ((body.match(/"kind"\s*:/g) ?? []).length !== 1 || (body.match(/"reason"\s*:/g) ?? []).length !== 1) return undefined;
+export function readRequestRoute(text: string): RequestRouteRead {
+  if (text.trim().length === 0) return { ok: false, reason: "empty" };
+  const { objects, open } = topLevelObjects(text);
+  const routes = new Map<RequestRouteKind, string>();
+  const refused = new Set<RequestRouteInvalidReason>();
+  for (const object of objects) {
+    const read = routeOfObject(object);
+    if (read.ok) {
+      if (!routes.has(read.route.kind)) routes.set(read.route.kind, read.route.reason);
+    } else refused.add(read.reason);
+  }
+  if (routes.size > 1) return { ok: false, reason: "ambiguous" };
+  const [found] = routes;
+  if (found !== undefined) return { ok: true, route: { kind: found[0], reason: found[1].slice(0, REQUEST_ROUTE_REASON_MAX) } };
+  if (open) return { ok: false, reason: "truncated" };
+  return { ok: false, reason: refused.has("malformed") ? "malformed" : refused.has("unknown_kind") ? "unknown_kind" : "prose" };
+}
+
+/** One top-level object's route, or why it names none. JSON.parse keeps the last of a repeated key, so a repeated `kind` is refused before it is parsed. */
+function routeOfObject(object: string): RequestRouteRead {
   let value: unknown;
   try {
-    value = JSON.parse(body);
+    value = (object.match(/"kind"\s*:/g) ?? []).length === 1 ? JSON.parse(object) : undefined;
   } catch {
-    return undefined;
+    value = undefined;
   }
-  const parsed = RouteVerdictSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  if (typeof value !== "object" || value === null) return { ok: false, reason: "malformed" };
+  const { kind, reason } = value as { kind?: unknown; reason?: unknown };
+  if (typeof kind !== "string" || !ROUTE_KIND_SET.has(kind)) return { ok: false, reason: "unknown_kind" };
+  return { ok: true, route: { kind: kind as RequestRouteKind, reason: typeof reason === "string" ? reason : "" } };
+}
+
+/** The route in the model's text, or undefined (see `readRequestRoute`). */
+export function parseRequestRoute(text: string): { kind: RequestRouteKind; reason: string } | undefined {
+  const read = readRequestRoute(text);
+  return read.ok ? read.route : undefined;
 }
 
 /** A routed request's choice ID: a UUID derived from its Slack event, so a redelivery saves the same choice. */

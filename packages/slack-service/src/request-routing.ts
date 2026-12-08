@@ -158,7 +158,7 @@ async function say(message: SlackRequestMessage, looking: Looking, deps: Request
 async function routeClassified(message: SlackRequestMessage, route: RequestRoute, looking: Looking, startedAt: number, deps: RequestRoutingDependencies): Promise<void> {
   const now = deps.now ?? Date.now;
   const choiceId = routedChoiceId(message.eventId);
-  deps.log("route.classified", { eventId: message.eventId, choiceId, kind: route.kind, outcome: route.outcome, latencyMs: Math.max(0, now() - startedAt) });
+  deps.log("route.classified", { eventId: message.eventId, choiceId, kind: route.kind, outcome: route.outcome, ...(route.invalidReason === undefined ? {} : { invalidReason: route.invalidReason }), latencyMs: Math.max(0, now() - startedAt) });
   // A question is always done by answeredFirst.
   if (await answeredFirst(message, route, choiceId, looking, deps) || route.kind === "question") return;
   if (await autoStarted(message, route, choiceId, looking, deps)) return;
@@ -192,7 +192,7 @@ async function classify(text: string, deps: RequestRoutingDependencies): Promise
   try {
     return await deps.route(text);
   } catch {
-    return { kind: "unclear", outcome: "invalid" };
+    return { kind: "unclear", outcome: "invalid", invalidReason: "call_failed" };
   }
 }
 
