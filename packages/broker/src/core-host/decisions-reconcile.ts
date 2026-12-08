@@ -114,10 +114,15 @@ export function createDecisionsReconcileService(options: DecisionsReconcileOptio
 
 /** The reconcile starts only with at least this much of the pass left (a person's scan is a few hundred reads). */
 export const DECISIONS_RECONCILE_MIN_MS = 15_000;
+/**
+ * The most of a pass the reconcile takes. A scheduled run gives each company's job what is LEFT of the run's budget (`handleScheduledJob`), so a reconcile that took all of it would leave nothing for the notices of the companies
+ * after this one in the run. Listings read the old way until the backfill has ended (`waitingIndexBackfilled`), so a slower backfill is never a missing card.
+ */
+export const DECISIONS_RECONCILE_MAX_MS = 8_000;
 
 /**
- * The services with the reconcile run in the pass of the always-wired `notify-deliver` job (every 5 minutes), AFTER the notices, with what is left of the pass: it needs no schedule of its own (so no new rule in the
- * deployed template), and the notices are never starved by it. A failure of the reconcile is logged and never fails the notices.
+ * The services with the reconcile run in the pass of the always-wired `notify-deliver` job (every 5 minutes), AFTER the notices, with what is left of the pass up to `DECISIONS_RECONCILE_MAX_MS`: it needs no schedule of its own (so no
+ * new rule in the deployed template), and neither this company's notices nor the next companies' in the same run are starved by it. A failure of the reconcile is logged and never fails the notices.
  */
 export function withDecisionsReconcile(
   services: Partial<Record<CoreServiceName, CoreService>>,
@@ -134,7 +139,7 @@ export function withDecisionsReconcile(
         const report = notices === undefined ? { skipped: "no_notification_transport" } : await notices.pass(options);
         const left = options.budgetMs - (input.now() - started);
         if (left < DECISIONS_RECONCILE_MIN_MS) return report;
-        const reconciled = await reconcile.pass({ budgetMs: left }).catch((error: unknown) => {
+        const reconciled = await reconcile.pass({ budgetMs: Math.min(left, DECISIONS_RECONCILE_MAX_MS) }).catch((error: unknown) => {
           input.log({ event: "decisions.reconcile_failed", companyId: input.companyId, error: error instanceof Error ? error.name : "unknown" });
           return undefined;
         });

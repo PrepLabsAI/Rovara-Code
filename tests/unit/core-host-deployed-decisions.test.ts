@@ -30,7 +30,7 @@ import { environmentRepoRowKey, setupAgentKey } from "../../packages/broker/src/
 import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { decisionIndexItems } from "../../packages/broker/src/core/task-flow/decision-index.js";
 import { commitWorkflow, blockTaskWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
-import { createDecisionsReconcileService, reconcileCursorKey, withDecisionsReconcile } from "../../packages/broker/src/core-host/decisions-reconcile.js";
+import { DECISIONS_RECONCILE_MAX_MS, createDecisionsReconcileService, reconcileCursorKey, withDecisionsReconcile } from "../../packages/broker/src/core-host/decisions-reconcile.js";
 import { WAITING_ROWS_MAX, dropWaitingRow, listWaitingRows, waitingRowKey, waitingRowPut } from "../../packages/broker/src/core/decisions/waiting-index.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
 import type { TaskPeopleDependencies } from "../../packages/broker/src/developer/task-people.js";
@@ -1727,7 +1727,8 @@ describe("the 'waiting on you' index", () => {
       const reconcile = { pass: vi.fn(async (options: { budgetMs: number }) => { order.push(`reconcile:${String(options.budgetMs)}`); return { persons: 1 }; }) };
       const wrap = (service: typeof reconcile) => withDecisionsReconcile({ "notify-deliver": { pass: async (options) => { clock += 5_000; return await notices.pass(options); } } }, { reconcile: service, companyId: ORG, now: () => clock, log: (entry) => { logs.push(entry); } })["notify-deliver"]!;
       expect(await wrap(reconcile).pass({ budgetMs: 60_000 })).toEqual({ delivered: 1, decisionsReconcile: { persons: 1 } });
-      expect(order).toEqual(["notices:60000", "reconcile:55000"]);
+      // At most DECISIONS_RECONCILE_MAX_MS: the run's later companies are given what this one leaves, so the reconcile never takes the rest of the run.
+      expect(order).toEqual(["notices:60000", `reconcile:${String(DECISIONS_RECONCILE_MAX_MS)}`]);
       reconcile.pass.mockClear();
       expect(await wrap(reconcile).pass({ budgetMs: 10_000 })).toEqual({ delivered: 1 });
       expect(reconcile.pass).not.toHaveBeenCalled();
