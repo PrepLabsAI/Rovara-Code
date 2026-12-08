@@ -47,7 +47,7 @@ async function prices(extra: readonly Row[] = []) {
 }
 
 /** One company's world: its saved source, its Bedrock connection (or none), the fake Bedrock behind it, the answers route and the agent route on the same ports. */
-async function world(options: { limits?: (provider: string, model: string) => number; rows?: readonly Row[]; byCompany?: Record<string, BedrockConnection | undefined>; connection?: BedrockConnection | undefined; saved?: AgentAiSource | undefined; switchedOn?: ReadonlySet<string>; rovara?: boolean; assume?: AssumeResult; bedrockStatus?: number; bedrockBody?: string } = {}) {
+async function world(options: { rovaraId?: string; limits?: (provider: string, model: string) => number; rows?: readonly Row[]; byCompany?: Record<string, BedrockConnection | undefined>; connection?: BedrockConnection | undefined; saved?: AgentAiSource | undefined; switchedOn?: ReadonlySet<string>; rovara?: boolean; assume?: AssumeResult; bedrockStatus?: number; bedrockBody?: string } = {}) {
   const snapshot = await prices(options.rows);
   let selected: AgentAiSource | undefined = "saved" in options ? options.saved : "bedrock_byo";
   const sources: AgentAiSourceReader = { sourceFor: async () => selected };
@@ -78,7 +78,7 @@ async function world(options: { limits?: (provider: string, model: string) => nu
     keyFor: async () => { throw new Error("must open the revision-bound credential"); },
   };
   const rovaraSent: ProviderRequest[] = [];
-  const ai: RovaraAi = { sourceId: "operator-serving-role", models: new Map([[model, BEDROCK_ID]]), exempt: new Set(), transport: async (request) => { rovaraSent.push(request); return { status: 200, body: answer() }; } };
+  const ai: RovaraAi = { sourceId: "operator-serving-role", models: new Map([[model, options.rovaraId ?? BEDROCK_ID]]), exempt: new Set(), transport: async (request) => { rovaraSent.push(request); return { status: 200, body: answer() }; } };
   const switchedOn = options.switchedOn ?? new Set<string>();
   const agentMeter = new InMemoryMeter(() => now);
   const meter = new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agentMeter });
@@ -100,9 +100,9 @@ async function world(options: { limits?: (provider: string, model: string) => nu
     disabled: new Set<string>(), region: "us-west-2", switchedOn, offeredProviders: new Set(["bedrock", "anthropic"]) },
   { method: "GET", url: `/v1/service/companies/${cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture", ...(purpose === null ? {} : { [RATE_QUOTE_PURPOSE_HEADER]: purpose }) } })).body as { state: string; runPrice?: RunPrice };
   const grant = (await quote()).runPrice;
-  const send = async (changes: Record<string, unknown> = {}, path: string = ANSWERS_PATHS[0], withPrice = true) => {
+  const send = async (changes: Record<string, unknown> = {}, path: string = ANSWERS_PATHS[0], withPrice = true, body: unknown = requestBody) => {
     const sink = new MemorySink();
-    await handleGateway(deps, { method: "POST", url: path, headers: { "content-type": "application/json", "x-api-key": mint({ stp: ANSWERS_STEP, pay: { kind: "project", project: claims.pid }, ...(withPrice && grant !== undefined ? { runPrice: grant } : {}), ...changes }) }, body: (async function* () { yield Buffer.from(JSON.stringify(requestBody)); })() }, sink);
+    await handleGateway(deps, { method: "POST", url: path, headers: { "content-type": "application/json", "x-api-key": mint({ stp: ANSWERS_STEP, pay: { kind: "project", project: claims.pid }, ...(withPrice && grant !== undefined ? { runPrice: grant } : {}), ...changes }) }, body: (async function* () { yield Buffer.from(JSON.stringify(body)); })() }, sink);
     return sink;
   };
   return { rewire: (value: BedrockConnection | undefined) => { chosen = value; }, deps, logs, meter, agentMeter, receipts, agentReceipts, grant, quote, send, sent, asked, forgotten, refused, connectionReads, ownKeyReads, anthropicSent, rovaraSent, choose: (value: AgentAiSource | undefined) => { selected = value; } };
@@ -406,6 +406,67 @@ describe("answers on its own Bedrock: the connection and the role", () => {
     const g = await world({ switchedOn: new Set(["anthropic"]) });
     expectPaused(await g.send({}, ANSWERS_PATHS[0], false), "source_unsupported");
     await nothingSent(g);
+  });
+});
+
+// A Claude model that refuses `temperature`, `top_p` and `top_k` (Haiku 5.5 here: Bedrock answers `temperature is deprecated for this model` with a 400) is sent none, whoever built the body and whichever model the
+// token named: the Slack answers call (a classifier asking for temperature 0) on a company's own Bedrock was answered by the Haiku 5.5 substitute and refused. An older model keeps its temperature.
+describe("sampling controls a model refuses are never sent (answers, agent and own-key calls)", () => {
+  const rows: Row[] = [
+    { provider: "bedrock", id: HAIKU_ID, input: 1_000_000, output: 5_000_000 }, { provider: "anthropic", id: HAIKU, input: 1_000_000, output: 5_000_000 },
+  ];
+  const withTemperature = { ...requestBody, temperature: 0 };
+  const forHaiku = { ...requestBody, model: HAIKU, temperature: 0 };
+  const sentBody = (g: World, at = 0) => JSON.parse(Buffer.from(g.sent[at]!.request.body).toString("utf8")) as Record<string, unknown>;
+  const own = (g: World) => JSON.parse(Buffer.from(g.anthropicSent[0]!.body).toString("utf8")) as Record<string, unknown>;
+
+  it("the answers substitute (the install's model is not the company's pick, so Haiku 5.5 answers): the temperature built for the token's model is dropped", async () => {
+    const g = await world({ connection: connection({ [HAIKU]: HAIKU_ID }), rows });
+    expect((await g.send({}, ANSWERS_PATHS[0], false, withTemperature)).status).toBe(200);
+    expect(g.logs.filter(swapped)).toEqual([{ event: "answers_model_swapped", company: cid, from: model, to: HAIKU }]);
+    expect(decodeURIComponent(/^\/model\/(.+)\/invoke/u.exec(g.sent[0]!.request.path ?? "")![1]!)).toBe(HAIKU_ID);
+    expect(sentBody(g)).toEqual({ anthropic_version: BEDROCK_ANTHROPIC_VERSION, messages: requestBody.messages, max_tokens: requestBody.max_tokens });
+  });
+  it("a company's own pick of Haiku 5.5 (no substitute) is sent no temperature either", async () => {
+    const g = await world({ connection: connection({ [HAIKU]: HAIKU_ID }), rows });
+    expect((await g.send({ mdl: [HAIKU] }, ANSWERS_PATHS[0], false, forHaiku)).status).toBe(200);
+    expect(g.logs.filter(swapped)).toEqual([]);
+    expect(sentBody(g)).not.toHaveProperty("temperature");
+  });
+  it("an older model keeps its temperature: the company's own pick of the install's model (Sonnet 4.5) is sent as it was", async () => {
+    const g = await world();
+    expect((await g.send({}, ANSWERS_PATHS[0], true, withTemperature)).status).toBe(200);
+    expect(sentBody(g)).toMatchObject({ temperature: 0 });
+  });
+  it("the agent route on the company's own Bedrock: a pick that is Haiku 5.5 is sent no temperature, Sonnet 4.5 keeps it", async () => {
+    const send = async (g: World, body: unknown) => {
+      const sink = new MemorySink();
+      await handleGateway(g.deps, { method: "POST", url: "/v1/messages", headers: { "content-type": "application/json", "x-api-key": mint({ pay: { kind: "project", project: claims.pid }, runPrice: g.grant! }) }, body: (async function* () { yield Buffer.from(JSON.stringify(body)); })() }, sink);
+      return sink;
+    };
+    const haiku = await world({ connection: connection({ [model]: HAIKU_ID }), rows });
+    expect((await send(haiku, withTemperature)).status).toBe(200);
+    expect(sentBody(haiku)).not.toHaveProperty("temperature");
+    const sonnet = await world();
+    expect((await send(sonnet, withTemperature)).status).toBe(200);
+    expect(sentBody(sonnet)).toMatchObject({ temperature: 0 });
+  });
+  it("Rovara's AI (Bedrock in Rovara's account): a model that is Haiku 5.5 there is sent no temperature, Sonnet 4.5 keeps it", async () => {
+    const haiku = await world({ saved: "rovara", rovara: true, rovaraId: HAIKU_ID, rows });
+    expect((await haiku.send({ srcs: ["rovara"] }, ANSWERS_PATHS[0], true, withTemperature)).status).toBe(200);
+    expect(haiku.rovaraSent).toHaveLength(1);
+    expect(JSON.parse(Buffer.from(haiku.rovaraSent[0]!.body).toString("utf8"))).not.toHaveProperty("temperature");
+    const sonnet = await world({ saved: "rovara", rovara: true });
+    expect((await sonnet.send({ srcs: ["rovara"] }, ANSWERS_PATHS[0], true, withTemperature)).status).toBe(200);
+    expect(JSON.parse(Buffer.from(sonnet.rovaraSent[0]!.body).toString("utf8"))).toMatchObject({ temperature: 0 });
+  });
+  it("the company's own Anthropic key: Haiku 5.5 is sent no temperature, Sonnet 4.5 keeps it", async () => {
+    const g = await world({ saved: "anthropic_key", rows: [...rows, { provider: "anthropic", id: model, input: 1_000_000, output: 2_000_000 }] });
+    expect((await g.send({ mdl: [HAIKU], srcs: ["anthropic_key"] }, ANSWERS_PATHS[0], false, forHaiku)).status).toBe(200);
+    expect(own(g)).not.toHaveProperty("temperature");
+    expect(own(g)).toMatchObject({ model: HAIKU });
+    expect((await g.send({ srcs: ["anthropic_key"] }, ANSWERS_PATHS[0], false, withTemperature)).status).toBe(200);
+    expect(JSON.parse(Buffer.from(g.anthropicSent[1]!.body).toString("utf8"))).toMatchObject({ temperature: 0 });
   });
 });
 
