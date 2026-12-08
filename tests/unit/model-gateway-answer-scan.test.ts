@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { rowsFromTariff } from "./model-gateway-openrouter-rows.js";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { call, claims, mint, now } from "./model-gateway-fixture.js";
 import { translatedAnswer } from "../../packages/model-gateway/src/agent-openai.js";
@@ -254,11 +254,22 @@ describe("round 4 (1): the stream is read as SSE in every framing the spec allow
     expect(run(answer(route, true), [frames[0]!, "\r", "\n", frames[2]!])).toEqual({ out: frames[0]! + "\r\n" + frames[2]!, cut: false });
   });
   it("a long stream with no separator costs about one pass, not one pass per chunk", () => {
+    // Counted, not timed: the work the event-end search does (characters it is handed to look through), which a slow or busy CI machine cannot change.
+    // A search that starts again from the front for every chunk looks through about half of 512 x 4 MiB; one that resumes where it stopped, about 4 MiB.
     const scanner = answer(route, true);
     const chunk = enc.encode("x".repeat(8_192));
-    const started = Date.now();
-    for (let i = 0; i < 512; i++) if (scanner.push(chunk).hit) break;
-    expect(Date.now() - started).toBeLessThan(3_000);
+    const chunks = 512;
+    const exec = RegExp.prototype.exec;
+    let looked = 0;
+    const spy = vi.spyOn(RegExp.prototype, "exec").mockImplementation(function (this: RegExp, input: string) {
+      if (this.global && this.source.includes("\\r\\n")) looked += Math.max(0, input.length - this.lastIndex);
+      return exec.call(this, input);
+    });
+    try {
+      for (let i = 0; i < chunks; i++) if (scanner.push(chunk).hit) break;
+    } finally { spy.mockRestore(); }
+    expect(looked).toBeGreaterThan(0);
+    expect(looked).toBeLessThanOrEqual(2 * chunks * chunk.length);
   });
 });
 
