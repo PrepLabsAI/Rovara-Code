@@ -32,6 +32,9 @@ function planOf(overrides: Partial<PlanDocument>): PlanDocument {
 }
 const README_PLAN = planOf({ claims: [{ id: "1", text: `README.md ends with the line '${LINE}'` }], checks: { proposed: [reads("q1", "README contains the new line", LINE)], proves: { q1: ["1"] } } });
 const PYTHON_PLAN = planOf({ claims: [{ id: "1", text: `README.md ends with the line '${LINE}'` }], checks: { proposed: [pythonTail], proves: { py: ["1"] } } });
+/** A python check that runs the project's tests and always exits 0: a kind of check that cannot prove the text of a file (1208: a python check that only reads and compares the file does, see proof-inline-check-1208). */
+const pythonRuns = { id: "py", label: "README ends with the new line", command: { cwd, executable: "python3", args: ["-c", "import subprocess, sys; subprocess.run(['pytest', '-q']); sys.exit(0)"], timeoutSeconds: 30 } };
+const RUNS_PLAN = planOf({ claims: [{ id: "1", text: `README.md ends with the line '${LINE}'` }], checks: { proposed: [pythonRuns], proves: { py: ["1"] } } });
 
 function workflowWith(proposed: Array<{ id: string; label: string; command: unknown }>, flow: unknown): WorkflowSnapshot {
   const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now });
@@ -189,19 +192,27 @@ describe("a README text change can be proven (the beta task's shape)", () => {
 });
 
 describe("the pull request's requirement row never says 'passed' for a requirement counted as not proven", () => {
-  const strict = workflowWith([pythonTail], flowOf({ level: "small", kinds: ["docs"], source: "diff", reasons: [], at: now }));
+  const strict = workflowWith([pythonRuns], flowOf({ level: "small", kinds: ["docs"], source: "diff", reasons: [], at: now }));
 
-  it("a check that is not a file reader (the beta task's python check) is 'Checked, not proven', in the task page's words, and the headline agrees", () => {
-    const body = bodyOf(strict, PYTHON_PLAN, readme);
+  it("a check that is not a file reader (a python script that runs the tests and always exits 0) is 'Checked, not proven', in the task page's words, and the headline agrees", () => {
+    const body = bodyOf(strict, RUNS_PLAN, readme);
     expect(proofLine(body)).toBe("**Proven** 0 of 1 requirements proven. 1 checked, not proven.");
     expect(requirementRows(body)).toEqual([`| 1: README.md ends with the line '${LINE}' | README ends with the new line (passed) | Checked, not proven: this kind of check can't prove it |`]);
     expect(requirementRows(body).join("\n")).not.toContain("✅ passed");
     expect(body).toContain("Requirements and proof: 0 of 1 proven, 1 checked, not proven");
-    expect(requirementSummaryOf(proofParts(strict, { plan: PYTHON_PLAN, planOnly: true }, readme))).toMatchObject({ total: 1, proven: 0 });
+    expect(requirementSummaryOf(proofParts(strict, { plan: RUNS_PLAN, planOnly: true }, readme))).toMatchObject({ total: 1, proven: 0 });
+  });
+
+  it("the beta task's python check (reads README.md, compares, exits non-zero on a difference) proves the line by reading the file (1208)", () => {
+    const reader = workflowWith([pythonTail], flowOf({ level: "small", kinds: ["docs"], source: "diff", reasons: [], at: now }));
+    const body = bodyOf(reader, PYTHON_PLAN, readme);
+    expect(proofLine(body)).toBe("**Proven** 1 of 1 requirements proven.");
+    expect(requirementRows(body)).toEqual([`| 1: README.md ends with the line '${LINE}' | README ends with the new line (passed) | ✅ proven by reading the file |`]);
+    expect(requirementSummaryOf(proofParts(reader, { plan: PYTHON_PLAN, planOnly: true }, readme))).toMatchObject({ total: 1, proven: 1 });
   });
 
   it("every shrink level of the table keeps the words (the folded rows are not turned back into 'passed')", () => {
-    const parts = proofParts(strict, { plan: PYTHON_PLAN, planOnly: true }, readme)!;
+    const parts = proofParts(strict, { plan: RUNS_PLAN, planOnly: true }, readme)!;
     for (let level = 0; level <= 4; level += 1) expect(parts.render(level).requirements.join("\n"), `level ${level}`).not.toContain("✅ passed");
   });
 

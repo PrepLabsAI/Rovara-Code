@@ -5,7 +5,7 @@
 // command or a link), and the list of changed files the code host gave (complete, and every path a plain document on the docs route). A tier that is only an ESTIMATE (a forecast from the files the plan names, made before any
 // code existed) is never read: it says what the plan hoped to change, not what changed. The list sees paths only (a symlink, an executable mode, a document that executes or includes something are the diff tier's to see), so
 // the diff tier must ALWAYS say documents only (a missing or unknown tier is the strict rule), and a known list must say so too. Proof by reading also needs the list (proof-table.ts): it names the documents a check must read.
-import { builtinFileCheckOf } from "@agentx/contracts";
+import { builtinFileCheckOf, inlineScriptIsReadOnlyCheck, inlineScriptNamedWords } from "@agentx/contracts";
 import { isDocsPath } from "../decisions/change-tier.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 
@@ -79,6 +79,8 @@ const normalPath = (path: string): string => path.replace(/^(?:\.\/)+/u, "").rep
  */
 export function commandNamesDocument(command: { executable: string; args: readonly string[] }, documents: readonly string[]): boolean {
   const builtin = builtinFileCheckOf(command);
-  const named = (builtin === undefined ? command.args : [builtin.path]).map(normalPath).filter((arg) => arg.length > 0 && !arg.startsWith("-"));
+  // An inline script (`python3 -c`) names its file inside its text: the words of the script are what it names.
+  const inline = builtin === undefined && inlineScriptIsReadOnlyCheck(command) ? inlineScriptNamedWords(command) : undefined;
+  const named = (inline ?? (builtin === undefined ? command.args : [builtin.path])).map(normalPath).filter((arg) => arg.length > 0 && !arg.startsWith("-"));
   return documents.map(normalPath).some((document) => named.some((arg) => arg === document || arg === "." || document.endsWith(`/${arg}`) || arg.endsWith(`/${document}`) || document.startsWith(`${arg}/`)));
 }

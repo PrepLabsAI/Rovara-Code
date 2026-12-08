@@ -106,6 +106,44 @@ export function inlineScriptReadsFile(command: { executable: string; args: reado
   return scripts.length > 0 && scripts.every((script) => SCRIPT_READS_FILE.test(script) && !SCRIPT_RUNS_CODE.test(script));
 }
 
+/** A `subprocess` call that only runs a read-only git command given as a list (`subprocess.check_output(['git','show', ...])`): reading the base version of a file is still only reading. Any other subprocess call, or a shell string, runs code. */
+const READ_ONLY_GIT_CALL = /\bsubprocess\.(?:check_output|run|getoutput)\s*\(\s*\[\s*(['"])git\1\s*,\s*(['"])(?:show|cat-file|diff|log|rev-parse|ls-files)\2/gu;
+/** An import line that brings in `subprocess` (the calls are judged on their own). */
+const IMPORTS_SUBPROCESS = /\b(import\s+[\w\s,]*?)\bsubprocess\b/gu;
+/** What a script does to a file or the project besides reading it. */
+const SCRIPT_WRITES = /\bopen\s*\(\s*[^,()]+,\s*(?:mode\s*=\s*)?['"][rbt]*[wax+][a-z+]*['"]|\bmode\s*=\s*['"][rbt]*[wax+][a-z+]*['"]|\b(?:write_text|write_bytes|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdirSync|mkdirSync|renameSync|copyFileSync|os\.(?:remove|rename|unlink|mkdir|makedirs|chmod)|shutil|rmtree)\b|(?<!stdout|stderr)\.write\s*\(/u;
+/** A way for the script to end with a non-zero status, whatever the file says: an assert, a raise or throw, or an exit whose status (the rest of its statement) can be something other than the bare 0. */
+const EXIT_ARGUMENT = /\b(?:sys\.exit|os\._exit|exit|process\.exit)\s*\(([^;\n]*)|process\.exitCode\s*=\s*([^;\n]*)/gu;
+/** A script argument or status expression that can be non-zero: a digit other than 0, a negation, a boolean. */
+const NON_ZERO_EXPRESSION = /[1-9]|\bnot\b|!|\bTrue\b|\bFalse\b/u;
+/** The script compares or searches what it read (a check that never looks at the text proves nothing about it). */
+const SCRIPT_COMPARES = /===?|!==?|\bin\b|\.(?:endswith|startswith|includes|endsWith|startsWith|find|index|indexOf|count|match|search|test|splitlines)\s*\(|\bre\.|\bassert\b/u;
+const SCRIPT_CAN_FAIL = (script: string): boolean => /\b(?:assert|raise|throw)\b/u.test(script) || [...script.matchAll(EXIT_ARGUMENT)].some((match) => NON_ZERO_EXPRESSION.test(match[1] ?? match[2] ?? ""));
+
+const scriptsOf = (command: { executable: string; args: readonly string[] }): string[] => {
+  const program = command.executable.slice(command.executable.lastIndexOf("/") + 1);
+  const flags = INLINE_SCRIPT_FLAGS[program];
+  return flags === undefined ? [] : command.args.filter((_, index) => index > 0 && flags.includes(command.args[index - 1]!));
+};
+
+/**
+ * Whether a one-line script (`python3 -c`, `node -e`) is a read-only CHECK of a file's text, like `grep -q`: it reads a file (and may read the base version with `git show`), compares what it read, can end with a non-zero
+ * status, and does not write, run the project's code or run a shell. A script that always exits 0, compares nothing or changes anything is not one: it proves nothing about the text. (Which file it reads is judged apart,
+ * against the changed document: `inlineScriptNamedWords`.)
+ */
+export function inlineScriptIsReadOnlyCheck(command: { executable: string; args: readonly string[] }): boolean {
+  const scripts = scriptsOf(command);
+  return scripts.length > 0 && scripts.every((script) => {
+    const rest = script.replace(READ_ONLY_GIT_CALL, "git_read(").replace(IMPORTS_SUBPROCESS, "$1");
+    return SCRIPT_READS_FILE.test(script) && !SCRIPT_RUNS_CODE.test(rest) && !SCRIPT_WRITES.test(rest) && SCRIPT_COMPARES.test(script) && SCRIPT_CAN_FAIL(script);
+  });
+}
+
+/** The words of an inline script, without their quotes: where a check's file names appear (`open('README.md')`, `'sha:README.md'`). Empty for any other command. */
+export function inlineScriptNamedWords(command: { executable: string; args: readonly string[] }): string[] {
+  return [...new Set(scriptsOf(command).flatMap((script) => script.split(/[\s;&|()<>,=:{}[\]+]+/u).map((word) => word.replace(/^['"`]+|['"`]+$/gu, "")).filter((word) => word.length > 0 && !word.startsWith("-"))))];
+}
+
 /** One claim a check is listed under. */
 export interface ProvedClaim { id: string; text: string; /** The texts of the claims above this one in the plan, nearest first. */ ancestors?: readonly string[] }
 
