@@ -106,6 +106,15 @@ function collapseToEnum(node: Json, key: "anyOf" | "oneOf", entries: readonly un
   return { ...rest, ...typed, enum: values, ...(description === undefined ? {} : { description }) };
 }
 
+/** The one entry left of a union once its null is gone, merged up into the node (the node's own words win over the entry's). */
+function mergeOnlyEntry(node: Json, key: "anyOf" | "oneOf", only: unknown, nullable: boolean): Normalized {
+  const rest = omit(node, key);
+  if (only === true) return { schema: rest, nullable };
+  if (!isObject(only)) return { schema: nullable ? { ...rest, [key]: [only] } : node, nullable };
+  const description = typeof rest.description === "string" && rest.description !== "" ? rest.description : only.description;
+  return { schema: { ...rest, ...only, ...(typeof description === "string" ? { description } : {}) }, nullable };
+}
+
 /** An `anyOf` or `oneOf` without its null entry; one entry left is that entry; consts and enums become one enum. */
 function flattenUnion(node: Json, key: "anyOf" | "oneOf"): Normalized {
   const entries = node[key] as unknown[];
@@ -113,13 +122,7 @@ function flattenUnion(node: Json, key: "anyOf" | "oneOf"): Normalized {
   const nullable = kept.length < entries.length;
   const rest = omit(node, key);
   if (kept.length === 0) return { schema: entries.length === 0 ? node : { ...rest, type: "null" }, nullable: false };
-  if (kept.length === 1) {
-    const only = kept[0];
-    if (only === true) return { schema: rest, nullable };
-    if (!isObject(only)) return { schema: nullable ? { ...rest, [key]: kept } : node, nullable };
-    const description = typeof rest.description === "string" && rest.description !== "" ? rest.description : only.description;
-    return { schema: { ...rest, ...only, ...(typeof description === "string" ? { description } : {}) }, nullable };
-  }
+  if (kept.length === 1) return mergeOnlyEntry(node, key, kept[0], nullable);
   const collapsed = collapseToEnum(node, key, kept);
   if (collapsed !== undefined) return { schema: collapsed, nullable };
   return { schema: nullable ? { ...rest, [key]: kept } : node, nullable };
