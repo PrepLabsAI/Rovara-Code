@@ -14,15 +14,15 @@ import { sweepLogEntryOf } from "../../packages/broker/src/aws/core-job-services
 type World = Awaited<ReturnType<typeof host>>;
 
 /** `count` more tasks of the same company that are due now. They carry the core's mark, so the sweep owns them; they have no linked pull request, so reading one fails (a fixed, known refusal). */
-async function dueClones(w: World, count: number): Promise<string[]> {
+async function dueClones(w: World, count: number, row: (n: number) => Record<string, unknown> = () => ({}), from = 0): Promise<string[]> {
   const ids: string[] = [];
   const record = (await w.h.store.get(taskRecordKey(TASK_ID)))!;
   const mark = (await w.h.store.get(coreTaskMarkKey(TASK_ID)))!;
-  for (let n = 0; n < count; n++) {
+  for (let n = from; n < from + count; n++) {
     const taskId = `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, "0")}`;
     await w.h.store.put({ item: { ...record, pk: `DEVTASK#${taskId}`, taskId } });
     await w.h.store.put({ item: { ...mark, ...coreTaskMarkKey(taskId), taskId } });
-    await w.h.store.put({ item: { ...recoveryRowKey(taskId), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId, nextAttemptAt: 0, createdAt: new Date(w.clock.ms).toISOString() } });
+    await w.h.store.put({ item: { ...recoveryRowKey(taskId), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId, nextAttemptAt: 0, createdAt: new Date(w.clock.ms).toISOString(), ...row(n) } });
     ids.push(taskId);
   }
   return ids;
@@ -89,4 +89,44 @@ it("logs each failed pass with a fixed class, its attempt count and its time, an
   const kept = sweepLogEntryOf({ ...failed[0]!, message: "customer text", token: "ghs_SECRET" });
   expect(kept).toEqual(expect.objectContaining({ event: "sweep.pass_failed", reason: "config_invalid", attempts: 1, scope: "task" }));
   expect(JSON.stringify(kept)).not.toMatch(/customer text|ghs_SECRET/u);
+});
+
+it("a never-read row is read on the first pass behind more stale failing rows than the sweep takes as candidates", async () => {
+  const w = await host();
+  // The first task's own row is pushed far out; 45 stale rows (80 to 350 failed attempts, tried an hour ago) are due, and one never-read row whose key sorts after all of them.
+  await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", w.clock.ms + 3_600_000)] });
+  await dueClones(w, 45, (n) => ({ attempts: 80 + 6 * n, lastAttemptAt: w.clock.ms - 3_600_000 - n }), 1000);
+  const [fresh] = await dueClones(w, 1, () => ({}), 5000);
+  await serviceOver(w, () => undefined).sweep({ budgetMs: 20_000 });
+  expect(typeof (await w.h.store.get(recoveryRowKey(fresh!)))?.["lastAttemptAt"]).toBe("number");
+});
+
+it("stale failing rows take turns (fewest attempts, then longest ago): none is read twice before the others are read once", async () => {
+  const w = await host();
+  await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", w.clock.ms + 30 * 86_400_000)] });
+  const ids = await dueClones(w, 6, () => ({ attempts: 100, lastAttemptAt: w.clock.ms - 86_400_000 }), 1000);
+  const tracking = serviceOver(w, () => undefined);
+  const reads = new Map<string, number>(ids.map((id) => [id, 0]));
+  for (let pass = 0; pass < 3; pass++) {
+    w.clock.ms += 86_400_000;
+    const before = new Map<string, unknown>();
+    for (const id of ids) before.set(id, (await w.h.store.get(recoveryRowKey(id)))?.["lastAttemptAt"]);
+    await tracking.sweep({ budgetMs: 20_000 });
+    for (const id of ids) if ((await w.h.store.get(recoveryRowKey(id)))?.["lastAttemptAt"] !== before.get(id)) reads.set(id, reads.get(id)! + 1);
+  }
+  // Three passes of two rows: six rows, each exactly once.
+  expect([...reads.values()]).toEqual([1, 1, 1, 1, 1, 1]);
+});
+
+it("among rows with the same failed attempts, the one tried longest ago is read first, and a never-read row before any", async () => {
+  const w = await host();
+  await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", w.clock.ms + 30 * 86_400_000)] });
+  // Keys sort the opposite way to the ages, so key order cannot be what decides.
+  const ids = await dueClones(w, 4, (n) => ({ attempts: 7, lastAttemptAt: w.clock.ms - 1_000_000 + (n - 1000) * 1_000 }), 1000);
+  const [never] = await dueClones(w, 1, () => ({ attempts: 7 }), 5000);
+  const tracking = serviceOver(w, () => undefined);
+  const before = w.clock.ms;
+  await tracking.sweep({ budgetMs: 20_000 });
+  const read = async (id: string) => (await w.h.store.get(recoveryRowKey(id)))?.["lastAttemptAt"] !== undefined && ((await w.h.store.get(recoveryRowKey(id)))?.["lastAttemptAt"] as number) >= before;
+  expect(await Promise.all([never!, ...ids].map(read))).toEqual([true, true, false, false, false]);
 });

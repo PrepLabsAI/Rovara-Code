@@ -521,12 +521,14 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     do {
       if (now() >= deadline || read >= 1000 || due.length >= DUE_CANDIDATES_MAX) break;
       const page = await store.query({ pk: "WORKFLOW_MERGE_RECOVERY", sk: { op: "beginsWith", prefix: "TASK#" }, limit: Math.min(100, 1000 - read), ...(scan.cursor === undefined ? {} : { cursor: scan.cursor }) });
-      for (const row of page.items) {
-        if (now() >= deadline || read >= 1000) break;
-        read += 1;
-        const candidate = dueRowOf(row);
+      read += page.items.length;
+      // The page's due rows go in fairness order BEFORE the ownership reads, so the candidates are the best ones of the page, not the first ones in key order: a never-read row is a candidate however many stale failing rows
+      // are due (the sweep reads only a few rows a pass now, so the due ones can outnumber the candidates).
+      const pageDue = page.items.flatMap((row) => { const candidate = dueRowOf(row); return candidate === undefined ? [] : [candidate]; }).sort(dueOrder);
+      for (const candidate of pageDue) {
+        if (now() >= deadline) break;
         // Shared recovery index: establish ownership BEFORE reading tracking state, calling a host, or settling/deleting a row.
-        if (candidate === undefined || await loadTask(candidate.taskId) === undefined) continue;
+        if (await loadTask(candidate.taskId) === undefined) continue;
         due.push(candidate);
         if (due.length >= DUE_CANDIDATES_MAX) break;
       }

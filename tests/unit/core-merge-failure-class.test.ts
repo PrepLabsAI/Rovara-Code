@@ -34,4 +34,10 @@ describe("failureClassOf", () => {
       expect(PASS_FAILURE_CLASSES).toContain(word);
     }
   });
+  it("an error's own name or code that is a built-in object key (constructor, toString) is not a class, and a name outranks a code and a status", () => {
+    for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) expect(failureClassOf(named(name, "HTTP 500"))).toBe("github_unavailable");
+    expect(failureClassOf(Object.assign(new Error("x"), { code: "constructor" }))).toBe("unknown");
+    expect(failureClassOf(Object.assign(named("TimeoutError", "HTTP 403 ghs_SECRET"), { code: "CONFIG_INVALID" }))).toBe("timeout");
+    expect(failureClassOf(Object.assign(new Error("HTTP 403 ghs_SECRET"), { code: "CONFIG_INVALID" }))).toBe("config_invalid");
+  });
 });
