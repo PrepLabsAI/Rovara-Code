@@ -1422,7 +1422,7 @@ describe("BETA-ANSWERS-1208: a question with two parts", () => {
     expect(ANSWER_SYSTEM_RULES).toContain("each part gets its own sentence with its own citation");
     expect(ANSWER_SYSTEM_RULES).toContain("package.json");
     expect(ANSWER_SYSTEM_RULES).toContain("is never left out in silence");
-    expect(ANSWER_SYSTEM_RULES).toMatch(/at most 14 words/u);
+    expect(ANSWER_SYSTEM_RULES).toMatch(/at most 24 words/u);
   });
 
   it("both parts answered: two sentences, each with its own source, and nothing left to confirm", async () => {
@@ -1478,12 +1478,12 @@ describe("BETA-ANSWERS-1208: a question with two parts", () => {
     expect(JSON.stringify(result)).not.toContain("src/main.ts");
   });
 
-  it("every could-not-confirm line is short: cut at a word with an ellipsis, at most 90 characters, at most three lines", async () => {
+  it("every could-not-confirm line is short: cut at a word with an ellipsis, at most 150 characters, at most three lines", async () => {
     const w = ready();
-    const long = "Main entry point: the repository has several launch scripts and none of the files I read says which one is the main one for the whole project";
-    const result = await w.service({ model: scriptedModel([answer([WHAT], { not_confirmed: [long, "Second part is also long and rambles on and on without ever getting to the point of what was missing here", "c", "d"] })]), code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    const long = "Main entry point: the repository has several launch scripts and none of the files I read says which one is the main one for the whole project, so I cannot say which of them is the one that starts the program";
+    const result = await w.service({ model: scriptedModel([answer([WHAT], { not_confirmed: [long, "Second part is also long and rambles on and on without ever getting to the point of what was missing here or what I checked to find out whether it was there", "c", "d"] })]), code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
     expect(result.unconfirmed).toHaveLength(3);
-    for (const line of result.unconfirmed) expect(Array.from(line).length).toBeLessThanOrEqual(90);
+    for (const line of result.unconfirmed) expect(Array.from(line).length).toBeLessThanOrEqual(150);
     expect(result.unconfirmed[0]).toMatch(/^Main entry point: the repository has several launch scripts and none of the files I read/u);
     expect(result.unconfirmed[0]).toMatch(/…$/u);
     expect(result.unconfirmed[0]).not.toMatch(/ …$/u);
@@ -1497,5 +1497,156 @@ describe("BETA-ANSWERS-1208: a question with two parts", () => {
     expect(result.unconfirmed).toHaveLength(1);
     expect(result.unconfirmed[0]).not.toMatch(/\[7\]/u);
     expect(result.unconfirmed[0]).toBe("The entry point is (7) `src/x.ts`.");
+  });
+});
+
+describe("BETA-ANSWERS-1208: every part of a question is answered or named, with the files checked", () => {
+  const QUESTION = "Which test command does this repo use, and which database does it use? Question only, no code change.";
+  const FILES = {
+    "web/pyproject.toml": '[project]\nname = "seller-intel"\n\n[tool.pytest.ini_options]\naddopts = "-q"',
+    "web/README.md": "# Seller Intel\n\nA small tool that collects seller data.",
+    "web/config.py": 'import os\nDATABASE_URL = "postgresql://localhost/seller_intel"',
+  };
+  const PARTS = ["Test command", "Database"];
+  const TEST = { part: "Test command", text: "Tests are configured for pytest.", cites: [{ repo: "web", path: "pyproject.toml", line: 4, quote: "[tool.pytest.ini_options]" }] };
+  const DATABASE = { part: "Database", text: "The database is postgresql, set by DATABASE_URL.", cites: [{ repo: "web", path: "config.py", line: 2, quote: 'DATABASE_URL = "postgresql://localhost/seller_intel"' }] };
+  const WRONG_DATABASE = { part: "Database", text: "The database is MySQL, set by DATABASE_URL.", cites: [{ repo: "web", path: "config.py", line: 2, quote: 'DATABASE_URL = "mysql://localhost/seller_intel"' }] };
+  /** The model opens the given files first (the answer then says which it checked), then gives its final reply. */
+  const ask = (w: ReturnType<typeof ready>, replies: string[], opens: string[] = ["config.py"]) => w.service({ model: scriptedModel([...opens.map((path) => tool({ tool: "code_read", repo: "web", path, from: 1, to: 20 })), ...replies]), code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+
+  it("the model is told to spell a name as its quote does", () => {
+    expect(ANSWER_SYSTEM_RULES).toContain("exactly as the quote spells it");
+  });
+
+  it("the model is told to name the parts, label each sentence, and never leave a part out", () => {
+    expect(ANSWER_SYSTEM_RULES).toContain('"parts":["short name of each part of the question"]');
+    expect(ANSWER_SYSTEM_RULES).toContain("Every part is answered by a cited sentence or named in not_confirmed");
+    expect(ANSWER_SYSTEM_RULES).toContain("names the files you checked for it");
+  });
+
+  it("both parts found: two sentences with two sources, answered, nothing to confirm", async () => {
+    const result = await ask(ready(), [answer([TEST, DATABASE], { parts: PARTS })]);
+    expect(AnswerResponseSchema.parse(result)).toMatchObject({ outcome: "answered", unconfirmed: [] });
+    expect(result.honesty).toBeUndefined();
+    expect(result.text).toContain("pytest");
+    expect(result.text).toContain("postgresql");
+    expect(result.sources.map((source) => ("path" in source ? source.path : ""))).toEqual(["pyproject.toml", "config.py"]);
+  });
+
+  it("one found, one not: the found part is kept and the other is named, never 'not found' for the whole question", async () => {
+    const result = await ask(ready(), [answer([TEST], { parts: PARTS, not_confirmed: ["Database: no setting in config.py or README.md"] })]);
+    expect(result).toMatchObject({ outcome: "partly", honesty: ANSWER_WORDS.partly, unconfirmed: ["Database: no setting in config.py or README.md"] });
+    expect(result.text).toContain("pytest");
+    expect(result.honesty).not.toBe(ANSWER_WORDS.notThere);
+  });
+
+  it("both not found: two named lines, each part on its own, and no part is called 'this'", async () => {
+    const result = await ask(ready(), [answer([], { parts: PARTS, not_confirmed: ["Test command: none in pyproject.toml or README.md", "Database: none in pyproject.toml or README.md"] })]);
+    expect(AnswerResponseSchema.parse(result)).toMatchObject({ outcome: "not_found", text: "", honesty: ANSWER_WORDS.notThereParts, sources: [] });
+    expect(result.unconfirmed).toEqual(["Test command: none in pyproject.toml or README.md", "Database: none in pyproject.toml or README.md"]);
+  });
+
+  it("an answer that names only one part gets the other added as could-not-confirm, with the files that were opened", async () => {
+    const model = scriptedModel([tool({ tool: "code_read", repo: "web", path: "pyproject.toml", from: 1, to: 20 }), tool({ tool: "code_read", repo: "web", path: "README.md", from: 1, to: 20 }), answer([], { parts: PARTS, not_confirmed: ["Test command: none in pyproject.toml or README.md"] })]);
+    const result = await ready().service({ model, code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result.outcome).toBe("not_found");
+    expect(result.honesty).toBe(ANSWER_WORDS.notThereParts);
+    expect(result.unconfirmed).toEqual(["Test command: none in pyproject.toml or README.md", "Database (checked: pyproject.toml, README.md)"]);
+  });
+
+  it("a model line for a part that names no file gets the files that were opened, so every part says what was checked", async () => {
+    const model = scriptedModel([tool({ tool: "code_read", repo: "web", path: "config.py", from: 1, to: 20 }), answer([TEST], { parts: PARTS, not_confirmed: ["Database: no setting found"] })]);
+    const result = await ready().service({ model, code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result.outcome).toBe("partly");
+    expect(result.unconfirmed).toEqual(["Database: no setting found (checked: config.py)"]);
+  });
+
+  it("the beta case: the database sentence was removed by the check and the model named only the test command; both parts are named and the removed claim is not repeated", async () => {
+    const w = ready();
+    const result = await ask(w, [answer([WRONG_DATABASE], { parts: PARTS, not_confirmed: ["Test command: none in pyproject.toml, README.md, CLAUDE.md or requirements.txt."] })]);
+    expect(result.outcome).toBe("not_found");
+    expect(result.honesty).toBe(ANSWER_WORDS.notThereParts);
+    expect(result.unconfirmed).toHaveLength(2);
+    expect(result.unconfirmed[0]).toMatch(/^Test command: none in pyproject\.toml/u);
+    expect(result.unconfirmed[1]).toBe("Database (checked: config.py)");
+    expect(JSON.stringify(result)).not.toContain("MySQL");
+    expect(w.logs.find((entry) => entry.event === "answer.done")).toMatchObject({ outcome: "not_found", written: 1, kept: 0, dropped: 1, notConfirmed: 2 });
+  });
+
+  it("a part with a kept sentence is never reported, even when most of the other sentences were removed (parts replace the mostly-removed rule)", async () => {
+    const extra = (n: number) => ({ part: "Database", text: `Invented claim ${String.fromCharCode(97 + n)}.`, cites: [{ repo: "web", path: "config.py", line: 2, quote: `DATABASE_URL = "invented-${String(n)}://nowhere"` }] });
+    const result = await ask(ready(), [answer([TEST, extra(1), extra(2)], { parts: PARTS })]);
+    expect(result.outcome).toBe("partly");
+    expect(result.text).toContain("pytest");
+    expect(result.unconfirmed).toHaveLength(1);
+    expect(result.unconfirmed[0]).toBe("Database (checked: config.py)");
+  });
+
+  it("a part name the model gives its sentence in other words still counts as that part", async () => {
+    const result = await ask(ready(), [answer([TEST, { ...DATABASE, part: "database used" }], { parts: PARTS })]);
+    expect(result).toMatchObject({ outcome: "answered", unconfirmed: [] });
+  });
+
+  it("part names are inert, short, and at most three lines", async () => {
+    const parts = ["A".repeat(100), "B<https://evil.example|x>\u200b", "C", "D"];
+    const result = await ask(ready(), [answer([], { parts })]);
+    expect(result.unconfirmed).toHaveLength(3);
+    for (const line of result.unconfirmed) { expect(Array.from(line).length).toBeLessThanOrEqual(200); expect(line).not.toMatch(HIDDEN); }
+    expect(result.outcome).toBe("not_found");
+  });
+
+  it("the model names parts but labels no sentence: nothing is called missing that a kept sentence may have answered", async () => {
+    const result = await ask(ready(), [answer([{ text: TEST.text, cites: TEST.cites }, { text: DATABASE.text, cites: DATABASE.cites }], { parts: PARTS })]);
+    expect(result).toMatchObject({ outcome: "answered", unconfirmed: [] });
+    expect(result.honesty).toBeUndefined();
+  });
+
+  it("some kept sentences are labelled and some are not: the same safe reading, no part is called missing", async () => {
+    const result = await ask(ready(), [answer([TEST, { text: DATABASE.text, cites: DATABASE.cites }], { parts: PARTS })]);
+    expect(result).toMatchObject({ outcome: "answered", unconfirmed: [] });
+  });
+
+  it("a line that names a part and the files checked is at most 150 characters, files included", async () => {
+    const opens = ["pyproject.toml", "README.md", "config.py"];
+    const result = await ask(ready(), [answer([TEST], { parts: PARTS, not_confirmed: ["Database: I found nothing at all that could possibly be a database setting in any file that I read for this project, sorry"] })], opens);
+    expect(result.unconfirmed).toHaveLength(1);
+    expect(Array.from(result.unconfirmed[0]!).length).toBeLessThanOrEqual(150);
+    expect(result.unconfirmed[0]).toMatch(/\(checked: pyproject\.toml, README\.md, config\.py\)$/u);
+  });
+
+  it("a file that was not there, or is secret-shaped, is never listed as checked", async () => {
+    const result = await ask(ready(), [answer([], { parts: PARTS })], ["nothere.py", ".env", "config.py"]);
+    expect(result.unconfirmed).toEqual(["Test command (checked: config.py)", "Database (checked: config.py)"]);
+    expect(JSON.stringify(result)).not.toContain("nothere");
+    expect(JSON.stringify(result)).not.toContain(".env");
+  });
+
+  it("a part with no sentence and no line from the model still makes the answer partly, never answered", async () => {
+    const result = await ask(ready(), [answer([TEST], { parts: PARTS })]);
+    expect(result).toMatchObject({ outcome: "partly", honesty: ANSWER_WORDS.partly, unconfirmed: ["Database (checked: config.py)"] });
+  });
+
+  it("a removed sentence that names no part is shown only as could-not-confirm words, next to the missing part, and only on a partly answer", async () => {
+    const unlabelledWrong = { text: "The database is MySQL.", cites: WRONG_DATABASE.cites };
+    const result = await ask(ready(), [answer([TEST, unlabelledWrong], { parts: PARTS })]);
+    expect(result.outcome).toBe("partly");
+    expect(result.unconfirmed).toEqual(["Database (checked: config.py)", "The database is MySQL."]);
+    expect(result.text).not.toContain("MySQL");
+  });
+
+  it("at most three could-not-confirm lines even when three parts are missing and the model adds another line", async () => {
+    const result = await ask(ready(), [answer([], { parts: ["One", "Two", "Three"], not_confirmed: ["Four: nothing"] })]);
+    expect(result.unconfirmed).toHaveLength(3);
+  });
+
+  it("the longest line the files can make still fits 150 characters", async () => {
+    const deep = ["web/deeply/nested/directory/tree/settings_module_one.py", "web/deeply/nested/directory/tree/settings_module_two.py", "web/deeply/nested/directory/tree/settings_module_three.py"];
+    const files = { ...FILES, ...Object.fromEntries(deep.map((path) => [path, "x = 1"])) };
+    const opens = deep.map((path) => path.slice(4));
+    const model = scriptedModel([...opens.map((path) => tool({ tool: "code_read", repo: "web", path, from: 1, to: 5 })), answer([TEST], { parts: PARTS, not_confirmed: ["Database: I found nothing at all that could possibly be a database setting in any file that I read for this project, sorry about that"] })]);
+    const result = await ready().service({ model, code: () => codeSource(files) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result.unconfirmed).toHaveLength(1);
+    expect(Array.from(result.unconfirmed[0]!).length).toBeLessThanOrEqual(150);
+    expect(result.unconfirmed[0]).toMatch(/ \(checked: .*\)$/u);
   });
 });

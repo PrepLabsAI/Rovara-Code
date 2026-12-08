@@ -41,6 +41,8 @@ export interface Toolbox {
   readonly claimsSeen: ReadonlyMap<string, WikiClaimSeen>;
   /** Whether any wiki text was shown (a hit or a page); false means the wiki gave nothing and the code had to carry the answer. */
   readonly wikiShown: boolean;
+  /** The files the model opened with code_read and was shown (`repo/path`, or just the path when the project has one repository), in the order first opened. */
+  readonly filesRead: readonly string[];
   /** Code reads the code host answered (a file that was not there counts); 0 with reads tried means the host never answered. */
   readonly codeAnswered: number;
   /** Drops presentation from a discarded attempt, retaining the whole-question lookup budget. */
@@ -64,6 +66,8 @@ export function createToolbox(options: ToolboxOptions): Toolbox {
   const timeoutMs = options.readTimeoutMs ?? 8_000;
   let used = 0;
   const files = new Set<string>();
+  /** The files whose text was actually shown to the model (a missing, unreadable or refused file is not one): what an answer may say was checked. */
+  const shownFiles = new Set<string>();
   const pagesRead = new Map<string, string>();
   const claimsSeen = new Map<string, WikiClaimSeen>();
   let wikiShown = false;
@@ -156,6 +160,7 @@ export function createToolbox(options: ToolboxOptions): Toolbox {
     if (text.includes("\u0000")) return frame("the project's code", "file", TOOL_WORDS.notText);
     if (holdsPrivateKey(text)) return frame("the project's code", "file", TOOL_WORDS.noFile);
     const all = redactedLines(text).split("\n");
+    shownFiles.add(key);
     const shown = all.slice(from - 1, to).map((line, index) => `${String(from + index).padStart(5)}: ${line.length > ANSWER_LIMITS.lineChars ? `${line.slice(0, ANSWER_LIMITS.lineChars)}…` : line}`);
     if (shown.length === 0) return frame("the project's code", `${call.repo}/${call.path}`, "That file has no lines there.");
     return frame("the project's code", `${call.repo}/${call.path}@${commit.slice(0, 12)}`, shown.join("\n"));
@@ -182,6 +187,7 @@ export function createToolbox(options: ToolboxOptions): Toolbox {
     get claimsSeen() { return claimsSeen; },
     get wikiShown() { return wikiShown; },
     get codeAnswered() { return codeAnswered; },
+    get filesRead() { return [...shownFiles].map((key) => { const [repo, path] = key.split("\0") as [string, string]; return heads.size > 1 ? `${repo}/${path}` : path; }); },
     resetPresentation() {
       pagesRead.clear();
       claimsSeen.clear();
