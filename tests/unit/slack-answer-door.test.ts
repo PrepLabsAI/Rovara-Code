@@ -178,6 +178,12 @@ describe("what reaches Slack is made safe", () => {
     expect(text).toBe(`${ANSWER_WORDS.notThere}\n_Could not confirm: No test command in pyproject.toml, README.md or &lt;!channel&gt; CLAUDE.md._`);
   });
 
+  it("several could-not-confirm lines are a short list, one line each, never one long italic paragraph", () => {
+    const text = answerSlackText(answer({ outcome: "partly", text: "It collects data. [1]", sources: [], wikiPages: [], honesty: ANSWER_WORDS.partly, unconfirmed: ["Main entry point: no file I read names one.", "Test command: none defined.", "Deploy <!channel> target"], action: undefined }));
+    expect(text).toBe(`It collects data. [1]\n_${ANSWER_WORDS.partly}_\n_Could not confirm:_\n• Main entry point: no file I read names one.\n• Test command: none defined.\n• Deploy &lt;!channel&gt; target`);
+    expect(text).not.toContain(" · ");
+  });
+
   it("a not-found answer is its honesty line alone: no sources, no italics", () => {
     const text = answerSlackText(answer({ outcome: "not_found", text: "", sources: [], wikiPages: [], honesty: ANSWER_WORDS.notFound, action: undefined }));
     expect(text).toBe(ANSWER_WORDS.notFound);

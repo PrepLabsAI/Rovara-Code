@@ -5,13 +5,15 @@ import { withoutEmergencyStop } from "./emergency-stop-template.js";
 import { withoutTaskSafetyCap } from "./task-safety-cap-template.js";
 import { withoutBrokerOperatorSettings } from "./broker-operator-settings-template.js";
 import { withoutCoreDispatchRedriveChange } from "./core-dispatch-redrive-template.js";
+import { withoutSlackIngressMemoryChange } from "./slack-ingress-memory-template.js";
 
 /** Asset hashes change whenever bundled code changes; the names and shapes must not. */
 export function normalizedTemplate(stack: Stack): unknown {
   const text = JSON.stringify(Template.fromStack(stack).toJSON());
   // BROKER-OPERATOR-SETTINGS (Rule D): the two broker parameters are asserted and taken out, so every recorded snapshot holds (tests/support/broker-operator-settings-template.ts).
   // DISPATCH-BACKOFF-1207 (Rule D): the core dispatch queue's redrive limit is put back to the recorded 21 after asserting its new value (tests/support/core-dispatch-redrive-template.ts).
-  return withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutEmergencyStop(withoutCoreDispatchRedriveChange(JSON.parse(text.replace(/[a-f0-9]{64}/g, "<asset-hash>"))))));
+  // COLDSTART-1208 (Rule D): the Slack ingress function's memory is put back to the recorded 512 after asserting its new value (tests/support/slack-ingress-memory-template.ts).
+  return withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutEmergencyStop(withoutCoreDispatchRedriveChange(withoutSlackIngressMemoryChange(JSON.parse(text.replace(/[a-f0-9]{64}/g, "<asset-hash>")))))));
 }
 
 /**
