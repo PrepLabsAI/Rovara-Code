@@ -26,6 +26,8 @@ import { breakdownForApproval } from "../core/work-breakdown/plan-graph.js";
 import { confirmPlanFeature } from "../core/report/confirm-plan-feature.js";
 import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
 import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../core/work-events/flow-events.js";
+import { decisionIndexItemsOfRecord } from "../core/task-flow/decision-index.js";
+import { combinedChecks } from "../core/task-flow/transaction-checks.js";
 
 export interface DecisionServiceOptions {
   flow: TaskFlowDeps;
@@ -72,10 +74,14 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
     ];
   };
   // Slice A4: a decision is a workflow change like any other, so its work events (the wait that ended, the send-back it is) join its transaction, when the flow writes them.
-  const withWorkEvents = (task: Record<string, unknown>, before: WorkflowSnapshot, after: WorkflowSnapshot, own: readonly TransactItem[]): readonly TransactItem[] => {
+  const withWorkEvents = async (task: Record<string, unknown>, before: WorkflowSnapshot, after: WorkflowSnapshot, own: readonly TransactItem[]): Promise<readonly TransactItem[]> => {
+    // The decision ends (or, for a document sent to another, moves) the wait on the owner: the "waiting on you" rows go with it, in the decision's own transaction. They come before the events: the room is the events'.
+    const taskId = typeof task["taskId"] === "string" ? task["taskId"] : after.taskId;
+    const waiting = await decisionIndexItemsOfRecord(flow, task, taskId, before, after);
+    const kept = combinedChecks([...own, ...waiting]);
     const project = typeof task["project"] === "string" ? task["project"] : undefined;
-    if (project === undefined) return own;
-    return [...own, ...flowWorkEventItems({ enabled: flow.workEvents, orgId: flow.companyId, project, before, after, room: TRANSACTION_ITEMS_MAX / 2 - own.length })];
+    if (project === undefined) return kept;
+    return [...kept, ...flowWorkEventItems({ enabled: flow.workEvents, orgId: flow.companyId, project, before, after, room: TRANSACTION_ITEMS_MAX / 2 - kept.length })];
   };
   const freezeOps = taskLimitFreezeOps(flow);
   const workflowSubject = createWorkflowDocumentSubject({

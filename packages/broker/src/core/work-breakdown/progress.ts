@@ -18,6 +18,7 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { taskKey } from "../task-flow/keys.js";
 import { readTask } from "../task-flow/reads.js";
 import { workflowWriteOps } from "../task-flow/flow-guard.js";
+import { decisionIndexItems } from "../task-flow/decision-index.js";
 import { fromDocument, type OperationRecord, type TaskRecord, type WorkspaceRecord } from "../task-flow/records.js";
 import { iso } from "../task-flow/support.js";
 import { parallelStartTrees } from "./parallel-parts.js";
@@ -159,6 +160,8 @@ export async function recordWorkItemProgress(deps: TaskFlowDeps, operation: Oper
       // The coding run reads as the run the workflow waits for: its revision moves with the workflow's.
       { kind: "update", key: location.operationKey(operation.id), ops: [change.set("workflowRevision", next.revision), change.set("updatedAt", now)], condition: when.eq("fence", operation.fence) },
       { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("activeOperationId", operation.id), when.eq("fence", operation.fence), when.eq("status", "BUSY")) },
+      // The checkpoint keeps the task at IMPLEMENT/RUNNING (the condition above), so this adds nothing today: it is here so no writer of a workflow is outside the index.
+      ...await decisionIndexItems(deps, { task, before: task.workflow, after: next }),
     ];
     if ((await deps.store.transact(items)).applied) return;
     // Lost a race with another checkpoint (or a stop): judge again from what is stored now.

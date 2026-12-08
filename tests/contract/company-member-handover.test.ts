@@ -448,8 +448,8 @@ describe("the workspace slot moves to the successor with each task (TASK-TAKEOVE
   const taskId = (n: number) => `${String(n).padStart(8, "0")}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`;
   const charge = (member: string) => ({ member: { pk: member, sk: "MEMBER" }, organization: { pk: `ORG_LIMIT#${A}`, sk: "ORGANIZATION" } });
   /** An open task of the leaver's that holds a slot of their own counter (the marker row, and the task naming the counter). */
-  const slotted = (h: ReturnType<typeof world>, id: string) => {
-    h.task(id, { charge: charge(LEAVER_LIMIT) });
+  const slotted = (h: ReturnType<typeof world>, id: string, extra: Record<string, unknown> = {}) => {
+    h.task(id, { charge: charge(LEAVER_LIMIT), ...extra });
     h.db.set({ pk: LEAVER_LIMIT, sk: `TASK#${id}`, entityType: "DEVELOPER_LIMIT_TASK", taskId: id, memberSk: "MEMBER", chargedAt: TIME });
   };
   const counters = (h: ReturnType<typeof world>, leaver: number, peer: number, org: number) => {
@@ -487,19 +487,46 @@ describe("the workspace slot moves to the successor with each task (TASK-TAKEOVE
   });
 
   it("the preview counts the slot's steps as the commit writes them: 15 slotted tasks fit in the one transaction, 16 are refused BEFORE anyone is removed", async () => {
+    // Tasks that wait on no decision (a running step): no "waiting on you" row to move with the owner.
+    const running = { workflow: { revision: 3, stage: "IMPLEMENT", state: "RUNNING" } };
     const fits = world();
-    for (let n = 1; n <= 15; n++) slotted(fits, taskId(n));
+    for (let n = 1; n <= 15; n++) slotted(fits, taskId(n), running);
     counters(fits, 15, 0, 15);
     expect((await fits.preview(LEAVER, PEER)).body["handOver"]).toMatchObject({ tasks: 15, tasksLeft: 0 });
     expect(await fits.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toMatchObject({ status: 200, body: { moved: { tasks: 15 } } });
     expect(fits.db.get(PEER_LIMIT, "MEMBER")).toMatchObject({ count: 15 });
     const over = world();
-    for (let n = 1; n <= 16; n++) slotted(over, taskId(n));
+    for (let n = 1; n <= 16; n++) slotted(over, taskId(n), running);
     counters(over, 16, 0, 16);
     expect(await over.preview(LEAVER, PEER)).toEqual(refusal(400, "CONFIG_INVALID", TOO_MUCH_WORK, "too_much_work"));
     expect(await over.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toEqual(refusal(400, "CONFIG_INVALID", HANDOVER_TOO_BIG, "too_much_work"));
     expect(over.revoked(LEAVER)).toBe(false);
     expect(over.db.get(LEAVER_LIMIT, "MEMBER")).toMatchObject({ count: 16 });
+  });
+});
+
+describe("a task that waits on a decision carries the successor's 'waiting on you' row in the same transaction", () => {
+  const taskId = (n: number) => `${String(n).padStart(8, "0")}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
+  const waiting = (h: ReturnType<typeof world>, n: number) => {
+    const id = taskId(n), limit = `DEVELOPER_LIMIT#${LEAVER}`;
+    h.task(id, { charge: { member: { pk: limit, sk: "MEMBER" }, organization: { pk: `ORG_LIMIT#${A}`, sk: "ORGANIZATION" } } });
+    h.db.set({ pk: limit, sk: `TASK#${id}`, entityType: "DEVELOPER_LIMIT_TASK", taskId: id, memberSk: "MEMBER", chargedAt: TIME });
+    h.db.set({ pk: limit, sk: "MEMBER", entityType: "DEVELOPER_LIMIT", count: n });
+    h.db.set({ pk: `ORG_LIMIT#${A}`, sk: "ORGANIZATION", entityType: "ORG_LIMIT", count: n });
+  };
+  const rowOf = (h: ReturnType<typeof world>, n: number) => h.db.get(`ORG#${A}#WAITING_ON_YOU#${PEER}`, `TASK#${taskId(n)}`);
+
+  it("13 waiting tasks fit the one transaction (one more step each than a task that waits on nothing) and the successor has a row for each; 14 are refused BEFORE anyone is removed", async () => {
+    const fits = world();
+    for (let n = 1; n <= 13; n++) waiting(fits, n);
+    expect((await fits.preview(LEAVER, PEER)).body["handOver"]).toMatchObject({ tasks: 13, tasksLeft: 0 });
+    expect(await fits.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toMatchObject({ status: 200, body: { moved: { tasks: 13 } } });
+    for (let n = 1; n <= 13; n++) expect(rowOf(fits, n), `task ${String(n)}`).toMatchObject({ taskId: taskId(n), kind: "document" });
+    const over = world();
+    for (let n = 1; n <= 14; n++) waiting(over, n);
+    expect(await over.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toEqual(refusal(400, "CONFIG_INVALID", HANDOVER_TOO_BIG, "too_much_work"));
+    expect(over.revoked(LEAVER)).toBe(false);
+    expect(rowOf(over, 1)).toBeUndefined();
   });
 });
 

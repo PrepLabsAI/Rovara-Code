@@ -21,7 +21,8 @@ import {
   type WorkflowDecisionRequest,
   type AdapterRegistry, type OrgId, type OrgRole, type Principal, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema } from "@agentx/contracts";
+import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema, when } from "@agentx/contracts";
+import { dropWaitingRow, listWaitingRows, nominatesDecision, waitingRowKey, waitingRowPut } from "../core/decisions/waiting-index.js";
 import { createDecisionService, type DecisionService, type DecisionServiceOptions } from "../services/decisions.js";
 import { auditViaCaller } from "../core/audit-read/index.js";
 import { hostedKnownFailing } from "./known-failing.js";
@@ -234,7 +235,10 @@ export function approvalDecisionProofs(key: Buffer, nowMs: () => number): Decisi
 /** The `ApprovalRequest.kind` the workflow decision asks about for each document card (the subject's `currentDocumentType`), never the gate's subject kind. */
 const APPROVAL_KIND_OF: Readonly<Partial<Record<string, "plan" | "requirements" | "design">>> = { approve_plan: "plan", approve_requirements: "requirements", approve_design: "design" };
 
-/** Most task index rows one listing reads (five pages of a hundred, as the laptop's pending list), and how many tasks it reads at once. */
+/** What one person's reconcile found: how many tasks it judged, how many should be nominated, how many of those draw a card, how many had no row (and how many of those a card), and how many rows it wrote. Counts only. */
+export interface ReconcileCounts { scanned: number; nominated: number; cards: number; missing: number; missingCards: number; repaired: number }
+
+/** Most task index rows the reconcile's scan reads for one person (five pages of a hundred, as the laptop's pending list). A listing no longer reads them: it reads the person's "waiting on you" rows. */
 export const DECISION_SOURCE_TASKS_MAX = 500;
 const DECISION_SOURCE_PAGE = 100;
 
@@ -317,7 +321,7 @@ export function hostedDecisionService(input: { deps: TaskFlowDeps; registry: Ada
 }
 
 export interface DeployedDecisionCardsOptions {
-  runtime: CoreRuntime;
+  runtime: Pick<CoreRuntime, "companyId" | "flow">;
   registry: AdapterRegistry;
   people: DeployedPeople;
   proofs: DecisionProofIssuer;
@@ -335,7 +339,7 @@ export const INVOLVED_TASKS_MAX = 100;
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 /** The card routes' dependencies for one company on the deployed core. */
-export function deployedDecisionCards(options: DeployedDecisionCardsOptions): DecisionRouteDependencies<DeployedDecisionCaller> & { decideWorkflow: NonNullable<CoreDevWiring["workflowDecision"]> } {
+export function deployedDecisionCards(options: DeployedDecisionCardsOptions): DecisionRouteDependencies<DeployedDecisionCaller> & { decideWorkflow: NonNullable<CoreDevWiring["workflowDecision"]>; reconcilePerson: (caller: DeployedDecisionCaller) => Promise<ReconcileCounts | undefined> } {
   const { runtime, registry, people, proofs } = options;
   const companyId = runtime.companyId;
   const deps = runtime.flow.deps;
@@ -421,42 +425,82 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     return { ...base, kind: "approve_design", files: facts.files, changesAllowed: true };
   };
 
+  /**
+   * One person's judgement of tasks, with the live reads of the company's people shared across everything that asks for them (the person's membership once and their grant once per project, however many cards ask together).
+   * Undefined: not a member now (or not a caller we act for), so there is nothing to judge.
+   */
+  const forPerson = async (caller: DeployedDecisionCaller) => {
+    const personId = personOfCaller(companyId, caller);
+    const live = requestPeople(people);
+    const memberRole = personId === undefined ? undefined : await liveMemberRole(live, companyId, personId);
+    if (personId === undefined || memberRole === undefined) return undefined;
+    const viewer = { principal: caller.principal, role: memberRole };
+    // The owner rule for this listing: the person's membership and project grants are read once for all the tasks asked (`TaskAccess.forRequest`); each task still has its own owner check.
+    const asked: TaskFlowDeps = deps.access.forRequest === undefined ? deps : { ...deps, access: deps.access.forRequest() };
+    const granted = async (project: string): Promise<boolean> => (await liveGrant(live, personId, project)) !== undefined;
+    /**
+     * One task's judgement, live: its card if it waits on the person's decision now (this company's, waiting, with the grant, and the person an owner of it, read live). `stale` says the task is nothing to this person's
+     * list any more (gone, another company's, not waiting or blocked, or the person is no owner of it or lacks the grant): the index row that nominated it is then removed. A task that is still blocked or waiting
+     * and has no card to draw is NOT stale (a blocked task is still observed).
+     */
+    const judge = async (taskId: string): Promise<{ item?: DecisionItem | undefined; stale: boolean }> => {
+      const task = await readTask(deps, taskId);
+      // A task that is neither blocked nor waiting on a document answers nothing for anyone, so it never pays the grant and owner checks (a People list's live proof of each person is several reads).
+      if (task === undefined || task.companyId !== companyId || !mayDrawCard(task)) return { stale: true };
+      // Not the task's owner or a People co-owner (the plan's rule): no card (D4: nobody else answers "Keep going?", an admin included).
+      if (!(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return { stale: true };
+      if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
+      if (waitsForKeepGoing(task)) return { item: await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer)), stale: false };
+      if (waitingDocument(task) === undefined) return { stale: false };
+      return { item: await itemOf(task, viewer, live), stale: false };
+    };
+    return { personId, live, viewer, judge };
+  };
+
+  /** The tasks the old listing read for a person: their own index newest first (five pages of a hundred) and the tasks they were added to. The reconcile's scan, no longer any request's. */
+  const scanTaskIds = async function* (caller: DeployedDecisionCaller): AsyncGenerator<string[]> {
+    let cursor: string | undefined;
+    let read = 0;
+    let calls = 0;
+    do {
+      calls += 1;
+      const page = await listTasks(deps, { principal: caller.principal }, { limit: Math.min(DECISION_SOURCE_PAGE, DECISION_SOURCE_TASKS_MAX - read), ...(cursor === undefined ? {} : { cursor }) });
+      read += page.tasks.length;
+      yield page.tasks.map((row) => row.taskId);
+      cursor = page.cursor;
+    // Bounded by rows AND by index reads: pages of another company's rows (read and dropped by listTasks) never walk the whole index.
+    } while (cursor !== undefined && read < DECISION_SOURCE_TASKS_MAX && calls < DECISION_SOURCE_TASKS_MAX / DECISION_SOURCE_PAGE);
+    // The tasks the person was added to (the involved rows): ids only, each judged like the rest.
+    if (options.involvedTaskIds !== undefined) {
+      let involved: readonly string[];
+      try { involved = await options.involvedTaskIds(caller); } catch { involved = []; }
+      yield (Array.isArray(involved) ? involved : []).filter((id): id is string => typeof id === "string" && TASK_ID.test(id)).slice(0, INVOLVED_TASKS_MAX);
+    }
+  };
+
   const sources: DecisionSources<DeployedDecisionCaller> = {
     async list(caller, wantedLater, only) {
-      const personId = personOfCaller(companyId, caller);
-      // One listing's reads of the company's people: the person's membership once and their grant once per project, however many cards ask together (`requestPeople`).
-      const live = requestPeople(people);
-      const memberRole = personId === undefined ? undefined : await liveMemberRole(live, companyId, personId);
-      if (personId === undefined || memberRole === undefined) return [];
-      const viewer = { principal: caller.principal, role: memberRole };
-      // The owner rule for this listing: the person's membership and project grants are read once for all the tasks asked (`TaskAccess.forRequest`); each task still has its own owner check.
-      const asked: TaskFlowDeps = deps.access.forRequest === undefined ? deps : { ...deps, access: deps.access.forRequest() };
-      const granted = async (project: string): Promise<boolean> => (await liveGrant(live, personId, project)) !== undefined;
+      const person = await forPerson(caller);
+      if (person === undefined) return [];
+      const { personId, live, viewer, judge } = person;
       const items: DecisionItem[] = [];
       const seen = new Set<string>();
-      /** One task's card, if the task waits on the person's decision now: this company's, waiting, with the grant, and the person an owner of it (read live). */
-      const cardOf = async (taskId: string): Promise<DecisionItem | undefined> => {
-        const task = await readTask(deps, taskId);
-        // A task that is neither blocked nor waiting on a document answers nothing for anyone, so it never pays the grant and owner checks (a People list's live proof of each person is several reads).
-        if (task === undefined || task.companyId !== companyId || !mayDrawCard(task)) return undefined;
-        // Not the task's owner or a People co-owner (the plan's rule): no card (D4: nobody else answers "Keep going?", an admin included).
-        if (!(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return undefined;
-        if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
-        if (waitsForKeepGoing(task)) return await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer));
-        if (waitingDocument(task) === undefined) return undefined;
-        return await itemOf(task, viewer, live);
-      };
+      const staleTasks = new Set<string>();
       // The cards of some tasks, read a few at a time (the very first one alone) and kept in the order the tasks came: a read that failed (the read budget running out too) fails the listing, never a card quietly left out.
       let drawn = 0;
       const drawCards = (taskIds: readonly string[]): Promise<void> => readRowsInOrder(
-        taskIds, { alone: () => drawn === 0, room: () => Number.POSITIVE_INFINITY }, cardOf,
+        taskIds, { alone: () => drawn === 0, room: () => Number.POSITIVE_INFINITY }, async (taskId) => {
+          const judged = await judge(taskId);
+          if (judged.stale) staleTasks.add(taskId);
+          return judged.item;
+        },
         (_taskId, outcome) => {
           if (outcome.status === "rejected") throw outcome.reason;
           drawn += 1;
           if (outcome.value !== undefined) items.push(outcome.value);
         },
       );
-      // A press on one task's card reads that task alone (the task's own card, judged like any other): no page of the person's tasks, no setup asks, no known failures. The route looks in the whole list when this finds nothing.
+      // A press on one task's card reads that task alone (the task's own card, judged like any other): no list, no setup asks, no known failures. The route looks in the whole list when this finds nothing.
       const oneTask = only !== undefined && TASK_ID.test(only.subjectId) ? only.subjectId : undefined;
       // What Get ready still needs from a person (a token, a secret, a version, a choice): the company's owners and admins, and each project's administrator, are shown the asks of their projects. It reads nothing the
       // cards read, so it runs beside them.
@@ -469,26 +513,17 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const unseen = (ids: readonly string[]): string[] => ids.filter((id) => { if (seen.has(id)) return false; seen.add(id); return true; });
       const cards = async (): Promise<void> => {
         if (oneTask !== undefined) { await drawCards(unseen([oneTask])); return; }
-        let cursor: string | undefined;
-        let read = 0;
-        let calls = 0;
-        do {
-          calls += 1;
-          const page = await listTasks(deps, { principal: caller.principal }, { limit: Math.min(DECISION_SOURCE_PAGE, DECISION_SOURCE_TASKS_MAX - read), ...(cursor === undefined ? {} : { cursor }) });
-          read += page.tasks.length;
-          await drawCards(unseen(page.tasks.map((row) => row.taskId)));
-          cursor = page.cursor;
-        // Bounded by rows AND by index reads: pages of another company's rows (read and dropped by listTasks) never walk the whole index.
-        } while (cursor !== undefined && read < DECISION_SOURCE_TASKS_MAX && calls < DECISION_SOURCE_TASKS_MAX / DECISION_SOURCE_PAGE);
-        // The tasks the person was added to (the involved rows): ids only, each judged like the rest.
-        if (options.involvedTaskIds !== undefined) {
-          let involved: readonly string[];
-          try { involved = await options.involvedTaskIds(caller); } catch { involved = []; }
-          const ids = (Array.isArray(involved) ? involved : []).filter((id): id is string => typeof id === "string" && TASK_ID.test(id) && !seen.has(id)).slice(0, INVOLVED_TASKS_MAX);
-          await drawCards(unseen(ids));
+        // The person's "waiting on you" rows nominate the tasks (written in the transaction that made each task wait); each is judged live like any card, so the index never decides what a person sees. A stale row costs this one read
+        // and is removed. No page of the person's tasks is read here: a person with years of old tasks reads only the ones that wait.
+        const { rows, cut } = await listWaitingRows(deps.store, companyId, personId);
+        await drawCards(unseen(rows.map((row) => row.taskId)));
+        for (const row of rows) {
+          if (!staleTasks.has(row.taskId)) continue;
+          const removed = await dropWaitingRow(deps.store, row).catch(() => false);
+          log({ event: "decisions.index_stale_dropped", companyId, removed });
         }
-        // An older task past the bound is not shown here (it is still decided on its own page); the log says the listing was cut.
-        if (cursor !== undefined) log({ event: "core_engine.decision_cards_cut", companyId, read });
+        // More rows are stored than a listing reads; the log says the listing was cut.
+        if (cut) log({ event: "core_engine.decision_cards_cut", companyId, read: rows.length });
       };
       // If the cards fail the setup asks are not waited for; their own failures are already answered inside (they list none and log).
       const [, asks] = await Promise.all([cards(), setupAsks]);
@@ -497,6 +532,51 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       return items;
     },
     async locks() { return {}; },
+  };
+
+  /**
+   * One person's reconcile (the reconcile run in the notify-deliver pass): the old full scan of their tasks, off the request path, judged exactly as a listing judges (`judge`), against the index. A task that should be nominated
+   * and has no row is a MISS: the row is written (never over a newer one) and the counts are returned for the job to log. Counts only: no id, no title, no name. Undefined: the person is not a member now.
+   */
+  const reconcilePerson = async (caller: DeployedDecisionCaller): Promise<ReconcileCounts | undefined> => {
+    const person = await forPerson(caller);
+    if (person === undefined) return undefined;
+    const counts: ReconcileCounts = { scanned: 0, nominated: 0, cards: 0, missing: 0, missingCards: 0, repaired: 0 };
+    const seen = new Set<string>();
+    for await (const ids of scanTaskIds(caller)) {
+      const fresh = ids.filter((id) => !seen.has(id));
+      for (const id of fresh) seen.add(id);
+      counts.scanned += fresh.length;
+      const judged: Array<{ taskId: string; item: DecisionItem | undefined }> = [];
+      for (const taskId of fresh) {
+        const result = await person.judge(taskId);
+        if (!result.stale) judged.push({ taskId, item: result.item });
+      }
+      counts.nominated += judged.length;
+      counts.cards += judged.filter((entry) => entry.item !== undefined).length;
+      await repairMissingRows(person.personId, judged, counts);
+    }
+    return counts;
+  };
+
+  /** The tasks judged to wait on the person that have no row: counted as misses, and each row written (never over a newer one). */
+  const repairMissingRows = async (personId: string, judged: ReadonlyArray<{ taskId: string; item: DecisionItem | undefined }>, counts: ReconcileCounts): Promise<void> => {
+    if (judged.length === 0) return;
+    const have = await deps.store.getMany(judged.map((entry) => waitingRowKey({ companyId, personId, taskId: entry.taskId })));
+    for (const [index, entry] of judged.entries()) {
+      if (have[index] !== undefined) continue;
+      counts.missing += 1;
+      if (entry.item !== undefined) counts.missingCards += 1;
+      if (await writeMissingRow(personId, entry.taskId)) counts.repaired += 1;
+    }
+  };
+
+  const writeMissingRow = async (personId: string, taskId: string): Promise<boolean> => {
+    const task = await readTask(deps, taskId);
+    const kind = task === undefined ? undefined : nominatesDecision(task);
+    if (task?.workflow === undefined || kind === undefined) return false;
+    const at = new Date(nowMs()).toISOString();
+    return (await deps.store.put({ ...waitingRowPut({ companyId, personId, taskId, revision: task.workflow.revision, kind, at, nowMs: nowMs() }), condition: when.absent() })).applied;
   };
 
   // The gate's proofs contain a fresh nonce. A dev-route retry has no proof to retain, so validate the already-recorded decision with the engine's historical transition after checking live authority again.
@@ -581,7 +661,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: keepGoingCardActs({ deps, companyId, ownTask, personOf: (caller) => personOfCaller(companyId, caller) }) });
 
   return {
-    decideWorkflow, sources, performer, store: documentDecisionStore({ store: deps.store, now: nowMs }), now: nowMs,
+    decideWorkflow, sources, performer, store: documentDecisionStore({ store: deps.store, now: nowMs }), now: nowMs, reconcilePerson,
     // As in Code: a high-risk document is approved on its card (the gate asks the point for the strong proof itself), with its evidence opened first.
     highOnCard: new Set<string>(WORKFLOW_DOCUMENT_CARD_KINDS), evidenceFirstOnHigh: new Set<string>(WORKFLOW_DOCUMENT_CARD_KINDS),
   };

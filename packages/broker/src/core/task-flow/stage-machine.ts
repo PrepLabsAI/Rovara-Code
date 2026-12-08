@@ -67,7 +67,7 @@ import { planningEndedOps } from "./task-limit.js";
 import { startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import { DEFAULT_PROMPTS, iso, log } from "./support.js";
-import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js";
+import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js"; import { decisionIndexItems, decisionIndexItemsOfStep } from "./decision-index.js";
 import { UNDERSTAND_SKIPS, afterUnderstand, restoredForPlanning, smallPlanRoute, toFull } from "./stage-selection.js";
 import { isExplicitPath } from "../../rovara-code/explicit-path.js";
 import type { StepOutcome } from "./outcome.js";
@@ -251,6 +251,7 @@ function stepTransactionItems(
   commentItems: readonly TransactItem[],
   permittedItems: readonly TransactItem[] | undefined,
   now: string,
+  waitingItems: readonly TransactItem[],
 ): TransactItem[] {
   const items: TransactItem[] = combinedChecks([
     stepTaskUpdateItem(deps, input, now),
@@ -259,6 +260,8 @@ function stepTransactionItems(
     ...commentItems,
     ...(permittedItems ?? []),
     ...(input.extra ?? []),
+    // The "waiting on you" rows of the step's own transition: the step that takes the task out of a wait takes the rows out with it.
+    ...waitingItems,
   ]);
   // The work events of the step's own transition (slice A4): extra items of the same transaction, left out when off or when they do not fit.
   if (input.workflow !== undefined) items.push(...flowWorkEventItems({ enabled: deps.workEvents, orgId: deps.companyId, project: input.task.project, before: input.workflow.current, after: input.workflow.next, room: TRANSACTION_ITEMS_MAX - items.length }));
@@ -305,7 +308,8 @@ export async function acceptStep(deps: TaskFlowDeps, input: StepInput): Promise<
     // The step runs for, and is charged to, the task's CURRENT owner when the host's check names one (a task handed over or taken over); else its starter, as before.
     requester: { personId: permitted.owner?.personId ?? task.developerId, provider: task.provider },
   });
-  const items = stepTransactionItems(deps, input, built, comments.items, permitted.items, now);
+  const waitingItems = await decisionIndexItemsOfStep(deps, task, input.workflow);
+  const items = stepTransactionItems(deps, input, built, comments.items, permitted.items, now, waitingItems);
   const applied = await deps.store.transact(items);
   if (applied.applied) {
     // Handed to its queue now; a relay from a timer does it too if this one is lost, so a failure here never fails the step.
@@ -372,12 +376,15 @@ export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next:
   const current = task.workflow;
   if (current === undefined) return false;
   const write = workflowWriteOps(current, next, { ownsFlow: true });
+  // The "waiting on you" rows of this transition (a plan to approve, a block, an answer): in the same transaction, so the wait and its rows cannot come apart.
+  const waitingItems = await decisionIndexItems(deps, { task, before: current, after: next });
   const items: TransactItem[] = combinedChecks([
     {
       kind: "update", key: taskKey(task.taskId), ops: [...write.ops, ...taskOps, change.set("updatedAt", iso(deps))],
       condition: when.and(when.notExists("closedAt"), when.notExists("closeOperationId"), ...(taskCondition === undefined ? [] : [taskCondition]), when.eq(["workflow", "revision"], current.revision), ...write.guard),
     },
     ...extra,
+    ...waitingItems,
   ]);
   // The work events of this transition (slice A4): extra items of the same transaction, left out when off or when they do not fit.
   items.push(...flowWorkEventItems({ enabled: deps.workEvents, orgId: deps.companyId, project: task.project, before: current, after: next, room: TRANSACTION_ITEMS_MAX - items.length }));

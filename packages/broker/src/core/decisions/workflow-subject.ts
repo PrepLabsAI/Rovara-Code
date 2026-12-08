@@ -16,6 +16,7 @@ import {
 import { WORKFLOW_BREAKDOWN_REFUSALS } from "../../developer/workflow-actions.js";
 import { SubjectRefusal, type AppliedDecision, type DecisionAttempt, type DecisionSubject, type LoadedSubject } from "./approval-gate.js";
 import { workflowWriteOps } from "../task-flow/flow-guard.js";
+import { combinedChecks } from "../task-flow/transaction-checks.js";
 import { approvalEntryOf, surfaceOfMethod } from "../task-log/entries.js";
 import { taskLogItems } from "../task-log/store.js";
 
@@ -279,7 +280,8 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
       // The live access fences of every approver the engine accepted (the People revision): a change of who may act between the check and the commit refuses the decision.
       const fences = new Map<string, TransactItem>();
       for (const item of actors.flatMap((entry) => entry?.items ?? [])) fences.set(JSON.stringify(item), item);
-      const extra = [...(application?.items ?? []), ...decidedExtra, ...fences.values()];
+      // The "waiting on you" rows of the decision (`onDecided`) may name the same People list as an approver's fence: two checks on one key are one check.
+      const extra = combinedChecks([...(application?.items ?? []), ...decidedExtra, ...fences.values()]);
       // The decision is in the task log in the same transaction: what was decided on (its code), who decided and from where. The approver is the one the Approvers seam verified, and the surface is the
       // method the proof came through, never a field of the request.
       const logged = decisionLogItems(task, taskId, workflow, attempt, approver, at);

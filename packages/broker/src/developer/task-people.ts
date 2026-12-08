@@ -13,6 +13,7 @@ import {
 } from "./task-person-rows.js";
 import { taskKey, taskOwnerKey, type DeveloperTaskRecord } from "./task-records.js";
 import { involvedRowDelete, involvedRowPut } from "../core/task-flow/involved.js";
+import { nominatesDecision, waitingRowPut } from "../core/decisions/waiting-index.js";
 
 export type TaskRole = "owner" | "commenter" | "viewer";
 export type StoredTaskRole = TaskRole | "denied";
@@ -91,7 +92,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const exactKeys = (value: Record<string, unknown>, keys: readonly string[]) =>
   Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 const taskPk = (taskId: string) => `DEVTASK#${taskId}`;
-const peopleKey = (taskId: string) => ({ pk: taskPk(taskId), sk: PEOPLE_SK });
+export const peopleKey = (taskId: string) => ({ pk: taskPk(taskId), sk: PEOPLE_SK });
 const personKey = (taskId: string, personId: string) => ({ pk: taskPk(taskId), sk: `PERSON#${personId}` });
 const subjectKey = (taskId: string, developerId: string) => ({ pk: taskPk(taskId), sk: `PERSON_SUBJECT#${developerId}` });
 const requestKey = (taskId: string, requestId: string) => ({ pk: taskPk(taskId), sk: `PEOPLE_REQUEST#${requestId}` });
@@ -371,9 +372,9 @@ async function reconcileOwner(deps: TaskPeopleDependencies, task: DeveloperTaskR
   const proof = await checked(deps, task, person.developerId, admission);
   if (taskPersonMayOwn(task, proof)) return { entry: person, items: [] };
   const role: StoredTaskRole = proof.eligible ? "commenter" : "denied";
-  const row = involvedStep(deps, task, person.developerId, role);
+  const rows = ownerRowSteps(deps, task, person.developerId, role);
   const event = proof.eligible && taskPersonPresent(proof) ? needsGrantEvent(deps, task, person.developerId, role) : undefined;
-  return { entry: { ...person, role }, items: [...(row === undefined ? [] : [row]), ...(event === undefined ? [] : [event])] };
+  return { entry: { ...person, role }, items: [...rows, ...(event === undefined ? [] : [event])] };
 }
 
 /**
@@ -685,6 +686,30 @@ function involvedStep(deps: TaskPeopleDependencies, task: DeveloperTaskRecord, d
   }
 }
 
+/**
+ * The "waiting on you" index, kept in the same transaction as the People change (`core/decisions/waiting-index.ts`): while the task waits on a decision (a plan to approve, a block), a person who becomes an owner gets their
+ * row in the change's own transaction, so a new co-owner (or a successor) sees the card at once. A person who stops being an owner keeps a row that nominates nothing: the live judgement (the owner rule) refuses the card, the
+ * listing removes the row at its first read, and the TTL ends it otherwise; so a demotion does not spend a transaction step on it (a crowd of demotions fits the passes it always did). A task that waits on no decision has no rows.
+ * The change's own check pins the workflow's revision and stage, so the state read here is the state the row is written for. Core tasks only (the row is in the task's company).
+ */
+function waitingStep(deps: TaskPeopleDependencies, task: DeveloperTaskRecord, developerId: string, role: StoredTaskRole): TransactItem | undefined {
+  const companyId = (task as unknown as { companyId?: unknown }).companyId;
+  const kind = nominatesDecision(task);
+  if (role !== "owner" || typeof companyId !== "string" || kind === undefined || task.workflow === undefined) return undefined;
+  try {
+    const at = new Date(deps.now());
+    return { Put: { TableName: deps.tableName, Item: waitingRowPut({ companyId, personId: developerId, taskId: task.taskId, revision: task.workflow.revision, kind, at: at.toISOString(), nowMs: at.getTime() }).item } };
+  } catch {
+    // A person id no row can be keyed by: the listing never nominates them either.
+    return undefined;
+  }
+}
+
+/** The pointer rows a role change keeps in its own transaction: the person's involved row and, while the task waits on a decision, their "waiting on you" row. */
+function ownerRowSteps(deps: TaskPeopleDependencies, task: DeveloperTaskRecord, developerId: string, role: StoredTaskRole): TransactItem[] {
+  return [involvedStep(deps, task, developerId, role), waitingStep(deps, task, developerId, role)].filter((step): step is TransactItem => step !== undefined);
+}
+
 async function commitMutation(
   deps: TaskPeopleDependencies,
   task: DeveloperTaskRecord,
@@ -706,7 +731,7 @@ async function commitMutation(
   const request = { ...requestKey(task.taskId, requestId), entityType: "TASK_PEOPLE_REQUEST", schemaVersion: 1, requestId, actorDeveloperId: caller.developerId, kind, payload, outcome, createdAt };
   const event = { ...eventKey(task.taskId, requestId), entityType: "TASK_PEOPLE_EVENT", schemaVersion: 1, requestId, actorDeveloperId: caller.developerId, targetDeveloperId, beforeRole, afterRole, createdAt, ...(takeover === undefined ? {} : { via: takeover.via }) };
   if (!Number.isSafeInteger(task.workflow?.revision) || typeof task.workflow?.stage !== "string") return denied();
-  const involved = involvedStep(deps, task, targetDeveloperId, afterRole);
+  const rows = ownerRowSteps(deps, task, targetDeveloperId, afterRole);
   const items: TransactItem[] = withSlot([
     { Update: {
       TableName: deps.tableName, Key: peopleKey(task.taskId),
@@ -725,7 +750,7 @@ async function commitMutation(
     } },
     { Put: { TableName: deps.tableName, Item: event, ConditionExpression: "attribute_not_exists(pk)" } },
     { Put: { TableName: deps.tableName, Item: request, ConditionExpression: "attribute_not_exists(pk)" } },
-    ...(involved === undefined ? [] : [involved]),
+    ...rows,
     ...(notification === undefined ? [] : [{ Put: { TableName: deps.tableName, Item: {
       pk: taskPk(task.taskId), sk: `PEOPLE_NOTIFY#${requestId}`, entityType: "TASK_PEOPLE_NOTIFICATION", schemaVersion: 1,
       taskId: task.taskId, requestId, targetDeveloperId, slackUserId: notification.slackUserId, role: notification.role,
@@ -1098,7 +1123,7 @@ export async function taskOwnershipHandOverSteps(
   // The workspace slot the leaver held moves to the successor in the same transaction (slotMovePlan), so the preview counts its steps too.
   const slot = await slotMovePlan(deps, task, input.successorId, input.leaverId);
   if (input.preview === true) {
-    const involved = [input.successorId, input.leaverId].filter((developerId) => involvedStep(deps, task, developerId, developerId === input.successorId ? "owner" : "denied") !== undefined).length;
+    const involved = [input.successorId, input.leaverId].reduce((count, developerId) => count + ownerRowSteps(deps, task, developerId, developerId === input.successorId ? "owner" : "denied").length, 0);
     return { items: [], steps: 3 + involved + slotMarkerSteps(slot), slot };
   }
   if (mapping === undefined) return { skipped: "successor_cannot_own" };
@@ -1126,8 +1151,7 @@ export async function taskOwnershipHandOverSteps(
     { Put: { TableName: deps.tableName, Item: event, ConditionExpression: "attribute_not_exists(pk)" } },
   ];
   for (const [developerId, role] of [[input.successorId, "owner"], [input.leaverId, "denied"]] as const) {
-    const row = involvedStep(deps, task, developerId, role);
-    if (row !== undefined) items.push(row);
+    items.push(...ownerRowSteps(deps, task, developerId, role));
   }
   // The two counters' steps are the caller's (one transaction moves all of a person's tasks: `slotCounterSteps` once, by the number of tasks).
   const moved = withSlot(items, task, slot, false);
