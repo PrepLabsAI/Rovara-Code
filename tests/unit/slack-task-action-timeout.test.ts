@@ -193,9 +193,36 @@ describe("a double press is one request", () => {
 
   it("differs by card, by button, by person and by what the card named, so a different press is never taken for a repeat", () => {
     const base = { messageTs: "1.1", actionId: PRESS_ID, userId: "U1" };
-    const key = (over: Partial<typeof base> = {}, named: { revision: number; digest?: string } = { revision: 4, digest: DIGEST }) => pressKeyOf({ ...base, ...over }, named);
+    const key = (over: Partial<typeof base> = {}, named: { revision: number; digest?: string } = { revision: 4, digest: DIGEST }) => pressKeyOf({ ...base, ...over }, { id: "plan.approve", ...named });
     expect(new Set([key(), key({ messageTs: "1.2" }), key({ actionId: "rovara_task:plan.reject" }), key({ userId: "U2" }), key({}, { revision: 5, digest: DIGEST }), key({}, { revision: 4, digest: "b".repeat(64) })]).size).toBe(6);
     expect(key().length).toBeLessThan(400);
+  });
+});
+
+describe("a Stop names no revision, so its key keeps the click (a later Stop on the same card is a new stop, never a replay of the first)", () => {
+  const STOP_ID = "rovara_task:task.stop";
+  const stopPress = (actionTs: string) => press({ actionId: STOP_ID, actionTs }, { t: TASK, r: 0 });
+
+  it("two clicks of one Stop button are two requests; a plan button's two clicks stay one", () => {
+    const base = { messageTs: "1.1", actionId: STOP_ID, userId: "U1" };
+    expect(pressKeyOf({ ...base, actionTs: "2.1" }, { id: "task.stop", revision: 0 })).not.toBe(pressKeyOf({ ...base, actionTs: "2.2" }, { id: "task.stop", revision: 0 }));
+    expect(pressKeyOf({ ...base, actionId: PRESS_ID, actionTs: "2.1" }, { id: "plan.approve", revision: 4, digest: DIGEST }))
+      .toBe(pressKeyOf({ ...base, actionId: PRESS_ID, actionTs: "2.2" }, { id: "plan.approve", revision: 4, digest: DIGEST }));
+  });
+
+  it("a later Stop on the same card reaches the core as a new request", async () => {
+    const w = world([() => ({ status: "done", said: "Nothing was running." }), () => done]);
+    await w.handler.handleHandedOff(stopPress("1695500002.000003"));
+    await w.handler.handleHandedOff(stopPress("1695500900.000009"));
+    expect(w.asked).toHaveLength(2);
+    expect(w.asked[1]!.requestKey).not.toBe(w.asked[0]!.requestKey);
+  });
+
+  it("the second look at ONE Stop click keeps its key, so the engine stops at most once", async () => {
+    const w = world([() => { throw new Error("the broker did not take the press"); }, () => done]);
+    await w.handler.handleHandedOff(stopPress("1695500002.000003"));
+    expect(w.asked).toHaveLength(2);
+    expect(w.asked[1]!.requestKey).toBe(w.asked[0]!.requestKey);
   });
 });
 

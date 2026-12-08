@@ -98,11 +98,17 @@ export async function runHandedOffTaskAction(input: {
 }
 
 /**
+ * A Stop names no revision (its card never goes stale, `stopWhen`), so the card alone would make every later Stop on it a repeat of the first, which the engine answers as replayed and stops nothing (a task stopped while nothing ran, then
+ * started again). Its press keeps Slack's click time: a second click is a second stop, which is harmless. Every retry of ONE click (the second look, Lambda's own retry, the inline fallback) carries the same click time, so it stays one request.
+ */
+const neverStale = (pressed: Pick<Pressed, "id" | "revision" | "digest">): boolean => pressed.id === "task.stop";
+
+/**
  * What makes a button press THIS press: the card, the button, the person and what the card named (revision and digest). Not the click's time, so a second click on the same card (pressed again while the first is still being taken,
  * or told to press again by an older release) is the same request as the first and the engine answers it once.
  */
-export const pressKeyOf = (action: Pick<SlackBlockAction, "messageTs" | "actionId" | "userId">, pressed: Pick<Pressed, "revision" | "digest">): string =>
-  `button:${action.messageTs}:${action.actionId}:${action.userId}:${String(pressed.revision)}:${pressed.digest ?? ""}`;
+export const pressKeyOf = (action: Pick<SlackBlockAction, "messageTs" | "actionId" | "userId" | "actionTs">, pressed: Pick<Pressed, "id" | "revision" | "digest">): string =>
+  `button:${action.messageTs}:${action.actionId}:${action.userId}:${String(pressed.revision)}:${pressed.digest ?? ""}${neverStale(pressed) ? `:${action.actionTs ?? ""}` : ""}`;
 
 interface Pressed { id: TaskActionId; taskId: string; revision: number; digest?: string | undefined; dialog: boolean }
 
