@@ -60,7 +60,7 @@ export async function agentModelRoute(request: AgentModelRequest): Promise<Broke
       // The proposal is made from what the company's "Use AI from" choice leaves on (its rules, as saved).
       const rules = await service.record().then((record) => (record.ok ? record.current.rules : undefined)).catch(() => undefined);
       const setup = await setupViewWith({ state, offered, nowMs: (request.now ?? Date.now)(), priceSetup: request.choice.priceSetup, project, rules }).catch(() => state.setup);
-      return json(200, { state: setup === undefined ? state : { ...state, setup }, offered: { version: 1, models: offered } });
+      return json(200, { state: setup === undefined ? state : { ...state, setup }, offered: await offeredPage(request.choice, offered) });
     } catch (error) {
       if (error instanceof OfferedModelsUnavailable) throw agentXError("RUNTIME_UNAVAILABLE", OFFERED_MODELS_UNAVAILABLE, { reason: "models_unavailable" });
       throw agentXError("RUNTIME_UNAVAILABLE", "The model setting could not be read just now.");
@@ -78,6 +78,12 @@ export async function agentModelRoute(request: AgentModelRequest): Promise<Broke
   const result = await request.choice.service(request.audit).apply(principal, body, { fresh: true });
   if (result.ok) return json(200, { ok: true, revision: result.revision, lessSafe: result.lessSafe });
   throw refusalOf(result);
+}
+
+/** The offered list as the page answers it: the whole flat list and, from a gateway that says which source offers which model (additive; the same read as the list, so every grouped name is a listed one), `sources`. A failure to read the groups leaves the flat list as it always was. */
+async function offeredPage(choice: AgentModelChoice, models: Awaited<ReturnType<AgentModelChoice["offered"]>>) {
+  const sources = await choice.offeredGroups?.().catch(() => undefined);
+  return { version: 1, models, ...(sources === undefined ? {} : { sources }) };
 }
 
 /** The person as the service reads them: their roles are the LIVE membership role (never the principal's own claim), because an accept of an unrated blocker is decided by whether this person is an owner. */

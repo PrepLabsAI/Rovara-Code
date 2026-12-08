@@ -12,7 +12,7 @@ import { publishAgentModelChoice } from "./stored-agent-model-choice.js";
 // Nothing here is built without a reader: a deployment without one keeps the single-model route of L2b (gateway-model-access.ts), byte for byte.
 import {
   OfferedAgentModelsSchema, agentModelIdentity, agentModelName, canonicalModelName, modelDisplayName,
-  type AuditSink, type Approvers, type DocumentStore, type InvocationModelRoute, type ModelIdentifier, type ModelSelectionState, type MutationCheckSetting, type OfferedAgentModel, type OrgId, type SetupSlots,
+  type AuditSink, type Approvers, type DocumentStore, type InvocationModelRoute, type ModelIdentifier, type ModelSelectionState, type MutationCheckSetting, type OfferedAgentModel, type OfferedSourceGroup, type OrgId, type SetupSlots,
 } from "@agentx/contracts";
 import { createModelSelection, type ModelSelectionSeams, type ModelSelectionService } from "../core/model-selection/service.js";
 import { modelSelectionPolicyKey, policyViewRow, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
@@ -53,14 +53,17 @@ export interface OfferedModelsView {
   list(): Promise<readonly OfferedAgentModel[]>;
   /** Whether the same list says the company is on its own key (`onOwnKeyOf`). Throws as `list` does. Absent: not known. */
   onOwnKey?(): Promise<boolean | "unknown">;
+  /** Which source offers which model, in the company's saved order, from the same read as `list` (the gateway's `sources`). Undefined: a gateway older than the groups sent none. Throws as `list` does. */
+  groups?(): Promise<readonly OfferedSourceGroup[] | undefined>;
 }
 
 /** One company's list, read through the reader once per TTL, bounded in time, checked against the contract, and never reused after a failure. */
-export function createOfferedModelsView(input: { reader: OfferedModelsReader; companyId: OrgId; now: () => number; ttlMs?: number; timeoutMs?: number }): OfferedModelsView {
-  let held: { at: number; models: readonly OfferedAgentModel[]; ownKey: boolean | "unknown" } | undefined;
+export function createOfferedModelsView(input: { reader: OfferedModelsReader; companyId: OrgId; now: () => number; ttlMs?: number; timeoutMs?: number }): OfferedModelsView & Required<Pick<OfferedModelsView, "groups">> {
+  let held: { at: number; models: readonly OfferedAgentModel[]; ownKey: boolean | "unknown"; groups: readonly OfferedSourceGroup[] | undefined } | undefined;
   const ttl = input.ttlMs ?? OFFERED_MODELS_TTL_MS;
-  const view: OfferedModelsView = {
+  const view: OfferedModelsView & Required<Pick<OfferedModelsView, "groups">> = {
     async onOwnKey() { await view.list(); return held?.ownKey ?? "unknown"; },
+    async groups() { await view.list(); return held?.groups; },
     async list() {
       const now = input.now();
       if (held !== undefined && now >= held.at && now - held.at < ttl) return held.models;
@@ -74,7 +77,7 @@ export function createOfferedModelsView(input: { reader: OfferedModelsReader; co
         const parsed = OfferedAgentModelsSchema.safeParse(answer);
         if (!parsed.success) throw new Error("shape");
         // Every offered model has a name people read: the gateway's own (Code API 1.31), else Code's reading of the id (a gateway older than 1.31 sends none).
-        held = { at: now, ownKey: onOwnKeyOf(parsed.data), models: Object.freeze(parsed.data.models.map((entry) => Object.freeze({ ...entry, displayName: modelDisplayName(entry.model, entry.displayName) }))) };
+        held = { at: now, ownKey: onOwnKeyOf(parsed.data), groups: parsed.data.sources, models: Object.freeze(parsed.data.models.map((entry) => Object.freeze({ ...entry, displayName: modelDisplayName(entry.model, entry.displayName) }))) };
         return held.models;
       } catch { throw new OfferedModelsUnavailable(); }
       finally { if (timer !== undefined) clearTimeout(timer); }
@@ -127,6 +130,8 @@ export interface AgentModelChoice {
   service(audit?: AuditSink): ModelSelectionService;
   /** Every model the gateway offers the company now (the picker's whole list). Throws OfferedModelsUnavailable. */
   offered(): Promise<readonly OfferedAgentModel[]>;
+  /** Which source offers which model (the gateway's `sources`, from the same read as `offered`), or undefined from a gateway that sends none. Throws OfferedModelsUnavailable like `offered`. */
+  offeredGroups?(): Promise<readonly OfferedSourceGroup[] | undefined>;
   /**
    * What each pattern costs for two models (a small change and a standard one), priced the way the start estimate prices a task: the gateway's own rate quotes and the project's own history (`project`) or the default profile.
    * Absent where no rate reader is wired: the setup's pattern cards then carry no price.
@@ -281,7 +286,7 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
     const mutation = inputs.mutationCheck === undefined ? {} : await mutationQuoteExtra(project === undefined ? async () => undefined : inputs.mutationCheck, project ?? "");
     return patternPrices({ store: history }, { orgId: inputs.companyId, project, slots, mutationCheck: mutation.mutationCheck, identityOf: (model) => { const quote = quoteOf(model); return quote === undefined ? undefined : identityOfQuote(quote); } });
   };
-  return { stepModels: { choose }, service, offered: () => view.list(), ...(priceSetup === undefined ? {} : { priceSetup }) };
+  return { stepModels: { choose }, service, offered: () => view.list(), offeredGroups: () => view.groups(), ...(priceSetup === undefined ? {} : { priceSetup }) };
 }
 
 /**

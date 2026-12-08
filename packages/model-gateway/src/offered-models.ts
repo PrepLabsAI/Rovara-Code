@@ -58,6 +58,16 @@ export const OFFERED_BODY_MAX_BYTES = 512 * 3_072 + 64 * 512 + 4_096;
  */
 export const OFFERED_FACTS_HEADER = "x-rovara-offered-facts";
 export const OFFERED_FACTS_HEADER_VALUE = "1";
+/**
+ * The header a reader sends to ask which source offers which model (Code's OFFERED_GROUPS_HEADER; a test holds the two equal). Without it the answer carries no `sources`: the offered list is strict, so a broker older than the
+ * groups refuses an answer that has them, and the gateway deploys ahead of Code.
+ */
+export const OFFERED_GROUPS_HEADER = "x-rovara-offered-groups";
+export const OFFERED_GROUPS_HEADER_VALUE = "1";
+/** The word each source's group is labelled by (Code's OFFERED_SOURCE_LABEL_KEYS; a test holds the two equal): the apps turn it into "Your Bedrock", "Rovara's AI" and so on. */
+export const OFFERED_SOURCE_LABEL_KEYS: Readonly<Record<AgentSourceName, string>> = Object.freeze({ rovara: "rovara_ai", anthropic_key: "own_anthropic_key", bedrock_byo: "own_bedrock", openai_key: "own_openai_key", openrouter_key: "own_openrouter_key", custom_endpoint: "own_endpoint" });
+/** One source's models of the answer, in the company's saved order: the source that would run and pay for each model (the first in the order that offers it). */
+export interface OfferedSourceGroup { source: AgentSourceName; labelKey: string; models: string[] }
 /** The body limit of a reader that does not ask for the facts (Code's OFFERED_AGENT_MODELS_BODY_MAX_BYTES_WITHOUT_FACTS, the limit every reader before them takes). */
 export const OFFERED_BODY_MAX_BYTES_WITHOUT_FACTS = 512 * 2_048 + 64 * 512 + 4_096;
 /** At most this many checks at once and started per minute, per serving task, before any key fetch (the path is on the public load balancer). */
@@ -299,8 +309,10 @@ async function openRouterEntry(options: OfferedModelsHandlerOptions, iss: string
       limits: { contextWindow: Math.min(row.contextLength, 10_000_000), maxOutputTokens: policy.max_completion_tokens } };
 }
 /** The answer's body under the reader's size limit (OFFERED_BODY_MAX_BYTES): rows go from the END until the whole answer fits, with a log line, never a refusal. */
-function fitToLimit(options: OfferedModelsHandlerOptions, models: readonly OfferedEntry[], reviewerAccess: ReviewerAccess | undefined, readerLimit: number, retired: readonly RetiredRow[] = []): { version: 1; models: readonly OfferedEntry[]; reviewerAccess?: ReviewerAccess; retired?: readonly RetiredRow[] } {
-  const encode = (list: readonly OfferedEntry[]) => ({ version: 1 as const, models: list, ...(reviewerAccess === undefined ? {} : { reviewerAccess }), ...(retired.length === 0 ? {} : { retired }) });
+function fitToLimit(options: OfferedModelsHandlerOptions, models: readonly OfferedEntry[], reviewerAccess: ReviewerAccess | undefined, readerLimit: number, retired: readonly RetiredRow[] = [], groups?: readonly OfferedSourceGroup[]): { version: 1; models: readonly OfferedEntry[]; sources?: readonly OfferedSourceGroup[]; reviewerAccess?: ReviewerAccess; retired?: readonly RetiredRow[] } {
+  // The groups name only models the answer still carries: a row cut to fit the limit leaves its group too (and a group left empty is dropped).
+  const grouped = (list: readonly OfferedEntry[]): readonly OfferedSourceGroup[] => { const kept = new Set(list.map((entry) => entry.model)); return (groups ?? []).map((group) => ({ ...group, models: group.models.filter((name) => kept.has(name)) })).filter((group) => group.models.length > 0); };
+  const encode = (list: readonly OfferedEntry[]) => ({ version: 1 as const, models: list, ...(groups === undefined || grouped(list).length === 0 ? {} : { sources: grouped(list) }), ...(reviewerAccess === undefined ? {} : { reviewerAccess }), ...(retired.length === 0 ? {} : { retired }) });
   const limit = Math.min(options.bodyMaxBytes ?? readerLimit, readerLimit);
   let kept = models;
   while (kept.length > 1 && Buffer.byteLength(JSON.stringify(encode(kept))) > limit) kept = kept.slice(0, Math.max(1, kept.length - Math.max(1, Math.ceil(kept.length / 20))));
@@ -326,6 +338,15 @@ function keyNames(source: "openai" | "anthropic", catalog: (Pick<CatalogLive, "k
 /** The live-catalog options of the handler, as `offeredModelsFor` takes them. */
 function liveOptions(options: OfferedModelsHandlerOptions): { catalog?: OfferedCatalog; max?: number } {
   return { ...(options.catalog === undefined ? {} : { catalog: options.catalog }), ...(options.maxNames === undefined ? {} : { max: options.maxNames }) };
+}
+/** The groups, only for a reader that asked for them (OFFERED_GROUPS_HEADER): every older broker is answered without. */
+const groupsFor = (headers: Readonly<Record<string, string | string[] | undefined>>, groups: readonly OfferedSourceGroup[]): readonly OfferedSourceGroup[] | undefined => (headers[OFFERED_GROUPS_HEADER] === OFFERED_GROUPS_HEADER_VALUE ? groups : undefined);
+/** Adds a source's own names to the groups (no saved choice is the company's own Anthropic key, as offeredModelsFor reads it); a source named twice stays one group. */
+function addToGroups(groups: OfferedSourceGroup[], source: AgentAiSource | undefined, names: readonly string[]): void {
+  if (names.length === 0) return;
+  const named: AgentSourceName = source ?? "anthropic_key";
+  const same = groups.find((group) => group.source === named);
+  if (same === undefined) groups.push({ source: named, labelKey: OFFERED_SOURCE_LABEL_KEYS[named], models: [...names] }); else same.models.push(...names);
 }
 /** The answer to one request: status and JSON body. Exported for tests; the server writes it. */
 export async function answerOfferedModels(options: OfferedModelsHandlerOptions, request: { method: string; url: string; headers: Readonly<Record<string, string | string[] | undefined>> }): Promise<{ status: number; body: unknown }> {
@@ -365,9 +386,12 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   const models: string[] = [];
   const seen = new Set<string>();
   const access: ReviewerAccess[] = [];
+  // The groups: each usable source's names it is the FIRST to offer, in the saved order. A model a later source also offers is left out of that later group (not repeated), so a name is under the one source that would run and pay for it.
+  const groups: OfferedSourceGroup[] = [];
   for (const { source, models: names } of served) {
     const added = names.filter((name) => { if (seen.has(name) || seen.size >= OFFERED_LIST_MAX) return false; seen.add(name); return true; });
     models.push(...added);
+    addToGroups(groups, source, added);
     if (options.reviewer !== undefined && added.length > 0) { const one = await reviewerAccessFor(options.reviewer, source, claims.iss, claims.cid, added); if (one !== undefined) access.push(one); }
   }
   const reviewerAccess = access.length === 0 ? undefined : { companyId: claims.cid, companyLimitUsd: access[0]!.companyLimitUsd, models: access.flatMap((one) => one.models) };
@@ -386,7 +410,7 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   const named1 = options.displayNameOf === undefined ? identities : identities.map((entry) => named(options.displayNameOf!, entry, servedBy.get(entry.model)));
   const dated = named1.map((entry) => retiringOf(options, entry, servedBy.get(entry.model)));
   const answered = factsForReader(options, request.headers, dated, servedBy);
-  return { status: 200, body: fitToLimit(options, answered.models, reviewerAccess, answered.readerLimit, answered.asked ? retiredOf(options, [...servedBy.values()]) : []) };
+  return { status: 200, body: fitToLimit(options, answered.models, reviewerAccess, answered.readerLimit, answered.asked ? retiredOf(options, [...servedBy.values()]) : [], groupsFor(request.headers, groups)) };
 }
 
 /** Whether this answer carries the models' prices: a price source is set, and either prices go to every reader or this reader asked for the facts. */
