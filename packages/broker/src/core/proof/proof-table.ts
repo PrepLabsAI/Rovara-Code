@@ -6,7 +6,7 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type TestProof } from "@agentx/contracts";
+import { AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, inlineScriptMayLoadRepositoryModule, TestProofSchema, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type TestProof } from "@agentx/contracts";
 import { isReadOnlyCheckCommand, planQualityFindings, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
@@ -359,9 +359,15 @@ function textFilesOf(claim: PlanClaim): string[] | undefined {
 /** `evidenceProves` for one claim: a text-only requirement (a comment, a docstring, a documentation line) is proven by a passing check that reads a file it names, in any change; anything else keeps the rule of its change. */
 function evidenceProvesText(claim: PlanClaim, input: { contentOnly: boolean; evidence: readonly ProofEvidence[]; checksUsed: readonly string[]; readers: ReadonlySet<string>; proposed: ReadonlyArray<{ id: string; command: Parameters<typeof isReadOnlyCheckCommand>[0] }>; childResults: ReadonlyArray<{ result: ProofResult }> }): boolean {
   const files = textFilesOf(claim);
-  const readers = files === undefined ? input.readers : new Set([...input.readers, ...input.proposed.filter((check) => readsOneOf(check.command, files)).map((check) => check.id)]);
+  const readers = files === undefined ? input.readers : new Set([...input.readers, ...input.proposed.filter((check) => readsOneOf(check.command, files) && readsInChange(check.command, input.contentOnly)).map((check) => check.id)]);
   return evidenceProves(input.contentOnly || files !== undefined, input.evidence, input.checksUsed, readers, input.childResults);
 }
+
+/**
+ * Whether a reader may stand as one in this change: an inline python check that imports `subprocess`, `re` or `pathlib` without `-I`/`-P` would load a file of that name from the folder it runs in, which a change with code
+ * could add (`re.py`), so it reads only in a documents-only change.
+ */
+const readsInChange = (command: Parameters<typeof isReadOnlyCheckCommand>[0], contentOnly: boolean): boolean => contentOnly || !inlineScriptMayLoadRepositoryModule(command);
 
 /** A check that only reads files and names one of the changed documents (none when the documents are unknown). */
 const readsChangedDocument = (command: Parameters<typeof isReadOnlyCheckCommand>[0], documents: readonly string[]): boolean => documents.length > 0 && isReadOnlyCheckCommand(command) && commandNamesDocument(command, documents);
@@ -505,10 +511,10 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const titleOfScenario = (scenarioId: string) => rowOfScenario.get(scenarioId)?.title ?? scenarioId.replace(/[-_]+/gu, " ");
 
   const staticOnly = staticOnlyClaimIds(plan, input.docsOnly === true);
+  const contentOnly = input.docsOnly === true;
   // The plan's checks that only read files (`grep`, `cat`, `test`) a changed document: the evidence a change with no runtime behaviour is proven by. A check the plan does not list (no command known) is never taken for a reader, and
   // without the host's list of changed documents none is (a check could be reading a file the change never touched).
-  const readers = new Set(proposed.filter((check) => readsChangedDocument(check.command, input.changedDocuments ?? [])).map((check) => check.id));
-  const contentOnly = input.docsOnly === true;
+  const readers = new Set(proposed.filter((check) => readsChangedDocument(check.command, input.changedDocuments ?? []) && readsInChange(check.command, contentOnly)).map((check) => check.id));
   const staticChecks = new Set(proposed.filter((check) => isReadOnlyCheckCommand(check.command)).map((check) => check.id));
   const dropped = new Set(input.droppedCheckIds);
   const doubted = new Set(input.doubtedCheckIds ?? []);

@@ -1,9 +1,11 @@
 // PR #1988 review: an inline script (`python3 -c`, `node -e`) may count as a check that READS a document and so prove its text (FABLE-FIX-DESIGN-1207 2.8). The AI model writes these scripts, and the answer is what a
 // customer is told is proven, so the first rule (a list of dangerous words) was probed with scripts that always pass or run code: most got through (`import subprocess as s`, `os.popen`, `getattr`, `ctypes`, `assert True`,
-// `try/except`, a project module, ruby `system`, `NODE_OPTIONS`). The rule is now an allowlist (inline-read-check.ts). Every script below that always passes, runs code, writes, or reads another file must be refused; the
-// usual read-and-compare shapes must still count.
+// `try/except`, a project module, ruby `system`, `NODE_OPTIONS`). The rule became a word allowlist; a second, independent review broke that too (ROUND 2 below: `x=exec(..); exec=1` ran code because a name was allowed
+// anywhere once the script assigned it; `assert ('x' in t,)`, `1 if C and 0 else 0`, `t.count('x') >= 0`, `'x' in t + 'x'`, `re.search('.*', t)` always passed). The rule is now a grammar (inline-read-check.ts). Every
+// script below that always passes, runs code, writes, or reads another file must be refused; the usual read-and-compare shapes must still count.
 import { describe, expect, it } from "vitest";
-import { inlineScriptIsReadOnlyCheck, inlineScriptReadPaths, type InlineCommand } from "../../packages/contracts/src/index.js";
+import { inlineScriptIsReadOnlyCheck, inlineScriptMayLoadRepositoryModule, inlineScriptReadPaths, type InlineCommand, type PlanDocument } from "../../packages/contracts/src/index.js";
+import { buildProofTable } from "../../packages/broker/src/core/proof/proof-table.js";
 import { commandNamesDocument } from "../../packages/broker/src/core/proof/content-only.js";
 import { readsOneOf } from "../../packages/broker/src/developer/plan-quality.js";
 
@@ -85,6 +87,102 @@ const REFUSED: Record<string, InlineCommand> = {
   "perl system": { executable: "perl", args: ["-e", "open(F,'README.md'); system('make test'); exit(1) if <F> ne 'x'"] },
 };
 
+const NODE_T = "const t=require('fs').readFileSync('README.md','utf8'); ";
+/** Round 2: each of these got through the word allowlist (or is a near miss of one that did). */
+const REFUSED_ROUND_2: Record<string, InlineCommand> = {
+  // A name the script binds LATER was allowed everywhere: the builtin ran first.
+  "exec, then exec rebound": py("import sys; x=exec('import os'); exec=1; " + R + "sys.exit(0 if 'x' in t else 1)"),
+  "eval, then eval rebound": py("import sys; x=eval('1'); eval=1; " + R + "sys.exit(0 if 'x' in t else 1)"),
+  "globals, then rebound": py("import sys; x=globals(); globals=1; " + R + "sys.exit(0 if 'x' in t else 1)"),
+  "type, then rebound": py("import sys; " + R + "x=type(t); type=1; sys.exit(0 if 'x' in t else 1)"),
+  "comprehension name read in its outer iterable": py("import sys; x=[1 for exec in [exec('import os')]]; " + R + "sys.exit(0 if 'x' in t else 1)"),
+  "node Function, then var Function": nd(NODE_T + "const x=Function('return 1')(); var Function=1; process.exit(t.includes('x') ? 0 : 1)"),
+  "node eval, then var eval": nd(NODE_T + "const x=eval('1'); var eval=1; process.exit(t.includes('x') ? 0 : 1)"),
+  "node optional chaining": nd(NODE_T + "const x=t?.at(0); process.exit(t.includes('x') ? 0 : 1)"),
+  "node globalThis": nd(NODE_T + "const x=globalThis; process.exit(t.includes('x') ? 0 : 1)"),
+  "node this.constructor": nd(NODE_T + "const x=this.constructor; process.exit(t.includes('x') ? 0 : 1)"),
+  "node method constructor": nd(NODE_T + "const x=t.at.constructor; process.exit(t.includes('x') ? 0 : 1)"),
+  "node process.mainModule": nd(NODE_T + "const x=process.mainModule; process.exit(t.includes('x') ? 0 : 1)"),
+  "node module.require": nd(NODE_T + "const x=module.require('child_process'); process.exit(t.includes('x') ? 0 : 1)"),
+  "a name rebound": py(R + "t='x'; assert t == 'x'"),
+  "chained assignment rebinds a builtin": py("x=len=bool; " + R + "assert len(['x' in t])"),
+  "walrus rebinds a builtin": py("x=(any:=bool); " + R + "assert any(['x' in t])"),
+  "attribute with underscores": py("import sys; " + R + "x=t.__class__; sys.exit(t!='x')"),
+  "str.format": py("import sys; " + R + "x='{0.__class__}'.format(t); sys.exit(t!='x')"),
+  "str.translate": py("import sys; " + R + "x=t.translate(1); sys.exit(t!='x')"),
+  "a number glued to a name": py("import sys; j=1; " + R + "sys.exit(t!='x' and 1j)"),
+  "carriage return as a line break": py(R + "assert 'x' in t\rexec('1')"),
+  "form feed": py(R + "\fassert 'x' in t"),
+  "no-break space": py(R + "assert\u00a0'x' in t"),
+  "node line separator": nd(NODE_T + "\u2028process.exit(t.includes('x') ? 0 : 1)"),
+  "quit": py(R + "quit(0); assert 'x' in t"),
+  "print with a keyword": py(R + "print(t, sep=''); assert 'x' in t"),
+  "assert message that calls": py(R + "assert 'x' in t, print('m')"),
+  // Always true: the condition holds for every file.
+  "assert a tuple": py(R + "assert ('x' in t, )"),
+  "assert a list": py(R + "assert ['x' in t]"),
+  "assert str()": py(R + "assert str('x' in t)"),
+  "assert any([.., 1])": py(R + "assert any(['x' in t, 1])"),
+  "bool(1) and": py("import sys; " + R + "sys.exit(0 if bool(1) and 'x' in t else 1)"),
+  "or not 0": py("import sys; " + R + "sys.exit(0 if 'x' in t or not 0 else 1)"),
+  "or a tautology": py("import sys; " + R + "sys.exit(0 if 'x' in t or len(t)>=0 else 1)"),
+  "1 if C and 0 else 0": py("import sys; " + R + "sys.exit(1 if 'x' in t and 0 else 0)"),
+  "exit(C and 0)": py("import sys; " + R + "sys.exit(t!='x' and 0)"),
+  "exit of two negatives joined by and": py("import sys; " + R + "sys.exit(t != 'x' and t != 'y')"),
+  "count >= 0": py("import sys; " + R + "sys.exit(0 if t.count('x')>=0 else 1)"),
+  "find >= -1": py("import sys; " + R + "sys.exit(0 if t.find('x')>=-1 else 1)"),
+  "find != -2": py("import sys; " + R + "sys.exit(0 if t.find('x')!=-2 else 1)"),
+  "index >= 0": py(R + "assert t.index('x') >= 0"),
+  "not count < 0": py(R + "assert not t.count('x') < 0"),
+  "not count == -1": py(R + "assert not t.count('x') == -1"),
+  "find + 2 is truthy": py(R + "assert t.find('x x')+2"),
+  "len": py(R + "assert len(t) > 5"),
+  "literal joined to the read": py(R + "assert 'x' in t+'x'"),
+  "an empty slice": py(R + "assert t[0:0]+'x'=='x'"),
+  "a bound constant": py(R + "u=t[0:0]+'x'; assert u=='x'"),
+  "a literal on both sides through a name": py(R + "u='yx'+t; assert u.split('x')[0] == 'y'"),
+  "a literal on both sides": py("a=open('README.md').read(); b=open('B.md').read(); assert a + 'x' == b + 'x'"),
+  "a comprehension constant": py(R + "u=['x' for l in t.splitlines()]; assert 'x' in u"),
+  "min of the read and a literal": py(R + "assert 'x' in min(t,'x')"),
+  "the read inside a literal": py(R + "assert t[0] in 'abcdefghijklmnopqrstuvwxyz'"),
+  "strip of letters": py(R + "assert t.strip('abc') + 'x' == 'x'"),
+  "one file read twice": py("a=open('README.md').read(); b=open('./README.md').read(); assert a == b + 'x'"),
+  "one file through a name": py(R + "u=t; assert u == t + 'x'"),
+  "the file against HEAD (the same text once committed)": py("import subprocess; " + R + "h=subprocess.check_output(['git','show','HEAD:README.md']).decode(); assert t == h.rstrip('\\n') + '\\n'"),
+  "the base twice": py("import subprocess,os; " + R + "a=subprocess.check_output(['git','show',os.environ['ROVARA_BASE_SHA']+':README.md']).decode(); b=subprocess.check_output(['git','show','${ROVARA_BASE_SHA}:README.md']).decode(); assert t == a and a == b + 'x'"),
+  "only the base text is judged": py("import subprocess; " + R + "b=subprocess.check_output(['git','show','$ROVARA_BASE_SHA:README.md']).decode(); assert 'x' in b"),
+  "is not None": py(R + "assert ('x' in t) is not None"),
+  "a comparison chain": py(R + "assert 'x' in t != 'y'"),
+  "not not": py(R + "assert not not 'x' in t"),
+  "empty literal": py(R + "assert '' in t"),
+  "a literal that is a joined line": py(R + "assert '\\\n' in t"),
+  // The direction: a script that passes when C is TRUE needs positive atoms; one that passes when C is FALSE, one negative atom.
+  "bytes against a str literal, as passing when true": py("t=open('README.md','rb').read(); assert t!='x'"),
+  "encode against a str literal": py(R + "assert t.encode()!='x'"),
+  "exit('x' in t)": py("import sys; " + R + "sys.exit('x' in t)"),
+  "two non-zero statuses": py("import sys; " + R + "sys.exit(2 if 'x' in t else 1)"),
+  "an exit inside a branch never taken": py("import sys; " + R + "x=1 if 'a' in 'ab' else sys.exit(t!='x')"),
+  "a conditional exit inside a branch": py("import sys; " + R + "x=1 if 'a' in 'ab' else sys.exit(0 if 'x' in t else 1)"),
+  // Patterns that match (nearly) any text.
+  "re.escape is truthy": py("import re; " + R + "assert re.escape(t+'x')"),
+  "re with an empty alternative": py("import re; " + R + "assert re.search('x|', t)"),
+  "re .*": py("import re; " + R + "assert re.search('.*', t)"),
+  "re class only": py("import re; " + R + "assert re.search('[a-z]', t)"),
+  "re \\w+": py("import re; " + R + "assert re.search('\\\\w+', t)"),
+  "re \\x7c spells |": py("import re; " + R + "assert re.search('x\\x7c', t)"),
+  "re class that hides its end": py("import re; " + R + "assert re.search('[]\\\\s\\\\Sa]', t)"),
+  "seek with a name": py("with open('README.md','rb') as f: f.seek(n); exit(0 if b'x' in f.read() else 1)"),
+  "seek on something not bound": py("import sys; " + R + "sys.seek(0); assert 'x' in t"),
+  // node
+  "node || with a tautology": nd(NODE_T + "process.exit(t.includes('x') || t.length >= 0 ? 0 : 1)"),
+  "node && 0 ? 1 : 0": nd(NODE_T + "process.exit(t.includes('x') && 0 ? 1 : 0)"),
+  "node indexOf >= -1": nd(NODE_T + "process.exit(t.indexOf('x') >= -1 ? 0 : 1)"),
+  "node slice constant": nd(NODE_T + "process.exit(t.slice(0,0)+'x'==='x' ? 0 : 1)"),
+  "node exit of a boolean": nd(NODE_T + "process.exit(t !== 'x')"),
+  "node ! before a comparison": nd(NODE_T + "process.exit(!t === 'x' ? 0 : 1)"),
+  "node in": nd(NODE_T + "process.exit('x' in t ? 0 : 1)"),
+};
+
 const ACCEPTED: Record<string, InlineCommand> = {
   "the beta check": py("import os,subprocess,sys; b=subprocess.check_output(['git','show',os.environ['ROVARA_BASE_SHA']+':README.md']).decode(); n=open('README.md').read(); sys.exit(0 if n==b.rstrip('\\n')+'\\nSlack full retest 1208b\\n' else 1)"),
   "endswith": py("import sys; sys.exit(0 if open('README.md').read().endswith('x\\n') else 1)"),
@@ -96,10 +194,34 @@ const ACCEPTED: Record<string, InlineCommand> = {
   "isolated python": { executable: "python3", args: ["-I", "-c", "import sys; " + R + "sys.exit(t!='x')"] },
   "node endsWith": nd("process.exit(require('fs').readFileSync('README.md','utf8').endsWith('x\\n') ? 0 : 1)"),
   "node fs alias": nd("const fs=require('node:fs'); const t=fs.readFileSync('README.md','utf8'); process.exit(t.includes('x') ? 0 : 1)"),
+  "the base named in the text": py("import subprocess,sys; b=subprocess.check_output(['git','show','$ROVARA_BASE_SHA:README.md'],text=True); n=open('README.md').read(); sys.exit(0 if n==b+'x\\n' else 1)"),
+  "assert two atoms": py(R + "assert 'a' in t and 'b' in t"),
+  "exit on not in": py("import sys; " + R + "sys.exit('x' not in t)"),
+  "1 if not in else 0": py("import sys; " + R + "sys.exit(1 if 'x' not in t else 0)"),
+  "count == 1": py(R + "assert t.count('x') == 1"),
+  "find != -1": py(R + "assert t.find('x') != -1"),
+  "last line": py(R + "assert t.rstrip('\\n').split('\\n')[-1] == 'x'"),
+  "a line among the lines": py(R + "assert 'x' in t.splitlines()"),
+  "print, then assert": py(R + "print(t); assert 'x' in t"),
+  "an expected text bound to a name": py(R + "e='x'; assert t == e"),
+  "with open on one line": py("with open('README.md') as f: t=f.read()\nassert 'x' in t"),
+  "bytes against bytes": py("t=open('README.md','rb').read(); assert b'x' in t"),
+  "a diff from the base": py("import subprocess; " + R + "d=subprocess.check_output(['git','diff','$ROVARA_BASE_SHA','--','README.md']).decode(); assert '+x' in d"),
+  "node indexOf !== -1": nd(NODE_T + "process.exit(t.indexOf('x') !== -1 ? 0 : 1)"),
+  "node !includes ? 1 : 0": nd(NODE_T + "process.exit(!t.includes('x') ? 1 : 0)"),
+  "node exitCode": nd(NODE_T + "process.exitCode = t.includes('x') ? 0 : 1"),
+  "the tail of the file after a seek": py("with open('README.md','rb') as f: f.seek(-100, 2); exit(0 if b'x' in f.read() else 1)"),
+  "node a Buffer": nd("const b=require('fs').readFileSync('README.md'); process.exit(b.includes('x') ? 0 : 1)"),
 };
 
 describe("an inline script counts as reading a document only on the allowlist (PR #1988 review)", () => {
   it.each(Object.entries(REFUSED))("refuses: %s", (_, command) => {
+    expect(inlineScriptIsReadOnlyCheck(command)).toBe(false);
+    expect(commandNamesDocument(command, ["README.md"])).toBe(false);
+    expect(readsOneOf(command as never, ["README.md"])).toBe(false);
+  });
+
+  it.each(Object.entries(REFUSED_ROUND_2))("refuses (round 2): %s", (_, command) => {
     expect(inlineScriptIsReadOnlyCheck(command)).toBe(false);
     expect(commandNamesDocument(command, ["README.md"])).toBe(false);
     expect(readsOneOf(command as never, ["README.md"])).toBe(false);
@@ -121,5 +243,32 @@ describe("an inline script counts as reading a document only on the allowlist (P
     const gitOther = py("import sys,subprocess; " + R + "d=subprocess.check_output(['git','diff','HEAD','NOTES.txt']).decode(); sys.exit(0 if 'x' in d else 1)");
     expect([...inlineScriptReadPaths(gitOther)].sort()).toEqual(["NOTES.txt", "README.md"]);
     expect(commandNamesDocument(gitOther, ["README.md"])).toBe(false);
+  });
+});
+
+const plan = (args: string[]): PlanDocument => ({
+  schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], notChanging: [], risks: [], decisions: [],
+  claims: [{ id: "1", text: "README.md documentation line \"x\" is present" }],
+  checks: { proposed: [{ id: "c1", label: "README has the line", command: { cwd: ".", executable: "python3", args, timeoutSeconds: 30 } }], proves: { c1: ["1"] } },
+});
+const resultOf = (args: string[], docsOnly: boolean) => buildProofTable({
+  plan: plan(args), docsOnly, changedDocuments: ["README.md"], checkResults: [{ checkId: "c1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: "a".repeat(64),
+} as never).rows[0]!.result;
+
+describe("a module beside the check (round 2): `import re` without -I loads ./re.py, which a change with code could add", () => {
+  const script = "import re; " + R + "assert re.search('^x$', t, re.M)";
+  it("says which inline checks could load a module from the folder they run in", () => {
+    expect(inlineScriptMayLoadRepositoryModule(py(script))).toBe(true);
+    expect(inlineScriptMayLoadRepositoryModule({ executable: "python3", args: ["-I", "-c", script] })).toBe(false);
+    expect(inlineScriptMayLoadRepositoryModule({ executable: "python3", args: ["-P", "-c", script] })).toBe(false);
+    expect(inlineScriptMayLoadRepositoryModule(py("import sys; " + R + "sys.exit(t!='x')"))).toBe(false);
+    expect(inlineScriptMayLoadRepositoryModule(nd(NODE_OK))).toBe(false);
+  });
+
+  it("proves text with it only in a documents-only change, or with -I", () => {
+    expect(resultOf(["-c", script], true)).toBe("proven");
+    expect(resultOf(["-c", script], false)).not.toBe("proven");
+    expect(resultOf(["-I", "-c", script], false)).toBe("proven");
+    expect(resultOf(["-c", "import sys; " + R + "sys.exit(0 if 'x' in t else 1)"], false)).toBe("proven");
   });
 });
