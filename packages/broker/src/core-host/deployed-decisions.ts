@@ -22,7 +22,7 @@ import {
   type AdapterRegistry, type OrgId, type OrgRole, type Principal, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema, when } from "@agentx/contracts";
-import { dropWaitingRow, listWaitingRows, nominatesDecision, waitingRowKey, waitingRowPut } from "../core/decisions/waiting-index.js";
+import { dropWaitingRow, listWaitingRows, nominatesDecision, waitingIndexBackfilled, waitingRowKey, waitingRowPut } from "../core/decisions/waiting-index.js";
 import { createDecisionService, type DecisionService, type DecisionServiceOptions } from "../services/decisions.js";
 import { auditViaCaller } from "../core/audit-read/index.js";
 import { hostedKnownFailing } from "./known-failing.js";
@@ -451,7 +451,8 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       if (!(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return { stale: true };
       if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
       if (waitsForKeepGoing(task)) return { item: await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer)), stale: false };
-      if (waitingDocument(task) === undefined) return { stale: false };
+      // A closed task (closing leaves a blocked workflow as it was) waits on no one: nothing to nominate, and the reconcile never counts it as a missing row.
+      if (waitingDocument(task) === undefined) return { stale: task.closedAt !== undefined };
       return { item: await itemOf(task, viewer, live), stale: false };
     };
     return { personId, live, viewer, judge };
@@ -513,6 +514,13 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const unseen = (ids: readonly string[]): string[] => ids.filter((id) => { if (seen.has(id)) return false; seen.add(id); return true; });
       const cards = async (): Promise<void> => {
         if (oneTask !== undefined) { await drawCards(unseen([oneTask])); return; }
+        // Until the reconcile's first complete cycle (the backfill) has ended, a task that was already waiting when the index shipped may have no row: the listing reads the person's tasks the old way (slower, never missing a
+        // card), so nobody sees an empty "waiting on you" while their cards exist. The marker never goes back, so this is one read a listing once the backfill is done.
+        if (!(await waitingIndexBackfilled(deps.store, companyId))) {
+          for await (const ids of scanTaskIds(caller)) await drawCards(unseen(ids));
+          log({ event: "decisions.index_not_backfilled", companyId });
+          return;
+        }
         // The person's "waiting on you" rows nominate the tasks (written in the transaction that made each task wait); each is judged live like any card, so the index never decides what a person sees. A stale row costs this one read
         // and is removed. No page of the person's tasks is read here: a person with years of old tasks reads only the ones that wait.
         const { rows, cut } = await listWaitingRows(deps.store, companyId, personId);

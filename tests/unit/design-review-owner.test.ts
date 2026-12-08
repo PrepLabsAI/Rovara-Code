@@ -2,6 +2,7 @@ import { IMPLICIT_COMPANY_ID as T1_COMPANY } from "@agentx/contracts";
 // What the owner does to a design review. The cost hold and its choices (through the approval gate), the question card, Skip, Retry, Resume, `design first`, the wait sweep (reminders, parking,
 // closing), and the design's approval that carries the task on through the plan, the build and the reviews. The worker is simulated; the broker's records are checked in the store.
 import { describe, expect, it } from "vitest";
+import { waitingRowKey } from "../../packages/broker/src/core/decisions/waiting-index.js";
 import { BUDGET_EXHAUSTED_FAILURE_MESSAGE, DesignReviewBindingSchema, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, createCandidateManifest, openAskOf, type AuditEvent, type PlanDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { answerTaskOnRequest, mayAnswerQuestions } from "../../packages/broker/src/core/task-flow/answer-request.js";
 import type { TaskCaller, TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
@@ -456,5 +457,13 @@ describe("what a cost choice leaves behind", () => {
     const after = await workflowOf(w);
     expect(after.stage).toBe("PLAN_REVIEW");
     expect(await w.h.store.get(designWaitRowKey(w.taskId))).toMatchObject({ workflowRevision: after.revision, waitKind: "decision" });
+    // A decision nobody makes is parked, then closed: the close's own steps remove the owner's "waiting on you" row, and the transition that ends the wait does not name the same row again (two steps on one key refuse a transaction).
+    expect(await w.h.store.get(waitingRowKey({ companyId: COMPANY, personId: developerId, taskId: w.taskId }))).toMatchObject({ kind: "document" });
+    w.h.clock.advance(8 * DAY);
+    expect(await sweep(w)).toMatchObject({ parked: 1 });
+    w.h.clock.advance(31 * DAY);
+    expect(await sweep(w)).toMatchObject({ closed: 1 });
+    expect(await workflowOf(w)).toMatchObject({ stage: "CLOSED", state: "COMPLETE" });
+    expect(await w.h.store.get(waitingRowKey({ companyId: COMPANY, personId: developerId, taskId: w.taskId }))).toBeUndefined();
   });
 });

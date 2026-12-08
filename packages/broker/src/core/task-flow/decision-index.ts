@@ -70,6 +70,14 @@ export async function decisionIndexItems(deps: Deps, input: { task: TaskLike; be
   return items;
 }
 
+const keyText = (item: TransactItem): string => { const key = item.kind === "put" ? item.item : item.key; return `${key.pk}\u0000${key.sk}`; };
+
+/** The index steps that no write of `own` already makes (a close in the same commit removes the rows itself): two steps on one key refuse a whole transaction. Checks are merged elsewhere (`combinedChecks`). */
+export function notWrittenBy(own: readonly TransactItem[], steps: readonly TransactItem[]): TransactItem[] {
+  const taken = new Set(own.filter((item) => item.kind !== "check").map(keyText));
+  return steps.filter((item) => !taken.has(keyText(item)));
+}
+
 /** The index steps of a task's close: every owner's row goes with the close's own transaction. Nothing when the task was not waiting on anyone. */
 export async function decisionIndexCloseItems(deps: Deps, task: TaskLike & { workflow?: WorkflowFacts | undefined }): Promise<TransactItem[]> {
   return decisionIndexItems(deps, { task, before: task.workflow, closing: true });

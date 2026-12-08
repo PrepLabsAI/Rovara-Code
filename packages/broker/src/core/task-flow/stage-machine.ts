@@ -67,7 +67,7 @@ import { planningEndedOps } from "./task-limit.js";
 import { startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import { DEFAULT_PROMPTS, iso, log } from "./support.js";
-import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js"; import { decisionIndexItems, decisionIndexItemsOfStep } from "./decision-index.js";
+import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js"; import { decisionIndexItems, decisionIndexItemsOfStep, notWrittenBy } from "./decision-index.js";
 import { UNDERSTAND_SKIPS, afterUnderstand, restoredForPlanning, smallPlanRoute, toFull } from "./stage-selection.js";
 import { isExplicitPath } from "../../rovara-code/explicit-path.js";
 import type { StepOutcome } from "./outcome.js";
@@ -376,8 +376,9 @@ export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next:
   const current = task.workflow;
   if (current === undefined) return false;
   const write = workflowWriteOps(current, next, { ownsFlow: true });
-  // The "waiting on you" rows of this transition (a plan to approve, a block, an answer): in the same transaction, so the wait and its rows cannot come apart.
-  const waitingItems = await decisionIndexItems(deps, { task, before: current, after: next });
+  // The "waiting on you" rows of this transition (a plan to approve, a block, an answer): in the same transaction, so the wait and its rows cannot come apart. A writer whose own steps already remove a row (a close in the
+  // same commit: `closeParts`) keeps its step: two steps on one key would refuse the whole transaction.
+  const waitingItems = notWrittenBy(extra, await decisionIndexItems(deps, { task, before: current, after: next }));
   const items: TransactItem[] = combinedChecks([
     {
       kind: "update", key: taskKey(task.taskId), ops: [...write.ops, ...taskOps, change.set("updatedAt", iso(deps))],

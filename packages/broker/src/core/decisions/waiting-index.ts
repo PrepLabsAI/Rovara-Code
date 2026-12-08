@@ -82,15 +82,16 @@ export function waitingRowDelete(ref: WaitingRowRef): Extract<TransactItem, { ki
   return { kind: "delete", key: waitingRowKey(ref) };
 }
 
-/** A row read back: only a row of this company, for this person, that names a real task id and kind. Anything else is skipped, never guessed. */
-export interface WaitingRow extends WaitingRowRef { revision: number; kind: WaitingKind }
+/** A row read back: only a row of this company, for this person, that names a real task id and kind. Anything else is skipped, never guessed. `at` is the write's own time, when the row has one. */
+export interface WaitingRow extends WaitingRowRef { revision: number; kind: WaitingKind; at?: string }
 
 function rowOf(item: StoredDocument, companyId: string, personId: string): WaitingRow | undefined {
   const match = typeof item.sk === "string" ? ROW_SK.exec(item.sk) : null;
   if (match === null || item["entityType"] !== WAITING_ENTITY || item["companyId"] !== companyId || item["personId"] !== personId || item["taskId"] !== match[1]) return undefined;
   const revision = item["revision"], kind = item["kind"];
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || (kind !== "document" && kind !== "blocked")) return undefined;
-  return { companyId, personId, taskId: match[1]!, revision, kind };
+  const at = item["at"];
+  return { companyId, personId, taskId: match[1]!, revision, kind, ...(typeof at === "string" ? { at } : {}) };
 }
 
 /**
@@ -114,10 +115,29 @@ export async function listWaitingRows(store: Pick<DocumentStore, "query">, compa
   return { rows: cut ? rows.slice(0, limit) : rows, cut };
 }
 
-/** Removes a row that the live judgement found stale, only if it is still the row that was read (a newer write by a transition or the reconcile is never undone). */
+/**
+ * Removes a row that the live judgement found stale, only if it is still the row that was read (a newer write by a transition or the reconcile is never undone). The revision alone is not enough: a People change (a person made an
+ * owner again) and the reconcile write the row again AT THE SAME workflow revision, so the write's own time is held too.
+ */
 export async function dropWaitingRow(store: Pick<DocumentStore, "delete">, row: WaitingRow): Promise<boolean> {
-  const result = await store.delete({ key: waitingRowKey(row), condition: when.eq("revision", row.revision) });
+  const result = await store.delete({ key: waitingRowKey(row), condition: row.at === undefined ? when.and(when.eq("revision", row.revision), when.notExists("at")) : when.and(when.eq("revision", row.revision), when.eq("at", row.at)) });
   return result.applied;
+}
+
+/** `ORG#<company>#WAITING_RECONCILE` / `CURSOR`: where the reconcile's last pass stopped, and (`backfilledAt`) when its first complete cycle, the backfill, ended. One row per company. */
+export const reconcileCursorKey = (companyId: string): DocumentKey => ({ pk: companyScoped(companyId, "WAITING_RECONCILE"), sk: "CURSOR" });
+
+/**
+ * Whether the company's index can be trusted to hold every waiting task: true once the reconcile's first complete cycle (the backfill) has ended. Until then a task that was already waiting when the index shipped may have no row,
+ * so a listing reads the person's tasks the old way instead (never an empty "waiting on you" while cards exist). A read that fails answers false (the old way is always right, only slower).
+ */
+export async function waitingIndexBackfilled(store: Pick<DocumentStore, "get">, companyId: string): Promise<boolean> {
+  try {
+    const row = await store.get(reconcileCursorKey(companyId));
+    return typeof row?.["backfilledAt"] === "string";
+  } catch {
+    return false;
+  }
 }
 
 /** A person erase: every waiting row of this person in this company. Company-scoped (the same person's rows in another company stay). Answers how many rows went. */

@@ -8,8 +8,9 @@
 //
 // A pass is bounded: a person's scan is the old listing's (up to 500 tasks and the tasks they were added to), so a pass does a few people only (`PERSONS_PER_PASS`), and stops before the budget could end inside one person.
 // The first cycle takes as many people as the budget allows, so a company with few members is backfilled by its first pass.
-import { companyScoped, type DocumentKey, type DocumentStore, type OrgId, type Principal } from "@agentx/contracts";
+import { type DocumentStore, type OrgId, type Principal } from "@agentx/contracts";
 import { developerIdOf } from "../core/sessions/create.js";
+import { reconcileCursorKey } from "../core/decisions/waiting-index.js";
 import type { CoreService, CoreServiceName } from "./core-runtime.js";
 import type { DeployedDecisionCaller } from "./dev-routes.js";
 import type { ReconcileCounts } from "./deployed-decisions.js";
@@ -20,8 +21,7 @@ export const PERSONS_PER_PASS = 10;
 export const INDEX_MISS_METRIC = "DecisionsIndexMiss";
 export const INDEX_BACKFILL_METRIC = "DecisionsIndexBackfilled";
 
-/** `ORG#<company>#WAITING_RECONCILE` / `CURSOR`: where the last pass stopped. One row per company. */
-export const reconcileCursorKey = (companyId: string): DocumentKey => ({ pk: companyScoped(companyId, "WAITING_RECONCILE"), sk: "CURSOR" });
+export { reconcileCursorKey };
 
 export interface DecisionsReconcileOptions {
   companyId: OrgId;
@@ -39,12 +39,16 @@ export interface DecisionsReconcileOptions {
   perPass?: number | undefined;
 }
 
-interface Cursor { after?: string; cycles: number; backfilledAt?: string }
+/** `failed`: how many people of the current cycle could not be reconciled (a backfill is complete only when nobody of its cycle failed). */
+interface Cursor { after?: string; cycles: number; backfilledAt?: string; failed?: number }
 
 async function readCursor(store: Pick<DocumentStore, "get">, companyId: string): Promise<Cursor> {
   const row = await store.get(reconcileCursorKey(companyId));
-  const after = row?.["after"], cycles = row?.["cycles"], backfilledAt = row?.["backfilledAt"];
-  return { ...(typeof after === "string" ? { after } : {}), cycles: typeof cycles === "number" && Number.isSafeInteger(cycles) ? cycles : 0, ...(typeof backfilledAt === "string" ? { backfilledAt } : {}) };
+  const after = row?.["after"], cycles = row?.["cycles"], backfilledAt = row?.["backfilledAt"], failed = row?.["failed"];
+  return {
+    ...(typeof after === "string" ? { after } : {}), cycles: typeof cycles === "number" && Number.isSafeInteger(cycles) ? cycles : 0, ...(typeof backfilledAt === "string" ? { backfilledAt } : {}),
+    ...(typeof failed === "number" && Number.isSafeInteger(failed) && failed > 0 ? { failed } : {}),
+  };
 }
 
 async function writeCursor(store: Pick<DocumentStore, "put">, companyId: string, cursor: Cursor, nowMs: number): Promise<void> {
@@ -89,10 +93,13 @@ export function createDecisionsReconcileService(options: DecisionsReconcileOptio
         }
       }
       const finished = last === undefined ? todo.length === 0 : last === todo.at(-1);
-      // A cycle is complete when a pass reached the last member. The first complete cycle is the backfill.
+      // A cycle is complete when a pass reached the last member. The first complete cycle in which every person was reconciled is the backfill: until it ends, listings read the old way (`waitingIndexBackfilled`),
+      // so a person whose scan failed is never left without the rows of tasks that were waiting before the index (the next cycle tries everyone again).
+      const cycleFailed = (cursor.failed ?? 0) + failed;
+      const backfilledAt = cursor.backfilledAt ?? (finished && cycleFailed === 0 ? new Date(options.now()).toISOString() : undefined);
       const next: Cursor = finished
-        ? { cycles: cursor.cycles + 1, backfilledAt: cursor.backfilledAt ?? new Date(options.now()).toISOString() }
-        : { ...(last === undefined ? {} : { after: last }), cycles: cursor.cycles, ...(cursor.backfilledAt === undefined ? {} : { backfilledAt: cursor.backfilledAt }) };
+        ? { cycles: cursor.cycles + 1, ...(backfilledAt === undefined ? {} : { backfilledAt }) }
+        : { ...(last === undefined ? {} : { after: last }), cycles: cursor.cycles, ...(backfilledAt === undefined ? {} : { backfilledAt }), ...(cycleFailed === 0 ? {} : { failed: cycleFailed }) };
       await writeCursor(options.store, companyId, next, options.now());
       if (totals.missing > 0) {
         options.log({ event: backfilling ? "decisions.index_backfill" : "decisions.index_miss", companyId, missing: totals.missing, missingCards: totals.missingCards, repaired: totals.repaired, nominated: totals.nominated, scanned: totals.scanned, persons: reached });

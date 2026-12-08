@@ -87,7 +87,7 @@ async function registerProject(world: FakeWorld, companyId: string): Promise<voi
 }
 
 /** The world, with lane L2a's real approvers point (the deployed identity over the company's memberships, the proof key) unless `permissive`. */
-async function setup(options: { permissive?: boolean; people?: boolean; involved?: (caller: DeployedDecisionCaller) => Promise<readonly string[]> } = {}) {
+async function setup(options: { permissive?: boolean; people?: boolean; involved?: (caller: DeployedDecisionCaller) => Promise<readonly string[]>; /** Default true: the index's backfill has ended (false: as at deploy, before it). */ backfilled?: boolean } = {}) {
   const world = createFakeWorld({ without: ["approvers", "identity"] });
   const { memberships, grants, people } = records();
   const identity = createHostedIdentity({ membershipOf: people.membershipOf, displayNameOf: async (personId) => personId });
@@ -121,6 +121,8 @@ async function setup(options: { permissive?: boolean; people?: boolean; involved
   }));
   await registerProject(world, ORG);
   await registerProject(world, OTHER);
+  // The reconcile's first complete cycle (the backfill) has ended in both companies: listings read the index (`waitingIndexBackfilled`).
+  if (options.backfilled !== false) for (const companyId of [ORG, OTHER]) await world.store.put({ item: { ...reconcileCursorKey(companyId), entityType: "WAITING_RECONCILE_CURSOR", companyId, cycles: 1, backfilledAt: "2026-11-15T09:00:00.000Z" } });
   const app: CoreHostApp = createCoreHostApp({
     modules: world.modules, context: () => world.context(), nowMs: () => world.clock.now,
     runtime: (_registry, companyId) => ({
@@ -1582,6 +1584,11 @@ describe("the 'waiting on you' index", () => {
     await t.world.store.put({ item: waitingRowPut({ companyId: ORG, personId: "dev-a", taskId: live, revision: row!.revision + 5, kind: "document", at: "2026-11-15T10:00:00.000Z", nowMs: t.world.clock.now }).item });
     expect(await dropWaitingRow(t.world.store, row!)).toBe(false);
     expect((await rowsOf(t, "dev-a"))[0]!.revision).toBe(row!.revision + 5);
+    // Nor one written again AT THE SAME revision after the read (a person made an owner again, the reconcile's repair): the write's own time is held too.
+    const [current] = await rowsOf(t, "dev-a");
+    await t.world.store.put({ item: waitingRowPut({ companyId: ORG, personId: "dev-a", taskId: live, revision: current!.revision, kind: "document", at: "2026-11-15T10:30:00.000Z", nowMs: t.world.clock.now }).item });
+    expect(await dropWaitingRow(t.world.store, current!)).toBe(false);
+    expect((await rowsOf(t, "dev-a"))[0]).toMatchObject({ revision: current!.revision, at: "2026-11-15T10:30:00.000Z" });
     // A person who lost the project grant is listed nothing and the row goes.
     t.grants.delete("dev-a|payments");
     expect(await view(t.deps, "dev-a")).toMatchObject({ cards: [] });
@@ -1589,8 +1596,8 @@ describe("the 'waiting on you' index", () => {
   });
 
   describe("the reconcile job", () => {
-    async function reconcileWorld() {
-      const t = await setup();
+    async function reconcileWorld(options: { backfilled?: boolean } = {}) {
+      const t = await setup(options);
       const metric = vi.fn();
       const logs: Array<Record<string, unknown>> = [];
       const service = createDecisionsReconcileService({
@@ -1625,12 +1632,14 @@ describe("the 'waiting on you' index", () => {
     });
 
     it("the first cycle is the backfill: tasks that waited before the index existed are written without raising the miss alarm, a person at a time across passes if the budget ends", async () => {
-      const { t, metric, logs, service } = await reconcileWorld();
+      const { t, metric, logs, service } = await reconcileWorld({ backfilled: false });
       const a = await t.waitingTask("dev-a");
       const b = await t.waitingTask("dev-b");
       // As if they had waited since before the index: no rows.
       for (const [person, taskId] of [["dev-a", a], ["dev-b", b]] as const) await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: person, taskId }) });
-      expect(await view(t.deps, "dev-a")).toMatchObject({ cards: [] });
+      // At deploy, before the backfill: the listing reads the person's tasks the old way, so the cards are there (never an empty "waiting on you" while they exist).
+      expect((await view(t.deps, "dev-a")).cards.map((card) => card.id)).toEqual([cardOf(a)]);
+      expect(t.log).toHaveBeenCalledWith(expect.objectContaining({ event: "decisions.index_not_backfilled" }));
       const report = await service.pass({ budgetMs: 60_000 });
       expect(report).toMatchObject({ backfilling: true, cycleComplete: true, missing: 2, repaired: 2 });
       expect(logs.some((entry) => entry["event"] === "decisions.index_backfill")).toBe(true);
@@ -1641,9 +1650,57 @@ describe("the 'waiting on you' index", () => {
       const cursor = await t.world.store.get(reconcileCursorKey(ORG));
       expect(cursor?.["cycles"]).toBe(1);
       expect(typeof cursor?.["backfilledAt"]).toBe("string");
+      // After the backfill the listing reads the index: a row removed now is a card left out (until the reconcile repairs it), and the old scan is not read.
+      t.log.mockClear();
+      await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: "dev-a", taskId: a }) });
+      expect(await view(t.deps, "dev-a")).toMatchObject({ cards: [] });
+      expect(t.log).not.toHaveBeenCalledWith(expect.objectContaining({ event: "decisions.index_not_backfilled" }));
       // A budget that is already spent reconciles no one, and keeps its place.
       const spent = await service.pass({ budgetMs: 0 });
       expect(spent).toMatchObject({ persons: 0 });
+    });
+
+    it("a backfill cycle in which a person could not be reconciled is not the backfill: listings keep reading the old way, and the next cycle tries everyone again", async () => {
+      const t = await setup({ backfilled: false });
+      const logs: Array<Record<string, unknown>> = [];
+      let failing = true;
+      const service = createDecisionsReconcileService({
+        companyId: ORG, store: t.world.store, now: () => t.world.clock.now, log: (entry) => { logs.push(entry); },
+        members: async () => ["dev-a", "dev-b"], principalOf: async (personId) => principalOf(personId),
+        reconcilePerson: async (caller) => { if (failing && caller.principal.personId === "dev-a") throw new Error("boom"); return await t.deps.reconcilePerson(caller); },
+      });
+      const a = await t.waitingTask("dev-a");
+      await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: "dev-a", taskId: a }) });
+      expect(await service.pass({ budgetMs: 60_000 })).toMatchObject({ cycleComplete: true, failed: 1, backfilling: true });
+      expect((await t.world.store.get(reconcileCursorKey(ORG)))?.["backfilledAt"]).toBeUndefined();
+      // dev-a's row was never written, and the listing still shows the card.
+      expect((await view(t.deps, "dev-a")).cards.map((card) => card.id)).toEqual([cardOf(a)]);
+      // A failure in one pass of a cycle that spans several passes holds the backfill too.
+      let clock = 0;
+      const slow = createDecisionsReconcileService({
+        companyId: ORG, store: t.world.store, now: () => clock, log: () => undefined,
+        members: async () => ["dev-a", "dev-b"], principalOf: async (personId) => principalOf(personId),
+        reconcilePerson: async (caller) => { clock += 40_000; if (failing && caller.principal.personId === "dev-a") throw new Error("boom"); return await t.deps.reconcilePerson(caller); },
+      });
+      expect(await slow.pass({ budgetMs: 50_000 })).toMatchObject({ persons: 1, failed: 1, cycleComplete: false });
+      expect(await slow.pass({ budgetMs: 50_000 })).toMatchObject({ persons: 1, failed: 0, cycleComplete: true });
+      expect((await t.world.store.get(reconcileCursorKey(ORG)))?.["backfilledAt"]).toBeUndefined();
+      // The person can be read again: the next complete cycle is the backfill.
+      failing = false;
+      expect(await service.pass({ budgetMs: 60_000 })).toMatchObject({ cycleComplete: true, failed: 0, repaired: 1 });
+      expect(typeof (await t.world.store.get(reconcileCursorKey(ORG)))?.["backfilledAt"]).toBe("string");
+      expect((await view(t.deps, "dev-a")).cards.map((card) => card.id)).toEqual([cardOf(a)]);
+      expect(logs.filter((entry) => entry["event"] === "decisions.reconcile_person_failed")).toHaveLength(1);
+    });
+
+    it("a task closed while blocked waits on no one: the reconcile never counts it as a missing row, cycle after cycle", async () => {
+      const { t, metric, service } = await reconcileWorld();
+      const taskId = await t.waitingTask("dev-a", ORG, { notWaiting: true });
+      await blockTaskWorkflow(t.runtime.flow.deps, taskId, (await t.stored(taskId)).revision, "The check failed.");
+      await t.runtime.flow.close({ principal: principalOf("dev-a"), client: "test", origin: "app" }, taskId);
+      expect((await t.stored(taskId)).state).toBe("BLOCKED");
+      for (let cycle = 0; cycle < 2; cycle += 1) expect(await service.pass({ budgetMs: 60_000 })).toMatchObject({ cycleComplete: true, nominated: 0, missing: 0 });
+      expect(metric).not.toHaveBeenCalled();
     });
 
     it("never reads or repairs another company's rows, and a person who is no longer a member is skipped", async () => {
