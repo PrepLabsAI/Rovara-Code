@@ -156,4 +156,8 @@ export function taskActionRefusalWords(reason: TaskActionRefusalReason, writes: 
 /** The one line a card shows once its move was taken in Slack. */
 export const taskActionDoneLine = (id: TaskActionId): string => `Done in Slack: ${ACTION_WORDS[id].done || ACTION_WORDS[id].label}`;
 export const TASK_ACTION_REPLAYED_WORDS = "That was already done.";
+/** A press whose answer never came back: Rovara does not know if it was taken, so the person is told to wait (never to press again, which could do it twice). The task's own thread update says it once it is known. */
+export const TASK_ACTION_UNCONFIRMED_WORDS = "Rovara is still confirming this. Check the thread in a moment, and do not press the button again.";
+/** A repeat of a press that was probably taken a moment ago: the move is not offered (any more), and nothing was done by this press. */
+export const TASK_ACTION_MAYBE_TAKEN_WORDS = "That may already have gone through: nothing more was done. Check the thread in a moment before you press anything again.";
 export const TASK_ACTION_EXPIRED_WORDS = "That button expired. Open the task page to act.";
