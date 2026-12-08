@@ -303,15 +303,17 @@ export async function planHandOver(ctx: HandOverContext, input: { companyId: str
   const chains = await ownedRecords(ctx, "chain", companyId, input.leaverId, input.successorId);
   const projects = await administeredProjects(ctx, companyId, input.leaverId, input.successorId);
   const steps: Write[] = [...agents, ...chains, ...projects.steps];
-  let tasks = 0, tasksLeft = 0, taskSteps = 0, waiting = 0;
+  let tasks = 0, tasksLeft = 0, taskSteps = 0;
   const slots = slotLedger(ctx.tableName);
   const asked = { leaverId: input.leaverId, successorId: input.successorId, removalId: input.removalId, by: input.by };
-  for (const task of await openTasks(ctx, companyId, input.leaverId)) {
+  const open = await openTasks(ctx, companyId, input.leaverId);
+  // How many of their open tasks wait on a decision: a too-big refusal names it (each such task takes more room to hand over).
+  const waiting = open.filter((task) => nominatesDecision(task) !== undefined).length;
+  for (const task of open) {
     if (ctx.tasks === undefined) { tasksLeft++; continue; }
     // The successor is registered only on a task that would be handed to them (registration grants nothing, but it is a row the task did not need otherwise).
     const would = await taskOwnershipHandOverSteps(ctx.tasks.deps, task, { ...asked, preview: true });
     if ("skipped" in would) { if (would.skipped !== ("not_their_task" satisfies TaskHandOverSkip)) tasksLeft++; continue; }
-    if (nominatesDecision(task) !== undefined) waiting++;
     if (!input.commit) { tasks++; taskSteps += would.steps; slots.add(would.slot); continue; }
     try { await ctx.tasks.register(task, input.successorId); } catch { /* not registrable now: the steps below skip the task */ }
     const handOver = await taskOwnershipHandOverSteps(ctx.tasks.deps, task, asked);

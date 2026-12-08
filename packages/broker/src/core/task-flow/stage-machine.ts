@@ -314,9 +314,7 @@ export async function acceptStep(deps: TaskFlowDeps, input: StepInput): Promise<
     const result = await deps.store.transact(stepTransactionItems(deps, input, built, comments.items, permitted.items, now, waiting.items));
     return { applied: result.applied, fenceMoved: !result.applied && await peopleFenceMoved(deps, waiting) };
   };
-  let applied = await commit();
-  if (!applied.applied && applied.fenceMoved && await workflowStill(deps, task.taskId, input.workflow?.current.revision)) applied = await commit();
-  if (applied.applied) {
+  if (await withFenceRetry(deps, task.taskId, input.workflow?.current.revision, commit)) {
     // Handed to its queue now; a relay from a timer does it too if this one is lost, so a failure here never fails the step.
     await deps.outbox.relay({ companyId: deps.companyId, ids: [built.operation.id] }).catch((error: unknown) => log(deps, { event: "task_flow.relay_failed", error: error instanceof Error ? error.name : "unknown" }));
     return { result: "STARTED", operation: built.operation };
@@ -376,6 +374,16 @@ export async function acceptStepWithNotes(deps: TaskFlowDeps, input: StepInput):
   }
 }
 
+/**
+ * Runs a commit, and runs it ONCE more when it was refused while the People list moved under the "waiting on you" rows' fence (an owner added or removed between the read and the commit), only while the task is still open at
+ * the same workflow revision: a task that moved on is never retried (its writer reads it again). `commit` reads the owners afresh each time.
+ */
+async function withFenceRetry(deps: TaskFlowDeps, taskId: string, revision: number | undefined, commit: () => Promise<{ applied: boolean; fenceMoved: boolean }>): Promise<boolean> {
+  const first = await commit();
+  if (first.applied || !first.fenceMoved || !(await workflowStill(deps, taskId, revision))) return first.applied;
+  return (await commit()).applied;
+}
+
 /** Whether the task is still open at this workflow revision (nothing else wrote it): a commit refused then failed on something other than the task moving on. */
 async function workflowStill(deps: TaskFlowDeps, taskId: string, revision: number | undefined): Promise<boolean> {
   if (revision === undefined) return false;
@@ -405,13 +413,10 @@ export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next:
     const result = await deps.store.transact(items);
     return { applied: result.applied, fenceMoved: !result.applied && await peopleFenceMoved(deps, waiting) };
   };
-  let result = await commit();
-  // Refused while the People list moved under the rows' fence (an owner added or removed between the read and the commit): the owners are read again and the commit tried ONCE more, only while the task has not moved on
-  // (a task that moved on is never retried: its writer reads it again).
-  if (!result.applied && result.fenceMoved && await workflowStill(deps, task.taskId, current.revision)) result = await commit();
+  const applied = await withFenceRetry(deps, task.taskId, current.revision, commit);
   // The write that ends the work (answered, plan rejected, closed) gives the task's open-task place back right then.
-  if (result.applied) { await freeAfterWorkflowWrite(deps, task.taskId, task, { workflow: next }); await parkAfterWrite(deps, task.taskId, task, { workflow: next }); }
-  return result.applied;
+  if (applied) { await freeAfterWorkflowWrite(deps, task.taskId, task, { workflow: next }); await parkAfterWrite(deps, task.taskId, task, { workflow: next }); }
+  return applied;
 }
 
 /** The workflow, blocked with a reason the owner reads. A task that moved on is left alone. */
