@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
-  ANSWER_WORDS, ROUTE_LOOKING_TEXT, WORKFLOW_PATH_FULL_ACTION, WORKFLOW_PATH_QUICK_ACTION, builtInAdapterRecord, generateWebhookSecret, routedChoiceId, workflowChoiceKey,
+  ANSWER_WORDS, ROUTE_LOOKING_TEXT, SLACK_ANSWER_WORDS, WORKFLOW_PATH_FULL_ACTION, WORKFLOW_PATH_QUICK_ACTION, builtInAdapterRecord, generateWebhookSecret, routedChoiceId, workflowChoiceKey,
   type ChannelQueueItem, type RequestRouteKind, type SlackRequestMessage, type SlackThread,
 } from "../../packages/contracts/src/index.js";
 import { createChannelIngressHandler } from "../../packages/broker/src/aws/channel-ingress.js";
@@ -15,9 +15,9 @@ import { slackChannelSurface, slackChannelTransport } from "../../packages/broke
 import { createSlackAdapterFront, createSlackMentionRouter } from "../../packages/broker/src/aws/slack-ingress.js";
 import type { SlackNoticeChannel } from "../../packages/broker/src/aws/slack-notice-channel.js";
 import { createDynamoWorkflowChoiceStore, startChosenWorkflow, type SlackWorkflowStartInput } from "../../packages/broker/src/aws/slack-workflow-choice.js";
-import { routeSlackRequest } from "../../packages/slack-service/src/request-routing.js";
+import { answerSlackRequest, routeSlackRequest } from "../../packages/slack-service/src/request-routing.js";
 import { createSlackAdapterClient } from "../../packages/slack-service/src/slack-adapter-client.js";
-import { ROUTE_LOOKING_DONE_TEXT, adapterRoutingDependencies } from "../../packages/slack-service/src/slack-adapter-routing.js";
+import { ROUTE_LOOKING_DONE_TEXT, adapterAnswerDoor, adapterRoutingDependencies } from "../../packages/slack-service/src/slack-adapter-routing.js";
 import { slackChannelRequests } from "../../packages/slack-service/src/slack-channel.js";
 import { createAnswerChoices } from "../../packages/slack-service/src/slack-answer-door.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -185,6 +185,8 @@ describe("an edit that fails, and a redelivered request", () => {
     expect(applyThenFail).toHaveBeenCalled();
     expect(w.shown().filter((entry) => entry.buttons.includes(WORKFLOW_PATH_QUICK_ACTION))).toHaveLength(1);
     expect(w.shown().filter((entry) => entry.text === ROUTE_LOOKING_TEXT)).toEqual([]);
+    // chat.update keeps the blocks it is not given (the strict double does not model that), so the edit into the fixed notice must carry its own blocks to take the card's buttons away.
+    expect(w.slack.updates.at(-1)).toMatchObject({ ts: w.slack.posts[0]!.ts, text: ROUTE_LOOKING_DONE_TEXT, blocks: [{ type: "section", text: { type: "mrkdwn", text: ROUTE_LOOKING_DONE_TEXT } }] });
   });
 
   it("a request delivered again after its card went out posts no second card, and the second line is edited into the fixed notice", async () => {
@@ -341,5 +343,36 @@ describe("main.ts wires the adapter path to the editor", () => {
     expect(source).toContain("adapterRoutingDependencies({ client: slackAdapter");
     expect(source).toContain("adapterAnswerDoor({ client: slackAdapter");
     expect(source).not.toMatch(/createAnswerDoor\(\{ api: threadApi, post: \(thread, text, blocks\) => slackAdapter\.post/u);
+  });
+});
+
+describe("the \"Just answer\" door on the adapter (review probes)", () => {
+  const answer = (text: string, extra: Record<string, unknown> = {}) => ({ status: "answered" as const, answer: { text, sources: [], wikiPages: [], unconfirmed: [], outcome: "answered", honesty: undefined, ...extra } as never });
+
+  it("a slow answer shows one \"Looking...\" line after the delay, and the answer is edited into that same line", async () => {
+    const w = world();
+    const door = adapterAnswerDoor({ client: w.client, api: () => ({ askAnswer: async () => { await new Promise((resolve) => setTimeout(resolve, 1_700)); return answer("Retries live in retry.ts."); } }), choices: createAnswerChoices({ documentClient: w.db, tableName: "threads", log: w.log }), log: w.log });
+    await answerSlackRequest({ ...message, text: "What does retry.ts do?" }, { justAnswer: door, notify: async (thread, text) => { await w.client.post(thread, text); }, finish: async () => undefined, log: w.log });
+    expect(w.slack.posts.map((post) => post.text)).toEqual([SLACK_ANSWER_WORDS.looking]);
+    expect(w.shown()).toEqual([{ ts: w.slack.posts[0]!.ts, text: containing("Retries live in retry.ts."), buttons: [] }]);
+    expect(w.commandKinds).toEqual(["post_message", "update_message"]);
+  });
+
+  it("a quick answer posts no \"Looking...\" line at all", async () => {
+    const w = world();
+    const door = adapterAnswerDoor({ client: w.client, api: () => ({ askAnswer: async () => answer("Retries live in retry.ts.") }), choices: createAnswerChoices({ documentClient: w.db, tableName: "threads", log: w.log }), log: w.log });
+    await answerSlackRequest({ ...message, text: "What does retry.ts do?" }, { justAnswer: door, notify: async (thread, text) => { await w.client.post(thread, text); }, finish: async () => undefined, log: w.log });
+    expect(w.slack.posts.map((post) => post.text)).toEqual([containing("Retries live in retry.ts.")]);
+    expect(w.slack.updates).toEqual([]);
+  });
+
+  it("a routed answer with its one button keeps the button through the adapter, and the saved choice names the line", async () => {
+    const w = world();
+    const withAction = { ...answer("Retries live in retry.ts.", { action: { kind: "quick_task", label: ANSWER_WORDS.taskButton, title: "Fix retries" } }), attach: "framed answer" };
+    await routeSlackRequest({ ...message, text: "What does retry.ts do?" }, { ...w.wiring(() => ({ askAnswer: async () => withAction })), route: route("question"), finish: async () => undefined, log: w.log });
+    const lineTs = w.slack.posts[0]!.ts;
+    expect(w.slack.posts).toHaveLength(1);
+    expect(w.shown()).toEqual([{ ts: lineTs, text: containing("Retries live in retry.ts."), buttons: [WORKFLOW_PATH_QUICK_ACTION] }]);
+    expect(w.db.get(workflowChoiceKey(THREAD).pk, "META")).toMatchObject({ choiceId: routedChoiceId(message.eventId), messageTs: lineTs, userId: REQUESTER });
   });
 });
