@@ -43,6 +43,27 @@ leave_docker_stopped() {
   systemctl disable docker.service || true   # boot.sh enables it again, after the workspace is mounted
 }
 
+# What counts as credential material in a home directory's .docker and .aws, listed by path only (never a file's contents): a Docker config.json holding an auth entry; ~/.aws/credentials; any
+# file under ~/.aws that holds a key, a session token or an SSO / OIDC token; every SSO cache file; every CLI cache .json (assume-role and SSO credentials). Not credential material: an empty
+# ~/.aws, a config with a region only, and the aws CLI's own cache with no key in it (it creates ~/.aws/cli/cache/session.db on every run).
+readonly CREDENTIAL_MARKERS='(AKIA|ASIA)[A-Z0-9]{16}|aws_(access_key_id|secret_access_key|session_token)|secretaccesskey|sessiontoken|accesstoken|refreshtoken|clientsecret'
+leftover_credentials() {
+  local dir f
+  {
+    for dir in /root/.docker /home/*/.docker; do
+      f=$dir/config.json
+      if [[ -f $f ]] && grep -Eqi '"(auth|identitytoken|registrytoken)"[[:space:]]*:' "$f"; then printf '%s\n' "$f"; fi
+    done
+    for dir in /root/.aws /home/*/.aws; do
+      [[ -d $dir ]] || continue
+      if [[ -e $dir/credentials || -L $dir/credentials ]]; then printf '%s\n' "$dir/credentials"; fi
+      find "$dir/sso/cache" "$dir/cli/cache" -type f \( -path '*/sso/cache/*' -o -name '*.json' \) 2>/dev/null || true
+      grep -rlaEi "$CREDENTIAL_MARKERS" "$dir" 2>/dev/null || true
+    done
+  } | sort -u
+  return 0
+}
+
 # No registry login and no key of any kind stays in the image.
 scrub_credentials() { rm -rf /root/.docker /home/*/.docker /root/.aws /home/*/.aws /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; }
 
@@ -77,8 +98,10 @@ verify() {
   [[ $(uname -m) == x86_64 ]] || die "not an x86_64 machine"
   [[ -f $SEED/.complete ]] || die "the seed is not complete"
   grep -q '^exclude=kernel' /etc/dnf/dnf.conf || die "the kernel is not excluded from dnf"
-  [[ ! -e /root/.docker/config.json && ! -e /root/.aws ]] || die "a registry login or AWS credential is left in the image"
-  ! compgen -G '/home/*/.docker/config.json' >/dev/null || die "a registry login is left in the image"
+  # Judge the image as it booted: the aws CLI makes ~/.aws/cli/cache/session.db itself, so this runs before the first aws call. It fails on credential material only, and names the paths.
+  local leftovers
+  leftovers=$(leftover_credentials | paste -sd' ' -)
+  [[ -z $leftovers ]] || die "a registry login or AWS credential is left in the image: $leftovers"
   # After the leftover check, never before it: the aws CLI itself creates /root/.aws/cli/cache/session.db on every run, so an aws call here would make a clean image look dirty.
   REFS=$(image_refs)
   # The seed was baked from the settings as they are now: a release that landed during the bake makes this image the wrong one.

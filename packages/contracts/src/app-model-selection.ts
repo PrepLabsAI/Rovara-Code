@@ -6,6 +6,7 @@ import { ModelDisplayNameSchema } from "./model-display-name.js";
 import { ModelIdentifierSchema, ThinkingLevelSchema } from "./models.js";
 import { StageIdSchema, ModelFallbackSchema, STAGE_MODEL_REFUSAL_CODES } from "./stage-model-shared.js";
 import { StageModelChoiceSchema } from "./stage-models.js";
+import { ModelPickSchema } from "./model-pick.js";
 
 const Line = z.string().min(1).max(400);
 
@@ -27,6 +28,11 @@ export const ModelStepViewSchema = z.object({
     sameModelAsChecked: z.boolean(),
     /** A fallback was used: the model that was asked for was not usable (the words are Rovara's). */
     fallback: ModelFallbackSchema.optional(),
+    /**
+     * What the step runs on and why, when a person set it (a pin of the company, kept from before, or a change for this one task): the pick record. Additive and tolerant both ways: every older reader ignores it (the CLI reads
+     * through `ModelSelectionStateReaderSchema`, the Cloud projects `effective` by the keys it knows), and a record this build cannot read reads as no pick rather than failing the whole answer.
+     */
+    pick: ModelPickSchema.optional().catch(undefined),
     /** The step's price per million tokens in US dollars, when it has one. */
     priceUsdPerMillion: z.object({ input: z.number().min(0), output: z.number().min(0), source: z.enum(["provider", "catalog", "built-in"]) }).strict().optional(),
   }).strict().optional(),
@@ -54,8 +60,8 @@ export const ModelSelectionStateSchema = z.object({
   /** The setting's revision (0: nothing was ever set). A change must name the revision it was made against. */
   revision: z.number().int().min(0),
   /**
-   * DEPRECATED (model system slice 3): no longer a setting of the company. It says what the HOST's rule is for a checking step nobody pinned (a laptop: the install's one model; the hosted product: a different AI company's model),
-   * read from the host, never saved. Kept so the prod web (v0.13.109) and the CLI keep reading the answer they read before; the pick rule (slice 4) replaces it. Cloud follow-up: stop reading it.
+   * DEPRECATED (model system slice 3): no longer a setting of the company. It says what the HOST's rule is for a checking step nobody pinned (a laptop: the install's one model; the hosted product used to name a different AI company's model; that default no longer exists, owner decision 2026-12-07, so a host now says `install-model`),
+   * read from the host, never saved. Kept so the prod web (v0.13.109) and the CLI keep reading the answer they read before; a later setup replaces it. Cloud follow-up: stop reading it.
    */
   reviewDefault: z.enum(["install-model", "different-company"]),
   /** Whether a run limit is held (a model with no price cannot then be used). */

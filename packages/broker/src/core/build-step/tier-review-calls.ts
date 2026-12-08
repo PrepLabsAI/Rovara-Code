@@ -11,6 +11,7 @@ import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt, type TierR
 import type { CapLimit } from "../merge/grown-owed.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workspaceOperations } from "../task-flow/reads.js";
+import { taskChangeOfWorkspace } from "../task-flow/step-model.js";
 
 /** What a lighter-flow reviewer call is for: the floor's questions, or one of the grown tier's two reviews. */
 export type TierReviewPurpose = "questions" | "code_review" | "security_review";
@@ -110,6 +111,12 @@ export interface CheckingModel {
   refused?: string | undefined;
 }
 
+/** The rule's choice for the code review, told the person's change of the models for this task (if it names the code review's model) as at every other step. */
+async function chooseCodeReview(deps: Pick<TaskFlowDeps, "stepModels" | "store" | "companyId">, workspaceId: string, reference: ModelIdentifier | undefined) {
+  const change = await taskChangeOfWorkspace(deps, workspaceId);
+  return deps.stepModels!.choose({ stage: "code_review", reference, ...(change === undefined ? {} : { change }) });
+}
+
 /** The checking stage's choice for this task (the code-review stage, told the model the build ran on). Without a per-step rule, the install's one model checks, and it is the build's. */
 export async function checkingModelOf(deps: Pick<TaskFlowDeps, "stepModels" | "store" | "installModel" | "companyId">, workspaceId: string): Promise<CheckingModel> {
   // What the build ran on must be known to choose a different model: a store that cannot say refuses the choice (never a guess that reports "not the build's model").
@@ -120,7 +127,7 @@ export async function checkingModelOf(deps: Pick<TaskFlowDeps, "stepModels" | "s
   if (deps.stepModels !== undefined) {
     // A rule that fails is not a rule that chose nothing: no silent fall back to the install's (perhaps weaker) model.
     let outcome: Awaited<ReturnType<NonNullable<typeof deps.stepModels>["choose"]>>;
-    try { outcome = await deps.stepModels.choose({ stage: "code_review", reference }); } catch { return { model: undefined, sameModelAsChecked: false, refused: "the checking stage's model rule could not be read" }; }
+    try { outcome = await chooseCodeReview(deps, workspaceId, reference); } catch { return { model: undefined, sameModelAsChecked: false, refused: "the checking stage's model rule could not be read" }; }
     if (outcome.ok) {
       const step = outcome.step;
       return { model: { provider: step.model.provider, modelId: step.model.modelId, ...(step.thinkingLevel === null || step.thinkingLevel === undefined ? {} : { thinkingLevel: step.thinkingLevel }) }, sameModelAsChecked: step.sameModelAsChecked === true };

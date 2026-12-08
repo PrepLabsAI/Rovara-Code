@@ -6,7 +6,7 @@ import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
 import { wireHostedApplicationE2E } from "./core-application-e2e.js";
 import { composeHostedPrFeedbackRoutes } from "../core-host/pr-feedback-routes.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
-import { errorBody, developerTaskPolicy, mutationCheckOf } from "@agentx/contracts";
+import { agentModelName, errorBody, developerTaskPolicy, mutationCheckOf, type ModelIdentifier } from "@agentx/contracts";
 import { prepareCoreShare } from "./core-task-sharing.js";
 import { runPriceReader } from "../core-host/run-price-http.js";
 import { withFeedbackMergeReads } from "../core/pr-feedback/service.js";
@@ -20,7 +20,7 @@ import { DESIGN_REVIEW_PACKET_PATH, storedBindingOf } from "../core/design-revie
 import { readTaskTokenRecords } from "../core/model-gateway/records.js";
 import { withinTaskTokenDeadline } from "../core/model-gateway/deadline.js";
 import { coreContextWorkerRouteOf } from "./dev-route-scopes.js";
-import { previewRateReaderFromEnvironment } from "../core-host/start-estimates-rate-read.js";
+import { previewRateReaderFromEnvironment, readStateOf } from "../core-host/start-estimates-rate-read.js";
 import { nextCallReaderFromEnvironment, type NextCallReader } from "../core-host/next-call-bound.js";
 import { gatewayRateQuoteReaderFromEnvironment } from "../core-host/gateway-quote-http.js";
 import { startEstimates } from "../core/cost/start-estimates.js";
@@ -899,7 +899,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const runCharges = gatewayRunChargesReaderFromEnvironment(env, inputs.taskTokens);
   const companyRecordsGateway = companyRecordsGatewayFromEnvironment(env, inputs.taskTokens);
   const resolveModelChoiceReader = () => inputs.offeredModels ?? offeredModelsReaderFromEnvironment(env, inputs.taskTokens);
-  const modelChoices = createCompanyModelChoices({ reader: resolveModelChoiceReader(), now: () => now().getTime(), log });
+  const modelChoices = createCompanyModelChoices({ reader: resolveModelChoiceReader(), now: () => now().getTime(), log, personName: displayNameOf });
   // DEC 254n (1): the company's own engine model (when it set one) replaces the install's for its tasks; its start is refused unless the gateway offers it THAT company now. The list is read
   // through the same reader as the model choice where the root was given one, else the gateway's own route signed with the task key (only the gateway's origin is needed).
   const resolveEngineOffered = (): EngineModelOfferedReader | undefined => (inputs.offeredModels !== undefined ? (companyId) => inputs.offeredModels!.offered(companyId) : adminOfferedModelsFromEnvironment(env, inputs.taskTokens ?? (() => undefined)));
@@ -912,7 +912,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const modelCheck = companyEngineModelStartCheck({ store, companyId, offered: engineOffered, effective: modelAccess });
     // A task's end reaches the gateway, which then refuses (and cuts) the task's calls: sent at once and sent again by the notify-deliver pass (`withTaskEndReconcile`) when it did not get through.
     const taskEnded = taskEndedSender({ gatewayUrl, tokens: () => inputs.taskTokens?.(), now: () => now().getTime(), log: (entry) => log({ ...entry, companyId }) });
-    return { ...modelChoices.flowOptionsFor(registry, companyId, { ...gateway, modelAccess }), taskEnded, startModelCheck: async () => {
+    // A person's change of a task's model is refused for a model the gateway has no quote for, and for one whose quote could not be read just now (its calls could not be bounded against the task's limit).
+    const quoted = previewRates === undefined ? undefined : async (model: ModelIdentifier): Promise<"quoted" | "not_priced" | "read_failed"> => { const name = agentModelName(model); return name === undefined ? "not_priced" : readStateOf(await previewRates(companyId, name).catch(() => undefined)); };
+    return { ...modelChoices.flowOptionsFor(registry, companyId, { ...gateway, modelAccess }), ...(quoted === undefined ? {} : { modelQuoted: quoted }), taskEnded, startModelCheck: async () => {
       // First: the model in use (the company's own or the install's) must be one this company's sources offer; that refusal is the company's to fix. Then read THIS company's effective model and signed price on every start:
       // what fails there is the gateway's. A readiness fault throws before the start can mark in-use or audit a refusal.
       const refusal = await modelCheck();

@@ -429,6 +429,18 @@ export async function runSpendState(deps: RunSpendDeps, companyId: string, taskI
 type RunSpendDeps = { store: DocumentStore; ledger: Pick<CostLedger, "taskCost">; settings: HostedAdmissionSettings; now: () => Date; projectTaskCap?: ProjectTaskCap | undefined; nextCallMicros?: NextCallReader | undefined };
 /** `runSpendState` and, when it is the task's own cap that was reached, what the task had spent and that cap (micro-dollars), so the stop can say them. */
 export interface RunSpendReading { state: RunSpendState; figures?: SpendFigures }
+/**
+ * The most the task's NEXT call can cost, for the pre-call check (LIMIT-001): undefined where this install has no bound reader wired (it has no pre-call check; the backstop holds), "unknown" where the reader fails, says nothing, or the task's project cannot
+ * be told (never a guess: the run then stops as unknown spend). The bound is read for the task's own project (the one it runs in), so that project's model choice and rates apply, with the task's own change of its models (a person's choice for it).
+ */
+async function nextCallOf(deps: RunSpendDeps, companyId: string, taskId: string, projectName: string | undefined): Promise<number | "unknown" | undefined> {
+  if (deps.nextCallMicros === undefined) return undefined;
+  const record = await readTask({ store: deps.store }, taskId);
+  const project = projectName ?? record?.project;
+  const next = project === undefined ? undefined : await deps.nextCallMicros(companyId, project, record?.modelChange).catch(() => undefined);
+  return next ?? "unknown";
+}
+
 export async function runSpendReading(deps: RunSpendDeps, companyId: string, taskId: string, projectName?: string): Promise<RunSpendReading> {
   const state = (value: RunSpendState): RunSpendReading => ({ state: value });
   try {
@@ -440,11 +452,9 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     const reached = (): RunSpendReading => ({ state: taskCap.project ? "project_task_cap" : "task_cap", figures: { spentMicros: spent.micros, limitMicros: taskCap.micros } });
     // The backstop: the booked spend is already at or past the limit.
     if (spent.micros >= taskCap.micros) return reached();
-    // LIMIT-001, the pre-call check: the spend so far plus the most the NEXT call can cost would pass the limit, so the call is not made (a limit smaller than one call makes none). A bound that cannot be had skips this
-    // check only; the backstop above still holds.
-    // The bound is read for the task's own project (the one it runs in), so that project's model choice and rates apply.
-    const project = deps.nextCallMicros === undefined ? undefined : projectName ?? (await readTask({ store: deps.store }, taskId))?.project;
-    const next = project === undefined ? undefined : await deps.nextCallMicros?.(companyId, project).catch(() => undefined);
+    // LIMIT-001, the pre-call check: the spend so far plus the most the NEXT call can cost would pass the limit, so the call is not made (a limit smaller than one call makes none). A bound that cannot be had is unknown spend and fails closed.
+    const next = await nextCallOf(deps, companyId, taskId, projectName);
+    if (next === "unknown") return state("spend_unknown");
     if (next !== undefined && spent.micros + next > taskCap.micros) return reached();
     // No daily limit exists for a customer; the staff emergency stop stops every run. Off (the default), the day is not read at all.
     if (installStopped(deps.settings)) return state("company_day_cap");

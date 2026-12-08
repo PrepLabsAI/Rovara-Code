@@ -718,11 +718,11 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     ...(rovaraRef === undefined ? {} : { rovara: rovaraRef }),
     ...(config.bedrockByo === undefined || deps.byoBedrock === undefined ? {} : { byo: deps.byoBedrock }), now,
     switchedOn, chat: { openai: true, openrouter: true }, openRouter: openRouterCatalog, log: (event) => log({ ...event }),
-    // DEC 254zzz96 (2): list prices on the offered list, only when switched on (display only).
+    // DEC 254zzz96 (2): list prices on the offered list: to every reader only when switched on (display only), and always to a reader that asked for the facts (the price shown beside each offered model).
     displayNameOf: (model: string, source: AgentAiSource | undefined) => offeredDisplayName(catalogLive, openRouterCatalog, model, source),
     // The facts of each model (maker, strength order, ratings with their source, lifecycle, the check's result), from the catalog's records and the ratings (model-rating-view.ts); sent only where the catalog is on, as the names are.
     factsOf: (model: string, source: AgentAiSource | undefined) => offeredFacts(catalogLive, model, source),
-    ...(config.offeredPrices === true ? { priceOf: (model: string, source: AgentAiSource | undefined) => offeredModelPrice(prices, model, source, rovaraModels) } : {}),
+    priceOf: (model: string, source: AgentAiSource | undefined, byoModels?: ReadonlyMap<string, string>) => offeredModelPrice(prices, model, source, rovaraModels, byoModels), ...(config.offeredPrices === true ? {} : { pricesOnlyToFactsReaders: true }),
     // DEC 254zzz41: what reviews may use, from the company's real connections and the room left in its one company cap (the agent meter's company row).
     reviewer: { keys: companyKeys, companyLimitMicros: (iss: string, cid: string) => companyRoomMicros(caps, meter, iss, cid) },
     // The endpoint's registered model names, from the company's sealed endpoint account (this company only).

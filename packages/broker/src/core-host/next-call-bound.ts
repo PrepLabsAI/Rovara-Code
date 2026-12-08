@@ -1,10 +1,13 @@
 // The most the NEXT model call of a task can cost, for the pre-call spend check (LIMIT-001): a task is stopped with its limit's reason BEFORE a call that could carry it past the limit, instead of after the booking
 // of a call that did. It is the worker governors' own estimate (`estimateNextTurnCents`: the whole context at the dearest input rate, plus the full output cap at the output rate) over the rates the gateway quotes
-// the company's models at. A figure that cannot be had is undefined, and the check then does not run (the post-booking stop is the backstop either way).
-import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, estimateNextTurnCents, type InvocationModelRoute, type DocumentStore } from "@agentx/contracts";
+// the company's models at. A step with no quote is bounded at the dearest quoted model the company can use for that job (else the dearest in its price list), never left out. A figure that cannot be had at all is
+// undefined, and the check then STOPS the run as unknown spend (an unknown spending bound fails closed; the post-booking stop is the backstop either way).
+import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, agentModelIdentity, agentModelName, estimateNextTurnCents, modelCompany, STAGE_IDS, type InvocationModelRoute, type DocumentStore, type StageId, type TaskModelChange } from "@agentx/contracts";
 import type { StageRates, TokenRates } from "../core/cost/token-profile.js";
-import type { PreviewRateReader } from "./start-estimates-rate-read.js";
+import { quoteOfRead, readStateOf, type PreviewRateReader } from "./start-estimates-rate-read.js";
 import { hostedPreviewContext } from "./start-estimates.js";
+import { modelSelectionPolicyKey, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
+import { storedOfferedList } from "./stored-agent-model-choice.js";
 import { previewRateReaderFromEnvironment } from "./start-estimates-rate-read.js";
 import { companyEngineModelRoute, type EngineModelOfferedReader } from "./company-engine-model.js";
 import { gatewayModelAccessFromEnvironment, gatewayModelRoute } from "./gateway-model-access.js";
@@ -18,7 +21,8 @@ const MEMO_MS = 60_000;
 
 /** What the next call of a company's task may cost at most, in micro-dollars; undefined when it cannot be worked out. */
 /** `project` is the task's own project (its model choice and rates are the ones that apply), never a stand-in. */
-export type NextCallReader = (companyId: string, project: string) => Promise<number | undefined>;
+/** `modelChange` is the task's own change of its models (when a person made one): the next call is bound on the model it names, so a dearer model is counted before the call. */
+export type NextCallReader = (companyId: string, project: string, modelChange?: TaskModelChange) => Promise<number | undefined>;
 
 /** The rates a call of this many input tokens is charged: the base, or the dearest long-context band it is above. */
 const ratesFor = (rates: StageRates, inputTokens: number): TokenRates =>
@@ -31,21 +35,105 @@ export function nextCallMaxMicros(rates: StageRates, inputTokens = NEXT_CALL_INP
   return Number.isFinite(cents) ? cents * MICROS_PER_CENT : undefined;
 }
 
+/** How the broker's check of the company's models stands now: when it was made, and whether it has run out. Unreadable or absent: null. */
+async function checkState(store: Pick<DocumentStore, "get">, companyId: string, now: number): Promise<[number, boolean] | null> {
+  const check = (await store.get(modelSelectionPolicyKey(companyId as never)).catch(() => undefined))?.["agentModelValidation"];
+  if (typeof check !== "object" || check === null || Array.isArray(check)) return null;
+  const { validatedAt, expiresAt } = check as { validatedAt?: unknown; expiresAt?: unknown };
+  return typeof validatedAt === "number" && typeof expiresAt === "number" ? [validatedAt, expiresAt <= now] : null;
+}
+
+/** A read the bound depends on that failed (a quote, the company's model setting or its list): never "not priced" and never an empty list; the bound is then unknown. */
+const FAILED = Symbol("read failed");
+
+/** The model names a company's sources offered at its last check (whatever its age), the stand-in's only source of models. No check stored yet: none. A row that cannot be read, or a stored list that does not read: FAILED. */
+async function offeredNamesOf(store: DocumentStore, companyId: string): Promise<string[] | typeof FAILED> {
+  let row: Awaited<ReturnType<DocumentStore["get"]>>;
+  try { row = await store.get(modelSelectionPolicyKey(companyId)); } catch { return FAILED; }
+  if (row === undefined || row["agentModelValidation"] === undefined) return [];
+  try { return ((await storedOfferedList({ store: { get: async () => row }, companyId: companyId })(companyId)) as { models: Array<{ model: string }> }).models.map((entry) => entry.model); } catch { return FAILED; }
+}
+
+/** The names a job may run on by the company's rules: its locked model alone, else the offered models of the AI companies it allows. Unreadable rules: FAILED (a lock cannot be ruled out). */
+async function namesForJob(store: DocumentStore, companyId: string, stage: StageId, offered: readonly string[]): Promise<string[] | typeof FAILED> {
+  try {
+    const policy = await readModelSelectionPolicy(store, companyId);
+    const setting = policy.stepOverrides[stage];
+    if (setting?.locked === true && setting.model !== undefined) return [agentModelName(setting.model) ?? setting.model.modelId];
+    const allowed = policy.rules.makersAllowed;
+    return allowed === "all" ? [...offered] : offered.filter((name) => allowed.includes(modelCompany(agentModelIdentity(name))));
+  } catch { return FAILED; }
+}
+
 /**
- * The reader over the gateway's rate quotes: the dearest bound among the models the company's stages run on today (a task may run any of them next). Remembered for a minute per company. Without a rate reader: none, and
- * a company whose stages have no quote reads as undefined (never a guess at a price).
+ * The most one call can cost over every step: the steps' own bounds, and for a step the gateway has no price for ("not priced") the dearest quoted model its job may run on, else the dearest the company's sources offer (and the install's
+ * own model). Undefined where a step has no price and nothing at all is quoted, and wherever a quote read for a stand-in FAILED (the dearest of what could be read may be lower than the one that could not: the bound is unknown).
+ * The same where the company's model setting or its stored list cannot be read (a lock or a dearer model cannot be ruled out). (A step's own failed read never reaches here: the reader answers unknown before it.)
+ */
+async function withStandIns(input: { store: DocumentStore; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined>; rateQuote: PreviewRateReader }, companyId: string, bounds: ReadonlyArray<number | undefined>): Promise<number | undefined> {
+  const known = bounds.filter((bound): bound is number => bound !== undefined);
+  if (known.length === bounds.length) return Math.max(...known);
+  const offered = await offeredNamesOf(input.store, companyId);
+  if (offered === FAILED) return undefined;
+  const alias = (await input.defaultRoute(companyId).catch(() => undefined))?.alias;
+  // A model's bound: a number (quoted), undefined (the gateway has no price for it), or FAILED (its quote could not be read).
+  const quoted = new Map<string, Promise<number | undefined | typeof FAILED>>();
+  const boundOf = (name: string): Promise<number | undefined | typeof FAILED> => {
+    let pending = quoted.get(name);
+    if (pending === undefined) {
+      pending = input.rateQuote(companyId, name).then((read) => { const state = readStateOf(read); const quote = quoteOfRead(read); return state === "read_failed" ? FAILED : quote === undefined ? undefined : nextCallMaxMicros(quote.rates); }, () => FAILED);
+      quoted.set(name, pending);
+    }
+    return pending;
+  };
+  const dearest = async (names: readonly string[]): Promise<number | undefined | typeof FAILED> => {
+    const reads = await Promise.all(names.map(boundOf));
+    if (reads.includes(FAILED)) return FAILED;
+    const found = reads.filter((bound): bound is number => typeof bound === "number");
+    return found.length === 0 ? undefined : Math.max(...found);
+  };
+  let every: Promise<number | undefined | typeof FAILED> | undefined;
+  const everyDearest = (): Promise<number | undefined | typeof FAILED> => (every ??= dearest([...new Set([...offered, ...(alias === undefined ? [] : [alias])])]));
+  const standIns: number[] = [];
+  for (const [index, stage] of STAGE_IDS.entries()) {
+    if (bounds[index] !== undefined) continue;
+    const names = await namesForJob(input.store, companyId, stage, offered);
+    const own = names === FAILED ? FAILED : await dearest(names);
+    const standIn = own === undefined ? await everyDearest() : own;
+    if (standIn === undefined || standIn === FAILED) return undefined;
+    standIns.push(standIn);
+  }
+  return Math.max(...known, ...standIns);
+}
+
+/** How many companies' projects the memo holds at most (the latest reading of each is kept; the oldest goes first). */
+const MEMO_MAX_ENTRIES = 256;
+
+/**
+ * The reader over the gateway's rate quotes: the dearest bound among the models the company's stages run on today (a task may run any of them next). Remembered for a minute: the latest reading of each company and project
+ * (the memo is bounded, and a reading that could not be had is never remembered). Without a rate reader: none. A step the gateway has no price for ("not priced") is bounded at the dearest quoted model the company can use for that job, else
+ * at the dearest in its price list (every model its sources offer), never a guess at a price and never dropped from the dearest; where nothing at all is quoted the bound is undefined, which the check treats as unknown spend. A step whose
+ * quote could not be READ (the gateway answered a failure, or timed out) is no "not priced" step: the bound is unknown, and so is the run's spend (the owner's rule: an unknown spend bound fails closed).
  */
 export function nextCallReaderOver(input: { store: DocumentStore; now: () => Date; rateQuote: PreviewRateReader | undefined; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined> }): NextCallReader | undefined {
-  if (input.rateQuote === undefined) return undefined;
-  const memo = new Map<string, { at: number; micros: number | undefined }>();
-  return async (companyId, project) => {
-    const key = JSON.stringify([companyId, project]);
-    const held = memo.get(key);
-    if (held !== undefined && input.now().getTime() - held.at < MEMO_MS) return held.micros;
-    const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project, now: input.now, rateQuote: input.rateQuote, defaultRoute: () => input.defaultRoute(companyId) });
-    const bounds = Object.values(context.stages).flatMap((stage) => stage.rates === undefined ? [] : [nextCallMaxMicros(stage.rates)]);
-    const micros = bounds.length === 0 || bounds.some((bound) => bound === undefined) ? undefined : Math.max(...(bounds as number[]));
-    memo.set(key, { at: input.now().getTime(), micros });
+  const rateQuote = input.rateQuote;
+  if (rateQuote === undefined) return undefined;
+  const memo = new Map<string, { key: string; at: number; micros: number }>();
+  return async (companyId, project, modelChange) => {
+    // The memo is kept per the state of the broker's check of the company's models (when it was made, and whether it has run out): a bound read while the check was out of date is never served once it is made again, nor the other way round.
+    const key = JSON.stringify([companyId, project, modelChange ?? null, await checkState(input.store, companyId, input.now().getTime())]);
+    const slot = JSON.stringify([companyId, project]);
+    const held = memo.get(slot);
+    if (held !== undefined && held.key === key && input.now().getTime() - held.at < MEMO_MS) return held.micros;
+    let failedRead = false;
+    const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project, now: input.now, rateQuote, onRateRead: (_stage, state) => { if (state === "read_failed") failedRead = true; }, defaultRoute: () => input.defaultRoute(companyId), ...(modelChange === undefined ? {} : { modelChange }) });
+    if (failedRead) { memo.delete(slot); return undefined; }
+    const bounds = STAGE_IDS.map((stage) => { const rates = context.stages[stage]?.rates; return rates === undefined ? undefined : nextCallMaxMicros(rates); });
+    const micros = await withStandIns({ ...input, rateQuote }, companyId, bounds);
+    if (micros === undefined) { memo.delete(slot); return undefined; }
+    memo.delete(slot);
+    memo.set(slot, { key, at: input.now().getTime(), micros });
+    if (memo.size > MEMO_MAX_ENTRIES) memo.delete(memo.keys().next().value as string);
     return micros;
   };
 }

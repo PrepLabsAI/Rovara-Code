@@ -39,7 +39,7 @@ export const TASK_ENTRY_OPERATIONS = [
   "readers", "share", "cancel", "close", "workflow/decision", "canvas-closeout/retry", "answers", "evidence",
   "continue", "workflow/retry", "workflow/review", "workflow/send-back", "workflow/review-findings",
   "diff", "pull-requests", "workflow/publish-retry", "workflow/keep-pull-requests", "workflow/feedback", "workflow/feedback-decision",
-  "workflow/feedback-retry", "e2e-publication-context",
+  "workflow/feedback-retry", "e2e-publication-context", "model-change",
 ] as const;
 export type TaskEntryOperation = (typeof TASK_ENTRY_OPERATIONS)[number];
 

@@ -1,6 +1,7 @@
 // What the owner and a tool see of the per-step model setting: the plain lines for the terminal and an AI tool, and what a page may send.
 import { describe, expect, it } from "vitest";
-import { ModelSelectionBodySchema, ModelSelectionStateSchema, modelSelectionLines, type ModelSelectionState } from "@agentx/contracts";
+import { z } from "zod";
+import { ModelSelectionBodySchema, ModelSelectionStateSchema, ModelStepViewSchema, forwardReader, modelSelectionLines, type ModelSelectionState } from "@agentx/contracts";
 
 const ref = (provider: string, modelId: string) => ({ provider, modelId });
 const effective = (model: ReturnType<typeof ref>, extra: Record<string, unknown> = {}) => ({ model, thinkingLevel: null, reason: "BUILTIN_DEFAULT" as const, sameModelAsChecked: false, priceUsdPerMillion: { input: 3, output: 15, source: "catalog" as const }, ...extra });
@@ -54,5 +55,27 @@ describe("what a page may send", () => {
       { action: "clear", stage: "plan" }, { action: "review-default", value: "different-company", expectedRevision: 0 }, { action: "set", stage: "plan", choice: { thinkingLevel: "xhigh" }, expectedRevision: 0 },
       { action: "set", stage: "plan", choice: { model: ref("openai", "gpt-5") }, expectedRevision: 0, extra: true },
     ]) expect(ModelSelectionBodySchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+  });
+});
+
+describe("a step's pick record on the wire (model system slice 4)", () => {
+  const PICK = { job: "code_review", model: ref("fakeco", "checker-1"), source: "rovara", rule: "PINNED", by: "pin", who: { by: "Priya", at: "2026-12-03T09:00:00.000Z" }, ruleVersion: 1 };
+  const withPick = (pick: unknown) => ({ ...state, steps: state.steps.map((step) => (step.stage === "code_review" ? { stage: "code_review", setting: null, effective: effective(ref("fakeco", "checker-1"), { pick }) } : step)) });
+
+  it("an older reader of the answer (the state without `pick`, read the way the CLI reads it) takes an answer that carries one", () => {
+    const effectiveShape = ModelStepViewSchema.shape.effective.unwrap().omit({ pick: true });
+    const OlderStep = ModelStepViewSchema.extend({ effective: effectiveShape.optional() });
+    const Older = ModelSelectionStateSchema.extend({ steps: z.array(OlderStep).max(7) });
+    expect(forwardReader(Older).safeParse(withPick(PICK)).success).toBe(true);
+    expect(ModelSelectionStateSchema.safeParse(withPick(PICK)).success).toBe(true);
+  });
+
+  it("a pick this build cannot read (a later build's code) reads as no pick, never as an answer that cannot be read", () => {
+    const parsed = ModelSelectionStateSchema.safeParse(withPick({ ...PICK, rule: "A_LATER_RULE" }));
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && parsed.data.steps.find((step) => step.stage === "code_review")!.effective!.pick).toBeUndefined();
+    // A record the rating rule of the held change wrote (a tier, a band) is not a pick of this build either.
+    const rated = ModelSelectionStateSchema.safeParse(withPick({ ...PICK, rule: "STRONGER_THAN_BUILDER", tier: "standard", band: "full", reasons: [], by: "rovara" }));
+    expect(rated.success && rated.data.steps.find((step) => step.stage === "code_review")!.effective!.pick).toBeUndefined();
   });
 });

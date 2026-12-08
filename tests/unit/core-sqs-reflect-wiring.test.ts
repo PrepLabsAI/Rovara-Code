@@ -4,7 +4,7 @@
 //   B18  the dispatcher never reaches the core dispatch queue through the SQS adapter: its flow's outbox does not relay (it would need the dead letters' attributes and a send, which its role
 //        does not have, and it would burn the staged row's attempts), the broker relays what the dispatcher staged, and a whole dispatch passes under the dispatcher's real grants.
 import { describe, expect, it } from "vitest";
-import { LESSONS_REFLECT_MAX_RECEIVES, LESSONS_REFLECT_QUEUE, LESSONS_REFLECT_VISIBILITY_SECONDS, OUTBOX_PENDING_INDEX, coreDispatchDeadLetterName, coreDispatchQueueName, coreLessonsReflectDeadLetterName, coreLessonsReflectQueueName, type QueueService } from "@agentx/contracts";
+import { CORE_DISPATCH_MAX_RECEIVES, LESSONS_REFLECT_MAX_RECEIVES, LESSONS_REFLECT_QUEUE, LESSONS_REFLECT_VISIBILITY_SECONDS, OUTBOX_PENDING_INDEX, coreDispatchDeadLetterName, coreDispatchQueueName, coreLessonsReflectDeadLetterName, coreLessonsReflectQueueName, type QueueService } from "@agentx/contracts";
 import { createSqsQueueServiceFromSettings } from "../../packages/aws-adapters/src/index.js";
 import { hydrateBrokerEnvironment } from "../../packages/broker/src/aws/broker-environment.js";
 import { brokerCoreDispatchQueue } from "../../packages/broker/src/aws/core-engine-root.js";
@@ -35,7 +35,7 @@ const urlOf = (name: string): string => `https://sqs.${REGION}.amazonaws.com/${A
 function provision(): FakeSqs {
   const fake = new FakeSqs({ order: "oldest-first" });
   fake.createQueue(urlOf(coreDispatchDeadLetterName(ENVIRONMENT)));
-  fake.createQueue(urlOf(coreDispatchQueueName(ENVIRONMENT)), { visibilityTimeout: 120, maxReceiveCount: 21, deadLetterUrl: urlOf(coreDispatchDeadLetterName(ENVIRONMENT)) });
+  fake.createQueue(urlOf(coreDispatchQueueName(ENVIRONMENT)), { visibilityTimeout: 120, maxReceiveCount: CORE_DISPATCH_MAX_RECEIVES, deadLetterUrl: urlOf(coreDispatchDeadLetterName(ENVIRONMENT)) });
   fake.createQueue(urlOf(coreLessonsReflectDeadLetterName(ENVIRONMENT)));
   fake.createQueue(urlOf(coreLessonsReflectQueueName(ENVIRONMENT)), { visibilityTimeout: LESSONS_REFLECT_VISIBILITY_SECONDS, maxReceiveCount: LESSONS_REFLECT_MAX_RECEIVES, deadLetterUrl: urlOf(coreLessonsReflectDeadLetterName(ENVIRONMENT)) });
   return fake;
@@ -69,7 +69,7 @@ describe("the lessons reflection queue on a hosted broker (B3c)", () => {
     ]) {
       const fake = new FakeSqs();
       fake.createQueue(urlOf(coreDispatchDeadLetterName(ENVIRONMENT)));
-      fake.createQueue(urlOf(coreDispatchQueueName(ENVIRONMENT)), { visibilityTimeout: 120, maxReceiveCount: 21, deadLetterUrl: urlOf(coreDispatchDeadLetterName(ENVIRONMENT)) });
+      fake.createQueue(urlOf(coreDispatchQueueName(ENVIRONMENT)), { visibilityTimeout: 120, maxReceiveCount: CORE_DISPATCH_MAX_RECEIVES, deadLetterUrl: urlOf(coreDispatchDeadLetterName(ENVIRONMENT)) });
       fake.createQueue(urlOf(coreLessonsReflectDeadLetterName(ENVIRONMENT)));
       fake.createQueue(urlOf(coreLessonsReflectQueueName(ENVIRONMENT)), { ...spec, deadLetterUrl: urlOf(coreLessonsReflectDeadLetterName(ENVIRONMENT)) });
       await expect(reflectQueueOf(brokerQueues(new SqsIamFence(BROKER_GRANTS, fake)))).rejects.toThrow(/declared with different options/u);

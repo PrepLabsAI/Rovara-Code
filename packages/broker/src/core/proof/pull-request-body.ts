@@ -52,6 +52,8 @@ export interface PullRequestBodyContext {
   proofLines?: readonly string[] | undefined;
   /** The reviews of this code ran on the build's own model (`reviewSameModelOf`): the Reviews section says so. */
   reviewSameModel?: boolean | undefined;
+  /** What Rovara picked for each job of the task and why (the task's `modelPickLines`): plain lines, made inert here. */
+  modelPickLines?: readonly string[] | undefined;
   /** Who accepted each accepted review finding and by what way (`acceptedByOf`, keyed by the finding's fingerprint): "<name> via <method>". Shown beside the finding's reason. */
   acceptedBy?: Readonly<Record<string, string>> | undefined;
   /** SH34: the second review's lines (`secondReviewPullRequestLines`: already inert, none for a shadow opinion), listed at the end of the Reviews drawer. */
@@ -289,7 +291,7 @@ export function rovaraStatusLines(workflow: WorkflowSnapshot, context: PullReque
   const risk = riskShown(workflow, context);
   const linearKey = normalizeIssueKey(context.linearIssueKey);
   const parts = proofParts(workflow, context.proof, context.changedFiles);
-  const reviewExtra = reviewModelLines(workflow, context.reviewSameModel === true).map((line) => inertLine(line, ITEM_MAX));
+  const reviewExtra = [...reviewModelLines(workflow, context.reviewSameModel === true), ...(context.modelPickLines ?? [])].map((line) => inertLine(line, ITEM_MAX));
   const closeLine = linearKey === undefined ? undefined : linearCloseLine(linearKey);
   let lines: string[] = [];
   // The block shrinks level by level (pull-request-layout.ts) until it fits: tables fold their passed rows, "What Rovara used" becomes a count, drawer bodies point to the Check and the task page, the list keeps its first 10 items.

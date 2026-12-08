@@ -5,6 +5,7 @@ export * from "./environment-session.js";
 export * from "./company-connections.js";
 export * from "./company-records.js";
 export * from "./environment.js";
+export * from "./identity-linking-setting.js";
 export * from "./errors.js";
 export * from "./package-key-words.js";
 export * from "./project-addresses.js";
