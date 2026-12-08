@@ -24,7 +24,8 @@ export const TASK_CHANGE_BATCH_MAX = 100;
 /** The longest a change-triggered refresh may take: the notifier's call is cut off at 20 s (`invokeCoreTaskChanges`). */
 export const TASK_CHANGE_BUDGET_MS = 20_000;
 const TASK_PREFIX = "DEVTASK#";
-const SLIM_FIELDS = ["pk", "sk", "entityType", "companyId", "taskId", "sessionId"] as const;
+// `orgId` travels too (when the row has one): `companyOfChange` reads both owner fields, so a row whose two disagree stays ownerless after the cut, as it is before it.
+const SLIM_FIELDS = ["pk", "sk", "entityType", "companyId", "orgId", "taskId", "sessionId"] as const;
 const text = (image: Image, name: string): string | undefined => {
   const value = image?.[name]?.S;
   return typeof value === "string" ? value : undefined;
@@ -48,7 +49,7 @@ function slimImage(image: Image): Record<string, { S: string }> | undefined {
 }
 
 /**
- * The record this stream record is, for the session views: an INSERT or MODIFY of a task's own record, cut down to the key, the sequence, and the fields the broker reads (`pk`, `sk`, `entityType`, `companyId`, `taskId`,
+ * The record this stream record is, for the session views: an INSERT or MODIFY of a task's own record, cut down to the key, the sequence, and the fields the broker reads (`pk`, `sk`, `entityType`, `companyId`, `orgId`, `taskId`,
  * `sessionId`) of the new and the old image. Anything else (a removal, another row, an outbox insert, a record of a legacy install's task) is `undefined`. The cut-down record passes this test again unchanged.
  */
 export function taskChangeRecordOf(record: unknown): DynamoStreamRecord | undefined {

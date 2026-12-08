@@ -138,6 +138,11 @@ describe("a task record's change refreshes its session at once, without the swee
     expect(after.summaryRevision).toBe(first.summaryRevision + 1);
     expect(planComments(s)).toHaveLength(1);
     expect(s.refreshed).toEqual([{ companyId: A, changes: 1 }]);
+    // The refresh keeps the stamp of the task's record it read on the open-list row, as the sweep does, so the sweep can skip the session while the task is as it was.
+    const listed = await s.world.store.get(openAgentSessionKey(A, sessionId));
+    expect(listed?.["taskId"]).toBe(taskId);
+    expect(typeof listed?.["stamp"]).toBe("string");
+    expect(typeof listed?.["fullAt"]).toBe("string");
     // The sweep runs after, as it does every minute: the stream path already did the work (and stamped the task's record), so the sweep changes nothing and tells nothing again.
     stepTo(s, 30);
     expect(await sweep(s)).toMatchObject({ companies: [{ companyId: A, outcome: "ran" }] });
@@ -208,6 +213,26 @@ describe("one company's record never does work for another", () => {
     expect(seen.get(B)).toEqual([`DEVTASK#${IDS.b1}`]);
     expect(JSON.stringify([...seen.values()])).not.toContain(IDS.forged);
     expect(result).toMatchObject({ records: 4, companies: 2, refreshed: 3, ambiguous: 2 });
+  });
+
+  it("a task row whose two owner fields disagree stays ownerless after the notifier cuts it down, so it reaches nobody", async () => {
+    const id = "dddddddd-0000-4000-8000-000000000001";
+    const row = { pk: `DEVTASK#${id}`, sk: "META", entityType: "DEVELOPER_TASK", companyId: A, orgId: B, taskId: id };
+    const slim = taskChangeRecordOf(streamRecord(row, row, "9"));
+    expect(slim).toMatchObject({ dynamodb: { NewImage: { companyId: { S: A }, orgId: { S: B } } } });
+    const refresh = vi.fn(async (companyId: string) => ({ companyId, outcome: "ran" as const }));
+    expect(await projectTaskChangeStream({ Records: [slim] }, refresh)).toMatchObject({ records: 1, refreshed: 0, ambiguous: 1 });
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("the raw change feed is built in production only where every consumer subscribes through companyChangeFeed", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { readFileSync } = await import("node:fs");
+    const sites = execFileSync("git", ["grep", "-l", "-F", "new DynamoStreamChangeFeed(", "--", "packages"], { encoding: "utf8" }).trim().split("\n").filter((path) => path.includes("/src/") && !path.startsWith("packages/aws-adapters/"));
+    expect(sites).toEqual(["packages/broker/src/aws/core-session-stream.ts"]);
+    const source = readFileSync(sites[0]!, "utf8");
+    expect(source.match(/\.subscribe\(/gu)).toHaveLength(1);
+    expect(source).toMatch(/companyChangeFeed\(feed, companyId, [^\n]*\)\.subscribe\(/u);
   });
 
   it("A's task record, forged to name B, refreshes nothing of A's; and a change of B's handed straight to A's service does nothing", async () => {
@@ -304,6 +329,13 @@ describe("the notifier forwards task changes on a call of their own", () => {
     expect(h.relayCoreOutbox).toHaveBeenCalledOnce();
     expect(h.relayCoreOutbox.mock.calls[0]![0]).toEqual([outbox]);
     expect(h.logs).toContainEqual({ event: "developer_notifier.task_changes", records: 1 });
+  });
+
+  it("answers the batch only after the broker call has answered, so a frozen function never drops the call", async () => {
+    let answered = false;
+    const h = harness(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); answered = true; return { records: 1 }; });
+    await h.handle({ Records: [streamRecord(task, task, "11")] });
+    expect(answered).toBe(true);
   });
 
   it("a refresh that fails is logged and never fails the batch, and an outbox failure is never repeated by it", async () => {

@@ -272,7 +272,7 @@ export async function refreshSessionSummary(deps: SummaryDependencies, orgId: Or
       logOf(deps)({ event: "agent_session.after_refresh_failed", sessionId, error: error instanceof Error ? error.name : "unknown" });
     }
   }
-  // Only the sweep keeps the stamp (its own hooks did the after-refresh work), and only when every step of this refresh finished: a refresh that did not is looked at again at the next pass, never skipped.
+  // Only the sweep and the change-triggered refresh (`session-refresh`, the same hooks) keep the stamp, and only when every step of this refresh finished: a refresh that did not is looked at again at the next pass, never skipped.
   if (options.recordStamp === true && afterDone && source !== undefined) await recordSourceStamp(deps, orgId, sessionId, source);
   return result;
 }
