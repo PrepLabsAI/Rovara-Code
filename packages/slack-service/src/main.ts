@@ -31,6 +31,7 @@ import { runConsumer as runQueueConsumer, type QueueClient } from "./consumer.js
 import type { ProcessorMessage, ServiceLog, ThreadStore, TurnInput } from "./processor.js";
 import { runConsumer } from "./slack-consumer.js";
 import { createSlackAdapterClient } from "./slack-adapter-client.js";
+import { adapterAnswerDoor, adapterRoutingDependencies } from "./slack-adapter-routing.js";
 import { adapterMissingWhen, slackChannelRequests } from "./slack-channel.js";
 import { withSlackThreadRoutes, type SlackThreadServiceApi } from "./slack-thread-api.js";
 import { createSignedServiceFetch } from "./signing-fetch.js";
@@ -498,15 +499,13 @@ const channelConsumer = channelRequestQueueUrl === undefined || channelEventQueu
         ...(slackAdapter === undefined ? {} : {
           // #1668: "Just answer", a `chat:` request and a plain thread reply go to the answer service, as on the Slack queue; the thread always hears something and the request is done.
           answerRequest: ({ message }) => answerSlackRequest(message, {
-            justAnswer: createAnswerDoor({ api: threadApi, post: (thread, text, blocks) => slackAdapter.post(thread, text, blocks), choices: answerChoices, log }),
+            justAnswer: adapterAnswerDoor({ client: slackAdapter, api: threadApi, choices: answerChoices, log }),
             notify: async (thread, text) => { await slackAdapter.post(thread, text); },
             finish: (subject) => threads.finish(subject), log }),
+          // SLACK-ADAPTER-ACK-1208: the adapter posts and edits messages (post_message, update_message), so this path says "Looking at this..." at once and edits that message into the card, the answer or the notice, as Slack's own queue does.
           routed: ({ message, routing, context, answer }) => routing.kind === "suggest"
             ? routeSlackRequest(message, { route: routerFor(message),
-              offer: createChoiceOffer({ documentClient, tableName: threadsTableName, post: (thread, text, blocks) => slackAdapter.post(thread, text, blocks), log }),
-              notify: async (thread, text) => { await slackAdapter.post(thread, text); },
-              // The adapter cannot edit a message, so the answer is posted once, without a "Looking..." line.
-              justAnswer: createAnswerDoor({ api: threadApi, post: (thread, text, blocks) => slackAdapter.post(thread, text, blocks), choices: answerChoices, log }),
+              ...adapterRoutingDependencies({ client: slackAdapter, documentClient, tableName: threadsTableName, api: threadApi, choices: answerChoices, log }),
               answer, finish: (subject) => threads.finish(subject), log })
             : handleTaskQuestion(message, { taskId: routing.taskId, noteTs: routing.noteId, chat: routing.chat }, {
               route: routerFor(message),
@@ -541,7 +540,7 @@ log("service.started", {
   classifierProvider: classifierModel.provider, classifierModel: classifierModel.modelId, classifierAvailable, requestRouting: requestRouter !== undefined,
 });
 const offerChoice = createChoiceOffer({ documentClient, tableName: threadsTableName, post: (thread, text, blocks) => postToSlack(thread, text, blocks), update: (thread, ts, text, blocks) => slackDelivery.update(thread, ts, text, blocks), log });
-// SLACK-UX-1208: Slack's own queue says "Looking at this..." at once and edits that message into the card, the answer or the notice (the adapter path cannot edit a message and says nothing first).
+// SLACK-UX-1208: Slack's own queue says "Looking at this..." at once and edits that message into the card, the answer or the notice (the adapter path does the same through its commands: slack-adapter-routing.ts).
 const routingEditor = { post: (thread: SlackThread, text: string) => postToSlack(thread, text), update: (thread: SlackThread, ts: string, text: string, blocks?: unknown[]) => slackDelivery.update(thread, ts, text, blocks),
   remove: (thread: SlackThread, ts: string) => slackDelivery.delete(thread, ts) };
 const rememberAnswered = createContinuationRecorder({ documentClient, tableName: threadsTableName, log });
