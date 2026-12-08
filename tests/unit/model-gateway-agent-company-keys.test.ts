@@ -425,12 +425,13 @@ describe("a provider's error answer is marked transient or rejected (own Anthrop
     expect(await committed(g.meter)).toBe(0);
     expect(sink.text()).not.toContain("PROVIDER-CANARY");
   });
-  it("a 400 the provider refused is rejected (and charged here, as before): never marked transient", async () => {
+  it("a 400 the provider refused is rejected and free (ANTHROPIC-FREE-ERRORS-1208: released, 0 committed): never marked transient", async () => {
     const g = companyGateway({ transport: async () => head(400) });
     const sink = await call(g.deps, BODY);
     expect(sink.status).toBe(502);
     expect(sink.headers[PROVIDER_ERROR_HEADER]).toBe("rejected");
-    expect(sink.headers[RELEASED_FAULT_HEADER]).toBeUndefined();
+    expect(sink.headers[RELEASED_FAULT_HEADER]).toBe("1");
+    expect(await committed(g.meter)).toBe(0);
   });
   it("a refused key and a missing model are rejected", async () => {
     for (const status of [401, 403, 404, 422]) {
