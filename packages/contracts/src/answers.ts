@@ -84,6 +84,8 @@ export type AnswerOutcome = (typeof ANSWER_OUTCOMES)[number];
 export const ANSWER_WORDS = {
   notSetUp: "Answers are not set up here yet.",
   notFound: "I don't know. The wiki and the code I can read do not cover this.",
+  /** The code was read and the thing asked about is not in it (no test command is defined): said instead of "I don't know", with what was checked as the answer's unconfirmed line. */
+  notThere: "I looked in the code and did not find this.",
   /** The model's replies were not usable (not the shape the service reads) after it was told what was wrong: never "I don't know", which would say the code was looked at and did not hold the answer. */
   couldNotWrite: "I couldn't put an answer together just now. Try asking again, or start a task to get one.",
   /** The code could not be read at all for this answer (the host did not answer, or the project has no readable repository): never "I don't know", which would say the code was looked at. */

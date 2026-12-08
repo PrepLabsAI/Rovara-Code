@@ -151,7 +151,7 @@ export interface EstimatedSettlement { provider: string; model: string; kind: Pr
 export interface EstimatedCall extends MeterScope {
   callKey: string; month: string; provider: string; model: string; kind: PriceKind; usage: TokenUsage;
   estimateBasis?: ProvisionalEstimate["estimateBasis"]; outputEstimateBasis?: ProvisionalEstimate["outputEstimateBasis"]; estimateStatus?: "estimated"; neverConfirmed?: true;
-  chargeStatus?: "estimated" | "awaiting_usage"; unresolvedAt?: number; settledMicros: number; status: "pending" | "corrected" | "expired"; settledAt: number;
+  chargeStatus?: "estimated" | "awaiting_usage"; /** A charge receipt owns this call's money (revisions arrive through `applyChargeReceipt`); a price correction never changes it. */ receipted?: true; unresolvedAt?: number; settledMicros: number; status: "pending" | "corrected" | "expired"; settledAt: number;
   priceVersion?: number; capExceeded?: true; correctedFrom?: number; correctedTo?: number; deltaMicros?: number; correctedAt?: number; expiredAt?: number; runId?: string; priceSource?: PriceOrigin;
 }
 export interface ExpiryInput { callKey: string; runId: string; now: number; signal?: AbortSignal }
@@ -465,11 +465,17 @@ export class InMemoryMeter implements Meter {
   async pendingFor(key: PriceKey, limit: number, cursor?: string): Promise<PendingPage<EstimatedCall>> {
     if (!validEntry({ ...key, kind: "chat", inputMicrosPerMTok: 1, outputMicrosPerMTok: 1 })) throw new Error("pending unavailable");
     const id = priceKey(key);
-    return pendingPage(this.#pending.get(id) ?? [], this.#callPosition, (callKey) => structuredClone(this.#ledger.get(callKey)!.call), id, limit, cursor);
+    return pendingPage(this.#pending.get(id) ?? [], this.#callPosition, (callKey) => this.#pendingCall(callKey), id, limit, cursor);
   }
   async pendingExpired(now: number, limit: number, cursor?: string): Promise<PendingPage<EstimatedCall>> {
     if (!whole(now)) throw new Error("pending unavailable");
-    return pendingPage(this.#expiryOrder, this.#callPosition, (id) => structuredClone(this.#ledger.get(id)!.call), "expiry", limit, cursor, now - PENDING_RETENTION_DAYS * DAY_MS);
+    return pendingPage(this.#expiryOrder, this.#callPosition, (id) => this.#pendingCall(id), "expiry", limit, cursor, now - PENDING_RETENTION_DAYS * DAY_MS);
+  }
+  /** A pending call as the runners read it: a copy, marked `receipted` while a charge receipt owns its money. */
+  #pendingCall(callKey: string): EstimatedCall {
+    const call = structuredClone(this.#ledger.get(callKey)!.call);
+    if (this.#receipts.has(callKey)) call.receipted = true;
+    return call;
   }
   #removePending(call: EstimatedCall): void {
     const key = priceKey(call); const pending = this.#pending.get(key)!;

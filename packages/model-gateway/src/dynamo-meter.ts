@@ -155,6 +155,12 @@ function toCall(item: Item): EstimatedCall {
   if (origin !== undefined && typeof origin.source === "string" && ["litellm", "aws", "override"].includes(origin.source) && whole(origin.fetchedAt)) call.priceSource = { source: origin.source as "litellm" | "aws" | "override", fetchedAt: origin.fetchedAt };
   return call;
 }
+/** A pending call as the correction runner reads it: `toCall`, marked `receipted` while a charge receipt owns its money (a price correction never changes it). */
+function receiptedCall(item: Item): EstimatedCall {
+  const call = toCall(item);
+  if (item.receipt !== undefined) call.receipted = true;
+  return call;
+}
 function parseCallKey(callKey: string): { pk: string; sk: string; iss: string; cid: string } | undefined {
   let parsed: unknown; try { parsed = JSON.parse(callKey); } catch { return undefined; }
   if (!Array.isArray(parsed) || parsed.length !== 3 || !parsed.every((part) => typeof part === "string") || JSON.stringify(parsed) !== callKey) return undefined;
@@ -857,7 +863,7 @@ export class DynamoMeter implements Meter {
     const after = position === undefined ? `${id}|` : pendingKeyAt(id, position[0], position[1]);
     const index = GATEWAY_LEDGER_INDEXES.pendingByKey;
     const found = await this.#db.query(this.#t.ledger, { index: index.name, limit: limit + 1, key: (e) => `${e.name(index.partitionKey)} = ${e.value(GATEWAY_PENDING_PARTITION)} AND ${e.name(index.sortKey)} > ${e.value(after)}` });
-    const mine = found.filter((item) => typeof item.pendingKeyAt === "string" && item.pendingKeyAt.startsWith(`${id}|`)).map(toCall);
+    const mine = found.filter((item) => typeof item.pendingKeyAt === "string" && item.pendingKeyAt.startsWith(`${id}|`)).map(receiptedCall);
     const items = mine.slice(0, limit); const last = items.at(-1);
     return { items, ...(mine.length > limit && last !== undefined ? { cursor: JSON.stringify([id, last.settledAt, last.callKey]) } : {}) };
   }

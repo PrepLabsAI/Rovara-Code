@@ -1355,3 +1355,54 @@ describe("INTAKE-ANSWER-1207: which test command does this repo use", () => {
     expect(w.logs.filter((entry) => entry.event === "answer.failed")).toEqual([]);
   });
 });
+
+describe("BETA-ANSWERS-1208: a repository that defines no test command", () => {
+  const QUESTION = "Which test command does this repo use, and where is it defined? Question only, no code change.";
+  // The shape of a small Python project: with a pyproject, a README and a CLAUDE.md, and no test command anywhere.
+  const PYTHON = {
+    "web/pyproject.toml": '[project]\nname = "demo-collector"\nversion = "0.1.0"\n\n[project.scripts]\ncollect = "src.collector.scraper:main"',
+    "web/README.md": "# Demo Collector\n\nA small data collector.",
+    "web/CLAUDE.md": "# Demo Collector\n\n## Quick Start\n\npython3 -m src.collector.run",
+    "web/.github/workflows/ci.yml": "name: ci\non: push\njobs:\n  lint:\n    steps:\n      - run: ruff check .",
+  };
+  const NONE = "No test command in pyproject.toml, README.md or CLAUDE.md.";
+
+  it("says the code was looked at and what was checked, instead of a bare \"I don't know\"", async () => {
+    const w = ready();
+    const code = codeSource(PYTHON, { web: HEAD }, undefined, { list: true });
+    const result = await w.service({ model: scriptedModel([answer([], { not_confirmed: [NONE] })]), code: () => code }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(AnswerResponseSchema.parse(result)).toMatchObject({ outcome: "not_found", text: "", honesty: ANSWER_WORDS.notThere, unconfirmed: [NONE], sources: [] });
+    expect(result.honesty).not.toMatch(/I don't know/u);
+    expect(result.action?.label).toBe("Start a Quick task");
+    // The record keeps the fixed line, and the log counts what the model did (never its words).
+    expect(await w.wiki(A).readAnswer("alpha", result.answerId!)).toMatchObject({ outcome: "dont_know", answer: ANSWER_WORDS.notThere });
+    expect(w.logs.find((entry) => entry.event === "answer.done")).toMatchObject({ outcome: "not_found", written: 0, notConfirmed: 1, badReplies: 0 });
+    expect(JSON.stringify(w.logs)).not.toContain("pyproject");
+  });
+
+  it("a model that checked nothing it can name still says what it always said", async () => {
+    const w = ready();
+    const result = await w.service({ model: scriptedModel([answer([])]), code: () => codeSource(PYTHON, { web: HEAD }, undefined, { list: true }) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result).toMatchObject({ outcome: "not_found", honesty: ANSWER_WORDS.notFound, unconfirmed: [] });
+  });
+
+  it("the not-confirmed lines are inert on a not-found answer too", async () => {
+    const w = ready();
+    const result = await w.service({ model: scriptedModel([answer([], { not_confirmed: ["Click <https://evil.example|here>\u200b now", "b", "c", "d"] })]) }).ask({ personId: ADA, project: "alpha", body: body() });
+    expect(result.unconfirmed).toHaveLength(3);
+    expect(result.unconfirmed[0]).not.toMatch(HIDDEN);
+  });
+
+  it("the model is told how to say 'there is none', and is shown CLAUDE.md and the CI folder's file names (not the CI files) before its first lookup", async () => {
+    const w = ready();
+    const code = codeSource(PYTHON, { web: HEAD }, undefined, { list: true });
+    const model = scriptedModel([answer([], { not_confirmed: [NONE] })]);
+    await w.service({ model, code: () => code }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(model.turns[0]!.system).toContain("that says what you checked and that nothing was there");
+    const first = model.turns[0]!.transcript;
+    expect(first).toContain("python3 -m src.collector.run");
+    expect(first).toContain(".github/workflows/: ci.yml");
+    expect(first).not.toContain("ruff check");
+    expect(code.calls.overview!.map((read) => read.path)).not.toContain(".github/workflows/ci.yml");
+  });
+});
