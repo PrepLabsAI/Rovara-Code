@@ -161,12 +161,12 @@ export function hostedDispatcherFlow(env: NodeJS.ProcessEnv, learned?: RegistryT
   return { standingInstructions: standingOf(false), modelAccess, learned: null };
 }
 
-/** Who asks the broker: the given asker, else one built from the dispatcher's environment (the broker function the infrastructure names; none named: undefined). */
+/** Who asks the model-access helper (the function that runs as the broker's role): the given asker, else one built from the dispatcher's environment (the helper function the infrastructure names; none named: undefined). */
 export function brokerModelCheckAsker(inputs: Pick<DispatcherCoreInputs, "env" | "refreshModelCheck" | "brokerClient">): ((companyId: OrgId) => Promise<void>) | undefined {
   return inputs.refreshModelCheck ?? modelCheckRefreshFromEnvironment(inputs.env, inputs.env.AWS_REGION === undefined ? {} : { region: inputs.env.AWS_REGION }, inputs.brokerClient);
 }
 
-/** The step rule's `refresh` option: asks the broker about this company, only where the install gave the dispatcher the way to ask (otherwise `{}`, and an expired check is not redone here). */
+/** The step rule's `refresh` option: asks the helper about this company, only where the install gave the dispatcher the way to ask (otherwise `{}`, and an expired check is not redone here). */
 export function refreshOption(ask: ((companyId: OrgId) => Promise<void>) | undefined, companyId: OrgId): { refresh?: () => Promise<void> } {
   return ask === undefined ? {} : { refresh: () => ask(companyId) };
 }
@@ -242,9 +242,9 @@ export interface DispatcherCoreInputs {
   machines: DispatcherMachineOps;
   /** SQS ChangeMessageVisibility on the core dispatch queue. */
   changeVisibility: (receiptHandle: string, seconds: number) => Promise<void>;
-  /** Asks the BROKER (the only signer for the model gateway) to redo a company's model check that ran out while a step waited; resolves once the broker published it again, throws otherwise. Absent: built from `env` (BROKER_FUNCTION_NAME, set by the infrastructure beside the broker's invoke permission); where the install gave the dispatcher no broker function an expired check is not redone here (the step stops or uses the default as before). */
+  /** Asks the model-access helper (BrokerModelAccess, which runs as the broker's role, the only signer for the model gateway) to redo a company's model check that ran out while a step waited; resolves once it published it again, throws otherwise. Absent: built from `env` (BROKER_MODEL_ACCESS_FUNCTION_NAME, set by the infrastructure beside the broker's invoke permission); where the install gave the dispatcher no broker function an expired check is not redone here (the step stops or uses the default as before). */
   refreshModelCheck?: ((companyId: OrgId) => Promise<void>) | undefined;
-  /** The Lambda client the environment-built asker invokes the broker with (a seam for tests; absent: the real client). */
+  /** The Lambda client the environment-built asker invokes the helper with (a seam for tests; absent: the real client). */
   brokerClient?: Pick<LambdaClient, "send"> | undefined;
   /** The flow inputs every worker job carries, each declared (see DISPATCHER_FLOW_DECLARATIONS). Absent, or any key missing: every company's runtime is refused and its records come back. */
   flow?: DispatcherFlowWiring | ((registry: AdapterRegistry, companyId: OrgId) => DispatcherFlowWiring | undefined);
@@ -346,7 +346,7 @@ export function createDispatcherCoreHost(inputs: DispatcherCoreInputs): { app: C
         // The customer's own AI addresses are refused to the project's sandboxes by name (AI-STORES V3-4 round 4): only where the deployment gave a reader.
         ...gatewayHostsOf(inputs.endpointHosts?.(companyId, env)),
         // The broker's switch controls whether it writes fresh validation rows. The dispatcher always uses a fresh row when present and otherwise its configured default.
-        // A check that ran out while the step waited is redone by the broker (the dispatcher asks it; a failure of any part leaves the step stopped as before), then decided on the fresh row.
+        // A check that ran out while the step waited is redone by the helper function (the dispatcher asks it; a failure of any part leaves the step stopped as before), then decided on the fresh row.
         stepModels: dispatcherStoredAgentModelChoice({ store: registry.require("storage"), companyId, now: () => now().getTime(), defaultRoute: async () => modelAccess?.route(), log: inputs.log,
           ...refreshOption(refreshModelCheck, companyId) }),
         ...(learned === null || learned === undefined ? {} : { learned }),

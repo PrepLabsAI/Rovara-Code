@@ -6,7 +6,6 @@ import { z } from "zod";
 import type { AuthenticatedIdentity } from "../auth.js";
 import { CORE_OFFERED_MODELS_NOT_SET_UP, OFFERED_MODELS_READ_FAILED } from "../core-host/offered-models-http.js";
 import { isCoreJobEvent } from "../core-host/jobs.js";
-import { modelCheckRefreshCompanyOf } from "./model-check-refresh.js";
 import { routeAdminChange, type AdminChangeDependencies } from "./admin-changes.js";
 import { OFFERED_MODELS_COMPANY_PARAMETER, offeredModelsCompany } from "./admin-offered-models.js";
 import { routeAdminRead, type AdminReadDependencies } from "./admin-reads.js";
@@ -221,7 +220,7 @@ export async function dispatchCoreAndOperatorEvent(
   context: { awsRequestId?: string; getRemainingTimeInMillis?: () => number } | undefined,
   hooks: OperatorEventHooks,
 ): Promise<BrokerHttpResponse | undefined> {
-  if (core !== undefined && (isCoreJobEvent(event) || outboxCompaniesOf(event) !== undefined || modelCheckRefreshCompanyOf(event) !== undefined)) return handleCoreEngineEvent(core, event, context, hooks.logStderr);
+  if (core !== undefined && (isCoreJobEvent(event) || outboxCompaniesOf(event) !== undefined)) return handleCoreEngineEvent(core, event, context, hooks.logStderr);
   if (dependencies.workspaces !== undefined && isSlackLinkNoticeEvent(event)) return json(await answerSlackLinkNotice(dependencies, event), "slack-link-notice");
   if (dependencies.workspaces !== undefined && isSlackOutsiderNoticeEvent(event)) return json(await answerSlackOutsiderNotice({ workspaces: dependencies.workspaces, ...companyNameReader(dependencies) }, event), "slack-outsider-notice");
   if (isSlackChannelSharedEvent(event)) return handleSlackChannelSharedEvent(dependencies, event);

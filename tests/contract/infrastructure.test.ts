@@ -276,7 +276,8 @@ describe("control-plane infrastructure", () => {
     // reaper (#85) and reconciler (#86), and the channel API and its event sender
     // (spec 062 Phase 7d: the built-in Slack adapter), and developer sign-in for account linking (spec 064). #1148: and the core engine's attention email sender
     // (which exists only while CoreAttentionEmail is on). WORKER-DELIVERY-IDENTITY step 0: and the EC2 instance state-change handler. CANARY-SESSION: and the beta canary person's session function (declared in the template under its condition; see canary-session-infrastructure.test.ts).
-    template.resourceCountIs("AWS::Lambda::Function", 15);
+    // #1963: and the model-access helper (BrokerModelAccess, which runs as the broker role).
+    template.resourceCountIs("AWS::Lambda::Function", 16);
     expect(json).not.toContain("ZipFile");
     expect(json).not.toContain("not packaged");
     expect(json).toContain("STATE_TABLE_NAME");
@@ -326,7 +327,8 @@ describe("control-plane infrastructure", () => {
     const template = Template.fromStack(stack);
 
     // EVENTS-2: and the event collector (one more Lambda, one more log group). One per Lambda, plus the EC2 session provisioner's and deleter's (#83). #1148: the attention email sender's too. Code train 23: the HTTP API's access log group. WORKER-DELIVERY-IDENTITY step 0: the instance state-change handler's.
-    template.resourceCountIs("AWS::Logs::LogGroup", 18);
+    // #1963: and the model-access helper's log group.
+    template.resourceCountIs("AWS::Logs::LogGroup", 19);
     template.allResourcesProperties("AWS::Logs::LogGroup", {
       RetentionInDays: 30,
     });
@@ -990,7 +992,8 @@ describe("Slack interactivity infrastructure (spec 014)", () => {
     // reaper (#85) and reconciler (#86), and the channel API and its event sender
     // (spec 062 Phase 7d: the built-in Slack adapter), and developer sign-in for account linking (spec 064). #1148: and the core engine's attention email sender
     // (which exists only while CoreAttentionEmail is on). WORKER-DELIVERY-IDENTITY step 0: and the EC2 instance state-change handler. CANARY-SESSION: and the beta canary person's session function (declared in the template under its condition; see canary-session-infrastructure.test.ts).
-    template.resourceCountIs("AWS::Lambda::Function", 15);
+    // #1963: and the model-access helper (BrokerModelAccess, which runs as the broker role).
+    template.resourceCountIs("AWS::Lambda::Function", 16);
   });
 });
 

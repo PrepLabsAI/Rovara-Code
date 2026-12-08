@@ -29,6 +29,7 @@ import {
 import type { AgentXNaming } from "./naming.js";
 import { addBrokerSetting, addPackedSetting } from "./broker-names.js";
 import { AttentionEmail } from "./attention-email.js";
+import { packagedFunction } from "./control-plane.js";
 
 /** DEC 254z-amend3: the stack parameter that holds the test services switch. */
 export const TEST_SERVICES_PARAMETER = "TestServices";
@@ -66,6 +67,21 @@ export interface CoreEngineProps {
   readonly broker: lambda.Function;
   readonly dispatcher: lambda.Function;
   readonly notifyOperator: cloudwatchActions.SnsAction;
+  /** The helper function the dispatcher invokes to have the broker's role redo a company's expired model check. */
+  readonly modelAccess: BrokerModelAccess;
+}
+
+/**
+ * BrokerModelAccess: a small helper function that runs as the BROKER's own role (the task key's policy lets only that role sign: "SignOnlyAsBroker", unchanged). The dispatcher may invoke this function and nothing of the broker.
+ * Its handler (packages/broker/src/aws/broker-model-access.ts) answers a short allowlist of events (MODEL_ACCESS_SOURCES) in strict shapes and refuses everything else with a 400; it never reaches the broker's router, HTTP adapter or
+ * any Slack, GitHub or admin path. Its environment is only what it uses: the State table's name, the gateway's address and agent model (packed), and the task key and issuer (set where the key is made, developer-signin.ts).
+ */
+export class BrokerModelAccess extends Construct {
+  readonly function: ReturnType<typeof packagedFunction>;
+  constructor(scope: Construct, id: string, props: { broker: lambda.Function; stateTableName: string }) {
+    super(scope, id);
+    this.function = packagedFunction(this, "Function", "packages/broker/src/aws/broker-model-access.ts", { STATE_TABLE_NAME: props.stateTableName }, Duration.seconds(30), [], 512, [], props.broker.role);
+  }
 }
 
 export class CoreEngine extends Construct {
@@ -126,11 +142,6 @@ export class CoreEngine extends Construct {
     addPackedSetting(dispatcher, "coreOutboxStreamRelay", CORE_OUTBOX_STREAM_RELAY_ON);
     broker.addEnvironment("ROVARA_POLICY_HOOK", this.policyHook.valueAsString);
     dispatcher.addEnvironment("ROVARA_POLICY_HOOK", this.policyHook.valueAsString);
-    // A company's saved model check that ran out while a step waited in the dispatch queue is redone by the BROKER, the only signer for the model gateway (the task key's policy denies kms:Sign to every other role, and stays so).
-    // The dispatcher invokes the broker with one small event naming the company (aws/model-check-refresh.ts): this one variable, and this one permission on the broker's own resource policy (the dispatcher's role policy and
-    // the key policies are unchanged). Nothing else of the broker is reachable through it: the broker answers that event with the model check's publish only.
-    dispatcher.addEnvironment("BROKER_FUNCTION_NAME", broker.functionName);
-    broker.addPermission("DispatcherRefreshesModelCheck", { principal: new iam.ArnPrincipal(dispatcher.role!.roleArn), action: "lambda:InvokeFunction" });
     // Core switch-on blocker (2026-11-17): the model gateway's host and the agent model, for both functions (core-host/gateway-model-access.ts). Stack parameters, so an upgrade keeps them
     // (OPERATOR_PARAMETERS); packed, because the broker's 4 KB has no room for two more variables (a host has no separator; the broker reads `https://<host>`). Both empty (the
     // default): the core refuses the switch by name, as before.
@@ -142,7 +153,12 @@ export class CoreEngine extends Construct {
     for (const [key, value] of [["coreModelGateway", this.modelGatewayHost.valueAsString], ["coreAgentModel", this.agentModel.valueAsString]] as const) {
       addBrokerSetting(broker, props.naming, key, value);
       addPackedSetting(dispatcher, key, value);
+      addPackedSetting(props.modelAccess.function, key, value); // the helper reads the gateway's address and the agent model as the broker does
     }
+    // A company's saved model check that ran out while a step waited in the dispatch queue is redone by the helper function BrokerModelAccess (below), which runs as the broker's role: the dispatcher is told the helper's
+    // name, and the helper's resource policy lets the dispatcher's role invoke it and nobody else. The BROKER function has no new permission, the dispatcher role policy and every key policy are unchanged.
+    dispatcher.addEnvironment("BROKER_MODEL_ACCESS_FUNCTION_NAME", props.modelAccess.function.functionName);
+    props.modelAccess.function.addPermission("DispatcherInvokesModelAccess", { principal: new iam.ArnPrincipal(dispatcher.role!.roleArn), action: "lambda:InvokeFunction" });
     // DEC 254z-amend3: test services, ON by default with the owner's opt-out "0". A stack parameter, so an upgrade keeps what the operator set (OPERATOR_PARAMETERS); packed (`td`, read as ROVARA_TEST_SERVICES)
     // for the broker and the dispatcher, where the core reads it, and given whole to the session steps (control-plane.ts). Code's workers cannot run test services yet, so while it is on the broker and the
     // dispatcher say "not available here" (aws/hosted-test-services.ts).

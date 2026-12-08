@@ -1,6 +1,7 @@
-// Opus review probes for #1963 (an expired model check is redone by the BROKER at the dispatcher's request). Reviewer-only: pins what the review found (the fence races, and F1: the dispatcher holds no signer, so the refresh path must not need one).
+// Opus review probes for #1963 (an expired model check is redone by the helper function that runs as the broker's role, at the dispatcher's request). Reviewer-only: pins what the review found (the fence races, and F1: the dispatcher holds no signer, so the refresh path must not need one).
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MODEL_RULES, agentModelIdentity, type ModelRules, type OrgId } from "@agentx/contracts";
+import { publishFreshModelCheck } from "../../packages/broker/src/aws/model-access-helper.js";
 import { createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { dispatcherStoredAgentModelChoice } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
 import { readModelSelectionPolicy, policyWrite } from "../../packages/broker/src/core/model-selection/policy-store.js";
@@ -16,7 +17,10 @@ const rules: ModelRules = { ...DEFAULT_MODEL_RULES, sources: ["openai_key"] };
 const setup = { pattern: "balanced" as const, slots: { strong: agentModelIdentity("gpt-6.2-sol"), fast: agentModelIdentity("gpt-6.1-terra") }, stepUp: true, by: "person-priya", at: "2026-12-07T00:00:00.000Z" };
 let n = 0;
 
-/** A broker over `store` (its own republish is the refresh), so a probe can race the store. */
+/** The helper function's refresh over `store` (what BrokerModelAccess runs), so a probe can race the store. */
+const refreshOver = (store: Parameters<typeof createAgentModelChoice>[0]["store"], ORG: OrgId, reader: ReturnType<typeof createFakeOfferedModels>, clock: { ms: number }) => () => publishFreshModelCheck({ store, companyId: ORG, reader, install: { route: async () => route }, now: () => clock.ms });
+
+/** A broker over `store` (it publishes the first check), so a probe can race the store. */
 const brokerOver = (store: Parameters<typeof createAgentModelChoice>[0]["store"], ORG: OrgId, reader: ReturnType<typeof createFakeOfferedModels>, clock: { ms: number }) =>
   createAgentModelChoice({ store, companyId: ORG, audit: { stage: () => [], async record() {} }, approvers: createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId: ORG }), now: () => new Date(clock.ms) }), reader, defaultModel: async () => INSTALL, now: () => clock.ms });
 
@@ -43,8 +47,7 @@ describe("#1963 review probes", () => {
       if (!raced) { raced = true; const p = await readModelSelectionPolicy(w.store, w.ORG); await w.store.transact(policyWrite({ orgId: w.ORG, seenRevision: p.revision, rules, pins: {}, setup, by: "person-priya", at: "2026-12-07T00:01:00.000Z" })); }
       return w.store.transact(ops);
     } };
-    const broker = brokerOver(racing, w.ORG, w.reader, w.clock);
-    const result = await dispatcherOf(w, () => broker.republish()).choose({ stage: "build" });
+    const result = await dispatcherOf(w, refreshOver(racing, w.ORG, w.reader, w.clock)).choose({ stage: "build" });
     expect(raced).toBe(true);
     expect(result).toMatchObject({ ok: false, code: "MODEL_STALE" });
     expect(JSON.stringify(result)).not.toContain(`"modelId":"${INSTALL}"`);
@@ -53,7 +56,7 @@ describe("#1963 review probes", () => {
   it("R2: two dispatchers asking at once (and a broker publish between): both steps run on the setup's model", async () => {
     const w = await company(true);
     w.clock.ms += 61_000;
-    const [a, b] = await Promise.all([dispatcherOf(w, () => w.broker.republish()).choose({ stage: "build" }), dispatcherOf(w, () => w.broker.republish()).choose({ stage: "build" }), w.broker.stepModels.choose({ stage: "build" })]);
+    const [a, b] = await Promise.all([dispatcherOf(w, refreshOver(w.store, w.ORG, w.reader, w.clock)).choose({ stage: "build" }), dispatcherOf(w, refreshOver(w.store, w.ORG, w.reader, w.clock)).choose({ stage: "build" }), w.broker.stepModels.choose({ stage: "build" })]);
     expect(a).toMatchObject({ ok: true, step: { model: { modelId: "gpt-6.1-terra" } } });
     expect(b).toMatchObject({ ok: true, step: { model: { modelId: "gpt-6.1-terra" } } });
   });
@@ -62,7 +65,7 @@ describe("#1963 review probes", () => {
     const w = await company(true);
     w.clock.ms += 61_000;
     w.reader.set(w.ORG, [INSTALL, "gpt-6.2-sol"]);
-    const result = await dispatcherOf(w, () => w.broker.republish()).choose({ stage: "build" });
+    const result = await dispatcherOf(w, refreshOver(w.store, w.ORG, w.reader, w.clock)).choose({ stage: "build" });
     expect(JSON.stringify(result)).not.toContain("gpt-6.1-terra\"");
   });
 

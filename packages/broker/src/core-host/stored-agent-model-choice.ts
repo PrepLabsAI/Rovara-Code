@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 // ANSWER-3: broker validation lives on the existing company MODEL_SELECTION_POLICY row in State.
-// No signing/HTTP capability or sign-in-table grant is needed by the dispatcher. DocumentStore.get is strongly consistent. A check that ran out while a step waited is redone BY THE BROKER, which the dispatcher asks (`dispatcherStoredAgentModelChoice`'s `refresh`; aws/model-check-refresh.ts).
+// No signing/HTTP capability or sign-in-table grant is needed by the dispatcher. DocumentStore.get is strongly consistent. A check that ran out while a step waited is redone by the helper function that runs as the broker's role, which the dispatcher asks (`dispatcherStoredAgentModelChoice`'s `refresh`; aws/model-check-refresh.ts).
 import { z } from "zod";
 import { AGENT_MODEL_NAME, OfferedAgentModelsSchema, StageModelOverridesSchema, agentModelIdentity, agentModelName, canonicalModelName, when,
   type DocumentStore, type InvocationModelRoute, type OrgId, type StoredDocument } from "@agentx/contracts";
@@ -103,12 +103,12 @@ async function defaultUnlessSetup(input: { store: Pick<DocumentStore, "get">; co
 
 /** Dispatcher policy: absence or expiry of the broker's check uses the install's configured default ONLY for a company with no saved setup (a saved setup stops the step with MODEL_STALE, so the dispatch retries); malformed and off-list state still refuses. */
 export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentStore, "get">; companyId: OrgId; now: () => number; defaultRoute: () => Promise<InvocationModelRoute | undefined>; log: (entry: Record<string, unknown>) => void;
-  /** Asks the broker to redo its check and write the fresh result (the broker's own `publishAgentModelChoice`; the dispatcher writes nothing). Absent (the preview, or no broker function here): an expired check is handled as before. */
+  /** Asks the helper function to redo the check and write the fresh result (the same `publishAgentModelChoice` the broker uses; the dispatcher writes nothing). Absent (the preview, or no helper function here): an expired check is handled as before. */
   refresh?: () => Promise<void> }): Pick<ModelSelectionService, "choose"> {
   const validated = storedAgentModelChoice(input);
   /** The check was redone and written (false: no refresh here, or it failed, which leaves the step as it was). */
   const redone = async (): Promise<boolean> => input.refresh !== undefined && input.refresh().then(() => true, () => false);
-  /** The check ran out while the step waited in the dispatch queue: do the broker's check again (once), then decide on the fresh row exactly as for an unexpired one. Any failure of the refresh leaves the step as it was. */
+  /** The check ran out while the step waited in the dispatch queue: do the model check again (once, by the helper), then decide on the fresh row exactly as for an unexpired one. Any failure of the refresh leaves the step as it was. */
   const afterExpiry = async (request: Parameters<ModelSelectionService["choose"]>[0], policy: { setup?: unknown }, refreshed: boolean): Promise<StepChoice> => {
     input.log({ component: "dispatcher", event: "core_engine.model_choice_expired" });
     if (!refreshed && await redone()) return decide(request, true);

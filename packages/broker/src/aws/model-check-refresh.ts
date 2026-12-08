@@ -1,19 +1,24 @@
-// A company's saved model check (the broker's validation on its policy row) lives 60 seconds. The broker alone signs for the model gateway, so a check that ran out while a step waited in the dispatch queue
-// is redone BY THE BROKER: the dispatcher invokes the broker function with one small event naming the company, the broker publishes the check again (the same `publishAgentModelChoice` it runs before each handoff,
-// over its own pinned list and its own signing), and the dispatcher reads the row again. The dispatcher holds no signing right and no list reader.
+// A company's saved model check (the broker's validation on its policy row) lives 60 seconds. The task key's policy lets only the broker's role sign for the model gateway, so a check that ran out while a step waited in
+// the dispatch queue is redone by a small HELPER function that runs as that same role (BrokerModelAccess, infra/lib/core-engine.ts; its entry is broker-model-access.ts). The dispatcher holds no signing right and invokes only that
+// helper, never the broker: the helper accepts a short allowlist of events (MODEL_ACCESS_SOURCES) and nothing else, so the grant to invoke it is no grant to reach the broker's HTTP or Slack or GitHub paths.
 import { OrgIdSchema, type OrgId } from "@agentx/contracts";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { z } from "zod";
 
-/** The `source` of the event the dispatcher sends the broker: `{ source: "agentx.model-check-refresh", companyId }`. */
+/** The `source` of the event the dispatcher sends the helper: `{ source: "agentx.model-check-refresh", companyId }`. */
 export const MODEL_CHECK_REFRESH_SOURCE = "agentx.model-check-refresh";
-/** The broker function the dispatcher invokes (a plain variable of the dispatcher, set by the infrastructure beside the invoke permission). */
-export const MODEL_CHECK_REFRESH_FUNCTION_VARIABLE = "BROKER_FUNCTION_NAME";
-export const MODEL_CHECK_REFRESH_FAILED = "the broker could not redo the company's model check";
+/** The next-call reader's source (a stacked change wires its handler; until then the helper refuses it as not wired). */
+export const NEXT_CALL_BOUND_SOURCE = "agentx.next-call-bound";
+/** THE allowlist of events the helper function answers. Any other event, or one carrying keys its source does not name (a `requestContext`, an authorizer, a Slack action), is refused before anything is read. */
+export const MODEL_ACCESS_SOURCES = [MODEL_CHECK_REFRESH_SOURCE, NEXT_CALL_BOUND_SOURCE] as const;
+export type ModelAccessSource = (typeof MODEL_ACCESS_SOURCES)[number];
+/** The helper function the dispatcher invokes (a plain variable of the dispatcher, set by the infrastructure beside the invoke permission on that function only). */
+export const MODEL_CHECK_REFRESH_FUNCTION_VARIABLE = "BROKER_MODEL_ACCESS_FUNCTION_NAME";
+export const MODEL_CHECK_REFRESH_FAILED = "the company's model check could not be redone";
 const INVOKE_TIMEOUT_MS = 15_000;
 const Event = z.object({ source: z.literal(MODEL_CHECK_REFRESH_SOURCE), companyId: OrgIdSchema }).strict();
 const Envelope = z.object({ statusCode: z.literal(200), body: z.string() }).passthrough();
-const Answer = z.object({ refreshed: z.literal(true), requestId: z.literal("core-engine").optional() }).strict();
+const Answer = z.object({ refreshed: z.literal(true) }).strict();
 
 /** The company a refresh event names, or undefined when the event is anything else (including a malformed one). */
 export function modelCheckRefreshCompanyOf(event: unknown): OrgId | undefined {
@@ -21,18 +26,9 @@ export function modelCheckRefreshCompanyOf(event: unknown): OrgId | undefined {
   return parsed.success ? parsed.data.companyId : undefined;
 }
 
-/** The broker's side: the company's runtime is built (which registers its model choice), then its check is published again. Throws when there is no choice for the company or the publish fails. */
-export async function refreshModelCheckOf(input: { companyId: OrgId; ready: (companyId: OrgId) => Promise<unknown>; choiceFor: (companyId: string) => { republish(): Promise<void> } | undefined }): Promise<{ refreshed: true }> {
-  await input.ready(input.companyId);
-  const choice = input.choiceFor(input.companyId);
-  if (choice === undefined) throw new Error(MODEL_CHECK_REFRESH_FAILED);
-  await choice.republish();
-  return { refreshed: true };
-}
-
 /**
- * The dispatcher's side: asks the broker, once and in time, to redo one company's check. Resolves only when the broker answered that it published; throws (fixed words) otherwise.
- * Undefined where the install gave the dispatcher no broker function name (the check is then not redone and the step is decided on the row as before).
+ * The dispatcher's side: asks the helper, once and in time, to redo one company's check. Resolves only when the helper answered that it published; throws (fixed words) otherwise.
+ * Undefined where the install gave the dispatcher no helper function (the check is then not redone and the step is decided on the row as before).
  */
 export function modelCheckRefreshFromEnvironment(env: NodeJS.ProcessEnv, clientConfiguration: { region?: string }, client?: Pick<LambdaClient, "send">): ((companyId: OrgId) => Promise<void>) | undefined {
   const functionName = env[MODEL_CHECK_REFRESH_FUNCTION_VARIABLE];

@@ -92,7 +92,8 @@ describe("the model gateway settings (stack parameters CoreModelGatewayHost and 
   it("are used by nothing else (no IAM, no other function), in the named and the app's template alike", () => {
     for (const template of [json, inApp]) {
       const users = Object.entries(template.Resources).filter(([, resource]) => /"Ref":"Core(ModelGatewayHost|AgentModel)"/u.test(JSON.stringify(resource))).map(([id]) => id.replace(/[0-9A-F]{8}$/u, ""));
-      expect(users.sort()).toEqual(["Broker", "Dispatcher"]);
+      // #1963: the model-access helper (it runs as the broker role) reads the same two, packed, to redo a company's model check; it is the one function besides the broker and the dispatcher.
+      expect(users.sort()).toEqual(["Broker", "BrokerModelAccessFunction", "Dispatcher"]);
     }
   });
 
