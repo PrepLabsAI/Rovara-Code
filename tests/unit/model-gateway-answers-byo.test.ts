@@ -47,7 +47,7 @@ async function prices(extra: readonly Row[] = []) {
 }
 
 /** One company's world: its saved source, its Bedrock connection (or none), the fake Bedrock behind it, the answers route and the agent route on the same ports. */
-async function world(options: { rows?: readonly Row[]; byCompany?: Record<string, BedrockConnection | undefined>; connection?: BedrockConnection | undefined; saved?: AgentAiSource | undefined; switchedOn?: ReadonlySet<string>; rovara?: boolean; assume?: AssumeResult; bedrockStatus?: number; bedrockBody?: string } = {}) {
+async function world(options: { limits?: (provider: string, model: string) => number; rows?: readonly Row[]; byCompany?: Record<string, BedrockConnection | undefined>; connection?: BedrockConnection | undefined; saved?: AgentAiSource | undefined; switchedOn?: ReadonlySet<string>; rovara?: boolean; assume?: AssumeResult; bedrockStatus?: number; bedrockBody?: string } = {}) {
   const snapshot = await prices(options.rows);
   let selected: AgentAiSource | undefined = "saved" in options ? options.saved : "bedrock_byo";
   const sources: AgentAiSourceReader = { sourceFor: async () => selected };
@@ -90,7 +90,7 @@ async function world(options: { rows?: readonly Row[]; byCompany?: Record<string
   agentMeter.settleV2 = async (input) => { await settleAgent(input); agentReceipts.push(input.receipt); };
   const companyCaps = new FixedCapsSource({ ...caps, companyMonth: 1_000_000_000 });
   const anthropicSent: ProviderRequest[] = [];
-  const common = { keys, meter, companyCaps, modelLimits: { maxOutputTokens: () => 128_000 }, transport: async (request: ProviderRequest) => { anthropicSent.push(request); return { status: 200, body: answer() }; },
+  const common = { keys, meter, companyCaps, modelLimits: { maxOutputTokens: options.limits ?? (() => 128_000) }, transport: async (request: ProviderRequest) => { anthropicSent.push(request); return { status: 200, body: answer() }; },
     ...(options.rovara === true ? { rovaraDefault: { ai, sources, disabled: new Set<string>(), switchedOn } } : {}), byoSource: { byo, sources, switchedOn, prices: snapshot } };
   const { deps, logs } = setup({ prices: snapshot, meter: agentMeter, chargeReceipts: { source: (_c, _m, resolved) => resolved },
     answers: createAnswersRoutes({ ...common, limits: { limitFor: async () => undefined } }),
@@ -244,6 +244,37 @@ describe("answers on its own Bedrock: the substitute model", () => {
     expect(await g.quote(null)).toMatchObject({ state: "unavailable" });
     expect((await g.quote(null)).runPrice).toBeUndefined();
     expect((await g.quote("learning")).runPrice).toBeUndefined();
+  });
+
+  it("an answers-purpose quote put into an agent token never sends the substitute on the agent route (model_mismatch or byo_model, nothing held or sent)", async () => {
+    for (const picked of [models, { [model]: "not-a-bedrock-model-id", ...models }]) {
+      const g = await world({ connection: connection(picked), rows });
+      expect(g.grant).toMatchObject({ model, catalogModel: HAIKU_ID });
+      expect((await call(g.deps, requestBody, mint({ runPrice: g.grant }))).status).not.toBe(200);
+      expect(g.sent).toEqual([]); expect(g.agentReceipts).toEqual([]);
+      expect(g.logs.filter(swapped)).toEqual([]);
+      expect((await g.agentMeter.read(scope)).every((r) => r.committed === 0)).toBe(true);
+    }
+  });
+
+  for (const maxTokens of [undefined, 64_000]) {
+    it(`max_tokens bounded for the install's model (${String(maxTokens ?? "unset")}) is held to the substitute's own output limit before the hold`, async () => {
+      const g = await world({ connection: connection(models), rows, limits: (_provider, name) => (name === HAIKU ? 4_096 : 128_000) });
+      const body: Record<string, unknown> = { ...requestBody, max_tokens: maxTokens };
+      const sink = new MemorySink();
+      await handleGateway(g.deps, { method: "POST", url: ANSWERS_PATHS[0], headers: { "content-type": "application/json", "x-api-key": mint({ stp: ANSWERS_STEP, pay: { kind: "project", project: claims.pid } }) }, body: (async function* () { yield Buffer.from(JSON.stringify(body)); })() }, sink);
+      expect(sink.status).toBe(200);
+      expect(modelOf(g)).toBe(HAIKU_ID);
+      expect((JSON.parse(Buffer.from(g.sent[0]!.request.body).toString("utf8")) as { max_tokens: number }).max_tokens).toBe(4_096);
+      expect(g.logs.filter((e) => (e as { event?: string }).event === "settled")).toMatchObject([{ appliedMaxOutputTokens: 4_096 }]);
+    });
+  }
+  it("a model in the connection keeps its own max_tokens bound (no substitute, no clamp)", async () => {
+    const g = await world({ connection: connection({ [model]: BEDROCK_ID, ...models }), rows, limits: (_provider, name) => (name === HAIKU ? 4_096 : 128_000) });
+    const sink = new MemorySink();
+    await handleGateway(g.deps, { method: "POST", url: ANSWERS_PATHS[0], headers: { "content-type": "application/json", "x-api-key": mint({ stp: ANSWERS_STEP, pay: { kind: "project", project: claims.pid } }) }, body: (async function* () { yield Buffer.from(JSON.stringify({ ...requestBody, max_tokens: 64_000 })); })() }, sink);
+    expect(sink.status).toBe(200);
+    expect((JSON.parse(Buffer.from(g.sent[0]!.request.body).toString("utf8")) as { max_tokens: number }).max_tokens).toBe(64_000);
   });
 
   it("the choice does not depend on the order the connection lists its models, and a tie goes to the lowest name", async () => {

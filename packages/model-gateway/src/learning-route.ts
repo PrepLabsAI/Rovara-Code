@@ -278,7 +278,7 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
       /** The checked call as the admitted source sends it: the model is one of the token's; own Bedrock sends the id the company picked; Rovara's AI only an allow-listed model. */
       const forSource = (checked: RouteCall, claims: TaskClaims): RouteCall | GuardFailure => {
         if (!claims.mdl.includes(checked.model)) return notAllowed;
-        if (byo !== undefined) return guardByo(byo, checked);
+        if (byo !== undefined) return guardByo(byo, checked, options.modelLimits);
         if (rovara === undefined) return checked;
         return options.rovaraDefault?.disabled?.has(checked.model) === true ? notAllowed : rovaraGuard(checked, rovara.ai);
       };

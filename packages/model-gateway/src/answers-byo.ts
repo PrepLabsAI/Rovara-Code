@@ -8,7 +8,7 @@ import { BEDROCK_BYO_REGION } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
 import { byoUsable, cheapestClaude } from "./byo-substitute.js";
 import type { ChargeSource } from "./charge-producer.js";
-import type { GuardFailure } from "./guard.js";
+import type { GuardFailure, ModelLimitsSource } from "./guard.js";
 import type { ByoSourceOptions, RoutePauseReason } from "./learning-route.js";
 import type { TaskClaims } from "./model-gateway-token.js";
 import type { ProviderTransport } from "./provider.js";
@@ -42,11 +42,24 @@ export async function admitByo(source: ByoSourceOptions, claims: TaskClaims, sig
 }
 
 /** The checked call as the company's Bedrock takes it: only a model the company picked (or the Claude model admission chose in its place, so the id, the price and the receipt are the substitute's), as the id it picked for it (Claude through InvokeModel, any other maker's through Converse). */
-export function guardByo(state: ByoState, checked: RouteCall): RouteCall | GuardFailure {
-  const name = byoUsable(state.connection, checked.model) ? checked.model : state.swapped?.to;
+export function guardByo(state: ByoState, checked: RouteCall, limits?: ModelLimitsSource): RouteCall | GuardFailure {
+  const own = byoUsable(state.connection, checked.model);
+  const name = own ? checked.model : state.swapped?.to;
   const id = name === undefined ? undefined : state.connection.models[name];
   if (id === undefined || !byoServable(id, state.connection.allowGlobal)) return MODEL_GUARD;
-  return byoCall(checked, id, state.connection.allowGlobal);
+  return byoCall(own ? checked : heldToSubstitute(checked, name!, limits), id, state.connection.allowGlobal);
+}
+
+/**
+ * The request's `max_tokens` was bounded by the token model's own output limit (guard.ts); a substitute may allow fewer (an older Haiku: 4,096), and Bedrock refuses a larger value. So it is held to the substitute's
+ * own row before the hold is priced: the hold, the deadline and the body all use the lower value. No row (or a row that cannot be read) leaves the call as it was.
+ */
+function heldToSubstitute(checked: RouteCall, name: string, limits: ModelLimitsSource | undefined): RouteCall {
+  let limit: unknown;
+  try { limit = limits?.maxOutputTokens("anthropic", name); } catch { limit = undefined; }
+  if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || checked.maxTokens <= limit) return checked;
+  const body = JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>;
+  return { ...checked, maxTokens: limit, bytes: Buffer.from(JSON.stringify({ ...body, max_tokens: limit })) };
 }
 
 /** The customer's role as THIS company (after the hold): the marker that stands for the key, or why nothing is sent ($0), in the pause words that say what to fix. */
