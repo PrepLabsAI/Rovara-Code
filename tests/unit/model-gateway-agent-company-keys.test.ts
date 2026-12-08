@@ -414,6 +414,64 @@ describe("gateway process, company-key mode", () => {
 });
 
 // PROVIDER-RETRY-1208: the gateway says, in one fixed header, whether a provider's error answer is worth another try (the runtime reads it: model-runtime PROVIDER_ERROR_HEADER).
+// PROVIDER-GRAMMAR-1208 (beta 2026-12-08): the Messages API answers 400 "Schema is too complex for compilation" for strict tools whose compiled grammar is over its internal limit: sent ONCE more without strict.
+describe("own Anthropic key: a refused strict-tool grammar is sent once more without strict (PROVIDER-GRAMMAR-1208)", () => {
+  const COMPLEX = JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Schema is too complex for compilation." } });
+  const tool = (strict: boolean) => ({ name: "submit_requirements", description: "d", ...(strict ? { strict: true } : {}), input_schema: { type: "object", properties: { a: { type: "string" } }, required: [], additionalProperties: false } });
+  const body = { ...requestBody, max_tokens: 4_096, tools: [tool(true)] };
+  const refuse = () => ({ status: 400, body: (async function* () { yield Buffer.from(COMPLEX); })() });
+  const toolsOf = (request: ProviderRequest) => (JSON.parse(Buffer.from(request.body).toString("utf8")) as { tools: Array<{ strict?: boolean }> }).tools;
+
+  it("sends again with strict off, once; the answer of the second send is the call's and is charged as a call that never failed", async () => {
+    const base = companyGateway();
+    expect((await call(base.deps, body)).status).toBe(200);
+    const once = await committed(base.meter);
+    expect(once).toBeGreaterThan(0);
+    let n = 0;
+    const g = companyGateway({ transport: async (request) => { g.sent.push(request); return ++n === 1 ? refuse() : { status: 200, body: answer() }; } });
+    expect((await call(g.deps, body)).status).toBe(200);
+    expect(g.sent).toHaveLength(2);
+    expect(toolsOf(g.sent[0]!)[0]!.strict).toBe(true);
+    expect(toolsOf(g.sent[1]!)[0]!.strict).toBeUndefined();
+    expect(await committed(g.meter)).toBe(once);
+  });
+
+  it("never twice: a refusal after the retry is the call's (502 rejected, free)", async () => {
+    const g = companyGateway({ transport: async (request) => { g.sent.push(request); return refuse(); } });
+    const sink = await call(g.deps, body);
+    expect(g.sent).toHaveLength(2);
+    expect(sink.status).toBe(502);
+    expect(sink.headers[PROVIDER_ERROR_HEADER]).toBe("rejected");
+    expect(await committed(g.meter)).toBe(0);
+    expect(g.meter.billedCalls(claims.iss, cidA)).toEqual([]);
+  });
+
+  it("only for the complexity words, and only with a strict tool to take off", async () => {
+    const other = companyGateway({ transport: async (request) => { other.sent.push(request); return { status: 400, body: (async function* () { yield Buffer.from("{}"); })() }; } });
+    expect((await call(other.deps, body)).status).toBe(502);
+    expect(other.sent).toHaveLength(1);
+    const plain = companyGateway({ transport: async (request) => { plain.sent.push(request); return refuse(); } });
+    expect((await call(plain.deps, { ...body, tools: [tool(false)] })).status).toBe(502);
+    expect(plain.sent).toHaveLength(1);
+  });
+
+  it("a request whose strict tools fit the budget goes out as it came, byte for byte, in one send", async () => {
+    const g = companyGateway();
+    expect((await call(g.deps, body)).status).toBe(200);
+    expect(g.sent).toHaveLength(1);
+    expect(toolsOf(g.sent[0]!)).toEqual(body.tools);
+  });
+
+  it("a strict tool over the grammar budget loses strict before the call, the others keep it", async () => {
+    const optional = Object.fromEntries(Array.from({ length: 16 }, (_, index) => [`o${index}`, { type: "string" }]));
+    const big = { name: "submit_big", description: "d", strict: true, input_schema: { type: "object", properties: optional, required: [], additionalProperties: false } };
+    const g = companyGateway();
+    expect((await call(g.deps, { ...body, tools: [tool(true), big] })).status).toBe(200);
+    expect(g.sent).toHaveLength(1);
+    expect(toolsOf(g.sent[0]!).map((entry) => entry.strict)).toEqual([true, undefined]);
+  });
+});
+
 describe("a provider's error answer is marked transient or rejected (own Anthropic key)", () => {
   const BODY = { ...requestBody, max_tokens: 4_096 };
   const head = (status: number) => ({ status, body: (async function* () { yield Buffer.from("PROVIDER-CANARY"); })() });

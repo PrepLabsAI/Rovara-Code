@@ -167,8 +167,28 @@ describe("the Slack service's routing (Task 21)", () => {
       expect(card.text).toContain("I couldn't check this request just now. Choose how to handle it.");
       expect(JSON.stringify(card.blocks)).not.toContain("\"style\":\"primary\"");
       expect(logs[0]).toEqual({ event: "route.classified", fields: { eventId: message.eventId, choiceId: routedChoiceId(message.eventId), kind: "unclear",
-        outcome: route === undefined ? "unavailable" : "invalid", latencyMs: expect.any(Number) as number } });
+        outcome: route === undefined ? "unavailable" : "invalid", ...(route === undefined ? {} : { invalidReason: "call_failed" }), latencyMs: expect.any(Number) as number } });
     }
+  });
+
+  it("never auto-starts a small change read from a wrapped reply (it may quote the message): the card with Start is offered instead", async () => {
+    const { logs, log, offer, notify, store } = setup();
+    const starts: string[] = [];
+    const autoStart = async (input: { requestId: string }) => { starts.push(input.requestId); return { started: true as const, taskId: "task-1" }; };
+    await routeSlackRequest(message, { route: async () => ({ kind: "small_change", outcome: "ok", wrapped: true }), offer, notify, autoStart, answer: async () => undefined, finish: async () => undefined, log });
+    expect(starts).toEqual([]);
+    expect(await store.choose({ thread, userId: message.userId, workflowPath: "QUICK" })).toMatchObject({ choiceId: routedChoiceId(message.eventId), suggestion: "small_change" });
+    expect(logs[0]).toEqual({ event: "route.classified", fields: { eventId: message.eventId, choiceId: routedChoiceId(message.eventId), kind: "small_change", outcome: "ok", wrapped: true, latencyMs: expect.any(Number) as number } });
+    // The bare form still goes to the broker's own check, as before.
+    const bare = { ...message, eventId: "Ev0000000043", thread: { ...thread, threadTs: "1695500000.000002" } };
+    await routeSlackRequest(bare, { route: async () => ({ kind: "small_change", outcome: "ok" }), offer, notify, autoStart, answer: async () => undefined, finish: async () => undefined, log });
+    expect(starts).toEqual([routedChoiceId(bare.eventId)]);
+  });
+
+  it("logs why a reply was not a route as a fixed word, and nothing the model said", async () => {
+    const { logs, log, offer, notify } = setup();
+    await routeSlackRequest(message, { route: async () => ({ kind: "unclear", outcome: "invalid", invalidReason: "truncated" }), offer, notify, answer: async () => undefined, finish: async () => undefined, log });
+    expect(logs[0]).toEqual({ event: "route.classified", fields: { eventId: message.eventId, choiceId: routedChoiceId(message.eventId), kind: "unclear", outcome: "invalid", invalidReason: "truncated", latencyMs: expect.any(Number) as number } });
   });
 
   it.each([

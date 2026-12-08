@@ -18,6 +18,7 @@ import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
 import { chatDeniedWhy, notifyModelDenied, type ModelDenied } from "./model-denied.js";
 import { ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
 import { retiredModelWords, type RetiredModelRow } from "@preplabsai/rovara-gateway-client/retired-models";
+import { strictRefused, withoutStrict } from "./bedrock-tool-schema.js";
 import { anthropicKeyCall, bedrockValidationReason, byoCall, byoServable, claudePricedAs, PROVIDER_ERROR, PROVIDER_REFUSED, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
 export { BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_FEATURE, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE } from "./rovara-ai-call.js";
 import { validCaps, withTaskLimit, type Caps, type CapsSource } from "./caps.js";
@@ -54,7 +55,7 @@ export interface GatewaySink { head(status: number, headers: Readonly<Record<str
  * (task, person, project, upkeep, company), `route` the route that answered and `payer` who pays for the call's AI (the source word, set once the company's choice
  * is read). Fixed words and numbers only: never a token, key, prompt, provider text, company or task id.
  */
-export type RefusedLogReason = "bedrock_401" | "bedrock_403" | "bedrock_429" | "bedrock_other" | "upstream_validation" | "upstream_validation_tool_unions" | "meter_busy" | RunPriceRefusedReason;
+export type RefusedLogReason = "bedrock_401" | "bedrock_403" | "bedrock_429" | "bedrock_other" | "upstream_validation" | "upstream_validation_tool_unions" | "upstream_validation_grammar" | "meter_busy" | RunPriceRefusedReason;
 /**
  * Which run-price check refused a `run_price_authorization_required` call. Log only: the client's body, status and code never change. One fixed word per check
  * (a stable list: add, never rename): `signed_price_missing` the token carries no run price for a source that needs one; the `rovara_*`, `receipts_unavailable`
@@ -73,7 +74,7 @@ const REFUSAL_CODE = /^[a-z0-9_]{1,64}$/u;
 /** A refusal code as it is logged: a fixed lower-case word, or "other" for anything else (a code never carries provider text). */
 export const logCode = (code: string): string => REFUSAL_CODE.test(code) ? code : "other";
 const PAYER = /^[a-z0-9_]{1,32}$/u;
-export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
+export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "strict_tools_retried"; route: "agent"; payer?: string; upstreamStatus: number; retriedStatus?: number } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
   catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed" | "retiredAt" | "loaded">>;
@@ -229,6 +230,12 @@ export interface GatewayRoute {
   usage(): UsageReader;
   /** A provider answer that is not 2xx. `charged: false` only for an explicit rejection before any generation. `body`: its first bytes, when `failureBody`. */
   providerFailure(status: number, body?: Uint8Array): { charged: boolean; refusal: RouteRefusal; reason?: RefusedLogReason; /** The provider said its quota or billing is used up (a 429 that is never `transient`: providerErrorMark). */ quotaSpent?: boolean };
+  /**
+   * A provider answer the SAME call can recover from: the call to send once more in its place, or undefined (no retry). Asked once per call, with the status and first bytes of the refusal (so the route reads `failureBody` for it),
+   * for a refusal that is free (a 400, which no source charges: nothing is held against the first send; a route must never ask for a charged one). The retry is the same call as far as money goes: the same hold, settled at what the retry used; if it fails too, that
+   * answer is the call's. The agent route uses it to send a request whose strict tools the provider refused for their grammar once more with `strict` off (bedrock-tool-schema.ts `withoutStrict`).
+   */
+  retryRefused?(status: number, body: Uint8Array | undefined, sent: RouteCall): RouteCall | undefined;
   /** Read (at most FAILURE_BODY_BYTES of) a failed provider answer for providerFailure's classification, always or for the statuses the function names. Never echoed. */
   readonly failureBody?: boolean | ((status: number) => boolean);
   /** Plain strings an answer must never carry (AI-STORES V3-4: the project's own address: host and base URL). A hit cuts the answer like a key echo. Read after admission. */
@@ -618,7 +625,15 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     get transport() { return endpoint !== undefined ? endpoint.transport : chat !== undefined ? chat.ai.transport : byo !== undefined ? byo.transport : rovara === undefined ? base.transport : rovara.ai.transport; },
     // Bedrock's refusal: its first bytes, only to tell "model not enabled yet" apart (never echoed or logged).
     // An OpenAI key's or an endpoint's 429: its first bytes too, only to tell a spent quota from a throttle (openAiQuotaSpent); nothing else of a chat or endpoint answer is read (PROVIDER-RETRY-1208).
-    get failureBody() { return rovara !== undefined || byo !== undefined ? true : (status: number) => status === 429 && (chat !== undefined || endpoint !== undefined); },
+    // The company's own Anthropic key's 400 too: only to tell a refused strict-tool grammar apart, so the call can be sent again without `strict` (retryRefused).
+    get failureBody() { return rovara !== undefined || byo !== undefined ? true : (status: number) => (status === 429 && (chat !== undefined || endpoint !== undefined)) || (status === 400 && chat === undefined && endpoint === undefined); },
+    // Claude on Bedrock (Rovara's own account or the company's) and the company's own Anthropic key: a 400 that says the strict tools' grammar is too large or too complex is sent ONCE more with `strict` off every tool. Not an OpenAI-shaped
+    // source (chat, endpoint: another body), and not a Converse body (no `tools` list to strip).
+    retryRefused(status, body, sent) {
+      if (chat !== undefined || endpoint !== undefined || !strictRefused(status, body)) return undefined;
+      const bytes = withoutStrict(sent.bytes);
+      return bytes === undefined ? undefined : { ...sent, bytes };
+    },
     // Bedrock on Rovara's own account: a call that fails after it was sent settles at what was used (failed-call.ts).
     get settlesFailedCalls() { return rovara !== undefined ? true as const : undefined; },
     async admit(claims, signal) {
@@ -1358,16 +1373,36 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     if (typeof key !== "string" || key.length < 6 || key.length > 8192 || /[\r\n]/u.test(key)) throw new NotSentError();
     if (controller.signal.aborted) throw new NotSentError();
     cost = estimate; estimated = true; sent = true;
-    try { provider = await wait(route.transport({ body: guarded.bytes, headers: guarded.headers, key, signal: controller.signal, ...(guarded.path === undefined ? {} : { path: guarded.path }) })); }
-    catch (error) { if (error instanceof NotSentError) { cost = 0; estimated = false; notSentState = true; } else if (!controller.signal.aborted) { providerFault = true; answerBroke = error instanceof AnswerBrokeError; } throw error; }
-    if (provider.status < 200 || provider.status >= 300) {
-      let failureBytes: Uint8Array | undefined;
-      if (readsFailureBody(route, provider.status)) {
-        // Its first bytes only, for the class (quota, rate limit, overloaded); never echoed, never logged.
-        const read: Uint8Array[] = []; let got = 0; const it = provider.body[Symbol.asyncIterator]();
-        try { while (got < FAILURE_BODY_BYTES) { const next = await wait(it.next()); if (next.done) break; read.push(next.value); got += next.value.byteLength; } } catch { /* Classified from the status alone. */ }
-        failureBytes = Buffer.concat(read).subarray(0, FAILURE_BODY_BYTES);
+    // One send to the provider (the call, or its single retry): a send that fails is classified for the settle below, then thrown as it was.
+    const send = async (call: RouteCall): Promise<ProviderResponse> => {
+      try { return await wait(route!.transport({ body: call.bytes, headers: call.headers, key, signal: controller.signal, ...(call.path === undefined ? {} : { path: call.path }) })); }
+      catch (error) { if (error instanceof NotSentError) { cost = 0; estimated = false; notSentState = true; } else if (!controller.signal.aborted) { providerFault = true; answerBroke = error instanceof AnswerBrokeError; } throw error; }
+    };
+    provider = await send(guarded);
+    // A failed answer's first bytes only, for the class (quota, rate limit, overloaded, a refused grammar); never echoed, never logged.
+    const failureBytesOf = async (answer: ProviderResponse): Promise<Uint8Array | undefined> => {
+      if (!readsFailureBody(route!, answer.status)) return undefined;
+      const read: Uint8Array[] = []; let got = 0; const it = answer.body[Symbol.asyncIterator]();
+      try { while (got < FAILURE_BODY_BYTES) { const next = await wait(it.next()); if (next.done) break; read.push(next.value); got += next.value.byteLength; } } catch { /* Classified from the status alone. */ }
+      return Buffer.concat(read).subarray(0, FAILURE_BODY_BYTES);
+    };
+    let failedFirst: { status: number; bytes: Uint8Array | undefined } | undefined;
+    if ((provider.status < 200 || provider.status >= 300) && route.retryRefused !== undefined) {
+      // PROVIDER-GRAMMAR-1208: a refusal the call can recover from (a request whose strict tools the provider refused for their grammar) is sent ONCE more, changed as the route says. The first answer was an error head with
+      // no output: it is free, and nothing of it is kept but its status for the log. The second send is the same call to the money core: the hold already taken, settled at what the retry used. It is never asked a second time.
+      failedFirst = { status: provider.status, bytes: await failureBytesOf(provider) };
+      const again = route.retryRefused(failedFirst.status, failedFirst.bytes, guarded);
+      if (again !== undefined) {
+        // The refused answer is done with: its connection is closed before the retry replaces it (the finally only cancels the last answer).
+        try { provider.cancel?.(); } catch { /* Fixed log fields only; no provider text. */ }
+        provider = await send(again);
+        log({ event: "strict_tools_retried", route: "agent", ...(route.payer !== undefined && PAYER.test(route.payer) ? { payer: route.payer } : {}), upstreamStatus: failedFirst.status, retriedStatus: provider.status });
+        failedFirst = undefined;
       }
+    }
+    if (provider.status < 200 || provider.status >= 300) {
+      // The answer of the send that failed last: the one already read above (no retry was asked or made), else this one's.
+      const failureBytes = failedFirst !== undefined ? failedFirst.bytes : await failureBytesOf(provider);
       const failure = route.providerFailure(provider.status, failureBytes);
       refusedReason = failure.reason;
       if (Number.isInteger(provider.status) && provider.status >= 100 && provider.status <= 599) refusedUpstream = provider.status;

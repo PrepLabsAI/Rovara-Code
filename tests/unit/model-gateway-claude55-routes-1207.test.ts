@@ -10,7 +10,7 @@ import { safeTool, strictSafeTool, strictWireTool, unionTools } from "../support
 import { answer, call, requestBody, setup } from "./model-gateway-fixture.js";
 
 const betaTools = () => [strictWireTool("submit_plan", 22), strictWireTool("submit_review", 22), ...unionTools(2)];
-const wanted = () => [strictSafeTool("submit_plan", 22), strictSafeTool("submit_review", 22, false), safeTool(0), safeTool(1)];
+const wanted = () => [strictSafeTool("submit_plan", 22, false), strictSafeTool("submit_review", 22, false), safeTool(0), safeTool(1)];
 const bodyOf = (request: ProviderRequest) => JSON.parse(Buffer.from(request.body).toString("utf8")) as { tools?: unknown; messages: unknown; max_tokens: unknown; model: string };
 
 describe("the install's own Anthropic key (the agent route with no company keys)", () => {

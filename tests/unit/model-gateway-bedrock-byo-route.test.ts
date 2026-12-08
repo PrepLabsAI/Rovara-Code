@@ -571,6 +571,51 @@ it("DEC 328: own Bedrock calls never read the paused install setting", async () 
   expect(g.meter.billedCalls(claims.iss, cidA)).toEqual([]);
 });
 
+// PROVIDER-GRAMMAR-1208 (beta 2026-12-08): the company's own Bedrock refused the strict tools' compiled grammar (ValidationException "The compiled grammar is too large"): sent ONCE more without strict, free for the first send.
+describe("the company's own Bedrock: a refused strict-tool grammar is sent once more without strict (PROVIDER-GRAMMAR-1208)", () => {
+  const GRAMMAR = JSON.stringify({ message: "The compiled grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools." });
+  const withTools = { ...requestBody, tools: [strictSafeTool("submit_requirements", 3), safeTool(0)] };
+  const toolsOf = (g: { sent: Array<{ request: ProviderRequest }> }, index: number) => (JSON.parse(Buffer.from(g.sent[index]!.request.body).toString("utf8")) as { tools: Array<{ strict?: boolean }> }).tools;
+  const committedAll = (g: { meter: InMemoryMeter }) => committed(g.meter);
+
+  it("the first send is refused (free), the second has no strict anywhere and its answer is the call's; the call is charged exactly as one that never failed", async () => {
+    const base = gateway(); base.choices.saved.set(cidA, "bedrock_byo");
+    expect((await call(base.deps, withTools)).status).toBe(200);
+    const once = await committedAll(base);
+    expect(once).toBeGreaterThan(0);
+    let n = 0;
+    const g = gateway({ bedrock: () => async () => (++n === 1 ? { status: 400, body: (async function* () { yield Buffer.from(GRAMMAR); })() } : { status: 200, body: answer() }) });
+    g.choices.saved.set(cidA, "bedrock_byo");
+    expect((await call(g.deps, withTools)).status).toBe(200);
+    expect(g.sent).toHaveLength(2);
+    expect(toolsOf(g, 0)[0]!.strict).toBe(true);
+    expect(toolsOf(g, 1).map((tool) => tool.strict)).toEqual([undefined, undefined]);
+    expect(await committedAll(g)).toBe(once);
+  });
+
+  it("a grammar refusal again is the call's answer after exactly two sends: 502 rejected, nothing committed, the fixed class in the log and never the text", async () => {
+    const logs: unknown[] = [];
+    const g = gateway({ bedrock: () => failing(400, GRAMMAR), overrides: { log: (line) => { logs.push(line); } } });
+    g.choices.saved.set(cidA, "bedrock_byo");
+    const sink = await call(g.deps, withTools);
+    expect(g.sent).toHaveLength(2);
+    expect(sink.status).toBe(502);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("rejected");
+    expect(await committedAll(g)).toBe(0);
+    expect(logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([
+      { event: "refused", code: "provider_error", status: 502, upstreamStatus: 400, route: "agent", payer: "bedrock_byo", reason: "upstream_validation_grammar" },
+    ]);
+    expect(JSON.stringify(logs)).not.toContain("compiled grammar");
+  });
+
+  it("another 400 is one send", async () => {
+    const g = gateway({ bedrock: () => failing(400, JSON.stringify({ message: "malformed" })) });
+    g.choices.saved.set(cidA, "bedrock_byo");
+    expect((await call(g.deps, withTools)).status).toBe(502);
+    expect(g.sent).toHaveLength(1);
+  });
+});
+
 describe("Bedrock's limit on union-typed tool parameters (the company's own Bedrock)", () => {
   const betaTools = () => [strictWireTool("submit_plan", 22), strictWireTool("submit_review", 22), ...unionTools(2)];
 
@@ -579,7 +624,7 @@ describe("Bedrock's limit on union-typed tool parameters (the company's own Bedr
     g.choices.saved.set(cidA, "bedrock_byo");
     expect((await call(g.deps, { ...requestBody, tools: betaTools() })).status).toBe(200);
     const body = JSON.parse(Buffer.from(g.sent[0]!.request.body).toString("utf8")) as { tools: unknown };
-    expect(body.tools).toEqual([strictSafeTool("submit_plan", 22), strictSafeTool("submit_review", 22, false), safeTool(0), safeTool(1)]);
+    expect(body.tools).toEqual([strictSafeTool("submit_plan", 22, false), strictSafeTool("submit_review", 22, false), safeTool(0), safeTool(1)]);
   });
 
   it("logs a Bedrock 400 as a fixed class, never the text or the tools", async () => {
