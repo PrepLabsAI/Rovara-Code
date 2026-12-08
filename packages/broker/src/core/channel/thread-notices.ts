@@ -25,7 +25,7 @@ import {
 import type { CodeMilestoneHandler } from "../milestones/milestones.js";
 import type { DecisionGate } from "../decisions/approval-gate.js";
 import { CHAT_METHOD_PREFIX } from "../decisions/strong-methods.js";
-import { WORKFLOW_DOCUMENT_KIND, waitingDocumentDigest } from "../decisions/workflow-subject.js";
+import { WORKFLOW_DOCUMENT_KIND, currentDocumentType, waitingDocumentDigest } from "../decisions/workflow-subject.js";
 import { taskKey } from "../task-flow/keys.js";
 import { statusOfTask } from "../task-view/status.js";
 import type { AttentionKind } from "../notify/attention.js";
@@ -133,6 +133,12 @@ async function claim(store: Pick<DocumentStore, "put" | "get">, orgId: OrgId, se
   });
   if (written.applied) return "claimed";
   return (await store.get(claimKey(orgId, sessionId, key)))?.["state"] === "sending" ? "busy" : "done";
+}
+
+/** "plan for "x" is ready for review", "requirements for "x" are ready for review", "design for ...": the document the task waits on, by the Full task's review phase. */
+function documentReadyWords(workflow: WorkflowSnapshot, title: string): string {
+  const document = currentDocumentType(workflow);
+  return `${document} for "${title}" ${document === "requirements" ? "are" : "is"} ready for review`;
 }
 
 /** The key a plan's card is claimed under: one per plan revision and content (the card handler and the reminder's check agree on it). */
@@ -297,9 +303,11 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
       if (moment === "plan_ready") {
         const workflow = task["workflow"] as Partial<WorkflowSnapshot> | undefined;
         if (task["closedAt"] !== undefined || workflow?.stage !== "PLAN_REVIEW" || workflow.state !== "WAITING") return;
+        // A Full task is asked about its requirements, then its design, then its plan: the card names the one being decided (a Quick task's is always the plan).
+        const ready = documentReadyWords(workflow as WorkflowSnapshot, title);
         if (deps.plan === undefined) {
           const key = `plan_ready#${String(workflow.revision)}`;
-          await send(orgId, sessionId, key, () => tell({ ...base(key), type: "progress", data: { text: `The plan for "${title}" is ready for review.${where === "" ? "" : ` ${where}`}` } }));
+          await send(orgId, sessionId, key, () => tell({ ...base(key), type: "progress", data: { text: `The ${ready}.${where === "" ? "" : ` ${where}`}` } }));
           return;
         }
         // The plan as a decision is made on it: its revision, digest and risk come from the gate's own load of the subject. A plan that no longer waits has no card.
@@ -313,7 +321,7 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
         const taskUrl = deps.taskUrl?.(taskId, taskWhere);
         // Lead 4 PCF: the task's feature as one line (no cost, no controls here: "Change" is on the task page). A read that fails leaves the line out and never holds the card back.
         const feature = await readPlanFeature({ store: deps.store, companyId: orgId, now: deps.now }, { taskId, project: typeof task["project"] === "string" ? task["project"] : "" }, { mayFile: false, manager: false, admin: false });
-        const words = `The plan for "${title}" is ready for review. Risk: ${risk}.${leavesOutWords(leavesOut, box)}${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
+        const words = `The ${ready}. Risk: ${risk}.${leavesOutWords(leavesOut, box)}${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
         // Request changes asks "What should change?" in a form the chat opens (an adapter that declares `forms`); a chat with none sends the person to the task page for it instead, and the card offers Approve alone.
         const asks = adapter.capabilities.forms === true;
         const extra = chatTakes

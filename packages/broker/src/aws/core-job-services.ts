@@ -25,6 +25,7 @@ import type { SummaryCheckSource } from "../core/merge/summary-check.js";
 import type { RepositoryResolver } from "../core/merge/host-port.js";
 import type { SessionChangeHook, SummaryDependencies } from "../core/sessions/summary.js";
 import { settleSteerDeliveriesFor } from "../core/sessions/steer.js";
+import type { SweepScan } from "../core/sessions/sweep.js";
 import { threadFollows } from "../core/channel/thread-notices.js";
 import { ticketMomentsOnChange } from "../core/ticket-updates/moments.js";
 import type { AttentionDeliveryDependencies } from "../core/notify/attention.js";
@@ -189,7 +190,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
   const settings = options.settings ?? fixedCodeSettings(DEFAULT_CODE_SETTINGS);
   const pass = (work: Parameters<typeof boundedCorePass>[2]) => boundedCorePass(flow.deps.store, now, work);
   const depsFor = (store: TaskFlow["deps"]["store"]): TaskFlow["deps"] => ({ ...flow.deps, store, projects: createStoreProjectSource(store, companyId) });
-  const sessionScan = { cursor: undefined as string | undefined };
+  const sessionScan: SweepScan = { cursor: undefined };
   const notifyScan = { cursor: undefined as string | undefined };
   const mergeScan = { cursor: undefined as string | undefined, complete: false };
   // L4-HW7: the merge's milestones (`merged`, `stuck`, the order warning) are the COMPANY's own milestone service, the one that has the handlers registered on it (the chat thread, the ticket write-back, the lessons
@@ -198,7 +199,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
   const mergeMilestones = (store: TaskFlow["deps"]["store"]): NonNullable<TaskFlow["deps"]["milestones"]> => flow.deps.milestones ?? createMilestoneService({ store, now });
   const noticesFor = (store: TaskFlow["deps"]["store"]) => createNoticeService({ store, now: clock, log, inbox: true, peopleOf: taskPeopleRecipients(store), ...options.notification, registry: options.notification?.registry ?? registry });
   return {
-    "session-sweep": pass(async (store, deadlineMs) => {
+    "session-sweep": pass(async (store, deadlineMs, hasRoom) => {
       const deps = depsFor(store);
       const ledger = options.summary === undefined ? createCostLedger({ store, metering: registry.require("metering"), now: clock }) : undefined;
       const summary = options.summary ?? { facts: createTaskFactsSource(deps), cost: { async costUsd(_orgId: string, taskId: string) {
@@ -214,7 +215,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
         await options.threadRefresh?.(orgId, sessionId, store);
       };
       const sessions = createSessionService({ store, ...summary, afterRefresh, notices: noticesFor(store), onChange: moments, now: clock, log });
-      return { ...await sessions.sweep({ companyId, scan: sessionScan, maxItems: 100, budgetMs: Math.max(0, deadlineMs - now()) }) };
+      return { ...await sessions.sweep({ companyId, scan: sessionScan, hasRoom, maxItems: 100, budgetMs: Math.max(0, deadlineMs - now()) }) };
     }),
     "notify-deliver": pass(async (store, deadlineMs) => {
       const notices = noticesFor(store);
