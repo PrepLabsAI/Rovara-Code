@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { SCAN_WORDS } from "@preplabsai/rovara-code-api";
 import {
-  ALREADY_FAILING_WORDS, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, formatCommandLine, parseCommandLine, setupFailureHeadline, prVerdictOf, type PlanDocument, type PrVerdictInput, type WorkflowSnapshot,
+  ALREADY_FAILING_WORDS, WorkflowSnapshotSchema, builtinFileCheckCommand, createCandidateManifest, createWorkflowSnapshot, formatCommandLine, parseCommandLine, setupFailureHeadline, prVerdictOf, type PlanDocument, type PrVerdictInput, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
@@ -372,7 +372,8 @@ describe("2. A: the live repository read failed in every run (the dispatcher had
 const NOW = "2026-12-06T12:00:00.000Z";
 const CODE = createCandidateManifest([{ repositoryId: "app", commitSha: "1".repeat(40), treeSha: "1".repeat(40), baseCommitSha: "e".repeat(40) }]);
 const CWD = "repo/app";
-const reads = (id: string, label: string, text: string, path: string) => ({ id, label, command: { cwd: CWD, executable: "sh", args: ["-c", 'test ! -L "$2" && grep -qF -e "$1" -- "$2"', "sh", text, path], timeoutSeconds: 30 } });
+/* Rovara's own file check, as the planner writes it (the scripts before #1993 read their file and text as shell arguments, which never prove by reading). */
+const reads = (id: string, label: string, text: string, path: string) => ({ id, label, command: { ...builtinFileCheckCommand({ kind: "file-contains", cwd: CWD, path, text }), timeoutSeconds: 30 } });
 const suite = { id: "suite", label: "Full test suite runs with pytest", command: { cwd: CWD, executable: "uvx", args: ["pytest", "-v"], timeoutSeconds: 60 } };
 const pnpmTest = { id: "unit", label: "Unit tests pass for core package", command: { cwd: "repo/mono", executable: "pnpm", args: ["test"], timeoutSeconds: 60 } };
 const CALC = reads("calc", "calc.py has the new comment", "# No-setup check", "app/calc.py");
@@ -382,7 +383,7 @@ function planOf(over: Partial<PlanDocument>): PlanDocument {
 }
 const B_PLAN = planOf({
   claims: [{ id: "1", text: "Comment 'No-setup check' added at top of calc.py" }, { id: "2", text: "Full test suite runs with pytest" }],
-  checks: { proposed: [CALC, suite], proves: { calc: ["1"], suite: ["2"] } },
+  checks: { proposed: [CALC, suite], proves: { calc: ["1"], suite: ["2"] }, expectOnBase: { calc: "fail" } },
 });
 function workflowWith(proposed: Array<{ id: string; label: string; command: unknown }>, results: object[]): WorkflowSnapshot {
   const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: NOW });

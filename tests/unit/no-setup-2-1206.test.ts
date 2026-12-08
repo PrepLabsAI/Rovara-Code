@@ -268,9 +268,9 @@ describe("4. Rovara's own text check does not block correct work for a quote sty
     expect(builtinFileCheckOf(quoted)).toEqual({ kind: "file-contains", text: "'needle'", path: "a.ts" });
   });
 
-  it("a check stored with the earlier script still reads as the same built-in kind", () => {
+  it("a check stored with the earlier script (it tested only the file for a symbolic link, not the folders above it) is no longer Rovara's own file check; the current one is", () => {
     const earlier = { executable: "sh", args: ["-c", 'test ! -L "$2" && grep -qF -e "$1" -- "$2"', "sh", "text", "a.txt"] };
-    expect(builtinFileCheckOf(earlier)).toEqual({ kind: "file-contains", text: "text", path: "a.txt" });
+    expect(builtinFileCheckOf(earlier)).toBeUndefined();
     expect(builtinFileCheckOf(builtinFileCheckCommand({ kind: "file-contains", cwd: ".", path: "a.txt", text: "text" }))).toEqual({ kind: "file-contains", text: "text", path: "a.txt" });
   });
 
@@ -319,7 +319,7 @@ describe("4. Rovara's own text check does not block correct work for a quote sty
 describe("5. a requirement about the text of a file is proven by a passing check that reads it; a requirement about behaviour still needs a run (L6)", () => {
   const candidate = createCandidateManifest([{ repositoryId: "calc", commitSha: "1".repeat(40), treeSha: "2".repeat(40), baseCommitSha: "3".repeat(40) }]);
   const textCheck = { id: "proposed-1", label: 'app/calc.py contains "No-setup check L6 1206."', command: { ...builtinFileCheckCommand({ kind: "file-contains", cwd: "repo/calc", path: "app/calc.py", text: "No-setup check L6 1206." }), timeoutSeconds: 30 } };
-  const planOf = (claim: string, checks = [textCheck]) => ({ schemaVersion: 1, title: "t", why: [], claims: [{ id: "1", text: claim }], notChanging: [], risks: [], decisions: [], checks: { proposed: checks, proves: { [checks[0]!.id]: ["1"] } } }) as never;
+  const planOf = (claim: string, checks = [textCheck]) => ({ schemaVersion: 1, title: "t", why: [], claims: [{ id: "1", text: claim }], notChanging: [], risks: [], decisions: [], checks: { proposed: checks, proves: { [checks[0]!.id]: ["1"] }, expectOnBase: { [checks[0]!.id]: "fail" } } }) as never;
   const files = { files: [{ repository: "calc", path: "app/calc.py", added: 1, removed: 0 }], complete: true };
   const workflowOf = (checks = [textCheck], status: "PASS" | "FAILED" = "PASS") => WorkflowSnapshotSchema.parse({
     ...createWorkflowSnapshot({ taskId: "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", ownerId: "a".repeat(64), now: "2026-12-06T12:00:00.000Z", definitionVersion: "1.1.0" }), stage: "VERIFY", state: "RUNNING", candidate,

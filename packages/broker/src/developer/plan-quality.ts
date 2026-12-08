@@ -1,5 +1,5 @@
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -202,8 +202,24 @@ export function checkAlwaysPasses(command: Pick<WorkflowCheck["command"], "execu
 /** True when a command only reads files (a built-in file check, `grep`, `git grep`, `sed -n`...): it cannot show that code ran. Anything not recognised counts as running code. */
 export function isStaticReaderCommand(command: Pick<WorkflowCheck["command"], "executable" | "args">): boolean {
   if (builtinFileCheckOf(command) !== undefined) return true;
+  // The built-in script with a text or a file the built-in check refuses (an empty text, an absolute path, `..`, a secret file) is a model-written command, never a reader: what it reads is not what a file check may read.
+  if (builtinFileCheckShapeOf(command) !== undefined) return false;
   const commands = simpleCommands(command);
   return commands.length > 0 && commands.every(isStaticSimple);
+}
+
+/** A shell script's own arguments, read inside it: `$1`...`$9`, `${1}`, `$@`, `$*`. */
+const POSITIONAL_PARAMETER = /\$(?:[1-9@*]|\{[1-9@*])/u;
+
+/**
+ * True when a command's file or text is not where Rovara's reader rule can see it, so reading it is no proof that the changed file says what it should: a shell script that reads its own arguments (`sh -c 'grep -qF -e "$1" -- "$2"'
+ * sh <text> <file>`, the earlier built-in scripts written by hand, or one shell inside another) other than Rovara's own file check (`builtinFileCheckOf`, held to its path and text rules), or a command with an empty argument (an empty
+ * `grep` pattern matches every file). It may still be a reader (`isStaticReaderCommand`): it is only never proof by reading.
+ */
+export function readerArgumentsUnchecked(command: Pick<WorkflowCheck["command"], "executable" | "args">): boolean {
+  if (builtinFileCheckOf(command) !== undefined) return false;
+  if (command.args.some((arg) => arg.length === 0)) return true;
+  return SHELLS.has(baseName(command.executable)) && command.args.some((arg) => POSITIONAL_PARAMETER.test(arg));
 }
 
 interface GrepShape { letters: Set<string>; patterns: string[] }

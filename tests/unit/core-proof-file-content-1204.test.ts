@@ -3,7 +3,7 @@
 // cases are the beta Quick task (one requirement) and the beta Full task (six requirements, a parent with children).
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { provenRequirementCount, rovaraCheckOf, type PlanDocument } from "../../packages/contracts/src/index.js";
+import { builtinFileCheckCommand, provenRequirementCount, rovaraCheckOf, type PlanDocument } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { CHANGED_FILES_LIST_MAX, commandNamesDocument, isContentOnlyChange } from "../../packages/broker/src/core/proof/content-only.js";
 import { VERIFIED_FILES_KEPT_MAX } from "../../packages/broker/src/core/build-step/changed-files.js";
@@ -17,13 +17,16 @@ const taskId = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const now = "2026-12-04T12:00:00.000Z";
 const CODE = createCandidateManifest([{ repositoryId: "sample", commitSha: "1".repeat(40), treeSha: "1".repeat(40), baseCommitSha: "e".repeat(40) }]);
 const cwd = "repo/sample-agent-py";
-const reads = (id: string, label: string, text: string, path = "README.md") => ({ id, label, command: { cwd, executable: "sh", args: ["-c", 'test ! -L "$2" && grep -qF -e "$1" -- "$2"', "sh", text, path], timeoutSeconds: 30 } });
-const absent = (id: string, label: string, text: string, path: string) => ({ id, label, command: { cwd, executable: "sh", args: ["-c", 'test ! -L "$2" && { grep -qF -e "$1" -- "$2"; test "$?" -eq 1; }', "sh", text, path], timeoutSeconds: 30 } });
+/* Rovara's own file check, as the planner writes it (the scripts before #1993 read their file and text as shell arguments, which never prove by reading). */
+const reads = (id: string, label: string, text: string, path = "README.md") => ({ id, label, command: { ...builtinFileCheckCommand({ kind: "file-contains", cwd, path, text }), timeoutSeconds: 30 } });
+const absent = (id: string, label: string, text: string, path: string) => ({ id, label, command: { ...builtinFileCheckCommand({ kind: "file-not-contains", cwd, path, text }), timeoutSeconds: 30 } });
 const onlyReadme = { id: "only", label: "Only README.md changed", command: { cwd, executable: "git", args: ["diff", "--quiet", "$ROVARA_BASE_SHA", "HEAD", "--", ".", ":(exclude)README.md"], timeoutSeconds: 30 } };
 const runner = { id: "run", label: "Documented test command works", command: { cwd, executable: "uv", args: ["run", "pytest", "-q"], timeoutSeconds: 60 } };
 
+/** A plan's checks as the planner writes them for proof by reading: each is predicted to FAIL on the unchanged code (`expectOnBase: "fail"`), so reading it is a proof of the change (a reader that passes there too proves nothing). */
+const expectingFail = <T extends NonNullable<PlanDocument["checks"]>>(checks: T): T => ({ ...checks, expectOnBase: Object.fromEntries(checks.proposed.map((check) => [check.id, "fail" as const])) });
 function planOf(overrides: Partial<PlanDocument>): PlanDocument {
-  return { schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], claims: [], notChanging: [], risks: [], decisions: [], ...overrides };
+  return { schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], claims: [], notChanging: [], risks: [], decisions: [], ...overrides, ...(overrides.checks === undefined ? {} : { checks: expectingFail(overrides.checks) }) };
 }
 /** The tier the code host's diff gives a README-only change (verifyPublishedChanges records it beside the list). */
 const DOCS_DIFF_FLOW = { rulesVersion: 1, tier: { level: "small", kinds: ["docs"], source: "diff", reasons: [], at: now } };
@@ -106,7 +109,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     const table = buildProofTable({ plan, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "f1", status: "PASS" }, { checkId: "f2", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
     expect(table.rows.map((row) => [row.claimId, row.result, row.basis])).toEqual([["1", "proven", "file_content"], ["1.1", "proven", "file_content"], ["1.2", "proven", "file_content"]]);
     // One child with no check: the parent is partly tested, never proven.
-    const partly = buildProofTable({ plan: { ...plan, checks: { proposed: FULL_CHECKS.slice(0, 1), proves: { f1: ["1.1"] } } }, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "f1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    const partly = buildProofTable({ plan: { ...plan, checks: expectingFail({ proposed: FULL_CHECKS.slice(0, 1), proves: { f1: ["1.1"] } }) }, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "f1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
     expect(partly.rows.map((row) => [row.claimId, row.result])).toEqual([["1", "partly_tested"], ["1.1", "proven"], ["1.2", "not_tested"]]);
   });
 
