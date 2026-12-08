@@ -167,8 +167,8 @@ export interface UsageReader { actualInputTokens?(): number | undefined; /** The
  */
 export const CHARGED_FAULT_HEADER = "x-rovara-call-charged";
 /**
- * The positive mark the runtime needs before it sends a 5xx again: a 5xx answer of the gateway that left NOTHING charged (nothing was sent, or the provider answered an error head whose hold is released: any error head on the agent route's Anthropic key, `errorHeadReleasesHold` on the learning and product routes). It is
- * fail-safe: a 5xx without it (a load balancer's 502/503/504 in front of the gateway, a charged error head such as an own Anthropic 408 on the learning route answered as 502, a call that broke after the send) may have been sent and charged, and is one send.
+ * The positive mark the runtime needs before it sends a 5xx again: a 5xx answer of the gateway that left NOTHING charged (nothing was sent, or the provider answered an error head whose hold is released: any error head on an Anthropic key (agent and learning routes), `errorHeadReleasesHold` for the learning route's other providers and the product route). It is
+ * fail-safe: a 5xx without it (a load balancer's 502/503/504 in front of the gateway, a charged error head such as a Gemini or OpenAI 408 on the learning route answered as 502, a call that broke after the send) may have been sent and charged, and is one send.
  */
 export const RELEASED_FAULT_HEADER = "x-rovara-call-released";
 /** The released mark for a gateway answer: only a 5xx whose call was never sent, or was released (`notSentState`). */

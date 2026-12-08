@@ -376,12 +376,13 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
           };
           // The provider refused the company's key: an explicit rejection before generation, free; Code pauses for a provider.
           if (status === 401 || status === 403) return refusedKey();
-          if (provider !== "anthropic") {
-            // Google answers an invalid or revoked AI Studio key with a 400 (API_KEY_INVALID): the same pause as a 401.
-            if (status === 400 && provider === "gemini" && body !== undefined && GOOGLE_KEY_INVALID.test(Buffer.from(body).subarray(0, 64 * 1024).toString("utf8"))) return refusedKey();
-            // Any other 400, 404 (unknown model) or 422 is rejected before any generation (as on the product route): nothing was spent.
-            if (status === 400 || status === 404 || status === 422) return { charged: false, refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
-          }
+          // ANTHROPIC-FREE-ERRORS-1208: the company's own Anthropic key (Rovara AI and own Bedrock returned above): any error answer head (a 400 it refused, a 404, 408, 413, 422, a 429, a 5xx, a 529) started no answer, and the Anthropic API
+          // bills no error response: free, as on the agent route's Anthropic key. A stream that broke after its 200 head is settled in `settleOnce`, never here.
+          if (provider === "anthropic") return { charged: false, refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
+          // Google answers an invalid or revoked AI Studio key with a 400 (API_KEY_INVALID): the same pause as a 401.
+          if (status === 400 && provider === "gemini" && body !== undefined && GOOGLE_KEY_INVALID.test(Buffer.from(body).subarray(0, 64 * 1024).toString("utf8"))) return refusedKey();
+          // Any other 400, 404 (unknown model) or 422 is rejected before any generation (as on the product route): nothing was spent.
+          if (status === 400 || status === 404 || status === 422) return { charged: false, refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
           // Otherwise the agent route's rule (RETRY-PARITY-1204): a 429 or any 5xx has no output and is free (the hold is released); the rest keep the hold.
           return { charged: !errorHeadReleasesHold(status), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
         },

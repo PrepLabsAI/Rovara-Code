@@ -252,7 +252,7 @@ describe("learning class: the customer's own key", () => {
     }
   });
 
-  it("other provider failures keep the agent route's rule (RETRY-PARITY-1204: a 429 and any 5xx free, the rest charged)", async () => {
+  it("other provider failures on the company's own Anthropic key are free (RETRY-PARITY-1204 for a 429 and any 5xx; ANTHROPIC-FREE-ERRORS-1208 for every other error head)", async () => {
     const g429 = learningGateway({ transport: async () => ({ status: 529, body: (async function* () { /* empty */ })() }) });
     expect(error(await learn(g429.deps)).type).toBe("provider_error");
     expect((await row(g429.learningMeter, "company", learningScope()))!.spentMicros).toBe(0);
@@ -261,9 +261,11 @@ describe("learning class: the customer's own key", () => {
       await learn(g5xx.deps);
       expect(await row(g5xx.learningMeter, "company", learningScope()), String(status)).toMatchObject({ committed: 0, spentMicros: 0, reservedMicros: 0 });
     }
-    const g408 = learningGateway({ transport: async () => ({ status: 408, body: (async function* () { /* empty */ })() }) });
-    await learn(g408.deps);
-    expect((await row(g408.learningMeter, "company", learningScope()))!.spentMicros).toBeGreaterThan(0);
+    for (const status of [400, 404, 408, 413, 422]) {
+      const g4xx = learningGateway({ transport: async () => ({ status, body: (async function* () { /* empty */ })() }) });
+      expect(error(await learn(g4xx.deps)).type, String(status)).toBe("provider_error");
+      expect(await row(g4xx.learningMeter, "company", learningScope()), String(status)).toMatchObject({ committed: 0, spentMicros: 0, reservedMicros: 0 });
+    }
   });
 });
 
