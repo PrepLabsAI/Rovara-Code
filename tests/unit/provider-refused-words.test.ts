@@ -1,5 +1,6 @@
 // The gateway answers a request the AI provider refused as invalid (Bedrock's 400 ValidationException) with a 502 `provider_error` and one fixed sentence. Code carries it as a fixed class
-// (`request-rejected ProviderRefused`, 502) and a person reads plain words, never the provider's text. Any other 502 stays an outage and is still sent again.
+// (`request-rejected ProviderRefused`, 502) and a person reads plain words, never the provider's text. Any other 502 stays an outage. These words only word the end of the call: whether a call is sent again is
+// decided by what the gateway says of a provider error answer (a separate change), never by these words.
 import { describe, expect, it } from "vitest";
 import type { Context } from "@earendil-works/pi-ai";
 import { PROVIDER_REFUSED_DETAIL, PROVIDER_REFUSED_MESSAGE, PROVIDER_REFUSED_SIGNAL, PROVIDER_REFUSED_WORDS } from "../../packages/contracts/src/provider-refused.js";
@@ -40,17 +41,21 @@ describe("the gateway's fixed provider-refused sentence", () => {
 });
 
 describe("model-runtime", () => {
-  it("ends a provider-refused 502 in Code's fixed sentence and sends it once (a second try is refused again)", async () => {
-    const { message, calls } = await runCall(() => answered(refusedBody));
+  it("ends a provider-refused 502 in Code's fixed sentence", async () => {
+    const { message } = await runCall(() => answered(refusedBody));
     expect(message.stopReason).toBe("error");
     expect(message.errorMessage).toBe(`Model source request failed; ${PROVIDER_REFUSED_DETAIL}`);
-    expect(calls()).toBe(1);
   });
 
-  it("leaves any other 502 an outage, still sent again", async () => {
-    const { message, calls } = await runCall(() => answered({ error: { type: "provider_error", message: "provider unavailable" } }));
+  it("leaves any other 502 an outage", async () => {
+    const { message } = await runCall(() => answered({ error: { type: "provider_error", message: "provider unavailable" } }));
     expect(message.errorMessage).toBe("Model source request failed; upstream unavailable; check provider status before retrying");
-    expect(calls()).toBeGreaterThan(1);
+  });
+
+  it("words the call by its LAST answer: a refused answer followed by an outage reads as the outage", async () => {
+    let sent = 0;
+    const { message } = await runCall(() => answered(++sent === 1 ? refusedBody : { error: { type: "provider_error", message: "provider unavailable" } }));
+    expect(message.errorMessage).toBe("Model source request failed; upstream unavailable; check provider status before retrying");
   });
 });
 

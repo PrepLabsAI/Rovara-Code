@@ -1,6 +1,7 @@
-import { GATEWAY_STOPS, GATEWAY_STOP_CODES, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_SIGNAL, PROVIDER_REFUSED_DETAIL, PROVIDER_REFUSED_SIGNAL, MODEL_PROVIDERS, canonicalModelName, editionFromEnvironment, modelNotEnabledSentence, type Edition, type E2EModelFailureClass, type ModelProvider } from "@agentx/contracts";
+import { GATEWAY_STOPS, GATEWAY_STOP_CODES, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_SIGNAL, MODEL_PROVIDERS, canonicalModelName, editionFromEnvironment, modelNotEnabledSentence, type Edition, type E2EModelFailureClass, type ModelProvider } from "@agentx/contracts";
 import { MODEL_NOT_ENABLED_SIGNAL, MODEL_NOT_OFFERED_DETAIL, MODEL_QUOTA_DETAIL, MODEL_QUOTA_SIGNAL, MODEL_NOT_OFFERED_SIGNAL, RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_REFUSED_SIGNAL, classifyProviderFailure } from "@agentx/model-runtime";
 import type { WorkerLogSink } from "./worker-log.js";
+import { PROVIDER_REFUSED_DETAIL, PROVIDER_REFUSED_SIGNAL } from "@agentx/contracts";
 
 /**
  * Model-call primitives for the worker (PLANINC-3a), all pure or driven by an injected clock:

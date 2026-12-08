@@ -533,10 +533,13 @@ async function* replayed<T>(first: IteratorResult<T>, rest: AsyncIterator<T>): A
 /** A routed call that holds tool calls or results and declares no tools (tool-history.ts). Never sent. */
 class ToolDeclarationsMissing extends Error {}
 
-/** Whether a hosted-gateway 502 (the gateway route, not a ChatGPT plan) is its fixed "the AI provider refused this request" answer (read, matched whole, never kept); `already` once an earlier answer of the call was. */
-async function providerRefusedOf(response: Response, api: string | undefined, plan: unknown, already: boolean): Promise<boolean> {
-  return already || (api === "anthropic-messages" && plan === undefined && response.status === 502 && gatewayProviderRefusedBody((await response.clone().text().catch(() => "")).slice(0, 65_536)));
+/** Whether a hosted-gateway 502 (the gateway route, not a ChatGPT plan) is its fixed "the AI provider refused this request" answer (read, matched whole, never kept). */
+async function providerRefusedOf(response: Response, api: string | undefined, plan: unknown): Promise<boolean> {
+  return api === "anthropic-messages" && plan === undefined && response.status === 502 && gatewayProviderRefusedBody((await response.clone().text().catch(() => "")).slice(0, 65_536));
 }
+
+/** What the failed call is called in its fixed sentences: a routed model is a company's source, whichever API it speaks, so it is not named after a provider it may not be. */
+const sourceLabel = (provider: KeyedModelProvider, routed: boolean): string => routed ? "Model source" : KEYED_MODEL_PROVIDERS[provider].label;
 
 async function installPauseOf(response: Response, routed: boolean, chatgpt: boolean): Promise<boolean> {
   if (response.status !== 403 || !routed || chatgpt) return false;
@@ -596,7 +599,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   let notOffered = false;
   // Set when the model gateway answered 429 in its fixed quota sentence (a Bedrock throttle: the model's AWS quota is used up or set to 0).
   let quotaUsedUp = false;
-  // Set when the model gateway answered 502 in its fixed "the AI provider refused this request" sentence (the provider called the request itself invalid): sent again it is refused again, so it is one send.
+  // Set while the latest answer is the model gateway's 502 in its fixed "the AI provider refused this request" sentence (the provider called the request itself invalid). It only words the end of the call; whether a send is
+  // sent again is decided elsewhere (what the gateway says of a provider error answer, see `transientGatewayFault`), never by this.
   let providerRefused = false;
   let installPaused = false;
   // Set once a response whose stream may carry content was handed on (an OK answer with a body). An error before it is a call that failed BEFORE any response: the provider returned nothing, with or
@@ -606,7 +610,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   let runPriceRefused: string | undefined;
   // Set when the model gateway answered one of its fixed company stops (GATEWAY_STOPS; today 403 `company_limit_not_set`, DEC 254zzz491). A stop, never a retry, in Code's fixed sentence (never the gateway's body).
   let gatewayStop: GatewayStopCode | undefined;
-  const errorText = (ordinary: string): string => installPaused ? ROVARA_AI_PAUSED_MESSAGE : runPriceRefused ?? (gatewayStop !== undefined ? GATEWAY_STOPS[gatewayStop].message : ordinary);
+  const errorText = (ordinary: string): string => installPaused ? ROVARA_AI_PAUSED_MESSAGE : runPriceRefused ?? (gatewayStop !== undefined ? GATEWAY_STOPS[gatewayStop].message : providerRefused && failureStatus === 502 && options?.signal?.aborted !== true ? `${sourceLabel(provider, route !== undefined)} request failed; ${PROVIDER_REFUSED_DETAIL}` : ordinary);
   let returnedModel: string | undefined;
   let returnedProvider: string | undefined;
   // #1690: set per request from the proxy key's answer: the address's origin, trusting only its own authority. Otherwise the ordinary transport.
@@ -627,7 +631,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
     // The gateway's fixed 429 quota answer is read (matched against its exact words, never kept) on the hosted gateway route only; any other 429 stays the generic rate limit.
     if (response.status === 429 && route?.api === "anthropic-messages" && plan === undefined) quotaUsedUp = gatewayQuotaBody((await response.clone().text().catch(() => "")).slice(0, 65_536)) || quotaUsedUp;
     // The gateway's fixed 502 for a request the provider refused as invalid is read (matched against its exact words, never kept) on the hosted gateway route only; any other 502 stays an outage.
-    providerRefused = await providerRefusedOf(response, route?.api, plan, providerRefused);
+    providerRefused = await providerRefusedOf(response, route?.api, plan);
     // The gateway's 409 for a run whose price authorization no longer fits the call is a STOP: the same grant is refused again. The body is matched (never kept) on the hosted gateway route only. The
     // answer is handed on with `x-should-retry: false` so the Anthropic client does not retry it, and its error text is the fixed sentence, which Pi's retry list does not match: one call, no retry.
     runPriceRefused = await runPriceRefusalOf(response, route !== undefined && plan === undefined);
@@ -728,7 +732,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       const stopped = () => options?.signal?.aborted === true;
       const { upstream, first, events } = await openWithRetry(open, async (event, retried) => {
         if (event.type !== "error" || stopped()) return false;
-        if (retried < GATEWAY_5XX_RETRY.retriesMax && await transientGatewayFault({ routed: route, plan: plan !== undefined, status: failureStatus, began: streamBegan, charged: failureCharged, released: failureReleased && !providerRefused })) return true;
+        if (retried < GATEWAY_5XX_RETRY.retriesMax && await transientGatewayFault({ routed: route, plan: plan !== undefined, status: failureStatus, began: streamBegan, charged: failureCharged, released: failureReleased })) return true;
         return retried === 0 && failureNeverSent && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan);
       }, async (retried) => {
         await waitUnlessStopped(GATEWAY_5XX_RETRY.delaysMs[retried] ?? 0, options?.signal);
@@ -744,7 +748,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         started = true;
         if (event.type === "error") {
           const cutBeforeAnswer = cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan);
-          event.error.errorMessage = errorText(cutBeforeAnswer ? CUT_BEFORE_ANSWER_WORDS : safeError(provider, event.reason === "aborted", failureStatus, chatgpt, exhausted, route !== undefined, notEnabled, notOffered, quotaUsedUp, exhaustedOver, exhaustedFigures, providerRefused));
+          event.error.errorMessage = errorText(cutBeforeAnswer ? CUT_BEFORE_ANSWER_WORDS : safeError(provider, event.reason === "aborted", failureStatus, chatgpt, exhausted, route !== undefined, notEnabled, notOffered, quotaUsedUp, exhaustedOver, exhaustedFigures));
           if (event.reason !== "aborted" && !streamBegan) markFailedBeforeResponse(event.error, failureStatus);
         }
         if (event.type === "done" || event.type === "error") {
@@ -822,10 +826,9 @@ export function gatewayModelNotOfferedBody(body: string): boolean {
 export const MODEL_NOT_OFFERED_DETAIL = "the model gateway does not offer this model";
 
 /** The fixed words for a failure whose body the gateway (or the model proxy) worded in a sentence Code recognises whole; undefined for every other answer. */
-function gatewayDetail(status: number | undefined, notEnabled: boolean, notOffered: boolean, quotaUsedUp: boolean, providerRefused = false): string | undefined {
+function gatewayDetail(status: number | undefined, notEnabled: boolean, notOffered: boolean, quotaUsedUp: boolean): string | undefined {
   if (status === 403 && notEnabled) return MODEL_NOT_ENABLED_DETAIL;
   if (status === 400 && notOffered) return MODEL_NOT_OFFERED_DETAIL;
-  if (status === 502 && providerRefused) return PROVIDER_REFUSED_DETAIL;
   return status === 429 && quotaUsedUp ? QUOTA_DETAIL : undefined;
 }
 
@@ -856,9 +859,9 @@ const figuresOf = (figures: TaskFiguresRead | undefined, error: unknown): TaskFi
 /** By how much the stopped call passed its limit: what the gateway said, else what the budget error being reported already carries. */
 const overOf = (over: number | undefined, error: unknown): number | undefined => over ?? (error instanceof ModelBudgetExhaustedError ? error.stop.overMicros : undefined);
 /** A diagnostic chosen from the HTTP status alone, so provider error bodies (which can echo prompts) never surface. */
-function safeError(provider: KeyedModelProvider, aborted: boolean, status?: number, chatgpt = false, exhausted?: ModelBudgetScope, routed = false, notEnabled = false, notOffered = false, quotaUsedUp = false, exhaustedOverMicros?: number, exhaustedFigures?: TaskFiguresRead, providerRefused = false): string {
+function safeError(provider: KeyedModelProvider, aborted: boolean, status?: number, chatgpt = false, exhausted?: ModelBudgetScope, routed = false, notEnabled = false, notOffered = false, quotaUsedUp = false, exhaustedOverMicros?: number, exhaustedFigures?: TaskFiguresRead): string {
   // A routed model is a company's source, whichever API it speaks: it is not named after a provider it may not be.
-  const label = routed ? "Model source" : KEYED_MODEL_PROVIDERS[provider].label;
+  const label = sourceLabel(provider, routed);
   if (aborted) return `${label} request cancelled`;
   // The proxy's budget refusal: the worker ends the task on this text (see budgetExhaustedFromMarker).
   if (exhausted !== undefined) return budgetExhaustedMarker(exhausted, exhaustedOverMicros, exhaustedFigures);
@@ -868,6 +871,6 @@ function safeError(provider: KeyedModelProvider, aborted: boolean, status?: numb
   if (chatgpt && (status === 400 || status === 404)) return "ChatGPT request failed; your ChatGPT plan may not allow this model";
   // 401 is a key the provider does not accept (invalid, expired, not yet live); 403 is a key that may not use this model or call. Told apart so a person can be sent to the right place (QA6-14).
   // A 403 that Bedrock words as unentitled is MODEL_NOT_ENABLED (DR-KEY-1).
-  const detail = gatewayDetail(status, notEnabled, notOffered, quotaUsedUp, providerRefused) ?? statusDetail(provider, status);
+  const detail = gatewayDetail(status, notEnabled, notOffered, quotaUsedUp) ?? statusDetail(provider, status);
   return `${label} request failed; ${detail}`;
 }
