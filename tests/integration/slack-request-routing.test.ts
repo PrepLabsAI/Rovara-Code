@@ -60,7 +60,7 @@ const MESSAGES: ReadonlyArray<readonly [string, Scripted]> = [
   ["Add role-based access control to the admin API", "large_change"],
   ["Build an audit log for every change an admin makes", "large_change"],
   ["Add offline mode to the mobile app", "large_change"],
-  // Ambiguous, or the model's answer was not usable: all three choices offered.
+  // Ambiguous (the classifier read it and could not tell): all three choices, Just answer suggested. The model's answer not usable, or no classifier (INTAKE-WORDING-1207): all three choices, none suggested.
   ["Make the dashboard better", "unclear"],
   ["Look into the checkout thing from yesterday", "unclear"],
   ["performance", "unclear"],
@@ -108,13 +108,19 @@ describe("routing realistic plain requests end to end (Task 21)", () => {
         expect(buttons, text).toEqual([`Start:${WORKFLOW_PATH_QUICK_ACTION}:primary`, `Use Full instead:${WORKFLOW_PATH_FULL_ACTION}`, `Just answer:${WORKFLOW_PATH_ANSWER_ACTION}`]);
       } else if (scripted === "large_change") {
         expect(buttons, text).toEqual([`Start:${WORKFLOW_PATH_FULL_ACTION}:primary`, `Use Quick instead:${WORKFLOW_PATH_QUICK_ACTION}`, `Just answer:${WORKFLOW_PATH_ANSWER_ACTION}`]);
-      } else {
+      } else if (scripted === "unclear") {
         expect(buttons, text).toEqual([`Just answer:${WORKFLOW_PATH_ANSWER_ACTION}:primary`, `Quick:${WORKFLOW_PATH_QUICK_ACTION}`, `Full:${WORKFLOW_PATH_FULL_ACTION}`]);
+        expect(posted[0]!.text, text).toContain("I suggest *Just answer*");
+      } else {
+        // The check could not run: it says so, and no button is primary.
+        expect(buttons, text).toEqual([`Just answer:${WORKFLOW_PATH_ANSWER_ACTION}`, `Quick:${WORKFLOW_PATH_QUICK_ACTION}`, `Full:${WORKFLOW_PATH_FULL_ACTION}`]);
+        expect(posted[0]!.text, text).toContain("I couldn't check this request just now. Choose how to handle it.");
+        expect(posted[0]!.text, text).not.toMatch(/I suggest|couldn't tell/u);
       }
       // Every button names this request's own saved choice, derived from its Slack event.
       const choiceId = (JSON.parse(actions[0]!.value) as { choiceId: string }).choiceId;
       expect(e2e.db.get(workflowChoiceKey({ teamId: "T0BSHLLUGBD", channelId: posted[0]!.channel, threadTs: ts }).pk, "META"), text)
-        .toMatchObject({ choiceId, instructions: text, suggestion: scriptedRoute(scripted).kind });
+        .toMatchObject({ choiceId, instructions: text, suggestion: scripted === "invalid" || scripted === "timeout" || scripted === "unavailable" ? "unchecked" : scriptedRoute(scripted).kind });
     }
     // Every message was classified once, logged with its kind and outcome but never its text; nothing started a task.
     expect(e2e.routeCalls).toEqual(MESSAGES.map(([text]) => text));
@@ -156,7 +162,10 @@ describe("the Slack service's routing (Task 21)", () => {
       const answered: SlackRequestMessage[] = [];
       await routeSlackRequest(message, { ...(route === undefined ? {} : { route }), offer, notify, answer: async (question) => { answered.push(question); }, finish: async () => undefined, log });
       expect(answered).toEqual([]);
-      expect(JSON.stringify(slack.lastPostWithAction(WORKFLOW_PATH_ANSWER_ACTION).blocks)).toContain("\"Quick\"");
+      const card = slack.lastPostWithAction(WORKFLOW_PATH_ANSWER_ACTION);
+      expect(JSON.stringify(card.blocks)).toContain("\"Quick\"");
+      expect(card.text).toContain("I couldn't check this request just now. Choose how to handle it.");
+      expect(JSON.stringify(card.blocks)).not.toContain("\"style\":\"primary\"");
       expect(logs[0]).toEqual({ event: "route.classified", fields: { eventId: message.eventId, choiceId: routedChoiceId(message.eventId), kind: "unclear",
         outcome: route === undefined ? "unavailable" : "invalid", latencyMs: expect.any(Number) as number } });
     }
@@ -327,7 +336,9 @@ describe("smart intake: the owner's messages end to end (\"@Rovara hello\" got t
     expect(e2e.slack.posts.at(-1)!.text).toMatch(/^Hi!/);
     expect(await e2e.mention("fix the typo in README", { ts: "1695800000.000002", threadTs: "1695800000.000002" })).toBe(200);
     const card = e2e.slack.lastPostWithAction(WORKFLOW_PATH_ANSWER_ACTION);
-    expect(card.text).toContain("How should I handle this?");
+    expect(card.text).toContain("I couldn't check this request just now. Choose how to handle it.");
+    expect(card.text).not.toContain("I suggest");
+    expect(JSON.stringify(card.blocks)).not.toContain("\"style\":\"primary\"");
     expect(e2e.routeLogs.find((entry) => entry.event === "route.classified")?.fields).toMatchObject({ kind: "unclear", outcome: "invalid" });
     expect(e2e.chatQueue).toEqual([]);
   }, 60_000);

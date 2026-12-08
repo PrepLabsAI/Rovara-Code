@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { openRouterAdmitted, openRouterAdmittedPolicy, openRouterDecimal, openRouterHold, openRouterPolicyOf, type OpenRouterPolicy, type OpenRouterRows } from "./openrouter-policy.js";
 import { runPriceDenial, type RunPriceDenial } from "./run-price.js";
+import { pinnedOrder, pinnedLog, sourceNotAllowed, sourceAllowed, allowedSourcesOf } from "./source-pin.js";
 import { AGENT_AI_SOURCES, agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type ResolvedAgentSource, type AgentSourceVia, type AgentAiSourceReader, type ByoBedrock, type CompanyChatAi, type CompanyEndpointAi, type RovaraAi } from "./agent-ai.js";
 import { endpointTarget, ENDPOINT_ADDRESS_REFUSED, type EndpointTarget } from "./endpoint-guard.js";
 import { parseEndpointConnect, type CatalogEndpointConnection, type CatalogEndpointModel } from "./endpoint-source.js";
@@ -14,10 +15,10 @@ import { agentUpstreamRequest, OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, OPENAI_AG
 import type { AwsCredentials } from "./aws.js";
 import { BEDROCK_BYO_REGION } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
-import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
+import { chatDeniedWhy, notifyModelDenied, type ModelDenied } from "./model-denied.js";
 import { ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
 import { retiredModelWords, type RetiredModelRow } from "@preplabsai/rovara-gateway-client/retired-models";
-import { invokeCall, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
+import { byoCall, byoServable, claudePricedAs, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
 export { BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_FEATURE, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE } from "./rovara-ai-call.js";
 import { validCaps, withTaskLimit, type Caps, type CapsSource } from "./caps.js";
 import type { EndedTasks } from "./ended.js";
@@ -129,6 +130,11 @@ export interface GatewayDependencies {
     switchedOn?: ReadonlySet<string>;
     /** DEC 254zzz84(4): Rovara's AI models not enabled yet (GATEWAY_AGENT_MODELS_DISABLED). Read only to pass Rovara's AI over in a company's saved order. Absent: none. */
     rovaraDisabled?: ReadonlySet<string>;
+    /**
+     * C-DISCOVER: a call to one model on a company's OWN source was refused for that model (the key's project does not allow it, or AWS says the model is not switched on in the account). The company's reachable-models snapshot marks it
+     * unavailable at once and refreshes at the next read. Fire and forget: it never changes the call, and it carries only the source, the model name the call used and a fixed reason (no provider text).
+     */
+    modelDenied?: ModelDenied;
   };
 }
 /** One provider call shape after its route's guard. `path` is built by the guard from checked parts, never copied from the request. */
@@ -397,6 +403,8 @@ function installKeyAgentRoute(deps: GatewayDependencies): GatewayRoute {
     scope: (claims) => ({ iss: claims.iss, cid: claims.cid, pid: claims.pid, tid: claims.tid, ...(claims.pay.kind === "member" ? { per: claims.pay.developerId } : {}) }),
     caps: (scope, _claims, signal) => deps.caps.capsFor(scope, signal),
     key: (claims, signal) => deps.keys.keyFor(claims, "anthropic", signal),
+    // SOURCE-PIN: the install's own Anthropic key is the one source here; a company whose "Use AI from" choice leaves it out is refused, never sent on it.
+    admit: async (claims) => sourceAllowed(allowedSourcesOf(claims), "anthropic_key") ? undefined : sourceNotAllowed(claims.mdl),
     transport: deps.transport,
     usage: () => new UsageCollector(),
     // An error answer head (a 429, or any 5xx: 500 to 599, 529 included) means the provider had not started the answer: no output, no usage, nothing used. It uses the not-sent accounting rule for BOTH input and output, like every other source's error
@@ -435,6 +443,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
   let chat: { provider: OpenAiAgentProvider; ai: CompanyChatAi } | undefined;
   // The model of the own-key call being sent (the checked request's), for the words of a retired model's 404.
   let chatModel: string | undefined;
+  /** The Bedrock id of the model a company-Bedrock call was sent to (reachable-models: a refusal marks it). */
+  let byoModel: string | undefined;
   let claimsOf: TaskClaims | undefined;
   // DEC 254t (A3): set by admit when the company chose its own endpoint (its sealed connection, opened for this company only).
   let endpoint: { ai: CompanyEndpointAi; connection: CatalogEndpointConnection; target: EndpointTarget; transport: ProviderTransport; model?: CatalogEndpointModel; refused?: "address" | "busy" } | undefined;
@@ -463,7 +473,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       try { found = await choice.byo.connection(claims.iss, claims.cid, signal); } catch { return hard(AGENT_UNAVAILABLE); }
       if (found === undefined) return soft(BYO_BEDROCK_NOT_CONNECTED);
       const models = found.connection.models;
-      if (!serves(checkModel, claims, (m) => Object.hasOwn(models, m) && BEDROCK_CLAUDE_ID.test(models[m]!))) return soft(AGENT_MODEL_NOT_SERVED);
+      // Any model the company picked on its own Bedrock: Claude through InvokeModel, any other maker's through Converse.
+      if (!serves(checkModel, claims, (m) => Object.hasOwn(models, m) && byoServable(models[m]!, found.connection.allowGlobal))) return soft(AGENT_MODEL_NOT_SERVED);
       const byoDeps = choice.byo, connected = found;
       return { admit() {
         const state = { deps: byoDeps, row: connected.row, connection: connected.connection, marker: `byo-bedrock-${randomUUID()}` } as NonNullable<typeof byo>;
@@ -545,6 +556,22 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     const saved = connected;
     return { admit() { bind(saved); } };
   }
+  /**
+   * SOURCE-PIN / DEC 254zzz84(4): tries the sources in order and admits the first that can take this call (its `admit` has run), or answers the refusal to send. A pinned call that no allowed source can serve says so in plain words
+   * (a source that is simply not connected or switched off keeps its own words); a read that fails refuses at once (never guessed onto the next source).
+   */
+  async function admitFirst(choice: NonNullable<GatewayDependencies["agentAi"]>, order: readonly AgentAiSource[], claims: TaskClaims, signal: AbortSignal, pinned: boolean): Promise<{ source: AgentAiSource; index: number } | RouteRefusal> {
+    const fallingBack = order.length > 1 || pinned;
+    const refusals: RouteRefusal[] = [];
+    for (const [index, source] of order.entries()) {
+      const outcome = await candidate(choice, source, claims, signal, fallingBack);
+      if ("admit" in outcome) { outcome.admit(); return { source, index }; }
+      if (outcome.hard || !fallingBack) return outcome.refusal;
+      refusals.push(outcome.refusal);
+    }
+    if (pinned && refusals.every((refusal) => refusal === AGENT_MODEL_NOT_SERVED)) return sourceNotAllowed(claims.mdl);
+    return refusals[0] ?? (pinned ? sourceNotAllowed(claims.mdl) : AGENT_UNAVAILABLE);
+  }
   return {
     ...base,
     reviewerGrants: true as const,
@@ -561,6 +588,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     async admit(claims, signal) {
       claimsOf = claims;
       const choice = deps.agentAi;
+      // SOURCE-PIN: the sources the company's "Use AI from" choice allows (undefined: the legacy behaviour, as before). Only these are ever considered.
+      const allowed = allowedSourcesOf(claims);
       let via: AgentSourceVia = "none";
       if (choice !== undefined) {
         let resolved: ResolvedAgentSource;
@@ -572,31 +601,24 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
           // With one, a source is passed over only when it is plainly not usable for THIS call (switched off, not offered here, not connected, or it
           // does not serve the token's model); a read that fails refuses the call at once (never guessed onto the next source). Decided before any
           // hold or send: one call goes out on one source, and a provider's answer never moves it to another.
-          const order = [resolved.source, ...(resolved.fallback ?? [])];
-          const fallingBack = order.length > 1;
-          let first: RouteRefusal | undefined;
-          for (const [index, source] of order.entries()) {
-            const outcome = await candidate(choice, source, claims, signal, fallingBack);
-            if ("admit" in outcome) {
-              outcome.admit();
-              admitted = true;
-              // The source this call is admitted on, once, for the audit: ids and words only.
-              deps.log({ event: "agent_source", company: claims.cid, source: source === "anthropic_key" ? "company_key" : source, via: index === 0 ? via : "fallback" });
-              return undefined;
-            }
-            if (outcome.hard || !fallingBack) return outcome.refusal;
-            first ??= outcome.refusal;
-          }
-          return first ?? AGENT_UNAVAILABLE;
+          // SOURCE-PIN: a pinned call tries only the allowed sources (source-pin.ts), each checked for the token's model, and is never answered by any other source.
+          const tried = await admitFirst(choice, pinnedOrder(resolved, allowed), claims, signal, allowed !== undefined);
+          if ("code" in tried) return tried;
+          admitted = true;
+          // The source this call is admitted on, once, for the audit: ids and words only.
+          deps.log({ event: "agent_source", company: claims.cid, source: tried.source === "anthropic_key" ? "company_key" : tried.source, via: tried.index === 0 ? via : "fallback", ...pinnedLog(allowed) });
+          return undefined;
         }
       }
+      // The company's own Anthropic key alone (no source order read): a pinned call may use it only when its choice allows it.
+      if (!sourceAllowed(allowed, "anthropic_key")) return sourceNotAllowed(claims.mdl);
       try {
         const connected = await connect(claims, "anthropic", signal);
         if (connected === undefined) return AGENT_KEY_MISSING;
         bind(connected);
       } catch { return AGENT_UNAVAILABLE; }
       admitted = true;
-      deps.log({ event: "agent_source", company: claims.cid, source: "company_key", via });
+      deps.log({ event: "agent_source", company: claims.cid, source: "company_key", via, ...pinnedLog(allowed) });
       return undefined;
     },
     guard(bytes, headers, claims) {
@@ -638,10 +660,11 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         return { ...checked, usesPromptCache: false, maxTokens, bytes: forwarded, headers: { "content-type": "application/json" }, path: translated.path };
       }
       if (byo !== undefined && checked.ok) {
-        // Only a model the company picked, sent as the Claude id or profile it picked for it (Claude only in slice 1).
+        // Only a model the company picked, sent as the id or profile it picked for it: Claude through InvokeModel, any other maker's model through Converse (a `global.` profile only on a connection that allows it).
         const id = Object.hasOwn(byo.connection.models, checked.model) ? byo.connection.models[checked.model] : undefined;
-        if (id === undefined || !BEDROCK_CLAUDE_ID.test(id)) return BYO_BEDROCK_MODEL;
-        return invokeCall(checked, id);
+        if (id === undefined || !byoServable(id, byo.connection.allowGlobal)) return BYO_BEDROCK_MODEL;
+        byoModel = id;
+        return byoCall(checked, id, byo.connection.allowGlobal);
       }
       if (rovara === undefined || !checked.ok) return checked;
       return rovaraGuard(checked, rovara.ai, rovara.disabled);
@@ -650,7 +673,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     // (like Vertex's), so the cap never counts less than either list price.
     alsoPricedAs(model) {
       if (byo === undefined) return [];
-      return Object.entries(byo.connection.models).filter(([, id]) => id === model).map(([name]) => ({ provider: "anthropic", model: name }));
+      // Only a Claude id has an Anthropic row to be priced against; any other maker's model is priced on its Bedrock row alone.
+      return claudePricedAs(byo.connection.models, model);
     },
     line(claims, model) {
       if (rovara === undefined) return undefined;
@@ -699,6 +723,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         if (gone !== undefined) return { charged: false, refusal: gone };
         if (status === 401 || status === 403) {
           if (claimsOf !== undefined) { const who = claimsOf; void (async () => { try { await keys.refused?.(who.iss, who.cid, chat.provider); } catch { /* a warning never changes a call */ } })(); }
+          // A 403 can be this model only (the key's project does not allow it): the company's reachable list marks it, never the whole key.
+          notifyModelDenied(deps.agentAi?.modelDenied, status, claimsOf, chat.provider, chatModel, chatDeniedWhy(chat.provider, body));
           return { charged: false, refusal: AGENT_KEY_REFUSED };
         }
         return chatProviderFailure(deps.catalog, status, chat.provider, chatModel, clockOf(deps));
@@ -706,7 +732,10 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       if (byo !== undefined) {
         // A Bedrock error answer carries no output: nothing used, never charged (AWS bills the customer only for what it generated).
         // A refusal of the role means the session is no longer good: the next call assumes it again.
-        if (status === 403 && body !== undefined && BEDROCK_MODEL_ACCESS_WORDS.test(Buffer.from(body).toString("utf8"))) return { charged: false, refusal: BYO_BEDROCK_MODEL_NOT_ENABLED };
+        if (status === 403 && body !== undefined && BEDROCK_MODEL_ACCESS_WORDS.test(Buffer.from(body).toString("utf8"))) {
+          notifyModelDenied(deps.agentAi?.modelDenied, status, byo.row, "bedrock", byoModel, "not_switched_on");
+          return { charged: false, refusal: BYO_BEDROCK_MODEL_NOT_ENABLED };
+        }
         if (status === 401 || status === 403) { byo.deps.sessions.forget(byo.row); void byo.deps.refused?.(byo.row.iss, byo.row.cid, byo.row).catch(() => undefined); return { charged: false, refusal: BYO_BEDROCK_REFUSED }; }
         if (status === 429 && BEDROCK_BYO_REGION.test(byo.connection.region)) return { charged: false, refusal: byoBedrockQuota(byo.connection.region), reason: "bedrock_429" };
         return { charged: false, refusal: PROVIDER_ERROR };
@@ -1024,7 +1053,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     await wait(sink.write(Buffer.from(JSON.stringify(withPriceRose(withLimit(route?.refusalBody?.(type, message) ?? { error: { type, message } }, limit, after, figures), priceRoseBody))))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
   };
   try {
-    if (request.method === "GET" && request.url === "/healthz") { head = true; sink.head(200, JSON_HEADERS); await wait(sink.write(Buffer.from(JSON.stringify({ ok: true, taskLimit: true, ...(deps.runPriceReady?.() === undefined ? {} : { runPrice: { version: 1, admissionVersion: 1, snapshotVersion: deps.runPriceReady() } }) })))); sink.end(); return; }
+    if (request.method === "GET" && request.url === "/healthz") { head = true; sink.head(200, JSON_HEADERS); await wait(sink.write(Buffer.from(JSON.stringify({ ok: true, taskLimit: true, sourcePin: true, ...(deps.runPriceReady?.() === undefined ? {} : { runPrice: { version: 1, admissionVersion: 1, snapshotVersion: deps.runPriceReady() } }) })))); sink.end(); return; }
     const routed = routeFor(deps, request);
     // Which path was not found (pathname only, bounded, printable; never the query, which could carry anything), so operators can tell probes from a client on a wrong path.
     if (routed === undefined) { notFoundAt = notFoundWhere(request); await respond(404, "not_found", "not found"); return; }

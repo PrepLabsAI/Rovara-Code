@@ -42,7 +42,7 @@ it("qualifies signed admission separately from having a price snapshot", async (
   const f = setup({ runPriceReady: () => 9 });
   const sink = new MemorySink();
   await handleGateway(f.deps, { method: "GET", url: "/healthz", headers: {}, body: (async function* () {})() }, sink);
-  expect(JSON.parse(sink.text())).toEqual({ ok: true, taskLimit: true, runPrice: { version: 1, admissionVersion: 1, snapshotVersion: 9 } });
+  expect(JSON.parse(sink.text())).toEqual({ ok: true, taskLimit: true, sourcePin: true, runPrice: { version: 1, admissionVersion: 1, snapshotVersion: 9 } });
 });
 
 it("keeps an exact micro-rate ceiling valid without rounding a smaller authorization up", async () => {

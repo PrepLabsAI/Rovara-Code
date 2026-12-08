@@ -4,12 +4,14 @@ import { buildAgentXApp } from "../../infra/lib/app.js";
 import { withoutEmergencyStop } from "./emergency-stop-template.js";
 import { withoutTaskSafetyCap } from "./task-safety-cap-template.js";
 import { withoutBrokerOperatorSettings } from "./broker-operator-settings-template.js";
+import { withoutCoreDispatchRedriveChange } from "./core-dispatch-redrive-template.js";
 
 /** Asset hashes change whenever bundled code changes; the names and shapes must not. */
 export function normalizedTemplate(stack: Stack): unknown {
   const text = JSON.stringify(Template.fromStack(stack).toJSON());
   // BROKER-OPERATOR-SETTINGS (Rule D): the two broker parameters are asserted and taken out, so every recorded snapshot holds (tests/support/broker-operator-settings-template.ts).
-  return withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutEmergencyStop(JSON.parse(text.replace(/[a-f0-9]{64}/g, "<asset-hash>")))));
+  // DISPATCH-BACKOFF-1207 (Rule D): the core dispatch queue's redrive limit is put back to the recorded 21 after asserting its new value (tests/support/core-dispatch-redrive-template.ts).
+  return withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutEmergencyStop(withoutCoreDispatchRedriveChange(JSON.parse(text.replace(/[a-f0-9]{64}/g, "<asset-hash>"))))));
 }
 
 /**

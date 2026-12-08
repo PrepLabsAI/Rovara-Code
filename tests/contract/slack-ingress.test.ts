@@ -43,7 +43,7 @@ function harness(options: {
   workflowSelection?: { outcome?: WorkflowChoiceOutcome; throws?: boolean; errorCode?: string };
   /** threadTs to the requester of the Quick or Full choice waiting there. */
   pendingChoice?: Record<string, string>;
-  shared?: { threads: Record<string, { mode: "view" | "continue"; closed?: boolean; taskId?: string; workflowThread?: true }>; lookupThrows?: boolean; claimThrows?: boolean };
+  shared?: { threads: Record<string, { mode: "view" | "continue"; closed?: boolean; taskId?: string; workflowThread?: true }>; lookupThrows?: boolean; claimThrows?: boolean; /** SLACK-UX-1207: the deployment has no claim for the one "Already started" notice; `startedClaimThrows`: it cannot be made. */ noStartedClaim?: boolean; startedClaimThrows?: boolean };
   feedbackCapture?: { captured?: boolean; throws?: boolean };
   threadNote?: { outcome?: "captured" | "duplicate" | "refused" | "small_talk"; throws?: boolean; /** L4-U5d: what a core task's answer adds (`notice`, `core`). */ extra?: Record<string, unknown> };
   /** Task 21: plain top-level requests are queued for the Slack service to route; `fail` routes throw first. */
@@ -67,6 +67,7 @@ function harness(options: {
   const answers: Array<{ thread: unknown; userId: string }> = [];
   let routeFailures = options.routing?.fail ?? 0;
   const threadNotes: Array<{ taskId: string; thread: unknown; userId: string; messageTs: string; eventId: string; text: string }> = [];
+  const startedClaims = new Set<string>();
   const ephemerals: Array<{ channel: string; threadTs: string; user: string; text: string }> = [];
   const memberChecks: string[] = [];
   const clock = { seconds: nowSeconds };
@@ -136,6 +137,15 @@ function harness(options: {
           return found === undefined ? undefined : { mode: found.mode, closed: found.closed ?? false, ...(found.taskId === undefined ? {} : { taskId: found.taskId }),
             ...(found.workflowThread === true ? { workflowThread: true as const } : {}) };
         },
+        ...(options.shared?.noStartedClaim === true ? {} : {
+          claimStartedNotice: async (subject: string, claimedTask: string) => {
+            if (options.shared?.startedClaimThrows) throw Object.assign(new Error("DynamoDB unavailable"), { name: "InternalServerError" });
+            const key = `${subject}#${claimedTask}`;
+            if (startedClaims.has(key)) return false;
+            startedClaims.add(key);
+            return true;
+          },
+        }),
         claimNotice: async (subject: string, now: number, kind: "view" | "closed") => {
           if (options.shared?.claimThrows) throw Object.assign(new Error("DynamoDB unavailable"), { name: "InternalServerError" });
           try {
@@ -1580,6 +1590,104 @@ describe("a reply in a thread whose task the core owns (L4-U5d)", () => {
     expect(await recordThreadNoteThroughBroker(answering({ outcome: "captured", notice: "answers_saved" }), input)).toEqual({ outcome: "captured" });
     expect(await recordThreadNoteThroughBroker(answering({ outcome: "captured", notice: "hello", core: true }), input)).toEqual({ outcome: "captured", core: true });
     expect(await recordThreadNoteThroughBroker(answering({ outcome: "captured", core: true }), input)).toEqual({ outcome: "captured", core: true });
+  });
+});
+
+// SLACK-UX-1207: after a routed card's choice is taken (the thread is the task's own), `start`, `quick`, `full` or `answer` said again is never input for the task and starts nothing. The person it runs for hears once, privately, that it
+// already started and where to open it; the words said again, a Slack retry or the mention's other copy hear nothing more. Anyone else is told what a refusal says, or nothing.
+describe("a card word said again after its choice was taken (SLACK-UX-1207)", () => {
+  const taskId = "11111111-1111-4111-8111-111111111111";
+  const threadTs = "1695500000.000001";
+  const threads = { [threadTs]: { mode: "view" as const, taskId, workflowThread: true as const } };
+  const link = "https://app.beta.example.test/app/sessions/ses_0123456789abcdef0123456789abcdef";
+  const started = { notice: "already_started", core: true, started: { path: "QUICK", link } };
+  const said = (eventId: string, ts: string, text: string, event: Record<string, unknown> = {}) =>
+    signedEvent(mention({ eventId, event: { type: "message", thread_ts: threadTs, ts, text, ...event } }));
+  const heard = `Already started on Quick. Open the task: <${link}>`;
+
+  it("tells the broker the reply is a card word, and says it already started, once, privately; no note, no start, no post", async () => {
+    const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: started }, routing: {}, workflowStart: {}, workflowChoice: {}, workflowSelection: {} });
+    expect((await send(h.handler, said("EvRepeat1", "1695500003.000001", "start"))).status).toBe(200);
+    expect(h.threadNotes.map((note) => [note.text, (note as { choiceWord?: true }).choiceWord])).toEqual([["start", true]]);
+    expect(h.ephemerals).toEqual([{ channel, threadTs, user: pratik, text: heard }]);
+    expect(h.posts).toEqual([]);
+    expect(h.routed).toEqual([]);
+    expect(h.workflowStarts).toEqual([]);
+    expect(h.workflowSelections).toEqual([]);
+  });
+
+  it.each(["start", "Start please", "go ahead", "quick", "full", "let's do full", "answer", "just answer"])("repeating %s never posts a second notice: at most one per thread and task", async (word) => {
+    const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: started }, routing: {}, workflowStart: {}, workflowChoice: {}, workflowSelection: {} });
+    await send(h.handler, said("EvRepeatA", "1695500003.000002", word));
+    await send(h.handler, said("EvRepeatB", "1695500003.000003", word));
+    await send(h.handler, said("EvRepeatC", "1695500003.000004", "start"));
+    expect(h.ephemerals.map((entry) => entry.text)).toEqual([heard]);
+    expect(h.posts).toEqual([]);
+    expect(h.workflowStarts).toEqual([]);
+    expect(h.workflowSelections).toEqual([]);
+  });
+
+  it("a Slack retry of the same word is a duplicate event and says nothing", async () => {
+    const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: started } });
+    await send(h.handler, said("EvRepeatD", "1695500003.000005", "start"));
+    await send(h.handler, said("EvRepeatD", "1695500003.000005", "start"));
+    expect(h.ephemerals).toHaveLength(1);
+    expect(h.threadNotes).toHaveLength(1);
+  });
+
+  it("the plain copy of an @mention is ignored before anything is asked of the broker (its mention copy is the one handled)", async () => {
+    const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: started } });
+    await send(h.handler, said("EvRepeatE", "1695500003.000006", `<@${bot}> start`));
+    expect(h.threadNotes).toEqual([]);
+    expect(h.ephemerals).toEqual([]);
+    await send(h.handler, signedEvent(mention({ eventId: "EvRepeatF", event: { thread_ts: threadTs, ts: "1695500003.000006", text: `<@${bot}> start` } })));
+    expect(h.ephemerals.map((entry) => entry.text)).toEqual([heard]);
+  });
+
+  it("the words carry only what the broker knew: no link where it had none, no path where it had none, and never a link that is not a plain https address", async () => {
+    const say = async (extra: Record<string, unknown>) => {
+      const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra } });
+      await send(h.handler, said("EvRepeatG", "1695500003.000007", "start"));
+      return h.ephemerals.map((entry) => entry.text);
+    };
+    expect(await say({ notice: "already_started", core: true, started: { path: "FULL" } })).toEqual(["Already started on Full."]);
+    expect(await say({ notice: "already_started", core: true, started: {} })).toEqual(["Already started."]);
+    expect(await say({ notice: "already_started", core: true, started: { path: "QUICK", link: "javascript:alert(1)" } })).toEqual(["Already started on Quick."]);
+    expect(await say({ notice: "already_started", core: true, started: { path: "QUICK", link: "https://app.example.test/x|<!channel>" } })).toEqual(["Already started on Quick."]);
+    expect(await say({ notice: "already_started", core: true, started: { path: "QUICK", link: "http://app.example.test/x" } })).toEqual(["Already started on Quick."]);
+  });
+
+  it("a deployment that cannot claim the notice, or a claim that fails, says nothing (never more than once) and does not retry the event", async () => {
+    const none = harness({ shared: { threads, noStartedClaim: true }, threadNote: { outcome: "refused", extra: started } });
+    expect((await send(none.handler, said("EvRepeatH", "1695500003.000008", "start"))).status).toBe(200);
+    expect(none.ephemerals).toEqual([]);
+    const down = harness({ shared: { threads, startedClaimThrows: true }, threadNote: { outcome: "refused", extra: started } });
+    expect((await send(down.handler, said("EvRepeatI", "1695500003.000009", "start"))).status).toBe(200);
+    expect(down.ephemerals).toEqual([]);
+  });
+
+  it("a teammate who may not act on the task hears the broker's usual refusal (a mention) or nothing (a plain reply), never that it started", async () => {
+    const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: { notice: "not_allowed", core: true } } });
+    await send(h.handler, said("EvRepeatJ", "1695500003.000010", "start"));
+    expect(h.ephemerals).toEqual([]);
+    await send(h.handler, signedEvent(mention({ eventId: "EvRepeatK", event: { thread_ts: threadTs, ts: "1695500003.000011", text: `<@${bot}> start` } })));
+    expect(h.ephemerals.map((entry) => entry.text)).toEqual(["Only the person who owns this task can add to it from Slack. Ask them, or open the task page."]);
+    expect(h.workflowStarts).toEqual([]);
+  });
+
+  it("an ordinary reply is not a card word: it is told to the broker as it was, and no notice is claimed", async () => {
+    const h = harness({ shared: { threads }, threadNote: { outcome: "captured", extra: { notice: "note_saved", core: true } } });
+    await send(h.handler, said("EvRepeatL", "1695500003.000012", "start with the tests please"));
+    expect(h.threadNotes.map((note) => (note as { choiceWord?: true }).choiceWord)).toEqual([undefined]);
+    expect(h.ephemerals).toEqual([]);
+  });
+
+  it("the broker's answer is read strictly: `started` comes through only for the already-started notice, its path only as QUICK or FULL", async () => {
+    const answering = (body: unknown) => async () => ({ statusCode: 200, body: JSON.stringify(body) });
+    const input = { taskId, thread: { teamId: team, channelId: channel, threadTs }, userId: pratik, messageTs: "1695500003.000013", eventId: "Ev2", text: "start", choiceWord: true as const };
+    expect(await recordThreadNoteThroughBroker(answering({ outcome: "refused", core: true, notice: "already_started", started: { path: "FULL", link } }), input)).toEqual({ outcome: "refused", notice: "already_started", core: true, started: { path: "FULL", link } });
+    expect(await recordThreadNoteThroughBroker(answering({ outcome: "refused", core: true, notice: "already_started", started: { path: "SIDEWAYS", link: 5 } }), input)).toEqual({ outcome: "refused", notice: "already_started", core: true, started: {} });
+    expect(await recordThreadNoteThroughBroker(answering({ outcome: "captured", core: true, notice: "note_saved", started: { path: "FULL", link } }), input)).toEqual({ outcome: "captured", notice: "note_saved", core: true });
   });
 });
 

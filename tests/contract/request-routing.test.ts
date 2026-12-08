@@ -13,6 +13,7 @@ import {
   routeOf,
   routedChoiceId,
   suggestionCardMessage,
+  suggestionCardText,
   type RequestSuggestion,
 } from "../../packages/contracts/src/index.js";
 import { createModelRequestRouter } from "../../packages/orchestrator/src/request-router.js";
@@ -71,7 +72,8 @@ describe("reading the classifier model's route", () => {
     expect(routeChoiceLabel("small_change", "FULL")).toBe("switched_path");
     expect(routeChoiceLabel("large_change", "QUICK")).toBe("switched_path");
     expect(routeChoiceLabel("unclear", "QUICK")).toBe("picked_path");
-    for (const suggestion of ["small_change", "large_change", "unclear"] as const) expect(routeChoiceLabel(suggestion, "ANSWER")).toBe("just_answer");
+    expect(routeChoiceLabel("unchecked", "FULL")).toBe("picked_path");
+    for (const suggestion of ["small_change", "large_change", "unclear", "unchecked"] as const) expect(routeChoiceLabel(suggestion, "ANSWER")).toBe("just_answer");
   });
 });
 
@@ -88,8 +90,23 @@ describe("the routed request's card", () => {
     expect(elements).toEqual([["Start", WORKFLOW_PATH_FULL_ACTION, "primary"], ["Use Quick instead", WORKFLOW_PATH_QUICK_ACTION, ""], ["Just answer", WORKFLOW_PATH_ANSWER_ACTION, ""]]);
   });
 
+  it("a request the classifier read and could not tell keeps its words and its Just answer suggestion", () => {
+    const { card, elements } = buttons("unclear");
+    expect(card.text.startsWith("How should I handle this? I couldn't tell whether you want an answer or a code change. I suggest *Just answer*")).toBe(true);
+    expect(elements).toEqual([["Just answer", WORKFLOW_PATH_ANSWER_ACTION, "primary"], ["Quick", WORKFLOW_PATH_QUICK_ACTION, ""], ["Full", WORKFLOW_PATH_FULL_ACTION, ""]]);
+  });
+
+  it("a check that could not run says so and marks no button: the three choices are equal (INTAKE-WORDING-1207)", () => {
+    const { card, elements } = buttons("unchecked");
+    expect(card.text.startsWith("I couldn't check this request just now. Choose how to handle it.")).toBe(true);
+    expect(card.text).not.toMatch(/I suggest|couldn't tell|recommend/iu);
+    expect(card.text).toContain("Pick a button, or reply `answer`, `quick` or `full`.");
+    expect(elements).toEqual([["Just answer", WORKFLOW_PATH_ANSWER_ACTION, ""], ["Quick", WORKFLOW_PATH_QUICK_ACTION, ""], ["Full", WORKFLOW_PATH_FULL_ACTION, ""]]);
+    expect(suggestionCardText("unchecked")).toBe(card.text.split("\nPick a button")[0]);
+  });
+
   it("binds every button to the one saved request, says who can choose, and passes Slack's limits and the copy rules", () => {
-    for (const suggestion of ["small_change", "large_change", "unclear"] as const) {
+    for (const suggestion of ["small_change", "large_change", "unclear", "unchecked"] as const) {
       const { card, values } = buttons(suggestion);
       expect(values.every((value) => (JSON.parse(value) as { choiceId?: unknown }).choiceId === CHOICE_ID)).toBe(true);
       expect(JSON.stringify(card.blocks)).toContain("Only <@U0123456789> can choose.");

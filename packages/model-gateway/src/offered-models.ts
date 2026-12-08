@@ -23,12 +23,15 @@ import { openRouterAdmittedPolicy, openRouterCapOrder, openRouterRates, type Ope
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type AgentAiSourceReader, type ByoBedrock } from "./agent-ai.js";
 import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
+import { BEDROCK_CONVERSE_ID, BEDROCK_GLOBAL_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 import type { LearningKeySource } from "./learning-route.js";
-import { COMPANY, record, whole } from "./model-gateway-token.js";
+import { COMPANY, record, whole, type AgentSourceName } from "./model-gateway-token.js";
+import { pinsNone, serviceClaimCount, sourceOrderOf } from "./source-pin.js";
 import { serviceCallLimiter } from "./service-call.js";
 import type { SignedTokenKind } from "./token.js";
 import { modelShutDown } from "@preplabsai/rovara-gateway-client/retired-models";
-import { validPrice, type PriceSource } from "./price.js";
+import { dearerPrice, validPrice, type PriceSource, type ResolvedPrice } from "./price.js";
+import { resolvePrice } from "./price-sanity.js";
 import type { CatalogLive } from "./model-catalog-view.js";
 import type { CatalogModel, CatalogSource } from "./gateway-model-catalog.js";
 import type { RatedJob } from "./model-rating-view.js";
@@ -61,19 +64,21 @@ export const OFFERED_BODY_MAX_BYTES_WITHOUT_FACTS = 512 * 2_048 + 64 * 512 + 4_0
 export const OFFERED_MODELS_OPEN = 8;
 export const OFFERED_MODELS_PER_MINUTE = 600;
 
-export interface ServiceClaims { iss: string; aud: typeof SERVICE_TOKEN_AUDIENCE; jti: string; iat: number; nbf: number; exp: number; cid: string }
+/** `srcs`: SOURCE-PIN, the sources the company's "Use AI from" choice allows, on the two service calls that pick a source (this one and the rate quote). Absent: no pin (the legacy answer). */
+export interface ServiceClaims { iss: string; aud: typeof SERVICE_TOKEN_AUDIENCE; jti: string; iat: number; nbf: number; exp: number; cid: string; srcs?: AgentSourceName[] }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 /** The service token's claims, exactly, for one audience (each service route has its own: a token for one never opens another). */
-export function parseServiceClaimsFor<A extends string>(value: unknown, audience: A): (Omit<ServiceClaims, "aud"> & { aud: A }) | undefined {
+export function parseServiceClaimsFor<A extends string>(value: unknown, audience: A, options: { sources?: boolean } = {}): (Omit<ServiceClaims, "aud"> & { aud: A }) | undefined {
   const c = record(value);
-  if (c === undefined || Object.keys(c).length !== SERVICE_TOKEN_CLAIMS.length || !SERVICE_TOKEN_CLAIMS.every((name) => Object.hasOwn(c, name))) return undefined;
+  // Exactly the seven claims; only a call that picks a source may carry an eighth, `srcs` (a list of distinct known sources), and then it must be one.
+  if (c === undefined || Object.keys(c).length !== serviceClaimCount(c, SERVICE_TOKEN_CLAIMS.length, options.sources === true) || !SERVICE_TOKEN_CLAIMS.every((name) => Object.hasOwn(c, name))) return undefined;
   if (typeof c.iss !== "string" || c.iss.length === 0 || c.iss.length > 2048 || c.aud !== audience) return undefined;
   if (typeof c.jti !== "string" || !UUID.test(c.jti) || !whole(c.iat) || !whole(c.nbf) || !whole(c.exp)) return undefined;
   if (typeof c.cid !== "string" || !COMPANY.test(c.cid)) return undefined;
   return c as unknown as Omit<ServiceClaims, "aud"> & { aud: A };
 }
 export function parseServiceClaims(value: unknown): ServiceClaims | undefined {
-  return parseServiceClaimsFor(value, SERVICE_TOKEN_AUDIENCE);
+  return parseServiceClaimsFor(value, SERVICE_TOKEN_AUDIENCE, { sources: true });
 }
 export const SERVICE_TOKEN_KIND: SignedTokenKind<ServiceClaims> = { typ: SERVICE_TOKEN_TYPE, parse: parseServiceClaims, maxSeconds: SERVICE_TOKEN_SECONDS };
 
@@ -94,7 +99,7 @@ export function parseDisabledAgentModels(value: string | undefined): ReadonlySet
   return new Set(names);
 }
 
-export type OfferedModelsOutcome = { ok: true; models: string[] } | { ok: false; status: number; code: string; message: string };
+export type OfferedModelsOutcome = { ok: true; models: string[]; /** bedrock_byo only: the company's whole name-to-Bedrock-id map (as the agent route meters it), for the price shown. */ byoModels?: ReadonlyMap<string, string> } | { ok: false; status: number; code: string; message: string };
 const refusal = (status: number, code: string, message: string): OfferedModelsOutcome => ({ ok: false, status, code, message });
 export const OFFERED_BYO_OFF = refusal(403, "no_ai_key", "Choose AI for your agents: your own Bedrock is not available on this install.");
 export const OFFERED_BYO_NOT_CONNECTED = refusal(403, "no_ai_key", "Connect your Bedrock: this company chose its own Bedrock for its agents, and no AWS role is connected.");
@@ -168,8 +173,10 @@ export async function offeredByoModels(byo: Pick<ByoBedrock, "connection"> | und
   if (byo === undefined) return OFFERED_BYO_OFF;
   const found = await byo.connection(iss, cid);
   if (found === undefined) return OFFERED_BYO_NOT_CONNECTED;
-  const names = Object.entries(found.connection.models).filter(([name, id]) => BEDROCK_CLAUDE_ID.test(id) && OFFERED_MODEL_NAME.test(name)).map(([name]) => name).slice(0, OFFERED_MODELS_MAX);
-  return names.length === 0 ? OFFERED_EMPTY : { ok: true, models: names };
+  // Claude, and any other maker's model the company picked (parseBedrockConnect has already refused an id the agent route could not call).
+  const names = Object.entries(found.connection.models).filter(([name, id]) => (BEDROCK_CLAUDE_ID.test(id) || BEDROCK_CONVERSE_ID.test(id) || BEDROCK_GLOBAL_CONVERSE_ID.test(id)) && OFFERED_MODEL_NAME.test(name)).map(([name]) => name).slice(0, OFFERED_MODELS_MAX);
+  // The whole map, not only the offered names: metering prices the dearer of the Bedrock row and the Anthropic row of EVERY name that stands for the same id (server.ts alsoPricedAs), so the price shown must read the same names.
+  return names.length === 0 ? OFFERED_EMPTY : { ok: true, models: names, byoModels: new Map(Object.entries(found.connection.models)) };
 }
 
 /**
@@ -249,7 +256,7 @@ export interface OfferedModelsHandlerOptions {
    * card only: `price: { inputUsdPerMillion, outputUsdPerMillion }`. Display only: a price that can't be read is left out, never a refusal. Absent: the
    * answer is exactly as before (Code accepts the field only from the release that added it, so it stays off until that release is installed).
    */
-  priceOf?: (model: string, source: AgentAiSource | undefined) => Promise<OfferedModelPrice | undefined>;
+  priceOf?: (model: string, source: AgentAiSource | undefined, byoModels?: ReadonlyMap<string, string>) => Promise<OfferedModelPrice | undefined>;
   /** With `priceOf` set, prices ride on every answer unless this is set: then only a reader that asked for the facts (OFFERED_FACTS_HEADER) gets them (GATEWAY_OFFERED_PRICES off: older readers see no price field). */
   pricesOnlyToFactsReaders?: boolean;
   /**
@@ -275,6 +282,7 @@ const ANSWERS = {
   notAllowed: { status: 405, body: { error: { type: "not_found", message: "not found" } } },
   refused: { status: 401, body: { error: { type: "unauthorized", message: "the service call is not signed" } } },
   unavailable: { status: 503, body: { error: { type: "unavailable", message: "model access unavailable" } } },
+  noSourceAllowed: { status: 403, body: { error: { type: "source_not_allowed", message: "This company's AI settings don't allow any AI source." } } },
 } as const;
 
 /** One offered row as the answer carries it: a name, and for an OpenRouter model its connected identity, its price (or the plain fact that there is none), its free/tested marks and its own limits. Throws when the connection or the row is not readable. */
@@ -336,8 +344,10 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   } catch { return ANSWERS.unavailable; }
   // DEC 254zzz84(4): with a saved fallback, every usable source of the company's order in turn (the agent route admits the first that serves the call's model),
   // its models in order, each once. Without one, the first choice alone, exactly as before. A read that fails anywhere is the fixed 503 (never a partial list).
-  const order: Array<AgentAiSource | undefined> = [resolved.source, ...(resolved.fallback ?? [])];
-  const served: Array<{ source: AgentAiSource | undefined; models: string[] }> = [];
+  // SOURCE-PIN: with the company's allowed sources on the token, the list is of those sources only (a source its "Use AI from" choice left out is never listed, whatever its saved order or the default says).
+  if (pinsNone(claims.srcs)) return ANSWERS.noSourceAllowed;
+  const order = sourceOrderOf(resolved, claims.srcs, undefined);
+  const served: Array<{ source: AgentAiSource | undefined; models: string[]; byoModels: ReadonlyMap<string, string> | undefined }> = [];
   let first: OfferedModelsOutcome | undefined;
   try {
     for (const source of order) {
@@ -345,7 +355,7 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
       if (order.length > 1 && !(await ownKeyConnected(options, source, claims.iss, claims.cid))) { first ??= OFFERED_KEY_NOT_CONNECTED; continue; }
       const outcome = await offeredForSource(options, source, claims.iss, claims.cid);
       first ??= outcome;
-      if (outcome.ok) served.push({ source, models: outcome.models });
+      if (outcome.ok) served.push({ source, models: outcome.models, byoModels: outcome.byoModels });
     }
   } catch { return ANSWERS.unavailable; }
   if (order.length === 1 || served.length === 0) {
@@ -364,10 +374,11 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   // The source each model is served from: the first in the order that lists it (the one the agent route admits a call on), so its price is that source's.
   const servedBy = new Map<string, AgentAiSource | undefined>();
   for (const { source, models: names } of served) for (const name of names) if (!servedBy.has(name)) servedBy.set(name, source);
+  const byoModels = served.find((one) => one.source === "bedrock_byo")?.byoModels;
   // A price rides on every answer where the switch is on (DEC 254zzz96), and always on the answer to a reader that asked for the facts (the price shown beside each offered model).
   const entries = !pricesWanted(options, request.headers) ? models.map((model) => ({ model })) : await Promise.all(models.map(async (model) => {
     let price: OfferedModelPrice | undefined;
-    try { price = await options.priceOf!(model, servedBy.get(model)); } catch { price = undefined; }
+    try { price = await options.priceOf!(model, servedBy.get(model), byoModels); } catch { price = undefined; }
     return price === undefined || !offeredPrice(price) ? { model } : { model, price: { inputUsdPerMillion: price.inputUsdPerMillion, outputUsdPerMillion: price.outputUsdPerMillion } };
   }));
   const identities = await Promise.all(entries.map(async (entry) => servedBy.get(entry.model) === "openrouter_key" ? await openRouterEntry(options, claims.iss, claims.cid, entry) : entry)).catch(() => undefined);
@@ -491,18 +502,42 @@ const usd = (value: unknown): value is number => typeof value === "number" && Nu
 const offeredPrice = (value: OfferedModelPrice): boolean => usd(value.inputUsdPerMillion) && usd(value.outputUsdPerMillion);
 /**
  * The list price shown for an offered name, as the agent route meters the source that serves it (server.ts): the company's own Anthropic key (or company-key
- * mode) on Anthropic's row; Rovara's AI on the Bedrock row of the id it calls; the company's own OpenAI key on OpenAI's row. No price for its own Bedrock (metered
- * at the dearer of two rows), OpenRouter or its own endpoint (their own catalog rows): never a price that could understate. Only an exact snapshot row: undefined
- * when the snapshot has none, or the row waits for an operator's review (never shown as a plain list price).
+ * mode) on Anthropic's row; Rovara's AI on the Bedrock row of the id it calls; the company's own OpenAI key on OpenAI's row; the company's own Bedrock at the dearer of its
+ * Bedrock row and the Anthropic row of every name that stands for the id (byoOfferedPrice). No price for OpenRouter or its own endpoint (their own catalog rows): never a price
+ * that could understate. Only an exact snapshot row: undefined when the snapshot has none, or the row waits for an operator's review (never shown as a plain list price).
  */
-export async function offeredModelPrice(prices: Pick<PriceSource, "priceFor">, model: string, source: AgentAiSource | undefined, rovaraModels?: ReadonlyMap<string, string>): Promise<OfferedModelPrice | undefined> {
+export async function offeredModelPrice(prices: Pick<PriceSource, "priceFor">, model: string, source: AgentAiSource | undefined, rovaraModels?: ReadonlyMap<string, string>, byoModels?: ReadonlyMap<string, string>): Promise<OfferedModelPrice | undefined> {
   let row: [string, string] | undefined;
   if (source === undefined || source === "anthropic_key") row = ["anthropic", model];
   else if (source === "openai_key") row = ["openai", model];
   else if (source === "rovara") { const id = rovaraModels?.get(model); row = id === undefined ? undefined : ["bedrock", id]; }
+  else if (source === "bedrock_byo") return byoOfferedPrice(prices, model, byoModels);
   if (row === undefined) return undefined;
   const price = await prices.priceFor(row[0], row[1]);
   if (price === undefined || !validPrice(price) || price.operatorReview === true) return undefined;
+  return { inputUsdPerMillion: price.inputMicrosPerMTok / 1_000_000, outputUsdPerMillion: price.outputMicrosPerMTok / 1_000_000 };
+}
+
+/** A row both the display and the meter may stand on: a snapshot row that is exact (not an estimate) and not waiting for an operator's review. */
+const exactRow = (price: ResolvedPrice): boolean => !price.estimated && price.operatorReview !== true;
+
+/**
+ * The price shown for a model on the company's own Bedrock: exactly the one metering uses (server.ts alsoPricedAs and dearerPrice, rate-quote.ts), the dearer rate of the Bedrock row of the id the
+ * company mapped the name to and the Anthropic row of every name mapped to that id. Metering drops an estimated row and charges the other; a display must never understate, so here BOTH rows must
+ * be exact (not an estimate, not under operator review, present): otherwise no price. Display only: metering and refusal are not changed by this.
+ */
+async function byoOfferedPrice(prices: Pick<PriceSource, "priceFor">, model: string, byoModels: ReadonlyMap<string, string> | undefined): Promise<OfferedModelPrice | undefined> {
+  const id = byoModels?.get(model);
+  if (id === undefined || !BEDROCK_CLAUDE_ID.test(id)) return undefined;
+  const names = [...byoModels!].filter(([, mapped]) => mapped === id).map(([name]) => name);
+  let price = await resolvePrice(prices, "bedrock", id);
+  if (!exactRow(price)) return undefined;
+  for (const name of names) {
+    const anthropic = await resolvePrice(prices, "anthropic", name);
+    if (!exactRow(anthropic)) return undefined;
+    price = dearerPrice(price, anthropic);
+  }
+  if (!exactRow(price) || !Number.isSafeInteger(price.inputMicrosPerMTok) || !Number.isSafeInteger(price.outputMicrosPerMTok)) return undefined;
   return { inputUsdPerMillion: price.inputMicrosPerMTok / 1_000_000, outputUsdPerMillion: price.outputMicrosPerMTok / 1_000_000 };
 }
 

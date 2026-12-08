@@ -220,7 +220,11 @@ export const GATEWAY_PRODUCT_TTL_ATTRIBUTE = "expiresAt";
  * The company's records in the gateway's own table (company-records.ts), under the company's partition `CO#[issuer, company]`: its limits (`LIMIT#d#<scope>#<period>` the defaults, `LIMIT#o#<scope>#<id>#<period>` the
  * company's own limit for one project or person), its AI choice and its lessons switch. The install pause is the one item in the reserved partition `INSTALL#ROVARA_AI`, as it always was.
  */
-export const GATEWAY_COMPANY_RECORDS = { defaultLimitPrefix: "LIMIT#d#", ownLimitPrefix: "LIMIT#o#", aiSource: "AI_SOURCE", learningSwitch: "LEARNING_SWITCH" } as const;
+/**
+ * The company-records table's sort keys under the company's partition `CO#[issuer, company]`. `reachableModels` and `reachableBudget` are the gateway's own (C-DISCOVER: the company's snapshot of the models it can reach, and
+ * its day of paid model checks plus the time the last refresh failed); the keep-guard names them so a backup holds them as the gateway's records, not a person's.
+ */
+export const GATEWAY_COMPANY_RECORDS = { defaultLimitPrefix: "LIMIT#d#", ownLimitPrefix: "LIMIT#o#", aiSource: "AI_SOURCE", learningSwitch: "LEARNING_SWITCH", reachableModels: "REACHABLE#models", reachableBudget: "REACHABLE#budget" } as const;
 export const GATEWAY_COMPANY_SETTINGS = { partitionPrefix: "COMPANY#", sortKey: "SETTINGS" } as const;
 /**
  * The company's agent AI choice (DEC 240) in the same Companies table: COMPANY#<org_…> / AGENT_AI, written by Cloud's

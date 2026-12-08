@@ -12,6 +12,8 @@ export interface CoreThreadNoteAnswer {
   notice?: ThreadInputNotice;
   /** The task is the core's and the core answered: the ingress says the notice's words and never sends the reply on as a question to the old task reader. Absent on a refusal the old path gives too (an install the core does not serve). */
   core?: true;
+  /** SLACK-UX-1207: with the notice `already_started`, the path the task runs on and its page in the app (each only where known). */
+  started?: { path?: "QUICK" | "FULL"; link?: string };
 }
 
 const refused = (notice: ThreadInputNotice): CoreThreadNoteAnswer => ({ outcome: "refused", notice, core: true });
@@ -25,6 +27,8 @@ export interface CoreThreadNoteInput {
   text: string;
   mention: boolean;
   smallTalk: boolean;
+  /** SLACK-UX-1207: the ingress read the reply as a word of the Quick or Full card, said after the choice was taken. */
+  choiceWord?: boolean;
   /** The company the thread's Slack workspace belongs to (the broker's own answer). Throws, or answers nothing, when it belongs to none. */
   companyOf: () => Promise<string | undefined>;
   /** The Slack person's linked Rovara person (throws for one who is not linked). */
@@ -48,7 +52,7 @@ export async function coreThreadNote(table: EngineStateTable, entry: CoreTaskEnt
     taskId: input.shared.taskId,
     conversation: { channel: SLACK_CHANNEL, tenant: input.thread.teamId, space: input.thread.channelId, thread: input.thread.threadTs },
     actor: { channel: SLACK_CHANNEL, tenant: input.thread.teamId, userId: input.userId },
-    messageId: input.messageTs, text: input.text, mention: input.mention, smallTalk: input.smallTalk,
+    messageId: input.messageTs, text: input.text, mention: input.mention, smallTalk: input.smallTalk, ...(input.choiceWord === true ? { choiceWord: true } : {}),
   });
-  return { outcome: result.outcome, ...("notice" in result ? { notice: result.notice } : {}), core: true };
+  return { outcome: result.outcome, ...("notice" in result ? { notice: result.notice } : {}), ...("started" in result ? { started: result.started } : {}), core: true };
 }

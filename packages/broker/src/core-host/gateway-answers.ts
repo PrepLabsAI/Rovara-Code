@@ -17,7 +17,8 @@
 import { randomUUID } from "node:crypto";
 import { AGENTX_NAME_PATTERN, CORE_ANSWERS_MODEL_VARIABLE, CORE_CLAUDE_AGENT_MODEL, CORE_MODEL_GATEWAY_URL_VARIABLE, OrgIdSchema, ROVARA_AI_PAUSED_MESSAGE, agentXError, isRovaraAiPaused, isCoreAnswersModelId, type OrgId, type RunPrice } from "@agentx/contracts";
 import type { TokenSigner } from "../developer/tokens.js";
-import { mintTaskToken, type TaskTokenDescriber } from "../core/model-gateway/token.js";
+import { mintTaskToken, type SourcePinReader, type TaskTokenDescriber } from "../core/model-gateway/token.js";
+import type { TaskKeyTokens } from "./offered-models-http.js";
 import { AnswersGatewayError, createGatewayAnswerModel, type AnswersGateway, type AnswersGatewayRefusal } from "../core/answers/gateway-model.js";
 import type { AnswerModel } from "../core/answers/ports.js";
 import { gatewayCallUsd } from "./gateway-call-price.js";
@@ -52,14 +53,14 @@ const PAUSE_STATUSES: readonly number[] = [403, 422];
  * model, no person, a fresh workspace and operation. Used by the answers adapter for every call, and by the Slack chat's model access (DEC 254zzz79 (3): the same route, so the company's answers month and the
  * combined company cap count the call). The company is the caller's to bind and is checked here.
  */
-export async function mintAnswersCallToken(input: { signer: TokenSigner; issuer: string; companyId: OrgId; project: string; model: string; runPrice: (model: string) => Promise<RunPrice | undefined>; answerKey?: string; now?: () => number }): Promise<string> {
+export async function mintAnswersCallToken(input: { signer: TokenSigner; issuer: string; companyId: OrgId; project: string; model: string; runPrice: (model: string) => Promise<RunPrice | undefined>; answerKey?: string; now?: () => number; /** SOURCE-PIN: the company's allowed AI sources, signed into the token as `srcs` (a read that fails refuses the token). */ sourcePin?: SourcePinReader | undefined }): Promise<string> {
   if (!OrgIdSchema.safeParse(input.companyId).success || !AGENTX_NAME_PATTERN.test(input.project) || !CORE_CLAUDE_AGENT_MODEL.test(input.model)) throw new Error("not a valid answers token request");
   const key = input.answerKey ?? `answer:a${randomUUID().replace(/-/gu, "").slice(0, 31)}`;
   if (!ANSWER_KEY.test(key)) throw new Error("not a valid answers token request");
   const describer: TaskTokenDescriber = {
     describe: async () => ({ companyId: input.companyId, project: input.project, payer: { kind: "project", project: input.project }, taskId: key, step: ANSWERS_STEP, models: [input.model] }),
   };
-  return (await mintTaskToken({ signer: input.signer, issuer: input.issuer, describer, runPrice: model => input.runPrice(model), ...(input.now === undefined ? {} : { now: input.now }) }, { workspaceId: randomUUID(), operationId: randomUUID(), fence: 0 })).token;
+  return (await mintTaskToken({ signer: input.signer, issuer: input.issuer, describer, runPrice: model => input.runPrice(model), ...(input.sourcePin === undefined ? {} : { sourcePin: input.sourcePin }), ...(input.now === undefined ? {} : { now: input.now }) }, { workspaceId: randomUUID(), operationId: randomUUID(), fence: 0 })).token;
 }
 
 export interface HttpAnswersGatewayOptions {
@@ -73,6 +74,8 @@ export interface HttpAnswersGatewayOptions {
   model: string;
   /** Signed company/model price authority; omission can never mint an unsigned hosted token. */
   runPrice(companyId: OrgId, model: string): Promise<RunPrice | undefined>;
+  /** SOURCE-PIN: the company's allowed AI sources, signed into every answers token (the same list the price was quoted for). Absent: nothing is pinned. */
+  sourcePin?: SourcePinReader | undefined;
   fetch?: typeof fetch;
   now?: () => number;
   timeoutMs?: number;
@@ -121,7 +124,7 @@ export function createHttpAnswersGateway(options: HttpAnswersGatewayOptions): An
     if (bound === undefined || price === undefined || input.signal.aborted) throw refused("unavailable");
     if (bound > input.remainingCents / 100) throw refused("over_budget");
     try {
-      return await mintAnswersCallToken({ signer: options.signer, issuer: options.issuer, companyId: reservation.companyId, project: reservation.project, model: options.model, answerKey: reservation.key, runPrice: async () => price, now });
+      return await mintAnswersCallToken({ signer: options.signer, issuer: options.issuer, companyId: reservation.companyId, project: reservation.project, model: options.model, answerKey: reservation.key, runPrice: async () => price, ...(options.sourcePin === undefined ? {} : { sourcePin: options.sourcePin }), now });
     } catch { throw refused("unavailable"); }
   }
 
@@ -221,14 +224,14 @@ export function hostedAnswersModelName(env: NodeJS.ProcessEnv, agentModel: strin
  * (ROVARA_CORE_MODEL_GATEWAY_URL with its agent model), the install can sign task tokens, and the model that answers (ROVARA_CORE_ANSWERS_MODEL, else the agent model; L4-AM) is a Claude model (other model-id families are a follow-up to the current answers model setting). A broken setting is not a failure here: the task flow's own wiring refuses loudly, and answers stay "not set up". One gateway serves every company
  * (a reservation carries its company; the model returned for a company can open reservations for that company only).
  */
-export function hostedAnswersModel(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined, fetchImpl?: typeof fetch): ((companyId: OrgId) => AnswerModel | undefined) | undefined {
+export function hostedAnswersModel(env: NodeJS.ProcessEnv, taskTokens: (() => TaskKeyTokens | undefined) | undefined, fetchImpl?: typeof fetch): ((companyId: OrgId) => AnswerModel | undefined) | undefined {
   const settings = readGatewayModelAccess(env);
   if (settings === undefined || "problem" in settings) return undefined;
   const model = hostedAnswersModelName(env, settings.route.alias);
   if (model === undefined) return undefined;
-  let tokens: { signer: TokenSigner; issuer: string } | undefined;
+  let tokens: TaskKeyTokens | undefined;
   try { tokens = taskTokens?.(); } catch { return undefined; }
   if (tokens === undefined || typeof tokens.issuer !== "string" || tokens.issuer === "" || typeof tokens.signer?.sign !== "function" || typeof tokens.signer.publicJwk !== "function") return undefined;
-  const gateway = createHttpAnswersGateway({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer, model, runPrice: runPriceReader({ gatewayUrl: settings.gatewayUrl, ...tokens, ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) }), ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) });
+  const gateway = createHttpAnswersGateway({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer, model, ...(tokens.sourcePin === undefined ? {} : { sourcePin: tokens.sourcePin }), runPrice: runPriceReader({ gatewayUrl: settings.gatewayUrl, ...tokens, ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) }), ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) });
   return (companyId) => (OrgIdSchema.safeParse(companyId).success ? createGatewayAnswerModel(gateway, companyId) : undefined);
 }

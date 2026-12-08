@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { RateQuoteV1Schema, OrgIdSchema, type QuoteModel, type QuoteSource, type QuotePrice } from "@agentx/contracts";
-import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./offered-models-http.js";
+import { boundedText, signServiceToken, type OfferedModelsHttpInputs, type TaskKeyTokens } from "./offered-models-http.js";
 import { readGatewayUrl } from "./gateway-model-access.js";
-import type { TokenSigner } from "../developer/tokens.js";
 import type { StageRates } from "../core/cost/token-profile.js";
 const envelope = z.object({ state: z.literal("available"), value: RateQuoteV1Schema }).strict();
 /** The gateway's own answer for a model it has no price for: HTTP 200 `{ state: "unavailable", reason: "missing_price" }` (rate-quote.ts). Every other non-quote answer (429, 5xx, 401, a timeout, a body that does not read) says nothing of the price. */
@@ -47,7 +46,7 @@ export function previewRateQuoteReader(input: OfferedModelsHttpInputs): PreviewR
   finally { clearTimeout(timer); }
  };
 }
-export function previewRateReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined, onNoSigner?: (companyId: string) => void): PreviewRateReader | undefined {
+export function previewRateReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => TaskKeyTokens | undefined) | undefined, onNoSigner?: (companyId: string) => void): PreviewRateReader | undefined {
  const gatewayUrl = readGatewayUrl(env);
  if (typeof gatewayUrl !== "string" || taskTokens === undefined) return undefined;
  return async (companyId, model) => {

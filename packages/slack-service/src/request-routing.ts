@@ -96,7 +96,7 @@ async function routeOnce(message: SlackRequestMessage, deps: RequestRoutingDepen
   if (await answeredFirst(message, route, choiceId, deps) || route.kind === "question") return;
   if (await autoStarted(message, route, choiceId, deps)) return;
   try {
-    await deps.offer({ thread: message.thread, userId: message.userId, instructions: message.text, choiceId, suggestion: route.kind });
+    await deps.offer({ thread: message.thread, userId: message.userId, instructions: message.text, choiceId, suggestion: route.kind === "unclear" && route.outcome !== "ok" ? "unchecked" : route.kind });
   } catch (error) {
     // Never retried: a redelivery would only come after the queue's 15-minute visibility timeout. The requester is told
     // at once, and the request counts as done, as the chat agent's path does with a request it could not run.

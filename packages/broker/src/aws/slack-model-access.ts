@@ -11,10 +11,10 @@
 //    only the configured gateway exempt list is free), and the company's gateway refuses, in its own fixed words, an unsupported source/model or a company with no room left.
 // A conversation that is not a Slack thread, no gateway settings, no task-token signer, or any fault is `unavailable`. Nothing the caller sent, and nothing a fault said, is echoed.
 import { IMPLICIT_COMPANY_ID, OrgIdSchema, type SlackChannelBinding, type SlackModelAccessResult, type SlackThread } from "@agentx/contracts";
-import type { TokenSigner } from "../developer/tokens.js";
 import { hostedAnswersModelName, mintAnswersCallToken } from "../core-host/gateway-answers.js";
 import { runPriceReader } from "../core-host/run-price-http.js";
 import { readGatewayModelAccess } from "../core-host/gateway-model-access.js";
+import type { TaskKeyTokens } from "../core-host/offered-models-http.js";
 
 /** The gateway's base for an Anthropic client on the answers route: the client adds `/v1/messages`. */
 export const SLACK_GATEWAY_BASE_SUFFIX = "/v1/answers";
@@ -27,7 +27,7 @@ export interface SlackModelAccessWiring {
   /** The deployment's environment (the gateway's address and models). */
   env: NodeJS.ProcessEnv;
   /** The install's task-token signer and issuer, read when asked (a deployment whose signer arrives late is picked up then). Absent or undefined: `unavailable`. */
-  taskTokens?: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined;
+  taskTokens?: (() => TaskKeyTokens | undefined) | undefined;
   fetch?: typeof fetch;
   now?: () => number;
   log?: ((entry: Record<string, unknown>) => void) | undefined;
@@ -49,10 +49,10 @@ export async function askSlackModelAccessForIdentity(wiring: SlackModelAccessWir
     if (settings === undefined || "problem" in settings) return unavailable;
     const model = hostedAnswersModelName(wiring.env, settings.route.alias);
     if (model === undefined) return unavailable;
-    let tokens: { signer: TokenSigner; issuer: string } | undefined;
+    let tokens: TaskKeyTokens | undefined;
     try { tokens = wiring.taskTokens?.(); } catch { tokens = undefined; }
     if (tokens === undefined || typeof tokens.issuer !== "string" || tokens.issuer === "" || typeof tokens.signer?.sign !== "function" || typeof tokens.signer.publicJwk !== "function") return unavailable;
-    const token = await mintAnswersCallToken({ signer: tokens.signer, issuer: tokens.issuer, companyId: companyId, project: slack.binding.projectName, model, runPrice: modelName => runPriceReader({ gatewayUrl: settings.gatewayUrl, ...tokens, ...(wiring.fetch === undefined ? {} : { fetch: wiring.fetch }), ...(wiring.now === undefined ? {} : { now: wiring.now }) })(companyId, modelName), ...(wiring.now === undefined ? {} : { now: wiring.now }) });
+    const token = await mintAnswersCallToken({ signer: tokens.signer, issuer: tokens.issuer, companyId: companyId, project: slack.binding.projectName, model, ...(tokens.sourcePin === undefined ? {} : { sourcePin: tokens.sourcePin }), runPrice: modelName => runPriceReader({ gatewayUrl: settings.gatewayUrl, ...tokens, ...(wiring.fetch === undefined ? {} : { fetch: wiring.fetch }), ...(wiring.now === undefined ? {} : { now: wiring.now }) })(companyId, modelName), ...(wiring.now === undefined ? {} : { now: wiring.now }) });
     // The gateway origin plus the answers prefix is the base an Anthropic client adds `/v1/messages` to.
     return { status: "gateway", baseUrl: `${settings.gatewayUrl}${SLACK_GATEWAY_BASE_SUFFIX}`, model, token };
   } catch (error) {

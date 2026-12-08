@@ -6,7 +6,7 @@ import { isServerReadRequest } from "./developer-routes.js";
 import { createHostedBrokerCoreServices } from "./core-job-services.js"; import { codeSettingsReader, companyCodeSettingsReader } from "./project-code-settings.js"; import { hostedPolicySource } from "./core-policy-source.js";
 import { planCanonicalProjectIdentity, coreProjectSnapshotFence } from "./project-registration-identity.js";
 import { listSlackWorkspaceScopes } from "./slack-workspace-binding.js";
-import { createSlackPersonResolver, slackBindingCompany, slackCompanyPerson, slackCompanyProject } from "./slack-person.js";
+import { answeredOrThrow, createSlackPersonResolver, slackBindingCompany, slackCompanyIdentity, slackCompanyProject } from "./slack-person.js";
 import { latestRevisionRowFor } from "./company-layout.js";
 import { slackChannelBindingKeyFor } from "./slack-company-layout.js";
 import { slackCompanyDependenciesFromEnvironment, type SlackCompanyWiring } from "./slack-company-wiring.js";
@@ -69,6 +69,7 @@ import { developerTokenVerifier } from "../developer/verify-token.js";
 import { brokerCoreWorkerMachines } from "./worker-machines/broker-core.js";
 import { adminOfferedModelsFromEnvironment } from "../core-host/offered-models-http.js";
 import { companyModelGatewaysFromEnvironment } from "../core-host/test-model-http.js";
+import { lateSourcePin, withSourcePin } from "../core-host/gateway-source-pin.js";
 import { companyRenameThroughLambda } from "./company-details-routes.js"; import { companyPreapprovalListThroughLambda } from "./company-preapproval-list.js"; import { installEngineModel } from "../core-host/company-engine-model.js"; import { installLearningModel } from "../core-host/company-learning-model.js";
 import { createHostedLessonsPeople } from "./hosted-lessons-people.js"; import { hostedLessonsSlack } from "./hosted-slack-thread.js";
 import { hostedLessonsLearning } from "../core-host/hosted-learning.js";
@@ -4850,8 +4851,8 @@ async function cancelWorkspaceTask(
 async function companySlackCaller(dependencies: AwsBrokerDependencies, thread: SlackThread, userId: string): Promise<DeveloperCaller> {
   const legacy = slackWorkflowCaller(userId);
   try {
-    const person = await slackCompanyPerson(dependencies, thread.teamId, userId);
-    if (person.kind === "linked") return { developerId: person.personId, sessionId: legacy.sessionId, amr: legacy.amr, name: "Rovara member" };
+    const person = answeredOrThrow(await slackCompanyIdentity(dependencies, thread.teamId, userId));
+    if (person.answer === "linked") return { developerId: person.personId, sessionId: legacy.sessionId, amr: legacy.amr, name: "Rovara member" };
   } catch { /* One refusal, no directory or member diagnostics. */ }
   throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE);
 }
@@ -5024,7 +5025,7 @@ async function slackTaskAccess(
  * Every expected answer (saved, already saved, or not saved because the thread or task no longer takes notes)
  * is a 200 with its outcome, so Slack is never asked to retry it.
  */
-async function recordSlackThreadNote(dependencies: AwsBrokerDependencies, event: SlackThreadNoteEvent): Promise<{ outcome: "captured" | "duplicate" | "refused" | "small_talk"; notice?: ThreadInputNotice; core?: true }> {
+async function recordSlackThreadNote(dependencies: AwsBrokerDependencies, event: SlackThreadNoteEvent): Promise<{ outcome: "captured" | "duplicate" | "refused" | "small_talk"; notice?: ThreadInputNotice; core?: true; started?: { path?: "QUICK" | "FULL"; link?: string } }> {
   if (dependencies.developer === undefined) return { outcome: "refused" };
   const thread = SlackThreadSchema.safeParse(event.thread);
   const userId = SlackRequesterSchema.shape.userId.safeParse(event.userId);
@@ -5033,7 +5034,7 @@ async function recordSlackThreadNote(dependencies: AwsBrokerDependencies, event:
   if (!thread.success || !userId.success || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId) || !messageTs.success || !await slackWorkspaceEnabled(dependencies, thread.data)) return { outcome: "refused" };
   const shared = await getItem<{ taskId?: string; workflowThread?: unknown; closedAt?: string; companyId?: unknown }>(dependencies, sharedTaskKey(thread.data));
   if (shared === undefined || shared.taskId !== taskId || shared.workflowThread !== true || shared.closedAt !== undefined) return { outcome: "refused" };
-  const forCore = await coreThreadNote(dependencies, dependencies.developer.coreTasks, { shared: { taskId, companyId: shared.companyId }, thread: thread.data, userId: userId.data, messageTs: messageTs.data, text: event.text, mention: event.mention === true, smallTalk: event.smallTalk === true, companyOf: async () => dependencies.workspaces?.requireCompany(thread.data.teamId), caller: () => companySlackCaller(dependencies, thread.data, userId.data) }); if (forCore !== undefined) return forCore; /* L4-U5d: a task the core owns takes the reply as the core's own input (slack-core-thread-input.ts). */
+  const forCore = await coreThreadNote(dependencies, dependencies.developer.coreTasks, { shared: { taskId, companyId: shared.companyId }, thread: thread.data, userId: userId.data, messageTs: messageTs.data, text: event.text, mention: event.mention === true, smallTalk: event.smallTalk === true, ...(event.choiceWord === true ? { choiceWord: true } : {}), companyOf: async () => dependencies.workspaces?.requireCompany(thread.data.teamId), caller: () => companySlackCaller(dependencies, thread.data, userId.data) }); if (forCore !== undefined) return forCore; /* L4-U5d: a task the core owns takes the reply as the core's own input (slack-core-thread-input.ts). */
   // D1: anything else is a task the retired spec 056 workflow started: its thread takes no reply any more.
   return { outcome: "refused" };
 }
@@ -7189,7 +7190,10 @@ const linear = linearCompanyWiring({ env: process.env, documentClient, tableName
   rootBuilt: () => builtCoreRoot !== undefined });
 // Guided onboarding PR 14 (DEC 254n item 1): the company engine model route's read of the gateway's live list for one company, and (model system slice 6) "Test this model", the broker being the gateway
 // test route's only caller (it signs that route's token); both set only where the gateway's origin is.
-const companyModelGateways = companyModelGatewaysFromEnvironment(process.env, () => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration)));
+// SOURCE-PIN: every reader the broker builds outside the root takes its tokens through this one, which carries the root's pin reader (core-host/gateway-source-pin.ts), so the offered lists, the model test, Slack chat and learning sign a
+// pinned company's allowed sources like the root's own readers do. Before the root is built it refuses (never unpinned).
+const pinnedTaskTokens = withSourcePin(() => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration)), lateSourcePin(() => builtCoreRoot));
+const companyModelGateways = companyModelGatewaysFromEnvironment(process.env, pinnedTaskTokens);
 const companyEngineModelOffered = companyModelGateways.offered;
 const companyTestModelGateway = companyModelGateways.testModel;
 /** Set only in named environments with developer sign-in (infra/lib/developer-signin.ts). */
@@ -7270,7 +7274,7 @@ const linking = linkingOnly ? signIn : undefined;
 
 // DEC 254g: the gateway's offered models for an administrator's config set; set only where the gateway's origin is.
 const offeredModelsKms = new KMSClient(awsClientConfiguration);
-const coreOfferedModels = adminOfferedModelsFromEnvironment(process.env, () => taskTokensFromEnvironment(process.env, offeredModelsKms));
+const coreOfferedModels = adminOfferedModelsFromEnvironment(process.env, withSourcePin(() => taskTokensFromEnvironment(process.env, offeredModelsKms), lateSourcePin(() => builtCoreRoot)));
 
 // Sign in with ChatGPT (#338): set only where the control plane has the connection key.
 const chatGptKeyArn = process.env.CHATGPT_CONNECTION_KEY_ARN;
@@ -7300,7 +7304,7 @@ function brokerSlackAndCoreHeaderWiring() {
     ...(slackCompany === undefined ? {} : { workspaces: slackCompany.workspaces, ...(slackCompany.companies === undefined ? {} : { slackCompanies: slackCompany.companies }) }),
     ...(process.env.SLACK_TEAM_ID === undefined ? {} : { slackInstallTeamId: process.env.SLACK_TEAM_ID }),
     ...(slackCompany?.companies === undefined ? {} : { slackPerson: createSlackPersonResolver({ workspaces: slackCompany.workspaces, store: slackCompany.workspaces.store, companies: slackCompany.companies }) }),
-    slackModelAccess: { env: process.env, taskTokens: () => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration)) },
+    slackModelAccess: { env: process.env, taskTokens: pinnedTaskTokens },
     ...(slackInstallWiring === undefined ? {} : { slackInstall: slackInstallWiring }),
     ...(slackChannelWiring === undefined ? {} : { slackChannels: slackChannelWiring }),
     ...(process.env.ROVARA_SIGNIN_URL === undefined ? {} : { slackSignInUrl: process.env.ROVARA_SIGNIN_URL }),
@@ -7449,7 +7453,7 @@ function buildBrokerHandler(callbackSigningKey: string) {
     // L4-HW2: the lessons' learning calls (the reflector, the curator's judge, the outcome judge) go through the model gateway's learning route on the COMPANY's own provider account and learning cap
     // (core-host/hosted-learning.ts); asked only for a company the lessons switch names. No gateway settings or no task-token key: no port, so learning calls refuse and nothing is spent.
     // DEC 254zzz58: on its OWN model (ROVARA_CORE_LEARNING_MODEL, else claude-haiku-5-5; a company's own choice wins, read per call from its store by the root), never the agent model.
-    lessonsLearning: hostedLessonsLearning(process.env, () => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration))),
+    lessonsLearning: hostedLessonsLearning(process.env, pinnedTaskTokens),
     // L4-HW8: the lessons' Slack source reads a task's own thread through the signed `thread_messages` command of the deployment's Slack adapter (aws/hosted-slack-thread.ts); no adapter env, no source.
     ...((slack) => (slack === undefined ? {} : { lessonsSlack: slack }))(hostedLessonsSlack({ env: process.env, secretsManager, workspaces: slackCompany?.workspaces })),
     // L4-HW3d: the project's stored CI mode (real_check) and the company's rules lock decide merge tracking's CI mode, as on the settings page; cached per company and project, unreadable refuses.

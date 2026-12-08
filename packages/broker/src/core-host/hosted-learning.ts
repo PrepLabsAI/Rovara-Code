@@ -21,12 +21,12 @@
 //   NOT HERE    Wider model-id families and source support are follow-up work; this slice keeps the existing Claude model settings and delegates source resolution to the gateway.
 import { randomUUID } from "node:crypto";
 import { AGENTX_NAME_PATTERN, OrgIdSchema, type OrgId, type RunPrice } from "@agentx/contracts";
-import type { TokenSigner } from "../developer/tokens.js";
 import { mintTaskToken, type TaskTokenDescriber } from "../core/model-gateway/token.js";
 import { LEARNING_CALL_STEP, LEARNING_NOT_AVAILABLE, createGatewayLearningModel, gatewayLearningSpend } from "../lessons/gateway-learning.js";
 import type { LearningSpend, PipelineModel } from "../lessons/ports.js";
 import { gatewayCallUsd as worstCaseUsd } from "./gateway-call-price.js";
 import { runPriceReader } from "./run-price-http.js";
+import type { TaskKeyTokens } from "./offered-models-http.js";
 export { gatewayCallUsd as worstCaseUsd } from "./gateway-call-price.js";
 import { LearningRefusal, isLearningRefusal } from "../lessons/pause.js";
 import { readGatewayModelAccess } from "./gateway-model-access.js";
@@ -59,7 +59,7 @@ export interface HostedLearningContext { settings?: EngineModelRowReader; source
  */
 export function hostedLessonsLearning(
   env: NodeJS.ProcessEnv,
-  taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined,
+  taskTokens: (() => TaskKeyTokens | undefined) | undefined,
   options: HostedLearningOptions = {},
 ): (companyId: OrgId, context?: HostedLearningContext) => HostedLearning | undefined {
   return (companyId, context) => {
@@ -69,12 +69,13 @@ export function hostedLessonsLearning(
     // The learning route is the gateway's Anthropic Messages path, on its OWN model (never the agent model): the install's, unless the company chose its own (read per call).
     const installModel = installLearningModel(env);
     if (installModel === undefined) return undefined;
-    let tokens: { signer: TokenSigner; issuer: string } | undefined;
+    let tokens: TaskKeyTokens | undefined;
     try { tokens = taskTokens?.(); } catch { return undefined; }
     if (tokens === undefined || typeof tokens.issuer !== "string" || tokens.issuer === "" || typeof tokens.signer?.sign !== "function" || typeof tokens.signer.publicJwk !== "function") return undefined;
-    const { signer, issuer } = tokens;
+    // SOURCE-PIN: the company's allowed AI sources ride on this call's price read AND its token (the same reader), so a pinned company's learning call is priced and admitted on its chosen sources only.
+    const { signer, issuer, sourcePin } = tokens;
     const now = options.now ?? Date.now;
-    const readPrice = runPriceReader({ gatewayUrl: settings.gatewayUrl, signer, issuer, now, ...(options.fetch === undefined ? {} : { fetch: options.fetch }) });
+    const readPrice = runPriceReader({ gatewayUrl: settings.gatewayUrl, signer, issuer, ...(sourcePin === undefined ? {} : { sourcePin }), now, ...(options.fetch === undefined ? {} : { fetch: options.fetch }) });
     // The company's own choice when it made one, else the install's. A setting that cannot be read (or is not exactly this company's) is a failure in fixed words, never the default in its place.
     const modelNow = async (): Promise<string> => {
       if (context?.settings === undefined) return installModel;
@@ -106,7 +107,7 @@ export function hostedLessonsLearning(
         const describer: TaskTokenDescriber = {
           describe: async () => ({ companyId, project, payer: { kind: "project", project }, taskId: `learning:${randomUUID()}`, step: LEARNING_CALL_STEP, models: [modelName] }),
         };
-        const minted = await mintTaskToken({ signer, issuer, describer, now, runPrice: async () => price }, { workspaceId: randomUUID(), operationId: randomUUID(), fence: 0 });
+        const minted = await mintTaskToken({ signer, issuer, ...(sourcePin === undefined ? {} : { sourcePin }), describer, now, runPrice: async () => price }, { workspaceId: randomUUID(), operationId: randomUUID(), fence: 0 });
         return { token: minted.token, model: modelName };
       },
     });

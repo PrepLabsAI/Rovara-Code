@@ -24,6 +24,7 @@ import {
   type ActorRef, type ConversationRef, type IntentAnswer, type IntentQuestion, type OrgId, type TransactItem,
 } from "@agentx/contracts";
 import { tenantIsCompanys } from "../core/channel/company.js";
+import { sessionPageUrl } from "../core/decisions/open-path.js";
 import { readTaskThread } from "../core/channel/threads.js";
 import { developerIdOf, taskSessionId } from "../core/sessions/create.js";
 import { neutralizeSlackMentions } from "../core/sessions/slack-mentions.js";
@@ -47,6 +48,11 @@ export interface ChatThreadInput {
   mention: boolean;
   /** The adapter read the reply as small talk ("thanks", "ok"). */
   smallTalk: boolean;
+  /**
+   * SLACK-UX-1207: the adapter read the reply as one of the words of the Quick or Full card (`start`, `quick`, `full`, `answer`). The card's choice is already taken (this is a task's thread), so the word is never input for the
+   * task: the person it runs for is told it already started, with its path and page; anyone else is refused, and nothing is written.
+   */
+  choiceWord?: boolean;
 }
 
 /** What became of it. `notice` names the fixed words the adapter says back (the adapter owns the words, never this module). */
@@ -54,12 +60,16 @@ export type ChatThreadInputResult =
   | { outcome: "captured"; notice: "answers_saved" | "plan_note_saved" | "note_saved" }
   | { outcome: "duplicate" }
   | { outcome: "small_talk" }
-  | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "not_saved" };
+  | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "not_saved" }
+  /** SLACK-UX-1207: a choice word after the choice was taken. `path` is the path the task runs on; `link` its page in the web app (absent where the app's address is not known: no link, never the API's). */
+  | { outcome: "refused"; notice: "already_started"; started: { path?: "QUICK" | "FULL"; link?: string } };
 
 export interface ChatThreadInputDeps {
   chatThreads: Pick<ChatThreads, "companyOf">;
   runtimeFor(companyId: OrgId): Promise<{ flow: { deps: TaskFlowDeps } }>;
   now: () => number;
+  /** The web app's origin, for the page a task's notice links to. Absent, or nothing: the notice carries no link. */
+  origin?: (() => string | undefined) | undefined;
 }
 
 const NOT_ALLOWED: ChatThreadInputResult = { outcome: "refused", notice: "not_allowed" };
@@ -178,6 +188,13 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
       if (error.code === "INTENT_NOT_WAITING" || error.code === "CONFIG_INVALID" || error.code === "IDEMPOTENCY_CONFLICT") return NOT_SAVED;
       throw error;
     }
+  }
+
+  // ---- A word of the Quick or Full card, said again after its choice was taken: told so, never saved as input for the task.
+  if (input.choiceWord === true) {
+    if ((await acting(flow, deployed, task)) === undefined) return NOT_ALLOWED;
+    const link = sessionPageUrl(deps.origin?.(), typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
+    return { outcome: "refused", notice: "already_started", started: { ...(workflow.path === "QUICK" || workflow.path === "FULL" ? { path: workflow.path } : {}), ...(link === undefined ? {} : { link }) } };
   }
 
   // ---- Not waiting for answers: small talk is not input, and a message reaches Rovara only when it is MEANT for Rovara.

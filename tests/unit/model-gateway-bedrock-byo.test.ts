@@ -24,7 +24,7 @@ const BROKER = "arn:aws:iam::123456789012:role/RovaraBedrockBroker-staging";
 const EXT = `rvb-${"a1".repeat(20)}`;
 
 describe("the connection a company admin sends", () => {
-  it("takes exactly the scheme, an invoke role of the fixed prefix, a commercial Region and 1 to 8 picked Claude models", () => {
+  it("takes exactly the scheme, an invoke role of the fixed prefix, a commercial Region and 1 to 24 picked models (Claude by its name, any other maker by its id)", () => {
     expect(parseBedrockConnect(conn())).toEqual({ scheme: "assume_role", roleArn: ROLE_A, region: "us-west-2", models: { "claude-sonnet-5-5": SONNET }, allowGlobal: false });
     // Dates, versions and the profile prefix aside, the name and the id are one model.
     expect(parseBedrockConnect(conn({ models: { "claude-haiku-4-5-20251001": "us.anthropic.claude-haiku-4-5-20251001-v1:0", "claude-haiku-4-5": "anthropic.claude-haiku-4-5-20251001-v1:0" } }))).toBeDefined();
@@ -37,7 +37,8 @@ describe("the connection a company admin sends", () => {
       conn({ roleArn: `arn:aws:iam::11111111111:role/RovaraBedrockInvoke-${A}` }),
       conn({ region: "us-gov-west-1" }), conn({ region: "cn-north-1" }), conn({ region: "US-WEST-2" }),
       conn({ models: {} }), conn({ models: { "gpt-4": SONNET } }), conn({ models: { "claude-sonnet-5-5": "meta.llama3" } }),
-      conn({ models: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`claude-m${String(i)}`, `us.anthropic.claude-m${String(i)}`])) }),
+      // C-DISCOVER (2026-12-07): the cap is 24 now (any maker's models are offered); 8 and 9 are accepted, 25 is not.
+      conn({ models: Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`claude-m${String(i)}`, `us.anthropic.claude-m${String(i)}`])) }),
       // The agent's name must be the same model as the id: never a cheaper name for a dearer model (priced and sent as asked).
       conn({ models: { "claude-haiku-4-5": SONNET } }), conn({ models: { "claude-sonnet-5": SONNET } }),
       conn({ models: { "claude-sonnet-5-5": "eu.anthropic.claude-sonnet-5-5" } }), // another geography's profile

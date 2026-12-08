@@ -5,7 +5,7 @@ import { type AdminChangeOutcome, type ClientRepositoriesResponse, type CodeBuil
 import type { SlackRequester } from "./slack-broker-events.js";
 import type { RuntimeBinding } from "./lambda.js";
 import type { BrokerCoreRoot } from "./core-engine-root.js";
-import type { TokenSigner } from "../developer/tokens.js";
+import type { TaskKeyTokens } from "../core-host/offered-models-http.js";
 import type { SlackWorkspaceAccess } from "./slack-person.js";
 import type { CompanyMembershipReader } from "./company-check.js";
 import type { SlackInstallWiring } from "./slack-company-install.js";
@@ -144,7 +144,7 @@ export interface CodeBuildRecord {
 export interface AwsBrokerDependencies {
   core?: BrokerCoreRoot;
   /** DEC 254zzz79 (3): the gateway's settings and the task-token signer, for the Slack service's model access (slack-model-access.ts). Absent: every company thread's model access is `unavailable`. */
-  slackModelAccess?: { env: NodeJS.ProcessEnv; taskTokens: () => { signer: TokenSigner; issuer: string } | undefined };
+  slackModelAccess?: { env: NodeJS.ProcessEnv; taskTokens: () => TaskKeyTokens | undefined };
   workspaces?: SlackWorkspaceAccess;
   companies?: CompanyMembershipReader;
   /** L2-2 PR 18c: the membership reader Slack company mode brings (slack-company-wiring.ts). */

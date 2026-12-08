@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import {
-  REQUEST_ROUTE_KINDS,
+  REQUEST_SUGGESTIONS,
   SlackMessageTimestampSchema,
   SlackThreadSchema,
   SlackUserIdSchema,
@@ -70,7 +70,7 @@ export function choiceWordsNotice(pending: WaitingChoice): string {
   if (pending.fromAnswer === true) return "This request is waiting for your choice. Press Start a Quick task, or reply `start` or `quick`.";
   const words = pending.suggestion === "small_change" ? "`start`, `full` or `answer`"
     : pending.suggestion === "large_change" ? "`start`, `quick` or `answer`"
-      : pending.suggestion === "unclear" ? "`answer`, `quick` or `full`" : "`quick` or `full`";
+      : pending.suggestion === "unclear" || pending.suggestion === "unchecked" ? "`answer`, `quick` or `full`" : "`quick` or `full`";
   return `This request is waiting for your choice. Press a button, or reply ${words}.`;
 }
 
@@ -95,7 +95,10 @@ const QUESTION_TEXT = "How should I handle this?\n"
   + "• *Full*: I write requirements, then a design, then a coding plan, and you approve each one before any code changes.";
 const CHOICE_TEXT = `${QUESTION_TEXT}\nPick a button, or reply \`quick\` or \`full\`.`;
 
-/** The Quick or Full question, with a button for each path bound to this one saved request. */
+/**
+ * The plain Quick or Full question, with a button for each path bound to this one saved request. No request check ran
+ * for it, so it suggests nothing: neither button is highlighted.
+ */
 export function workflowChoiceMessage(input: { choiceId: string; requesterId: string }): { text: string; blocks: Array<Record<string, unknown>> } {
   const value = JSON.stringify({ choiceId: input.choiceId });
   return {
@@ -104,7 +107,7 @@ export function workflowChoiceMessage(input: { choiceId: string; requesterId: st
       { type: "section", text: { type: "mrkdwn", text: CHOICE_TEXT } },
       { type: "context", elements: [{ type: "mrkdwn", text: `Only <@${input.requesterId}> can choose.` }] },
       { type: "actions", elements: [
-        { type: "button", action_id: WORKFLOW_PATH_QUICK_ACTION, style: "primary", text: { type: "plain_text", text: "Quick" }, value },
+        { type: "button", action_id: WORKFLOW_PATH_QUICK_ACTION, text: { type: "plain_text", text: "Quick" }, value },
         { type: "button", action_id: WORKFLOW_PATH_FULL_ACTION, text: { type: "plain_text", text: "Full" }, value },
       ] },
     ],
@@ -279,7 +282,7 @@ export interface WorkflowChoiceStore {
 
 type DocumentClient = { send(command: unknown): Promise<unknown> };
 
-const SUGGESTIONS: ReadonlySet<string> = new Set(REQUEST_ROUTE_KINDS.filter((kind) => kind !== "question"));
+const SUGGESTIONS: ReadonlySet<string> = new Set(REQUEST_SUGGESTIONS);
 
 function chosenRequest(item: Record<string, unknown>): ChosenRequest {
   return { choiceId: item.choiceId as string, instructions: item.instructions as string, requestId: item.requestId as string,

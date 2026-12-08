@@ -2,7 +2,7 @@
 // Kept in a file of its own (constants only) so the ingress, which runs apart from the broker, can read them without loading it. The broker answers a CODE (`ThreadInputNotice`); the ingress maps it to these words.
 
 /** What the broker says happened to a reply in a core task's thread, besides `captured`, `duplicate`, `refused` and `small_talk`. Only these are read; anything else is not a notice. */
-export const THREAD_INPUT_NOTICES = ["answers_saved", "plan_note_saved", "note_saved", "not_allowed", "answers_unclear", "rate_limited", "not_saved"] as const;
+export const THREAD_INPUT_NOTICES = ["answers_saved", "plan_note_saved", "note_saved", "not_allowed", "answers_unclear", "rate_limited", "not_saved", "already_started"] as const;
 export type ThreadInputNotice = typeof THREAD_INPUT_NOTICES[number];
 
 export const THREAD_INPUT_WORDS: Readonly<Record<ThreadInputNotice, string>> = {
@@ -13,6 +13,17 @@ export const THREAD_INPUT_WORDS: Readonly<Record<ThreadInputNotice, string>> = {
   answers_unclear: "This task is waiting for answers. Reply with one numbered line for each question, like `1. a` or `2. your own words`, or say `your call`. You can also answer on the task page.",
   rate_limited: "You have sent a lot of messages to this task in the last hour. Wait a little, then try again.",
   not_saved: "I couldn't save this reply for the task. It may be closed, or it already has as many replies as I keep.",
+  already_started: "Already started.",
 };
+
+/**
+ * SLACK-UX-1207: what a repeated Quick, Full, Start or Answer word hears once the choice is taken (told once an hour per thread and task, privately). The path is the one the task runs on, the link its page in the app; each only where known.
+ * The link is a plain https address: anything else is left out, so a reply of the broker can never put markup or another kind of address into the notice.
+ */
+export function alreadyStartedWords(started: { path?: unknown; link?: unknown } | undefined): string {
+  const path = started?.path === "QUICK" ? "Quick" : started?.path === "FULL" ? "Full" : undefined;
+  const link = typeof started?.link === "string" && started.link.length <= 400 && /^https:\/\/[^\s<>|]+$/u.test(started.link) ? started.link : undefined;
+  return `Already started${path === undefined ? "" : ` on ${path}`}.${link === undefined ? "" : ` Open the task: <${link}>`}`;
+}
 
 export const isThreadInputNotice = (value: unknown): value is ThreadInputNotice => typeof value === "string" && (THREAD_INPUT_NOTICES as readonly string[]).includes(value);

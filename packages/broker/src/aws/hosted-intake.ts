@@ -120,11 +120,8 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
     const log = companyLog(companyId, deps.log);
     const principalOf = (orgId: OrgId, personId: string) => company.identity.getPrincipal(orgId, personId);
     const linked = linearLinkResolver({ store: company.store, connections: deps.connections, principalOf });
-    // An act older than the member's link is not their consent (a late link must not start a ticket that was already waiting): such an account is nobody for this act.
-    const resolveExternalAccount = async (orgId: string, account: Parameters<typeof linked>[1]) => {
-      const found = await linked(orgId, account);
-      return found === undefined || (actAt !== undefined && Date.parse(found.linkedAt) > Date.parse(actAt)) ? undefined : found.principal;
-    };
+    // An act older than the member's link is not their consent (a late link must not start a ticket that was already waiting): the resolver answers such an account as nobody for this act.
+    const resolveExternalAccount = async (orgId: string, account: Parameters<typeof linked>[1]) => (await linked(orgId, account, actAt === undefined ? {} : { actAt }))?.principal;
     return intakePortsOf({
       store: company.store, companyId, now: deps.now,
       log: (event, fields) => { log({ component: "intake", event, ...fields }); },

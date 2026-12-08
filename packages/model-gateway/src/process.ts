@@ -1,5 +1,8 @@
 import { createEndpointHostsHandler, ENDPOINT_HOSTS_PATH, ENDPOINT_HOSTS_TOKEN_KIND } from "./endpoint-hosts.js";
 import { createRateQuoteHandler, RATE_QUOTE_PATH, RATE_QUOTE_TOKEN_KIND } from "./rate-quote.js";
+import { REACHABLE_MODELS_PATH } from "./reachable-models-route.js";
+import { reachableService } from "./reachable-models-service.js";
+import type { ModelDenied } from "./model-denied.js";
 import { randomUUID } from "node:crypto";
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -582,6 +585,8 @@ function buildAgentAiDependencies(input: {
   switchedOn: ReadonlySet<string>;
   rovaraDisabled: ReadonlySet<string>;
   prices: SnapshotPriceSource;
+  /** C-DISCOVER: a call to one model on the company's own source was refused for that model (set once the reachable-models store exists). */
+  modelDenied?: ModelDenied;
 }): Partial<Pick<GatewayDependencies, "agentKeys" | "reviewerGrants" | "agentAi" | "runPriceReady">> {
   if (input.companyKeys === undefined) return {};
   return {
@@ -593,6 +598,7 @@ function buildAgentAiDependencies(input: {
       ...(input.config.bedrockByo === undefined || input.deps.byoBedrock === undefined ? {} : { byo: input.deps.byoBedrock }),
       switchedOn: input.switchedOn,
       rovaraDisabled: input.rovaraDisabled,
+      ...(input.modelDenied === undefined ? {} : { modelDenied: input.modelDenied }),
       openai: { transport: input.deps.openaiAgentTransport ?? createChatTransport("openai", { translate: true }), maxOutputTokens: (model: string) => input.prices.maxOutputTokens("openai", model) },
       openrouter: { transport: input.deps.openrouterAgentTransport ?? createChatTransport("openrouter", { translate: true }), maxOutputTokens: (model: string) => input.prices.maxOutputTokens("openrouter", model) },
       endpoint: { transport: input.deps.endpointTransport ?? ((target, onRefused, company) => createEndpointTransport(target, { onRefused, company })), maxOutputTokens: (provider: string, model: string) => input.prices.maxOutputTokens(provider, model) },
@@ -680,6 +686,8 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   });
   // The ended-task record: the server reads it on every agent call; the task-ended notice (task-ended-notice.ts) is the only writer.
   const endedTasks = new DynamoEndedTasks(db, config.tables.markers, now);
+  // C-DISCOVER: set below once the reachable-models store exists; the agent route calls it when a model on the company's own source is refused.
+  const reachableDenied: { hook?: ModelDenied | undefined } = {};
   const handlerDeps: GatewayDependencies = {
     catalog: catalogLive, modelUse: new DynamoModelUse(db, config.tables.prices, now),
     ...(standalone ? {} : { rovaraAiSetting: new InstallRovaraAi(db, config.tables.companies!, now) }),
@@ -695,7 +703,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     keys: companyKeys !== undefined ? NO_INSTALL_KEY : deps.keys ?? createSecretsManagerKeys({ region: config.region, credentials, secretArns: { anthropic: config.anthropicKeySecret! }, now }),
     // DEC 254zzz41: reviewer grants are claimed once, durably, in the markers table (company keys, TTL): company-key mode only.
     ...(companyKeys === undefined ? {} : { reviewerGrants: new DynamoReviewerGrants(db, config.tables.markers, now) }),
-    ...buildAgentAiDependencies({ config, deps, companyKeys, agentAiSources, rovaraBedrock, switchedOn, rovaraDisabled, prices }),
+    ...buildAgentAiDependencies({ config, deps, companyKeys, agentAiSources, rovaraBedrock, switchedOn, rovaraDisabled, prices, modelDenied: (iss, cid, source, model, why) => { reachableDenied.hook?.(iss, cid, source, model, why); } }),
     transport,
     log: (event) => log({ ...event }),
     ...(deps.product === undefined ? {} : { product: deps.product.routes }),
@@ -722,7 +730,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     displayNameOf: (model: string, source: AgentAiSource | undefined) => offeredDisplayName(catalogLive, openRouterCatalog, model, source),
     // The facts of each model (maker, strength order, ratings with their source, lifecycle, the check's result), from the catalog's records and the ratings (model-rating-view.ts); sent only where the catalog is on, as the names are.
     factsOf: (model: string, source: AgentAiSource | undefined) => offeredFacts(catalogLive, model, source),
-    priceOf: (model: string, source: AgentAiSource | undefined) => offeredModelPrice(prices, model, source, rovaraModels), ...(config.offeredPrices === true ? {} : { pricesOnlyToFactsReaders: true }),
+    priceOf: (model: string, source: AgentAiSource | undefined, byoModels?: ReadonlyMap<string, string>) => offeredModelPrice(prices, model, source, rovaraModels, byoModels), ...(config.offeredPrices === true ? {} : { pricesOnlyToFactsReaders: true }),
     // DEC 254zzz41: what reviews may use, from the company's real connections and the room left in its one company cap (the agent meter's company row).
     reviewer: { keys: companyKeys, companyLimitMicros: (iss: string, cid: string) => companyRoomMicros(caps, meter, iss, cid) },
     // The endpoint's registered model names, from the company's sealed endpoint account (this company only).
@@ -765,6 +773,10 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     ...(rovaraRef === undefined ? {} : { rovara: rovaraRef }),
     ...(handlerDeps.agentAi?.byo === undefined ? {} : { byo: handlerDeps.agentAi.byo }),
   });
+  // C-DISCOVER: Code's broker reads (and refreshes) the models one company can reach through its OWN connected sources (reachable-models-route.ts), signed with the task key.
+  const reachable = reachableService({ keys: companyKeys, records: config.tables.records, db, prices, now, install: config.install, fetchFn: deps.fetch ?? fetch, ...(handlerDeps.agentAi?.byo === undefined ? {} : { byo: handlerDeps.agentAi.byo }), log: (event) => log({ ...event }) });
+  reachableDenied.hook = reachable?.denied;
+  const reachableModels = reachable?.handler;
   const testModel = testModelService({ companyKeys, standalone, config, install: config.install, fetchFn: deps.fetch ?? fetch, db, prices, openRouter: openRouterCatalog, now });
   // L4-HW3c: the company's approved rules for Code's hosted broker (company-instructions.ts), from Cloud's Companies table (the same read-only grant as the budgets), signed with the task key.
   const companyInstructions = createCompanyInstructionsHandler({
@@ -795,6 +807,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     const service = vertexCheck !== undefined && path === VERTEX_CHECK_PATH ? vertexCheck
       : bedrockCalls !== undefined && (path === BEDROCK_SETUP_PATH || path === BEDROCK_CHECK_PATH) ? bedrockCalls[path]
       : offeredModels !== undefined && OFFERED_MODELS_PATH.test(req.url ?? "") ? offeredModels
+      : reachableModels !== undefined && REACHABLE_MODELS_PATH.test(req.url ?? "") ? reachableModels
       : isCompanyCapReadPath(req.url ?? "") ? companyCapRead
       : RUN_CHARGES_PATH.test(path ?? "") ? runCharges
       : evalAuthority !== undefined && path === EVAL_AUTHORITY_PATH ? evalAuthority

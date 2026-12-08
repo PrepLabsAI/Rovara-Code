@@ -6,6 +6,8 @@ import { MODEL_ACCESS_SOURCES, modelCheckRefreshCompanyOf, type ModelAccessSourc
 import { companyEngineModelRoute, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
 import { createOfferedModelsView, type OfferedModelsReader } from "../core-host/gateway-model-selection.js";
 import { gatewayModelAccessFromEnvironment, gatewayModelRoute, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
+import type { TaskKeyTokens } from "../core-host/offered-models-http.js";
+import { hostedSourcePinFromEnvironment, withSourcePin } from "../core-host/gateway-source-pin.js";
 import { adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment } from "../core-host/offered-models-http.js";
 import { publishAgentModelChoice } from "../core-host/stored-agent-model-choice.js";
 import { nextCallReaderFromEnvironment } from "../core-host/next-call-bound.js";
@@ -60,11 +62,20 @@ export async function publishFreshModelCheck(input: { store: Pick<DocumentStore,
   await publishAgentModelChoice({ store: input.store, companyId: input.companyId, offered: { version: 1, models }, defaultModel: declared.alias, now: input.now });
 }
 
+/**
+ * SOURCE-PIN (#1954 on #1963 and #1964): this function's readers of the gateway (the offered list the republish reads, the rate quote of the next-call bound) take their tokens through the pin reader, like every other Code-side
+ * reader, so a pinned company's list and bound cover only the sources its "Use AI from" choice allows. The reader is over the company's policy row in the given store; a pin that cannot be read refuses (the republish fails, the bound is unknown).
+ */
+function pinnedTokensFromEnvironment(env: NodeJS.ProcessEnv, store: () => Pick<DocumentStore, "get">, kms: () => Parameters<typeof taskTokensFromEnvironment>[1]): () => TaskKeyTokens | undefined {
+  const pin = hostedSourcePinFromEnvironment(env, { store: async () => store() });
+  return withSourcePin(() => taskTokensFromEnvironment(env, kms()), pin);
+}
+
 /** The deployed republish: the broker's own readers and signing, built from the function's environment (the task key, the issuer, the gateway). Throws when the gateway or the signer is not set up. */
 export function republisherFromEnvironment(input: { env: NodeJS.ProcessEnv; store: Pick<DocumentStore, "get" | "put" | "transact">; kms: Parameters<typeof taskTokensFromEnvironment>[1]; now: () => number }): (companyId: OrgId) => Promise<void> {
+  const tokens = pinnedTokensFromEnvironment(input.env, () => input.store, () => input.kms);
   return async (companyId) => {
     const settings = gatewayModelAccessFromEnvironment(input.env);
-    const tokens = () => taskTokensFromEnvironment(input.env, input.kms);
     const reader = offeredModelsReaderFromEnvironment(input.env, tokens);
     if (settings === undefined || reader === undefined) throw new Error("the model gateway is not set up here");
     await publishFreshModelCheck({ store: input.store, companyId, reader, engineOffered: adminOfferedModelsFromEnvironment(input.env, tokens), install: gatewayModelRoute(settings), now: input.now });
@@ -87,7 +98,11 @@ export function nextCallBoundDepsFromEnvironment(input: { env: NodeJS.ProcessEnv
   let reader: ReturnType<typeof nextCallReaderFromEnvironment>;
   return {
     store: async () => input.store(),
-    reader: (store) => (reader ??= nextCallReaderFromEnvironment(input.env, () => taskTokensFromEnvironment(input.env, input.kms()), store as DocumentStore, () => new Date(input.now()), adminOfferedModelsFromEnvironment(input.env, () => taskTokensFromEnvironment(input.env, input.kms())))),
+    reader: (store) => {
+      if (reader !== undefined) return reader;
+      const tokens = pinnedTokensFromEnvironment(input.env, input.store, input.kms);
+      return (reader = nextCallReaderFromEnvironment(input.env, tokens, store as DocumentStore, () => new Date(input.now()), adminOfferedModelsFromEnvironment(input.env, tokens)));
+    },
   };
 }
 

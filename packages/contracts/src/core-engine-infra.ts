@@ -132,7 +132,7 @@ export function isCoreLearningModelId(value: string): boolean {
 export const CORE_OFFERED_MODELS_ADMIN_PATH = "/v1/admin/core/offered-models";
 
 /** The core's most dispatch attempts for one message (DISPATCH_ATTEMPTS_MAX in core/task-flow/dispatch.ts). The queue's redrive limit must be above it, or SQS dead-letters a message the core still retries. */
-export const CORE_DISPATCH_ATTEMPTS_MAX = 20;
+export const CORE_DISPATCH_ATTEMPTS_MAX = 67;
 /** The core dispatch queue's redrive limit: above the core's own retry budget. */
 export const CORE_DISPATCH_MAX_RECEIVES = CORE_DISPATCH_ATTEMPTS_MAX + 1;
 

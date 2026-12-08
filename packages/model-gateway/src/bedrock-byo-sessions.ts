@@ -27,6 +27,8 @@ import { randomBytes } from "node:crypto";
 import { signRequest, type AwsCredentials, type CredentialSource } from "./aws.js";
 import { BEDROCK_BYO_ROLE_ARN, bedrockConnectionIds, type BedrockConnection, type BedrockModelCheck } from "./bedrock-byo.js";
 import { bedrockFamily, bedrockProductPath, createBedrockProductTransport } from "./product-bedrock.js";
+import { bedrockConversePath, createBedrockTransport } from "./bedrock-transport.js";
+import { BEDROCK_GLOBAL_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 import { COMPANY } from "./model-gateway-token.js";
 import type { ProductKeyRow } from "./product-seal.js";
 import type { TokenHttp } from "./product-vertex-token.js";
@@ -211,11 +213,15 @@ export class BedrockSessions implements BedrockSessionSource {
     // Each family's own check, one that generates nothing: Claude's Anthropic body with max_tokens 0, a Titan embedding with no
     // text, any other model's Converse with maxTokens 0.
     const { id } = target;
-    const family = bedrockFamily(id);
+    // A non-Claude `global.` profile (a connection that allows global routing) is checked on the agent route's own path and transport; every other id on the product route's.
+    const globalConverse = BEDROCK_GLOBAL_CONVERSE_ID.test(id);
+    const family = globalConverse ? "converse" : bedrockFamily(id);
     if (family === undefined) return "not_found";
     let path: string;
-    try { path = bedrockProductPath(id, family === "converse" ? "converse" : "invoke"); } catch { return "not_found"; }
-    const transport = (this.#options.bedrock ?? ((r, c) => createBedrockProductTransport({ region: r, credentials: c, now: this.#now })))(target.region, async () => target.credentials);
+    try { path = globalConverse ? bedrockConversePath(id, false, true) : bedrockProductPath(id, family === "converse" ? "converse" : "invoke"); } catch { return "not_found"; }
+    const make = globalConverse ? (r: string, c: CredentialSource) => createBedrockTransport({ region: r, credentials: c, now: this.#now, allowGlobalConverse: true })
+      : (r: string, c: CredentialSource) => createBedrockProductTransport({ region: r, credentials: c, now: this.#now });
+    const transport = (this.#options.bedrock ?? make)(target.region, async () => target.credentials);
     const body = Buffer.from(JSON.stringify(family === "claude" ? { anthropic_version: "bedrock-2023-05-31", max_tokens: 0, messages: [{ role: "user", content: "." }] }
       : family === "embedding" ? { inputText: "" } : { messages: [{ role: "user", content: [{ text: "." }] }], inferenceConfig: { maxTokens: 0 } }));
     const ask = (): Promise<CheckAnswer> => this.#ask(transport, family, path, body, Math.max(1, Math.min(MODEL_CHECK_TIMEOUT_MS, target.deadline - this.#now())), signal);

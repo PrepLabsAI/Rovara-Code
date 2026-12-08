@@ -102,6 +102,11 @@
       "name": "reviewer",
       "type": "ReviewerGrant",
       "required": false
+    },
+    {
+      "name": "srcs",
+      "type": "string[]",
+      "required": false
     }
   ],
   "testVector": {
