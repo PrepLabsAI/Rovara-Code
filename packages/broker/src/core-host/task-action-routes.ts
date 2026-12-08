@@ -68,28 +68,42 @@ const decisionCallerOf = (caller: ActionCaller, companyId: string): DeployedDeci
   return { orgId: companyId, developerId: developerIdOf(caller.principal), principal };
 };
 
-/** The plan's card facts for this person, and the decision through the approval gate with the chat's method (`hosted-chat-approval.ts`): the same gate, the same approvers, the same refusals as the web. */
-function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring; chat: TaskActionChat; presser: ChatPresser; fence: ReturnType<typeof channelLinkFence>[] }): PlanHost {
+/**
+ * The plan's card facts for this person, and the decision through the approval gate with the chat's method (`hosted-chat-approval.ts`): the same gate, the same approvers, the same refusals as the web.
+ * The facts are one task's card, asked for that task ALONE (`only`: a press never needs the company's other cards; listing them all was ~2,000 reads and ~15 s of one Approve), and asked for ONCE per press
+ * however many steps of it (offered, described, performed) want them.
+ */
+export function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring; chat: TaskActionChat; presser: ChatPresser; fence: ReturnType<typeof channelLinkFence>[] }): PlanHost {
   // The gate builds its audit on the runtime's own sink: it is stamped with the surface (`via`, from the verified chat) so the decision's audit row says Slack as every other move of this entry does.
   const stamped = (runtime: CoreRuntime): CoreRuntime => ({ ...runtime, flow: { ...runtime.flow, deps: { ...runtime.flow.deps, audit: auditViaCaller(runtime.flow.deps.audit, input.presser.actor.channel) } } });
   const { runtime, wiring, chat, presser } = input;
   const companyId = runtime.companyId;
+  const factsOfTask = new Map<string, Promise<PlanFacts | undefined>>();
+  async function readFacts(caller: ActionCaller, task: TaskRecord): Promise<PlanFacts | undefined> {
+    const sources = wiring.decisions?.sources;
+    if (sources === undefined) return undefined;
+    const decisionCaller = decisionCallerOf(caller, companyId);
+    const [items, locks] = await Promise.all([sources.list(decisionCaller, new Set(), { subjectId: task.taskId }), sources.locks(decisionCaller)]);
+    const item = items.find((candidate) => candidate.taskId === task.taskId && WORKFLOW_DOCUMENT_CARD_KINDS.includes(candidate.kind));
+    if (item === undefined) return undefined;
+    const card = projectDecisionCards([item], { locks }).cards[0];
+    if (card === undefined) return undefined;
+    const reasonRequired = item.kind === "approve_design" && (item.review?.blockers.length ?? 0) > 0;
+    const files = "files" in item ? item.files.length : undefined;
+    return {
+      risk: card.risk, riskReasons: card.riskReasons, reasonRequired, next: card.next.text,
+      ...(card.runLimit === undefined ? {} : { runLimit: card.runLimit }), ...(card.notInPlan === undefined ? {} : { notInPlan: card.notInPlan }), ...(files === undefined ? {} : { filesTouched: files }),
+    };
+  }
   return {
-    async facts(caller, task): Promise<PlanFacts | undefined> {
-      const sources = wiring.decisions?.sources;
-      if (sources === undefined) return undefined;
-      const decisionCaller = decisionCallerOf(caller, companyId);
-      const [items, locks] = await Promise.all([sources.list(decisionCaller, new Set()), sources.locks(decisionCaller)]);
-      const item = items.find((candidate) => candidate.taskId === task.taskId && WORKFLOW_DOCUMENT_CARD_KINDS.includes(candidate.kind));
-      if (item === undefined) return undefined;
-      const card = projectDecisionCards([item], { locks }).cards[0];
-      if (card === undefined) return undefined;
-      const reasonRequired = item.kind === "approve_design" && (item.review?.blockers.length ?? 0) > 0;
-      const files = "files" in item ? item.files.length : undefined;
-      return {
-        risk: card.risk, riskReasons: card.riskReasons, reasonRequired, next: card.next.text,
-        ...(card.runLimit === undefined ? {} : { runLimit: card.runLimit }), ...(card.notInPlan === undefined ? {} : { notInPlan: card.notInPlan }), ...(files === undefined ? {} : { filesTouched: files }),
-      };
+    // One press is one person on one task at one moment: the first answer is the press's answer (a rejected read is read again, never kept).
+    facts(caller, task): Promise<PlanFacts | undefined> {
+      const kept = factsOfTask.get(task.taskId);
+      if (kept !== undefined) return kept;
+      const read = readFacts(caller, task);
+      factsOfTask.set(task.taskId, read);
+      read.catch(() => { if (factsOfTask.get(task.taskId) === read) factsOfTask.delete(task.taskId); });
+      return read;
     },
     async decide(decision) {
       if (decision.binding.digest === undefined) return { status: "refused", reason: "stale" };

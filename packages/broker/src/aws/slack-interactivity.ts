@@ -132,7 +132,7 @@ export interface SlackInteractivityDependencies extends SlackCompanyDependencies
   /** Answers the clicking member privately when no handler matches the button (an old button after a rollback). */
   respondEphemeral?: (responseUrl: string, text: string) => Promise<void>;
   /** S1: the task action registry's press handler. It is consulted BEFORE the workflow handlers: every `rovara_task:*` button is its, and so is an older card's Stop button for a task the core owns (the old path refuses a core task). */
-  taskActions?: { claims(action: SlackBlockAction): Promise<boolean>; handle(action: SlackBlockAction): Promise<void> } | undefined;
+  taskActions?: { claims(action: SlackBlockAction): Promise<boolean>; handle(action: SlackBlockAction): Promise<void> } | undefined; /** The ack first (slack-task-actions.ts `earlyTaskHandOff`): a task button that opens no form is handed on once the signature verified; true when it was (Slack gets an empty 200). */ earlyTaskPress?: ((rawBody: string, parse: (payload: Record<string, unknown>) => { actions: SlackBlockAction[] } | { reason: string }) => Promise<boolean>) | undefined;
   now?: () => number;
   log?: SlackIngressLog;
   /**
@@ -406,7 +406,7 @@ export function createSlackInteractivityHandler(dependencies: SlackInteractivity
     if (!validSignature(secrets.signingSecret, headers["x-slack-request-timestamp"], headers["x-slack-signature"], rawBody, now())) {
       log("interaction.rejected", { reason: "invalid_signature" });
       return respond(401, { error: "invalid Slack signature" });
-    }
+    } if (await dependencies.earlyTaskPress?.(rawBody, (value) => parseBlockActions(value, requestStartedAt)) === true) return { statusCode: 200, headers: {}, body: "" };
     // Guided onboarding PR 5: `/rovara` and its presses decide company and person in the broker themselves, before the company gate below.
     if (dependencies.rovara !== undefined) {
       const answered = await dependencies.rovara(rawBody);
@@ -1117,7 +1117,7 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
       chatgptSubmission: (payload: Record<string, unknown>) => chatGptSubmission({ handOff: (event) => handOffToSelf(lambda, event) }, payload),
     }),
     ...(adminChange === undefined ? {} : { adminChange }),
-    ...(workflow === undefined ? {} : { workflow }), taskActions: taskPress?.handler,
+    ...(workflow === undefined ? {} : { workflow }), taskActions: taskPress?.handler, earlyTaskPress: taskPress?.early,
     coreSubmission: firstSubmission(taskPress?.submission, corePlan, corePlanSubmission),
     // The module's own respondEphemeral, for a button no handler knows.
     respondEphemeral,
