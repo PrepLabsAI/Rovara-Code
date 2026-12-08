@@ -173,6 +173,11 @@ describe("what reaches Slack is made safe", () => {
     expect(out).not.toMatch(/<[@#!]/u);
   });
 
+  it("what could not be confirmed is said as plain words under the honesty line, and a not-found answer that says what was checked shows it", () => {
+    const text = answerSlackText(answer({ outcome: "not_found", text: "", sources: [], wikiPages: [], honesty: ANSWER_WORDS.notThere, unconfirmed: ["No test command in pyproject.toml, README.md or <!channel> CLAUDE.md."], action: undefined }));
+    expect(text).toBe(`${ANSWER_WORDS.notThere}\n_Could not confirm: No test command in pyproject.toml, README.md or &lt;!channel&gt; CLAUDE.md._`);
+  });
+
   it("a not-found answer is its honesty line alone: no sources, no italics", () => {
     const text = answerSlackText(answer({ outcome: "not_found", text: "", sources: [], wikiPages: [], honesty: ANSWER_WORDS.notFound, action: undefined }));
     expect(text).toBe(ANSWER_WORDS.notFound);

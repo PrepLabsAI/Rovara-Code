@@ -33,9 +33,11 @@ export const OVERVIEW_LIMITS = {
 } as const;
 
 /** Top-level files that say what a repository is and how it is built and tested, in the order shown. */
-export const OVERVIEW_ROOT_FILES = ["package.json", "pnpm-workspace.yaml", "lerna.json", "nx.json", "turbo.json", "deno.json", "Makefile", "justfile", "Taskfile.yml", "pyproject.toml", "tox.ini", "pytest.ini", "setup.cfg", "Pipfile", "Cargo.toml", "go.mod", "go.work", "pom.xml", "settings.gradle", "build.gradle", "composer.json", "Gemfile", "Rakefile", "README.md", "README", "README.rst"] as const;
+export const OVERVIEW_ROOT_FILES = ["package.json", "pnpm-workspace.yaml", "lerna.json", "nx.json", "turbo.json", "deno.json", "Makefile", "justfile", "Taskfile.yml", "pyproject.toml", "tox.ini", "pytest.ini", "setup.cfg", "Pipfile", "Cargo.toml", "go.mod", "go.work", "pom.xml", "settings.gradle", "build.gradle", "composer.json", "Gemfile", "Rakefile", "README.md", "README", "README.rst", "CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md"] as const;
 /** Tried when the host cannot list a folder: only the names most repositories have. */
-const BLIND_ROOT_FILES: readonly string[] = ["package.json", "pnpm-workspace.yaml", "Makefile", "pyproject.toml", "Cargo.toml", "go.mod", "README.md"];
+const BLIND_ROOT_FILES: readonly string[] = ["package.json", "pnpm-workspace.yaml", "Makefile", "pyproject.toml", "Cargo.toml", "go.mod", "README.md", "CLAUDE.md", "AGENTS.md"];
+/** Where CI says how a repository is tested: only the names are listed, so the model can open one of them. */
+const CI_FOLDER = ".github/workflows";
 const WORKSPACE_FOLDERS: readonly string[] = ["packages", "apps", "libs", "services", "modules", "crates"];
 const MANIFESTS_WITH_WORKSPACES: readonly string[] = ["package.json", "pnpm-workspace.yaml"];
 
@@ -133,6 +135,11 @@ async function repositoryPart(code: AnswerCodeSource, name: string, commit: stri
   const files = await Promise.all(wanted.map(async (file) => ({ file, text: await readers.lines(file, isReadmeName(file) ? OVERVIEW_LIMITS.readmeLines : OVERVIEW_LIMITS.manifestLines) })));
   for (const { file, text } of files) if (text !== undefined) parts.push(`--- ${name}/${file}\n${text}`);
   parts.push(...await workspaceParts(readers, name, root, wanted.some((file) => MANIFESTS_WITH_WORKSPACES.includes(file))));
+  // BETA-ANSWERS-1208: "where is the test command defined" is often a CI file. Its folder is listed (names only), never read blind.
+  if ((root ?? []).some((entry) => entry.kind === "dir" && entry.name === ".github")) {
+    const ci = await readers.folder(CI_FOLDER);
+    if (ci !== undefined && ci.length > 0) parts.push(`${CI_FOLDER}/: ${shownNames(ci)}`);
+  }
   return parts.join("\n");
 }
 

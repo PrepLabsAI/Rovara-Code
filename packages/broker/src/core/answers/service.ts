@@ -114,19 +114,23 @@ function givenUpDetail(turn: Extract<ParsedTurn, { kind: "bad" }>, cutOff: boole
   return { reason: turn.reason, fields: turn.fields.join(","), cutOff, ...(tokens === undefined ? {} : { outputTokens: tokens.output }) };
 }
 
-/** The one line of a "not found" answer: out of room, the model gave no usable reply, the code could not be read (never "I don't know": the code was not looked at), or the plain "I don't know". */
-const notFoundWords = (ranOut: boolean, unreadable: boolean, unusable: boolean): string => (ranOut ? ANSWER_WORDS.ranOut : unusable ? ANSWER_WORDS.couldNotWrite : unreadable ? ANSWER_WORDS.codeUnreadable : ANSWER_WORDS.notFound);
+/** The one line of a "not found" answer: out of room, the model gave no usable reply, the code could not be read (never "I don't know": the code was not looked at), the code was read and says what was checked (`looked`), or the plain "I don't know". */
+const notFoundWords = (ranOut: boolean, unreadable: boolean, unusable: boolean, looked: boolean): string => (ranOut ? ANSWER_WORDS.ranOut : unusable ? ANSWER_WORDS.couldNotWrite : unreadable ? ANSWER_WORDS.codeUnreadable : looked ? ANSWER_WORDS.notThere : ANSWER_WORDS.notFound);
 
-function honestyWords(outcome: AnswerOutcome, flagged: number, ranOut: boolean, unreadable: boolean, unusable: boolean): string | undefined {
+function honestyWords(outcome: AnswerOutcome, flagged: number, ranOut: boolean, unreadable: boolean, unusable: boolean, looked: boolean): string | undefined {
   const lines: string[] = [];
   if (flagged > 0) lines.push(ANSWER_WORDS.wikiOutdated);
-  if (outcome === "not_found") lines.push(notFoundWords(ranOut, unreadable, unusable));
+  if (outcome === "not_found") lines.push(notFoundWords(ranOut, unreadable, unusable, looked));
   else if (outcome === "partly") lines.push(ANSWER_WORDS.partly);
   return lines.length === 0 ? undefined : lines.join(" ");
 }
 
-function unconfirmedWords(outcome: AnswerOutcome, final: FinalAnswer | undefined): string[] {
-  return outcome === "not_found" || final === undefined ? [] : final.not_confirmed.map((item) => plainLine(item, 160)).filter((item) => item !== "").slice(0, 3);
+/**
+ * What the model said it could not confirm, as inert lines. A "not found" answer keeps them too (BETA-ANSWERS-1208): when the code was read and the thing is simply not there (no test command is defined), that line is
+ * the only place the answer can say what was checked, instead of a bare "I don't know".
+ */
+function unconfirmedWords(final: FinalAnswer | undefined): string[] {
+  return final === undefined ? [] : final.not_confirmed.map((item) => plainLine(item, 160)).filter((item) => item !== "").slice(0, 3);
 }
 
 interface Exchange { call: string; result: string }
@@ -407,8 +411,9 @@ export function createAnswerService(deps: AnswerServiceDeps) {
 
       const { sources, usedSources, text } = checkedWords(outcome, checked);
       const flagged = final !== undefined ? await flagOutdated({ project, answerId, final, droppedPlaces: checked?.droppedPlaces ?? [], seen: toolbox.claimsSeen, heads, code }) : 0;
-      const honesty = honestyWords(outcome, flagged, ranOut && final === undefined, codeWasUnreadable({ heads, overview, lookupsAnswered: toolbox.codeAnswered }), unusable);
-      const unconfirmed = unconfirmedWords(outcome, final);
+      const unconfirmed = unconfirmedWords(final);
+      // The model finished, wrote nothing it could cite, and said what it checked: the answer says the code was looked at (never the bare "I don't know").
+      const honesty = honestyWords(outcome, flagged, ranOut && final === undefined, codeWasUnreadable({ heads, overview, lookupsAnswered: toolbox.codeAnswered }), unusable, unconfirmed.length > 0);
       const wikiPages = [...toolbox.pagesRead.entries()].slice(0, 20).map(([pageId, title]) => ({ pageId, title: plainLine(title, 120) || pageId }));
       const wantsTask = outcome === "partly" || outcome === "not_found" || final?.points_at_change === true;
       const title = plainLine(final?.title ?? request.question, 100) || "Follow up on this question";
@@ -430,7 +435,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       } catch {
         log({ event: "answer.not_recorded", cause: "answer_store_unavailable" });
       }
-      log({ event: "answer.done", outcome, turns: exchanges.length + 1, lookups: toolbox.used, written, kept: keptCount, dropped: checked?.dropped.length ?? 0, complete: checked?.complete ?? false, flagged, cents: budget.cents, tokens: budget.tokens, recorded,
+      log({ event: "answer.done", outcome, turns: exchanges.length + 1, lookups: toolbox.used, badReplies: bad, notConfirmed: unconfirmed.length, written, kept: keptCount, dropped: checked?.dropped.length ?? 0, complete: checked?.complete ?? false, flagged, cents: budget.cents, tokens: budget.tokens, recorded,
         // A gap for the wiki (J5 reads answer records): code carried the answer and the wiki showed nothing.
         gap: checked?.sources.some((source) => "repo" in source) === true && !toolbox.wikiShown });
       response = AnswerResponseSchema.parse({

@@ -3,7 +3,7 @@ import { record, whole } from "./model-gateway-token.js";
 import { CORRECTION_RUN_MAX, CORRECTION_RUN_MS, MAX_ENTRIES_PER_SOURCE } from "./price-constants.js";
 import { mediaEstimated, usageCost } from "./estimate.js";
 import { validCaps, type CapsSource } from "./caps.js";
-import { validPrice, type PriceOrigin, type PriceSource } from "./price.js";
+import { validPrice, type Price, type PriceOrigin, type PriceSource } from "./price.js";
 import type { CorrectionResult, Meter } from "./meter.js";
 import type { PriceKey } from "./price-snapshot.js";
 export interface CorrectionReport { corrected: number; already: number; skipped: number; expired: number; unknown: number; more: boolean }
@@ -60,6 +60,14 @@ function runContext(options: RunOptions) {
   };
   return { report, room, wait, transaction, attempt, log, signal: controller.signal, visit: () => { visited++; }, remaining: () => CORRECTION_RUN_MAX - visited, close: () => { clearTimeout(timer); controller.abort(); } };
 }
+/** The price a correction may use and where it came from, or undefined when the price is incomplete or its origin is not a real one (a correction never invents an audit field). */
+function usablePrice(price: Price | undefined, partial: boolean): { price: Price; priceVersion: number; priceSource: PriceOrigin } | undefined {
+  const priceVersion = record(price)?.priceVersion;
+  const valid = partial ? typeof record(price)?.estimated === "boolean" && whole(priceVersion) && validPrice({ ...price, estimated: false }, Number.MAX_SAFE_INTEGER) : validPrice(price) && whole(priceVersion);
+  const rawOrigin = record(record(price)?.origin);
+  if (!valid || price === undefined || rawOrigin === undefined || typeof rawOrigin.source !== "string" || !["litellm", "aws", "override"].includes(rawOrigin.source) || !whole(rawOrigin.fetchedAt)) return undefined;
+  return { price, priceVersion: priceVersion as number, priceSource: { source: rawOrigin.source as PriceOrigin["source"], fetchedAt: rawOrigin.fetchedAt } };
+}
 function validRun(options: RunOptions): boolean { return whole(options.now) && typeof options.runId === "string" && options.runId.length > 0 && options.runId.length <= 512; }
 export async function runCorrections(options: RunOptions & { prices: PriceSource; caps: CapsSource }): Promise<CorrectionReport> {
   const ctx = runContext(options); const { report } = ctx;
@@ -81,15 +89,11 @@ export async function runCorrections(options: RunOptions & { prices: PriceSource
       resumes.delete(keyId);
       const finishKey = () => { delete state.active; if (active.nextKey === undefined) delete state.keys; else state.keys = active.nextKey; };
       const partial = options.prices.correctionFor !== undefined;
-      const price = await ctx.wait(partial ? options.prices.correctionFor!(active.key.provider, active.key.model) : options.prices.priceFor(active.key.provider, active.key.model, ctx.signal));
-      const priceVersion = record(price)?.priceVersion;
-      const valid = partial ? typeof record(price)?.estimated === "boolean" && whole(priceVersion) && validPrice({ ...price, estimated: false }, Number.MAX_SAFE_INTEGER) : validPrice(price) && whole(priceVersion);
-      const rawOrigin = record(record(price)?.origin);
-      if (!valid || price === undefined || rawOrigin === undefined || typeof rawOrigin.source !== "string" || !["litellm", "aws", "override"].includes(rawOrigin.source) || !whole(rawOrigin.fetchedAt)) {
-        report.skipped++; finishKey(); if (active.nextKey === undefined) break; continue;
-      }
+      const quoted = await ctx.wait(partial ? options.prices.correctionFor!(active.key.provider, active.key.model) : options.prices.priceFor(active.key.provider, active.key.model, ctx.signal));
+      const found = usablePrice(quoted, partial);
+      if (found === undefined) { report.skipped++; finishKey(); if (active.nextKey === undefined) break; continue; }
       if (!ctx.room()) { report.more = true; break; }
-      const priceSource: PriceOrigin = { source: rawOrigin.source as PriceOrigin["source"], fetchedAt: rawOrigin.fetchedAt };
+      const { price, priceVersion, priceSource } = found;
       const page = await ctx.wait(options.meter.pendingFor(active.key, ctx.remaining(), active.calls));
       let complete = true;
       for (const call of page.items) {
@@ -97,6 +101,8 @@ export async function runCorrections(options: RunOptions & { prices: PriceSource
         ctx.visit();
         // Price evidence cannot resolve missing usage, including the placeholder zero counts.
         if (call.chargeStatus === "awaiting_usage") { report.skipped++; report.more = true; continue; }
+        // A call a charge receipt owns changes only when a newer receipt arrives (`applyChargeReceipt`): `correct` always answers "busy" for it, so asking costs reads and a log line per pass and never ends. Left to its receipt and to expiry.
+        if (call.receipted === true) continue;
         const priorAttempt = retry.get(call.callKey);
         if (priorAttempt !== undefined && (priorAttempt.attempts >= MAX_UNKNOWN_ATTEMPTS || options.now < priorAttempt.after)) { report.skipped++; report.more = true; continue; }
         if (priorAttempt === undefined && retry.size >= MAX_ENTRIES_PER_SOURCE) { report.skipped++; report.more = true; ctx.log({ event: "price_correction_operator_review" }); continue; }
@@ -119,7 +125,7 @@ export async function runCorrections(options: RunOptions & { prices: PriceSource
         if (retry.get(call.callKey) !== priorAttempt) { report.skipped++; report.more = true; continue; }
         const attempts = (priorAttempt?.attempts ?? 0) + 1;
         retry.set(call.callKey, { attempts, after: options.now + UNKNOWN_BACKOFF_MS * 2 ** (attempts - 1) });
-        if (!await ctx.attempt((signal) => options.meter.correct({ callKey: call.callKey, realMicros, caps, priceSource, priceVersion: priceVersion as number, estimated: (partial && usageEstimated(price, call.usage)) || mediaEstimated(call.usage, saturatingPrice), now: options.now, runId: options.runId, signal }))) {
+        if (!await ctx.attempt((signal) => options.meter.correct({ callKey: call.callKey, realMicros, caps, priceSource, priceVersion, estimated: (partial && usageEstimated(price, call.usage)) || mediaEstimated(call.usage, saturatingPrice), now: options.now, runId: options.runId, signal }))) {
           if (attempts >= MAX_UNKNOWN_ATTEMPTS) ctx.log({ event: "price_correction_operator_review" });
           continue; // Keep the pending ledger row, but advance this page for other calls.
         }

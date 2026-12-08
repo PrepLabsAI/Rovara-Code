@@ -69,11 +69,13 @@ const place = (source: AnswerResponse["sources"][number]): string => "kind" in s
  */
 export const slackPlain = (text: string): string => text.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
 
-/** An answer as Slack text: the sentences, the honesty line, the sources and at most one wiki page. Everything is made plain first (`slackPlain`). */
+/** An answer as Slack text: the sentences, the honesty line, what could not be confirmed, the sources and at most one wiki page. Everything is made plain first (`slackPlain`). */
 export function answerSlackText(answer: AnswerResponse): string {
   const lines: string[] = [];
   if (answer.text !== "") lines.push(slackPlain(answer.text));
   if (answer.honesty !== undefined && answer.honesty !== "") lines.push(answer.text === "" ? slackPlain(answer.honesty) : `_${slackPlain(answer.honesty)}_`);
+  // BETA-ANSWERS-1208: what the model could not confirm (for "not found": what it checked and did not find) is said, as plain words, never as a claim.
+  if (answer.unconfirmed.length > 0) lines.push(`_Could not confirm: ${answer.unconfirmed.map(slackPlain).join(" · ")}_`);
   if (answer.sources.length > 0) lines.push(`Sources: ${answer.sources.map((source) => `[${String(source.n)}] \`${slackPlain(place(source))}\``).join(" · ")}`);
   const page = answer.wikiPages[0];
   if (page !== undefined) lines.push(`Wiki: ${slackPlain(page.title)}`);
