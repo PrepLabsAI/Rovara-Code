@@ -81,7 +81,7 @@ import { measureProjectBefore, type MeasuredBefore } from "./verification/projec
 import { candidateUnchangedSinceBase, commitCandidateWorktree, readCandidateRepositories, readCommittedCandidateSourceExport, type CandidateRepositoryInput, type CommittedCandidateSourceExport } from "./verification/candidate.js";
 import { exportCandidateBuildSourceInScratch, type CandidateBuildSourceExport } from "./e2e-build-source-export.js";
 import { exportBaselineSource, type BaselineSourceExport } from "./baseline-source-export.js";
-import { proposedChecksOfPlan, runPlanDryRun } from "./plan-dry-run.js";
+import { planDryRunScope, proposedChecksOfPlan, runPlanDryRun } from "./plan-dry-run.js";
 import { runWorkflowFeedbackReview, runWorkflowReviews } from "./verification/review.js";
 import { ABORT_JOIN_MS, untilAborted, CHECK_ROUND_BUDGET_MS, createCheckRunners, planChecks, runChecks, type CheckPlan, type CheckRunners } from "./verification/checks.js";
 import { RunFindings, type FindingsRecorder } from "./no-change-findings.js";
@@ -2207,17 +2207,19 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
   await artifactSink({ name: "plan.md", mediaType: "text/markdown; charset=utf-8", content: plan });
   await publishEvidence();
   // PLANDRYRUN: the plan is saved; its proposed checks are tried on the unchanged code and only a fixed class per check is reported. It never fails the planning run.
-  // START: not while the install is pending: the checks would run on a clone with no dependencies and read as broken or failing on the unchanged code (a false `check-broken-on-base`, a wrong auto-fix `checkOriginal`).
-  // No report is sent then, which every older worker's plan has always meant ("not tried").
-  if (invocation.payload.planFormat === "structured" && planDocumentKind(invocation.payload.workflowPhase) === "plan" && manifest.installPending !== true) {
+  // START: while the install is pending only Rovara's built-in file checks are tried: any other check could read as broken or failing on a clone with no dependencies (a false `check-broken-on-base`, a wrong auto-fix
+  // `checkOriginal`). A built-in check reads one file of the base export, which no install changes; its result is what lets reading a file prove a requirement about its text (a Quick task plans before its install).
+  // A plan with no built-in check sends no report then, which every older worker's plan has always meant ("not tried").
+  if (invocation.payload.planFormat === "structured" && planDocumentKind(invocation.payload.workflowPhase) === "plan") {
     const repositoryPaths = manifest.repositories.map((repository) => repository.path);
     const proposed = proposedChecksOfPlan(plan, repositoryPaths);
     const [repository] = manifest.repositories;
-    if (proposed.length > 0 && repository !== undefined) {
+    const scope = planDryRunScope(proposed, manifest.installPending === true);
+    if (scope !== undefined && repository !== undefined) {
       let dryRun: Awaited<ReturnType<typeof runPlanDryRun>> | undefined;
       try {
         dryRun = await (dependencies.planDryRun ?? runPlanDryRun)({ planText: plan, checks: proposed, repositoryPath: repository.path,
-          repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase), signal: verificationStop.signal });
+          repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase), signal: verificationStop.signal, ...scope });
       } catch (error) {
         if (verificationStop.signal.aborted && dependencies.cancellationController?.isCancelled(invocation.operationId)) throw new WorkerOperationCancelledError(invocation.operationId);
         if (error instanceof WorkerOperationCancelledError) throw error;
