@@ -1373,8 +1373,12 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     if (typeof key !== "string" || key.length < 6 || key.length > 8192 || /[\r\n]/u.test(key)) throw new NotSentError();
     if (controller.signal.aborted) throw new NotSentError();
     cost = estimate; estimated = true; sent = true;
-    try { provider = await wait(route.transport({ body: guarded.bytes, headers: guarded.headers, key, signal: controller.signal, ...(guarded.path === undefined ? {} : { path: guarded.path }) })); }
-    catch (error) { if (error instanceof NotSentError) { cost = 0; estimated = false; notSentState = true; } else if (!controller.signal.aborted) { providerFault = true; answerBroke = error instanceof AnswerBrokeError; } throw error; }
+    // One send to the provider (the call, or its single retry): a send that fails is classified for the settle below, then thrown as it was.
+    const send = async (call: RouteCall): Promise<ProviderResponse> => {
+      try { return await wait(route!.transport({ body: call.bytes, headers: call.headers, key, signal: controller.signal, ...(call.path === undefined ? {} : { path: call.path }) })); }
+      catch (error) { if (error instanceof NotSentError) { cost = 0; estimated = false; notSentState = true; } else if (!controller.signal.aborted) { providerFault = true; answerBroke = error instanceof AnswerBrokeError; } throw error; }
+    };
+    provider = await send(guarded);
     // A failed answer's first bytes only, for the class (quota, rate limit, overloaded, a refused grammar); never echoed, never logged.
     const failureBytesOf = async (answer: ProviderResponse): Promise<Uint8Array | undefined> => {
       if (!readsFailureBody(route!, answer.status)) return undefined;
@@ -1391,8 +1395,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       if (again !== undefined) {
         // The refused answer is done with: its connection is closed before the retry replaces it (the finally only cancels the last answer).
         try { provider.cancel?.(); } catch { /* Fixed log fields only; no provider text. */ }
-        try { provider = await wait(route.transport({ body: again.bytes, headers: again.headers, key, signal: controller.signal, ...(again.path === undefined ? {} : { path: again.path }) })); }
-        catch (error) { if (error instanceof NotSentError) { cost = 0; estimated = false; notSentState = true; } else if (!controller.signal.aborted) { providerFault = true; answerBroke = error instanceof AnswerBrokeError; } throw error; }
+        provider = await send(again);
         log({ event: "strict_tools_retried", route: "agent", ...(route.payer !== undefined && PAYER.test(route.payer) ? { payer: route.payer } : {}), upstreamStatus: failedFirst.status, retriedStatus: provider.status });
         failedFirst = undefined;
       }
