@@ -8,7 +8,7 @@ import {
 
 export {
   WORKFLOW_BUILTIN_CHECK_KINDS, WORKFLOW_BUILTIN_CHECK_TEXT_MAX, WORKFLOW_BUILTIN_CHECK_VERBS, WORKFLOW_FEEDBACK_CHECK_COMMAND_MAX, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS, WorkflowBuiltinCheckInputSchema, WorkflowCheckExpectOnBaseSchema,
-  WorkflowProposedCheckInputSchema, builtinFileCheckCommand, builtinFileCheckOf, feedbackReplacementCheckProblem, hasControlCharacter, proposedCheckExecutableAllowed, proposedCheckProblem,
+  WorkflowProposedCheckInputSchema, builtinFileCheckCommand, builtinFileCheckOf, builtinFileCheckShapeOf, feedbackReplacementCheckProblem, hasControlCharacter, proposedCheckExecutableAllowed, proposedCheckProblem,
   type WorkflowBuiltinCheckInput, type WorkflowBuiltinCheckKind, type WorkflowCheckExpectOnBase, type WorkflowProposedCheckInput,
 } from "./workflow-check-input.js";
 

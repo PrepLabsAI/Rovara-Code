@@ -6,7 +6,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { requirementsOf } from "../proof/pull-request-layout.js";
 import { proofCheckResults, proofParts } from "../proof/proof-section.js";
 import { verifiedChangedFiles } from "./changed-files.js";
-import { approvedCodingPlan, proofContextOf } from "./plan-input.js";
+import { approvedCodingPlan, proofContextWithBaseRuns } from "./plan-input.js";
 
 /** What the evidence index sends: how many of the plan's requirements are proven, and each requirement's result in the words of the description's table (`proven`, `passed`, `failed`, `partly_tested`, `not_tested`). */
 export interface RequirementProofSummary {
@@ -45,7 +45,7 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
     // No check result is recorded for this code yet (the checks are still running, or none could report): every requirement would read "not tested" beside checks that are passing, so no count is sent until the results are in.
     if (proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-    const proof = proofContextOf(await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan);
+    const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan);
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
     return requirementSummaryOf(proofParts(workflow, proof, files));
   } catch {

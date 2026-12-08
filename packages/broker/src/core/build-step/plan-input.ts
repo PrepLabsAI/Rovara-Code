@@ -3,6 +3,7 @@
 import { WORKFLOW_PLAN_MAX_BYTES, agentXError, type ExpectedTestChange, type PlanDocument, type PlanSetupChanges, type WorkflowSnapshot } from "@agentx/contracts";
 import { loadWorkflowDocument, shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { planOwnerAnswers } from "../../developer/owner-answers-text.js";
+import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
 import { tidyFilePaths } from "../decisions/plan-facts.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { ArtifactReader } from "../task-flow/deps.js";
@@ -69,6 +70,26 @@ export function proofContextOf(fromDesign: ProofContext | undefined, plan: Pick<
   if (fromDesign !== undefined) return fromDesign;
   const structured = plan?.structured;
   return structured === undefined || structured.claims.length === 0 ? undefined : { plan: structured, planOnly: true };
+}
+
+/** What the plan's dry run found for each proposed check on the unchanged code (`proofContextWithBaseRuns`); empty when none was recorded or it cannot be read. Never throws. */
+async function planBaseRunsOf(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">): Promise<NonNullable<ProofContext["checkBaseRuns"]>> {
+  const plan = workflow.artifacts.filter((artifact) => artifact.type === "plan").at(-1);
+  if (plan === undefined || artifacts === undefined) return {};
+  try {
+    const read = textReaderOf(artifacts);
+    return { ...(await loadPlanSelfCheck((key) => read(key, 70_000), plan)).tried };
+  } catch {
+    return {};
+  }
+}
+
+/** `proofContextOf` with what the plan's dry run found on the unchanged code: a reader that passed there (or could not run) is no proof of the change. */
+export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined): Promise<ProofContext | undefined> {
+  const context = proofContextOf(fromDesign, plan);
+  if (context === undefined) return undefined;
+  const checkBaseRuns = await planBaseRunsOf(artifacts, workflow);
+  return Object.keys(checkBaseRuns).length === 0 ? context : { ...context, checkBaseRuns };
 }
 
 /**
