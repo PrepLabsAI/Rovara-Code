@@ -62,8 +62,8 @@ export async function publishFreshModelCheck(input: { store: Pick<DocumentStore,
  * reader, so a pinned company's list and bound cover only the sources its "Use AI from" choice allows. The reader is over the company's policy row in the given store; a pin that cannot be read refuses (the republish fails, the bound is unknown).
  */
 function pinnedTokensFromEnvironment(env: NodeJS.ProcessEnv, store: () => Pick<DocumentStore, "get">, kms: () => Parameters<typeof taskTokensFromEnvironment>[1]): () => TaskKeyTokens | undefined {
-  const pin = hostedSourcePinFromEnvironment(env, { store: async () => store(), log: (entry) => { process.stderr.write(`${JSON.stringify({ component: "model-access-helper", ...entry })}\n`); } });
-  return withSourcePin(() => taskTokensFromEnvironment(env, kms()), pin) as () => TaskKeyTokens | undefined;
+  const pin = hostedSourcePinFromEnvironment(env, { store: async () => store() });
+  return withSourcePin(() => taskTokensFromEnvironment(env, kms()), pin);
 }
 
 /** The deployed republish: the broker's own readers and signing, built from the function's environment (the task key, the issuer, the gateway). Throws when the gateway or the signer is not set up. */

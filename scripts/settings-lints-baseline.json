@@ -53,7 +53,7 @@
     "packages/broker/src/aws/connector-metrics.ts": 1,
     "packages/broker/src/aws/developer-identity.ts": 2,
     "packages/broker/src/aws/developer-task-notifier.ts": 6,
-    "packages/broker/src/aws/dispatcher.ts": 20,
+    "packages/broker/src/aws/dispatcher.ts": 19,
     "packages/broker/src/aws/github-credentials.ts": 2,
     "packages/broker/src/aws/hosted-wiring.ts": 1,
     "packages/broker/src/aws/instance-state-change-lambda.ts": 3,
