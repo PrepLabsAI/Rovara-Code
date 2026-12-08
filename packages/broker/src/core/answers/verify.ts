@@ -75,6 +75,10 @@ export interface AnswerCheck {
   dropped: SentenceDropReason[];
   /** The words of each removed sentence (made plain), in the order they were written: only ever shown as something Code could NOT confirm, never as a claim (BETA-ANSWERS-1208). */
   droppedSentences: string[];
+  /** The part of the question each kept sentence says it answers, and each removed sentence (only those that named one), so a part left with no kept sentence is named as not confirmed. */
+  keptParts: string[];
+  /** Parallel to `droppedSentences`: the part each removed sentence named, or undefined when it named none. */
+  droppedSentenceParts: Array<string | undefined>;
   /** The places (repository and path) cited by sentences removed because their quote was not at the cited line or the file was not there (J5 looks for wiki claims that cite the same place). */
   droppedPlaces: Array<{ repo: string; path: string }>;
   /** False when any citation could not be checked (a read failed, a limit was reached). */
@@ -105,15 +109,19 @@ export async function checkAnswer(input: { final: FinalAnswer; heads: ReadonlyMa
   const dropped: SentenceDropReason[] = [];
   const droppedPlaces: AnswerCheck["droppedPlaces"] = [];
   const droppedSentences: string[] = [];
-  const result: AnswerCheck = { kept, sources, dropped, droppedSentences, droppedPlaces, written: sentences.length, complete: checked.complete };
+  const keptParts: string[] = [];
+  const droppedSentenceParts: AnswerCheck["droppedSentenceParts"] = [];
+  const result: AnswerCheck = { kept, sources, dropped, droppedSentences, droppedPlaces, keptParts, droppedSentenceParts, written: sentences.length, complete: checked.complete };
   checked.claims.forEach((claim, index) => {
     const sentence = sentences[index]!;
     const before = dropped.length;
+    const keptBefore = kept.length;
     if (sentence.cites.some((cite) => "kind" in cite)) keepTaskSentence(sentence, input.task, result);
     else keepCodeSentence(claim, claims[index]!, result);
-    if (dropped.length > before) droppedSentences.push(sentence.text);
+    if (dropped.length > before) { droppedSentences.push(sentence.text); droppedSentenceParts.push(sentence.part); }
+    if (sentence.part !== undefined && kept.length > keptBefore) keptParts.push(sentence.part);
   });
-  return { kept, sources, written: sentences.length, dropped, droppedSentences, droppedPlaces, complete: checked.complete };
+  return result;
 }
 
 

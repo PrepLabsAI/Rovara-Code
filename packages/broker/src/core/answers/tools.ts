@@ -41,6 +41,8 @@ export interface Toolbox {
   readonly claimsSeen: ReadonlyMap<string, WikiClaimSeen>;
   /** Whether any wiki text was shown (a hit or a page); false means the wiki gave nothing and the code had to carry the answer. */
   readonly wikiShown: boolean;
+  /** The files the model opened with code_read (`repo/path`, or just the path when the project has one repository), in the order first opened. */
+  readonly filesRead: readonly string[];
   /** Code reads the code host answered (a file that was not there counts); 0 with reads tried means the host never answered. */
   readonly codeAnswered: number;
   /** Drops presentation from a discarded attempt, retaining the whole-question lookup budget. */
@@ -182,6 +184,7 @@ export function createToolbox(options: ToolboxOptions): Toolbox {
     get claimsSeen() { return claimsSeen; },
     get wikiShown() { return wikiShown; },
     get codeAnswered() { return codeAnswered; },
+    get filesRead() { return [...files].map((key) => { const [repo, path] = key.split("\0") as [string, string]; return heads.size > 1 ? `${repo}/${path}` : path; }); },
     resetPresentation() {
       pagesRead.clear();
       claimsSeen.clear();
