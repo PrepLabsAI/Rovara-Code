@@ -39,6 +39,19 @@ describe("every writer of a task's workflow keeps the 'waiting on you' index in 
     ]));
   });
 
+  it("a writer that sets the workflow, its state or its stage itself (not through the named writers) is found too: it calls the helper or is named with its reason", () => {
+    // Whole-workflow or state/stage writes by hand: `change.set("workflow", …)`, `change.set(["workflow"], …)`, `change.set(["workflow", "state" | "stage"], …)`, or a raw `SET workflow = …` expression.
+    const RAW = /change\.set\(\s*(?:"workflow"\s*,|\[\s*"workflow"\s*(?:\]|,\s*"(?:state|stage)"))|SET\s+workflow\s*=/;
+    const SAME_WAIT: Record<string, string> = {
+      // The canvas lineage and closeout records: the stored workflow again with one record changed, under a condition on the SAME revision (its stage and state cannot move): no wait starts or ends.
+      "aws/developer-task-notifier.ts": "workflow.revision = :revision",
+    };
+    const raw = sources.filter((source) => !DEFINES.has(source.path) && RAW.test(codeOf(source.text)));
+    const bare = raw.filter((source) => !HELPER.test(codeOf(source.text)) && !(SAME_WAIT[source.path] !== undefined && source.text.includes(SAME_WAIT[source.path]!))).map((source) => source.path);
+    expect(bare).toEqual([]);
+    for (const path of Object.keys(SAME_WAIT)) expect(textOf(path), `${path} is gone: remove its exception`).not.toBe("");
+  });
+
   it("each writer calls the index helper, or is covered by the file that does", () => {
     const bare = writers.filter((source) => COVERED_BY[source.path] === undefined && !HELPER.test(codeOf(source.text))).map((source) => source.path);
     expect(bare).toEqual([]);
