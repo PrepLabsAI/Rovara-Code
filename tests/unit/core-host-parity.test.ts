@@ -62,7 +62,7 @@ const observed: Record<string, Row> = {};
 
 /** Every field name `TaskFlowDeps` declares, read from the compiled source once by the fixture writer, and the services a core runtime can have (`CoreServiceName`). */
 const universe = (): string[] => stored?.universe ?? [];
-const SERVICE_UNIVERSE = [...REQUIRED_CORE_SERVICES, "automation-stop", "lessons", "person-erase-resume", "after-merge", "upkeep"].sort();
+const SERVICE_UNIVERSE = [...REQUIRED_CORE_SERVICES, "automation-stop", "lessons", "person-erase-resume", "after-merge", "upkeep", "session-refresh"].sort();
 
 const definedKeys = (value: object): string[] => Object.entries(value).filter(([, entry]) => entry !== undefined).map(([key]) => key).sort();
 

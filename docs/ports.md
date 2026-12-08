@@ -122,7 +122,7 @@ broker's document client reads one as a BigInt or throws; `cloudReadableNumbers:
 runs that way, since it pins `1e125`). The change feed (`DynamoStreamChangeFeed`) adds no stream reader: the host's existing reader passes each
 batch of stream records to `deliver`, which hands it to the consumers declared for that process, retries a failing handler 3 times, then calls
 `onPoison`; a time-to-live removal is `cause: "expired"`. The checkpoint is the event source mapping's and is shared by the reader's consumers,
-so `deliver` refuses a batch (the mapping hands it over again) while any declared consumer is not subscribed, or when one stops during it.
+so `deliver` refuses a batch (the mapping hands it over again) while any declared consumer is not subscribed, or when one stops during it. The hosted broker uses it once, for the session views (`packages/broker/src/aws/core-session-stream.ts`): a feed built per batch, every consumer a `companyChangeFeed` view of one company, so no consumer sees another company's records (the raw feed gives every consumer every record).
 
 Rulings (controller review of lane A1, 2026-11-11):
 - **Sets and binary values stay refused on read until the D3 migration** (decision 60). A `get` throws `UnrepresentableValueError`; a query

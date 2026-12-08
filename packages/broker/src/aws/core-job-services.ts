@@ -135,7 +135,7 @@ function sessionMomentHooks(input: { threadMoments: boolean; ticketMoments: bool
   return [ticketMomentsOnChange({ store, milestones: input.milestones, now, ...(input.threadMoments ? { follows: threadFollows({ store }) } : {}), ticketBindings: input.ticketMoments, companyId, log })];
 }
 
-type JobServices = Record<"merge-tracking" | "session-sweep" | "notify-deliver", CoreService>;
+type JobServices = Record<"merge-tracking" | "session-sweep" | "session-refresh" | "notify-deliver", CoreService>;
 
 /**
  * L4-RC: the deployed broker's job services, with the "Rovara" Check on for every company's tasks (owner decision 2026-11-17). The Check's "Details" has no link here: Code has no address for a core task's page (a core task's
@@ -197,28 +197,42 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
   // flow before the first pass. A company whose lessons are not built has no milestone handler anywhere (nothing could be registered), so the rows and session lines are written as before and there is nobody to tell.
   const mergeMilestones = (store: TaskFlow["deps"]["store"]): NonNullable<TaskFlow["deps"]["milestones"]> => flow.deps.milestones ?? createMilestoneService({ store, now });
   const noticesFor = (store: TaskFlow["deps"]["store"]) => createNoticeService({ store, now: clock, log, inbox: true, peopleOf: taskPeopleRecipients(store), ...options.notification, registry: options.notification?.registry ?? registry });
+  // The session service over one pass's store: the sweep (a timer) and the change-triggered refresh (a stream record) build it the same way, so a session refreshed by either gets the same notices, moments and settled messages.
+  const sessionsIn = (store: TaskFlow["deps"]["store"]) => {
+    const deps = depsFor(store);
+    const ledger = options.summary === undefined ? createCostLedger({ store, metering: registry.require("metering"), now: clock }) : undefined;
+    const summary = options.summary ?? { facts: createTaskFactsSource(deps), cost: { async costUsd(_orgId: string, taskId: string) {
+      const value = costUsdOf(await ledger!.taskCost(companyId, taskId));
+      if (value === undefined) throw new Error("the session cost is unavailable");
+      return value;
+    } } };
+    // HW5: a session that follows a chat thread gets its `plan_ready` and `closed` moments (the thread's plan card and end line). Written in THIS pass's store; the items and the delivery are the company's milestones (handlers
+    // registered). A company with no milestones (no lessons) writes none. A ticket's own moments are written here only where the ticket write-back is wired (`ticketMoments`, R1 + L1 6.2): `ticketBindings` follows it.
+    const moments = sessionMomentHooks({ threadMoments: options.threadMoments === true, ticketMoments: options.ticketMoments === true, milestones: deps.milestones, store, now, companyId, log });
+    const afterRefresh: SummaryDependencies["afterRefresh"] = async (orgId, sessionId) => {
+      await settleSteerDeliveriesFor({ store, now: clock, log }, orgId, sessionId);
+      await options.threadRefresh?.(orgId, sessionId, store);
+    };
+    return createSessionService({ store, ...summary, afterRefresh, notices: noticesFor(store), onChange: moments, now: clock, log });
+  };
   return {
     "session-sweep": pass(async (store, deadlineMs, hasRoom) => {
-      const deps = depsFor(store);
-      const ledger = options.summary === undefined ? createCostLedger({ store, metering: registry.require("metering"), now: clock }) : undefined;
-      const summary = options.summary ?? { facts: createTaskFactsSource(deps), cost: { async costUsd(_orgId: string, taskId: string) {
-        const value = costUsdOf(await ledger!.taskCost(companyId, taskId));
-        if (value === undefined) throw new Error("the session cost is unavailable");
-        return value;
-      } } };
-      // HW5: a session that follows a chat thread gets its `plan_ready` and `closed` moments (the thread's plan card and end line). Written in THIS pass's store; the items and the delivery are the company's milestones (handlers
-      // registered). A company with no milestones (no lessons) writes none. A ticket's own moments are written here only where the ticket write-back is wired (`ticketMoments`, R1 + L1 6.2): `ticketBindings` follows it.
-      const moments = sessionMomentHooks({ threadMoments: options.threadMoments === true, ticketMoments: options.ticketMoments === true, milestones: deps.milestones, store, now, companyId, log });
-      const afterRefresh: SummaryDependencies["afterRefresh"] = async (orgId, sessionId) => {
-        await settleSteerDeliveriesFor({ store, now: clock, log }, orgId, sessionId);
-        await options.threadRefresh?.(orgId, sessionId, store);
-      };
-      const sessions = createSessionService({ store, ...summary, afterRefresh, notices: noticesFor(store), onChange: moments, now: clock, log });
+      const sessions = sessionsIn(store);
       const swept = await sessions.sweep({ companyId, hasRoom, maxItems: SESSION_PASS_SCAN_MAX, budgetMs: Math.max(0, deadlineMs - now()) });
       // The pass's own words, counts and the time of the oldest refresh only: the core job's `log` says no more than that something happened, so without this a sweep that reached few of the open sessions looked the same as one that reached all.
       options.log?.({ event: "agent_session.sweep_pass", companyId, open: swept.open, refreshed: swept.visited, updated: swept.updated, failed: swept.failed, deferred: swept.deferred, skipped: swept.skipped, due: swept.due, neverSwept: swept.neverSwept, resumedFrom: swept.resumedFrom, complete: swept.complete });
       return { ...swept };
     }),
+    // A task record changed (the State table's stream, through the broker's per-company feed): the sessions of the changes this company was handed are refreshed at once, so a plan or a finish is not a minute behind. Only this
+    // company's changes (the batch is filtered again here), within the pass's allowance; what the pass has no room for is left to the sweep, which stays the backstop.
+    "session-refresh": { async pass({ budgetMs, changes }) {
+      if (changes === undefined || changes.length === 0) return { skipped: "no_changes" };
+      return await pass(async (store, _deadlineMs, hasRoom) => {
+        const projected = await sessionsIn(store).project(changes, { companyId, hasRoom, concurrency: 1, recordStamp: true });
+        options.log?.({ event: "agent_session.change_pass", companyId, refreshed: projected.refreshed, failed: projected.failed, deferred: projected.deferred ?? 0 });
+        return { ...projected };
+      }).pass({ budgetMs });
+    } },
     "notify-deliver": pass(async (store, deadlineMs) => {
       const notices = noticesFor(store);
       // A deployed chat needs its tenant/company mapping. Do not consume the queue using the laptop's one-company default.

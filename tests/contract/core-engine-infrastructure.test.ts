@@ -563,6 +563,13 @@ describe("L9 core outbox stream reader reuse", () => {
     expect(filters).toHaveLength(5);
     expect(filters.map(({ Pattern }) => JSON.parse(Pattern) as unknown)).toContainEqual({ eventName: ["INSERT"], dynamodb: { NewImage: { entityType: { S: ["OUTBOX"] }, pk: { S: [{ prefix: "ORG#" }] }, outboxState: { S: [{ exists: true }] } } } });
   });
+  // The session views refresh from a task's own record changing (core-session-stream.ts): the notifier's mapping already delivers every task record in a named environment, so the trigger adds no reader, no filter
+  // (the mapping holds its five) and no template change. If this filter ever narrows, the trigger goes quiet and only the session sweep keeps the views current.
+  it("already delivers a task's own record to the notifier, the one record kind the session refresh follows", () => {
+    const mapping = resources(named, "AWS::Lambda::EventSourceMapping").find(([id]) => id.startsWith("DeveloperTaskNotifierStateStreamMapping"))![1];
+    const patterns = (mapping.Properties.FilterCriteria as { Filters: Array<{ Pattern: string }> }).Filters.map(({ Pattern }) => JSON.parse(Pattern) as unknown);
+    expect(patterns).toContainEqual({ dynamodb: { NewImage: { entityType: { S: ["DEVELOPER_TASK", "DEVELOPER_TASK_POINTER"] } } } });
+  });
 });
 
 it("grants the reused notifier only InvokeFunction on this broker, with no third stream principal", () => {
