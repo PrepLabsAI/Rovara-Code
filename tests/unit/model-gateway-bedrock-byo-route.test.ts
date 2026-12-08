@@ -568,7 +568,7 @@ describe("Bedrock's limit on union-typed tool parameters (the company's own Bedr
       const g = gateway({ bedrock: () => failing(400, JSON.stringify({ message: text })), overrides: { log: (line) => { logs.push(line); } } });
       g.choices.saved.set(cidA, "bedrock_byo");
       const sink = await call(g.deps, { ...requestBody, tools: betaTools() });
-      expect(error(sink)).toEqual({ type: "provider_error", message: "provider unavailable" });
+      expect(error(sink)).toEqual({ type: "provider_error", message: "The AI provider refused this request." });
       expect(logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([
         { event: "refused", code: "provider_error", status: 502, upstreamStatus: 400, route: "agent", payer: "bedrock_byo", reason },
       ]);

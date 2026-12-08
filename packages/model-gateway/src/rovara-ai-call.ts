@@ -35,6 +35,11 @@ export const ROVARA_AI_UNAVAILABLE: RouteRefusal = Object.freeze({ ok: false as 
  */
 export const ROVARA_AI_QUOTA: RouteRefusal = Object.freeze({ ok: false as const, status: 429, code: "rate_limit_error", message: "Rovara's AI has no room for this model right now: its AWS quota is used up or set to 0. Choose another model, or try again later." });
 export const PROVIDER_ERROR: RouteRefusal = Object.freeze({ ok: false as const, status: 502, code: "provider_error", message: "provider unavailable" });
+/**
+ * A request the provider refused as invalid (Bedrock's 400 ValidationException): the same 502 `provider_error`, with one fixed sentence so Code can tell it from an outage and say so in plain words
+ * (the same sentence is `PROVIDER_REFUSED_MESSAGE` in @agentx/contracts: this package imports none, a test keeps the two equal). Never the provider's own text.
+ */
+export const PROVIDER_REFUSED: RouteRefusal = Object.freeze({ ok: false as const, status: 502, code: "provider_error", message: "The AI provider refused this request." });
 /** Bedrock's InvokeModel body version for Anthropic models. */
 export const BEDROCK_ANTHROPIC_VERSION = "bedrock-2023-05-31";
 
@@ -115,7 +120,8 @@ export function rovaraProviderFailure(status: number, body?: Uint8Array): { char
   if (status === 401) return { charged: false, refusal: ROVARA_AI_UNAVAILABLE, reason: "bedrock_401" };
   if (status === 403) return { charged: false, refusal: ROVARA_AI_UNAVAILABLE, reason: "bedrock_403" };
   if (status === 429) return { charged: false, refusal: ROVARA_AI_QUOTA, reason: "bedrock_429" };
-  return { charged: false, refusal: PROVIDER_ERROR, reason: bedrockValidationReason(status, body) ?? "bedrock_other" };
+  const validation = bedrockValidationReason(status, body);
+  return validation === undefined ? { charged: false, refusal: PROVIDER_ERROR, reason: "bedrock_other" } : { charged: false, refusal: PROVIDER_REFUSED, reason: validation };
 }
 
 /** Whether a model id a company picked on its OWN Bedrock can be sent: Claude (InvokeModel), any other maker's (Converse), and a `global.` profile of another maker only on a connection that allows global routing. */

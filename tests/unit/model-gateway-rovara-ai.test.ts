@@ -735,7 +735,7 @@ describe("Bedrock's limit on union-typed tool parameters (Rovara's own Bedrock)"
       const g = gateway({ bedrock: async () => ({ status: 400, body: (async function* () { yield Buffer.from(JSON.stringify({ message: text })); })() }) });
       g.choices.saved.set(cidA, "rovara");
       const sink = await call(g.deps, { ...requestBody, tools: betaTools() });
-      expect(error(sink)).toEqual({ type: "provider_error", message: "provider unavailable" });
+      expect(error(sink)).toEqual({ type: "provider_error", message: "The AI provider refused this request." });
       expect(g.logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([
         { event: "refused", code: "provider_error", status: 502, upstreamStatus: 400, route: "agent", payer: "rovara", reason },
       ]);

@@ -18,7 +18,7 @@ import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
 import { chatDeniedWhy, notifyModelDenied, type ModelDenied } from "./model-denied.js";
 import { ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
 import { retiredModelWords, type RetiredModelRow } from "@preplabsai/rovara-gateway-client/retired-models";
-import { anthropicKeyCall, bedrockValidationReason, byoCall, byoServable, claudePricedAs, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
+import { anthropicKeyCall, bedrockValidationReason, byoCall, byoServable, claudePricedAs, PROVIDER_ERROR, PROVIDER_REFUSED, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
 export { BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_FEATURE, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE } from "./rovara-ai-call.js";
 import { validCaps, withTaskLimit, type Caps, type CapsSource } from "./caps.js";
 import type { EndedTasks } from "./ended.js";
@@ -740,9 +740,9 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         }
         if (status === 401 || status === 403) { byo.deps.sessions.forget(byo.row); void byo.deps.refused?.(byo.row.iss, byo.row.cid, byo.row).catch(() => undefined); return { charged: false, refusal: BYO_BEDROCK_REFUSED }; }
         if (status === 429 && BEDROCK_BYO_REGION.test(byo.connection.region)) return { charged: false, refusal: byoBedrockQuota(byo.connection.region), reason: "bedrock_429" };
-        // A 400 is Bedrock's ValidationException on the request itself: logged as a fixed class (never its text or the request), the answer to the caller unchanged.
+        // A 400 is Bedrock's ValidationException on the request itself: logged as a fixed class (never its text or the request), and answered with the fixed "refused this request" sentence (still 502 provider_error).
         const validation = bedrockValidationReason(status, body);
-        return { charged: false, refusal: PROVIDER_ERROR, ...(validation === undefined ? {} : { reason: validation }) };
+        return validation === undefined ? { charged: false, refusal: PROVIDER_ERROR } : { charged: false, refusal: PROVIDER_REFUSED, reason: validation };
       }
       if (rovara !== undefined) return rovaraProviderFailure(status, body);
       // The provider refused the company's key: an explicit rejection before any generation, free; the company must connect a working key.
