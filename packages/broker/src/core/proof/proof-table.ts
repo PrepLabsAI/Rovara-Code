@@ -112,7 +112,7 @@ export interface ProofTableInput {
   changedDocuments?: readonly string[] | undefined;
   /**
    * What the plan's dry run found for each proposed check on the UNCHANGED code (`planSelfCheck.tried`): `passed`, `failed`, or `broken` (it could not run). A check absent here was not tried. Reading a file proves a requirement only for a check the plan
-   * said fails on the unchanged code (`expectOnBase: "fail"`) and that, when it was tried, did fail there; a check that passed or could not run there, or that the plan said passes there, also passes without the change and proves nothing.
+   * said fails on the unchanged code (`expectOnBase: "fail"`) and that a recorded dry run shows failed there; a check with no recorded run, one that passed or could not run there, or that the plan said passes there, is not shown to fail without the change and proves nothing.
    */
   checkBaseRuns?: Readonly<Record<string, "passed" | "failed" | "broken">> | undefined;
   /** The plan's proposed checks the task's owner removed from the task (the checks it no longer runs): listed as removed, not as checks that could not run. */
@@ -371,13 +371,14 @@ function evidenceProvesText(claim: PlanClaim, input: { contentOnly: boolean; evi
 }
 
 /**
- * What the plan and its dry run say a check does on the UNCHANGED code. `failsWithoutChange`: the plan said it fails there (`expectOnBase: "fail"`) and, if it was tried there, it did: only such a reader proves by reading.
+ * What the plan and its dry run say a check does on the UNCHANGED code. `failsWithoutChange`: the plan said it fails there (`expectOnBase: "fail"`) AND a recorded dry run on the unchanged code shows it failed (owner 2026-12-08): only such a reader proves by reading.
+ * The prediction alone proves nothing. With no recorded run (the plan check was off, the dry run timed out or never ran, the record could not be written, or the checks were carried into a revision whose own record has none) the check is not shown to fail without the change.
  * `passesWithoutChange`: the plan said it passes there, or it did pass: the row says "this check also passes without the change". A check with no prediction is neither.
  */
 function baseRulesOf(plan: PlanDocument, baseRuns: ProofTableInput["checkBaseRuns"]): { failsWithoutChange: (checkId: string) => boolean; passesWithoutChange: (checkId: string) => boolean } {
   const expected = plan.checks?.expectOnBase ?? {};
   return {
-    failsWithoutChange: (checkId) => expected[checkId] === "fail" && (baseRuns?.[checkId] ?? "failed") === "failed",
+    failsWithoutChange: (checkId) => expected[checkId] === "fail" && baseRuns?.[checkId] === "failed",
     passesWithoutChange: (checkId) => expected[checkId] === "pass" || baseRuns?.[checkId] === "passed",
   };
 }
@@ -545,7 +546,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const staticOnly = staticOnlyClaimIds(plan, input.docsOnly === true);
   // The plan's checks that only read files (`grep`, `cat`, `test`) a changed document: the evidence a change with no runtime behaviour is proven by. A check the plan does not list (no command known) is never taken for a reader, and
   // without the host's list of changed documents none is (a check could be reading a file the change never touched).
-  // Reading proves only a check that fails without the change: the plan said it does (`expectOnBase: "fail"`) and, if the plan's dry run tried it on the unchanged code, it did. A reader that also passes there is no proof of the change.
+  // Reading proves only a check that fails without the change: the plan said it does (`expectOnBase: "fail"`) AND the plan's dry run recorded it failing on the unchanged code (no record: not proven). A reader that also passes there is no proof of the change.
   const { failsWithoutChange, passesWithoutChange } = baseRulesOf(plan, input.checkBaseRuns);
   // A check whose file or text the reader rule cannot see (a hand-written shell script given them as its arguments, an empty argument) is never proof by reading, whatever it predicted.
   const readingProofs = proposed.filter((check) => failsWithoutChange(check.id) && !readerArgumentsUnchecked(check.command));

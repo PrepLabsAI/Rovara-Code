@@ -1,6 +1,7 @@
 // Owner decisions on PR 1876: (1) in a documents-only change a check that reads the file proves what the document says, even when the document holds fenced commands (Rovara never runs the document); (2) the commands a
 // documentation change documents are reported: run when the project already runs them (its recorded setup, its checks), failed when they failed, and never run when they are not on that list, with the reason in plain words.
 // The case is PR 15's shape: CONTRIBUTING.md with fenced `uv sync` and `uv run pytest`, and a README link.
+import { failedOnBase } from "../support/recorded-base-runs.js";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { builtinFileCheckCommand, type PlanDocument } from "../../packages/contracts/src/index.js";
@@ -78,7 +79,7 @@ function workflowWith(options: { flow: unknown; required?: Array<{ id: string; l
 const SETUP_OK: DocumentedCommandSetup = { steps: [{ cwd, text: "uv sync" }], reached: { kind: "all" } };
 const PATHS = { sample: cwd };
 const tests = { id: "required-1", label: "Tests", command: command("uv", "run", "pytest") };
-const bodyOf = (workflow: WorkflowSnapshot, context: Record<string, unknown> = {}) => workflowPullRequestBody({ title: "Docs" }, workflow, "# Plan\n", undefined, { changedFiles: listOf(), documentedCommandSetup: SETUP_OK, repositoryPaths: PATHS, proof: { plan: PLAN, planOnly: true }, ...context } as never);
+const bodyOf = (workflow: WorkflowSnapshot, context: Record<string, unknown> = {}) => workflowPullRequestBody({ title: "Docs" }, workflow, "# Plan\n", undefined, { changedFiles: listOf(), documentedCommandSetup: SETUP_OK, repositoryPaths: PATHS, proof: { plan: PLAN, planOnly: true, checkBaseRuns: failedOnBase(PLAN) }, ...context } as never);
 const commandLines = (body: string) => body.split("\n").filter((line) => line.startsWith("- Documented commands"));
 
 describe("the commands a document's patch adds", () => {

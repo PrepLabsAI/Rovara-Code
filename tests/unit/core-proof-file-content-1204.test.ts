@@ -7,12 +7,15 @@ import { builtinFileCheckCommand, provenRequirementCount, rovaraCheckOf, type Pl
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { CHANGED_FILES_LIST_MAX, commandNamesDocument, isContentOnlyChange } from "../../packages/broker/src/core/proof/content-only.js";
 import { VERIFIED_FILES_KEPT_MAX } from "../../packages/broker/src/core/build-step/changed-files.js";
-import { FILE_CONTENT_PROOF_EXPLANATION, buildProofTable } from "../../packages/broker/src/core/proof/proof-table.js";
+import { failedOnBase } from "../support/recorded-base-runs.js";
+import { FILE_CONTENT_PROOF_EXPLANATION, buildProofTable as buildProofTableOf, type ProofTableInput } from "../../packages/broker/src/core/proof/proof-table.js";
 import { PROOF_LEVEL_LAST, proofParts } from "../../packages/broker/src/core/proof/proof-section.js";
 import { requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
 import { proofIndexOf } from "../../packages/broker/src/core-host/app/proof-index.js";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
 
+/** The proof table with the plan's dry run on the unchanged code recorded: each check the plan predicted to fail failed there. */
+const buildProofTable = (input: ProofTableInput) => buildProofTableOf({ checkBaseRuns: failedOnBase(input.plan), ...input });
 const taskId = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const now = "2026-12-04T12:00:00.000Z";
 const CODE = createCandidateManifest([{ repositoryId: "sample", commitSha: "1".repeat(40), treeSha: "1".repeat(40), baseCommitSha: "e".repeat(40) }]);
@@ -44,7 +47,7 @@ function workflowWith(proposed: Array<{ id: string; label: string; command: unkn
 const readme = { files: [{ repository: "sample", path: "README.md", added: 5, removed: 0 }], complete: true };
 const readmeAndCode = { files: [{ repository: "sample", path: "README.md", added: 5, removed: 0 }, { repository: "sample", path: "src/app.py", added: 2, removed: 1 }], complete: true };
 const task = { title: "Docs" } as never;
-const bodyOf = (workflow: WorkflowSnapshot, plan: PlanDocument, changedFiles: unknown) => workflowPullRequestBody(task, workflow, "# Plan\n", undefined, { changedFiles, proof: { plan, planOnly: true } } as never);
+const bodyOf = (workflow: WorkflowSnapshot, plan: PlanDocument, changedFiles: unknown) => workflowPullRequestBody(task, workflow, "# Plan\n", undefined, { changedFiles, proof: { plan, planOnly: true, checkBaseRuns: failedOnBase(plan) } } as never);
 const proofLine = (body: string) => body.split("\n").find((line) => line.startsWith("**Proven**")) ?? "";
 
 /** Evidence 1: the Quick task, PR #12. One requirement, proved by a check that reads README.md. */
@@ -80,7 +83,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     expect(body).toContain("| 1: README.md contains the new line | README.md contains the new line (passed) | ✅ proven by reading the file |");
     expect(body).toContain(FILE_CONTENT_PROOF_EXPLANATION);
     // The evidence index sends the count from the very table the body uses.
-    const parts = proofParts(workflow, { plan: QUICK_PLAN, planOnly: true }, readme);
+    const parts = proofParts(workflow, { plan: QUICK_PLAN, planOnly: true, checkBaseRuns: failedOnBase(QUICK_PLAN) }, readme);
     const summary = requirementSummaryOf(parts)!;
     expect(summary).toMatchObject({ total: 1, proven: 1, results: [{ id: "1", result: "proven", basis: "file_content" }] });
     expect(proofIndexOf("t1", workflow, undefined, QUICK_PLAN, summary).requirements).toEqual(summary);
@@ -88,7 +91,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
 
   it("Full task, 6 requirements: file-reading requirements and the parent of proven children are proven; the one that runs the command stays 'passed'", () => {
     const workflow = workflowWith(FULL_CHECKS);
-    const parts = proofParts(workflow, { plan: FULL_PLAN, planOnly: true }, readme)!;
+    const parts = proofParts(workflow, { plan: FULL_PLAN, planOnly: true, checkBaseRuns: failedOnBase(FULL_PLAN) }, readme)!;
     const results = Object.fromEntries(parts.table.rows.map((row) => [row.claimId, row.result]));
     expect(results).toEqual({ "1": "passed", "1.1": "proven", "1.1.1": "proven", "1.1.2": "proven", "1.2": "proven", "1.3": "passed" });
     // Nothing is called "not tested" or "partly tested" when every row lists passing checks.
@@ -127,7 +130,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
   });
 
   it("a failing or unrun file check never proves; a check that runs something is not proven by reading", () => {
-    const failed = proofParts(workflowWith(QUICK_CHECKS, { q1: "FAILED" }, { stage: "VERIFY", state: "BLOCKED", blockReason: "candidate checks failed or have unknown results", reviews: undefined }), { plan: QUICK_PLAN, planOnly: true }, readme)!;
+    const failed = proofParts(workflowWith(QUICK_CHECKS, { q1: "FAILED" }, { stage: "VERIFY", state: "BLOCKED", blockReason: "candidate checks failed or have unknown results", reviews: undefined }), { plan: QUICK_PLAN, planOnly: true, checkBaseRuns: failedOnBase(QUICK_PLAN) }, readme)!;
     expect(failed.table.rows[0]).toMatchObject({ result: "failed" });
     expect(failed.table.rows[0]!.basis).toBeUndefined();
     const behaviour = planOf({ claims: [{ id: "1", text: "The command works" }], checks: { proposed: [runner], proves: { run: ["1"] } } });
@@ -142,7 +145,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
   });
 
   it("keeps the explanation and the 'proven by reading' words at every shrink level of the section", () => {
-    const parts = proofParts(workflowWith(FULL_CHECKS), { plan: FULL_PLAN, planOnly: true }, readme)!;
+    const parts = proofParts(workflowWith(FULL_CHECKS), { plan: FULL_PLAN, planOnly: true, checkBaseRuns: failedOnBase(FULL_PLAN) }, readme)!;
     for (let level = 0; level <= PROOF_LEVEL_LAST; level += 1) {
       const text = parts.render(level).requirements.join("\n");
       expect(text, `level ${level}`).toContain(FILE_CONTENT_PROOF_EXPLANATION);
@@ -240,7 +243,7 @@ describe("what cannot slip through as documents only (pre-review of #1870)", () 
     expect(proofLine(bodyOf(forecast, QUICK_PLAN, readme))).toContain("0 of 1 requirements proven.");
     expect(proofLine(bodyOf(forecast, QUICK_PLAN, undefined))).toContain("0 of 1 requirements proven.");
     expect(proofLine(bodyOf(forecast, QUICK_PLAN, readmeAndCode))).toContain("0 of 1 requirements proven.");
-    const summary = (files: unknown) => requirementSummaryOf(proofParts(forecast, { plan: QUICK_PLAN, planOnly: true }, files as never));
+    const summary = (files: unknown) => requirementSummaryOf(proofParts(forecast, { plan: QUICK_PLAN, planOnly: true, checkBaseRuns: failedOnBase(QUICK_PLAN) }, files as never));
     expect(summary(readme)).toMatchObject({ total: 1, proven: 0 });
     expect(summary(undefined)).toMatchObject({ total: 1, proven: 0 });
     expect(summary(readmeAndCode)).toMatchObject({ total: 1, proven: 0 });
@@ -291,8 +294,8 @@ describe("final review of #1870: no proof by reading without the diff tier AND t
 
   it("a docs tier with no host list never proves by reading, so the task page (list unread) can never count more than the body (list read)", () => {
     const docs = workflowWith(QUICK_CHECKS, {}, { flow: { rulesVersion: 1, tier: { level: "small", kinds: ["docs"], source: "diff", reasons: [], at: now } } });
-    expect(requirementSummaryOf(proofParts(docs, { plan: QUICK_PLAN, planOnly: true }, undefined))).toMatchObject({ total: 1, proven: 0 });
-    expect(requirementSummaryOf(proofParts(docs, { plan: QUICK_PLAN, planOnly: true }, readme))).toMatchObject({ total: 1, proven: 1 });
+    expect(requirementSummaryOf(proofParts(docs, { plan: QUICK_PLAN, planOnly: true, checkBaseRuns: failedOnBase(QUICK_PLAN) }, undefined))).toMatchObject({ total: 1, proven: 0 });
+    expect(requirementSummaryOf(proofParts(docs, { plan: QUICK_PLAN, planOnly: true, checkBaseRuns: failedOnBase(QUICK_PLAN) }, readme))).toMatchObject({ total: 1, proven: 1 });
     // A reader of a file the change did not touch proves nothing even when the change is judged by its tier alone.
     const behaviour = planOf({ claims: [{ id: "1", text: "Login rejects a wrong password" }], checks: { proposed: [reads("auth", "auth source mentions rejection", "reject", "src/auth.ts")], proves: { auth: ["1"] } } });
     const table = buildProofTable({ plan: behaviour, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "auth", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
