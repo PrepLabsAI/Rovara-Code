@@ -28,11 +28,28 @@ const run = (over: Partial<CheckRun> = {}): CheckRun => ({ id: 10, status: "comp
 const merge = { [MERGE]: TREE, [BASE]: OTHER_TREE, [HEAD]: TREE };
 
 describe("the release's CI proof", () => {
-  it("is proven for a merge whose tree is the pull request head's, when the head's latest gate run passed", async () => {
+  it("is proven for a merge whose tree is the pull request head's, when the head's latest gate run passed and its suite ran the tests (a full pull request run)", async () => {
     const asked: string[] = [];
-    const proof = await ciProof({ repository: "o/r", commit: "HEAD", git: gitOf(merge, { [MERGE]: [BASE, HEAD] }), checkRuns: async (sha) => { asked.push(sha); return [run()]; } });
+    const proof = await ciProof({ repository: "o/r", commit: "HEAD", git: gitOf(merge, { [MERGE]: [BASE, HEAD] }), checkRuns: async (sha) => { asked.push(sha); return [run({ check_suite: { id: 5 } })]; }, testShardRuns: async () => [run({ id: 11, name: "test (1/8)" }), run({ id: 12, name: "quick" })] });
     expect(proof).toMatchObject({ proven: true, candidate: HEAD });
     expect(asked).toEqual([HEAD]);
+  });
+
+  // The tests run once, in the merge queue: a pull request's ordinary run passes `local` on the fast checks alone, so its passing says nothing about the tests.
+  it("does not take a pull request head whose run ran no test shard as proof (the fast checks only), and falls to the merge-queue commit's own run", async () => {
+    const git = gitOf(merge, { [MERGE]: [BASE, HEAD] });
+    const fastOnly = [run({ id: 11, name: "quick" }), run({ id: 12, name: "typecheck" }), run({ id: 13, name: "test (1/2)", conclusion: "skipped" })];
+    const headOnly = await ciProof({ repository: "o/r", commit: "HEAD", git, checkRuns: async (sha) => (sha === HEAD ? [run({ check_suite: { id: 5 } })] : []), testShardRuns: async () => fastOnly });
+    expect(headOnly.proven).toBe(false);
+    expect(headOnly.reason).toContain("no test shard");
+    // Without the suite's runs (the AWS pipeline passed none before; an API error) the head cannot be told apart from a fast-only run, so it is not proof either.
+    expect((await ciProof({ repository: "o/r", commit: "HEAD", git, checkRuns: async (sha) => (sha === HEAD ? [run({ check_suite: { id: 5 } })] : []) })).proven).toBe(false);
+    expect((await ciProof({ repository: "o/r", commit: "HEAD", git, checkRuns: async (sha) => (sha === HEAD ? [run({ check_suite: { id: 5 } })] : []), testShardRuns: async () => undefined })).proven).toBe(false);
+    // The queue's own commit is where the tests ran: its gate run proves, with no look at its suite.
+    const asked: string[] = [];
+    const viaQueue = await ciProof({ repository: "o/r", commit: "HEAD", git, checkRuns: async (sha) => { asked.push(sha); return [run({ check_suite: { id: sha === HEAD ? 5 : 6 } })]; }, testShardRuns: async () => fastOnly });
+    expect(viaQueue).toMatchObject({ proven: true, candidate: MERGE });
+    expect(asked).toEqual([HEAD, MERGE]);
   });
 
   it("is not proven when the pull request was behind mainline (the merge's code differs from what CI ran)", async () => {

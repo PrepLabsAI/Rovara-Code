@@ -1,8 +1,9 @@
 name: CI
 
-# Pull requests and manual runs, to save Actions minutes. A merge to mainline does not run CI
-# again: its pull request's run already tested the change. A draft pull request runs nothing until it
-# is marked ready for review. code/next, where the controller lands the Rovara Code port lanes (docs/porting.md), works the same way since #1295:
+# The tests run ONCE, in the merge queue (owner 2026-12-08, "turn off the solo CI run"). A pull request runs the fast checks only (the typecheck, the lint of its changed files,
+# and the release, device and worker-image checks when their area changes); the merge queue then runs the tests on the pull request merged onto the latest base, which is the
+# code that lands. A merge to mainline does not run CI again: its queue run already tested the change. A draft pull request runs nothing until it is marked ready for review.
+# code/next, where the controller lands the Rovara Code port lanes (docs/porting.md), works the same way since #1295:
 # it has a merge queue like mainline, so no push to it runs CI; its pull requests and its queue runs also run the port guard (the `port-guard` job below).
 on:
   workflow_dispatch:
@@ -14,8 +15,8 @@ on:
   pull_request:
     # `labeled` so that adding the `full-ci` label starts a FULL run. Any other label starts an ordinary run too (a skipped run would leave a skipped `local` that reads as a pass).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
-  # #1259, #1295: the merge queues on mainline and code/next run CI on each pull request merged onto the latest base; the queue merges only when `local` passes there, and the
-  # commit it fast-forwards mainline to carries that run, so the release's CI proof (scripts/release-ci-proof.ts) finds it.
+  # #1259, #1295: the merge queues on mainline and code/next run CI on each pull request merged onto the latest base, and this is where the tests run: the queue merges only
+  # when `local` passes there, and the commit it fast-forwards mainline to carries that run, so the release's CI proof (scripts/release-ci-proof.ts) finds it.
   merge_group:
     types: [checks_requested]
   # #1185, #1192: the nightly run on mainline (the default branch): the non-blocking device emulator check and the typecheck. (The Linux runtime check runs in the release.)
@@ -31,13 +32,15 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Two modes (DEC 242; scripts/ci-plan.ts decides, in the `plan` job, and every other job reads its answer).
+# Two modes (DEC 242; scripts/ci-plan.ts decides, in the `plan` job, and every other job reads its answer), and the tests run once, in the merge queue:
 # FULL: a manual run, a pull request labelled `full-ci` or titled "Batch ..." or "Sync mainline ...". Everything runs: the typecheck and the whole lint
-#   in `quick`, the release check, all 8 `test (n/8)` shards, and the check `ci-mode (full)`, which exists only in this mode: a merge needs it.
-# AFFECTED (a pull request, the default): the typecheck stays full; the tests are the ones the change can reach, in 2 shards (the whole suite when something shared changes);
-#   lint covers the changed files; the release check runs only when its area changes; a Markdown-only change that no test reads runs nothing but `plan`.
-# REUSE (#1262, merge-queue runs only): when the queue's commit is byte-for-byte a pull request's merge commit that the pull request's own run passed (the gate marks it
-#   with the commit status `ci/local`), only `plan` and `local` run, and `local` names the reused run. Anything the plan cannot prove plans as above.
+#   in `quick`, the release check, all 8 `test (n/8)` shards, and the check `ci-mode (full)`, which exists only in this mode: a merge needs it. This is how a person asks for a full run on a pull request.
+# AFFECTED, on a pull request (the default): the FAST checks only. The typecheck stays full; lint covers the changed files; the release check runs only when its area changes; NO test shard runs
+#   (the plan says tests: none, so `build` and `test` are skipped by design and `local` passes when the fast checks do); a Markdown-only change that no test reads runs nothing but `plan`.
+# AFFECTED, in the merge queue (merge_group): the same fast checks and the tests the change can reach, in 2 shards (the whole suite, 8 shards, when something shared changes). The queue is the only run of
+#   the tests on the code that lands. `local` refuses a queue plan that runs no tests unless it is Markdown-only or a reuse.
+# REUSE (#1262, merge-queue runs only): when the queue's commit is byte-for-byte a pull request's merge commit whose run RAN THE TESTS and passed (only a FULL pull request run does now; the gate marks it
+#   with the commit status `ci/local`, whose description says `tests all|changed`, and marks nothing for a fast-checks-only run), only `plan` and `local` run, and `local` names the reused run. Anything the plan cannot prove plans as above.
 # `linux-runtime` (#1185) runs in either mode only when its area changes, nightly (the schedule, which runs it and the
 #   typecheck only), or on request: the `linux-ci` or `full-ci` label, or a manual run's `linux` input.
 # The job called `local` waits for every job and is the one check a pull request needs (scripts/ci-gate.ts). It knows from `plan` which jobs must have run, so a job
@@ -239,7 +242,7 @@ jobs:
           npm run release:build -- --version 0.0.0-ci --out "$RUNNER_TEMP/release-a"
           npm run release:verify -- "$RUNNER_TEMP/release-a"
 
-  # Builds the packages once and hands the output to the test shards (they used to run `npm run build` eight times).
+  # Builds the packages once and hands the output to the test shards (they used to run `npm run build` eight times). Skipped when the plan runs no tests (an ordinary pull request); `quick` builds for itself.
   build:
     needs: plan
     if: needs.plan.outputs.tests != 'none'
@@ -280,7 +283,7 @@ jobs:
           if-no-files-found: error
 
   # Vitest hands each shard a share of the test files balanced by their recorded run time (tests/support/duration-sequencer.ts, tests/.timings/vitest-durations.json).
-  # The shard list comes from the plan: 8 for a FULL run or a change to something shared, 2 for an ordinary pull request.
+  # The shard list comes from the plan: 8 for a FULL run or a change to something shared, 2 for an ordinary change in the merge queue. An ordinary pull request has no tests in its plan, so this job is skipped there.
   test:
     needs: [plan, build]
     if: needs.plan.outputs.tests != 'none'
@@ -431,7 +434,7 @@ jobs:
           $AS_TESTER npm test -- --changed "$DIFF_BASE" --passWithNoTests --shard=${{ matrix.shard }}/${{ strategy.job-total }}
           if [ -s "$CI_EXTRA_TESTS" ]; then xargs $AS_TESTER npm test -- --passWithNoTests --shard=${{ matrix.shard }}/${{ strategy.job-total }} < "$CI_EXTRA_TESTS"; fi
 
-  # The tests too slow for every pull request (nightlyOnlyFiles in tests/support/vitest-shared-config.ts), once a night. A pull request runs one only when its
+  # The tests too slow for every pull request (nightlyOnlyFiles in tests/support/vitest-shared-config.ts), once a night. The merge queue runs one only when the
   # change reaches it (the "changed" step above).
   nightly-tests:
     if: github.event_name == 'schedule'
@@ -796,20 +799,21 @@ jobs:
             fi
           fi
           node "$GATE_SCRIPT"
-      # #1262: a pull request into mainline (or, #1295, code/next: both have a merge queue) from this repository marks the merge commit it tested (github.sha) with the gate's verdict: commit status ci/local,
-      # the tree in its description and this run as its address. The merge queue reuses only github-actions[bot]'s newest success on a commit whose tree is the
+      # #1262: a pull request into mainline (or, #1295, code/next: both have a merge queue) from this repository whose run RAN THE TESTS (a full run: the plan's `tests` is not none) marks the merge commit it tested (github.sha) with the gate's verdict: commit status ci/local,
+      # the tree and the test scope in its description and this run as its address. A pull request's ordinary run runs no tests, so it marks nothing, and the queue runs the tests itself. The merge queue reuses only github-actions[bot]'s newest success, with that description, on a commit whose tree is the
       # queue's own (scripts/ci-plan.ts findQueueReuse). A fork's token cannot write statuses, so a fork marks nothing; a failed mark costs only the reuse.
       - name: Mark the tested merge commit for the merge queue
-        if: always() && github.event_name == 'pull_request' && (github.base_ref == 'mainline' || github.base_ref == 'code/next') && github.event.pull_request.head.repo.full_name == github.repository && (steps.gate.outcome == 'success' || steps.gate.outcome == 'failure')
+        if: always() && github.event_name == 'pull_request' && needs.plan.outputs.tests != 'none' && (github.base_ref == 'mainline' || github.base_ref == 'code/next') && github.event.pull_request.head.repo.full_name == github.repository && (steps.gate.outcome == 'success' || steps.gate.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           TESTED: ${{ github.sha }}
           VERDICT: ${{ steps.gate.outcome }}
+          TESTS: ${{ needs.plan.outputs.tests }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           tree="$(git rev-parse "$TESTED^{tree}")"
-          gh api --method POST "repos/$REPOSITORY/statuses/$TESTED" -f state="$VERDICT" -f context=ci/local -f description="tree $tree" -f target_url="$RUN_URL" > /dev/null \
+          gh api --method POST "repos/$REPOSITORY/statuses/$TESTED" -f state="$VERDICT" -f context=ci/local -f description="tree $tree tests $TESTS" -f target_url="$RUN_URL" > /dev/null \
             || echo "::warning::could not mark $TESTED for the merge queue; a queue run of this code runs CI again"
 
   live-aws:

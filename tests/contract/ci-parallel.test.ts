@@ -113,6 +113,29 @@ describe("CI runs its checks side by side, as the plan says (a Markdown-only cha
     expect(order.indexOf("Unpack the build output")).toBeLessThan(order.findIndex((name) => name.startsWith("Tests (")));
   });
 
+  // The tests run once, in the merge queue (owner 2026-12-08, "turn off the solo CI run"). The workflow keeps one `test` job and one `build` job; the plan's `tests` output decides whether they run, so a
+  // pull request's ordinary run (the plan says none) runs only the fast checks, and the queue's run (the plan says changed or all) runs the shards.
+  it("runs no test shard and no build for the shards when the plan says tests none (a pull request's ordinary run), and runs `quick` and the type check regardless", async () => {
+    const { jobs } = await workflow();
+    expect(jobs.test!.if).toBe("needs.plan.outputs.tests != 'none'");
+    expect(jobs.build!.if).toBe("needs.plan.outputs.tests != 'none'");
+    // The fast checks do not wait for, or depend on, the shards' build: `quick` builds the packages for the lint itself.
+    for (const name of ["quick", "typecheck"]) {
+      expect(jobs[name]!.needs, name).toBe("plan");
+      expect(jobs[name]!.if, name).not.toContain("tests");
+    }
+    expect(jobs.quick!.steps.map((step) => step.run).filter(Boolean)).toContain("npm run build");
+    // `local` waits for the shards' jobs and holds them to the plan, so skipping them by design passes and skipping them by accident fails (scripts/ci-gate.ts).
+    expect(jobs.local!.needs).toEqual(expect.arrayContaining(["quick", "typecheck", "build", "test"]));
+  });
+
+  it("is told by its own header that the tests run once, in the merge queue, and keeps the full-ci request", () => {
+    const header = readFileSync(".github/workflows/ci.yml", "utf8").split("\njobs:")[0]!;
+    expect(header).toMatch(/tests run ONCE, in the merge queue/);
+    expect(header).toMatch(/full-ci/);
+    expect(header).toMatch(/fast checks only/);
+  });
+
   it("runs the whole suite in the shards of a full run and only the tests a change can reach otherwise, from the plan", async () => {
     const test = (await workflow()).jobs.test as Job & { strategy: { matrix: { shard: string } } };
     expect(test.strategy["fail-fast"]).toBe(false);
@@ -390,15 +413,19 @@ describe("CI runs its checks side by side, as the plan says (a Markdown-only cha
     expect(gate.permissions).toEqual({ contents: "read", statuses: "write" });
     expect(gate.steps.find((step) => step.name === "Every job passed?")?.id).toBe("gate");
     const mark = gate.steps.find((step) => step.name === "Mark the tested merge commit for the merge queue")!;
-    expect(mark.if).toBe("always() && github.event_name == 'pull_request' && (github.base_ref == 'mainline' || github.base_ref == 'code/next') && github.event.pull_request.head.repo.full_name == github.repository && (steps.gate.outcome == 'success' || steps.gate.outcome == 'failure')");
+    // Only a run that ran the tests (the plan's `tests` is not none) marks the commit: a pull request's ordinary run runs none, so the queue never reuses it.
+    expect(mark.if).toBe("always() && github.event_name == 'pull_request' && needs.plan.outputs.tests != 'none' && (github.base_ref == 'mainline' || github.base_ref == 'code/next') && github.event.pull_request.head.repo.full_name == github.repository && (steps.gate.outcome == 'success' || steps.gate.outcome == 'failure')");
     expect(mark.env).toEqual({
       GH_TOKEN: "${{ github.token }}",
       REPOSITORY: "${{ github.repository }}",
       TESTED: "${{ github.sha }}",
       VERDICT: "${{ steps.gate.outcome }}",
+      TESTS: "${{ needs.plan.outputs.tests }}",
       RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
     });
     expect(mark.run).toContain('gh api --method POST "repos/$REPOSITORY/statuses/$TESTED" -f state="$VERDICT" -f context=ci/local');
+    // The description says the tests ran, which is what the queue's reuse requires (scripts/ci-plan.ts QUEUE_STATUS_DESCRIPTION).
+    expect(mark.run).toContain('-f description="tree $tree tests $TESTS"');
     // A failed mark costs the reuse only, never the gate.
     expect(mark.run).toContain("|| echo \"::warning::");
     // The mark comes after the verdict.
