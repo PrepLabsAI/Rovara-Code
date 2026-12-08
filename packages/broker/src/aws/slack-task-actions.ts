@@ -17,6 +17,7 @@ import { slackWebFetch } from "./slack-web.js";
 import { isCoreTask } from "./engine-boundary.js";
 import { answeredOrThrow, slackCompanyIdentity, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
 import { slackWorkspaceToken } from "./slack-workspace-tokens.js";
+import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
 
 /** What the press asks of the broker: the same shape the core takes, plus the answer's `notLinked` (the account is linked to nobody). */
 export type TaskActionAsk = (press: TaskActionInput, timeoutMs: number) => Promise<TaskActionAnswer | { notLinked: true }>;
@@ -126,6 +127,8 @@ export async function runHandedOffTaskAction(input: {
     await slackRequestWorkspace.run({ teamId: team, companyId: person.companyId, token }, () => handler.handleHandedOff(press));
   } catch (error) {
     log("interaction.failed", { actionId: press.actionId.slice(0, 64), errorName: errorName(error), handedOff: true });
+    // A workspace that is no company's (never bound, or disconnected) is refused for good, and the first look said nothing to it: nothing was taken, so "still confirming" would be untrue.
+    if (error instanceof SlackWorkspaceRefused) return;
     await respondEphemeralBlocks(press.responseUrl, TASK_ACTION_UNCONFIRMED_WORDS).catch(() => undefined);
   }
 }

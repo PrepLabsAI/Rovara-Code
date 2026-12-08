@@ -18,6 +18,7 @@ vi.mock("../../packages/broker/src/aws/slack-workspace-tokens.js", async (import
 const { runHandedOffTaskAction } = await import("../../packages/broker/src/aws/slack-task-actions.js");
 const { slackRequestWorkspace } = await import("../../packages/broker/src/aws/slack-person.js");
 const { TASK_ACTION_UNCONFIRMED_WORDS } = await import("../../packages/broker/src/plugins/channel/slack/task-actions.js");
+const { SlackWorkspaceRefused } = await import("../../packages/broker/src/aws/slack-workspace-binding.js");
 
 const TEAM = "T0BSHLLUGBD";
 const COMPANY = "org_testcompany0001";
@@ -71,6 +72,14 @@ describe("the asynchronous half of a handed-on press checks the person again bef
     await runHandedOffTaskAction({ press, company, log: () => undefined, handler: { handleHandedOff } });
     expect(handleHandedOff).not.toHaveBeenCalled();
     expect(posted).toEqual([TASK_ACTION_UNCONFIRMED_WORDS]);
+  });
+
+  it("APPROVE-SPEED-1208 review: a workspace that is no company's (the first look refused it in silence) is never taken, and told nothing, not that Rovara is still confirming", async () => {
+    identity.mockRejectedValue(new SlackWorkspaceRefused());
+    const handleHandedOff = vi.fn(async () => undefined);
+    await runHandedOffTaskAction({ press, company, log: () => undefined, handler: { handleHandedOff } });
+    expect(handleHandedOff).not.toHaveBeenCalled();
+    expect(posted).toEqual([]);
   });
 
   it("with no Slack company wiring nothing is taken", async () => {
