@@ -14,7 +14,8 @@ import type { LearningKeySource } from "../../packages/model-gateway/src/learnin
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
 import { NotSentError, type ProviderRequest } from "../../packages/model-gateway/src/provider.js";
-import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, CHARGED_FAULT_HEADER, RELEASED_FAULT_HEADER, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { readFileSync } from "node:fs";
+import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, CHARGED_FAULT_HEADER, PROVIDER_ERROR_HEADER, RELEASED_FAULT_HEADER, providerErrorMark, openAiQuotaSpent, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup, sse } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
@@ -409,5 +410,63 @@ describe("gateway process, company-key mode", () => {
 
   it("refuses to start in company-key mode without a company key source (no silent fallback)", async () => {
     await expect(serve(undefined)).rejects.toThrow("company-key mode needs the company key store");
+  });
+});
+
+// PROVIDER-RETRY-1208: the gateway says, in one fixed header, whether a provider's error answer is worth another try (the runtime reads it: model-runtime PROVIDER_ERROR_HEADER).
+describe("a provider's error answer is marked transient or rejected (own Anthropic key)", () => {
+  const BODY = { ...requestBody, max_tokens: 4_096 };
+  const head = (status: number) => ({ status, body: (async function* () { yield Buffer.from("PROVIDER-CANARY"); })() });
+  it.each([[500, "transient"], [503, "transient"], [529, "transient"], [502, "transient"], [504, "transient"], [429, "transient"]])("a %i from Anthropic is %s: free, passed on as the gateway's 502, no provider text", async (status, mark) => {
+    const g = companyGateway({ transport: async () => head(status) });
+    const sink = await call(g.deps, BODY);
+    expect(sink.status).toBe(502);
+    expect(sink.headers[PROVIDER_ERROR_HEADER]).toBe(mark);
+    expect(await committed(g.meter)).toBe(0);
+    expect(sink.text()).not.toContain("PROVIDER-CANARY");
+  });
+  it("a 400 the provider refused is rejected (and charged here, as before): never marked transient", async () => {
+    const g = companyGateway({ transport: async () => head(400) });
+    const sink = await call(g.deps, BODY);
+    expect(sink.status).toBe(502);
+    expect(sink.headers[PROVIDER_ERROR_HEADER]).toBe("rejected");
+    expect(sink.headers[RELEASED_FAULT_HEADER]).toBeUndefined();
+  });
+  it("a refused key and a missing model are rejected", async () => {
+    for (const status of [401, 403, 404, 422]) {
+      const sink = await call(companyGateway({ transport: async () => head(status) }).deps, BODY);
+      expect(sink.headers[PROVIDER_ERROR_HEADER], String(status)).toBe("rejected");
+    }
+  });
+  it("a call that broke after the send, and a call never sent, carry no provider mark (they are not a provider's answer)", async () => {
+    expect((await call(companyGateway({ transport: async () => { throw new Error("socket hang up"); } }).deps, BODY)).headers[PROVIDER_ERROR_HEADER]).toBeUndefined();
+    expect((await call(companyGateway({ transport: async () => { throw new NotSentError(); } }).deps, BODY)).headers[PROVIDER_ERROR_HEADER]).toBeUndefined();
+  });
+  it("the header name is the one the runtime reads", () => {
+    expect(readFileSync("packages/model-runtime/src/index.ts", "utf8")).toContain(`export const PROVIDER_ERROR_HEADER = "${PROVIDER_ERROR_HEADER}"`);
+  });
+});
+
+describe("providerErrorMark: which provider statuses are transient", () => {
+  const mark = (status: number, charged = false, quotaSpent = false) => providerErrorMark(status, charged, quotaSpent)[PROVIDER_ERROR_HEADER];
+  it("every busy or failing head, and a 429 throttle, is transient", () => {
+    for (const status of [429, 500, 502, 503, 504, 529]) expect(mark(status), String(status)).toBe("transient");
+  });
+  it("a 429 that says the quota or billing is used up is rejected (owner 2026-12-08)", () => {
+    expect(mark(429, false, true)).toBe("rejected");
+  });
+  it("a 4xx, a 501 and anything charged are rejected", () => {
+    for (const status of [400, 401, 402, 403, 404, 408, 409, 413, 422, 424, 501, 505]) expect(mark(status), String(status)).toBe("rejected");
+    for (const status of [429, 500, 503, 529]) expect(mark(status, true), `charged ${status}`).toBe("rejected");
+  });
+  it("openAiQuotaSpent reads fixed fields only, and only on a 429", () => {
+    const body = (error: unknown) => Buffer.from(JSON.stringify({ error }));
+    expect(openAiQuotaSpent(429, body({ code: "insufficient_quota", type: "insufficient_quota" }))).toBe(true);
+    expect(openAiQuotaSpent(429, body({ code: null, type: "billing_hard_limit_reached" }))).toBe(true);
+    expect(openAiQuotaSpent(429, body({ code: "rate_limit_exceeded", type: "tokens", message: "insufficient_quota" }))).toBe(false);
+    expect(openAiQuotaSpent(429, Buffer.from("not json"))).toBe(false);
+    expect(openAiQuotaSpent(429, undefined)).toBe(false);
+    expect(openAiQuotaSpent(429, body("insufficient_quota"))).toBe(false);
+    expect(openAiQuotaSpent(400, body({ code: "insufficient_quota" }))).toBe(false);
   });
 });

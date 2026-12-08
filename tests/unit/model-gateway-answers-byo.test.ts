@@ -18,7 +18,7 @@ import type { RunPrice } from "../../packages/model-gateway/src/model-gateway-to
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import type { ProductKeyRow } from "../../packages/model-gateway/src/product-seal.js";
 import type { ProviderRequest } from "../../packages/model-gateway/src/provider.js";
-import { answerRateQuote, RATE_QUOTE_AUDIENCE } from "../../packages/model-gateway/src/rate-quote.js";
+import { answerRateQuote, RATE_QUOTE_AUDIENCE, RATE_QUOTE_PURPOSE_HEADER } from "../../packages/model-gateway/src/rate-quote.js";
 import { BEDROCK_ANTHROPIC_VERSION } from "../../packages/model-gateway/src/rovara-ai-call.js";
 import { handleGateway } from "../../packages/model-gateway/src/server.js";
 import { answer, call, caps, claims, MemorySink, mint, now, requestBody, setup } from "./model-gateway-fixture.js";
@@ -26,25 +26,32 @@ import { answer, call, caps, claims, MemorySink, mint, now, requestBody, setup }
 const cid = claims.cid;
 const model = claims.mdl[0]!;
 const BEDROCK_ID = "eu.anthropic.claude-sonnet-4-5-20250929-v1:0";
+const NOVA_ID = "eu.amazon.nova-micro-v1:0";
+const HAIKU = "claude-haiku-5-5", SONNET = "claude-sonnet-5-5", OPUS = "claude-opus-5-5";
+const HAIKU_ID = "eu.anthropic.claude-haiku-5-5-v1:0", SONNET_ID = "eu.anthropic.claude-sonnet-5-5-v1:0", OPUS_ID = "eu.anthropic.claude-opus-5-5-v1:0";
+const swapped = (event: unknown): boolean => (event as { event?: string }).event === "answers_model_swapped";
 const ROLE = "arn:aws:iam::111111111111:role/RovaraBedrockInvoke";
 const ROW: ProductKeyRow = { iss: claims.iss, cid, owner: "_company", sourceId: "src_bedrock", versionId: "11111111-1111-4111-8111-111111111111" };
 const connection = (models: Record<string, string> = { [model]: BEDROCK_ID }): BedrockConnection => ({ scheme: "assume_role", roleArn: ROLE, region: "eu-west-1", models, allowGlobal: false });
 const ANSWERS_PATHS = ["/v1/answers/messages", "/v1/answers/v1/messages"] as const;
 const scope = { iss: claims.iss, cid, pid: claims.pid, tid: claims.tid };
 
-async function prices() {
-  const entry = (provider: string, id: string) => ({ provider, model: id, kind: "chat" as const, inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000, cacheReadMicrosPerMTok: 500_000, cacheWrite5mMicrosPerMTok: 1_000_000, cacheWrite1hMicrosPerMTok: 2_000_000 });
-  const source = new SnapshotPriceSource({ load: async () => ({ version: 7, sources: { litellm: { fetchedAt: now - 100, count: 2, entries: [entry("bedrock", BEDROCK_ID), entry("anthropic", model)] } } }), save: async () => false }, { now: () => now, overrides: [] });
+/** A price row of the fixture's snapshot (micro-dollars per million tokens). */
+type Row = { provider: string; id: string; input: number; output: number };
+async function prices(extra: readonly Row[] = []) {
+  const entry = (provider: string, id: string, input = 1_000_000, output = 2_000_000) => ({ provider, model: id, kind: "chat" as const, inputMicrosPerMTok: input, outputMicrosPerMTok: output, cacheReadMicrosPerMTok: Math.round(input / 2), cacheWrite5mMicrosPerMTok: input, cacheWrite1hMicrosPerMTok: input * 2 });
+  const entries = [entry("bedrock", BEDROCK_ID), entry("anthropic", model), ...extra.map((row) => entry(row.provider, row.id, row.input, row.output))];
+  const source = new SnapshotPriceSource({ load: async () => ({ version: 7, sources: { litellm: { fetchedAt: now - 100, count: entries.length, entries } } }), save: async () => false }, { now: () => now, overrides: [] });
   await source.reload();
   return source;
 }
 
 /** One company's world: its saved source, its Bedrock connection (or none), the fake Bedrock behind it, the answers route and the agent route on the same ports. */
-async function world(options: { connection?: BedrockConnection | undefined; saved?: AgentAiSource | undefined; switchedOn?: ReadonlySet<string>; rovara?: boolean; assume?: AssumeResult; bedrockStatus?: number; bedrockBody?: string } = {}) {
-  const snapshot = await prices();
+async function world(options: { limits?: (provider: string, model: string) => number; rows?: readonly Row[]; byCompany?: Record<string, BedrockConnection | undefined>; connection?: BedrockConnection | undefined; saved?: AgentAiSource | undefined; switchedOn?: ReadonlySet<string>; rovara?: boolean; assume?: AssumeResult; bedrockStatus?: number; bedrockBody?: string } = {}) {
+  const snapshot = await prices(options.rows);
   let selected: AgentAiSource | undefined = "saved" in options ? options.saved : "bedrock_byo";
   const sources: AgentAiSourceReader = { sourceFor: async () => selected };
-  const chosen = "connection" in options ? options.connection : connection();
+  let chosen = "connection" in options ? options.connection : connection();
   const connectionReads: string[] = [];
   const asked: Array<{ row: ProductKeyRow; roleArn: string }> = [];
   const forgotten: ProductKeyRow[] = [];
@@ -55,7 +62,7 @@ async function world(options: { connection?: BedrockConnection | undefined; save
     forget(row) { forgotten.push(row); },
   };
   const byo: ByoBedrock = {
-    async connection(iss, who) { connectionReads.push(who); return chosen === undefined ? undefined : { row: { ...ROW, iss, cid: who }, connection: chosen }; },
+    async connection(iss, who) { connectionReads.push(who); const own = options.byCompany !== undefined && who in options.byCompany ? options.byCompany[who] : chosen; return own === undefined ? undefined : { row: { ...ROW, iss, cid: who }, connection: own }; },
     sessions,
     transport: (region: string, credentials: CredentialSource) => async (request) => {
       sent.push({ region, request, credentials: await credentials() });
@@ -83,22 +90,22 @@ async function world(options: { connection?: BedrockConnection | undefined; save
   agentMeter.settleV2 = async (input) => { await settleAgent(input); agentReceipts.push(input.receipt); };
   const companyCaps = new FixedCapsSource({ ...caps, companyMonth: 1_000_000_000 });
   const anthropicSent: ProviderRequest[] = [];
-  const common = { keys, meter, companyCaps, modelLimits: { maxOutputTokens: () => 128_000 }, transport: async (request: ProviderRequest) => { anthropicSent.push(request); return { status: 200, body: answer() }; },
-    ...(options.rovara === true ? { rovaraDefault: { ai, sources, disabled: new Set<string>(), switchedOn } } : {}), byoSource: { byo, sources, switchedOn } };
+  const common = { keys, meter, companyCaps, modelLimits: { maxOutputTokens: options.limits ?? (() => 128_000) }, transport: async (request: ProviderRequest) => { anthropicSent.push(request); return { status: 200, body: answer() }; },
+    ...(options.rovara === true ? { rovaraDefault: { ai, sources, disabled: new Set<string>(), switchedOn } } : {}), byoSource: { byo, sources, switchedOn, prices: snapshot } };
   const { deps, logs } = setup({ prices: snapshot, meter: agentMeter, chargeReceipts: { source: (_c, _m, resolved) => resolved },
     answers: createAnswersRoutes({ ...common, limits: { limitFor: async () => undefined } }),
     learning: createLearningRoutes({ ...common, lessons: { isOn: async () => true } }),
     agentKeys: keys, agentAi: { sources, byo, switchedOn }, keys: { keyFor: async () => "rovara-install-key" } });
-  const quote = async () => (await answerRateQuote({ prices: snapshot, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }), now: () => now, sources, keys, byo, ...(options.rovara === true ? { rovara: ai } : {}),
+  const quote = async (purpose: string | null = "answers") => (await answerRateQuote({ prices: snapshot, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }), now: () => now, sources, keys, byo, ...(options.rovara === true ? { rovara: ai } : {}),
     disabled: new Set<string>(), region: "us-west-2", switchedOn, offeredProviders: new Set(["bedrock", "anthropic"]) },
-  { method: "GET", url: `/v1/service/companies/${cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } })).body as { state: string; runPrice?: RunPrice };
+  { method: "GET", url: `/v1/service/companies/${cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture", ...(purpose === null ? {} : { [RATE_QUOTE_PURPOSE_HEADER]: purpose }) } })).body as { state: string; runPrice?: RunPrice };
   const grant = (await quote()).runPrice;
   const send = async (changes: Record<string, unknown> = {}, path: string = ANSWERS_PATHS[0], withPrice = true) => {
     const sink = new MemorySink();
     await handleGateway(deps, { method: "POST", url: path, headers: { "content-type": "application/json", "x-api-key": mint({ stp: ANSWERS_STEP, pay: { kind: "project", project: claims.pid }, ...(withPrice && grant !== undefined ? { runPrice: grant } : {}), ...changes }) }, body: (async function* () { yield Buffer.from(JSON.stringify(requestBody)); })() }, sink);
     return sink;
   };
-  return { deps, logs, meter, agentMeter, receipts, agentReceipts, grant, quote, send, sent, asked, forgotten, refused, connectionReads, ownKeyReads, anthropicSent, rovaraSent, choose: (value: AgentAiSource | undefined) => { selected = value; } };
+  return { rewire: (value: BedrockConnection | undefined) => { chosen = value; }, deps, logs, meter, agentMeter, receipts, agentReceipts, grant, quote, send, sent, asked, forgotten, refused, connectionReads, ownKeyReads, anthropicSent, rovaraSent, choose: (value: AgentAiSource | undefined) => { selected = value; } };
 }
 const error = (sink: MemorySink) => (JSON.parse(sink.text()) as { error: { type: string; message: string } }).error;
 const expectPaused = (sink: MemorySink, reason: keyof typeof ANSWERS_PAUSE_MESSAGES) => {
@@ -173,12 +180,13 @@ for (const path of ANSWERS_PATHS) {
 }
 
 describe("answers on its own Bedrock: the model", () => {
-  it("a model the connection did not pick pauses as byo_model before any hold, role session or send", async () => {
-    const g = await world({ connection: connection({ "claude-haiku-4-5": BEDROCK_ID }) });
+  it("a connection with no Claude model to answer with pauses as byo_model before any hold, role session or send", async () => {
+    const g = await world({ connection: connection({ "nova-micro": NOVA_ID }), rows: [{ provider: "bedrock", id: NOVA_ID, input: 1, output: 1 }] });
     const sink = await g.send({}, ANSWERS_PATHS[0], false);
     expect(sink.status).toBe(403);
     expectPaused(sink, "byo_model");
     expect(g.asked).toEqual([]);
+    expect(g.logs.filter(swapped)).toEqual([]);
     await nothingSent(g);
   });
   it("a picked model that cannot be sent (an id that is no Claude or Converse model) pauses as byo_model too", async () => {
@@ -193,6 +201,172 @@ describe("answers on its own Bedrock: the model", () => {
     expect(g.forgotten).toEqual([]); expect(g.refused).toEqual([]);
     expect(g.receipts).toMatchObject([{ billableMicros: { value: 0 } }]);
     expect((await g.meter.read(scope)).every((r) => r.committed === 0)).toBe(true);
+  });
+});
+
+// The install's answers model (`claims.mdl`, claude-sonnet-4-5 here) is one install-wide value: a company whose Bedrock connection lacks it is answered by the cheapest Claude model the connection allows.
+describe("answers on its own Bedrock: the substitute model", () => {
+  /** Haiku cheapest, then Sonnet, then Opus; a non-Claude model cheaper than all; the install's own answers model priced very low (it must not be the price the call is held at). */
+  const rows: Row[] = [
+    { provider: "bedrock", id: HAIKU_ID, input: 1_000_000, output: 5_000_000 }, { provider: "bedrock", id: SONNET_ID, input: 3_000_000, output: 15_000_000 }, { provider: "bedrock", id: OPUS_ID, input: 5_000_000, output: 25_000_000 },
+    { provider: "bedrock", id: NOVA_ID, input: 1_000, output: 1_000 },
+    { provider: "anthropic", id: HAIKU, input: 1_000_000, output: 5_000_000 }, { provider: "anthropic", id: SONNET, input: 3_000_000, output: 15_000_000 }, { provider: "anthropic", id: OPUS, input: 5_000_000, output: 25_000_000 },
+  ];
+  const models = { [OPUS]: OPUS_ID, "nova-micro": NOVA_ID, [SONNET]: SONNET_ID, [HAIKU]: HAIKU_ID };
+  const modelOf = (g: World, at = 0) => decodeURIComponent(/^\/model\/(.+)\/invoke/u.exec(g.sent[at]!.request.path ?? "")![1]!);
+
+  for (const path of ANSWERS_PATHS) {
+    it(`${path}: the cheapest Claude model of the connection answers, and non-Claude models are ignored (the Slack chat's token, no signed price)`, async () => {
+      const g = await world({ connection: connection(models), rows });
+      const sink = await g.send({}, path, false);
+      expect(sink.status).toBe(200);
+      expect(g.sent).toHaveLength(1);
+      expect(modelOf(g)).toBe(HAIKU_ID);
+      expect(g.sent[0]!.region).toBe("eu-west-1");
+      expect(g.asked).toEqual([{ row: ROW, roleArn: ROLE }]);
+      // One fixed-word line: the two model names, the company's opaque id; no request or company text.
+      expect(g.logs.filter(swapped)).toEqual([{ event: "answers_model_swapped", company: cid, from: model, to: HAIKU }]);
+      expect(g.ownKeyReads).toEqual([]); expect(g.anthropicSent).toEqual([]); expect(g.rovaraSent).toEqual([]);
+    });
+
+    it(`${path}: the hosted web path works too: the rate quote names the same substitute, and its signed price is accepted`, async () => {
+      const g = await world({ connection: connection(models), rows });
+      expect(g.grant).toMatchObject({ provider: "bedrock", model, catalogModel: HAIKU_ID, sourceId: ROW.sourceId, connectionRevision: ROW.versionId });
+      const sink = await g.send({}, path);
+      expect(sink.status).toBe(200);
+      expect(modelOf(g)).toBe(HAIKU_ID);
+      expect(g.receipts).toMatchObject([{ billing: "external_provider", source: { kind: "company_key", provider: "bedrock" } }]);
+    });
+  }
+
+  it("the quote names the substitute only for the answers purpose header: without it the agent and learning readers still get no price for a model the connection lacks", async () => {
+    const g = await world({ connection: connection(models), rows });
+    expect(await g.quote(null)).toMatchObject({ state: "unavailable" });
+    expect((await g.quote(null)).runPrice).toBeUndefined();
+    expect((await g.quote("learning")).runPrice).toBeUndefined();
+  });
+
+  it("an answers-purpose quote put into an agent token never sends the substitute on the agent route (model_mismatch or byo_model, nothing held or sent)", async () => {
+    for (const picked of [models, { [model]: "not-a-bedrock-model-id", ...models }]) {
+      const g = await world({ connection: connection(picked), rows });
+      expect(g.grant).toMatchObject({ model, catalogModel: HAIKU_ID });
+      expect((await call(g.deps, requestBody, mint({ runPrice: g.grant }))).status).not.toBe(200);
+      expect(g.sent).toEqual([]); expect(g.agentReceipts).toEqual([]);
+      expect(g.logs.filter(swapped)).toEqual([]);
+      expect((await g.agentMeter.read(scope)).every((r) => r.committed === 0)).toBe(true);
+    }
+  });
+
+  for (const maxTokens of [undefined, 64_000]) {
+    it(`max_tokens bounded for the install's model (${String(maxTokens ?? "unset")}) is held to the substitute's own output limit before the hold`, async () => {
+      const g = await world({ connection: connection(models), rows, limits: (_provider, name) => (name === HAIKU ? 4_096 : 128_000) });
+      const body: Record<string, unknown> = { ...requestBody, max_tokens: maxTokens };
+      const sink = new MemorySink();
+      await handleGateway(g.deps, { method: "POST", url: ANSWERS_PATHS[0], headers: { "content-type": "application/json", "x-api-key": mint({ stp: ANSWERS_STEP, pay: { kind: "project", project: claims.pid } }) }, body: (async function* () { yield Buffer.from(JSON.stringify(body)); })() }, sink);
+      expect(sink.status).toBe(200);
+      expect(modelOf(g)).toBe(HAIKU_ID);
+      expect((JSON.parse(Buffer.from(g.sent[0]!.request.body).toString("utf8")) as { max_tokens: number }).max_tokens).toBe(4_096);
+      expect(g.logs.filter((e) => (e as { event?: string }).event === "settled")).toMatchObject([{ appliedMaxOutputTokens: 4_096 }]);
+    });
+  }
+  it("a model in the connection keeps its own max_tokens bound (no substitute, no clamp)", async () => {
+    const g = await world({ connection: connection({ [model]: BEDROCK_ID, ...models }), rows, limits: (_provider, name) => (name === HAIKU ? 4_096 : 128_000) });
+    const sink = new MemorySink();
+    await handleGateway(g.deps, { method: "POST", url: ANSWERS_PATHS[0], headers: { "content-type": "application/json", "x-api-key": mint({ stp: ANSWERS_STEP, pay: { kind: "project", project: claims.pid } }) }, body: (async function* () { yield Buffer.from(JSON.stringify({ ...requestBody, max_tokens: 64_000 })); })() }, sink);
+    expect(sink.status).toBe(200);
+    expect((JSON.parse(Buffer.from(g.sent[0]!.request.body).toString("utf8")) as { max_tokens: number }).max_tokens).toBe(64_000);
+  });
+
+  it("the choice does not depend on the order the connection lists its models, and a tie goes to the lowest name", async () => {
+    const same = [{ provider: "bedrock", id: HAIKU_ID, input: 2_000_000, output: 2_000_000 }, { provider: "bedrock", id: SONNET_ID, input: 2_000_000, output: 2_000_000 }, { provider: "bedrock", id: OPUS_ID, input: 2_000_000, output: 2_000_000 }];
+    for (const order of [[OPUS, SONNET, HAIKU], [HAIKU, OPUS, SONNET], [SONNET, HAIKU, OPUS]]) {
+      const listed = Object.fromEntries(order.map((name) => [name, name === HAIKU ? HAIKU_ID : name === SONNET ? SONNET_ID : OPUS_ID]));
+      const g = await world({ connection: connection(listed), rows: same });
+      expect((await g.send({}, ANSWERS_PATHS[0], false)).status).toBe(200);
+      expect(modelOf(g)).toBe(HAIKU_ID);
+    }
+  });
+
+  it("cheapest means input plus output per million, so a model with the cheaper input but the dearer output can lose", async () => {
+    const g = await world({ connection: connection({ [SONNET]: SONNET_ID, [HAIKU]: HAIKU_ID }), rows: [{ provider: "bedrock", id: HAIKU_ID, input: 1_000_000, output: 40_000_000 }, { provider: "bedrock", id: SONNET_ID, input: 3_000_000, output: 15_000_000 }] });
+    expect((await g.send({}, ANSWERS_PATHS[0], false)).status).toBe(200);
+    expect(modelOf(g)).toBe(SONNET_ID);
+  });
+
+  it("with only non-Claude models, or a Claude model whose id cannot be sent, the reason stays byo_model and nothing is held or sent", async () => {
+    for (const picked of [{ "nova-micro": NOVA_ID }, { [HAIKU]: "not-a-bedrock-model-id" }]) {
+      const g = await world({ connection: connection(picked), rows });
+      expectPaused(await g.send({}, ANSWERS_PATHS[0], false), "byo_model");
+      expect(g.asked).toEqual([]);
+      expect(g.logs.filter(swapped)).toEqual([]);
+      await nothingSent(g);
+    }
+  });
+
+  it("money and receipt are the substitute's: the same as a call that names that model, dearer than the install's own cheap row, and never above the hold", async () => {
+    const swappedWorld = await world({ connection: connection(models), rows });
+    expect((await swappedWorld.send({}, ANSWERS_PATHS[0], false)).status).toBe(200);
+    // The same company and connection, the token naming the substitute itself: nothing is swapped.
+    const direct = await world({ connection: connection(models), rows });
+    const named = new MemorySink();
+    await handleGateway(direct.deps, { method: "POST", url: ANSWERS_PATHS[0], headers: { "content-type": "application/json", "x-api-key": mint({ stp: ANSWERS_STEP, pay: { kind: "project", project: claims.pid }, mdl: [HAIKU] }) }, body: (async function* () { yield Buffer.from(JSON.stringify({ ...requestBody, model: HAIKU })); })() }, named);
+    expect(named.status).toBe(200);
+    expect(direct.logs.filter(swapped)).toEqual([]);
+    const pick = (r: ChargeReceiptV1) => ({ billing: r.billing, status: r.status, source: r.source, amountMicros: r.amountMicros, billableMicros: r.billableMicros, usageComplete: r.usageComplete });
+    expect(pick(swappedWorld.receipts[0]!)).toEqual(pick(direct.receipts[0]!));
+    const committed = async (g: World) => (await g.meter.read(scope)).find((r) => r.item === "company")!.committed;
+    expect(await committed(swappedWorld)).toBe(await committed(direct));
+    // Haiku 5.5's rows (1 and 5 dollars per million), not the install's answers model's own row (1 and 2): the settled amount is above what that row would give (17.5 micros for this usage).
+    expect(await committed(swappedWorld)).toBeGreaterThan(20);
+    // No hold smaller than what was spent: the over-reservation line never appears.
+    expect(swappedWorld.logs.filter((e) => (e as { event?: string }).event === "customer_source_over_reservation")).toEqual([]);
+    expect(swappedWorld.meter.billedCalls(claims.iss, cid)).toEqual([]);
+    // A dearer substitute costs more: the same call on Sonnet 5.5 alone settles higher than on Haiku 5.5.
+    const dearer = await world({ connection: connection({ [SONNET]: SONNET_ID }), rows });
+    expect((await dearer.send({}, ANSWERS_PATHS[0], false)).status).toBe(200);
+    expect(await committed(dearer)).toBeGreaterThan(await committed(swappedWorld));
+  });
+
+  it("a model that is in the connection is used as it is: no substitution, no line", async () => {
+    const g = await world({ connection: connection({ [model]: BEDROCK_ID, ...models }), rows });
+    expect((await g.send({}, ANSWERS_PATHS[0], false)).status).toBe(200);
+    expect(modelOf(g)).toBe(BEDROCK_ID);
+    expect(g.logs.filter(swapped)).toEqual([]);
+  });
+
+  it("a signed price quoted for one substitute is refused, free, when the connection then changes so another model is the cheapest (the hold would not cover it)", async () => {
+    const g = await world({ connection: connection({ [HAIKU]: HAIKU_ID, [SONNET]: SONNET_ID }), rows });
+    expect(g.grant).toMatchObject({ catalogModel: HAIKU_ID });
+    g.rewire(connection({ [SONNET]: SONNET_ID, [OPUS]: OPUS_ID }));
+    const sink = await g.send({}, ANSWERS_PATHS[0], true);
+    expect(sink.status).toBe(409);
+    expect(error(sink).type).toBe("run_price_authorization_required");
+    await nothingSent(g);
+  });
+
+  it("another company's connection is never read or used: each company is answered from its own, and a company with no Claude model still pauses", async () => {
+    const cidB = `org_${"b".repeat(20)}`;
+    const g = await world({ connection: connection(models), rows, byCompany: { [cidB]: connection({ [OPUS]: OPUS_ID, "nova-micro": NOVA_ID }) } });
+    expect((await g.send({}, ANSWERS_PATHS[0], false)).status).toBe(200);
+    expect(modelOf(g)).toBe(HAIKU_ID);
+    expect(g.connectionReads.filter((who) => who !== cid)).toEqual([]);
+    const other = await g.send({ cid: cidB }, ANSWERS_PATHS[0], false);
+    expect(other.status).toBe(200);
+    expect(modelOf(g, 1)).toBe(OPUS_ID);
+    expect(g.logs.filter(swapped)).toEqual([{ event: "answers_model_swapped", company: cid, from: model, to: HAIKU }, { event: "answers_model_swapped", company: cidB, from: model, to: OPUS }]);
+    const none = await world({ connection: connection(models), rows, byCompany: { [cidB]: connection({ "nova-micro": NOVA_ID }) } });
+    expectPaused(await none.send({ cid: cidB }, ANSWERS_PATHS[0], false), "byo_model");
+    expect(none.sent).toEqual([]);
+  });
+
+  it("the learning purpose is unchanged: it never reaches the company's Bedrock, with or without the substitute", async () => {
+    const g = await world({ connection: connection(models), rows, rovara: true });
+    const sink = new MemorySink();
+    await handleGateway(g.deps, { method: "POST", url: "/v1/learning/messages", headers: { "content-type": "application/json", "x-api-key": mint({ stp: "rovara-lessons-learning-call" }) }, body: (async function* () { yield Buffer.from(JSON.stringify(requestBody)); })() }, sink);
+    expect(sink.status).toBe(403);
+    expect(sink.headers[LEARNING_PAUSE_HEADER]).toBe("no_provider");
+    expect(g.sent).toEqual([]);
+    expect(g.logs.filter(swapped)).toEqual([]);
   });
 });
 

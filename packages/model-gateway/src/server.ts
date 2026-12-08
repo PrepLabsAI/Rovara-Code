@@ -73,7 +73,7 @@ const REFUSAL_CODE = /^[a-z0-9_]{1,64}$/u;
 /** A refusal code as it is logged: a fixed lower-case word, or "other" for anything else (a code never carries provider text). */
 export const logCode = (code: string): string => REFUSAL_CODE.test(code) ? code : "other";
 const PAYER = /^[a-z0-9_]{1,32}$/u;
-export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
+export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
   catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed" | "retiredAt" | "loaded">>;
@@ -175,6 +175,37 @@ export const RELEASED_FAULT_HEADER = "x-rovara-call-released";
 function releasedMark(status: number, sent: boolean, released: boolean): Readonly<Record<string, string>> {
   return status >= 500 && (!sent || released) ? { [RELEASED_FAULT_HEADER]: "1" } : {};
 }
+/**
+ * PROVIDER-RETRY-1208: how the gateway tells the runtime what kind of error the PROVIDER answered, in fixed words (never the provider's text). `transient`: a busy or failing head the same request may get past on another try (a
+ * 500, 502, 503, 504 or 529; a 429 throttle on every source, unless the provider said the quota or billing is used up: `quotaSpent`, owner 2026-12-08) AND nothing was charged. `rejected`: any other error head (a 400 the provider refused,
+ * a refused key, a missing model, a spent quota), or one that was charged: the same request is refused again, so the runtime never sends it again even though the gateway passes it on as a 502. The runtime reads the same name (model-runtime PROVIDER_ERROR_HEADER).
+ */
+export const PROVIDER_ERROR_HEADER = "x-rovara-provider-error";
+const TRANSIENT_PROVIDER_STATUSES: ReadonlySet<number> = new Set([500, 502, 503, 504, 529]);
+export function providerErrorMark(status: number, charged: boolean, quotaSpent = false): Readonly<Record<string, string>> {
+  const transient = !charged && (TRANSIENT_PROVIDER_STATUSES.has(status) || (status === 429 && !quotaSpent));
+  return { [PROVIDER_ERROR_HEADER]: transient ? "transient" : "rejected" };
+}
+/** The fixed `error.code` / `error.type` fields of an OpenAI-shaped error body, and nothing else of it (never its message). */
+function openAiErrorFields(body: Uint8Array | undefined): { code?: unknown; type?: unknown } {
+  if (body === undefined) return {};
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(body).toString("utf8"));
+    const error = typeof parsed === "object" && parsed !== null ? (parsed as { error?: unknown }).error : undefined;
+    return typeof error === "object" && error !== null ? error : {};
+  } catch { return {}; }
+}
+/**
+ * PROVIDER-RETRY-1208 (owner 2026-12-08): whether an OpenAI-shaped 429 (OpenAI, or a company's own endpoint) says the account's quota or billing is used up, read from its FIXED fields only: `error.code` `insufficient_quota`, or
+ * `error.type` `insufficient_quota` or `billing_*`. Such a 429 is refused again on every try (`rejected`); any other 429, and one whose body cannot be read, is a throttle (`transient`). No provider text is kept or passed on.
+ */
+export function openAiQuotaSpent(status: number, body: Uint8Array | undefined): boolean {
+  if (status !== 429) return false;
+  const { code, type } = openAiErrorFields(body);
+  return code === "insufficient_quota" || type === "insufficient_quota" || (typeof type === "string" && type.startsWith("billing_"));
+}
+/** Whether a route reads a failed answer's first bytes for this status (`failureBody`). */
+const readsFailureBody = (route: Pick<GatewayRoute, "failureBody">, status: number): boolean => typeof route.failureBody === "function" ? route.failureBody(status) : route.failureBody === true;
 /** A fixed refusal a route answers before any money moves. */
 export interface RouteRefusal { ok: false; status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; /** W-STOP: the limit this refusal names (`task|person|project|upkeep|company|reviewer|stage`), sent as `error.limit` beside the unchanged words. A refusal that is not a spending limit has none. */ limit?: string; /** Logged with the refusal only; never sent. */ reason?: RefusedLogReason }
 /** Everything that differs between the agent route and the product route. The money core (hold, settle, deadline, scan) is shared. */
@@ -190,14 +221,16 @@ export interface GatewayRoute {
   scope(claims: TaskClaims): MeterScope;
   /** Before the hold. A refusal here moves no money. */
   admit?(claims: TaskClaims, signal: AbortSignal): Promise<RouteRefusal | undefined>;
+  /** After a successful admit: one fixed-word log line about how the call was admitted (answers: the model swapped on the company's own Bedrock). Model ids only, never company text. */
+  admittedLog?(claims: TaskClaims): GatewayLogEvent | undefined;
   caps(scope: MeterScope, claims: TaskClaims, signal: AbortSignal): Promise<Caps | RouteRefusal>;
   key(claims: TaskClaims, signal: AbortSignal): Promise<string>;
   transport: ProviderTransport;
   usage(): UsageReader;
   /** A provider answer that is not 2xx. `charged: false` only for an explicit rejection before any generation. `body`: its first bytes, when `failureBody`. */
-  providerFailure(status: number, body?: Uint8Array): { charged: boolean; refusal: RouteRefusal; reason?: RefusedLogReason };
-  /** Read (at most FAILURE_BODY_BYTES of) a failed provider answer for providerFailure's classification. Never echoed. */
-  readonly failureBody?: boolean;
+  providerFailure(status: number, body?: Uint8Array): { charged: boolean; refusal: RouteRefusal; reason?: RefusedLogReason; /** The provider said its quota or billing is used up (a 429 that is never `transient`: providerErrorMark). */ quotaSpent?: boolean };
+  /** Read (at most FAILURE_BODY_BYTES of) a failed provider answer for providerFailure's classification, always or for the statuses the function names. Never echoed. */
+  readonly failureBody?: boolean | ((status: number) => boolean);
   /** Plain strings an answer must never carry (AI-STORES V3-4: the project's own address: host and base URL). A hit cuts the answer like a key echo. Read after admission. */
   answerEcho?(): readonly string[];
   /**
@@ -584,7 +617,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     get provider() { return endpoint !== undefined ? endpoint.model?.catalog.provider ?? "endpoint" : chat !== undefined ? chat.provider : rovara === undefined && byo === undefined ? base.provider : "bedrock"; },
     get transport() { return endpoint !== undefined ? endpoint.transport : chat !== undefined ? chat.ai.transport : byo !== undefined ? byo.transport : rovara === undefined ? base.transport : rovara.ai.transport; },
     // Bedrock's refusal: its first bytes, only to tell "model not enabled yet" apart (never echoed or logged).
-    get failureBody() { return rovara !== undefined || byo !== undefined; },
+    // An OpenAI key's or an endpoint's 429: its first bytes too, only to tell a spent quota from a throttle (openAiQuotaSpent); nothing else of a chat or endpoint answer is read (PROVIDER-RETRY-1208).
+    get failureBody() { return rovara !== undefined || byo !== undefined ? true : (status: number) => status === 429 && (chat !== undefined || endpoint !== undefined); },
     // Bedrock on Rovara's own account: a call that fails after it was sent settles at what was used (failed-call.ts).
     get settlesFailedCalls() { return rovara !== undefined ? true as const : undefined; },
     async admit(claims, signal) {
@@ -715,7 +749,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
           if (claimsOf !== undefined) { const who = claimsOf; void (async () => { try { await keys.refused?.(who.iss, who.cid, "endpoint"); } catch { /* a warning never changes a call */ } })(); }
           return { charged: false, refusal: AGENT_KEY_REFUSED };
         }
-        return { charged: false, refusal: PROVIDER_ERROR };
+        return { charged: false, refusal: PROVIDER_ERROR, quotaSpent: openAiQuotaSpent(status, body) };
       }
       if (chat !== undefined) {
         // An error answer carries no output (OpenAI and OpenRouter bill only what they generate): never charged. A refused key is the
@@ -730,7 +764,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
           notifyModelDenied(deps.agentAi?.modelDenied, status, claimsOf, chat.provider, chatModel, chatDeniedWhy(chat.provider, body));
           return { charged: false, refusal: AGENT_KEY_REFUSED };
         }
-        return chatProviderFailure(deps.catalog, status, chat.provider, chatModel, clockOf(deps));
+        return { ...chatProviderFailure(deps.catalog, status, chat.provider, chatModel, clockOf(deps)), quotaSpent: openAiQuotaSpent(status, body) };
       }
       if (byo !== undefined) {
         // A Bedrock error answer carries no output: nothing used, never charged (AWS bills the customer only for what it generated).
@@ -1097,6 +1131,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     }
     if (route === undefined) { await respond(404, "not_found", "not found"); return; }
     if (route.admit !== undefined) { const refused = await wait(route.admit(claims, controller.signal)); if (refused !== undefined) { refusedReason = refused.reason; await respond(refused.status, refused.code, refused.message, refused.headers); return; } }
+    const admittedLog = route.admittedLog?.(claims); if (admittedLog !== undefined) log(admittedLog);
     // Every resolved Rovara purpose, including exempt companies, before holds, reviewer
     // debits or sends. A pause never falls back or retries.
     if (route.chargeSource?.source.kind === "rovara_ai") {
@@ -1327,7 +1362,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     catch (error) { if (error instanceof NotSentError) { cost = 0; estimated = false; notSentState = true; } else if (!controller.signal.aborted) { providerFault = true; answerBroke = error instanceof AnswerBrokeError; } throw error; }
     if (provider.status < 200 || provider.status >= 300) {
       let failureBytes: Uint8Array | undefined;
-      if (route.failureBody === true) {
+      if (readsFailureBody(route, provider.status)) {
         // Its first bytes only, for the class (quota, rate limit, overloaded); never echoed, never logged.
         const read: Uint8Array[] = []; let got = 0; const it = provider.body[Symbol.asyncIterator]();
         try { while (got < FAILURE_BODY_BYTES) { const next = await wait(it.next()); if (next.done) break; read.push(next.value); got += next.value.byteLength; } } catch { /* Classified from the status alone. */ }
@@ -1338,7 +1373,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       if (Number.isInteger(provider.status) && provider.status >= 100 && provider.status <= 599) refusedUpstream = provider.status;
       if (!failure.charged) { cost = 0; estimated = false; notSentState = true; }
       if (route.product && (provider.status === 401 || provider.status === 403)) log({ event: "product_key_refused" });
-      await respond(failure.refusal.status, failure.refusal.code, failure.refusal.message, failure.refusal.headers); return; }
+      await respond(failure.refusal.status, failure.refusal.code, failure.refusal.message, { ...failure.refusal.headers, ...providerErrorMark(provider.status, failure.charged, failure.quotaSpent === true) }); return; }
     const scanner = AnswerScanner.forAnswer(key, token, route, guarded.streaming);
     usage = route.usage();
     const output: Uint8Array[] = []; let total = 0;
