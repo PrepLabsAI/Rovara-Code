@@ -13,3 +13,8 @@ it("any other line stays a bare notice (it may carry text a customer wrote)", ()
   expect(sweepLogEntryOf({ event: 42 })).toBeUndefined();
   expect(sweepLogEntryOf({})).toBeUndefined();
 });
+
+it("a failed pass's line keeps its fixed class, count and timing, and drops anything else", () => {
+  expect(sweepLogEntryOf({ component: "merge_tracking", event: "sweep.pass_failed", taskId: "t1", reason: "budget_exhausted", scope: "task", attempts: 81, readState: "feedback_incomplete", ms: 3412, sliceMs: 3400, message: "x", nested: { a: 1 } }))
+    .toEqual({ component: "merge_tracking", event: "sweep.pass_failed", taskId: "t1", reason: "budget_exhausted", scope: "task", attempts: 81, readState: "feedback_incomplete", ms: 3412, sliceMs: 3400 });
+});

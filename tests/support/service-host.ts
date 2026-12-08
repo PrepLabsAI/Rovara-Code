@@ -89,6 +89,8 @@ export async function host(options: { repositories?: readonly string[] } = {}) {
   const milestones = createMilestoneService({ store: h.store, now });
   const tracking = createMergeTrackingService({
     flow: h.deps, registry, companyId: ORG, milestones, people, settings: fixedCodeSettings({ allowSelfApproval: true, mergeMethod: "squash", codeReviewers: [], revision: 1 }), now,
+    // These worlds run sweeps of a few hundred fake milliseconds over many rows: the minimum time a row is given (`ROW_MIN_MS`, which keeps a real 20 s pass to two rows) is off here, and tested in core-job-sweep-attempts.test.ts.
+    rowMinMs: 0,
   });
   const notices = createNoticeService({ store: h.store, registry, now: () => new Date(clock.ms), footer: FOOTER, link: (session) => `https://host.example.test/sessions/${session.sessionId}` });
   const state = { facts: { companyId: ORG, taskId: TASK_ID, project: "web", ownerDeveloperId: OWNER_ID, runStatus: "RUNNING", workflow: { stage: "IMPLEMENT", state: "RUNNING" }, step: "Coding", updatedAt: at } as SessionTaskFacts };
