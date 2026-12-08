@@ -12,6 +12,7 @@ import { BEDROCK_CLAUDE_ID, bedrockConversePath, bedrockInvokePath } from "./bed
 import { BEDROCK_GLOBAL_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 import type { GuardFailure } from "./guard.js";
 import { dropRefusedSampling, withoutRefusedSampling } from "./sampling-params.js";
+import { dropRefusedThinking, withoutRefusedThinking } from "./thinking-params.js";
 import type { RefusedLogReason, RouteCall, RouteRefusal } from "./server.js";
 
 /** Pin the serving configuration; exemption is an operator billing decision, never source eligibility. */
@@ -46,12 +47,12 @@ export const BEDROCK_ANTHROPIC_VERSION = "bedrock-2023-05-31";
 
 /**
  * The checked Anthropic body as Bedrock's InvokeModel takes it for a Claude id: no model or stream field (the path says both),
- * Bedrock's version, the allowed beta flags as a body field, and no metadata (Bedrock's Anthropic body has none). A model that refuses sampling controls (`id`: sampling-params.ts) is sent none: the body may
- * have been built for another model (an answers call on a company's own Bedrock answered by a substitute), and Bedrock answers `temperature is deprecated for this model` with a 400. The tools are made safe for Bedrock's limit on
+ * Bedrock's version, the allowed beta flags as a body field, and no metadata (Bedrock's Anthropic body has none). A model that refuses sampling controls (`id`: sampling-params.ts) is sent none, and a `thinking` setting it refuses is rewritten (thinking-params.ts): the body may
+ * have been built for another model (an answers call on a company's own Bedrock answered by a substitute), and Bedrock answers `temperature is deprecated for this model` or a thinking-type error with a 400. The tools are made safe for Bedrock's limit on
  * union-typed parameters (bedrock-tool-schema.ts): this is the one place both Rovara's own Bedrock and a company's own pass (the company's own Anthropic key has anthropicKeyCall).
  */
 export function invokeCall(checked: RouteCall, id: string): RouteCall {
-  const rest = Object.fromEntries(Object.entries(withoutRefusedSampling(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>, id)).filter(([name]) => !["model", "stream", "metadata"].includes(name)));
+  const rest = Object.fromEntries(Object.entries(withoutRefusedThinking(withoutRefusedSampling(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>, id), id)).filter(([name]) => !["model", "stream", "metadata"].includes(name)));
   const beta = checked.headers["anthropic-beta"];
   const body = { anthropic_version: BEDROCK_ANTHROPIC_VERSION, ...rest, ...(rest.tools === undefined ? {} : { tools: bedrockSafeTools(rest.tools).tools }), ...(beta === undefined ? {} : { anthropic_beta: beta.split(",").map((flag) => flag.trim()) }) };
   return { ...checked, model: id, bytes: Buffer.from(JSON.stringify(body)), headers: { "content-type": "application/json" }, path: bedrockInvokePath(id, checked.streaming) };
@@ -64,8 +65,8 @@ export function invokeCall(checked: RouteCall, id: string): RouteCall {
  * not after it fails. A request whose strict tools are within the limits (or with no tools) goes through byte for byte: not reshaped, and a prompt cache is not disturbed.
  */
 export function anthropicKeyCall(call: RouteCall): RouteCall {
-  // A model that refuses sampling controls is sent none (sampling-params.ts); every other model's body is the checked bytes as they were.
-  const checked = dropRefusedSampling(call, call.model);
+  // A model that refuses sampling controls is sent none (sampling-params.ts) and one that refuses the `thinking` setting is sent the one it takes (thinking-params.ts); every other model's body is the checked bytes as they were.
+  const checked = dropRefusedThinking(dropRefusedSampling(call, call.model), call.model);
   let body: Record<string, unknown>;
   try { body = JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>; } catch { return checked; }
   // Only a request past the limits is reshaped: the Messages API takes nullable types and Pi's strict form as they are, so anything within them goes out as it came.
