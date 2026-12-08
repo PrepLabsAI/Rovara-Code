@@ -19,7 +19,6 @@
 //                 unreadable: no call, or a failed call, and the tier review is not recorded, so the change cannot merge. Nothing the gateway or the model sent is echoed.
 import { randomUUID } from "node:crypto";
 import { agentModelIdentity, agentModelName, isRovaraAiPaused, type ModelSelection, type OrgId, type RunPrice } from "@agentx/contracts";
-import type { TokenSigner } from "../developer/tokens.js";
 import { TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, tierReviewTask, type TierMeterAnswer, type TierReviewCall, type TierReviewMeter } from "../core/build-step/tier-review-calls.js";
 import { taskPayerOf } from "../core/model-gateway/describer.js";
 import { mintTaskToken, type TaskTokenDescriber } from "../core/model-gateway/token.js";
@@ -32,6 +31,7 @@ import { gatewayCallUsd } from "./gateway-call-price.js";
 import { readGatewayModelAccess } from "./gateway-model-access.js";
 import { boundedText } from "./offered-models-http.js";
 import { runPriceReader } from "./run-price-http.js";
+import type { TaskKeyTokens } from "./offered-models-http.js";
 import type { UsageBooking } from "./usage-booking.js";
 
 /** The path every task step's model call takes on the gateway. */
@@ -49,7 +49,7 @@ export const TIER_REVIEW_CALL_FAILED = "The tier review call did not complete.";
 
 export interface HostedTierReviewOptions {
   env: NodeJS.ProcessEnv;
-  taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined;
+  taskTokens: (() => TaskKeyTokens | undefined) | undefined;
   flow: TaskFlowDeps;
   companyId: OrgId;
   now: () => Date;
@@ -124,13 +124,13 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
   const { flow, companyId } = options;
   const settings = readGatewayModelAccess(options.env);
   if (settings === undefined || "problem" in settings) return undefined;
-  let tokens: { signer: TokenSigner; issuer: string } | undefined;
+  let tokens: TaskKeyTokens | undefined;
   try { tokens = options.taskTokens?.(); } catch { return undefined; }
   if (tokens === undefined || typeof tokens.issuer !== "string" || tokens.issuer === "" || typeof tokens.signer?.sign !== "function" || typeof tokens.signer.publicJwk !== "function") return undefined;
-  const { signer, issuer } = tokens;
+  const { signer, issuer, sourcePin } = tokens;
   const nowMs = () => options.now().getTime();
   const send: typeof fetch = (input, init) => (options.fetch ?? fetch)(input, init);
-  const readPrice = runPriceReader({ gatewayUrl: settings.gatewayUrl, signer, issuer, now: nowMs, ...(options.fetch === undefined ? {} : { fetch: options.fetch }) });
+  const readPrice = runPriceReader({ gatewayUrl: settings.gatewayUrl, signer, issuer, sourcePin, now: nowMs, ...(options.fetch === undefined ? {} : { fetch: options.fetch }) });
   /**
    * Usage a call spent that the ledger would not take: kept in a row of its own (so a restart does not forget it) and in memory, and nothing more is paid for the task until it is booked (fail closed). The row is a new
    * partition nothing else reads; booking is idempotent on the entry id.
@@ -241,7 +241,7 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
         ...(scope.origin === undefined ? {} : { origin: scope.origin }), models: [alias], reviewer: { kind: TIER_REVIEW_KIND, slot, ceilingUsd: Math.min(priced.worst, 1_000_000) }, ...taskLimit }),
       reviewerMinted: async () => undefined,
     };
-    const minted = await mintTaskToken({ signer, issuer, describer, now: nowMs, runPrice: async () => priced.price }, { workspaceId: scope.workspaceId, operationId: scope.operationId, fence: scope.fence, reviewerSlot: slot }, scope.records);
+    const minted = await mintTaskToken({ signer, issuer, sourcePin, describer, now: nowMs, runPrice: async () => priced.price }, { workspaceId: scope.workspaceId, operationId: scope.operationId, fence: scope.fence, reviewerSlot: slot }, scope.records);
     const timeout = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const guard = AbortSignal.any([signal, timeout]);
     // `estimate`: the amount is the call's worst case, not a figure the gateway gave (a send that was cut off, or a failure after the model may have been called).

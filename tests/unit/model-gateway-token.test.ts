@@ -26,7 +26,7 @@ describe("TC-1 task tokens", () => {
     expect(contract.testVector.claims.runPrice).toBeDefined();
     expect(parseTaskClaims(contract.testVector.claims)).toBeDefined();
     expect(contract.testVector.expectedVerifyResult).toBe(true);
-    expect(createHash("sha256").update(bytes).digest("hex")).toBe("149f09b6dac2e06e78279f67749d174300bb26ca32e318ffe99c6db09246b8e7");
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe("4c52be3391b2216beb1cab7db9e0d6bba9478cd80bcb32456f57c0e6d0699aec");
   });
 });
 it("rejects a valid RSA signature from a JWKS key that is not the pinned task key", async () => {

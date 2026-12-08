@@ -31,7 +31,7 @@ export const TEST_MODEL_CONFIRM_MS = 5 * 60_000;
 const SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
 const MODEL = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/u;
 /** The gateway's refusal reasons a person may be told (test-model-route.ts); any other answer is "unavailable". */
-const REASONS = new Set(["no_key", "unpriced", "not_offered", "not_testable", "too_dear", "bad_request", "already_used"]);
+const REASONS = new Set(["no_key", "unpriced", "not_offered", "not_testable", "too_dear", "bad_request", "already_used", "source_not_allowed"]);
 
 export interface CompanyTestModelWiring {
   /** The gateway's test route for one company (core-host/test-model-http.ts `gatewayTestModelFromEnvironment`). */

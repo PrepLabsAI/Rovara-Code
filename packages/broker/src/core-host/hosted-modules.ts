@@ -437,7 +437,7 @@ async function nextCallOf(deps: RunSpendDeps, companyId: string, taskId: string,
   if (deps.nextCallMicros === undefined) return undefined;
   const record = await readTask({ store: deps.store }, taskId);
   const project = projectName ?? record?.project;
-  const next = project === undefined ? undefined : await deps.nextCallMicros(companyId, project, record?.modelChange).catch(() => undefined);
+  const next = project === undefined ? undefined : await deps.nextCallMicros(companyId, project, record?.modelChange, taskId).catch(() => undefined);
   return next ?? "unknown";
 }
 

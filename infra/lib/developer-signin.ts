@@ -95,6 +95,8 @@ export interface DeveloperSignInProps {
    * each model run, as the broker does. Absent: the key's policy is the broker's alone, as before.
    */
   dispatcher?: lambdaNodejs.NodejsFunction;
+  /** The helper function that runs as the broker role (core-engine.ts BrokerModelAccess): given the task key and the issuer where they are made. */
+  modelAccess?: lambdaNodejs.NodejsFunction;
   /** The concrete Secret (F5): control-plane.ts passes a secretsmanager.Secret. */
   slackSecret: secretsmanager.Secret;
   parameters: DeveloperSignInParameters;
@@ -244,6 +246,9 @@ export class DeveloperSignIn extends Construct {
       }));
       taskTokenKey.grant(fn, "kms:GetPublicKey");
       fn.addEnvironment("TASK_TOKEN_KEY_ARN", taskTokenKey.keyArn);
+      // The helper function that runs as the broker's role (BrokerModelAccess, core-engine.ts) signs the model gateway's service token with this key: it needs the key and the issuer, nothing here changes who may sign.
+      props.modelAccess?.addEnvironment("TASK_TOKEN_KEY_ARN", taskTokenKey.keyArn);
+      props.modelAccess?.addEnvironment("DEVELOPER_TOKEN_ISSUER", issuer);
       addBrokerName(props.broker, props.naming, "taskTokenKey", taskTokenKey.keyId, taskTokenKey.keyArn);
     }
     if (policyHookKey !== undefined) {

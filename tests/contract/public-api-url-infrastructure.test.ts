@@ -33,6 +33,8 @@ const SHARED_SITES: Site[] = [
   { where: "SessionsReconciler", name: "BUILT_IN_ADAPTER_CALLBACK_URL", path: "/v1/slack/channel-events" },
   { where: "SessionsReconciler", name: "BUILT_IN_ADAPTER_COMMANDS_URL", path: "/v1/slack/channel-commands" },
   { where: "Output", name: "SlackAdapterCommandsUrl", path: "/v1/slack/channel-commands" },
+  // #1963: the model-access helper (it runs as the broker role and signs the model gateway's service token) must name the same issuer the token is signed for, so it holds it like the other signers; it comes from publicApiIssuer, so PublicApiUrl moves it too.
+  { where: "BrokerModelAccessFunction", name: "DEVELOPER_TOKEN_ISSUER", path: "/v1/auth" },
   { where: "Output", name: "DeveloperSignInIssuer", path: "/v1/auth" },
   { where: "Output", name: "SlackEventsUrl", path: "/v1/slack/events" },
   { where: "Output", name: "GithubWebhookUrl", path: "/v1/github/webhooks" },
