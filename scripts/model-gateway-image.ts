@@ -29,7 +29,8 @@ export const IMAGE_FORMAT_VERSION = 1;
 
 /** One TOTAL limit for the whole context, whatever the tree holds. */
 export const MAX_CONTEXT_FILES = 200;
-export const MAX_CONTEXT_BYTES = 2 * 1024 * 1024;
+/** A ceiling against a runaway tree, not a size target. The context is only the two src folders (no test, no dependency), 2,103,770 bytes on 2026-12-08 against the old 2 MiB, so this is 3 MiB: room for about 900 KB of real source. */
+export const MAX_CONTEXT_BYTES = 3 * 1024 * 1024;
 
 const FIXED_FILES = [
   "tsconfig.base.json",
