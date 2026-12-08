@@ -27,6 +27,8 @@ import type { DecisionGate } from "../decisions/approval-gate.js";
 import { CHAT_METHOD_PREFIX } from "../decisions/strong-methods.js";
 import { WORKFLOW_DOCUMENT_KIND, waitingDocumentDigest } from "../decisions/workflow-subject.js";
 import { taskKey } from "../task-flow/keys.js";
+import { workflowAsksPerson } from "../task-view/status.js";
+import type { AttentionKind } from "../notify/attention.js";
 import { readPlanFeature } from "../report/plan-feature.js";
 import { taskSessionId } from "../sessions/create.js";
 import { inertTicketTitle } from "../ticket-updates/handler.js";
@@ -152,6 +154,23 @@ export function planCardPosted(deps: { store: Pick<DocumentStore, "get">; now: (
     const claimed = await deps.store.get(claimKey(session.orgId, sessionId, planCardKey(workflow.revision, digest)));
     // A card nobody can answer any more (it stops being answerable after CARD_TTL_SECONDS) is no card: the reminder is then sent.
     return claimed?.["state"] === "done" && typeof claimed["cardUntil"] === "number" && claimed["cardUntil"] * 1000 > deps.now();
+  };
+}
+
+/**
+ * Whether the task's own record, read NOW, shows it moved past the state a queued notice tells (`deliverAttention`'s `taskMoved`): a "needs you" for a plan that was approved (or questions that were answered) while the notice waited, or a
+ * "ready to merge" for a pull request that is no longer waiting for the merge. The session summary the delivery reads first can lag the task by a refresh, so this reads the task itself. True only when the task's workflow says it moved
+ * on; a task that cannot be read, or has no workflow, is "not moved" (the notice is judged by the summary alone, as before).
+ */
+export function taskMovedOn(deps: { store: Pick<DocumentStore, "get"> }): (session: AgentSessionRecord, kind: AttentionKind) => Promise<boolean> {
+  return async (session, kind) => {
+    if (session.subject.kind !== "task") return false;
+    const task = await deps.store.get(taskKey(session.subject.taskId));
+    const workflow = task?.["workflow"] as Partial<WorkflowSnapshot> | undefined;
+    if (task === undefined || (task["orgId"] ?? task["companyId"]) !== session.orgId || typeof workflow?.stage !== "string" || typeof workflow.state !== "string") return false;
+    if (kind === "needs_you") return !workflowAsksPerson({ stage: workflow.stage, state: workflow.state });
+    if (kind === "ready") return workflow.stage !== "WAIT_FOR_MERGE";
+    return false;
   };
 }
 

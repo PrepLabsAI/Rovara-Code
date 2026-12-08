@@ -18,6 +18,14 @@ export interface StatusFacts {
 
 export interface StatusInput { lastRunFailed?: true | undefined; ended?: boolean; step?: string | undefined }
 
+/**
+ * Whether the workflow, read as it is now, asks a person for something (a block, a plan to approve, questions to answer): the one rule `workflowStatus` uses for `needs_you`, so a queued "needs you" notice can be checked against the live
+ * task before it is sent (`taskMovedOn`), and a plan that was approved meanwhile is never nagged about.
+ */
+export function workflowAsksPerson(workflow: { stage: string; state: string }): boolean {
+  return workflow.state === "BLOCKED" || (workflow.stage === "PLAN_REVIEW" && workflow.state === "WAITING") || (workflow.stage === "UNDERSTAND" && workflow.state === "WAITING");
+}
+
 /** What the workflow's own stage and state say, once nothing outside it (an ended task, a prepare that failed, a budget pause) has spoken. */
 function workflowStatus(workflow: NonNullable<StatusFacts["workflow"]>): TaskStatus {
   if (workflow.state === "BLOCKED") return { state: "needs_you", ...STATUS_LINES.blocked };

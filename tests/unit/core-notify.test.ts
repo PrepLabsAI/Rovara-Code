@@ -312,3 +312,56 @@ describe("followers, the conversation a task was started from, and the footer", 
     expect(w.adapter.delivered).toHaveLength(1);
   });
 });
+
+describe("a stale needs-you (beta 1208): the task is read again right before it is told", () => {
+  it("drops a needs-you row whose task moved on (plan approved) while the cached summary still says it waits, and tells it when the task still waits", async () => {
+    const asked: string[] = [];
+    // The summary says the plan waits (it lags the task); the task itself says the build is running: nothing is sent, the row goes.
+    const moved = await needsYou();
+    await moved.prefs([target()]);
+    await moved.deliver({ taskMoved: async (session: { sessionId: string }, kind: string) => { asked.push(session.sessionId + ":" + kind); return true; } });
+    expect(asked).toEqual([SESSION + ":needs_you"]);
+    expect(moved.adapter.delivered).toHaveLength(0);
+    expect(await moved.pending()).toHaveLength(0);
+    // The task still waits: told as before.
+    const waiting = await needsYou();
+    await waiting.prefs([target()]);
+    await waiting.deliver({ taskMoved: async () => false });
+    expect(waiting.adapter.delivered).toHaveLength(1);
+    // A check that fails does not hold a real wait back.
+    const failing = await needsYou();
+    await failing.prefs([target()]);
+    await failing.deliver({ taskMoved: async () => { throw new Error("store down"); } });
+    expect(failing.adapter.delivered).toHaveLength(1);
+  });
+
+  it("taskMovedOn reads the task itself: a plan approved (the build running) has moved on, a plan still waiting has not, and a task it cannot read is judged by the summary", async () => {
+    const { taskMovedOn } = await import("../../packages/broker/src/core/channel/thread-notices.js");
+    const { taskKey } = await import("../../packages/broker/src/core/task-flow/keys.js");
+    const store = new MemoryDocumentStore();
+    const session = { orgId: ORG, sessionId: SESSION, subject: { kind: "task", taskId: TASK } } as never;
+    const put = async (workflow: unknown) => { await store.put({ item: { ...taskKey(TASK), entityType: "DEVELOPER_TASK", companyId: ORG, orgId: ORG, taskId: TASK, workflow } as never }); };
+    const moved = taskMovedOn({ store });
+    expect(await moved(session, "needs_you")).toBe(false);
+    await put({ stage: "PLAN_REVIEW", state: "WAITING" });
+    expect(await moved(session, "needs_you")).toBe(false);
+    await put({ stage: "IMPLEMENT", state: "RUNNING" });
+    expect(await moved(session, "needs_you")).toBe(true);
+    await put({ stage: "IMPLEMENT", state: "BLOCKED" });
+    expect(await moved(session, "needs_you")).toBe(false);
+    await put({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    expect(await moved(session, "ready")).toBe(false);
+    await put({ stage: "IMPLEMENT", state: "RUNNING" });
+    expect(await moved(session, "ready")).toBe(true);
+    expect(await moved(session, "failed")).toBe(false);
+  });
+
+  it("workflowAsksPerson agrees with the status model on every stage and state", async () => {
+    const { workflowAsksPerson, statusOfTask } = await import("../../packages/broker/src/core/task-view/status.js");
+    for (const stage of ["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "PLAN_REVIEW", "IMPLEMENT", "VERIFY", "REVIEW", "PULL_REQUEST", "WAIT_FOR_MERGE"]) {
+      for (const state of ["RUNNING", "WAITING", "BLOCKED", "COMPLETE"]) {
+        expect(workflowAsksPerson({ stage, state }), stage + "/" + state).toBe(statusOfTask({ workflow: { stage, state } }, "running").state === "needs_you");
+      }
+    }
+  });
+});
