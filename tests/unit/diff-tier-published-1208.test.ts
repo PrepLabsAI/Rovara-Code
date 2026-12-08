@@ -206,6 +206,29 @@ describe("the diff tier is recorded at publish time (beta 2026-12-08)", () => {
     expect(task.workflow!.flow!.tier!.source).toBe("diff");
   });
 
+  it("a list the host cut (more pages than are read) is kept as NOT complete, and never makes the change documents only", async () => {
+    const w = await world();
+    // The host says every page has another after it: the ten pages read are not the whole list (the file it never showed could be code).
+    const adapter = w.h.deps.codeHosts!.require("code-host");
+    const changedFiles = adapter.changedFiles.bind(adapter);
+    adapter.changedFiles = async (ref, page, scope, options) => {
+      const read = await changedFiles(ref, 1, scope, options);
+      return { files: page === 1 ? read.files : [], nextPage: page + 1 };
+    };
+    await w.publish();
+    const task = await w.current();
+    const row = await w.h.store.get(publishedDiffKey(await w.location(), task.workflow!.candidate!.digest, "app"));
+    expect(row).toMatchObject({ complete: false });
+    expect((row!["files"] as Array<{ path: string }>).map((file) => file.path)).toEqual(["README.md"]);
+    const before = await asBeforeFirstRead(w);
+    await verifyPublishedChanges(w.h.deps, before, allowance(1));
+    const after = await w.current();
+    const files = await verifiedChangedFiles(w.h.deps, after.workspaceId, after.workflow!.candidate!.digest);
+    expect(files?.complete).not.toBe(true);
+    expect(isContentOnlyChange(after.workflow!, files)).toBe(false);
+    expect(after.workflow!.flow!.tier).not.toMatchObject({ source: "diff", level: "small", kinds: ["docs"] });
+  });
+
   it("keeps nothing for a pull request whose head is not the one it was told (a moved pull request)", async () => {
     const w = await world();
     await w.publish();
