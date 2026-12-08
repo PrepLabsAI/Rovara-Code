@@ -62,7 +62,8 @@ export function invokeCall(checked: RouteCall, id: string): RouteCall {
  * The checked call as the company's OWN Anthropic key sends it (api.anthropic.com Messages): the same tool rewrite as invokeCall and the same sampling rule (a model that refuses `temperature`, `top_p` and `top_k` is sent none), and nothing else. The API holds the strict tools of one request to the same
  * limits as Bedrock does (20 strict tools, 24 optional parameters, 16 union-typed parameters; Anthropic docs, "Structured outputs", "Schema complexity limits": they "apply to all requests with `strict: true`"),
  * and a refused request here comes back to Pi as this route's 502 `provider_error`, which Pi's own retry without strict (it reads a 400 `invalid_request_error`) never sees. So the limits are kept before the call,
- * not after it fails. A request whose strict tools are within the limits (or with no tools) goes through byte for byte: not reshaped, and a prompt cache is not disturbed.
+ * not after it fails. A request whose strict tools are within the limits and the grammar budget (bedrock-tool-schema.ts `strictToolsFit`; or with no tools) goes through byte for byte: not reshaped, and a prompt cache is not disturbed.
+ * What the estimate cannot know (the API's compiled-grammar size is not published, and answers 400 "Schema is too complex for compilation") the gateway recovers from after the call: server.ts sends it once more without `strict` (`retryRefused`).
  */
 export function anthropicKeyCall(call: RouteCall): RouteCall {
   // A model that refuses sampling controls is sent none (sampling-params.ts) and one that refuses the `thinking` setting is sent the one it takes (thinking-params.ts); every other model's body is the checked bytes as they were.
@@ -110,14 +111,17 @@ export const BYO_BEDROCK_FEATURE: GuardFailure = Object.freeze({ ok: false as co
  */
 /** Bedrock's ValidationException words for a request with too many union-typed tool parameters, read only to classify. */
 const TOOL_UNION_WORDS = /too many parameters with union types/iu;
+/** Bedrock's ValidationException words for strict tools whose compiled grammar is too large ("The compiled grammar is too large, which would cause performance issues..."), read only to classify. */
+const TOOL_GRAMMAR_WORDS = /compiled grammar is too large|too complex for compilation/iu;
 /**
  * The fixed log reason of a Bedrock 400 (its ValidationException: the request itself is refused, before any generation): `upstream_validation`, or
- * `upstream_validation_tool_unions` when it is the tool-schema union limit (bedrock-tool-schema.ts). Only the class is read from the answer; its text and the
+ * `upstream_validation_tool_unions` when it is the tool-schema union limit, `upstream_validation_grammar` when it is the strict tools' compiled grammar being too large (bedrock-tool-schema.ts: the gateway has already sent the call once more without strict by then). Only the class is read from the answer; its text and the
  * request are never logged. Other statuses have none here.
  */
-export function bedrockValidationReason(status: number, body?: Uint8Array): "upstream_validation" | "upstream_validation_tool_unions" | undefined {
+export function bedrockValidationReason(status: number, body?: Uint8Array): "upstream_validation" | "upstream_validation_tool_unions" | "upstream_validation_grammar" | undefined {
   if (status !== 400) return undefined;
-  return body !== undefined && TOOL_UNION_WORDS.test(Buffer.from(body).toString("utf8")) ? "upstream_validation_tool_unions" : "upstream_validation";
+  const text = body === undefined ? "" : Buffer.from(body).toString("utf8");
+  return TOOL_UNION_WORDS.test(text) ? "upstream_validation_tool_unions" : TOOL_GRAMMAR_WORDS.test(text) ? "upstream_validation_grammar" : "upstream_validation";
 }
 
 export function rovaraProviderFailure(status: number, body?: Uint8Array): { charged: boolean; refusal: RouteRefusal; reason: RefusedLogReason } {

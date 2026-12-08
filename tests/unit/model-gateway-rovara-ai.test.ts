@@ -711,7 +711,7 @@ describe("Bedrock's limit on union-typed tool parameters (Rovara's own Bedrock)"
     const sink = await call(g.deps, { ...requestBody, tools: betaTools() });
     expect(sink.status).toBe(200);
     const body = sentBody(g);
-    expect(body.tools).toEqual([strictSafeTool("submit_plan", 22), strictSafeTool("submit_review", 22, false), safeTool(0), safeTool(1)]);
+    expect(body.tools).toEqual([strictSafeTool("submit_plan", 22, false), strictSafeTool("submit_review", 22, false), safeTool(0), safeTool(1)]);
     expect(body.messages).toEqual(requestBody.messages);
     expect(body.max_tokens).toBe(requestBody.max_tokens);
   });
@@ -722,7 +722,7 @@ describe("Bedrock's limit on union-typed tool parameters (Rovara's own Bedrock)"
     expect((await call(g.deps, { ...requestBody, tools: betaTools() })).status).toBe(200);
     expect(g.bedrockSent).toEqual([]);
     const body = JSON.parse(Buffer.from(g.keySent[0]!.body).toString("utf8")) as { tools: unknown; messages: unknown; max_tokens: unknown };
-    expect(body.tools).toEqual([strictSafeTool("submit_plan", 22), strictSafeTool("submit_review", 22, false), safeTool(0), safeTool(1)]);
+    expect(body.tools).toEqual([strictSafeTool("submit_plan", 22, false), strictSafeTool("submit_review", 22, false), safeTool(0), safeTool(1)]);
     expect(body.messages).toEqual(requestBody.messages);
     expect(body.max_tokens).toBe(requestBody.max_tokens);
   });
@@ -742,6 +742,104 @@ describe("Bedrock's limit on union-typed tool parameters (Rovara's own Bedrock)"
       expect(JSON.stringify(g.logs)).not.toContain("BEDROCK-CANARY");
       expect(JSON.stringify(g.logs)).not.toContain("vendor__tool");
     }
+  });
+});
+
+// PROVIDER-GRAMMAR-1208 (beta 2026-12-08): Bedrock refused a request whose strict tools compiled to a grammar that was too large. The gateway sends it ONCE more without `strict`; the first, refused send is free.
+describe("Rovara AI: a refused strict-tool grammar is sent once more without strict (PROVIDER-GRAMMAR-1208)", () => {
+  const GRAMMAR = JSON.stringify({ message: "The compiled grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools." });
+  const refusal = (): ReturnType<ProviderTransport> => Promise.resolve({ status: 400, body: (async function* () { yield Buffer.from(GRAMMAR); })() });
+  const withTools = { ...requestBody, tools: [strictSafeTool("submit_requirements", 3), safeTool(0)] };
+  const sentTools = (g: { bedrockSent: ProviderRequest[] }, index: number) => (JSON.parse(Buffer.from(g.bedrockSent[index]!.body).toString("utf8")) as { tools: Array<{ name: string; strict?: boolean }> }).tools;
+  /** What one ordinary call costs, as the baseline of "charged once". */
+  const baseline = async () => { const g = gateway({ rovara: { exempt: new Set() } }); g.choices.saved.set(cidA, "rovara"); expect((await call(g.deps, withTools)).status).toBe(200); return g.meter.billedCalls(claims.iss, cidA); };
+
+  it("a grammar 400 is sent again once with strict off every tool: the retry's answer is the call's, and nothing else of the request changed", async () => {
+    let n = 0;
+    const g = gateway({ rovara: { exempt: new Set() }, bedrock: async () => (++n === 1 ? refusal() : { status: 200, body: answer() }) });
+    g.choices.saved.set(cidA, "rovara");
+    const sink = await call(g.deps, withTools);
+    expect(sink.status).toBe(200);
+    expect(g.bedrockSent).toHaveLength(2);
+    expect(sentTools(g, 0)).toEqual([expect.objectContaining({ name: "submit_requirements", strict: true }), expect.objectContaining({ name: "vendor__tool_0" })]);
+    expect(sentTools(g, 1).map((tool) => tool.strict)).toEqual([undefined, undefined]);
+    const first = JSON.parse(Buffer.from(g.bedrockSent[0]!.body).toString("utf8")) as Record<string, unknown>;
+    const second = JSON.parse(Buffer.from(g.bedrockSent[1]!.body).toString("utf8")) as Record<string, unknown>;
+    expect({ ...second, tools: undefined }).toEqual({ ...first, tools: undefined });
+    expect(g.bedrockSent[1]!.path).toBe(g.bedrockSent[0]!.path);
+    expect(g.logs.filter((line) => (line as { event?: unknown }).event === "strict_tools_retried")).toEqual([{ event: "strict_tools_retried", route: "agent", payer: "rovara", upstreamStatus: 400, retriedStatus: 200 }]);
+    // The refused send was an error head, not an answer: it is not logged as a refusal.
+    expect(g.logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([]);
+  });
+
+  it("is charged ONCE, for the retry's use only: the same one billable line, at the same amount, as the call would have had without the failure", async () => {
+    const once = await baseline();
+    expect(once).toHaveLength(1);
+    let n = 0;
+    const g = gateway({ rovara: { exempt: new Set() }, bedrock: async () => (++n === 1 ? refusal() : { status: 200, body: answer() }) });
+    g.choices.saved.set(cidA, "rovara");
+    expect((await call(g.deps, withTools)).status).toBe(200);
+    expect(g.meter.billedCalls(claims.iss, cidA).map((line) => [line.settledMicros, line.estimated, line.line])).toEqual(once.map((line) => [line.settledMicros, line.estimated, line.line]));
+    expect(await committed(g.meter)).toBe(once[0]!.settledMicros);
+    expect((await g.meter.read({ ...scope, cid: cidA })).every((row) => row.reservedMicros === 0)).toBe(true);
+  });
+
+  it("never more than ONE retry: a grammar 400 again is the call's answer (502 rejected, free, nothing billed), after exactly two sends", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, bedrock: async () => refusal() });
+    g.choices.saved.set(cidA, "rovara");
+    const sink = await call(g.deps, withTools);
+    expect(g.bedrockSent).toHaveLength(2);
+    expect(sink.status).toBe(502);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("rejected");
+    expect(error(sink)).toEqual({ type: "provider_error", message: "The AI provider refused this request." });
+    expect(await committed(g.meter)).toBe(0);
+    // The line the meter keeps for any call of a charged company, at nothing.
+    expect(g.meter.billedCalls(claims.iss, cidA).map((line) => line.settledMicros)).toEqual([0]);
+    expect((await g.meter.read({ ...scope, cid: cidA })).every((row) => row.reservedMicros === 0)).toBe(true);
+    expect(g.logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([
+      { event: "refused", code: "provider_error", status: 502, upstreamStatus: 400, route: "agent", payer: "rovara", reason: "upstream_validation_grammar" },
+    ]);
+    expect(JSON.stringify(g.logs)).not.toContain("compiled grammar");
+  });
+
+  it("the retry's own failure is the call's: a 503 after the retry is transient and free; the first refusal is never shown", async () => {
+    let n = 0;
+    const g = gateway({ bedrock: async () => (++n === 1 ? refusal() : { status: 503, body: (async function* () { yield Buffer.from("{}"); })() }) });
+    g.choices.saved.set(cidA, "rovara");
+    const sink = await call(g.deps, withTools);
+    expect(g.bedrockSent).toHaveLength(2);
+    expect(sink.status).toBe(502);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("transient");
+    expect(await committed(g.meter)).toBe(0);
+  });
+
+  it("is sent again only for the grammar words: any other 400 is one send, and so is a grammar 400 with no strict tool to take off", async () => {
+    const other = gateway({ bedrock: failing(400) }); other.choices.saved.set(cidA, "rovara");
+    expect((await call(other.deps, withTools)).status).toBe(502);
+    expect(other.bedrockSent).toHaveLength(1);
+    const plain = gateway({ bedrock: async () => refusal() }); plain.choices.saved.set(cidA, "rovara");
+    expect((await call(plain.deps, { ...requestBody, tools: [safeTool(0)] })).status).toBe(502);
+    expect(plain.bedrockSent).toHaveLength(1);
+    const none = gateway({ bedrock: async () => refusal() }); none.choices.saved.set(cidA, "rovara");
+    expect((await call(none.deps)).status).toBe(502);
+    expect(none.bedrockSent).toHaveLength(1);
+  });
+
+  it("a request inside the budget with no refusal is sent once, byte for byte as before (no retry, no event)", async () => {
+    const g = gateway(); g.choices.saved.set(cidA, "rovara");
+    expect((await call(g.deps, withTools)).status).toBe(200);
+    expect(g.bedrockSent).toHaveLength(1);
+    expect(sentTools(g, 0)[0]).toMatchObject({ name: "submit_requirements", strict: true });
+    expect(g.logs.filter((line) => (line as { event?: unknown }).event === "strict_tools_retried")).toEqual([]);
+  });
+
+  it("a streamed call is retried the same way (the refusal comes as a status before any stream)", async () => {
+    let n = 0;
+    const g = gateway({ bedrock: async () => (++n === 1 ? refusal() : { status: 200, body: answer() }) });
+    g.choices.saved.set(cidA, "rovara");
+    expect((await call(g.deps, { ...withTools, stream: true })).status).toBe(200);
+    expect(g.bedrockSent).toHaveLength(2);
+    expect(g.bedrockSent[1]!.path).toBe(g.bedrockSent[0]!.path);
   });
 });
 

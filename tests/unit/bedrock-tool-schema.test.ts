@@ -1,7 +1,7 @@
 // The Bedrock tool-schema normaliser (packages/model-gateway/src/bedrock-tool-schema.ts): Bedrock refuses a request with more than 16 union-typed tool
 // parameters, so the tools are rewritten without changing what a non-null value means. Pure cases; the routes' use of it is in the model-gateway tests.
 import { describe, expect, it } from "vitest";
-import { STRICT_TOOL_LIMITS, bedrockSafeTools, countToolUnions, strictComplexity } from "../../packages/model-gateway/src/bedrock-tool-schema.js";
+import { STRICT_GRAMMAR_BUDGET, STRICT_TOOL_LIMITS, bedrockSafeTools, countToolUnions, grammarCost, strictComplexity, strictRefused, strictToolsFit, withoutStrict } from "../../packages/model-gateway/src/bedrock-tool-schema.js";
 import { safeTool, strictSafeTool, strictWireTool, unionTool, unionTools } from "../support/bedrock-union-tools.js";
 
 const tool = (properties: Record<string, unknown>, required: string[] = [], extra: Record<string, unknown> = {}) => ({ name: "t", description: "d", input_schema: { type: "object", properties, required, ...extra } });
@@ -92,17 +92,25 @@ describe("the strict-tool limits (20 tools, 24 optional parameters, 16 unions, o
   });
 
   it("the shape Pi gives a strict answer tool (every field required and nullable) becomes optional plain fields, and stays strict when it fits", () => {
-    const done = bedrockSafeTools([strictWireTool("submit_a", 12)]);
-    expect(done.tools).toEqual([strictSafeTool("submit_a", 12)]);
-    expect(done.report).toEqual({ before: { strictTools: 1, optional: 0, unions: 12 }, after: { strictTools: 1, optional: 12, unions: 0 }, unstrict: [] });
+    const done = bedrockSafeTools([strictWireTool("submit_a", 7)]);
+    expect(done.tools).toEqual([strictSafeTool("submit_a", 7)]);
+    expect(done.report).toEqual({ before: { strictTools: 1, optional: 0, unions: 7 }, after: { strictTools: 1, optional: 7, unions: 0 }, unstrict: [] });
   });
 
-  it("the beta request: two strict tools with 44 unions between them. Unions go to 0; the optional limit (24) then takes strict off the later tool only", () => {
+  it("the beta request's shape: strict tools with 28 unions between them. Unions go to 0; the optional limit (24) then takes strict off the later tool only", () => {
+    const done = bedrockSafeTools(["a", "b", "c", "d"].map((letter) => strictWireTool(`submit_${letter}`, 7)));
+    expect(countToolUnions(done.tools)).toBe(0);
+    expect(done.tools).toEqual([strictSafeTool("submit_a", 7), strictSafeTool("submit_b", 7), strictSafeTool("submit_c", 7), strictSafeTool("submit_d", 7, false)]);
+    expect(done.report.unstrict).toEqual(["submit_d"]);
+    expect(done.report.after).toEqual({ strictTools: 3, optional: 21, unions: 0 });
+  });
+
+  it("the original beta request (two strict tools of 22 fields, 44 unions): no union is left and neither tool is strict, the second by the optional limit and the first by the grammar budget", () => {
     const done = bedrockSafeTools([strictWireTool("submit_a", 22), strictWireTool("submit_b", 22)]);
     expect(countToolUnions(done.tools)).toBe(0);
-    expect(done.tools).toEqual([strictSafeTool("submit_a", 22), strictSafeTool("submit_b", 22, false)]);
-    expect(done.report.unstrict).toEqual(["submit_b"]);
-    expect(done.report.after).toEqual({ strictTools: 1, optional: 22, unions: 0 });
+    expect(done.tools).toEqual([strictSafeTool("submit_a", 22, false), strictSafeTool("submit_b", 22, false)]);
+    expect(done.report.unstrict).toEqual(["submit_b", "submit_a"]);
+    expect(done.report.after).toEqual({ strictTools: 0, optional: 0, unions: 0 });
   });
 
   it("a strict tool that cannot fit alone is no longer strict; the other strict tools stay", () => {
@@ -142,3 +150,104 @@ describe("the strict-tool limits (20 tools, 24 optional parameters, 16 unions, o
     expect(bedrockSafeTools(undefined).tools).toBeUndefined();
   });
 });
+
+// Beta 2026-12-08: Bedrock refused submit_requirements with "The compiled grammar is too large": 18 optional parameters in all (inside the 24), 16 of them in ONE object.
+describe("the grammar budget (STRICT_GRAMMAR_BUDGET): the size of the compiled grammar is not published, so it is estimated and held to a budget", () => {
+  /** An object tool with `optional` plain optional string fields, `required` required ones, and a nested object array holding `inner` optional fields. */
+  const tool = (name: string, optional: number, inner = 0, strict = true): Record<string, unknown> => ({
+    name, description: `The answer ${name}.`, ...(strict ? { strict: true } : {}),
+    input_schema: {
+      type: "object", required: ["id"], additionalProperties: false,
+      properties: {
+        id: { type: "string" },
+        ...Object.fromEntries(Array.from({ length: optional }, (_, index) => [`o${index}`, { type: "string" }])),
+        ...(inner === 0 ? {} : { rows: { type: "array", items: { type: "object", required: [], additionalProperties: false, properties: Object.fromEntries(Array.from({ length: inner }, (_, index) => [`i${index}`, { type: "string" }])) } } }),
+      },
+    },
+  });
+  const sizeOf = (t: Record<string, unknown>): number => grammarCost(t.input_schema);
+
+  it("costs an object by its properties plus 2 to the power of its optional ones, a union by its branches, an enum by its values, and adds nested schemas up", () => {
+    expect(grammarCost({ type: "object", properties: { a: { type: "string" } }, required: ["a"] })).toBe(2);
+    expect(grammarCost({ type: "object", properties: { a: { type: "string" }, b: { type: "string" } } })).toBe(2 + 4);
+    expect(grammarCost({ type: "string", enum: ["x", "y", "z"] })).toBe(3);
+    expect(grammarCost({ anyOf: [{ type: "string" }, { type: "number" }] })).toBe(4);
+    expect(grammarCost({ type: "array", items: { type: "object", properties: { a: { type: "string" } } } })).toBe(1 + 2);
+    expect(grammarCost("not a schema")).toBe(0);
+  });
+
+  it("is what ranks the requirements shape: ONE object of 16 optional fields is a far bigger grammar than 18 optional fields over several objects", () => {
+    const flat = tool("flat", 16);
+    const spread = tool("spread", 3, 3);
+    expect(sizeOf(flat)).toBeGreaterThan(65_000);
+    expect(sizeOf(spread)).toBeLessThan(40);
+    expect(strictComplexity([flat]).optional).toBeLessThan(STRICT_TOOL_LIMITS.optional);
+    expect(strictToolsFit([flat])).toBe(false);
+    expect(strictToolsFit([spread])).toBe(true);
+  });
+
+  it("takes strict off a tool over the per-tool budget (and only that tool), and keeps its name, words and fields", () => {
+    const done = bedrockSafeTools([tool("small", 4), tool("big", 16), tool("also_small", 2, 2)]);
+    expect(done.report.unstrict).toEqual(["big"]);
+    expect(done.tools).toEqual([tool("small", 4), tool("big", 16, 0, false), tool("also_small", 2, 2)]);
+    expect(strictToolsFit(done.tools)).toBe(true);
+  });
+
+  it("an object with 8 optional fields still fits; 9 do not (the line is stated, not accidental)", () => {
+    expect(sizeOf(tool("eight", 8))).toBeLessThanOrEqual(STRICT_GRAMMAR_BUDGET.tool);
+    expect(sizeOf(tool("nine", 9))).toBeGreaterThan(STRICT_GRAMMAR_BUDGET.tool);
+    expect(bedrockSafeTools([tool("eight", 8)]).report.unstrict).toEqual([]);
+    expect(bedrockSafeTools([tool("nine", 9)]).report.unstrict).toEqual(["nine"]);
+  });
+
+  it("holds the strict tools TOGETHER to the total: the biggest loses strict first, the later one on a tie, until they fit", () => {
+    // Wide tools (many plain required fields, no optional one) are far under the per-tool budget and under every count, so only the total can bind: 11 of them cost 101 each, 1111 > 1024.
+    const wide = (name: string, fields: number): Record<string, unknown> => {
+      const names = Array.from({ length: fields }, (_, index) => `f${index}`);
+      return { name, description: name, strict: true, input_schema: { type: "object", required: names, additionalProperties: false, properties: Object.fromEntries(names.map((field) => [field, { type: "string" }])) } };
+    };
+    const tools = Array.from({ length: 11 }, (_, index) => wide(`t${index}`, 100));
+    expect(sum(tools.map(sizeOf))).toBeGreaterThan(STRICT_GRAMMAR_BUDGET.total);
+    expect(tools.every((entry) => sizeOf(entry) <= STRICT_GRAMMAR_BUDGET.tool)).toBe(true);
+    const done = bedrockSafeTools(tools);
+    expect(done.report.unstrict).toEqual(["t10"]);
+    expect(strictToolsFit(done.tools)).toBe(true);
+    const varied = bedrockSafeTools([wide("a", 100), wide("bigger", 140), ...Array.from({ length: 9 }, (_, index) => wide(`c${index}`, 100))]);
+    expect(varied.report.unstrict).toEqual(["bigger"]);
+  });
+
+  it("counts only strict tools: any number of non-strict big tools passes untouched", () => {
+    const tools = [tool("a", 16, 0, false), tool("b", 16, 0, false)];
+    expect(strictToolsFit(tools)).toBe(true);
+    const done = bedrockSafeTools(tools);
+    expect(done.report.unstrict).toEqual([]);
+    expect(done.tools).toEqual(tools);
+  });
+
+  it("a request inside the budget is byte for byte what it was (the same tools, the same bytes: a prompt cache is not disturbed)", () => {
+    const tools = [tool("a", 4), tool("b", 2, 2)];
+    expect(strictToolsFit(tools)).toBe(true);
+    expect(JSON.stringify(bedrockSafeTools(tools).tools)).toBe(JSON.stringify(tools));
+  });
+});
+
+describe("strictRefused and withoutStrict: the safety net's two reads", () => {
+  const bytes = (text: string) => Buffer.from(JSON.stringify({ message: text }));
+  it("reads Bedrock's grammar words, Anthropic's complexity words and the union words, on a 400 only", () => {
+    expect(strictRefused(400, bytes("The compiled grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools."))).toBe(true);
+    expect(strictRefused(400, bytes("Schema is too complex for compilation."))).toBe(true);
+    expect(strictRefused(400, bytes("Schemas contains too many parameters with union types (44 parameters with type arrays or anyOf)."))).toBe(true);
+    expect(strictRefused(400, bytes("temperature is deprecated for this model"))).toBe(false);
+    expect(strictRefused(400, undefined)).toBe(false);
+    expect(strictRefused(500, bytes("The compiled grammar is too large"))).toBe(false);
+  });
+  it("takes strict off every tool and changes nothing else; none strict (or no tools, or not JSON) is undefined: nothing to retry", () => {
+    const body = { anthropic_version: "x", max_tokens: 5, messages: [{ role: "user", content: "hi" }], tools: [{ name: "a", strict: true, input_schema: { type: "object" } }, { name: "b", input_schema: { type: "object" } }, { name: "c", strict: false, input_schema: { type: "object" } }] };
+    const done = JSON.parse(withoutStrict(Buffer.from(JSON.stringify(body)))!.toString("utf8")) as typeof body;
+    expect(done).toEqual({ ...body, tools: [{ name: "a", input_schema: { type: "object" } }, { name: "b", input_schema: { type: "object" } }, { name: "c", strict: false, input_schema: { type: "object" } }] });
+    expect(withoutStrict(Buffer.from(JSON.stringify({ ...body, tools: [{ name: "b", input_schema: {} }] })))).toBeUndefined();
+    expect(withoutStrict(Buffer.from(JSON.stringify({ messages: [] })))).toBeUndefined();
+    expect(withoutStrict(Buffer.from("not json"))).toBeUndefined();
+  });
+});
+const sum = (values: readonly number[]): number => values.reduce((a, b) => a + b, 0);
