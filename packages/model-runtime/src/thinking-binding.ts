@@ -45,5 +45,12 @@ function dropStale(context: TranscriptContext): TranscriptContext {
   return changed ? { ...context, messages: sent } as TranscriptContext : context;
 }
 
-/** The transcript a call sends: an Anthropic-format call to Rovara's model gateway without the thinking it no longer fits, any other call as it is. */
-export const transcriptSentTo = (provider: string, viaGateway: boolean | undefined, context: TranscriptContext): TranscriptContext => (provider === "anthropic" && viaGateway === true ? withoutStaleThinking(context) : context);
+/**
+ * Whether a model checks that a thinking block still has the prefix it was made under: Claude Sonnet, Opus and Haiku 5.5 and later, Fable and Mythos 5.1 and later (Anthropic "Prefix checks on thinking blocks").
+ * Every other model takes its earlier thinking back whatever the prompt or tools now are: Claude 4.x models with manual thinking even need the thinking before a tool call of the last reply (a 400 without it), and
+ * a routed non-Claude model's unsigned reasoning is sent back on purpose (carriesUnsignedReasoning). Judged by the catalog name or Bedrock id, `.` and `-` alike.
+ */
+export const bindsThinking = (modelName: string): boolean => /claude-(?:(?:sonnet|opus|haiku)-5-(?:[5-9]|[1-9]\d)|(?:fable|mythos)-5-[1-9])(?!\d)/u.test(modelName.toLowerCase().replaceAll(".", "-"));
+
+/** The transcript a call sends: an Anthropic-format call to Rovara's model gateway for a model that checks thinking blocks goes without the thinking it no longer fits, any other call as it is. */
+export const transcriptSentTo = (provider: string, viaGateway: boolean | undefined, modelName: string, context: TranscriptContext): TranscriptContext => (provider === "anthropic" && viaGateway === true && bindsThinking(modelName) ? withoutStaleThinking(context) : context);

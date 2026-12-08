@@ -696,8 +696,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
           return await fallBack(plan.fallback, "revoked");
         }
       }
-      // BEDROCK-BUILD-400-1207: an Anthropic-format call to the model gateway sends a thinking block only under the prompt and tools it was made under (thinking-binding.ts); the stored transcript is not changed.
-      const sentTranscript = transcriptSentTo(provider, viaGateway, context);
+      // BEDROCK-BUILD-400-1207: an Anthropic-format call to the model gateway of a model that checks thinking blocks (Claude 5.5 and later) sends a thinking block only under the prompt and tools it was made under (thinking-binding.ts); the stored transcript is not changed.
+      const sentTranscript = transcriptSentTo(provider, viaGateway, route?.identity.modelId ?? model.id, context);
       const open = async () => {
         // Each send starts with no failure status: a retry that answers must not carry the status of the send before it.
         failureStatus = undefined; failureCharged = false; failureReleased = false; failureNeverSent = false;
