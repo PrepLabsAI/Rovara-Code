@@ -190,7 +190,7 @@ describe("the other ends of a request use the same message", () => {
   it("a question the answer door answers: the door gets the line and the answer is edited into it", async () => {
     const w = world();
     const door = createAnswerDoor({
-      api: () => ({ askAnswer: async () => ({ status: "answered" as const, answer: { text: "Retries live in retry.ts.", sources: [], wikiPages: [], outcome: "answered", honesty: undefined } as never }) }),
+      api: () => ({ askAnswer: async () => ({ status: "answered" as const, answer: { text: "Retries live in retry.ts.", sources: [], wikiPages: [], unconfirmed: [], outcome: "answered", honesty: undefined } as never }) }),
       post: w.post, update: w.update, remove: async (thread, ts) => w.editor.remove(thread, ts), choices: createAnswerChoices({ documentClient: w.db, tableName: "threads", log: w.log }), lookingDelayMs: 600_000, log: w.log,
     });
     await routeSlackRequest({ ...message, text: "What does retry.ts do?" }, w.deps({ route: route("question"), justAnswer: door }));
