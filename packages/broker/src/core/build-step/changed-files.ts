@@ -10,12 +10,12 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 //   - the risk and the description's list come from the CODE HOST, after the push: the files changed between the pull request's base and the pushed, checked head (`verifyPublishedChanges`);
 //   - without a verified list the risk is HIGH (`riskUntilVerified`), never lower, and says why.
 import { createHash } from "node:crypto";
-import { change, hostRateLimitRetryAt, promptLocationsOf, readSetupOutcomeOrUnfinished, when, type CodeHost, type HostScope, type SetupFailureView, type WorkflowSnapshot } from "@agentx/contracts";
+import { change, hostRateLimitRetryAt, promptLocationsOf, readSetupOutcomeOrUnfinished, when, type ChangeRequestFile, type CodeHost, type HostScope, type SetupFailureView, type WorkflowSnapshot } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { flowIs } from "../task-flow/flow-guard.js";
 import { boundCommits, readHeadFacts, tierFilesOfRead } from "../merge/change-tier-read.js";
 import { changeRequestRef, readChangeRequestFiles } from "../merge/host-port.js";
-import { recordGrowth, recordTier, tierFromDiff, type TierFile } from "../decisions/change-tier.js";
+import { recordGrowth, recordTier, tierFromDiff, type DocumentFacts, type HeadFacts, type TierFile } from "../decisions/change-tier.js";
 import { changedFilesFromHostFiles, parseChangedFiles } from "../proof/changed-files.js";
 import { recomputeRisk, type ChangedFilesRead, type LessonsUsedSection, type PullRequestBodyContext } from "../proof/pull-request-body.js";
 import { linearIssueKeyOfBindings } from "../proof/linear-close.js";
@@ -44,6 +44,83 @@ export const RISK_UNVERIFIED_REASON = "Rovara has not yet checked which files ch
 export const artifactRowKey = (workspace: { pk: string }, operationId: string, name: string) => ({ pk: workspace.pk, sk: `ARTIFACT#${operationId}#${name}` });
 /** Where the list read from the code host is kept, for the code with this digest. */
 export const verifiedFilesKey = (workspace: { pk: string }, candidateDigest: string) => ({ pk: workspace.pk, sk: `VERIFIED_FILES#${candidateDigest}` });
+
+/** Where the diff of ONE pull request is kept at the moment it was published (`recordPublishedDiff`), for the code with this digest. */
+export const publishedDiffKey = (workspace: { pk: string }, candidateDigest: string, repositoryId: string) => ({ pk: workspace.pk, sk: `PUBLISHED_DIFF#${candidateDigest}#${repositoryId}` });
+
+/** The most characters one published diff is kept at (a larger diff is not kept: the sweep reads it from the host instead). Documents-only changes, the case it exists for, are far below it. */
+export const PUBLISHED_DIFF_MAX_CHARS = 150_000;
+
+/** The facts of `readHeadFacts` as plain data, so they can be kept. */
+interface KeptFacts { documents: Array<[string, DocumentFacts]>; instructionImports: string[]; links: string[]; submodules: string[]; unchecked: string[]; importsKnown?: boolean; docsSite?: boolean }
+
+/** What a publication read from the code host about one pull request, bound to the head commit it read. Trusted exactly as far as the host's own `/files` read is: it IS that read, made at publish time. */
+interface PublishedDiff { headSha: string; complete: boolean; files: ChangeRequestFile[]; facts: KeptFacts }
+
+const keptFactsOf = (facts: HeadFacts): KeptFacts => ({
+  documents: [...(facts.documents ?? new Map<string, DocumentFacts>())], instructionImports: [...(facts.instructionImports ?? [])], links: [...(facts.links ?? [])], submodules: [...(facts.submodules ?? [])], unchecked: [...(facts.unchecked ?? [])],
+  ...(facts.importsKnown === undefined ? {} : { importsKnown: facts.importsKnown }), ...(facts.docsSite === undefined ? {} : { docsSite: facts.docsSite }),
+});
+
+/** The facts of several pull requests as one `HeadFacts`: a path kept unknown by any of them stays unknown (a missing answer is never "fine"). */
+const headFactsOfKept = (kept: readonly KeptFacts[]): HeadFacts => ({
+  documents: new Map(kept.flatMap((entry) => entry.documents)), instructionImports: new Set(kept.flatMap((entry) => entry.instructionImports)), links: new Set(kept.flatMap((entry) => entry.links)),
+  submodules: new Set(kept.flatMap((entry) => entry.submodules)), unchecked: new Set(kept.flatMap((entry) => entry.unchecked)),
+  ...(kept.some((entry) => entry.importsKnown === false) ? { importsKnown: false } : kept.some((entry) => entry.importsKnown === true) ? { importsKnown: true } : {}),
+  ...(kept.some((entry) => entry.docsSite === true) ? { docsSite: true } : kept.some((entry) => entry.docsSite === false) ? { docsSite: false } : {}),
+});
+
+const stringsOf = (value: unknown): string[] | undefined => Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value : undefined;
+
+/** The diff kept for a pull request, only when it is for exactly this candidate and the head the workflow recorded (a pull request that moved is not what was read). Any row that does not read as whole is no row. */
+async function publishedDiffOf(deps: Pick<TaskFlowDeps, "store">, workspace: { pk: string }, candidateDigest: string, pullRequest: { repositoryId: string; number: number; headSha?: string | undefined }): Promise<PublishedDiff | undefined> {
+  if (pullRequest.headSha === undefined) return undefined;
+  const row = await deps.store.get(publishedDiffKey(workspace, candidateDigest, pullRequest.repositoryId)).catch(() => undefined);
+  if (row === undefined || row["candidateDigest"] !== candidateDigest || row["headSha"] !== pullRequest.headSha || row["number"] !== pullRequest.number || typeof row["complete"] !== "boolean" || !Array.isArray(row["files"])) return undefined;
+  const facts = row["facts"] as Record<string, unknown> | null | undefined;
+  const documents = facts?.["documents"];
+  const [instructionImports, links, submodules, unchecked] = [stringsOf(facts?.["instructionImports"]), stringsOf(facts?.["links"]), stringsOf(facts?.["submodules"]), stringsOf(facts?.["unchecked"])];
+  if (facts === undefined || facts === null || !Array.isArray(documents) || instructionImports === undefined || links === undefined || submodules === undefined || unchecked === undefined) return undefined;
+  return {
+    headSha: pullRequest.headSha, complete: row["complete"], files: row["files"] as ChangeRequestFile[],
+    facts: { documents: documents as KeptFacts["documents"], instructionImports, links, submodules, unchecked, ...(typeof facts["importsKnown"] === "boolean" ? { importsKnown: facts["importsKnown"] } : {}), ...(typeof facts["docsSite"] === "boolean" ? { docsSite: facts["docsSite"] } : {}) },
+  };
+}
+
+/** The kept diffs of the pull requests, only when EVERY one has its own for this candidate and its recorded head (a part of the change from a kept diff and a part from the host is never mixed). */
+async function publishedDiffsOf(deps: Pick<TaskFlowDeps, "store">, workspace: { pk: string }, candidateDigest: string, pullRequests: ReadonlyArray<{ repositoryId: string; number: number; headSha?: string | undefined }>): Promise<Map<string, PublishedDiff> | undefined> {
+  const published = new Map<string, PublishedDiff>();
+  for (const pullRequest of pullRequests) {
+    const kept = await publishedDiffOf(deps, workspace, candidateDigest, pullRequest);
+    if (kept !== undefined) published.set(pullRequest.repositoryId, kept);
+  }
+  return published.size === pullRequests.length ? published : undefined;
+}
+
+/**
+ * The files one pull request changes: the kept diff when there is one, else the host's own list. Either way the head the host shows NOW must be the head Rovara recorded and checked (one request a pull request): a kept diff is
+ * of the recorded head, and a pull request someone pushed to since is not that code.
+ */
+async function pullRequestFilesOf(deps: TaskFlowDeps, input: { host: CodeHost; url: string; pullRequest: { number: number; headSha?: string | undefined }; kept: PublishedDiff | undefined; beforeRequest?: (() => void) | undefined }): Promise<{ files: ChangeRequestFile[]; complete: boolean } | "not_open" | "head_moved"> {
+  const { host, url, pullRequest, kept, beforeRequest } = input;
+  const ref = changeRequestRef(url, pullRequest.number);
+  beforeRequest?.();
+  const remote = await host.getChangeRequest(ref, { orgId: deps.companyId });
+  if (remote.state !== "open") return "not_open";
+  if (remote.headRevision !== pullRequest.headSha) return "head_moved";
+  return kept !== undefined ? { files: kept.files, complete: kept.complete } : readChangeRequestFiles(host, ref, { orgId: deps.companyId }, beforeRequest, pullRequest.headSha);
+}
+
+/** What the host knows of the code at the heads (the text of the documents, what the instruction files import, symbolic links), then each head read again: the tier is for the code Rovara checked, so a head that moved while they were read answers `head_moved`. */
+async function headFactsRead(deps: TaskFlowDeps, targets: Parameters<typeof readHeadFacts>[0], files: readonly TierFile[], beforeRequest?: () => void): Promise<HeadFacts | "head_moved"> {
+  const facts = await readHeadFacts(targets, files, { orgId: deps.companyId }, beforeRequest);
+  for (const target of targets) {
+    beforeRequest?.();
+    const again = await target.host.getChangeRequest(changeRequestRef(target.repositoryUrl, target.number), { orgId: deps.companyId });
+    if (again.state === "open" && again.headRevision !== target.headSha) return "head_moved";
+  }
+  return facts;
+}
 
 /** The most files the kept list holds (the description is made from the whole list, so a kept list this long may have been cut). */
 export const VERIFIED_FILES_KEPT_MAX = 200;
@@ -141,24 +218,24 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
     return "already";
   }
   const project = await deps.projects.revision(task.project, task.startingRevision);
+  // What the publication read from the host about each pull request, at the head it recorded (`recordPublishedDiff`). With one for EVERY pull request the sweep needs no read of the files or the facts, only one read of each
+  // head (is it still the recorded one?), so a small request allowance cannot stop the tier from being recorded. With any missing, the host is read as before.
+  const published = await publishedDiffsOf(deps, location.workspaceKey, candidate.digest, pullRequests);
   const all: ChangedFilesRead["files"][number][] = [];
   // The change tier is read from the same list the host gave: the files with the host's own patch text.
   const tierFiles: TierFile[] = [];
   let tierComplete = true;
   const tierTargets: Array<Parameters<typeof readHeadFacts>[0][number]> = [];
-  let headFacts: Awaited<ReturnType<typeof readHeadFacts>> | undefined;
+  let headFacts: HeadFacts | undefined;
   let complete = true;
   const hosts: Array<{ host: CodeHost; url: string; number: number; repositoryId: string; url_: string }> = [];
   try {
     for (const pullRequest of pullRequests) {
       const definition = project?.definition.repositories.find((entry) => entry.name === pullRequest.repositoryId);
-      if (definition === undefined) return "unavailable";
+      if (definition === undefined) return unavailable(deps, task, "repository_unknown");
       const host = codeHostForRecord(deps.codeHosts, definition);
-      beforeRequest?.();
-      const remote = await host.getChangeRequest(changeRequestRef(definition.url, pullRequest.number), { orgId: deps.companyId });
-      // The head the host shows must be the head Rovara recorded and checked.
-      if (remote.state !== "open" || remote.headRevision !== pullRequest.headSha) return "unavailable";
-      const raw = await readChangeRequestFiles(host, changeRequestRef(definition.url, pullRequest.number), { orgId: deps.companyId }, beforeRequest, pullRequest.headSha);
+      const raw = await pullRequestFilesOf(deps, { host, url: definition.url, pullRequest, kept: published?.get(pullRequest.repositoryId), beforeRequest });
+      if (typeof raw === "string") return unavailable(deps, task, raw);
       const read = changedFilesFromHostFiles(pullRequest.repositoryId, raw.files, raw.complete);
       const tierRead = tierFilesOfRead(pullRequest.repositoryId, raw);
       all.push(...read.files);
@@ -168,14 +245,9 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
       hosts.push({ host, url: definition.url, number: pullRequest.number, repositoryId: pullRequest.repositoryId, url_: pullRequest.url });
       tierTargets.push({ host, repositoryId: pullRequest.repositoryId, repositoryUrl: definition.url, number: pullRequest.number, headSha: pullRequest.headSha ?? "" });
     }
-    // What the host knows of the code at the heads (the text of the documents, what the instruction files import, symbolic links). A host that cannot say leaves the tier unwritten and the risk high.
-    headFacts = await readHeadFacts(tierTargets, tierFiles, { orgId: deps.companyId }, beforeRequest);
-    // The head must not have moved while the files and the facts were read: the tier is for the code Rovara checked.
-    for (const target of tierTargets) {
-      beforeRequest?.();
-      const again = await target.host.getChangeRequest(changeRequestRef(target.repositoryUrl, target.number), { orgId: deps.companyId });
-      if (again.state === "open" && again.headRevision !== target.headSha) return "unavailable";
-    }
+    const facts = published !== undefined ? headFactsOfKept([...published.values()].map((entry) => entry.facts)) : await headFactsRead(deps, tierTargets, tierFiles, beforeRequest);
+    if (facts === "head_moved") return unavailable(deps, task, "head_moved");
+    headFacts = facts;
   } catch (error) {
     // A host that cannot answer (a rate limit included) leaves the risk high; the caller's pause logic sees the rate limit again on its own read.
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
@@ -183,7 +255,7 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
     return "unavailable";
   }
   // A host that lists no file for a pull request that holds a change has not finished reading it (a list can be empty for a moment after the pull request opens): never judge, or keep, an empty list.
-  if (all.length === 0) return "unavailable";
+  if (all.length === 0) return unavailable(deps, task, "no_files");
   // L4-SC (DEC 254z c): the coding agent never writes its own mock. A mock source the approved plan did not name is marked here, from the plan the broker read back by digest and the project's fakes, so the risk below is high.
   const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
   const read: ChangedFilesRead = { files: flagUnplannedMocks(all, mockFactsOf(project?.definition, plan?.setupChanges)), complete };
@@ -201,7 +273,7 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
     // The revision does not move (a row of the step in flight waits for it); a writer that holds the whole older workflow is stopped by its own `flowIs` condition, and this write by the same one.
     condition: when.and(when.eq(["workflow", "revision"], workflow.revision), when.notExists("closedAt"), flowIs(workflow.flow)),
   });
-  if (!written.applied) return "unavailable";
+  if (!written.applied) return unavailable(deps, task, "workflow_moved");
   const verifiedRow = { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt: iso(deps), files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never };
   await deps.store.put({ item: verifiedRow });
   // The description says what changed, read from the host, with the tier just recorded for it (G1204-100: the old snapshot holds only the forecast, which the proof table never reads, so a documents-only change would be judged
@@ -210,6 +282,51 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   const { failed } = await updateDescriptions(deps, task, { workflow: { ...workflow, flow, ...(judged.risk === undefined ? {} : { risk: judged.risk }) }, inputs, hosts, read, location, beforeRequest });
   await keepPendingDescriptions(deps, verifiedFilesKey(location.workspaceKey, candidate.digest), failed);
   return "verified";
+}
+
+/** The reason a pass could not judge the change, in fixed words (these returns were silent: a task stuck at "not judged" said nothing about why). */
+function unavailable(deps: TaskFlowDeps, task: TaskRecord, reason: "repository_unknown" | "not_open" | "head_moved" | "no_files" | "workflow_moved"): "unavailable" {
+  log(deps, { event: "build_step.changed_files_unavailable", taskId: task.taskId, reason });
+  return "unavailable";
+}
+
+/**
+ * Keeps what the code host says about one pull request at the moment it was published: its changed files (with the host's patch text) and the facts the tier reads at its head (`readHeadFacts`), bound to the head commit
+ * the broker verified and recorded. It is the host's own read, made by the publication itself with no sweep's allowance, so `verifyPublishedChanges` can judge the change and record the tier from it however little the
+ * later pass may read (beta 2026-12-08: a sweep's allowance ended after one `/files` read and the tier was never recorded, so a documents-only change showed "not tested"). The worker's own list is never used here.
+ * Nothing is kept when the host lists no file yet, shows another head, or the diff is too large to keep: the sweep then reads the host. Never throws.
+ */
+export async function recordPublishedDiff(deps: TaskFlowDeps, task: TaskRecord, input: { host: CodeHost; repositoryUrl: string; repositoryId: string; number: number; headSha: string; candidateDigest: string; beforeRequest?: (() => void) | undefined }): Promise<"recorded" | "unavailable"> {
+  const { host, repositoryUrl, repositoryId, number, headSha, candidateDigest, beforeRequest } = input;
+  const scope = { orgId: deps.companyId };
+  const ref = changeRequestRef(repositoryUrl, number);
+  try {
+    beforeRequest?.();
+    const remote = await host.getChangeRequest(ref, scope);
+    if (remote.state !== "open" || remote.headRevision !== headSha) return noteDiffNotKept(deps, task, repositoryId, remote.state !== "open" ? "not_open" : "head_moved");
+    const raw = await readChangeRequestFiles(host, ref, scope, beforeRequest, headSha);
+    // A list can be empty for a moment after the pull request opens: never keep an empty list.
+    if (raw.files.length === 0) return noteDiffNotKept(deps, task, repositoryId, "no_files");
+    const tierRead = tierFilesOfRead(repositoryId, raw);
+    const facts = await readHeadFacts([{ host, repositoryId, repositoryUrl, number, headSha }], tierRead.files, scope, beforeRequest);
+    // The head must not have moved while the files and the facts were read.
+    beforeRequest?.();
+    const again = await host.getChangeRequest(ref, scope);
+    if (again.state === "open" && again.headRevision !== headSha) return noteDiffNotKept(deps, task, repositoryId, "head_moved");
+    const location = await workspaceKeys(deps, task.workspaceId);
+    const row = { ...publishedDiffKey(location.workspaceKey, candidateDigest, repositoryId), entityType: "PUBLISHED_DIFF", candidateDigest, repositoryId, number, headSha, complete: raw.complete, recordedAt: iso(deps), files: JSON.parse(JSON.stringify(raw.files)) as never, facts: JSON.parse(JSON.stringify(keptFactsOf(facts))) as never };
+    if (JSON.stringify(row).length > PUBLISHED_DIFF_MAX_CHARS) return noteDiffNotKept(deps, task, repositoryId, "too_large");
+    await deps.store.put({ item: row });
+    return "recorded";
+  } catch (error) {
+    log(deps, { event: "build_step.published_diff_not_kept", taskId: task.taskId, repositoryId, error: error instanceof Error ? error.name : "unknown" });
+    return "unavailable";
+  }
+}
+
+function noteDiffNotKept(deps: TaskFlowDeps, task: TaskRecord, repositoryId: string, reason: "not_open" | "head_moved" | "no_files" | "too_large"): "unavailable" {
+  log(deps, { event: "build_step.published_diff_not_kept", taskId: task.taskId, repositoryId, reason });
+  return "unavailable";
 }
 
 /** The descriptions that failed are kept on the row and asked again by a later pass (the row says the list and the risk are done; only the words are owed). */
