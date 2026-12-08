@@ -3,7 +3,7 @@
 // exits non-zero on a difference counted as "this kind of check can't prove it". The rule now: an inline script (python -c, node -e) that only reads files (plus read-only git), compares what it read, can
 // exit non-zero and names the changed document proves text in a change with no runtime behaviour, exactly like grep does. A script that always exits 0, writes, runs code or names another file still does not.
 import { describe, expect, it } from "vitest";
-import { inlineScriptIsReadOnlyCheck, inlineScriptNamedWords } from "../../packages/contracts/src/index.js";
+import { inlineScriptIsReadOnlyCheck, inlineScriptReadPaths } from "../../packages/contracts/src/index.js";
 import type { PlanDocument } from "../../packages/contracts/src/index.js";
 import { commandNamesDocument } from "../../packages/broker/src/core/proof/content-only.js";
 import { buildProofTable } from "../../packages/broker/src/core/proof/proof-table.js";
@@ -34,7 +34,7 @@ describe("an inline script that only reads files (proof of 1208)", () => {
   });
 
   it("names the files its text names, so the check can be tied to the changed document", () => {
-    expect(inlineScriptNamedWords(py(EXACT))).toContain("README.md");
+    expect(inlineScriptReadPaths(py(EXACT))).toContain("README.md");
     expect(commandNamesDocument(py(EXACT), ["README.md"])).toBe(true);
     expect(commandNamesDocument(py(EXACT), ["docs/guide.md"])).toBe(false);
     expect(commandNamesDocument(py("import sys; sys.exit(0 if open('NOTES.txt').read()=='x' else 1)"), ["README.md"])).toBe(false);

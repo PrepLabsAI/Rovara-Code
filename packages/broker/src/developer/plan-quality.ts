@@ -1,5 +1,5 @@
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, claimsProvedByReadingCode, codeFilesReadBy, hasShaLiteral, inlineScriptIsReadOnlyCheck, inlineScriptNamedWords, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, claimsProvedByReadingCode, codeFilesReadBy, hasShaLiteral, inlineScriptIsReadOnlyCheck, inlineScriptReadPaths, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -450,14 +450,15 @@ function allClaims(claims: PlanDocument["claims"]): Array<{ id: string; text: st
 export { textRequirementFiles };
 
 /** A command that only reads files and judges what it read: a static reader (`grep`, `sed -n`, the built-in file check) or an inline script (`python3 -c`, `node -e`) that reads, compares and can exit non-zero. Neither runs the project's code. */
-export const isReadOnlyCheckCommand = (command: Pick<WorkflowCheck["command"], "executable" | "args">): boolean => isStaticReaderCommand(command) || inlineScriptIsReadOnlyCheck(command);
+export const isReadOnlyCheckCommand = (command: Pick<WorkflowCheck["command"], "executable" | "args" | "env">): boolean => isStaticReaderCommand(command) || inlineScriptIsReadOnlyCheck(command);
 
-/** Whether a check that only reads files reads one of these files (a built-in file check by its file, an inline script by the words of its text, any other command by an argument that is the file's path). */
-export function readsOneOf(command: Pick<WorkflowCheck["command"], "executable" | "args">, files: readonly string[]): boolean {
+/** Whether a check that only reads files reads one of these files (a built-in file check by its file, any other reader by an argument that is the file's path). An inline read check reads ONLY these files: every file it opens is one. */
+export function readsOneOf(command: Pick<WorkflowCheck["command"], "executable" | "args" | "env">, files: readonly string[]): boolean {
   if (files.length === 0 || !isReadOnlyCheckCommand(command)) return false;
   const builtin = builtinFileCheckOf(command);
-  const words = builtin === undefined && !isStaticReaderCommand(command) ? inlineScriptNamedWords(command) : undefined;
-  const named = (words ?? (builtin === undefined ? command.args : [builtin.path])).filter((arg) => arg.length > 0 && !arg.startsWith("-"));
+  const inline = builtin === undefined && !isStaticReaderCommand(command) ? inlineScriptReadPaths(command) : [];
+  if (inline.length > 0) return inline.every((path) => files.some((file) => samePathEnd(path, file)));
+  const named = (builtin === undefined ? command.args : [builtin.path]).filter((arg) => arg.length > 0 && !arg.startsWith("-"));
   return named.some((arg) => files.some((file) => samePathEnd(arg, file)));
 }
 
