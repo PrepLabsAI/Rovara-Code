@@ -259,11 +259,12 @@ describe("round 4 (1): the stream is read as SSE in every framing the spec allow
     const scanner = answer(route, true);
     const chunk = enc.encode("x".repeat(8_192));
     const chunks = 512;
-    const exec = RegExp.prototype.exec;
+    const original = Object.getOwnPropertyDescriptor(RegExp.prototype, "exec")?.value as (this: RegExp, input: string) => RegExpExecArray | null;
+    const exec = (re: RegExp, input: string): RegExpExecArray | null => original.call(re, input);
     let looked = 0;
     const spy = vi.spyOn(RegExp.prototype, "exec").mockImplementation(function (this: RegExp, input: string) {
       if (this.global && this.source.includes("\\r\\n")) looked += Math.max(0, input.length - this.lastIndex);
-      return exec.call(this, input);
+      return exec(this, input);
     });
     try {
       for (let i = 0; i < chunks; i++) if (scanner.push(chunk).hit) break;
