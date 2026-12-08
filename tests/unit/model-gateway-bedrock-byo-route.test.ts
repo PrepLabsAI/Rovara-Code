@@ -237,6 +237,29 @@ describe("agent route: the company's own Bedrock (DEC 238)", () => {
     }
   });
 
+  it("the same refused request has the same money outcome on bedrock_byo and on the company's anthropic_key: every error head is free on both (ANTHROPIC-FREE-ERRORS-1208)", async () => {
+    const money = async (g: ReturnType<typeof gateway>) => ({
+      committed: await committed(g.meter),
+      rows: (await g.meter.read(scope)).map((row) => [row.committed, row.reservedMicros, row.spentMicros, row.estimatedMicros]),
+      billed: g.meter.billedCalls(claims.iss, cidA),
+    });
+    for (const status of [400, 404, 413, 422, 429, 500, 529]) {
+      const outcomes = [];
+      for (const source of ["bedrock_byo", "anthropic_key"] as const) {
+        let keyCalls = 0;
+        const g = gateway({ bedrock: () => failing(status), overrides: { transport: async (request) => { keyCalls += 1; return failing(status)(request); } } });
+        g.choices.saved.set(cidA, source);
+        await call(g.deps);
+        expect(source === "bedrock_byo" ? g.sent.length : keyCalls, `${source} ${status} was sent`).toBe(1);
+        outcomes.push(await money(g));
+      }
+      expect(outcomes[1], String(status)).toEqual(outcomes[0]);
+      expect(outcomes[1]!.committed, String(status)).toBe(0);
+      expect(outcomes[1]!.billed, String(status)).toEqual([]);
+      expect(outcomes[1]!.rows.every((row) => row.every((n) => n === 0)), String(status)).toBe(true);
+    }
+  });
+
   it("a Bedrock throttle in the company's own account (a model whose quota is 0 there) names the quota and the Region, free", async () => {
     const canary = '{"message":"Too many tokens. arn:aws:bedrock:eu-west-1:111111111111:inference-profile/secret"}';
     const g = gateway({ bedrock: () => failing(429, canary) });
@@ -568,12 +591,41 @@ describe("Bedrock's limit on union-typed tool parameters (the company's own Bedr
       const g = gateway({ bedrock: () => failing(400, JSON.stringify({ message: text })), overrides: { log: (line) => { logs.push(line); } } });
       g.choices.saved.set(cidA, "bedrock_byo");
       const sink = await call(g.deps, { ...requestBody, tools: betaTools() });
-      expect(error(sink)).toEqual({ type: "provider_error", message: "provider unavailable" });
+      expect(error(sink)).toEqual({ type: "provider_error", message: "The AI provider refused this request." });
       expect(logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([
         { event: "refused", code: "provider_error", status: 502, upstreamStatus: 400, route: "agent", payer: "bedrock_byo", reason },
       ]);
       expect(JSON.stringify(logs)).not.toContain("BYO-CANARY");
       expect(JSON.stringify(logs)).not.toContain("vendor__tool");
+    }
+  });
+});
+
+// PROVIDER-RETRY-1208: the own-Bedrock route says which Bedrock answers are worth another try. ServiceUnavailableException (503), InternalServerException (500) and ThrottlingException / ModelNotReadyException (429) are
+// transient and free; a ValidationException (400), a refused role or a missing model are not.
+describe("own Bedrock: a transient Bedrock answer is marked, a refused request is not (PROVIDER-RETRY-1208)", () => {
+  it.each([[500, 502], [503, 502], [504, 502], [429, 429]])("a %i from Bedrock reaches the runtime as %i, marked transient, free, with no Bedrock text", async (status, passedOn) => {
+    const g = gateway({ bedrock: () => failing(status, "BEDROCK-CANARY ServiceUnavailableException") });
+    g.choices.saved.set(cidA, "bedrock_byo");
+    const sink = await call(g.deps);
+    expect(sink.status).toBe(passedOn);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("transient");
+    expect(await committed(g.meter)).toBe(0);
+    expect(sink.text()).not.toContain("BEDROCK-CANARY");
+  });
+  it.each([400, 404, 408, 413, 424])("a %i is rejected: the same request is refused again", async (status) => {
+    const g = gateway({ bedrock: () => failing(status, "{}") });
+    g.choices.saved.set(cidA, "bedrock_byo");
+    const sink = await call(g.deps);
+    expect(sink.status).toBe(502);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("rejected");
+    expect(await committed(g.meter)).toBe(0);
+  });
+  it("a refused role (401, 403) is rejected", async () => {
+    for (const status of [401, 403]) {
+      const g = gateway({ bedrock: () => failing(status, "{}") });
+      g.choices.saved.set(cidA, "bedrock_byo");
+      expect((await call(g.deps)).headers["x-rovara-provider-error"], String(status)).toBe("rejected");
     }
   });
 });

@@ -11,6 +11,8 @@ import { bedrockSafeTools, strictToolsFit } from "./bedrock-tool-schema.js";
 import { BEDROCK_CLAUDE_ID, bedrockConversePath, bedrockInvokePath } from "./bedrock-transport.js";
 import { BEDROCK_GLOBAL_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 import type { GuardFailure } from "./guard.js";
+import { dropRefusedSampling, withoutRefusedSampling } from "./sampling-params.js";
+import { dropRefusedThinking, withoutRefusedThinking } from "./thinking-params.js";
 import type { RefusedLogReason, RouteCall, RouteRefusal } from "./server.js";
 
 /** Pin the serving configuration; exemption is an operator billing decision, never source eligibility. */
@@ -35,28 +37,36 @@ export const ROVARA_AI_UNAVAILABLE: RouteRefusal = Object.freeze({ ok: false as 
  */
 export const ROVARA_AI_QUOTA: RouteRefusal = Object.freeze({ ok: false as const, status: 429, code: "rate_limit_error", message: "Rovara's AI has no room for this model right now: its AWS quota is used up or set to 0. Choose another model, or try again later." });
 export const PROVIDER_ERROR: RouteRefusal = Object.freeze({ ok: false as const, status: 502, code: "provider_error", message: "provider unavailable" });
+/**
+ * A request the provider refused as invalid (Bedrock's 400 ValidationException): the same 502 `provider_error`, with one fixed sentence so Code can tell it from an outage and say so in plain words
+ * (the same sentence is `PROVIDER_REFUSED_MESSAGE` in @agentx/contracts: this package imports none, a test keeps the two equal). Never the provider's own text.
+ */
+export const PROVIDER_REFUSED: RouteRefusal = Object.freeze({ ok: false as const, status: 502, code: "provider_error", message: "The AI provider refused this request." });
 /** Bedrock's InvokeModel body version for Anthropic models. */
 export const BEDROCK_ANTHROPIC_VERSION = "bedrock-2023-05-31";
 
 /**
  * The checked Anthropic body as Bedrock's InvokeModel takes it for a Claude id: no model or stream field (the path says both),
- * Bedrock's version, the allowed beta flags as a body field, and no metadata (Bedrock's Anthropic body has none). The tools are made safe for Bedrock's limit on
+ * Bedrock's version, the allowed beta flags as a body field, and no metadata (Bedrock's Anthropic body has none). A model that refuses sampling controls (`id`: sampling-params.ts) is sent none, and a `thinking` setting it refuses is rewritten (thinking-params.ts): the body may
+ * have been built for another model (an answers call on a company's own Bedrock answered by a substitute), and Bedrock answers `temperature is deprecated for this model` or a thinking-type error with a 400. The tools are made safe for Bedrock's limit on
  * union-typed parameters (bedrock-tool-schema.ts): this is the one place both Rovara's own Bedrock and a company's own pass (the company's own Anthropic key has anthropicKeyCall).
  */
 export function invokeCall(checked: RouteCall, id: string): RouteCall {
-  const rest = Object.fromEntries(Object.entries(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>).filter(([name]) => !["model", "stream", "metadata"].includes(name)));
+  const rest = Object.fromEntries(Object.entries(withoutRefusedThinking(withoutRefusedSampling(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>, id), id)).filter(([name]) => !["model", "stream", "metadata"].includes(name)));
   const beta = checked.headers["anthropic-beta"];
   const body = { anthropic_version: BEDROCK_ANTHROPIC_VERSION, ...rest, ...(rest.tools === undefined ? {} : { tools: bedrockSafeTools(rest.tools).tools }), ...(beta === undefined ? {} : { anthropic_beta: beta.split(",").map((flag) => flag.trim()) }) };
   return { ...checked, model: id, bytes: Buffer.from(JSON.stringify(body)), headers: { "content-type": "application/json" }, path: bedrockInvokePath(id, checked.streaming) };
 }
 
 /**
- * The checked call as the company's OWN Anthropic key sends it (api.anthropic.com Messages): the same tool rewrite as invokeCall, and nothing else. The API holds the strict tools of one request to the same
+ * The checked call as the company's OWN Anthropic key sends it (api.anthropic.com Messages): the same tool rewrite as invokeCall and the same sampling rule (a model that refuses `temperature`, `top_p` and `top_k` is sent none), and nothing else. The API holds the strict tools of one request to the same
  * limits as Bedrock does (20 strict tools, 24 optional parameters, 16 union-typed parameters; Anthropic docs, "Structured outputs", "Schema complexity limits": they "apply to all requests with `strict: true`"),
  * and a refused request here comes back to Pi as this route's 502 `provider_error`, which Pi's own retry without strict (it reads a 400 `invalid_request_error`) never sees. So the limits are kept before the call,
  * not after it fails. A request whose strict tools are within the limits (or with no tools) goes through byte for byte: not reshaped, and a prompt cache is not disturbed.
  */
-export function anthropicKeyCall(checked: RouteCall): RouteCall {
+export function anthropicKeyCall(call: RouteCall): RouteCall {
+  // A model that refuses sampling controls is sent none (sampling-params.ts) and one that refuses the `thinking` setting is sent the one it takes (thinking-params.ts); every other model's body is the checked bytes as they were.
+  const checked = dropRefusedThinking(dropRefusedSampling(call, call.model), call.model);
   let body: Record<string, unknown>;
   try { body = JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>; } catch { return checked; }
   // Only a request past the limits is reshaped: the Messages API takes nullable types and Pi's strict form as they are, so anything within them goes out as it came.
@@ -115,7 +125,8 @@ export function rovaraProviderFailure(status: number, body?: Uint8Array): { char
   if (status === 401) return { charged: false, refusal: ROVARA_AI_UNAVAILABLE, reason: "bedrock_401" };
   if (status === 403) return { charged: false, refusal: ROVARA_AI_UNAVAILABLE, reason: "bedrock_403" };
   if (status === 429) return { charged: false, refusal: ROVARA_AI_QUOTA, reason: "bedrock_429" };
-  return { charged: false, refusal: PROVIDER_ERROR, reason: bedrockValidationReason(status, body) ?? "bedrock_other" };
+  const validation = bedrockValidationReason(status, body);
+  return validation === undefined ? { charged: false, refusal: PROVIDER_ERROR, reason: "bedrock_other" } : { charged: false, refusal: PROVIDER_REFUSED, reason: validation };
 }
 
 /** Whether a model id a company picked on its OWN Bedrock can be sent: Claude (InvokeModel), any other maker's (Converse), and a `global.` profile of another maker only on a connection that allows global routing. */

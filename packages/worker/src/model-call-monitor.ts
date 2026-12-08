@@ -1,6 +1,7 @@
 import { GATEWAY_STOPS, GATEWAY_STOP_CODES, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_SIGNAL, MODEL_PROVIDERS, canonicalModelName, editionFromEnvironment, modelNotEnabledSentence, type Edition, type E2EModelFailureClass, type ModelProvider } from "@agentx/contracts";
-import { MODEL_NOT_ENABLED_SIGNAL, MODEL_NOT_OFFERED_DETAIL, MODEL_QUOTA_DETAIL, MODEL_QUOTA_SIGNAL, MODEL_NOT_OFFERED_SIGNAL, RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_REFUSED_SIGNAL, classifyProviderFailure } from "@agentx/model-runtime";
+import { MODEL_NOT_ENABLED_SIGNAL, MODEL_NOT_OFFERED_DETAIL, MODEL_QUOTA_DETAIL, MODEL_QUOTA_SIGNAL, MODEL_NOT_OFFERED_SIGNAL, RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_REFUSED_SIGNAL, PROVIDER_BUSY_SIGNAL, PROVIDER_BUSY_WORDS, classifyProviderFailure } from "@agentx/model-runtime";
 import type { WorkerLogSink } from "./worker-log.js";
+import { PROVIDER_REFUSED_DETAIL, PROVIDER_REFUSED_SIGNAL } from "@agentx/contracts";
 
 /**
  * Model-call primitives for the worker (PLANINC-3a), all pure or driven by an injected clock:
@@ -130,7 +131,7 @@ function keyedFacts(provider: ModelProvider, message: Record<string, unknown>): 
 
 /**
  * A routed call the model gateway refused in model-runtime's own fixed sentence, whichever provider the message names: DEC 254g (the gateway does not offer the model: `model-not-found ModelNotOffered`, 400) and
- * a fixed gateway stop (GATEWAY_STOPS, e.g. the missing monthly AI limit: `request-rejected CompanyLimitNotSet`, 403) and the run price refusal (the run's price authorization no longer fits the call: `request-rejected RunPriceRefused`, 409, a stop with its own stable signal and no new class). Matched whole, never copied.
+ * a fixed gateway stop (GATEWAY_STOPS, e.g. the missing monthly AI limit: `request-rejected CompanyLimitNotSet`, 403) and the provider-refused sentence (the gateway's fixed 502: `request-rejected ProviderRefused`) and the run price refusal (the run's price authorization no longer fits the call: `request-rejected RunPriceRefused`, 409, a stop with its own stable signal and no new class). Matched whole, never copied.
  */
 function fixedSentenceFailure(message: Record<string, unknown>, attempt: number, provider: ModelProvider | undefined, durationMs: number | undefined): ModelCallNotePayload | undefined {
   const text = typeof message.errorMessage === "string" ? message.errorMessage : undefined;
@@ -139,9 +140,12 @@ function fixedSentenceFailure(message: Record<string, unknown>, attempt: number,
   const stop = GATEWAY_STOP_CODES.find((code) => GATEWAY_STOPS[code].message === text);
   if (stop !== undefined) return { modelCall: { outcome: "failed", class: "request-rejected", signal: GATEWAY_STOPS[stop].signal, ...common, status: GATEWAY_STOPS[stop].status, ...tail } };
   if (text === RUN_PRICE_ROSE_MESSAGE) return { modelCall: { outcome: "failed", class: "request-rejected", signal: RUN_PRICE_ROSE_SIGNAL, ...common, status: 409, ...tail } };
+  // PROVIDER-RETRY-1208: the provider stayed busy through every try (the model runtime's fixed sentence, matched whole): a brief outage of the provider, with its own stable signal for the UI to map.
+  if (text === PROVIDER_BUSY_WORDS) return { modelCall: { outcome: "failed", class: "provider-outage", signal: PROVIDER_BUSY_SIGNAL, ...common, ...tail } };
   if (text === RUN_PRICE_REFUSED_MESSAGE) return { modelCall: { outcome: "failed", class: "request-rejected", signal: RUN_PRICE_REFUSED_SIGNAL, ...common, status: 409, ...tail } };
   if (text !== undefined && TRANSPORT_FAILURE.exec(text.slice(0, 4_000))?.[1] === MODEL_NOT_OFFERED_DETAIL) return { modelCall: { outcome: "failed", class: "model-not-found", signal: MODEL_NOT_OFFERED_SIGNAL, ...common, status: 400, ...tail } };
   if (text !== undefined && TRANSPORT_FAILURE.exec(text.slice(0, 4_000))?.[1] === MODEL_QUOTA_DETAIL) return { modelCall: { outcome: "failed", class: "limit-or-rate-limited", signal: MODEL_QUOTA_SIGNAL, ...common, status: 429, ...tail } };
+  if (text !== undefined && TRANSPORT_FAILURE.exec(text.slice(0, 4_000))?.[1] === PROVIDER_REFUSED_DETAIL) return { modelCall: { outcome: "failed", class: "request-rejected", signal: PROVIDER_REFUSED_SIGNAL, ...common, status: 502, ...tail } };
   return undefined;
 }
 
@@ -236,6 +240,8 @@ export function modelFailureNextAction(note: Extract<ModelCallNote, { outcome: "
   if (note.signal === MODEL_NOT_ENABLED_SIGNAL) return modelNotEnabledSentence(note.model, edition);
   if (note.signal === MODEL_NOT_OFFERED_SIGNAL) return MODEL_NOT_OFFERED_NEXT;
   if (note.signal === MODEL_QUOTA_SIGNAL) return MODEL_QUOTA_NEXT;
+  // The provider refused the request itself: nothing in the model settings is wrong, and a second try may differ.
+  if (note.signal === PROVIDER_REFUSED_SIGNAL) return "retry the step";
   if (note.status === 402) return "add credits to the model account, then retry";
   switch (note.class) {
     case "key-rejected": return note.chatgpt === true ? "connect ChatGPT again, then retry" : "check the model key and its permissions, then retry";

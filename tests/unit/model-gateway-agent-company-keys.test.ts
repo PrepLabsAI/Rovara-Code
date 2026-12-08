@@ -14,7 +14,8 @@ import type { LearningKeySource } from "../../packages/model-gateway/src/learnin
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
 import { NotSentError, type ProviderRequest } from "../../packages/model-gateway/src/provider.js";
-import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, CHARGED_FAULT_HEADER, RELEASED_FAULT_HEADER, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { readFileSync } from "node:fs";
+import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, CHARGED_FAULT_HEADER, PROVIDER_ERROR_HEADER, RELEASED_FAULT_HEADER, providerErrorMark, openAiQuotaSpent, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup, sse } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
@@ -141,17 +142,27 @@ describe("agent route, company-key mode (DEC 236)", () => {
     }
   });
 
-  it("a 429 and every 5xx are free: no output, nothing used, the hold is released (RETRY-PARITY-1204); a 400 keeps its earlier accounting", async () => {
-    for (const status of [429, 500, 502, 503, 504, 529, 599]) {
+  it("every error answer head is free on the company's own Anthropic key: 4xx (400, 404, 413, 422, 408), 429 and every 5xx release the hold, commit 0 and write no billable line (ANTHROPIC-FREE-ERRORS-1208)", async () => {
+    for (const status of [400, 404, 408, 413, 422, 429, 500, 502, 503, 504, 529, 599]) {
       const g = companyGateway({ transport: async () => ({ status, body: (async function* () { yield Buffer.from("{}"); })() }) });
+      const reserve = vi.spyOn(g.meter, "reserve");
       const sink = await call(g.deps);
       expect(sink.status, String(status)).toBe(502);
+      expect(reserve, String(status)).toHaveBeenCalledTimes(1);
+      expect(reserve.mock.calls[0]![0].estimateMicros, String(status)).toBeGreaterThan(0);
       expect(await committed(g.meter), String(status)).toBe(0);
-      expect((await g.meter.read(scope)).map((row) => [row.reservedMicros, row.spentMicros, row.estimatedMicros]), String(status)).toEqual((await g.meter.read(scope)).map(() => [0, 0, 0]));
+      expect((await g.meter.read(scope)).map((row) => [row.committed, row.reservedMicros, row.spentMicros, row.estimatedMicros]), String(status)).toEqual((await g.meter.read(scope)).map(() => [0, 0, 0, 0]));
+      expect(g.meter.billedCalls(claims.iss, cidA), String(status)).toEqual([]);
     }
-    const g400 = companyGateway({ transport: async () => ({ status: 400, body: (async function* () { yield Buffer.from("{}"); })() }) });
-    expect((await call(g400.deps)).status).toBe(502);
-    expect(await committed(g400.meter)).toBeGreaterThan(0);
+  });
+
+  it("the install's own Anthropic key (no company key) releases every error head too: a 4xx other than 429 is free, the same rule", async () => {
+    for (const status of [400, 401, 403, 404, 413, 422]) {
+      const g = setup({ transport: async () => ({ status, body: (async function* () { yield Buffer.from("{}"); })() }) });
+      expect((await call(g.deps)).status, String(status)).toBe(502);
+      expect(await committed(g.meter), String(status)).toBe(0);
+      expect((await g.meter.read(scope)).every((row) => row.spentMicros === 0 && row.estimatedMicros === 0 && row.reservedMicros === 0), String(status)).toBe(true);
+    }
   });
 
   it("the install's own Anthropic key (no company key) releases a 5xx hold too, the same rule", async () => {
@@ -213,6 +224,21 @@ describe("own Anthropic key: a 5xx, a retry, and the money", () => {
     }
   });
 
+  it("ANTHROPIC-FREE-ERRORS-1208 does not touch a stream that began: a 200 head, output, then an error is still metered by what was used (company key and install key alike)", async () => {
+    const broken = () => ({ status: 200, body: (async function* () {
+      yield sse("message_start", { message: { usage: { input_tokens: 1_000, output_tokens: 0 } } });
+      yield sse("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+      yield sse("content_block_delta", { index: 0, delta: { type: "text_delta", text: "partial" } });
+      yield sse("message_delta", { usage: { output_tokens: 20 } });
+      yield sse("error", { error: { type: "overloaded_error", message: "Overloaded" } });
+    })() });
+    for (const [name, g] of [["company key", companyGateway({ transport: async () => broken() })], ["install key", setup({ transport: async () => broken() })]] as const) {
+      await call(g.deps, BODY);
+      expect(await spentOf(g.meter), name).toEqual((await g.meter.read(scope)).map(() => ONE_ANSWER));
+      expect((await g.meter.read(scope)).map((row) => [row.committed, row.reservedMicros]), name).toEqual((await g.meter.read(scope)).map(() => [ONE_ANSWER, 0]));
+    }
+  });
+
   it("an error BEFORE the provider's final usage reports nothing exact (the output is unknown): the hold stands, as before", async () => {
     const g = companyGateway({ transport: async () => ({ status: 200, body: (async function* () {
       yield sse("message_start", { message: { usage: { input_tokens: 1_000, output_tokens: 0 } } });
@@ -243,19 +269,19 @@ describe("own Anthropic key: a 5xx, a retry, and the money", () => {
     expect(await committed(unsent.meter)).toBe(0);
   });
 
-  it("only a 5xx that left nothing charged says so (released): a charged error head (an own Anthropic 400, kept at the hold) and a 502 after the send do not, so the runtime never sends them again", async () => {
+  it("only a 5xx that left nothing charged says so (released): a 502 after the send does not, so the runtime never sends them again", async () => {
     // The provider's own 5xx head: released, and it says so. The runtime retries ONLY an answer with this mark, so a 5xx from anything between it and the gateway (a load balancer) is one send.
     const head = companyGateway({ transport: async () => ({ status: 503, body: (async function* () { yield Buffer.from("{}"); })() }) });
     const released = await call(head.deps, BODY);
     expect(released.status).toBe(502);
     expect(released.headers[RELEASED_FAULT_HEADER]).toBe("1");
     expect(await committed(head.meter)).toBe(0);
-    // An own Anthropic 400 head keeps the hold, but the gateway answers it as the same 502: it must not be marked released, or each retry would book another hold.
+    // An own Anthropic 400 head is free too (ANTHROPIC-FREE-ERRORS-1208), so it is released like every other source's error head: nothing is booked, so a retry books nothing twice.
     const kept = companyGateway({ transport: async () => ({ status: 400, body: (async function* () { yield Buffer.from("{}"); })() }) });
-    const charged = await call(kept.deps, BODY);
-    expect(charged.status).toBe(502);
-    expect(await committed(kept.meter)).toBeGreaterThan(0);
-    expect(charged.headers[RELEASED_FAULT_HEADER]).toBeUndefined();
+    const freed = await call(kept.deps, BODY);
+    expect(freed.status).toBe(502);
+    expect(await committed(kept.meter)).toBe(0);
+    expect(freed.headers[RELEASED_FAULT_HEADER]).toBe("1");
     // A connection that broke after the send: charged, never released.
     const broke = companyGateway({ transport: async () => { throw new Error("socket hang up"); } });
     expect((await call(broke.deps, BODY)).headers[RELEASED_FAULT_HEADER]).toBeUndefined();
@@ -384,5 +410,64 @@ describe("gateway process, company-key mode", () => {
 
   it("refuses to start in company-key mode without a company key source (no silent fallback)", async () => {
     await expect(serve(undefined)).rejects.toThrow("company-key mode needs the company key store");
+  });
+});
+
+// PROVIDER-RETRY-1208: the gateway says, in one fixed header, whether a provider's error answer is worth another try (the runtime reads it: model-runtime PROVIDER_ERROR_HEADER).
+describe("a provider's error answer is marked transient or rejected (own Anthropic key)", () => {
+  const BODY = { ...requestBody, max_tokens: 4_096 };
+  const head = (status: number) => ({ status, body: (async function* () { yield Buffer.from("PROVIDER-CANARY"); })() });
+  it.each([[500, "transient"], [503, "transient"], [529, "transient"], [502, "transient"], [504, "transient"], [429, "transient"]])("a %i from Anthropic is %s: free, passed on as the gateway's 502, no provider text", async (status, mark) => {
+    const g = companyGateway({ transport: async () => head(status) });
+    const sink = await call(g.deps, BODY);
+    expect(sink.status).toBe(502);
+    expect(sink.headers[PROVIDER_ERROR_HEADER]).toBe(mark);
+    expect(await committed(g.meter)).toBe(0);
+    expect(sink.text()).not.toContain("PROVIDER-CANARY");
+  });
+  it("a 400 the provider refused is rejected and free (ANTHROPIC-FREE-ERRORS-1208: released, 0 committed): never marked transient", async () => {
+    const g = companyGateway({ transport: async () => head(400) });
+    const sink = await call(g.deps, BODY);
+    expect(sink.status).toBe(502);
+    expect(sink.headers[PROVIDER_ERROR_HEADER]).toBe("rejected");
+    expect(sink.headers[RELEASED_FAULT_HEADER]).toBe("1");
+    expect(await committed(g.meter)).toBe(0);
+  });
+  it("a refused key and a missing model are rejected", async () => {
+    for (const status of [401, 403, 404, 422]) {
+      const sink = await call(companyGateway({ transport: async () => head(status) }).deps, BODY);
+      expect(sink.headers[PROVIDER_ERROR_HEADER], String(status)).toBe("rejected");
+    }
+  });
+  it("a call that broke after the send, and a call never sent, carry no provider mark (they are not a provider's answer)", async () => {
+    expect((await call(companyGateway({ transport: async () => { throw new Error("socket hang up"); } }).deps, BODY)).headers[PROVIDER_ERROR_HEADER]).toBeUndefined();
+    expect((await call(companyGateway({ transport: async () => { throw new NotSentError(); } }).deps, BODY)).headers[PROVIDER_ERROR_HEADER]).toBeUndefined();
+  });
+  it("the header name is the one the runtime reads", () => {
+    expect(readFileSync("packages/model-runtime/src/index.ts", "utf8")).toContain(`export const PROVIDER_ERROR_HEADER = "${PROVIDER_ERROR_HEADER}"`);
+  });
+});
+
+describe("providerErrorMark: which provider statuses are transient", () => {
+  const mark = (status: number, charged = false, quotaSpent = false) => providerErrorMark(status, charged, quotaSpent)[PROVIDER_ERROR_HEADER];
+  it("every busy or failing head, and a 429 throttle, is transient", () => {
+    for (const status of [429, 500, 502, 503, 504, 529]) expect(mark(status), String(status)).toBe("transient");
+  });
+  it("a 429 that says the quota or billing is used up is rejected (owner 2026-12-08)", () => {
+    expect(mark(429, false, true)).toBe("rejected");
+  });
+  it("a 4xx, a 501 and anything charged are rejected", () => {
+    for (const status of [400, 401, 402, 403, 404, 408, 409, 413, 422, 424, 501, 505]) expect(mark(status), String(status)).toBe("rejected");
+    for (const status of [429, 500, 503, 529]) expect(mark(status, true), `charged ${status}`).toBe("rejected");
+  });
+  it("openAiQuotaSpent reads fixed fields only, and only on a 429", () => {
+    const body = (error: unknown) => Buffer.from(JSON.stringify({ error }));
+    expect(openAiQuotaSpent(429, body({ code: "insufficient_quota", type: "insufficient_quota" }))).toBe(true);
+    expect(openAiQuotaSpent(429, body({ code: null, type: "billing_hard_limit_reached" }))).toBe(true);
+    expect(openAiQuotaSpent(429, body({ code: "rate_limit_exceeded", type: "tokens", message: "insufficient_quota" }))).toBe(false);
+    expect(openAiQuotaSpent(429, Buffer.from("not json"))).toBe(false);
+    expect(openAiQuotaSpent(429, undefined)).toBe(false);
+    expect(openAiQuotaSpent(429, body("insufficient_quota"))).toBe(false);
+    expect(openAiQuotaSpent(400, body({ code: "insufficient_quota" }))).toBe(false);
   });
 });
