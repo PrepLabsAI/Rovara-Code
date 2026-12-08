@@ -9,7 +9,7 @@ import type { SlackThreadFacts, SlackThreadReader } from "../../lessons/slack-so
 import { readChannelBinding } from "./bindings.js";
 import { personIsServed, tenantIsCompanys, type ChannelCompanyOf, type ChannelMemberRule } from "./company.js";
 import { sendChannelCommand } from "./commands.js";
-import { linkedPerson } from "./links.js";
+import { chatIdentityReader, resolveConnectedIdentity } from "../people/connected-identity.js";
 import { readTaskThread } from "./threads.js";
 import { taskSessionId } from "../sessions/create.js";
 
@@ -61,8 +61,8 @@ export function createSlackThreadReader(deps: SlackThreadReaderDeps): SlackThrea
         if (!personOf.has(userId)) {
           const actor = { channel: conversation.channel, tenant: conversation.tenant, userId };
           // An account id that is not a chat account of this channel (or a link that cannot be read) has no person here.
-          let linked: string | undefined;
-          try { linked = await linkedPerson({ store: deps.store, orgId: deps.orgId, now: deps.now }, actor); } catch { linked = undefined; }
+          const identity = await resolveConnectedIdentity({ chat: chatIdentityReader({ store: deps.store, now: deps.now }) }, { tool: "chat", company: deps.orgId, actor });
+          const linked = identity.answer === "linked" ? identity.personId : undefined;
           personOf.set(userId, linked !== undefined && (await personIsServed(deps.isMember, deps.orgId, linked, actor)) ? linked : undefined);
         }
         return personOf.get(userId);

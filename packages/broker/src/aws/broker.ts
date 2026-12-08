@@ -6,7 +6,7 @@ import { isServerReadRequest } from "./developer-routes.js";
 import { createHostedBrokerCoreServices } from "./core-job-services.js"; import { codeSettingsReader, companyCodeSettingsReader } from "./project-code-settings.js"; import { hostedPolicySource } from "./core-policy-source.js";
 import { planCanonicalProjectIdentity, coreProjectSnapshotFence } from "./project-registration-identity.js";
 import { listSlackWorkspaceScopes } from "./slack-workspace-binding.js";
-import { createSlackPersonResolver, slackBindingCompany, slackCompanyPerson, slackCompanyProject } from "./slack-person.js";
+import { answeredOrThrow, createSlackPersonResolver, slackBindingCompany, slackCompanyIdentity, slackCompanyProject } from "./slack-person.js";
 import { latestRevisionRowFor } from "./company-layout.js";
 import { slackChannelBindingKeyFor } from "./slack-company-layout.js";
 import { slackCompanyDependenciesFromEnvironment, type SlackCompanyWiring } from "./slack-company-wiring.js";
@@ -4850,8 +4850,8 @@ async function cancelWorkspaceTask(
 async function companySlackCaller(dependencies: AwsBrokerDependencies, thread: SlackThread, userId: string): Promise<DeveloperCaller> {
   const legacy = slackWorkflowCaller(userId);
   try {
-    const person = await slackCompanyPerson(dependencies, thread.teamId, userId);
-    if (person.kind === "linked") return { developerId: person.personId, sessionId: legacy.sessionId, amr: legacy.amr, name: "Rovara member" };
+    const person = answeredOrThrow(await slackCompanyIdentity(dependencies, thread.teamId, userId));
+    if (person.answer === "linked") return { developerId: person.personId, sessionId: legacy.sessionId, amr: legacy.amr, name: "Rovara member" };
   } catch { /* One refusal, no directory or member diagnostics. */ }
   throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE);
 }

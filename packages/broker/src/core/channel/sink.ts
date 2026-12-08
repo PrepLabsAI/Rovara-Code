@@ -18,7 +18,8 @@ import {
 } from "@agentx/contracts";
 import { readChannelBinding } from "./bindings.js";
 import { cardMayBeDecidedInChat, readApprovalCard, type ApprovalCard } from "./cards.js";
-import { channelLinkFence, issueChannelLinkCode, linkedPerson } from "./links.js";
+import { channelLinkFence, issueChannelLinkCode } from "./links.js";
+import { answeredOrThrow, chatIdentityReader, resolveConnectedIdentity } from "../people/connected-identity.js";
 import { personIsServed, type ChannelCompanyOf, type ChannelMemberRule } from "./company.js";
 
 type Log = (entry: Record<string, unknown>) => void;
@@ -173,8 +174,8 @@ export function createChannelSink(deps: ChannelSinkDeps): ChannelInboundSink {
     const placed = await place(kind, item, scope);
     if (placed === undefined) return undefined;
     const { orgId, projectName } = placed;
-    const personId = await (deps.personOf?.(orgId, item.actor) ?? linkedPerson({ store: deps.store, orgId, now: deps.now }, item.actor));
-    if (personId === undefined) {
+    const who = answeredOrThrow(await resolveConnectedIdentity({ chat: chatIdentityReader({ store: deps.store, now: deps.now, personOf: deps.personOf }) }, { tool: "chat", company: orgId, actor: item.actor }));
+    if (who.answer !== "linked") {
       // One notice per person an hour. The code goes to that person alone: a code others can read is a code they can ask the owner to confirm. When the private send fails (the chat refused it, or could not show it to one person),
       // the hour's claim is freed, so the next mention sends it again instead of waiting an hour for a code nobody saw.
       // An unlinked account writes no event claim (a busy channel cannot grow the store by mentioning the bot), only this one row an hour.
@@ -186,6 +187,7 @@ export function createChannelSink(deps: ChannelSinkDeps): ChannelInboundSink {
       log({ event: "channel.link_required", kind });
       return undefined;
     }
+    const personId = who.personId;
     if (!(await personIsServed(deps.isMember, orgId, personId, item.actor))) { log({ event: "channel.refused", reason: "not_member", kind }); return undefined; }
     if (!(await claim(orgId, `EVENT#${kind}/${item.eventId}`, EVENT_DEDUPE_SECONDS, scope))) { log({ event: "channel.duplicate", kind }); return undefined; }
     // The person was read once, here: whatever is written for them carries this check, so an unlink that commits before the write wins.
