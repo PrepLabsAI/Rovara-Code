@@ -135,13 +135,13 @@ async function claim(store: Pick<DocumentStore, "put" | "get">, orgId: OrgId, se
   return (await store.get(claimKey(orgId, sessionId, key)))?.["state"] === "sending" ? "busy" : "done";
 }
 
-/** The key a plan's card is claimed under: one per plan revision and content (the card handler and the reminder's check agree on it). */
 /** "plan for "x" is ready for review", "requirements for "x" are ready for review", "design for ...": the document the task waits on, by the Full task's review phase. */
 function documentReadyWords(workflow: WorkflowSnapshot, title: string): string {
   const document = currentDocumentType(workflow);
   return `${document} for "${title}" ${document === "requirements" ? "are" : "is"} ready for review`;
 }
 
+/** The key a plan's card is claimed under: one per plan revision and content (the card handler and the reminder's check agree on it). */
 const planCardKey = (revision: number, artifactDigest: string): string => `plan#${String(revision)}#${artifactDigest.slice(0, 16)}`;
 
 /**

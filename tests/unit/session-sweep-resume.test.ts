@@ -90,4 +90,31 @@ describe("the session sweep goes on where the last pass stopped", () => {
     expect(passes).toBeLessThanOrEqual(8);
     expect(typeof lastComplete).toBe("boolean");
   });
+
+  it("one session that alone costs more than a whole pass is passed over, never re-tried at the start of every pass: the sweep does not wedge on it", async () => {
+    // Every position of the list, since a session first in the list starves all others and a last one none.
+    for (let poison = 0; poison < 5; poison++) {
+      const refreshed = new Set<string>();
+      const logged: Record<string, unknown>[] = [];
+      const w = await world(5);
+      const scan: SweepScan = { cursor: undefined };
+      const failed: number[] = [];
+      const pass = boundedCorePass(w.store, () => Date.now(), async (limited, deadlineMs, hasRoom) => {
+        const deps = w.deps(limited as MemoryDocumentStore);
+        const heavy: SummaryDependencies = { ...deps, log: (entry) => { logged.push(entry); }, facts: { read: async (orgId, taskId) => {
+          if (taskId === taskOf(poison)) for (let i = 0; i < CORE_PASS_MAX_OPERATIONS; i++) await limited.get({ pk: `DEVTASK#${taskId}`, sk: "META" });
+          refreshed.add(taskId);
+          return deps.facts.read(orgId, taskId);
+        } } };
+        const result = await sweepOpenSessions(heavy, { companyId: ORG, scan, hasRoom, maxItems: 100, budgetMs: Math.max(0, deadlineMs - Date.now()) });
+        failed.push(result.failed);
+        return { ...result };
+      });
+      for (let n = 0; n < 4; n++) await pass.pass({ budgetMs: 10_000 });
+      expect([...refreshed].sort(), `poisoned task ${String(poison)}`).toEqual([0, 1, 2, 3, 4].filter((n) => n !== poison).map(taskOf).sort());
+      // It is a failure of that one session (logged as too large), not of the sessions after it.
+      expect(failed.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(1);
+      expect(logged.some((entry) => entry["event"] === "agent_session.sweep_refresh_failed" && entry["error"] === "too_large")).toBe(true);
+    }
+  });
 });

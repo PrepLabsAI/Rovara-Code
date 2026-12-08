@@ -35,17 +35,22 @@ type Item = { sk?: unknown; orgId?: unknown; sessionId?: unknown };
 /** No further session may be started: out of time, out of items, or the pass's own allowance is nearly spent (`hasRoom`). */
 const outOfRoom = (run: SweepRun): boolean => run.now().getTime() >= run.deadline || run.scanned >= run.maxItems || run.options.hasRoom?.() === false;
 
-/** Refreshes one listed session. True when the pass has no allowance left for it or the sessions after it (this session was not refreshed). */
-async function refreshListed(run: SweepRun, item: Item): Promise<boolean> {
+/**
+ * Refreshes one listed session. `"here"` when the pass ran out of allowance in it (it was not refreshed: the next pass starts at it). `"after"` when it was the first session of the pass and still ran out: it alone
+ * costs more than a whole pass, so starting the next pass at it again would wedge the sweep on it for good. It counts as failed and the next pass starts after it (the next round of the list tries it again).
+ */
+async function refreshListed(run: SweepRun, item: Item): Promise<false | "here" | "after"> {
   run.scanned += 1;
   const { orgId, sessionId } = item;
   if (run.options.companyId !== undefined && orgId !== run.options.companyId) return false;
   if (typeof orgId !== "string" || typeof sessionId !== "string") return false;
   run.result.visited += 1;
   try { if (await refreshSessionSummary(run.deps, orgId, sessionId) === "updated") run.result.updated += 1; } catch (error) {
-    if (error instanceof PassBudgetExhausted) { run.result.visited -= 1; return true; }
+    const exhausted = error instanceof PassBudgetExhausted;
+    if (exhausted && run.result.visited > 1) { run.result.visited -= 1; return "here"; }
     run.result.failed += 1;
-    run.log({ event: "agent_session.sweep_refresh_failed", sessionId, error: error instanceof Error ? error.name : "unknown" });
+    run.log({ event: "agent_session.sweep_refresh_failed", sessionId, error: exhausted ? "too_large" : error instanceof Error ? error.name : "unknown" });
+    if (exhausted) return "after";
   }
   return false;
 }
@@ -56,7 +61,10 @@ async function sweepPage(run: SweepRun, items: readonly Item[], resume: string |
     const key = typeof item.sk === "string" ? item.sk : undefined;
     if (resume !== undefined && key !== undefined && key < resume) continue;
     // A session started with no allowance left could be cut off after its summary was written but before its moments were (and those are told only on a change).
-    if (outOfRoom(run) || await refreshListed(run, item)) return { stopped: true, at: key };
+    if (outOfRoom(run)) return { stopped: true, at: key };
+    const cut = await refreshListed(run, item);
+    // "\u0000" sorts right after `key` and before every later key: the next pass begins with the session after this one.
+    if (cut !== false) return { stopped: true, at: cut === "here" || key === undefined ? key : `${key}\u0000` };
   }
   return { stopped: false };
 }
