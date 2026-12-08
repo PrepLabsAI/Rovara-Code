@@ -335,7 +335,7 @@ describe("the gate's classifier and the message router use the same company runt
     expect(w.gatewayCalls).toHaveLength(1);
     expect(w.gatewayCalls[0]!.url).toBe(`${GATEWAY}/v1/answers/v1/messages`);
     expect(claimsOf(w.gatewayCalls[0]!.token)).toMatchObject({ cid: ORG_A, stp: ANSWERS_STEP });
-    expect(w.gatewayCalls[0]!.body["max_tokens"]).toBe(120);
+    expect(w.gatewayCalls[0]!.body["max_tokens"]).toBe(800);
     expect(install).not.toHaveBeenCalled();
   });
 

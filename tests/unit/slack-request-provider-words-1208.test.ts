@@ -69,16 +69,16 @@ describe("the router, on the real model runtime", () => {
   const otherAnswer = () => Response.json({ error: { type: "provider_error", message: "provider unavailable" } }, { status: 502, headers: { [RELEASED_FAULT_HEADER]: "1" } });
 
   it("a request the AI provider refused is `refused`, still unclear and invalid", async () => {
-    expect(await answers(refusedAnswer)()).toEqual({ kind: "unclear", outcome: "invalid", provider: "refused" });
+    expect(await answers(refusedAnswer)()).toEqual({ kind: "unclear", outcome: "invalid", provider: "refused", invalidReason: "provider_error" });
   });
 
   it("a provider that stayed busy through every try is `busy`", async () => {
-    expect(await answers(busyAnswer)()).toEqual({ kind: "unclear", outcome: "invalid", provider: "busy" });
+    expect(await answers(busyAnswer)()).toEqual({ kind: "unclear", outcome: "invalid", provider: "busy", invalidReason: "provider_error" });
   });
 
   it("any other fault names no provider", async () => {
-    expect(await answers(otherAnswer)()).toEqual({ kind: "unclear", outcome: "invalid" });
-    expect(await answers(() => new Response("{}", { status: 401 }))()).toEqual({ kind: "unclear", outcome: "invalid" });
+    expect(await answers(otherAnswer)()).toEqual({ kind: "unclear", outcome: "invalid", invalidReason: "provider_error" });
+    expect(await answers(() => new Response("{}", { status: 401 }))()).toEqual({ kind: "unclear", outcome: "invalid", invalidReason: "provider_error" });
   });
 });
 
