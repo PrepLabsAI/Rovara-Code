@@ -9,7 +9,7 @@
 import type { DocumentStore, OrgId, SessionId } from "@agentx/contracts";
 import { startSessionProjector } from "../core/sessions/projector.js";
 import { settleSteerDeliveriesFor } from "../core/sessions/steer.js";
-import { sweepOpenSessions, type SweepResult, type SweepScan } from "../core/sessions/sweep.js";
+import { sweepOpenSessions, type SweepResult } from "../core/sessions/sweep.js";
 import { refreshSessionSummary, type SessionChangeHook, type SummaryDependencies } from "../core/sessions/summary.js";
 import type { NoticeService } from "./notices.js";
 
@@ -34,7 +34,7 @@ export interface SessionService {
   readonly deps: SummaryDependencies;
   /** Subscribes the projector to the store's change feed. */
   start(): Promise<{ stop(): Promise<void> } | undefined>;
-  sweep(options?: { budgetMs?: number; pageSize?: number; companyId?: OrgId; maxItems?: number; scan?: SweepScan; hasRoom?: () => boolean }): Promise<SweepResult>;
+  sweep(options?: { budgetMs?: number; pageSize?: number; companyId?: OrgId; maxItems?: number; hasRoom?: () => boolean }): Promise<SweepResult>;
   refresh(orgId: OrgId, sessionId: SessionId): Promise<"unchanged" | "updated">;
 }
 

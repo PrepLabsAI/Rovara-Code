@@ -7,7 +7,7 @@ import { boundedCorePass, CORE_PASS_MAX_OPERATIONS } from "../../packages/broker
 import { CORE_JOBS } from "../../packages/broker/src/core-host/jobs.js";
 import {
   SESSION_FULL_REFRESH_MS, TASK_STAMP_ABSENT, createTaskSessionItems, developerIdOf, refreshSessionSummary, sweepOpenSessions, taskSessionId,
-  type SweepResult, type SweepScan, type SummaryDependencies, type TaskFactsSource,
+  type SweepResult, type SummaryDependencies, type TaskFactsSource,
 } from "../../packages/broker/src/core/sessions/index.js";
 import { createTaskFactsSource, taskSourceStamp } from "../../packages/broker/src/core-host/app/facts.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -63,10 +63,9 @@ async function world(count: number, options: { orgOf?: (n: number) => string } =
   }
   const reads: string[] = [];
   const after: string[] = [];
-  const scan: SweepScan = { cursor: undefined };
   const counted = counting(store);
   const w = {
-    store, clock, reads, after, scan, counts: counted.counts,
+    store, clock, reads, after, counts: counted.counts,
     deps(over: MemoryDocumentStore, opts: WorldOptions = {}): SummaryDependencies {
       const real = createTaskFactsSource({ store: over, companyId: ORG });
       const inner: TaskFactsSource = { read: async (orgId, taskId) => { reads.push(taskId); return real.read(orgId, taskId); }, ...(opts.stamps === false ? {} : { stamps: real.stamps!.bind(real) }) };
@@ -80,13 +79,13 @@ async function world(count: number, options: { orgOf?: (n: number) => string } =
       await store.update({ key: taskKey(taskOf(n)), ops: [change.set(["workflow", "revision"], revision), change.set(["updatedAt"], new Date(clock.ms).toISOString()), ...Object.entries(workflow).map(([key, value]) => change.set(["workflow", key], value))] });
     },
     /** One pass as the deployed job runs it: the bounded store, the sweep with its allowance's `hasRoom`. */
-    async pass(opts: WorldOptions & { maxItems?: number; scan?: SweepScan } = {}): Promise<Pass> {
+    async pass(opts: WorldOptions & { maxItems?: number } = {}): Promise<Pass> {
       const bounded = boundedCorePass(opts.wrap?.(counted.store) ?? counted.store, () => Date.now(), async (limited, deadlineMs, hasRoom) => ({
-        ...await sweepOpenSessions(w.deps(limited as MemoryDocumentStore, opts), { companyId: ORG, scan: opts.scan ?? scan, hasRoom, maxItems: opts.maxItems ?? 400, budgetMs: Math.max(0, deadlineMs - Date.now()) }) }));
+        ...await sweepOpenSessions(w.deps(limited as MemoryDocumentStore, opts), { companyId: ORG, hasRoom, maxItems: opts.maxItems ?? 400, budgetMs: Math.max(0, deadlineMs - Date.now()) }) }));
       return await bounded.pass({ budgetMs: 10_000 }) as Pass;
     },
     /** Passes until one refreshes nothing: every session has its stamp. */
-    async settle(opts: WorldOptions & { maxItems?: number; scan?: SweepScan } = {}): Promise<number> {
+    async settle(opts: WorldOptions & { maxItems?: number } = {}): Promise<number> {
       for (let passes = 1; passes <= 40; passes++) { if ((await w.pass(opts)).visited === 0) return passes; }
       throw new Error("the sweep did not settle");
     },
@@ -170,19 +169,20 @@ describe("a changed session is refreshed in the next pass; an unchanged one cost
     expect(row).toMatchObject({ orgId: ORG, sessionId: sessionOf(0), taskId: taskOf(0), stamp: taskSourceStamp((await w.store.get(taskKey(taskOf(0)))) as unknown as TaskRecord), fullAt: new Date(w.clock.ms).toISOString() });
   });
 
-  it("more open sessions than one pass looks at: the walk goes on where it stopped, and a changed session is refreshed within ceil(N / scan cap) passes, none left out", async () => {
-    const w = await world(700);
-    const scan: SweepScan = { cursor: undefined };
-    await w.settle({ scan, maxItems: 300 });
+  it("more open sessions than one pass looks at: the probe window moves on each minute, so a changed session is refreshed within ceil(N / scan cap) passes, none left out", async () => {
+    const w = await world(450);
+    await w.settle({ maxItems: 300 });
     w.reset();
-    for (const n of [650, 20]) await w.move(n, { state: "RUNNING" });
+    // One at each end of the list: whatever window the first minute probes, one of them is outside it.
+    const bySk = [...Array(450).keys()].sort((a, b) => openKey(a).sk.localeCompare(openKey(b).sk));
+    const ends = [bySk[0]!, bySk[449]!];
+    for (const n of ends) await w.move(n, { state: "RUNNING" });
     let passes = 0;
-    while (!(w.reads.includes(taskOf(650)) && w.reads.includes(taskOf(20))) && passes < 6) { await w.pass({ scan, maxItems: 300 }); passes += 1; }
-    expect(passes).toBeLessThanOrEqual(3);
-    expect(w.reads.filter((id) => id === taskOf(650))).toHaveLength(1);
-    expect(w.reads.filter((id) => id === taskOf(20))).toHaveLength(1);
+    while (!ends.every((n) => w.reads.includes(taskOf(n))) && passes < 6) { await w.pass({ maxItems: 300 }); passes += 1; w.clock.ms += 60_000; }
+    expect(passes).toBeLessThanOrEqual(2);
+    for (const n of ends) expect(w.reads.filter((id) => id === taskOf(n))).toHaveLength(1);
     // Nothing else was read in full while it did.
-    expect(new Set(w.reads)).toEqual(new Set([taskOf(650), taskOf(20)]));
+    expect(new Set(w.reads)).toEqual(new Set(ends.map(taskOf)));
   });
 
   it("compared with a source that keeps no stamps (before), one settled pass of 300 sessions reads every session, not none", async () => {
@@ -241,19 +241,17 @@ describe("what is due is refreshed after what changed", () => {
     expect(w.reads.length).toBe(120);
   });
 
-  it("a pass with no room left for a probe makes none and goes on at the first session of the page, so the walk loses no session", async () => {
+  it("a pass with no room left for a probe makes none and leaves every session for the next pass, so no session is lost", async () => {
     const w = await world(30);
     await w.settle();
     w.reset();
     const probes: number[] = [];
     const deps = w.deps(w.store, { facts: (inner) => ({ ...inner, stamps: async (orgId, taskIds) => { probes.push(taskIds.length); return inner.stamps!(orgId, taskIds); } }) });
-    const scan: SweepScan = { cursor: undefined };
-    const result = await sweepOpenSessions(deps, { companyId: ORG, scan, hasRoom: () => false });
+    const result = await sweepOpenSessions(deps, { companyId: ORG, hasRoom: () => false });
     expect(probes).toEqual([]);
-    expect(result).toMatchObject({ visited: 0, skipped: 0, complete: false });
-    expect(scan.resume).toBe((await w.store.query({ pk: "OPEN_AGENT_SESSIONS", limit: 1 })).items[0]!["sk"]);
-    // With room again the same walk probes and skips all 30.
-    expect(await sweepOpenSessions(deps, { companyId: ORG, scan, hasRoom: () => true })).toMatchObject({ visited: 0, skipped: 30, complete: true });
+    expect(result).toMatchObject({ visited: 0, skipped: 0, deferred: 30, complete: false });
+    // With room again the next pass probes and skips all 30.
+    expect(await sweepOpenSessions(deps, { companyId: ORG, hasRoom: () => true })).toMatchObject({ visited: 0, skipped: 30, deferred: 0, complete: true });
     expect(probes).toEqual([30]);
   });
 

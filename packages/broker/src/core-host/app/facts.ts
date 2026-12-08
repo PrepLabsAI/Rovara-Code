@@ -82,16 +82,18 @@ export function createTaskFactsSource(deps: Pick<TaskFlowDeps, "store" | "compan
     },
     async stamps(companyId, taskIds): Promise<(string | undefined)[]> {
       if (companyId !== deps.companyId) return taskIds.map(() => TASK_STAMP_ABSENT);
-      const stamps: (string | undefined)[] = [];
-      // One read per hundred tasks (the store's own limit for a batch).
-      for (let at = 0; at < taskIds.length; at += 100) {
-        const rows = await deps.store.getMany(taskIds.slice(at, at + 100).map(taskKey));
-        for (const row of rows) {
+      // One read per hundred tasks (the store's own limit for a batch, whose keys must differ: a task two sessions name is read once).
+      const unique = [...new Set(taskIds)];
+      const byTask = new Map<string, string>();
+      for (let at = 0; at < unique.length; at += 100) {
+        const ids = unique.slice(at, at + 100);
+        const rows = await deps.store.getMany(ids.map(taskKey));
+        rows.forEach((row, index) => {
           const task = row as unknown as TaskRecord | undefined;
-          stamps.push(task === undefined || task.companyId !== companyId ? TASK_STAMP_ABSENT : taskSourceStamp(task));
-        }
+          byTask.set(ids[index]!, task === undefined || task.companyId !== companyId ? TASK_STAMP_ABSENT : taskSourceStamp(task));
+        });
       }
-      return stamps;
+      return taskIds.map((taskId) => byTask.get(taskId) ?? TASK_STAMP_ABSENT);
     },
   };
 }
