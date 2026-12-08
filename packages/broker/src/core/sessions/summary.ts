@@ -18,6 +18,8 @@ import { TASK_STAMP_ABSENT, type SessionCostSource, type SessionTaskFacts, type 
 import { SessionStore, jsonOf, sessionEventItem } from "./store.js";
 
 type Log = (entry: Record<string, unknown>) => void;
+/** The refresh's log: the caller's, or one JSON line on the console. */
+const logOf = (deps: { log?: Log | undefined }): Log => deps.log ?? ((entry) => console.log(JSON.stringify({ component: "broker", ...entry })));
 
 /** What changed in one committed refresh. */
 export interface SessionChange {
@@ -267,7 +269,7 @@ export async function refreshSessionSummary(deps: SummaryDependencies, orgId: Or
   if (deps.afterRefresh !== undefined) {
     try { await deps.afterRefresh(orgId, sessionId); } catch (error) {
       afterDone = false;
-      (deps.log ?? ((entry) => console.log(JSON.stringify({ component: "broker", ...entry }))))({ event: "agent_session.after_refresh_failed", sessionId, error: error instanceof Error ? error.name : "unknown" });
+      logOf(deps)({ event: "agent_session.after_refresh_failed", sessionId, error: error instanceof Error ? error.name : "unknown" });
     }
   }
   // Only the sweep keeps the stamp (its own hooks did the after-refresh work), and only when every step of this refresh finished: a refresh that did not is looked at again at the next pass, never skipped.
@@ -298,13 +300,13 @@ async function recordSourceStamp(deps: SummaryDependencies, orgId: OrgId, sessio
       condition: when.and(when.present(), when.eq("orgId", orgId)),
     });
   } catch (error) {
-    (deps.log ?? ((entry) => console.log(JSON.stringify({ component: "broker", ...entry }))))({ event: "agent_session.stamp_write_failed", error: error instanceof Error ? error.name : "unknown" });
+    logOf(deps)({ event: "agent_session.stamp_write_failed", error: error instanceof Error ? error.name : "unknown" });
   }
 }
 
 async function refreshSessionSummaryOnce(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId): Promise<RefreshOutcome> {
   const sessions = new SessionStore(deps.store);
-  const log: Log = deps.log ?? ((entry) => console.log(JSON.stringify({ component: "broker", ...entry })));
+  const log: Log = logOf(deps);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const session = await sessions.get(orgId, sessionId);
     if (session === undefined) return { result: "unchanged" };

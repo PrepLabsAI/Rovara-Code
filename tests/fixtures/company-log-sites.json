@@ -64,7 +64,7 @@
   "packages/broker/src/core/script-tokens/store.ts": 1,
   "packages/broker/src/core/sessions/control.ts": 1,
   "packages/broker/src/core/sessions/projector.ts": 1,
-  "packages/broker/src/core/sessions/summary.ts": 2,
+  "packages/broker/src/core/sessions/summary.ts": 1,
   "packages/broker/src/core/sessions/sweep.ts": 1,
   "packages/broker/src/core/eval-plan/eval-spend.ts": 1,
   "packages/broker/src/core/task-flow/workspace-pointer.ts": 1,
