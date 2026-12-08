@@ -37,7 +37,7 @@ import { inApiAddressStack } from "./api-address.js";
 import { EgressAlarms } from "./egress-alarms.js";
 import { type AgentXNaming, legacyNaming } from "./naming.js";
 import { ChannelAdapters } from "./channel-adapters.js";
-import { BrokerModelAccess, CoreEngine, TEST_SERVICES_PARAMETER, TEST_SERVICE_IMAGES_PARAMETER } from "./core-engine.js";
+import { BROKER_MODEL_ACCESS_RESERVED_CONCURRENCY, BrokerModelAccess, CoreEngine, TEST_SERVICES_PARAMETER, TEST_SERVICE_IMAGES_PARAMETER } from "./core-engine.js";
 import { CompanySecrets } from "./company-secrets.js";
 import { SlackCompanyTokenReader } from "./slack-company-token-reader.js";
 import { addGithubWebhookSecret, GITHUB_WEBHOOK_ROUTE, guardGithubWebhookRoute } from "./github-webhook.js";
@@ -1028,7 +1028,7 @@ export class ControlPlaneStack extends Stack {
     }
     if (taskParameters !== undefined) {
       // The helper the dispatcher invokes to have the broker's role redo an expired model check (core-engine.ts): it runs as the broker's role, so the task key's "only the broker signs" is unchanged.
-      const modelAccess = new BrokerModelAccess(this, "BrokerModelAccess", { broker, stateTableName: state.tableName });
+      const modelAccess = new BrokerModelAccess(this, "BrokerModelAccess", { broker, stateTableName: state.tableName, reservedConcurrency: BROKER_MODEL_ACCESS_RESERVED_CONCURRENCY });
       const developerSignIn = new DeveloperSignIn(this, "DeveloperSignIn", {
         naming, env: naming.env ?? "production", api, stage: defaultStage, brokerIntegration: integration, broker, dispatcher, modelAccess: modelAccess.function, slackSecret, parameters: signInParameters, turnRecords, stateTable: state, alerts: operatorAlerts,
         company: companySignIn,

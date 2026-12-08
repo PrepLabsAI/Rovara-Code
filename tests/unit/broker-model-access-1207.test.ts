@@ -21,8 +21,8 @@ function helper() {
 const body = (answer: { body: string }) => JSON.parse(answer.body) as Record<string, unknown>;
 
 describe("the allowlist", () => {
-  it("is one exported constant holding exactly the two sources", () => {
-    expect([...MODEL_ACCESS_SOURCES]).toEqual(["agentx.model-check-refresh", "agentx.next-call-bound"]);
+  it("is one exported constant holding exactly the four sources", () => {
+    expect([...MODEL_ACCESS_SOURCES]).toEqual(["agentx.model-check-refresh", "agentx.next-call-bound", "agentx.endpoint-hosts", "agentx.company-task-cap"]);
   });
 
   it("the model-check refresh event, exactly as the dispatcher sends it, is answered 200 and publishes once for that company", async () => {

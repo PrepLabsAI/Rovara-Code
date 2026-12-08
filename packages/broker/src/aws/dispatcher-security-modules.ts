@@ -5,6 +5,12 @@ import type { CoreAdapterModule } from "../core-host/registry.js";
 import { gatewayModelKeysModules, hostedSecurityModules, type ProjectTaskCap } from "../core-host/hosted-modules.js";
 import { nextCallReaderFromBroker } from "./next-call-bound-request.js";
 import type { LambdaClient } from "@aws-sdk/client-lambda";
+import type { OrgId } from "@agentx/contracts";
+import { gatewayModelAccessFromEnvironment } from "../core-host/gateway-model-access.js";
+import type { CompanyTaskCapReader } from "../core-host/company-task-cap-read.js";
+import { companyTaskReadersFromBroker } from "./company-task-cap-request.js";
+import { endpointHostsReaderFromBroker } from "./endpoint-hosts-request.js";
+import { lazyModelAccessClient } from "./model-access-ask.js";
 
 export interface DispatcherSecurityInputs {
   env: NodeJS.ProcessEnv;
@@ -29,4 +35,23 @@ export function dispatcherSecurityModules(inputs: DispatcherSecurityInputs): Cor
     }),
     ...gatewayModelKeysModules(inputs.env),
   ];
+}
+
+/**
+ * The two dispatcher reads that need the task key's signing right, which the dispatcher does not have (items 2 and 3 of #1964's audit): the host names of a project's own AI addresses (the egress refusal) and the company's
+ * per-task budget (the dispatcher's cap, PRICING PR 12 F2). Both are ASKED of the helper function (BrokerModelAccess, which runs as the broker's role) and both FAIL CLOSED: an answer that cannot be had throws, so egress is
+ * restricted to the base list (never open) and the run is refused as unknown spend. Built in one place so the deployed function and its tests build the SAME thing. Neither reader exists only where the install has no model gateway
+ * (no hosts and no company budget to read), as before. One Lambda client is shared.
+ */
+export function dispatcherHelperReaders(inputs: { clientConfiguration: { region?: string }; log: (entry: Record<string, unknown>) => void; brokerClient?: Pick<LambdaClient, "send"> | undefined }): {
+  endpointHosts: (companyId: OrgId, env: NodeJS.ProcessEnv) => ((project: string) => Promise<readonly string[]>) | undefined;
+  companyTaskReaders: (env: NodeJS.ProcessEnv) => { cap: CompanyTaskCapReader; default: CompanyTaskCapReader } | undefined;
+} {
+  const client = lazyModelAccessClient(inputs.clientConfiguration, inputs.brokerClient);
+  let company: { readers: { cap: CompanyTaskCapReader; default: CompanyTaskCapReader } | undefined } | undefined;
+  return {
+    endpointHosts: (companyId, env) => (gatewayModelAccessFromEnvironment(env) === undefined ? undefined : endpointHostsReaderFromBroker(env, inputs.clientConfiguration, inputs.log, client)(companyId)),
+    // One set of readers (and its 30-second memory) for the life of the process.
+    companyTaskReaders: (env) => (company ??= { readers: companyTaskReadersFromBroker(env, inputs.clientConfiguration, inputs.log, { client }) }).readers,
+  };
 }

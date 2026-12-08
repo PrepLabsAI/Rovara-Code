@@ -2,7 +2,7 @@
 //  - a Get ready session's own two invocations (the clone-only preparation and the setup-agent step) are `open`; every other invocation of every project is `restricted`;
 //  - every invocation that runs code carries the policy, built from the project's whole list at the moment it is sent, so an Allow applies from the next one;
 //  - a list that cannot be read is restricted with no project hosts, never open; a worker that does not list the feature is sent nothing; a policy that came out of storage is never what is sent.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EGRESS_POLICY_FEATURE, PREPARE_PINS_FEATURE, WORKER_INVOCATION_FEATURES, type ProjectDefinition, type WorkerInvocation } from "@agentx/contracts";
 import { startTask } from "../../packages/broker/src/core/task-flow/start.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -10,6 +10,10 @@ import type { WorkspaceRecord } from "../../packages/broker/src/core/task-flow/r
 import { SESSION_LIMITS } from "../../packages/broker/src/core/environment/session.js";
 import { commitAddressChange, stageAllow } from "../../packages/broker/src/core/addresses/store.js";
 import { EGRESS_POLICY_KINDS, egressPhaseOf, egressPolicyFor } from "../../packages/broker/src/core/egress/policy.js";
+import { dispatcherHelperReaders } from "../../packages/broker/src/aws/dispatcher-security-modules.js";
+import { gatewayHostsOf } from "../../packages/broker/src/aws/worker-machines/dispatcher-core.js";
+import { createModelAccessHandler, endpointHostsHandler } from "../../packages/broker/src/aws/model-access-helper.js";
+import { ENDPOINT_HOSTS_SOURCE } from "../../packages/broker/src/aws/model-check-refresh.js";
 import { COMPANY, createHarness, newRequestId, definition, type Harness } from "../support/task-flow-harness.js";
 
 const CURRENT: string[] = [...WORKER_INVOCATION_FEATURES, "task.agentRun", PREPARE_PINS_FEATURE];
@@ -175,5 +179,63 @@ describe("the company's own model gateway hosts (round 2, F4b)", () => {
     const h = createHarness({ machines: { features }, extra: () => ({ companyModelGatewayHosts: async () => { throw new Error("store down"); } }) });
     const ready = await session(h);
     expect(policyOf(ready.prepare)).toEqual({ phase: "restricted", hosts: [] });
+  });
+});
+
+// The deployed dispatcher has no task key, so before the helper (#1964 audit item 2) it built no host reader and the project's own AI addresses were never refused. These run the REAL dispatcher assembly
+// (dispatcherHelperReaders, the function dispatcher.ts hands to the flow as `endpointHosts`) with NO TASK_TOKEN_KEY_ARN, the helper's own handler behind a fake Lambda client, on the real task flow.
+describe("the project's own AI addresses on the deployed dispatcher (no task key): asked of the helper, and fail closed", () => {
+  const AI_HOST = "llm.project-address.example.org";
+  const features = [...CURRENT, EGRESS_POLICY_FEATURE];
+  const deployedEnv: NodeJS.ProcessEnv = { ROVARA_CORE_MODEL_GATEWAY_URL: "https://gateway.example.test", ROVARA_CORE_AGENT_MODEL: "claude-sonnet-5-5", BROKER_MODEL_ACCESS_FUNCTION_NAME: "agentx-test-broker-model-access" };
+  const flowOver = (send: (command: { input: { Payload?: unknown } }) => Promise<unknown>, env: NodeJS.ProcessEnv = deployedEnv) => {
+    expect(env.TASK_TOKEN_KEY_ARN).toBeUndefined();
+    const readers = dispatcherHelperReaders({ clientConfiguration: {}, log: () => undefined, brokerClient: { send } });
+    return () => gatewayHostsOf(readers.endpointHosts(COMPANY, env));
+  };
+  const helperSend = (hosts: (() => Promise<readonly string[]>) | undefined) => {
+    const handle = createModelAccessHandler({ [ENDPOINT_HOSTS_SOURCE]: endpointHostsHandler({ reader: () => hosts }) });
+    return async (command: { input: { Payload?: unknown } }) => ({ StatusCode: 200, Payload: Buffer.from(JSON.stringify(await handle(JSON.parse(Buffer.from(command.input.Payload as Uint8Array).toString("utf8"))))) });
+  };
+
+  it("with the helper's answer the invocation carries the project's AI address as blocked, in a task and in the open phase of a Get ready session", async () => {
+    const task = await ordinaryTask(createHarness({ machines: { features }, extra: flowOver(helperSend(async () => [AI_HOST])) }));
+    expect(policyOf(task.task)).toEqual({ phase: "restricted", hosts: [], blocked: [AI_HOST] });
+    const ready = await session(createHarness({ machines: { features }, extra: flowOver(helperSend(async () => [AI_HOST])) }));
+    expect(policyOf(ready.prepare)).toEqual({ phase: "open", hosts: [], blocked: [AI_HOST] });
+  });
+
+  it("the helper unreachable, timing out, answering badly, unknown, or with no reader: every invocation is restricted with the base list only (never open, never without the block)", async () => {
+    const failures: Array<[string, (command: { input: { Payload?: unknown } }) => Promise<unknown>]> = [
+      ["invoke fails", async () => { throw new Error("AccessDeniedException"); }],
+      ["times out", async () => { throw Object.assign(new Error("aborted"), { name: "TimeoutError" }); }],
+      ["throttled", async () => ({ StatusCode: 429, Payload: Buffer.from("{}") })],
+      ["bad answer", async () => ({ StatusCode: 200, Payload: Buffer.from(JSON.stringify({ statusCode: 200, body: JSON.stringify({ state: "known", hosts: "x" }) })) })],
+      ["the helper cannot read the gateway", helperSend(async () => { throw new Error("gateway down"); })],
+      ["the helper has no reader", helperSend(undefined)],
+    ];
+    for (const [name, send] of failures) {
+      const ready = await session(createHarness({ machines: { features }, extra: flowOver(send) }));
+      expect(policyOf(ready.prepare), name).toEqual({ phase: "restricted", hosts: [] });
+      expect(policyOf(ready.task), name).toEqual({ phase: "restricted", hosts: [] });
+      const task = await ordinaryTask(createHarness({ machines: { features }, extra: flowOver(send) }));
+      expect(policyOf(task.task), name).toEqual({ phase: "restricted", hosts: [] });
+    }
+  });
+
+  it("an install with no function name for the helper fails closed the same way (no helper is no check, never an open list)", async () => {
+    const { BROKER_MODEL_ACCESS_FUNCTION_NAME: _unused, ...unwired } = deployedEnv;
+    void _unused;
+    const ready = await session(createHarness({ machines: { features }, extra: flowOver(helperSend(async () => [AI_HOST]), unwired) }));
+    expect(policyOf(ready.prepare)).toEqual({ phase: "restricted", hosts: [] });
+  });
+
+  it("an install with no model gateway has no AI address to refuse and no helper is asked", async () => {
+    const send = vi.fn(helperSend(async () => [AI_HOST]));
+    const { ROVARA_CORE_MODEL_GATEWAY_URL: _g, ROVARA_CORE_AGENT_MODEL: _m, ...plain } = deployedEnv;
+    void _g; void _m;
+    const ready = await session(createHarness({ machines: { features }, extra: flowOver(send, plain) }));
+    expect(policyOf(ready.prepare)).toEqual({ phase: "open", hosts: [] });
+    expect(send).not.toHaveBeenCalled();
   });
 });

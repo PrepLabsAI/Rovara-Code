@@ -76,11 +76,28 @@ export interface CoreEngineProps {
  * Its handler (packages/broker/src/aws/broker-model-access.ts) answers a short allowlist of events (MODEL_ACCESS_SOURCES) in strict shapes and refuses everything else with a 400; it never reaches the broker's router, HTTP adapter or
  * any Slack, GitHub or admin path. Its environment is only what it uses: the State table's name, the gateway's address and agent model (packed), and the task key and issuer (set where the key is made, developer-signin.ts).
  */
+/**
+ * Reserved concurrency of BrokerModelAccess: NONE (undefined) until an account's limit is known to allow it. Every dispatch now asks this function (the next-call bound, the company's budget, the project's AI-address hosts, a refreshed
+ * model check), so other functions of the account starving it would stop tasks (they fail closed). But Lambda keeps 100 executions unreserved, and a new account's limit may be 10 (infra/lib/session-lifecycle.ts: "an account whose
+ * limit is Lambda's minimum unreserved pool (10) cannot reserve any"), where any reservation fails the whole deploy; this build cannot read an account's limit. It is a constant, not a stack parameter or a context key: the settings
+ * lints (tests/contract/settings-lints.test.ts, scripts/settings-growth-check.ts) refuse a new default-off switch. To turn it on, set a whole number from 1 to 1000 here once the account's limit is confirmed (the tests then pin it).
+ */
+export const BROKER_MODEL_ACCESS_RESERVED_CONCURRENCY: number | undefined = undefined;
+/** A reserved concurrency the helper may be given: undefined (none), or a whole number from 1 to 1000. Anything else throws. */
+export function brokerModelAccessReservedConcurrency(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 1000) throw new Error("the model access helper's reserved concurrency must be a whole number from 1 to 1000");
+  return value;
+}
+
 export class BrokerModelAccess extends Construct {
   readonly function: ReturnType<typeof packagedFunction>;
-  constructor(scope: Construct, id: string, props: { broker: lambda.Function; stateTableName: string }) {
+  constructor(scope: Construct, id: string, props: { broker: lambda.Function; stateTableName: string; reservedConcurrency?: number | undefined }) {
     super(scope, id);
     this.function = packagedFunction(this, "Function", "packages/broker/src/aws/broker-model-access.ts", { STATE_TABLE_NAME: props.stateTableName }, Duration.seconds(30), [], 512, [], props.broker.role);
+    // Reserved concurrency, so other functions of the account cannot starve it (none unless BROKER_MODEL_ACCESS_RESERVED_CONCURRENCY names a number: see there).
+    const reserved = brokerModelAccessReservedConcurrency(props.reservedConcurrency);
+    if (reserved !== undefined) (this.function.node.defaultChild as lambda.CfnFunction).reservedConcurrentExecutions = reserved;
   }
 }
 

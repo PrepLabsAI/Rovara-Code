@@ -5,10 +5,12 @@
 //   2. the BROKER function has no invoke permission for the dispatcher at all; the HELPER has exactly ONE (lambda:InvokeFunction, the dispatcher's role only, no wildcard principal); the dispatcher's role policy is unchanged;
 //   3. the helper runs as the broker's own role and its environment is only what it uses;
 //   4. the task token key's policy is unchanged: kms:Sign and kms:GetPublicKey stay denied to every principal but the broker's role (the dispatcher is not among the signers).
-import { App } from "aws-cdk-lib";
+import { App, Stack } from "aws-cdk-lib";
+import * as lambda from "aws-cdk-lib/aws-lambda";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
 import { ControlPlaneStack } from "../../infra/lib/control-plane.js";
+import { BROKER_MODEL_ACCESS_RESERVED_CONCURRENCY, BrokerModelAccess, brokerModelAccessReservedConcurrency } from "../../infra/lib/core-engine.js";
 import { environmentNaming } from "../../infra/lib/naming.js";
 import { MODEL_CHECK_REFRESH_FUNCTION_VARIABLE, modelCheckRefreshFromEnvironment } from "../../packages/broker/src/aws/model-check-refresh.js";
 import { MODEL_ACCESS_ENVIRONMENT } from "../support/model-check-refresh-template.js";
@@ -49,6 +51,8 @@ describe.each(Object.entries(stacks))("%s install", (_name, template) => {
   it("runs the helper as the broker's own role, with only the environment it uses", () => {
     expect(helper[1].Properties.Role).toEqual(broker[1].Properties.Role);
     expect(Object.keys((helper[1].Properties.Environment as { Variables: Record<string, unknown> }).Variables).sort()).toEqual([...MODEL_ACCESS_ENVIRONMENT]);
+    // Four values still (the dispatcher's two new reads, the project's AI-address hosts and the company's budget, use the same State table, gateway, task key and issuer).
+    expect(MODEL_ACCESS_ENVIRONMENT).toHaveLength(4);
     // No role of its own was made for it: the broker's role is the only role it names.
     expect(resourcesOf(template, "AWS::IAM::Role").some(([id]) => id.startsWith("BrokerModelAccess"))).toBe(false);
   });
@@ -83,5 +87,36 @@ describe.each(Object.entries(stacks))("%s install", (_name, template) => {
       expect(allowed).not.toContain(dispatcherRole);
       expect(JSON.stringify(statements.filter((statement) => statement.Effect === "Allow"))).not.toContain(dispatcherRole);
     }
+  });
+});
+
+// Reserved concurrency keeps other functions of the account from starving the helper, which every dispatch now asks. It is OFF in the deployed stacks (BROKER_MODEL_ACCESS_RESERVED_CONCURRENCY is undefined): Lambda keeps 100
+// executions unreserved and a new account's limit may be as low as 10 (infra/lib/session-lifecycle.ts), where any reservation fails the deploy; this build cannot read the account's limit. The construct takes it when given.
+describe("reserved concurrency of the helper", () => {
+  const helperOf = (reservedConcurrency: number | undefined) => {
+    const stack = new Stack(new App(), "Reserved");
+    const broker = new lambda.Function(stack, "Broker", { runtime: lambda.Runtime.NODEJS_22_X, handler: "index.handler", code: lambda.Code.fromInline("exports.handler = async () => ({})") });
+    new BrokerModelAccess(stack, "BrokerModelAccess", { broker, stateTableName: "State", ...(reservedConcurrency === undefined ? {} : { reservedConcurrency }) });
+    const functions = resourcesOf(Template.fromStack(stack), "AWS::Lambda::Function");
+    return { helper: functions.find(([id]) => id.startsWith("BrokerModelAccessFunction"))!, broker: functions.find(([id]) => id.startsWith("Broker") && !id.startsWith("BrokerModelAccess"))! };
+  };
+
+  it("reserves nothing in the deployed stacks, on either install, and the switch is off in code", () => {
+    expect(BROKER_MODEL_ACCESS_RESERVED_CONCURRENCY).toBeUndefined();
+    for (const template of Object.values(stacks)) expect(resourcesOf(template, "AWS::Lambda::Function").filter(([, fn]) => fn.Properties.ReservedConcurrentExecutions !== undefined).map(([id]) => id).filter((id) => id.startsWith("BrokerModelAccess"))).toEqual([]);
+  });
+
+  it("the construct reserves exactly the given number for the helper and for no other function; none given, none reserved", () => {
+    const on = helperOf(10);
+    expect(on.helper[1].Properties.ReservedConcurrentExecutions).toBe(10);
+    expect(on.broker[1].Properties.ReservedConcurrentExecutions).toBeUndefined();
+    expect(helperOf(undefined).helper[1].Properties.ReservedConcurrentExecutions).toBeUndefined();
+  });
+
+  it("refuses a value that is not a whole number from 1 to 1000", () => {
+    for (const bad of [0, -1, 1001, 1.5, "10", null, Number.NaN, true]) expect(() => brokerModelAccessReservedConcurrency(bad), String(bad)).toThrow("reserved concurrency");
+    expect(brokerModelAccessReservedConcurrency(undefined)).toBeUndefined();
+    expect(brokerModelAccessReservedConcurrency(25)).toBe(25);
+    expect(() => helperOf(0)).toThrow("reserved concurrency");
   });
 });

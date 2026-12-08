@@ -4,8 +4,7 @@ import { HostedPolicyHookSettingsSchema, type HostedPolicyHookSettings } from "@
 import type { PolicyHookInstall } from "../core/policy-hook/index.js";
 import type { ProjectTaskCap } from "../core-host/hosted-modules.js";
 import { policyHookInstallFromEnvironment } from "./hosted-wiring.js";
-import { companyTaskReadersFromEnvironment, withCompanyTaskCap } from "../core-host/company-task-cap-read.js";
-import { taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
+import { withCompanyTaskCap, type CompanyTaskCapReader } from "../core-host/company-task-cap-read.js";
 import { projectTaskCapReader, type ProjectSettingsHook } from "./project-settings.js";
 
 /** The variable that holds the install's policy hook settings (JSON: `{ address, jwks, thumbprints }`). Absent or empty: no hook. */
@@ -43,13 +42,14 @@ type KmsSender = Parameters<typeof policyHookInstallFromEnvironment>[1];
  * dispatcher's own KMS signer over POLICY_HOOK_KEY_ARN (with DEVELOPER_TOKEN_ISSUER), built once. Settings that do not read, a missing signer, a signer that fails, or a rules service
  * that does not answer: the reader throws, and the run is refused (spend unknown), never let through on the project's limit alone.
  */
-export function dispatcherProjectTaskCap(env: NodeJS.ProcessEnv, deps: Parameters<typeof projectTaskCapReader>[0], kms: KmsSender, fetch?: typeof globalThis.fetch): ProjectTaskCap {
+export function dispatcherProjectTaskCap(env: NodeJS.ProcessEnv, deps: Parameters<typeof projectTaskCapReader>[0], kms: KmsSender, companyReaders: (env: NodeJS.ProcessEnv) => { cap: CompanyTaskCapReader; default: CompanyTaskCapReader } | undefined, fetch?: typeof globalThis.fetch): ProjectTaskCap {
   let settings: HostedPolicyHookSettings | undefined;
   let problem = false;
   try { settings = policyHookSettingsFromEnvironment(env); } catch { problem = true; }
   const install = settings === undefined && !problem ? undefined : policyHookInstallFromEnvironment(env, kms);
-  // PRICING PR 12 (F2): the company's per-task budget (the gateway's) lowers the maximum here as in the broker, so a run is never dispatched against a limit the broker's stop would not hold. Read from the
-  // environment this function is given (no new environment read in the dispatcher): without the task key or the gateway's address there is none.
-  const company = companyTaskReadersFromEnvironment(env, () => taskTokensFromEnvironment(env, kms));
+  // PRICING PR 12 (F2): the company's per-task budget (the gateway's) lowers the maximum here as in the broker, so a run is never dispatched against a limit the broker's stop would not hold. The dispatcher cannot sign for the
+  // gateway (only the broker's role may use the task key), so `companyReaders` builds them over the helper function that can (aws/company-task-cap-request.ts: it asks, and an answer it cannot get throws, so the run is refused). It is a
+  // required argument, not read from the environment: the old read built nothing without a task key here, and the check never ran. `undefined` only where the install has no model gateway (no company budget exists).
+  const company = companyReaders(env);
   return withCompanyTaskCap(projectTaskCapReader(deps, () => enginePolicyHook(settings, problem, () => install, fetch)), company?.cap, company?.default);
 }

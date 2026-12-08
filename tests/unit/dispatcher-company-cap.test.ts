@@ -68,7 +68,7 @@ function world(locks: Record<string, number | Error>, options: { env?: NodeJS.Pr
   } });
   const fetch: typeof globalThis.fetch = async (url, init) => (hrefOf(url) === JWKS ? new Response(JSON.stringify({ keys: [hookKey.jwk] })) : await service.fetch(url, init));
   const kms = options.kms ?? fakeKms();
-  const projectTaskCap = dispatcherProjectTaskCap(options.env ?? ENV, { documentClient: db, tableName: "state", now: () => NOW.getTime() }, kms, fetch);
+  const projectTaskCap = dispatcherProjectTaskCap(options.env ?? ENV, { documentClient: db, tableName: "state", now: () => NOW.getTime() }, kms, () => undefined, fetch);
   const admission = createHostedAdmission({ settings: SETTINGS, store, ledger, now, runStopWired: true, projectTaskCap });
   const task = async (companyId: string, project: string, spentMicros = 0, taskLimitMicros?: number) => {
     const taskId = randomUUID();
@@ -159,7 +159,8 @@ describe("the dispatcher is wired to this reader", () => {
   it("hands dispatcherProjectTaskCap (the process environment, the State table, its KMS client) to the deployed security modules, never a reader without the rules service", () => {
     const source = readFileSync(new URL("../../packages/broker/src/aws/dispatcher.ts", import.meta.url), "utf8");
     // L4-TA6 (#1087): one function builds the reader for Admission and for automatic fixing's cap; both wirings call it.
-    expect(source).toContain('return dispatcherProjectTaskCap(process.env, { documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), now: () => Date.now() }, kms);');
+    // The company's per-task budget reader is the helper-backed one (dispatcher-security-modules.ts `dispatcherHelperReaders`), never read from this function's own environment.
+    expect(source).toContain('return dispatcherProjectTaskCap(process.env, { documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), now: () => Date.now() }, kms, helperReaders.companyTaskReaders);');
     // Three uses: the security modules (Admission), the money stop (LOST-RUN-ACTUAL-SPEND: the hold-estimate fallback is bounded by the task's live cap), and automatic fixing's cap.
     expect(source.match(/projectTaskCap: dispatcherProjectTaskCapOf\(\)/gu)?.length).toBe(3);
     expect(source.match(/dispatcherProjectTaskCap\(/gu)?.length).toBe(1);

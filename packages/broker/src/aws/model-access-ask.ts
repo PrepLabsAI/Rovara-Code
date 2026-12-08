@@ -40,3 +40,9 @@ export async function askModelAccessHelper<T>(input: {
 export function logUnknown(log: (entry: Record<string, unknown>) => void, entry: Record<string, unknown>): void {
   try { log(entry); } catch { /* see above */ }
 }
+
+/** One client for the life of the process, built on the first question (the given one in tests), shared by every asker of the dispatcher. */
+export function lazyModelAccessClient(clientConfiguration: { region?: string }, client?: ModelAccessClient): ModelAccessClient {
+  let current = client;
+  return { send: ((...args: Parameters<ModelAccessClient["send"]>) => (current ??= new LambdaClient(clientConfiguration)).send(...args)) as ModelAccessClient["send"] };
+}

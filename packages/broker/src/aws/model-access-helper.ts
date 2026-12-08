@@ -64,16 +64,16 @@ export async function publishFreshModelCheck(input: { store: Pick<DocumentStore,
 
 /**
  * SOURCE-PIN (#1954 on #1963 and #1964): this function's readers of the gateway (the offered list the republish reads, the rate quote of the next-call bound) take their tokens through the pin reader, like every other Code-side
- * reader, so a pinned company's list and bound cover only the sources its "Use AI from" choice allows. The reader is over the company's policy row in the given store; a pin that cannot be read refuses (the republish fails, the bound is unknown).
+ * reader, so a pinned company's list and bound cover only the sources its "Use AI from" choice allows. `log` is the helper's own fixed-words sink: a refusal writes `{ event: "source_pin_refused", companyId, reason }` (no error text), as the broker's does. The reader is over the company's policy row in the given store; a pin that cannot be read refuses (the republish fails, the bound is unknown).
  */
-function pinnedTokensFromEnvironment(env: NodeJS.ProcessEnv, store: () => Pick<DocumentStore, "get">, kms: () => Parameters<typeof taskTokensFromEnvironment>[1]): () => TaskKeyTokens | undefined {
-  const pin = hostedSourcePinFromEnvironment(env, { store: async () => store() });
+function pinnedTokensFromEnvironment(env: NodeJS.ProcessEnv, store: () => Pick<DocumentStore, "get">, kms: () => Parameters<typeof taskTokensFromEnvironment>[1], log?: (entry: Record<string, unknown>) => void): () => TaskKeyTokens | undefined {
+  const pin = hostedSourcePinFromEnvironment(env, { store: async () => store(), ...(log === undefined ? {} : { log }) });
   return withSourcePin(() => taskTokensFromEnvironment(env, kms()), pin);
 }
 
 /** The deployed republish: the broker's own readers and signing, built from the function's environment (the task key, the issuer, the gateway). Throws when the gateway or the signer is not set up. */
-export function republisherFromEnvironment(input: { env: NodeJS.ProcessEnv; store: Pick<DocumentStore, "get" | "put" | "transact">; kms: Parameters<typeof taskTokensFromEnvironment>[1]; now: () => number }): (companyId: OrgId) => Promise<void> {
-  const tokens = pinnedTokensFromEnvironment(input.env, () => input.store, () => input.kms);
+export function republisherFromEnvironment(input: { env: NodeJS.ProcessEnv; store: Pick<DocumentStore, "get" | "put" | "transact">; kms: Parameters<typeof taskTokensFromEnvironment>[1]; now: () => number; log?: ((entry: Record<string, unknown>) => void) | undefined }): (companyId: OrgId) => Promise<void> {
+  const tokens = pinnedTokensFromEnvironment(input.env, () => input.store, () => input.kms, input.log);
   return async (companyId) => {
     const settings = gatewayModelAccessFromEnvironment(input.env);
     const reader = offeredModelsReaderFromEnvironment(input.env, tokens);
@@ -94,13 +94,13 @@ export function nextCallBoundHandler(deps: NextCallBoundDeps): (event: unknown) 
  * The deployed next-call answer: the company's rows are read from the State table through the given store, and the bound is the broker's own reader over it (the gateway's rate quotes signed with the task key, the company's
  * engine model route), so the function's environment is the republish's (the store and the KMS client are built only when an event has passed the allowlist and its strict shape): STATE_TABLE_NAME, the gateway settings (AGENTX_SETTINGS), TASK_TOKEN_KEY_ARN and DEVELOPER_TOKEN_ISSUER. One reader is kept (its one-minute memo too).
  */
-export function nextCallBoundDepsFromEnvironment(input: { env: NodeJS.ProcessEnv; store: () => Pick<DocumentStore, "get" | "put" | "transact" | "query">; kms: () => Parameters<typeof taskTokensFromEnvironment>[1]; now: () => number }): NextCallBoundDeps {
+export function nextCallBoundDepsFromEnvironment(input: { env: NodeJS.ProcessEnv; store: () => Pick<DocumentStore, "get" | "put" | "transact" | "query">; kms: () => Parameters<typeof taskTokensFromEnvironment>[1]; now: () => number; log?: ((entry: Record<string, unknown>) => void) | undefined }): NextCallBoundDeps {
   let reader: ReturnType<typeof nextCallReaderFromEnvironment>;
   return {
     store: async () => input.store(),
     reader: (store) => {
       if (reader !== undefined) return reader;
-      const tokens = pinnedTokensFromEnvironment(input.env, input.store, input.kms);
+      const tokens = pinnedTokensFromEnvironment(input.env, input.store, input.kms, input.log);
       return (reader = nextCallReaderFromEnvironment(input.env, tokens, store as DocumentStore, () => new Date(input.now()), adminOfferedModelsFromEnvironment(input.env, tokens)));
     },
   };
@@ -114,13 +114,17 @@ export function endpointHostsHandler(deps: EndpointHostsDeps): (event: unknown) 
   };
 }
 
-/** The deployed host reader: the gateway's address and the task key (signed by the broker's role), the function's own four environment values; none where either is not set up (unknown). The KMS client is built only for an event that passed the allowlist. */
-export function endpointHostsDepsFromEnvironment(input: { env: NodeJS.ProcessEnv; kms: () => Parameters<typeof taskTokensFromEnvironment>[1] }): EndpointHostsDeps {
+/**
+ * The deployed host reader: the gateway's address and the task key (signed by the broker's role), the function's own four environment values; none where either is not set up (unknown). SOURCE-PIN (#1954): the tokens are taken
+ * through the pin reader like every reader of this function (this call picks no source, so the claim is not added to it; a reader that cannot be built from the pin is never used unpinned). The KMS client is built only for an event that passed the allowlist.
+ */
+export function endpointHostsDepsFromEnvironment(input: { env: NodeJS.ProcessEnv; store: () => Pick<DocumentStore, "get">; kms: () => Parameters<typeof taskTokensFromEnvironment>[1]; log?: ((entry: Record<string, unknown>) => void) | undefined }): EndpointHostsDeps {
+  const tokens = pinnedTokensFromEnvironment(input.env, input.store, input.kms, input.log);
   return {
     reader: (companyId) => {
       const gatewayUrl = readGatewayUrl(input.env);
-      const tokens = typeof gatewayUrl === "string" ? taskTokensFromEnvironment(input.env, input.kms()) : undefined;
-      return typeof gatewayUrl === "string" && tokens !== undefined ? endpointHostsReader({ gatewayUrl, ...tokens }, companyId) : undefined;
+      const signing = typeof gatewayUrl === "string" ? tokens() : undefined;
+      return typeof gatewayUrl === "string" && signing !== undefined ? endpointHostsReader({ gatewayUrl, ...signing }, companyId) : undefined;
     },
   };
 }
@@ -133,15 +137,16 @@ export function companyTaskCapHandler(deps: CompanyTaskCapDeps): (event: unknown
   };
 }
 
-/** The deployed company-budget answer: the company's task rows from the State table, the figures from the gateway over the task key (the STRICT reader: a read that fails is unknown, never "no cap"). */
-export function companyTaskCapDepsFromEnvironment(input: { env: NodeJS.ProcessEnv; store: () => Pick<DocumentStore, "get">; kms: () => Parameters<typeof taskTokensFromEnvironment>[1] }): CompanyTaskCapDeps {
+/** The deployed company-budget answer: the company's task rows from the State table, the figures from the gateway over the task key (the STRICT reader: a read that fails is unknown, never "no cap"). Tokens go through the pin reader (SOURCE-PIN, #1954) like every reader of this function. */
+export function companyTaskCapDepsFromEnvironment(input: { env: NodeJS.ProcessEnv; store: () => Pick<DocumentStore, "get">; kms: () => Parameters<typeof taskTokensFromEnvironment>[1]; log?: ((entry: Record<string, unknown>) => void) | undefined }): CompanyTaskCapDeps {
+  const tokens = pinnedTokensFromEnvironment(input.env, input.store, input.kms, input.log);
   let reader: ReturnType<typeof companyTaskFiguresStrictReader> | undefined;
   return {
     store: async () => input.store(),
     figures: () => {
       const gatewayUrl = readGatewayUrl(input.env);
-      const tokens = typeof gatewayUrl === "string" ? taskTokensFromEnvironment(input.env, input.kms()) : undefined;
-      return typeof gatewayUrl === "string" && tokens !== undefined ? (reader ??= companyTaskFiguresStrictReader({ gatewayUrl, ...tokens })) : undefined;
+      const signing = typeof gatewayUrl === "string" ? tokens() : undefined;
+      return typeof gatewayUrl === "string" && signing !== undefined ? (reader ??= companyTaskFiguresStrictReader({ gatewayUrl, ...signing })) : undefined;
     },
   };
 }

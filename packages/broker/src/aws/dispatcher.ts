@@ -1,8 +1,6 @@
 import "./broker-environment-init.js"; import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { KMSClient, SignCommand } from "@aws-sdk/client-kms";
-import { gatewayModelAccessFromEnvironment, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
-import { endpointHostsReader } from "../core-host/endpoint-hosts-http.js";
-import { dispatcherSecurityModules } from "./dispatcher-security-modules.js";
+import { dispatcherHelperReaders, dispatcherSecurityModules } from "./dispatcher-security-modules.js";
 import { S3Client } from "@aws-sdk/client-s3";
 import { ChangeMessageVisibilityCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
@@ -246,8 +244,10 @@ const kms = new KMSClient(awsClientConfiguration);
 function dispatcherLogLine(entry: Record<string, unknown>): void { process.stderr.write(`${JSON.stringify({ component: "dispatcher", ...entry })}\n`); }
 /** The project's own per-task limit as the dispatcher reads it (the company rules service, through this function's own signer): the one reader its Admission and automatic fixing's cap (L4-TA6) share. Built per call; unusable settings refuse. */
 function dispatcherProjectTaskCapOf(): ReturnType<typeof dispatcherProjectTaskCap> {
-  return dispatcherProjectTaskCap(process.env, { documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), now: () => Date.now() }, kms);
+  return dispatcherProjectTaskCap(process.env, { documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), now: () => Date.now() }, kms, helperReaders.companyTaskReaders);
 }
+/** The company's per-task budget and the project's AI-address hosts, as the dispatcher reads them: asked of the helper function (BrokerModelAccess), which alone may sign for the gateway (dispatcher-security-modules.ts). */
+const helperReaders = dispatcherHelperReaders({ clientConfiguration: awsClientConfiguration, log: dispatcherLogLine });
 const sfn = new SFNClient(awsClientConfiguration);
 export const createTaskDispatchGuard = (core?: TaskDispatchAccessDependencies["core"]) => (record: TaskDispatchCandidate, context?: { remainingTimeMs: () => number }) => {
   const stateTableName = tableName ?? requiredEnvironment("STATE_TABLE_NAME");
@@ -515,13 +515,9 @@ export const handler = withCoreDispatch(workflowHandler, {
           const read = readHostedAdmissionSettings(process.env);
           return hostedTaskCapUsd({ store: registry.require("storage"), companyId, settings: "settings" in read ? read.settings : undefined, projectTaskCap: dispatcherProjectTaskCapOf() });
         },
-        // AI-STORES V3-4 round 4: where the install gives the dispatcher the task key (TASK_TOKEN_KEY_ARN, with the right to sign) and the gateway's address, each invocation reads the host names of the project's own AI addresses from the gateway,
-        // so no sandbox of the project can reach them. Without the key in its environment nothing is read (as before).
-        endpointHosts: (companyId, env) => {
-          const settings = gatewayModelAccessFromEnvironment(env);
-          const tokens = settings === undefined ? undefined : taskTokensFromEnvironment(env, new KMSClient(awsClientConfiguration));
-          return settings === undefined || tokens === undefined ? undefined : endpointHostsReader({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer }, companyId);
-        },
+        // AI-STORES V3-4 round 4: each invocation reads the host names of the project's own AI addresses from the gateway, so no sandbox of the project can reach them. The dispatcher cannot sign for the gateway (only the broker's role may
+        // use the task key), so it asks the helper function (BrokerModelAccess, aws/endpoint-hosts-request.ts). Fails closed: a list that cannot be had throws, and the invocation is sent restricted with the base list only, never open. No reader only where the install has no model gateway.
+        endpointHosts: helperReaders.endpointHosts,
         log: dispatcherLogLine,
       }).host;
     }).catch((error: unknown) => {
