@@ -87,6 +87,41 @@ async function publishedDiffOf(deps: Pick<TaskFlowDeps, "store">, workspace: { p
   };
 }
 
+/** The kept diffs of the pull requests, only when EVERY one has its own for this candidate and its recorded head (a part of the change from a kept diff and a part from the host is never mixed). */
+async function publishedDiffsOf(deps: Pick<TaskFlowDeps, "store">, workspace: { pk: string }, candidateDigest: string, pullRequests: ReadonlyArray<{ repositoryId: string; number: number; headSha?: string | undefined }>): Promise<Map<string, PublishedDiff> | undefined> {
+  const published = new Map<string, PublishedDiff>();
+  for (const pullRequest of pullRequests) {
+    const kept = await publishedDiffOf(deps, workspace, candidateDigest, pullRequest);
+    if (kept !== undefined) published.set(pullRequest.repositoryId, kept);
+  }
+  return published.size === pullRequests.length ? published : undefined;
+}
+
+/**
+ * The files one pull request changes: the kept diff when there is one, else the host's own list. Either way the head the host shows NOW must be the head Rovara recorded and checked (one request a pull request): a kept diff is
+ * of the recorded head, and a pull request someone pushed to since is not that code.
+ */
+async function pullRequestFilesOf(deps: TaskFlowDeps, input: { host: CodeHost; url: string; pullRequest: { number: number; headSha?: string | undefined }; kept: PublishedDiff | undefined; beforeRequest?: (() => void) | undefined }): Promise<{ files: ChangeRequestFile[]; complete: boolean } | "not_open" | "head_moved"> {
+  const { host, url, pullRequest, kept, beforeRequest } = input;
+  const ref = changeRequestRef(url, pullRequest.number);
+  beforeRequest?.();
+  const remote = await host.getChangeRequest(ref, { orgId: deps.companyId });
+  if (remote.state !== "open") return "not_open";
+  if (remote.headRevision !== pullRequest.headSha) return "head_moved";
+  return kept !== undefined ? { files: kept.files, complete: kept.complete } : readChangeRequestFiles(host, ref, { orgId: deps.companyId }, beforeRequest, pullRequest.headSha);
+}
+
+/** What the host knows of the code at the heads (the text of the documents, what the instruction files import, symbolic links), then each head read again: the tier is for the code Rovara checked, so a head that moved while they were read answers `head_moved`. */
+async function headFactsRead(deps: TaskFlowDeps, targets: Parameters<typeof readHeadFacts>[0], files: readonly TierFile[], beforeRequest?: () => void): Promise<HeadFacts | "head_moved"> {
+  const facts = await readHeadFacts(targets, files, { orgId: deps.companyId }, beforeRequest);
+  for (const target of targets) {
+    beforeRequest?.();
+    const again = await target.host.getChangeRequest(changeRequestRef(target.repositoryUrl, target.number), { orgId: deps.companyId });
+    if (again.state === "open" && again.headRevision !== target.headSha) return "head_moved";
+  }
+  return facts;
+}
+
 /** The most files the kept list holds (the description is made from the whole list, so a kept list this long may have been cut). */
 export const VERIFIED_FILES_KEPT_MAX = 200;
 
@@ -185,18 +220,13 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   const project = await deps.projects.revision(task.project, task.startingRevision);
   // What the publication read from the host about each pull request, at the head it recorded (`recordPublishedDiff`). With one for EVERY pull request the sweep needs no read of the files or the facts, only one read of each
   // head (is it still the recorded one?), so a small request allowance cannot stop the tier from being recorded. With any missing, the host is read as before.
-  const published = new Map<string, PublishedDiff>();
-  for (const pullRequest of pullRequests) {
-    const kept = await publishedDiffOf(deps, location.workspaceKey, candidate.digest, pullRequest);
-    if (kept !== undefined) published.set(pullRequest.repositoryId, kept);
-  }
-  const fromPublish = published.size === pullRequests.length;
+  const published = await publishedDiffsOf(deps, location.workspaceKey, candidate.digest, pullRequests);
   const all: ChangedFilesRead["files"][number][] = [];
   // The change tier is read from the same list the host gave: the files with the host's own patch text.
   const tierFiles: TierFile[] = [];
   let tierComplete = true;
   const tierTargets: Array<Parameters<typeof readHeadFacts>[0][number]> = [];
-  let headFacts: Awaited<ReturnType<typeof readHeadFacts>> | undefined;
+  let headFacts: HeadFacts | undefined;
   let complete = true;
   const hosts: Array<{ host: CodeHost; url: string; number: number; repositoryId: string; url_: string }> = [];
   try {
@@ -204,13 +234,8 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
       const definition = project?.definition.repositories.find((entry) => entry.name === pullRequest.repositoryId);
       if (definition === undefined) return unavailable(deps, task, "repository_unknown");
       const host = codeHostForRecord(deps.codeHosts, definition);
-      // The head the host shows NOW must be the head Rovara recorded and checked, with a kept diff too (one request a pull request): a kept diff is of the recorded head, and a pull request someone pushed to since is not that code.
-      beforeRequest?.();
-      const remote = await host.getChangeRequest(changeRequestRef(definition.url, pullRequest.number), { orgId: deps.companyId });
-      if (remote.state !== "open" || remote.headRevision !== pullRequest.headSha) return unavailable(deps, task, remote.state !== "open" ? "not_open" : "head_moved");
-      const kept = published.get(pullRequest.repositoryId);
-      const raw: { files: ChangeRequestFile[]; complete: boolean } = fromPublish && kept !== undefined ? { files: kept.files, complete: kept.complete }
-        : await readChangeRequestFiles(host, changeRequestRef(definition.url, pullRequest.number), { orgId: deps.companyId }, beforeRequest, pullRequest.headSha);
+      const raw = await pullRequestFilesOf(deps, { host, url: definition.url, pullRequest, kept: published?.get(pullRequest.repositoryId), beforeRequest });
+      if (typeof raw === "string") return unavailable(deps, task, raw);
       const read = changedFilesFromHostFiles(pullRequest.repositoryId, raw.files, raw.complete);
       const tierRead = tierFilesOfRead(pullRequest.repositoryId, raw);
       all.push(...read.files);
@@ -220,17 +245,9 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
       hosts.push({ host, url: definition.url, number: pullRequest.number, repositoryId: pullRequest.repositoryId, url_: pullRequest.url });
       tierTargets.push({ host, repositoryId: pullRequest.repositoryId, repositoryUrl: definition.url, number: pullRequest.number, headSha: pullRequest.headSha ?? "" });
     }
-    if (fromPublish) headFacts = headFactsOfKept([...published.values()].map((entry) => entry.facts));
-    else {
-      // What the host knows of the code at the heads (the text of the documents, what the instruction files import, symbolic links). A host that cannot say leaves the tier unwritten and the risk high.
-      headFacts = await readHeadFacts(tierTargets, tierFiles, { orgId: deps.companyId }, beforeRequest);
-      // The head must not have moved while the files and the facts were read: the tier is for the code Rovara checked.
-      for (const target of tierTargets) {
-        beforeRequest?.();
-        const again = await target.host.getChangeRequest(changeRequestRef(target.repositoryUrl, target.number), { orgId: deps.companyId });
-        if (again.state === "open" && again.headRevision !== target.headSha) return unavailable(deps, task, "head_moved");
-      }
-    }
+    const facts = published !== undefined ? headFactsOfKept([...published.values()].map((entry) => entry.facts)) : await headFactsRead(deps, tierTargets, tierFiles, beforeRequest);
+    if (facts === "head_moved") return unavailable(deps, task, "head_moved");
+    headFacts = facts;
   } catch (error) {
     // A host that cannot answer (a rate limit included) leaves the risk high; the caller's pause logic sees the rate limit again on its own read.
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
