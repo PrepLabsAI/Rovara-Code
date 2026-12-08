@@ -503,11 +503,11 @@ export const GATEWAY_5XX_RETRY: { readonly retriesMax: number; delaysMs: readonl
 const TRANSIENT_GATEWAY_STATUSES: readonly number[] = Object.freeze([500, 502, 503, 504]);
 /**
  * PROVIDER-RETRY-1208: the gateway tells a provider's error answer apart by ONE fixed header (model-gateway/server.ts PROVIDER_ERROR_HEADER; a test pins the two names equal). `transient`: the provider answered a busy or
- * failing head (Bedrock 500/503/429, Anthropic 500/529, OpenAI 500/503) and nothing was charged. `rejected`: the provider answered any other error head (a 400 it refused, a refused key): the same request is refused again, and a
+ * failing head (a 500/502/503/504/529, or a 429 throttle on any source that is not a spent quota) and nothing was charged. `rejected`: the provider answered any other error head (a 400 it refused, a refused key): the same request is refused again, and a
  * gateway 502 of that kind is NEVER sent again. No header: not a provider answer (the gateway's own fault), and the released mark alone decides. The header carries no provider text.
  */
 export const PROVIDER_ERROR_HEADER = "x-rovara-provider-error";
-/** The statuses a `transient` provider answer reaches the caller as: the gateway's 502, its own 503, and a Bedrock throttle's 429. */
+/** The statuses a `transient` provider answer reaches the caller as: the gateway's 502 (a provider 5xx, or an Anthropic, OpenAI, OpenRouter or endpoint throttle), its own 503, and a Bedrock throttle's 429. */
 const TRANSIENT_PROVIDER_ANSWER_STATUSES: readonly number[] = Object.freeze([429, 500, 502, 503, 504]);
 /** The plain words after the retries ran out on a busy provider (the UI maps the monitor's `provider-outage ProviderBusy` for it). It does not match Pi's own retry list, so Pi never sends the step again on top. */
 export const PROVIDER_BUSY_WORDS = "The AI provider was busy. Retry the step.";

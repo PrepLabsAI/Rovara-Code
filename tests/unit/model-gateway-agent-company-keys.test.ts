@@ -15,7 +15,7 @@ import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
 import { NotSentError, type ProviderRequest } from "../../packages/model-gateway/src/provider.js";
 import { readFileSync } from "node:fs";
-import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, CHARGED_FAULT_HEADER, PROVIDER_ERROR_HEADER, RELEASED_FAULT_HEADER, providerErrorMark, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, CHARGED_FAULT_HEADER, PROVIDER_ERROR_HEADER, RELEASED_FAULT_HEADER, providerErrorMark, openAiQuotaSpent, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup, sse } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
@@ -423,17 +423,25 @@ describe("a provider's error answer is marked transient or rejected (own Anthrop
 });
 
 describe("providerErrorMark: which provider statuses are transient", () => {
-  const mark = (status: number, provider: string, charged = false) => providerErrorMark(status, charged, provider)[PROVIDER_ERROR_HEADER];
-  it("every busy or failing head is transient on every provider; a 429 only where it is a throttle", () => {
-    for (const provider of ["bedrock", "anthropic", "openai", "openrouter", "endpoint"]) for (const status of [500, 502, 503, 504, 529]) expect(mark(status, provider), `${provider} ${status}`).toBe("transient");
-    for (const provider of ["bedrock", "anthropic", "openrouter"]) expect(mark(429, provider), provider).toBe("transient");
-    // OpenAI's 429 can be a spent quota, and a company's own endpoint says nothing: not sent again.
-    for (const provider of ["openai", "endpoint"]) expect(mark(429, provider), provider).toBe("rejected");
+  const mark = (status: number, charged = false, quotaSpent = false) => providerErrorMark(status, charged, quotaSpent)[PROVIDER_ERROR_HEADER];
+  it("every busy or failing head, and a 429 throttle, is transient", () => {
+    for (const status of [429, 500, 502, 503, 504, 529]) expect(mark(status), String(status)).toBe("transient");
+  });
+  it("a 429 that says the quota or billing is used up is rejected (owner 2026-12-08)", () => {
+    expect(mark(429, false, true)).toBe("rejected");
   });
   it("a 4xx, a 501 and anything charged are rejected", () => {
-    for (const provider of ["bedrock", "anthropic", "openai", "openrouter", "endpoint"]) {
-      for (const status of [400, 401, 402, 403, 404, 408, 409, 413, 422, 424, 501, 505]) expect(mark(status, provider), `${provider} ${status}`).toBe("rejected");
-      expect(mark(503, provider, true)).toBe("rejected");
-    }
+    for (const status of [400, 401, 402, 403, 404, 408, 409, 413, 422, 424, 501, 505]) expect(mark(status), String(status)).toBe("rejected");
+    for (const status of [429, 500, 503, 529]) expect(mark(status, true), `charged ${status}`).toBe("rejected");
+  });
+  it("openAiQuotaSpent reads fixed fields only, and only on a 429", () => {
+    const body = (error: unknown) => Buffer.from(JSON.stringify({ error }));
+    expect(openAiQuotaSpent(429, body({ code: "insufficient_quota", type: "insufficient_quota" }))).toBe(true);
+    expect(openAiQuotaSpent(429, body({ code: null, type: "billing_hard_limit_reached" }))).toBe(true);
+    expect(openAiQuotaSpent(429, body({ code: "rate_limit_exceeded", type: "tokens", message: "insufficient_quota" }))).toBe(false);
+    expect(openAiQuotaSpent(429, Buffer.from("not json"))).toBe(false);
+    expect(openAiQuotaSpent(429, undefined)).toBe(false);
+    expect(openAiQuotaSpent(429, body("insufficient_quota"))).toBe(false);
+    expect(openAiQuotaSpent(400, body({ code: "insufficient_quota" }))).toBe(false);
   });
 });

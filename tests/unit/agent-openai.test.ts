@@ -725,10 +725,10 @@ describe("the gateway process serves the own-key sources", () => {
   });
 });
 
-// PROVIDER-RETRY-1208: the company's own OpenAI key: 500 and 503 are transient; a 400, and a 429 (which can be a spent quota), are not.
+// PROVIDER-RETRY-1208: the company's own OpenAI key: a 5xx and a 429 throttle are transient; a 400, and a 429 that says the quota or billing is used up (owner 2026-12-08), are not.
 describe("own OpenAI key: a transient answer is marked, a refused request is not (PROVIDER-RETRY-1208)", () => {
-  const run = async (status: number) => {
-    const r = route({ transport: () => async () => ({ status, body: (async function* () { yield Buffer.from("PROVIDER-CANARY"); })() }) });
+  const run = async (status: number, body = "PROVIDER-CANARY") => {
+    const r = route({ transport: () => async () => ({ status, body: (async function* () { yield Buffer.from(body); })() }) });
     const sink = await call(r.deps, { ...anthropicBody, model: "gpt-4.1" }, mint({ cid: cidA, mdl: ["gpt-4.1"] }));
     return { sink, spent: await committedOf(r.meter) };
   };
@@ -738,9 +738,34 @@ describe("own OpenAI key: a transient answer is marked, a refused request is not
     expect(spent).toBe(0);
     expect(sink.text()).not.toContain("PROVIDER-CANARY");
   });
-  it.each([400, 422, 429])("a %i is rejected", async (status) => {
+  it.each([400, 422])("a %i is rejected", async (status) => {
     const { sink, spent } = await run(status);
     expect(sink.headers["x-rovara-provider-error"]).toBe("rejected");
     expect(spent).toBe(0);
+  });
+  const openAiError = (code: string | null, type: string) => JSON.stringify({ error: { message: "PROVIDER-CANARY You exceeded your current quota", type, param: null, code } });
+  it.each([
+    ["rate_limit_exceeded", "requests"], ["rate_limit_exceeded", "tokens"], [null, "server_error"],
+  ])("a 429 with code %s, type %s is a throttle: transient, free, no provider text", async (code, type) => {
+    const { sink, spent } = await run(429, openAiError(code, type));
+    expect(sink.status).toBe(502);
+    expect(sink.headers["x-rovara-provider-error"]).toBe("transient");
+    expect(spent).toBe(0);
+    expect(sink.text()).not.toContain("PROVIDER-CANARY");
+  });
+  it.each([
+    ["insufficient_quota", "insufficient_quota"], ["insufficient_quota", "invalid_request_error"], [null, "insufficient_quota"], [null, "billing_hard_limit_reached"], ["billing_not_active", "billing_not_active"],
+  ])("a 429 with code %s, type %s is a spent quota: rejected, free, no provider text", async (code, type) => {
+    const { sink, spent } = await run(429, openAiError(code, type));
+    expect(sink.headers["x-rovara-provider-error"]).toBe("rejected");
+    expect(spent).toBe(0);
+    expect(sink.text()).not.toContain("PROVIDER-CANARY");
+  });
+  it("a 429 whose body is not JSON, or empty, is a throttle (transient)", async () => {
+    expect((await run(429, "PROVIDER-CANARY <html>busy</html>")).sink.headers["x-rovara-provider-error"]).toBe("transient");
+    expect((await run(429, "")).sink.headers["x-rovara-provider-error"]).toBe("transient");
+  });
+  it("the quota words are read from fixed fields only: a message that mentions insufficient_quota is still a throttle", async () => {
+    expect((await run(429, JSON.stringify({ error: { message: "insufficient_quota billing_hard_limit_reached", type: "requests", code: "rate_limit_exceeded" } }))).sink.headers["x-rovara-provider-error"]).toBe("transient");
   });
 });

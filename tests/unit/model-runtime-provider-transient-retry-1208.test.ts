@@ -1,5 +1,5 @@
 // PROVIDER-RETRY-1208: a coding step's first call on a company's own Bedrock got `ServiceUnavailableException` (503); the gateway answered its 502 `provider_error`, and the task blocked with no retry.
-// A provider answer that is plainly transient (Bedrock 500/503 and a 429 throttle, Anthropic 500/529, OpenAI 500/503) AND uncharged AND before any output is sent again, at most twice (the same backoff and cap as every gateway 5xx), on
+// A provider answer that is plainly transient (a 5xx or 529 on any source, and a 429 throttle that is not a spent quota) AND uncharged AND before any output is sent again, at most twice (the same backoff and cap as every gateway 5xx), on
 // EVERY source. Never sent again: a 4xx the provider refused (even when the gateway passes it on as a 502), anything charged, anything after output streamed, and a call the runtime cannot prove is pinned to its one source.
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Context } from "@earendil-works/pi-ai";
@@ -80,6 +80,28 @@ describe("a transient provider answer is sent again on every source, then succee
       });
     });
   }
+});
+
+// Owner 2026-12-08: an OpenAI or endpoint 429 is a throttle (the gateway marks it transient and passes it on as its 502) unless its fixed fields say the quota is used up (marked rejected).
+describe("an OpenAI or custom-endpoint 429, as the gateway passes it on", () => {
+  beforeAll(() => { GATEWAY_5XX_RETRY.delaysMs = [0, 0]; });
+  const openAi = SOURCES.find(([name]) => name.includes("OpenAI"))![1];
+  const endpoint = SOURCES.find(([name]) => name.includes("endpoint"))![1];
+  it("OpenAI 429 rate_limit_exceeded is sent again, then answers", async () => {
+    const { message, calls } = await call([() => answered(502, "transient"), ok], openAi);
+    expect(message.stopReason).toBe("stop");
+    expect(calls()).toBe(2);
+  });
+  it("OpenAI 429 insufficient_quota is one send, and does not end in the busy words", async () => {
+    const { message, calls } = await call([() => answered(502, "rejected"), ok], openAi);
+    expect(calls()).toBe(1);
+    expect(message.errorMessage).not.toBe(PROVIDER_BUSY_WORDS);
+  });
+  it("a custom endpoint's 429 is sent again, up to the same cap", async () => {
+    const { message, calls } = await call([() => answered(502, "transient")], endpoint);
+    expect(calls()).toBe(1 + GATEWAY_5XX_RETRY.retriesMax);
+    expect(message.errorMessage).toBe(PROVIDER_BUSY_WORDS);
+  });
 });
 
 describe("the cap is honoured, and the end is plain words", () => {
