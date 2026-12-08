@@ -40,18 +40,21 @@ export interface SlackAckDependencies {
 
 const respond = (statusCode: number, body: unknown): AckResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
+/** The handed-off copy: the whole ingress runs the carried request. A throw has Lambda run it again, then the failure queue and its alarm. */
+async function takeHandedOff(full: FullHandler, event: HandedOffSlackEvent, context: unknown): Promise<AckResponse> {
+  const response = await full(event.event as never, context);
+  // Slack's own retry of a request answered 5xx is Lambda's retry of this one.
+  if (response.statusCode >= 500) throw new Error(`the Slack event was not taken (${response.statusCode})`);
+  // Verified when Slack sent it, refused now: lost, so it goes to the failure queue and its alarm (see the header).
+  if (response.statusCode === 401) throw new Error("the handed-off Slack event no longer passed the signature check (401)");
+  return response;
+}
+
 export function createSlackAckHandler(dependencies: SlackAckDependencies): (event: unknown, context?: unknown) => Promise<AckResponse> {
   const now = dependencies.now ?? Date.now;
   const log = dependencies.log ?? (() => undefined);
   return async (event, context) => {
-    if (isHandedOffSlackEvent(event)) {
-      const response = await (await dependencies.loadFull())(event.event as never, context);
-      // Slack's own retry of a request answered 5xx is Lambda's retry of this one.
-      if (response.statusCode >= 500) throw new Error(`the Slack event was not taken (${response.statusCode})`);
-      // Verified when Slack sent it, refused now: lost, so it goes to the failure queue and its alarm (see the header).
-      if (response.statusCode === 401) throw new Error("the handed-off Slack event no longer passed the signature check (401)");
-      return response;
-    }
+    if (isHandedOffSlackEvent(event)) return takeHandedOff(await dependencies.loadFull(), event, context);
     const request = event as HttpApiV2Event;
     if (request.rawPath !== SLACK_EVENTS_PATH) return (await dependencies.loadFull())(event as never, context);
     const rawBody = request.body === undefined ? "" : request.isBase64Encoded ? Buffer.from(request.body, "base64").toString("utf8") : request.body;
