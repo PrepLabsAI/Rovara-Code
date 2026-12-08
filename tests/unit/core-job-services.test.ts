@@ -229,6 +229,25 @@ it("retries thread refreshes from the real company session pass even when the su
   expect(threadRefresh.mock.calls.every(([org]) => org === ORG)).toBe(true);
 });
 
+it("the company session pass starts no session it has no room left to finish: a session's after-refresh work is never cut off half done", async () => {
+  const { host, ORG } = await import("../support/service-host.js");
+  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
+  const w = await host();
+  // More open sessions than one pass's operation allowance covers, each with after-refresh work that fits the room a session is given.
+  for (let n = 0; n < 40; n++) await w.h.store.put({ item: { pk: "OPEN_AGENT_SESSIONS", sk: `${ORG}#room-${String(n).padStart(3, "0")}`, orgId: ORG, sessionId: `ses_${String(n).padStart(20, "0")}` } });
+  const started = new Set<string>(), finished = new Set<string>();
+  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people,
+    summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, now: () => new Date(w.clock.ms),
+    threadRefresh: async (_orgId, sessionId, store) => {
+      started.add(sessionId);
+      for (let i = 0; i < 30; i++) await store.get({ pk: `ROOM#${sessionId}`, sk: "META" });
+      finished.add(sessionId);
+    } });
+  for (let pass = 0; pass < 6; pass++) await services["session-sweep"].pass({ budgetMs: 10_000 });
+  expect(started.size).toBeGreaterThan(20);
+  expect([...started].filter((id) => !finished.has(id))).toEqual([]);
+});
+
 it("thread refresh cannot read past the company session pass deadline", async () => {
   const { agentSessionKey } = await import("@agentx/contracts");
   const { host, ORG, SESSION } = await import("../support/service-host.js");
