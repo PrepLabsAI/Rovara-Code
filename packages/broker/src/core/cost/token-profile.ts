@@ -52,7 +52,7 @@ const CALL_INPUT = { input: 4_000, cacheRead: 40_000, cacheWrite: 4_000 } as con
 export const CALL_OUTPUT_TOKENS: Readonly<Record<CallStage, number>> = Object.freeze({
   understand: 1_400, plan: 3_200, plan_check: 1_800, build: 2_200, checks: 600, code_review: 1_800, security_review: 1_500, pull_request: 700,
 });
-const CALL_MIX = { ...CALL_INPUT, output: 1_200 } as const;
+export const CALL_MIX = { ...CALL_INPUT, output: 1_200 } as const;
 const callsOf = (calls: number, output: number = CALL_MIX.output): TokenProfile => {
   const n = Math.ceil(calls - 1e-9);
   return { calls: n, input: Math.ceil(calls * CALL_MIX.input - 1e-9), output: Math.ceil(calls * output - 1e-9), cacheRead: Math.ceil(calls * CALL_MIX.cacheRead - 1e-9), cacheWrite: Math.ceil(calls * CALL_MIX.cacheWrite - 1e-9) };

@@ -157,3 +157,46 @@ export function anthropicMessages(ports: KeyProviderPorts): (body: Buffer) => Pr
 export function openRouterChat(ports: KeyProviderPorts): (body: Buffer) => Promise<JsonAnswer> {
   return async (body) => ports.http({ url: "https://openrouter.ai/api/v1/chat/completions", method: "POST", headers: { authorization: `Bearer ${await ports.key()}`, "content-type": "application/json", accept: "application/json" }, body });
 }
+
+// ---- Discovery with a COMPANY's own credential (C-DISCOVER, 2026-12-07) ----------------------------------------------------------------------------------------------------------
+// The same fixed hosts and the same fetcher as above; only the key or the session is the company's. Nothing here logs, and an error is a fixed word.
+
+/** OpenRouter's list of the models THIS key may use after the company's own guardrails and provider settings (`GET /api/v1/models/user`, key required). */
+export function openRouterUserModels(ports: KeyProviderPorts): () => Promise<unknown> {
+  return async () => {
+    const answer = await ports.http({ url: "https://openrouter.ai/api/v1/models/user", method: "GET", headers: { authorization: `Bearer ${await ports.key()}`, accept: "application/json" } });
+    if (answer.status !== 200) throw listRefused(answer.status);
+    return answer.json;
+  };
+}
+/** An OpenRouter model id as it may be put in the endpoints path: `author/slug`, no variant, nothing that could change the path. */
+const OPENROUTER_PATH_ID = /^([a-z0-9][a-z0-9._-]{0,62})\/([a-z0-9][a-z0-9._-]{0,62})$/u;
+/** OpenRouter's per-provider endpoints of one model (`GET /api/v1/models/{author}/{slug}/endpoints`): each provider's price, cached-input price and supported parameters. */
+export function openRouterModelEndpoints(ports: KeyProviderPorts): (modelId: string) => Promise<unknown> {
+  return async (modelId) => {
+    const parts = OPENROUTER_PATH_ID.exec(modelId);
+    if (parts === null) throw new CatalogCallError("refused", "model id");
+    const answer = await ports.http({ url: `https://openrouter.ai/api/v1/models/${parts[1]!}/${parts[2]!}/endpoints`, method: "GET", headers: { authorization: `Bearer ${await ports.key()}`, accept: "application/json" } });
+    if (answer.status !== 200) throw listRefused(answer.status);
+    return answer.json;
+  };
+}
+/** The model id as Bedrock's availability path takes it (the same pattern AWS documents), never anything else. */
+const BEDROCK_AVAILABILITY_ID = /^[a-z0-9][a-z0-9-]{0,62}\.[a-z0-9][a-z0-9.:-]{0,100}$/u;
+/**
+ * GetFoundationModelAvailability for one model: whether the account's agreement, entitlement, authorization and Region allow it. Read-only. The id is the FOUNDATION model's (a `us.` or `global.` profile prefix is removed by the caller).
+ * An answer that is not 200 is a thrown fixed word (`access_denied` when the role lacks the permission), so the caller can tell "no permission" from "not available".
+ */
+export function bedrockAvailability(ports: BedrockPorts): (modelId: string) => Promise<unknown> {
+  if (!REGION.test(ports.region)) throw new CatalogCallError("refused", "region");
+  const host = `bedrock.${ports.region}.amazonaws.com`;
+  return async (modelId) => {
+    if (!BEDROCK_AVAILABILITY_ID.test(modelId)) throw new CatalogCallError("refused", "model id");
+    const path = `/foundation-model-availability/${enc(modelId)}`;
+    const credentials = await ports.credentials();
+    const headers = signGet({ host, region: ports.region, service: "bedrock", path, query: "", headers: { accept: "application/json" }, body: Buffer.alloc(0), credentials, now: new Date((ports.now ?? Date.now)()) });
+    const answer = await ports.http({ url: `https://${host}${path}`, method: "GET", headers });
+    if (answer.status !== 200) throw listRefused(answer.status);
+    return answer.json;
+  };
+}
