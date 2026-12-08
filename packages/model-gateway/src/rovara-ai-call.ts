@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import type { ChargeSource } from "./charge-producer.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
 import { BEDROCK_CONVERSE_ID, CONVERSE_DEFAULT_MAX_OUTPUT_TOKENS, REASONING_CARRYOVER_MODEL, REDACTED_REASONING_MODEL, toConverse } from "./bedrock-converse.js";
+import { bedrockSafeTools } from "./bedrock-tool-schema.js";
 import { BEDROCK_CLAUDE_ID, bedrockConversePath, bedrockInvokePath } from "./bedrock-transport.js";
 import { BEDROCK_GLOBAL_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 import type { GuardFailure } from "./guard.js";
@@ -39,12 +40,13 @@ export const BEDROCK_ANTHROPIC_VERSION = "bedrock-2023-05-31";
 
 /**
  * The checked Anthropic body as Bedrock's InvokeModel takes it for a Claude id: no model or stream field (the path says both),
- * Bedrock's version, the allowed beta flags as a body field, and no metadata (Bedrock's Anthropic body has none).
+ * Bedrock's version, the allowed beta flags as a body field, and no metadata (Bedrock's Anthropic body has none). The tools are made safe for Bedrock's limit on
+ * union-typed parameters (bedrock-tool-schema.ts): this is the one place both Rovara's own Bedrock and a company's own pass, and no Anthropic-key call does.
  */
 export function invokeCall(checked: RouteCall, id: string): RouteCall {
   const rest = Object.fromEntries(Object.entries(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>).filter(([name]) => !["model", "stream", "metadata"].includes(name)));
   const beta = checked.headers["anthropic-beta"];
-  const body = { anthropic_version: BEDROCK_ANTHROPIC_VERSION, ...rest, ...(beta === undefined ? {} : { anthropic_beta: beta.split(",").map((flag) => flag.trim()) }) };
+  const body = { anthropic_version: BEDROCK_ANTHROPIC_VERSION, ...rest, ...(rest.tools === undefined ? {} : { tools: bedrockSafeTools(rest.tools).tools }), ...(beta === undefined ? {} : { anthropic_beta: beta.split(",").map((flag) => flag.trim()) }) };
   return { ...checked, model: id, bytes: Buffer.from(JSON.stringify(body)), headers: { "content-type": "application/json" }, path: bedrockInvokePath(id, checked.streaming) };
 }
 
@@ -81,12 +83,24 @@ export const BYO_BEDROCK_FEATURE: GuardFailure = Object.freeze({ ok: false as co
  * frame (bedrock-transport.ts answers that as its error status). A call that fails AFTER it was sent (a stream that breaks, a connection that drops) is settled at what was used, not the hold (failed-call.ts).
  * Its refusal of Rovara's own role is Rovara's to fix.
  */
+/** Bedrock's ValidationException words for a request with too many union-typed tool parameters, read only to classify. */
+const TOOL_UNION_WORDS = /too many parameters with union types/iu;
+/**
+ * The fixed log reason of a Bedrock 400 (its ValidationException: the request itself is refused, before any generation): `upstream_validation`, or
+ * `upstream_validation_tool_unions` when it is the tool-schema union limit (bedrock-tool-schema.ts). Only the class is read from the answer; its text and the
+ * request are never logged. Other statuses have none here.
+ */
+export function bedrockValidationReason(status: number, body?: Uint8Array): "upstream_validation" | "upstream_validation_tool_unions" | undefined {
+  if (status !== 400) return undefined;
+  return body !== undefined && TOOL_UNION_WORDS.test(Buffer.from(body).toString("utf8")) ? "upstream_validation_tool_unions" : "upstream_validation";
+}
+
 export function rovaraProviderFailure(status: number, body?: Uint8Array): { charged: boolean; refusal: RouteRefusal; reason: RefusedLogReason } {
   if (status === 403 && body !== undefined && MODEL_ACCESS_WORDS.test(Buffer.from(body).toString("utf8"))) return { charged: false, refusal: ROVARA_AI_MODEL_NOT_ENABLED, reason: "bedrock_403" };
   if (status === 401) return { charged: false, refusal: ROVARA_AI_UNAVAILABLE, reason: "bedrock_401" };
   if (status === 403) return { charged: false, refusal: ROVARA_AI_UNAVAILABLE, reason: "bedrock_403" };
   if (status === 429) return { charged: false, refusal: ROVARA_AI_QUOTA, reason: "bedrock_429" };
-  return { charged: false, refusal: PROVIDER_ERROR, reason: "bedrock_other" };
+  return { charged: false, refusal: PROVIDER_ERROR, reason: bedrockValidationReason(status, body) ?? "bedrock_other" };
 }
 
 /** Whether a model id a company picked on its OWN Bedrock can be sent: Claude (InvokeModel), any other maker's (Converse), and a `global.` profile of another maker only on a connection that allows global routing. */

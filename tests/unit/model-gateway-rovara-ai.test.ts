@@ -19,6 +19,7 @@ import type { LearningKeySource } from "../../packages/model-gateway/src/learnin
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import type { ProviderRequest, ProviderTransport } from "../../packages/model-gateway/src/provider.js";
 import { agentModelCheckFailed, AGENT_KEY_MISSING, AGENT_MODEL_NOT_SERVED, AGENT_SOURCE_NOT_OFFERED, BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_MODEL_UNPRICED, ROVARA_AI_OFF, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { safeTool, strictSafeTool, strictWireTool, unionTools } from "../support/bedrock-union-tools.js";
 import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 import { CatalogLive } from "../../packages/model-gateway/src/model-catalog-view.js";
@@ -696,5 +697,47 @@ describe("Rovara's AI agent call with no exact price: refused before the provide
     g.choices.saved.set(cidA, "anthropic_key");
     expect((await call(g.deps)).status).toBe(200);
     expect(g.keySent).toHaveLength(1);
+  });
+});
+
+describe("Bedrock's limit on union-typed tool parameters (Rovara's own Bedrock)", () => {
+  const sentBody = (g: { bedrockSent: ProviderRequest[] }) => JSON.parse(Buffer.from(g.bedrockSent[0]!.body).toString("utf8")) as { tools: unknown; messages: unknown; max_tokens: unknown };
+
+  const betaTools = () => [strictWireTool("submit_plan", 22), strictWireTool("submit_review", 22), ...unionTools(2)];
+
+  it("the beta request (strict answer tools with 44 unions) is sent within the strict limits: no union, one tool no longer strict, names and messages unchanged", async () => {
+    const g = gateway();
+    g.choices.saved.set(cidA, "rovara");
+    const sink = await call(g.deps, { ...requestBody, tools: betaTools() });
+    expect(sink.status).toBe(200);
+    const body = sentBody(g);
+    expect(body.tools).toEqual([strictSafeTool("submit_plan", 22), strictSafeTool("submit_review", 22, false), safeTool(0), safeTool(1)]);
+    expect(body.messages).toEqual(requestBody.messages);
+    expect(body.max_tokens).toBe(requestBody.max_tokens);
+  });
+
+  it("the company's own Anthropic key is sent the tools as they came (Anthropic has no such limit)", async () => {
+    const g = gateway();
+    g.choices.saved.set(cidA, "anthropic_key");
+    expect((await call(g.deps, { ...requestBody, tools: betaTools() })).status).toBe(200);
+    expect(g.bedrockSent).toEqual([]);
+    expect((JSON.parse(Buffer.from(g.keySent[0]!.body).toString("utf8")) as { tools: unknown }).tools).toEqual(betaTools());
+  });
+
+  it("logs a Bedrock 400 as a fixed class: the tool-union limit by its own word, any other validation error as upstream_validation, never the text", async () => {
+    for (const [text, reason] of [
+      ["BEDROCK-CANARY Schemas contains too many parameters with union types (44 parameters with type arrays or anyOf).", "upstream_validation_tool_unions"],
+      ["BEDROCK-CANARY something else is wrong with the request", "upstream_validation"],
+    ] as const) {
+      const g = gateway({ bedrock: async () => ({ status: 400, body: (async function* () { yield Buffer.from(JSON.stringify({ message: text })); })() }) });
+      g.choices.saved.set(cidA, "rovara");
+      const sink = await call(g.deps, { ...requestBody, tools: betaTools() });
+      expect(error(sink)).toEqual({ type: "provider_error", message: "provider unavailable" });
+      expect(g.logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([
+        { event: "refused", code: "provider_error", status: 502, upstreamStatus: 400, route: "agent", payer: "rovara", reason },
+      ]);
+      expect(JSON.stringify(g.logs)).not.toContain("BEDROCK-CANARY");
+      expect(JSON.stringify(g.logs)).not.toContain("vendor__tool");
+    }
   });
 });

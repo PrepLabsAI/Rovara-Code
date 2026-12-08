@@ -25,6 +25,7 @@ import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import type { ProductKeyRow } from "../../packages/model-gateway/src/product-seal.js";
 import type { ProviderRequest, ProviderTransport } from "../../packages/model-gateway/src/provider.js";
 import { AGENT_SOURCE_NOT_OFFERED, AGENT_SOURCE_SWITCHED_OFF, BEDROCK_ANTHROPIC_VERSION, BYO_BEDROCK_MODEL, BYO_BEDROCK_MODEL_NOT_ENABLED, BYO_BEDROCK_NOT_CONNECTED, BYO_BEDROCK_REFUSED, byoBedrockQuota, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { safeTool, strictSafeTool, strictWireTool, unionTools } from "../support/bedrock-union-tools.js";
 import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup } from "./model-gateway-fixture.js";
 
 const AGENT_ENVS = ["beta"] as const; // production joins in its own commit (DEC 254zzz524: beta proof first)
@@ -529,4 +530,34 @@ it("DEC 328: own Bedrock calls never read the paused install setting", async () 
   expect(reads).toBe(0);
   expect(g.sent).toHaveLength(1);
   expect(g.meter.billedCalls(claims.iss, cidA)).toEqual([]);
+});
+
+describe("Bedrock's limit on union-typed tool parameters (the company's own Bedrock)", () => {
+  const betaTools = () => [strictWireTool("submit_plan", 22), strictWireTool("submit_review", 22), ...unionTools(2)];
+
+  it("the beta request (strict answer tools with 44 unions) is sent within the strict limits: no union, one tool no longer strict", async () => {
+    const g = gateway();
+    g.choices.saved.set(cidA, "bedrock_byo");
+    expect((await call(g.deps, { ...requestBody, tools: betaTools() })).status).toBe(200);
+    const body = JSON.parse(Buffer.from(g.sent[0]!.request.body).toString("utf8")) as { tools: unknown };
+    expect(body.tools).toEqual([strictSafeTool("submit_plan", 22), strictSafeTool("submit_review", 22, false), safeTool(0), safeTool(1)]);
+  });
+
+  it("logs a Bedrock 400 as a fixed class, never the text or the tools", async () => {
+    for (const [text, reason] of [
+      ["BYO-CANARY Schemas contains too many parameters with union types (44 parameters with type arrays or anyOf).", "upstream_validation_tool_unions"],
+      ["BYO-CANARY malformed", "upstream_validation"],
+    ] as const) {
+      const logs: unknown[] = [];
+      const g = gateway({ bedrock: () => failing(400, JSON.stringify({ message: text })), overrides: { log: (line) => { logs.push(line); } } });
+      g.choices.saved.set(cidA, "bedrock_byo");
+      const sink = await call(g.deps, { ...requestBody, tools: betaTools() });
+      expect(error(sink)).toEqual({ type: "provider_error", message: "provider unavailable" });
+      expect(logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([
+        { event: "refused", code: "provider_error", status: 502, upstreamStatus: 400, route: "agent", payer: "bedrock_byo", reason },
+      ]);
+      expect(JSON.stringify(logs)).not.toContain("BYO-CANARY");
+      expect(JSON.stringify(logs)).not.toContain("vendor__tool");
+    }
+  });
 });
