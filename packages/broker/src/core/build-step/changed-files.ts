@@ -73,10 +73,10 @@ const headFactsOfKept = (kept: readonly KeptFacts[]): HeadFacts => ({
 const stringsOf = (value: unknown): string[] | undefined => Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value : undefined;
 
 /** The diff kept for a pull request, only when it is for exactly this candidate and the head the workflow recorded (a pull request that moved is not what was read). Any row that does not read as whole is no row. */
-async function publishedDiffOf(deps: Pick<TaskFlowDeps, "store">, workspace: { pk: string }, candidateDigest: string, pullRequest: { repositoryId: string; headSha?: string | undefined }): Promise<PublishedDiff | undefined> {
+async function publishedDiffOf(deps: Pick<TaskFlowDeps, "store">, workspace: { pk: string }, candidateDigest: string, pullRequest: { repositoryId: string; number: number; headSha?: string | undefined }): Promise<PublishedDiff | undefined> {
   if (pullRequest.headSha === undefined) return undefined;
   const row = await deps.store.get(publishedDiffKey(workspace, candidateDigest, pullRequest.repositoryId)).catch(() => undefined);
-  if (row === undefined || row["candidateDigest"] !== candidateDigest || row["headSha"] !== pullRequest.headSha || typeof row["complete"] !== "boolean" || !Array.isArray(row["files"])) return undefined;
+  if (row === undefined || row["candidateDigest"] !== candidateDigest || row["headSha"] !== pullRequest.headSha || row["number"] !== pullRequest.number || typeof row["complete"] !== "boolean" || !Array.isArray(row["files"])) return undefined;
   const facts = row["facts"] as Record<string, unknown> | null | undefined;
   const documents = facts?.["documents"];
   const [instructionImports, links, submodules, unchecked] = [stringsOf(facts?.["instructionImports"]), stringsOf(facts?.["links"]), stringsOf(facts?.["submodules"]), stringsOf(facts?.["unchecked"])];
@@ -183,8 +183,8 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
     return "already";
   }
   const project = await deps.projects.revision(task.project, task.startingRevision);
-  // What the publication read from the host about each pull request, at the head it recorded (`recordPublishedDiff`). With one for EVERY pull request the sweep needs no read of the files, the facts or the head: its request
-  // allowance cannot stop the tier from being recorded. With any missing, the host is read as before.
+  // What the publication read from the host about each pull request, at the head it recorded (`recordPublishedDiff`). With one for EVERY pull request the sweep needs no read of the files or the facts, only one read of each
+  // head (is it still the recorded one?), so a small request allowance cannot stop the tier from being recorded. With any missing, the host is read as before.
   const published = new Map<string, PublishedDiff>();
   for (const pullRequest of pullRequests) {
     const kept = await publishedDiffOf(deps, location.workspaceKey, candidate.digest, pullRequest);
@@ -204,16 +204,13 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
       const definition = project?.definition.repositories.find((entry) => entry.name === pullRequest.repositoryId);
       if (definition === undefined) return unavailable(deps, task, "repository_unknown");
       const host = codeHostForRecord(deps.codeHosts, definition);
-      let raw: { files: ChangeRequestFile[]; complete: boolean };
+      // The head the host shows NOW must be the head Rovara recorded and checked, with a kept diff too (one request a pull request): a kept diff is of the recorded head, and a pull request someone pushed to since is not that code.
+      beforeRequest?.();
+      const remote = await host.getChangeRequest(changeRequestRef(definition.url, pullRequest.number), { orgId: deps.companyId });
+      if (remote.state !== "open" || remote.headRevision !== pullRequest.headSha) return unavailable(deps, task, remote.state !== "open" ? "not_open" : "head_moved");
       const kept = published.get(pullRequest.repositoryId);
-      if (fromPublish && kept !== undefined) raw = { files: kept.files, complete: kept.complete };
-      else {
-        beforeRequest?.();
-        const remote = await host.getChangeRequest(changeRequestRef(definition.url, pullRequest.number), { orgId: deps.companyId });
-        // The head the host shows must be the head Rovara recorded and checked.
-        if (remote.state !== "open" || remote.headRevision !== pullRequest.headSha) return unavailable(deps, task, remote.state !== "open" ? "not_open" : "head_moved");
-        raw = await readChangeRequestFiles(host, changeRequestRef(definition.url, pullRequest.number), { orgId: deps.companyId }, beforeRequest, pullRequest.headSha);
-      }
+      const raw: { files: ChangeRequestFile[]; complete: boolean } = fromPublish && kept !== undefined ? { files: kept.files, complete: kept.complete }
+        : await readChangeRequestFiles(host, changeRequestRef(definition.url, pullRequest.number), { orgId: deps.companyId }, beforeRequest, pullRequest.headSha);
       const read = changedFilesFromHostFiles(pullRequest.repositoryId, raw.files, raw.complete);
       const tierRead = tierFilesOfRead(pullRequest.repositoryId, raw);
       all.push(...read.files);

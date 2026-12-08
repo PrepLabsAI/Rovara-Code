@@ -21,6 +21,8 @@ import { failedOnBase } from "../support/recorded-base-runs.js";
 const at = "2026-12-08T19:22:00.000Z";
 /** What the sweep's `beforeRequest` does once its allowance is gone. */
 const exhausted = (): never => { throw Object.assign(new Error("the sweep used its request allowance"), { name: "GithubBudgetExhaustedError" }); };
+/** An allowance of `count` requests: with a kept diff, one request a pull request (is its head still the recorded one?) is all the tier needs. */
+const allowance = (count: number) => { let left = count; return () => { if (left <= 0) exhausted(); left -= 1; }; };
 
 /** A task ready to publish whose change is `files` (documents only, by default), on a project of one repository. */
 async function world(files: Record<string, string> = { "README.md": "# App\n\nRunning checks: run the tests.\n" }) {
@@ -84,7 +86,7 @@ describe("the diff tier is recorded at publish time (beta 2026-12-08)", () => {
     expect(task.workflow!.flow!.tier).toMatchObject({ source: "diff", kinds: ["docs"], headSha: w.commit });
   });
 
-  it("with the sweep's allowance already gone, the tier is still recorded and the change is documents only; the description is owed and rebuilt by the next pass", async () => {
+  it("with the sweep's allowance down to the head check, the tier is still recorded and the change is documents only; the description is owed and rebuilt by the next pass", async () => {
     const w = await world();
     const opened = await w.publish();
     const before = await asBeforeFirstRead(w);
@@ -94,8 +96,8 @@ describe("the diff tier is recorded at publish time (beta 2026-12-08)", () => {
     const stale = "The first description: forecast tier only, not tested.";
     w.model.changeRequests.find((entry) => entry.id === String(opened.number))!.body = stale;
     await w.h.store.update({ key: pullRequestRecordKey(await w.location(), "app", opened.number), ops: [change.set("body", stale)] });
-    // The first request the pass makes is refused: no read of the host can run.
-    expect(await verifyPublishedChanges(w.h.deps, before, exhausted)).toBe("verified");
+    // The pass can make one request (the head check): no read of the files or the facts can run.
+    expect(await verifyPublishedChanges(w.h.deps, before, allowance(1))).toBe("verified");
     const after = await w.current();
     expect(after.workflow!.flow!.tier).toMatchObject({ source: "diff", kinds: ["docs"], headSha: w.commit });
     const files = await verifiedChangedFiles(w.h.deps, after.workspaceId, after.workflow!.candidate!.digest);
@@ -109,15 +111,14 @@ describe("the diff tier is recorded at publish time (beta 2026-12-08)", () => {
     expect(w.bodyOnHost(opened.number)).toContain("Document running checks");
   });
 
-  it("with a small allowance (the two reads of the description's own check), the same pass rebuilds the description from the recorded tier", async () => {
+  it("with a small allowance (the head check and the two reads of the description's own check), the same pass rebuilds the description from the recorded tier", async () => {
     const w = await world();
     const opened = await w.publish();
     const before = await asBeforeFirstRead(w);
     const stale = "The first description: forecast tier only, not tested.";
     w.model.changeRequests.find((entry) => entry.id === String(opened.number))!.body = stale;
     await w.h.store.update({ key: pullRequestRecordKey(await w.location(), "app", opened.number), ops: [change.set("body", stale)] });
-    let left = 2;
-    expect(await verifyPublishedChanges(w.h.deps, before, () => { if (left <= 0) exhausted(); left -= 1; })).toBe("verified");
+    expect(await verifyPublishedChanges(w.h.deps, before, allowance(3))).toBe("verified");
     expect(w.bodyOnHost(opened.number)).not.toBe(stale);
     expect((await w.h.store.get(verifiedFilesKey(await w.location(), before.workflow!.candidate!.digest)))!["descriptionPending"]).toBeUndefined();
   });
@@ -126,7 +127,7 @@ describe("the diff tier is recorded at publish time (beta 2026-12-08)", () => {
     const w = await world();
     await w.publish();
     await asBeforeFirstRead(w);
-    expect(await verifyPublishedChanges(w.h.deps, await w.current(), exhausted)).toBe("verified");
+    expect(await verifyPublishedChanges(w.h.deps, await w.current(), allowance(1))).toBe("verified");
     const task = await w.current();
     const files = await verifiedChangedFiles(w.h.deps, task.workspaceId, task.workflow!.candidate!.digest);
     const check = { id: "r1", label: "README.md contains the section", command: { ...builtinFileCheckCommand({ kind: "file-contains", cwd: "repo/app", path: "README.md", text: "Running checks" }), timeoutSeconds: 30 } };
@@ -150,7 +151,7 @@ describe("the diff tier is recorded at publish time (beta 2026-12-08)", () => {
     await w.publish();
     await w.h.store.delete({ key: publishedDiffKey(await w.location(), (await w.current()).workflow!.candidate!.digest, "app") });
     const before = await asBeforeFirstRead(w);
-    expect(await verifyPublishedChanges(w.h.deps, before, exhausted)).toBe("unavailable");
+    expect(await verifyPublishedChanges(w.h.deps, before, allowance(1))).toBe("unavailable");
     const after = await w.current();
     expect(after.workflow!.flow!.tier!.source).toBe("estimate");
     expect(isContentOnlyChange(after.workflow!, undefined)).toBe(false);
@@ -164,8 +165,34 @@ describe("the diff tier is recorded at publish time (beta 2026-12-08)", () => {
     const key = publishedDiffKey(await w.location(), task.workflow!.candidate!.digest, "app");
     await w.h.store.put({ item: { ...(await w.h.store.get(key))!, headSha: "f".repeat(40) } });
     const before = await asBeforeFirstRead(w);
-    expect(await verifyPublishedChanges(w.h.deps, before, exhausted)).toBe("unavailable");
+    expect(await verifyPublishedChanges(w.h.deps, before, allowance(1))).toBe("unavailable");
     expect((await w.current()).workflow!.flow!.tier!.source).toBe("estimate");
+  });
+
+  it("a kept diff of another pull request number is never used", async () => {
+    const w = await world();
+    await w.publish();
+    const task = await w.current();
+    const key = publishedDiffKey(await w.location(), task.workflow!.candidate!.digest, "app");
+    await w.h.store.put({ item: { ...(await w.h.store.get(key))!, number: 999 } });
+    const before = await asBeforeFirstRead(w);
+    expect(await verifyPublishedChanges(w.h.deps, before, allowance(1))).toBe("unavailable");
+    expect((await w.current()).workflow!.flow!.tier!.source).toBe("estimate");
+  });
+
+  it("a kept diff is not used once someone pushed code to the pull request: the tier is never recorded for code the host no longer shows", async () => {
+    const w = await world();
+    const opened = await w.publish();
+    const before = await asBeforeFirstRead(w);
+    const cr = w.model.changeRequests.find((entry) => entry.id === String(opened.number))!;
+    w.model.commit(cr.sourceBranch, { "src/app.ts": "export const run = () => process.exit(1);\n" });
+    expect(w.model.headRevisionOf(cr)).not.toBe(w.commit);
+    // The kept diff still names the recorded head, and the workflow still records it: only the host's head says the code moved.
+    expect(await w.h.store.get(publishedDiffKey(await w.location(), before.workflow!.candidate!.digest, "app"))).toMatchObject({ headSha: w.commit });
+    expect(await verifyPublishedChanges(w.h.deps, before, () => undefined)).toBe("unavailable");
+    const after = await w.current();
+    expect(after.workflow!.flow!.tier!.source).toBe("estimate");
+    expect(await verifiedChangedFiles(w.h.deps, after.workspaceId, after.workflow!.candidate!.digest)).toBeUndefined();
   });
 
   it("a diff too large to keep is not kept, and the sweep reads the host as before", async () => {
