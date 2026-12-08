@@ -62,6 +62,41 @@ export function indexMetricEntry(name: string, count: number, namespace: string)
   return { _aws: { Timestamp: Date.now(), CloudWatchMetrics: [{ Namespace: namespace, Dimensions: [[]], Metrics: [{ Name: name, Unit: "Count" }] }] }, component: "broker", event: "metric", ...Object.fromEntries([[name, count]]) };
 }
 
+const noCounts = (): ReconcileCounts => ({ scanned: 0, nominated: 0, cards: 0, missing: 0, missingCards: 0, repaired: 0 });
+
+/** One person's reconcile, counted into `totals`. False: it failed (logged, never a name or an id). */
+async function reconcileOne(options: DecisionsReconcileOptions, personId: string, totals: ReconcileCounts): Promise<boolean> {
+  try {
+    const principal = await options.principalOf(personId);
+    if (principal === undefined) return true;
+    const counts = await options.reconcilePerson({ orgId: options.companyId, developerId: developerIdOf(principal), principal });
+    if (counts !== undefined) for (const key of Object.keys(totals) as Array<keyof ReconcileCounts>) totals[key] += counts[key];
+    return true;
+  } catch (error) {
+    options.log({ event: "decisions.reconcile_person_failed", companyId: options.companyId, error: error instanceof Error ? error.name : "unknown" });
+    return false;
+  }
+}
+
+/**
+ * Where the next pass starts. A cycle is complete when a pass reached the last member. The first complete cycle in which every person was reconciled is the backfill: until it ends, listings read the old way
+ * (`waitingIndexBackfilled`), so a person whose scan failed is never left without the rows of tasks that were waiting before the index (the next cycle tries everyone again).
+ */
+function nextCursor(cursor: Cursor, pass: { finished: boolean; last: string | undefined; failed: number; nowIso: string }): Cursor {
+  const cycleFailed = (cursor.failed ?? 0) + pass.failed;
+  const backfilledAt = cursor.backfilledAt ?? (pass.finished && cycleFailed === 0 ? pass.nowIso : undefined);
+  const kept = backfilledAt === undefined ? {} : { backfilledAt };
+  if (pass.finished) return { cycles: cursor.cycles + 1, ...kept };
+  return { ...(pass.last === undefined ? {} : { after: pass.last }), cycles: cursor.cycles, ...kept, ...(cycleFailed === 0 ? {} : { failed: cycleFailed }) };
+}
+
+/** The pass's missing rows, counts only: during the backfill they are the tasks that waited before the index (no alarm); after it, a writer that did not keep the index (the miss metric). */
+function reportMisses(options: DecisionsReconcileOptions, totals: ReconcileCounts, backfilling: boolean, persons: number): void {
+  if (totals.missing === 0) return;
+  options.log({ event: backfilling ? "decisions.index_backfill" : "decisions.index_miss", companyId: options.companyId, missing: totals.missing, missingCards: totals.missingCards, repaired: totals.repaired, nominated: totals.nominated, scanned: totals.scanned, persons });
+  options.metric?.(backfilling ? INDEX_BACKFILL_METRIC : INDEX_MISS_METRIC, totals.missing);
+}
+
 export function createDecisionsReconcileService(options: DecisionsReconcileOptions): CoreService {
   const { companyId } = options;
   return {
@@ -73,7 +108,7 @@ export function createDecisionsReconcileService(options: DecisionsReconcileOptio
       const cap = backfilling ? Number.POSITIVE_INFINITY : options.perPass ?? PERSONS_PER_PASS;
       const everyone = [...new Set(await options.members())].sort();
       const todo = everyone.filter((personId) => cursor.after === undefined || personId > cursor.after);
-      const totals: ReconcileCounts = { scanned: 0, nominated: 0, cards: 0, missing: 0, missingCards: 0, repaired: 0 };
+      const totals = noCounts();
       let reached = 0, failed = 0, last: string | undefined;
       for (const personId of todo) {
         // Stop before a person's scan could outlast the pass: the mean of what this pass has spent on each, with room.
@@ -81,30 +116,11 @@ export function createDecisionsReconcileService(options: DecisionsReconcileOptio
         if (reached >= cap || (reached > 0 && options.now() + (spent / reached) * 1.5 > deadline) || options.now() >= deadline) break;
         last = personId;
         reached += 1;
-        try {
-          const principal = await options.principalOf(personId);
-          if (principal === undefined) continue;
-          const counts = await options.reconcilePerson({ orgId: companyId, developerId: developerIdOf(principal), principal });
-          if (counts === undefined) continue;
-          for (const key of Object.keys(totals) as Array<keyof ReconcileCounts>) totals[key] += counts[key];
-        } catch (error) {
-          failed += 1;
-          options.log({ event: "decisions.reconcile_person_failed", companyId, error: error instanceof Error ? error.name : "unknown" });
-        }
+        if (!(await reconcileOne(options, personId, totals))) failed += 1;
       }
       const finished = last === undefined ? todo.length === 0 : last === todo.at(-1);
-      // A cycle is complete when a pass reached the last member. The first complete cycle in which every person was reconciled is the backfill: until it ends, listings read the old way (`waitingIndexBackfilled`),
-      // so a person whose scan failed is never left without the rows of tasks that were waiting before the index (the next cycle tries everyone again).
-      const cycleFailed = (cursor.failed ?? 0) + failed;
-      const backfilledAt = cursor.backfilledAt ?? (finished && cycleFailed === 0 ? new Date(options.now()).toISOString() : undefined);
-      const next: Cursor = finished
-        ? { cycles: cursor.cycles + 1, ...(backfilledAt === undefined ? {} : { backfilledAt }) }
-        : { ...(last === undefined ? {} : { after: last }), cycles: cursor.cycles, ...(backfilledAt === undefined ? {} : { backfilledAt }), ...(cycleFailed === 0 ? {} : { failed: cycleFailed }) };
-      await writeCursor(options.store, companyId, next, options.now());
-      if (totals.missing > 0) {
-        options.log({ event: backfilling ? "decisions.index_backfill" : "decisions.index_miss", companyId, missing: totals.missing, missingCards: totals.missingCards, repaired: totals.repaired, nominated: totals.nominated, scanned: totals.scanned, persons: reached });
-        options.metric?.(backfilling ? INDEX_BACKFILL_METRIC : INDEX_MISS_METRIC, totals.missing);
-      }
+      await writeCursor(options.store, companyId, nextCursor(cursor, { finished, last, failed, nowIso: new Date(options.now()).toISOString() }), options.now());
+      reportMisses(options, totals, backfilling, reached);
       const report = { persons: reached, failed, cycleComplete: finished, backfilling, ...totals };
       options.log({ event: "decisions.reconcile_pass", companyId, ...report });
       return report;
