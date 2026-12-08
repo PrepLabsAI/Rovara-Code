@@ -47,10 +47,15 @@ export function previewRateQuoteReader(input: OfferedModelsHttpInputs): PreviewR
   finally { clearTimeout(timer); }
  };
 }
-export function previewRateReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined): PreviewRateReader | undefined {
+export function previewRateReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined, onNoSigner?: (companyId: string) => void): PreviewRateReader | undefined {
  const gatewayUrl = readGatewayUrl(env);
  if (typeof gatewayUrl !== "string" || taskTokens === undefined) return undefined;
  return async (companyId, model) => {
-  try { const tokens = taskTokens();return tokens === undefined ? RATE_READ_FAILED : await previewRateQuoteReader({ gatewayUrl, ...tokens })(companyId, model); } catch { return RATE_READ_FAILED; }
+  try {
+   const tokens = taskTokens();
+   // No signer here (this function has no task key): nothing is sent, and the read fails. Said once per read in fixed words (the company only), so a missing key is found at once.
+   if (tokens === undefined) { try { onNoSigner?.(companyId); } catch { /* a log that fails changes nothing */ } return RATE_READ_FAILED; }
+   return await previewRateQuoteReader({ gatewayUrl, ...tokens })(companyId, model);
+  } catch { return RATE_READ_FAILED; }
  };
 }
