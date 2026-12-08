@@ -146,9 +146,16 @@ describe("CI runs its checks side by side, as the plan says (a Markdown-only cha
     expect(all.run).toBe("$AS_TESTER npm test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}");
     const changed = test.steps.find((step) => step.name === "Tests (the ones this change can reach)")!;
     expect(changed.if).toBe("needs.plan.outputs.tests == 'changed'");
-    // #1259: against the pull request's base (the merge commit's first parent) or the merge queue's base (merge_group.base_sha).
+    // #1259: against the pull request's base (the merge commit's first parent) or, in the merge queue, the base branch's tip the plan names (queue_base), never
+    // merge_group.base_sha, which is only the queue entry ahead (HEADGREEN: the head's run must cover the whole group).
+    expect(changed.env?.QUEUE_BASE).toBe("${{ needs.plan.outputs.queue_base }}");
     expect(changed.run).toContain("DIFF_BASE=HEAD^1");
-    expect(changed.run).toContain('if [ "$CI_EVENT" = merge_group ]; then DIFF_BASE="$BASE_SHA"; fi');
+    expect(changed.run).toContain('DIFF_BASE="$QUEUE_BASE"');
+    expect(changed.run).not.toContain('DIFF_BASE="$BASE_SHA"');
+    expect(changed.run).toContain('if [ -z "$QUEUE_BASE" ]; then echo "::error::the plan names no queue base"; exit 1; fi');
+    // vitest --changed diffs `<base>...HEAD`: the clone is deepened until the base is an ancestor, or the step fails (no merge base would find no tests and pass).
+    expect(changed.run).toContain('git merge-base --is-ancestor "$QUEUE_BASE" HEAD && break');
+    expect(changed.run).toContain('if ! git merge-base --is-ancestor "$QUEUE_BASE" HEAD; then echo "::error::');
     expect(changed.run).toContain('$AS_TESTER npm test -- --changed "$DIFF_BASE" --passWithNoTests --shard=${{ matrix.shard }}/${{ strategy.job-total }}');
     expect(changed.run).toContain("xargs $AS_TESTER npm test -- --passWithNoTests --shard=${{ matrix.shard }}/${{ strategy.job-total }}");
   });
@@ -209,7 +216,13 @@ describe("CI runs its checks side by side, as the plan says (a Markdown-only cha
       BASE_SHA: "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
     });
     expect(step.run).toContain("git diff --name-only HEAD^1 HEAD");
-    expect(step.run).toContain('git diff --name-only "$BASE_SHA" HEAD');
+    // The merge queue's changed files are taken against the base branch's tip, not merge_group.base_sha (the entry ahead), and that base is handed on as queue_base.
+    expect(step.run).not.toContain('git diff --name-only "$BASE_SHA" HEAD');
+    expect(step.run).toContain('git fetch --no-tags --depth=1 origin "$CI_BASE_REF"');
+    expect(step.run).toContain('QUEUE_BASE="$(git rev-parse --verify FETCH_HEAD^{commit})"');
+    expect(step.run).toContain('echo "queue_base=$QUEUE_BASE" >> "$GITHUB_OUTPUT"');
+    expect(step.run).toContain('git diff --name-only "$QUEUE_BASE" HEAD > "$RUNNER_TEMP/changed.txt"');
+    expect((plan as Job & { outputs?: Record<string, string> }).outputs?.queue_base).toBe("${{ steps.plan.outputs.queue_base }}");
     expect(step.run).toContain('node "$PLAN_SCRIPT"');
     // Untrusted text (the title) reaches the script through the environment, never spliced into the shell.
     expect(step.run).not.toContain("github.event.pull_request.title");
@@ -487,15 +500,18 @@ describe("on a pull request CI judges the change with the base branch's plan and
   });
 });
 
-// #1259: a merge-queue group may hold several pull requests, so its changed files (for the lint, the plan and the related tests) are taken against the queue's
-// base, never just the group commit's first parent.
+// #1259: a merge-queue group may hold several pull requests, so its changed files (for the lint, the plan and the related tests) are taken against the base
+// branch's tip (the plan's queue_base), never merge_group.base_sha: that is the queue entry just ahead, the group commit's first parent. Under HEADGREEN only the
+// group's head must pass, so its run must cover every pull request in the group.
 describe("the merge queue's run (merge_group)", () => {
-  it("lints the changed files against the queue's base", async () => {
+  it("lints the changed files against the base branch's tip", async () => {
     const quick = (await workflow()).jobs.quick!;
     const lint = quick.steps.find((step) => step.name === "checks: lint the changed files")!;
-    expect(lint.env).toEqual({ CI_EVENT: "${{ github.event_name }}", BASE_SHA: "${{ github.event.merge_group.base_sha }}" });
+    expect(lint.env).toEqual({ CI_EVENT: "${{ github.event_name }}", QUEUE_BASE: "${{ needs.plan.outputs.queue_base }}" });
     expect(lint.run).toContain("DIFF_BASE=HEAD^1");
-    expect(lint.run).toContain('if [ "$CI_EVENT" = merge_group ]; then git fetch --no-tags --depth=1 origin "$BASE_SHA"; DIFF_BASE="$BASE_SHA"; fi');
+    expect(lint.run).toContain('git fetch --no-tags --depth=1 origin "$QUEUE_BASE"; DIFF_BASE="$QUEUE_BASE"');
+    expect(lint.run).toContain('if [ -z "$QUEUE_BASE" ]; then echo "::error::the plan names no queue base"; exit 1; fi');
+    expect(lint.run).not.toContain("BASE_SHA");
     expect(lint.run).toContain('git diff --name-only "$DIFF_BASE" HEAD > "$RUNNER_TEMP/changed.txt"');
   });
   it("runs the port guard only in code/next's queue (it checks what code/next holds beyond mainline, #1295) and never cancels a queued run", async () => {

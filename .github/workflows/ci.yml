@@ -76,6 +76,8 @@ jobs:
       worker_image: ${{ steps.plan.outputs.worker_image }}
       # #1262: the pull request run a merge-queue reuse stands on (empty unless mode is reuse).
       reuse_run: ${{ steps.plan.outputs.reuse_run }}
+      # A merge-queue run's base for its changed files: the base branch's tip (see "Plan the run"); empty on any other run.
+      queue_base: ${{ steps.plan.outputs.queue_base }}
     steps:
       # Depth 2 keeps the pull request's merge commit and its first parent, the base branch.
       - uses: actions/checkout@v5
@@ -115,7 +117,13 @@ jobs:
           if [ "$CI_EVENT" = pull_request ]; then
             git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
           elif [ "$CI_EVENT" = merge_group ]; then
-            git diff --name-only "$BASE_SHA" HEAD > "$RUNNER_TEMP/changed.txt"
+            # merge_group.base_sha is the queue entry just ahead of this one (this commit's first parent), not the base branch. Under HEADGREEN grouping only the head of a group
+            # must pass and everything ahead of it merges with it, so the head's run must test the changes of EVERY pull request in the group: the changed files are taken against
+            # the base branch's tip, which every queue commit stacks on. The lint and the test shards read the same base (queue_base). A failed fetch fails the step.
+            git fetch --no-tags --depth=1 origin "$CI_BASE_REF"
+            QUEUE_BASE="$(git rev-parse --verify FETCH_HEAD^{commit})"
+            echo "queue_base=$QUEUE_BASE" >> "$GITHUB_OUTPUT"
+            git diff --name-only "$QUEUE_BASE" HEAD > "$RUNNER_TEMP/changed.txt"
           else
             : > "$RUNNER_TEMP/changed.txt"
           fi
@@ -167,11 +175,14 @@ jobs:
         timeout-minutes: 15
         env:
           CI_EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          QUEUE_BASE: ${{ needs.plan.outputs.queue_base }}
         run: |
-          # #1259: a merge-queue group is linted against the queue's base, which may be several merges back; a pull request's merge commit against its first parent.
+          # #1259: a merge-queue group is linted against the base branch's tip (the plan's queue_base), so every pull request in the group is linted; a pull request's merge commit against its first parent.
           DIFF_BASE=HEAD^1
-          if [ "$CI_EVENT" = merge_group ]; then git fetch --no-tags --depth=1 origin "$BASE_SHA"; DIFF_BASE="$BASE_SHA"; fi
+          if [ "$CI_EVENT" = merge_group ]; then
+            if [ -z "$QUEUE_BASE" ]; then echo "::error::the plan names no queue base"; exit 1; fi
+            git fetch --no-tags --depth=1 origin "$QUEUE_BASE"; DIFF_BASE="$QUEUE_BASE"
+          fi
           git diff --name-only "$DIFF_BASE" HEAD > "$RUNNER_TEMP/changed.txt"
           node scripts/lint-shards.ts --files "$RUNNER_TEMP/changed.txt"
       # #1294: no file may get more complex than tests/complexity-baseline.json allows (scripts/complexity.ts check). It only parses (no type-checked
@@ -414,6 +425,7 @@ jobs:
           CI_EXTRA_TESTS: ${{ runner.temp }}/extra-tests.txt
           CI_BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          QUEUE_BASE: ${{ needs.plan.outputs.queue_base }}
         run: |
           # On a pull request the script is the base branch's copy, never the pull request's own: a change to ci-plan.ts cannot change how its own run is judged (scripts/port-guard.ts also lists it as a guard file).
           # The base branch has the file unless this is the pull request that adds it, which no pull request can fake, so only then does the checkout's copy run. A failed fetch fails the step.
@@ -425,9 +437,20 @@ jobs:
               git show "$BASE_SHA:scripts/ci-plan.ts" > "$PLAN_SCRIPT"
             fi
           fi
-          # #1259: a pull request's merge commit is compared with its first parent (the base); a merge-queue group with the queue's base, which may be several merges back.
+          # #1259: a pull request's merge commit is compared with its first parent (the base); a merge-queue group with the base branch's tip (the plan's queue_base), so the
+          # head of a HEADGREEN group tests every pull request in it. vitest --changed diffs `<base>...HEAD`, which needs their merge base in this shallow clone: the history
+          # is deepened until the queue base is an ancestor of HEAD, and the step fails if it never is (a missing merge base would make --changed find nothing and pass).
           DIFF_BASE=HEAD^1
-          if [ "$CI_EVENT" = merge_group ]; then DIFF_BASE="$BASE_SHA"; fi
+          if [ "$CI_EVENT" = merge_group ]; then
+            if [ -z "$QUEUE_BASE" ]; then echo "::error::the plan names no queue base"; exit 1; fi
+            git fetch --no-tags --depth=1 origin "$QUEUE_BASE"
+            for depth in 16 64 256; do
+              git merge-base --is-ancestor "$QUEUE_BASE" HEAD && break
+              git fetch --no-tags --depth="$depth" origin "$(git rev-parse HEAD)"
+            done
+            if ! git merge-base --is-ancestor "$QUEUE_BASE" HEAD; then echo "::error::the queue base $QUEUE_BASE is not an ancestor of this queue commit"; exit 1; fi
+            DIFF_BASE="$QUEUE_BASE"
+          fi
           git diff --name-only "$DIFF_BASE" HEAD > "$RUNNER_TEMP/changed.txt"
           node "$PLAN_SCRIPT" "$RUNNER_TEMP/changed.txt"
           [ -f "$CI_EXTRA_TESTS" ] && chmod o+r "$CI_EXTRA_TESTS"
