@@ -18,6 +18,11 @@ export interface RequestRoute {
   provider?: "refused" | "busy";
   /** Set with outcome `invalid`: the shape of the reply that was not a route, as a fixed word (REQUEST_ROUTE_INVALID_REASONS). For the log only; never any of the model's text. */
   invalidReason?: RequestRouteInvalidReason;
+  /**
+   * Set with outcome `ok` when the route was read from a reply that was not the route object alone (a sentence around it, an array, other objects): the reply may be quoting an object rather than answering, so the
+   * kind is good for the card's suggestion, but a small change is never started without a press from it (Decision 134's auto-start needs the bare form).
+   */
+  wrapped?: true;
 }
 
 /** The model runtime ends a provider-refused call in `<source label> request failed; <PROVIDER_REFUSED_DETAIL>` and a call whose provider stayed busy in PROVIDER_BUSY_WORDS: matched whole, anything else is neither. */
@@ -73,7 +78,8 @@ export async function createModelRequestRouter(options: {
         return { kind: "unclear", outcome: "invalid", invalidReason: "provider_error", ...(provider === undefined ? {} : { provider }) };
       }
       const read = readRequestRoute(answer.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n"));
-      return read.ok ? { kind: read.route.kind, outcome: "ok" } : { kind: "unclear", outcome: "invalid", invalidReason: emptyReplyReason(read.reason, answer) };
+      if (read.ok) return read.bare ? { kind: read.route.kind, outcome: "ok" } : { kind: read.route.kind, outcome: "ok", wrapped: true };
+      return { kind: "unclear", outcome: "invalid", invalidReason: emptyReplyReason(read.reason, answer) };
     } catch (error) {
       return error instanceof ClassifierTimeoutError ? { kind: "unclear", outcome: "timeout" } : { kind: "unclear", outcome: "invalid", invalidReason: "call_failed" };
     }

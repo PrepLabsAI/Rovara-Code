@@ -158,7 +158,7 @@ async function say(message: SlackRequestMessage, looking: Looking, deps: Request
 async function routeClassified(message: SlackRequestMessage, route: RequestRoute, looking: Looking, startedAt: number, deps: RequestRoutingDependencies): Promise<void> {
   const now = deps.now ?? Date.now;
   const choiceId = routedChoiceId(message.eventId);
-  deps.log("route.classified", { eventId: message.eventId, choiceId, kind: route.kind, outcome: route.outcome, ...(route.invalidReason === undefined ? {} : { invalidReason: route.invalidReason }), latencyMs: Math.max(0, now() - startedAt) });
+  deps.log("route.classified", { eventId: message.eventId, choiceId, kind: route.kind, outcome: route.outcome, ...(route.invalidReason === undefined ? {} : { invalidReason: route.invalidReason }), ...(route.wrapped === true ? { wrapped: true } : {}), latencyMs: Math.max(0, now() - startedAt) });
   // A question is always done by answeredFirst.
   if (await answeredFirst(message, route, choiceId, looking, deps) || route.kind === "question") return;
   if (await autoStarted(message, route, choiceId, looking, deps)) return;
@@ -237,9 +237,12 @@ async function answeredFirst(message: SlackRequestMessage, route: RequestRoute, 
   return true;
 }
 
-/** Decision 134: only a usable "small change" answer is tried on its own; unclear, large, or any classifier failure never is. True when Quick started and the thread was told. */
+/**
+ * Decision 134: only a usable "small change" answer is tried on its own; unclear, large, or any classifier failure never is. Nor is a small change read from a `wrapped` reply (prose or other objects around the
+ * route): the model may be quoting an object from the message, so that request gets the card with Start. True when Quick started and the thread was told.
+ */
 async function autoStarted(message: SlackRequestMessage, route: RequestRoute, choiceId: string, looking: Looking, deps: RequestRoutingDependencies): Promise<boolean> {
-  if (route.kind !== "small_change" || route.outcome !== "ok" || deps.autoStart === undefined) return false;
+  if (route.kind !== "small_change" || route.outcome !== "ok" || route.wrapped === true || deps.autoStart === undefined) return false;
   let result: QuickAutoStartResult | undefined;
   try {
     result = await deps.autoStart({ message, requestId: choiceId });

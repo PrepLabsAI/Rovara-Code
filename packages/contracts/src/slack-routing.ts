@@ -143,7 +143,11 @@ export function requestRouterPrompt(message: string): string {
 export const REQUEST_ROUTE_INVALID_REASONS = ["empty", "thinking_only", "truncated", "prose", "malformed", "unknown_kind", "ambiguous", "provider_error", "call_failed"] as const;
 export type RequestRouteInvalidReason = (typeof REQUEST_ROUTE_INVALID_REASONS)[number];
 
-export type RequestRouteRead = { ok: true; route: { kind: RequestRouteKind; reason: string } } | { ok: false; reason: RequestRouteInvalidReason };
+/**
+ * `bare`: the reply was the route object alone (one code fence around it allowed), the form the prompt asks for. A route read out of prose, out of an array or next to other objects is not bare: the reply may be
+ * quoting or describing an object rather than giving its own answer, so it is good for a suggestion but never for a start without a press (see the Slack router's `wrapped`).
+ */
+export type RequestRouteRead = { ok: true; route: { kind: RequestRouteKind; reason: string }; bare: boolean } | { ok: false; reason: RequestRouteInvalidReason };
 
 const ROUTE_KIND_SET: ReadonlySet<string> = new Set(REQUEST_ROUTE_KINDS);
 
@@ -189,13 +193,22 @@ export function readRequestRoute(text: string): RequestRouteRead {
   }
   if (routes.size > 1) return { ok: false, reason: "ambiguous" };
   const [found] = routes;
-  if (found !== undefined) return { ok: true, route: { kind: found[0], reason: found[1].slice(0, REQUEST_ROUTE_REASON_MAX) } };
+  if (found !== undefined) return { ok: true, route: { kind: found[0], reason: found[1].slice(0, REQUEST_ROUTE_REASON_MAX) }, bare: objects.length === 1 && !open && isBareReply(text, objects[0]!) };
   if (open) return { ok: false, reason: "truncated" };
   return { ok: false, reason: refused.has("malformed") ? "malformed" : refused.has("unknown_kind") ? "unknown_kind" : "prose" };
 }
 
+/** One code fence around the whole reply, any language tag, on one line or several. */
+const WHOLE_FENCE = /^```[A-Za-z]*\s*([\s\S]*?)\s*```$/;
+
+/** Whether the reply is `object` alone, inside at most one code fence. */
+function isBareReply(text: string, object: string): boolean {
+  const trimmed = text.trim();
+  return (WHOLE_FENCE.exec(trimmed)?.[1] ?? trimmed).trim() === object;
+}
+
 /** One top-level object's route, or why it names none. JSON.parse keeps the last of a repeated key, so a repeated `kind` is refused before it is parsed. */
-function routeOfObject(object: string): RequestRouteRead {
+function routeOfObject(object: string): { ok: true; route: { kind: RequestRouteKind; reason: string } } | { ok: false; reason: RequestRouteInvalidReason } {
   let value: unknown;
   try {
     value = (object.match(/"kind"\s*:/g) ?? []).length === 1 ? JSON.parse(object) : undefined;
