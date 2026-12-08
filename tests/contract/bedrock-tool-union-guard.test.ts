@@ -14,7 +14,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ConnectorCatalog } from "../../packages/contracts/src/index.js";
-import { STRICT_TOOL_LIMITS, bedrockSafeTools, countToolUnions, strictComplexity } from "../../packages/model-gateway/src/bedrock-tool-schema.js";
+import { STRICT_GRAMMAR_BUDGET, STRICT_TOOL_LIMITS, bedrockSafeTools, countToolUnions, grammarCost, strictComplexity, strictToolsFit } from "../../packages/model-gateway/src/bedrock-tool-schema.js";
 import { gatewayAnthropicCompat } from "../../packages/model-runtime/src/transport.js";
 import { DATADOG_TOOLS } from "../../packages/broker/src/connectors/native/datadog.js";
 import { GRAFANA_TOOLS } from "../../packages/broker/src/connectors/native/grafana.js";
@@ -33,8 +33,11 @@ import { createAnswerChannel } from "../../packages/worker/src/structured-answer
 import { planCritiqueAnswerSpec, reviewAnswerSpec, specWalkAnswerSpec, understandAnswerSpec } from "../../packages/worker/src/structured-answer-specs.js";
 import { FAUX_MODEL, fauxModelRuntime } from "../support/faux-model.js";
 
-/** The tools that lose `strict` on the way to Bedrock because they alone have more optional fields than the API allows (24). submit_plan (the form that asks for parts and design) has more. */
-const DROPS_STRICT: string[] = ["submit_plan (PLAN): submit_plan"];
+/**
+ * The tools that lose `strict` on the way to Bedrock: submit_plan (the form that asks for parts and design) has more optional fields than the API allows (24 in all), and the three planner tools carry an
+ * evidence item of 16 optional fields, a compiled grammar over our budget (STRICT_GRAMMAR_BUDGET; Bedrock refused submit_requirements on beta 2026-12-08: "The compiled grammar is too large").
+ */
+const DROPS_STRICT: string[] = ["submit_plan (PLAN): submit_plan", "submit_design (PLAN): submit_design", "submit_requirements (PLAN): submit_requirements"];
 
 /** The only own tools that carry a union, and how many: a real discriminated union of the answer's own shapes, which no rewrite may flatten. Anything else must have none. */
 const OWN_UNIONS: Readonly<Record<string, number>> = { submit_understanding: 1, submit_design_review: 1 };
@@ -145,6 +148,43 @@ describe("the tools Rovara sends to Claude on Bedrock stay inside the strict-too
   it("the answer tools keep strict sampling except where the optional limit forces it off (recorded: a tool listed here lost it)", () => {
     const dropped = wire.flatMap(({ label, tools }) => bedrockSafeTools(tools).report.unstrict.map((name) => `${label}: ${name}`));
     expect(dropped).toEqual(DROPS_STRICT);
+  });
+
+  it("the requirements step (beta 2026-12-08): its answer tool is no longer strict, its host tools still are, and the request is inside the grammar budget", () => {
+    const requirements = wire.find(({ label }) => label.startsWith("submit_requirements"))!.tools;
+    // As Pi sends it the answer tool is strict, in budget terms far over it; this is the request Bedrock refused.
+    const asked = requirements.find((tool) => tool.name === "submit_requirements")!;
+    expect(asked.strict).toBe(true);
+    expect(strictToolsFit(requirements)).toBe(false);
+    const sent = bedrockSafeTools(requirements);
+    expect(sent.report.unstrict).toEqual(["submit_requirements"]);
+    expect(strictToolsFit(sent.tools)).toBe(true);
+    const named = (sent.tools as Array<Record<string, unknown>>).map((tool) => [tool.name, tool.strict === true] as const);
+    expect(named).toContainEqual(["submit_requirements", false]);
+    expect(named).toContainEqual(["read", true]);
+    // Nothing but `strict` and the lossless plain-schema rewrite changed: the answer tool is still offered, with the same words and fields.
+    const after = (sent.tools as Array<Record<string, unknown>>).find((tool) => tool.name === "submit_requirements")!;
+    expect(after.description).toBe(asked.description);
+    expect(Object.keys((after.input_schema as { properties: object }).properties)).toEqual(Object.keys((asked.input_schema as { properties: object }).properties));
+  });
+
+  it("every request's strict tools, as the gateway sends them, are inside the grammar budget; the coding step's tools (which Bedrock accepts) are untouched and still strict", () => {
+    for (const { label, tools } of wire) {
+      const sent = bedrockSafeTools(tools).tools as Array<{ name: string; strict?: boolean; input_schema: unknown }>;
+      const costs = sent.filter((tool) => tool.strict === true).map((tool) => grammarCost(tool.input_schema));
+      expect(Math.max(0, ...costs), `${label} biggest strict tool`).toBeLessThanOrEqual(STRICT_GRAMMAR_BUDGET.tool);
+      expect(costs.reduce((a, b) => a + b, 0), `${label} strict tools together`).toBeLessThanOrEqual(STRICT_GRAMMAR_BUDGET.total);
+    }
+    const coding = wire.find(({ label }) => label === "IMPLEMENT session")!.tools;
+    expect(bedrockSafeTools(coding).report.unstrict).toEqual([]);
+    expect(strictToolsFit(coding)).toBe(true);
+  });
+
+  it("the budget sits between the real tools it must keep strict and the one Bedrock refused (it is not a number to move without a reason)", () => {
+    const costs = new Map<string, number>();
+    for (const { tools } of wire) for (const tool of bedrockSafeTools(tools.map((entry) => ({ ...entry, strict: false }))).tools as Array<{ name: string; input_schema: unknown }>) costs.set(tool.name, grammarCost(tool.input_schema));
+    for (const name of ["read", "bash", "edit", "write"]) expect(costs.get(name)!, name).toBeLessThan(STRICT_GRAMMAR_BUDGET.tool / 10);
+    for (const name of ["submit_requirements", "submit_design", "submit_plan"]) expect(costs.get(name)!, name).toBeGreaterThan(STRICT_GRAMMAR_BUDGET.total * 10);
   });
 
   it("all the tools of every set together, as written, are still under the union limit", () => {

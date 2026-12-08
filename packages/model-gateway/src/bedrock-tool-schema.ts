@@ -5,6 +5,14 @@
 // with union types (44 ...) ... limit: 16"). Source: https://platform.claude.com/docs/en/build-with-claude/structured-outputs (Schema complexity limits).
 // Non-strict tools are not counted.
 //
+// Those counts are not the whole rule. The API (and Bedrock with it) also holds the COMPILED GRAMMAR of the strict tools to a size it does not publish: Anthropic's page says
+// "there are additional internal limits on the compiled grammar size" (a 400 "Schema is too complex for compilation"), and Bedrock answers a ValidationException "The compiled
+// grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools." (beta 2026-12-08: submit_requirements, 18 optional
+// parameters in all but 16 of them in ONE object (the evidence item), so within every count above). The page names what makes a grammar big: "Each optional parameter roughly doubles a portion of the grammar's
+// state space", and nested objects with optional fields compound it. The size is not published, so it is estimated here, on the safe side (`grammarCost`), and held to a budget: a
+// strict tool over the per-tool budget, or strict tools together over the request's, lose `strict` (the biggest first), like a tool over a count. Past that the gateway also sends a
+// request the provider still refuses for its grammar ONCE more without `strict` (`withoutStrict`, server.ts): the safety net for a size the estimate got wrong.
+//
 // Where the unions come from: Pi, asked for strict sampling on an answer tool (`constrainedSampling: prefer`, structured-answer.ts), makes the schema "strict" the
 // OpenAI way: EVERY optional property becomes required and nullable (`anyOf: [x, {type: "null"}]`). submit_plan alone is 42 such unions on the wire. Anthropic's strict
 // mode does not need that (it supports optional properties), so the rewrite below undoes it. Connector and source tools bring their own schemas too (a vendor's
@@ -22,6 +30,13 @@ type Json = Record<string, unknown>;
 
 /** The API's limits over all the strict tools of one request (see the header). */
 export const STRICT_TOOL_LIMITS = Object.freeze({ tools: 20, optional: 24, unions: 16 });
+/**
+ * Our own budget for the estimated grammar size (`grammarCost`), on the safe side of a limit nobody publishes. Read against the real tools (tests/contract/bedrock-grammar-size.test.ts): Pi's coding
+ * tools (read, bash, edit, write) cost 3 to 7 each (20 together, a coding step that Bedrock accepts); every other tool Rovara writes costs under 160 whether strict or not (a review, the understanding tool);
+ * the requirements, design and plan tools carry an evidence object of 16 optional parameters and cost over 65,000 (Bedrock refused the requirements tool). So the budget sits far from both: one object with
+ * up to 8 optional parameters still fits (2 ** 8 = 256), 9 or more does not. A strict tool over `tool` is an ordinary tool (Pi still checks its arguments); strict tools together over `total` lose `strict`, biggest first.
+ */
+export const STRICT_GRAMMAR_BUDGET = Object.freeze({ tool: 512, total: 1024 });
 /** A schema nested deeper than this is left as it is (a tool schema is never this deep; this bounds the walk). */
 const DEPTH_MAX = 64;
 
@@ -64,6 +79,28 @@ function countNode(node: unknown, depth = 0): number {
 export function countToolUnions(tools: unknown): number {
   if (!Array.isArray(tools)) return 0;
   return tools.reduce<number>((sum, tool) => sum + (isObject(tool) ? countNode(tool.input_schema) : 0), 0);
+}
+
+/** The most optional parameters of one object the estimate counts (2 ** 20 is far past any budget; it keeps the number finite). */
+const OPTIONAL_EXPONENT_MAX = 20;
+
+/**
+ * An estimate of the compiled grammar of one schema, in arbitrary units (see the header; the real size is not published). Each object costs its properties plus 2 ** (its optional parameters), since
+ * every optional parameter "roughly doubles a portion of the grammar's state space"; each union costs two per branch (a union is "especially expensive"); each enum value one. Nested schemas add up.
+ * Pure and deterministic. Not a prediction of the provider's number: a way to rank schemas and to keep the strict ones far under whatever it is.
+ */
+export function grammarCost(node: unknown, depth = 0): number {
+  if (!isObject(node) || depth > DEPTH_MAX) return 0;
+  let cost = 0;
+  if (isObject(node.properties)) {
+    const names = Object.keys(node.properties);
+    const required = Array.isArray(node.required) ? (node.required as unknown[]) : [];
+    cost += names.length + 2 ** Math.min(names.filter((name) => !required.includes(name)).length, OPTIONAL_EXPONENT_MAX);
+  }
+  if (Array.isArray(node.type)) cost += 2 * node.type.length;
+  for (const key of ["anyOf", "oneOf"] as const) if (Array.isArray(node[key])) cost += 2 * (node[key] as unknown[]).length;
+  if (Array.isArray(node.enum)) cost += node.enum.length;
+  return childrenOf(node).reduce<number>((sum, child) => sum + grammarCost(child, depth + 1), cost);
 }
 
 interface Normalized { schema: unknown; nullable: boolean }
@@ -172,8 +209,13 @@ export function strictComplexity(tools: unknown): StrictComplexity {
   return { strictTools: strict.length, optional: strict.reduce((sum, tool) => sum + optionalOf(tool.input_schema), 0), unions: strict.reduce((sum, tool) => sum + countNode(tool.input_schema), 0) };
 }
 const fits = (c: StrictComplexity): boolean => c.strictTools <= STRICT_TOOL_LIMITS.tools && c.optional <= STRICT_TOOL_LIMITS.optional && c.unions <= STRICT_TOOL_LIMITS.unions;
-/** Whether the strict tools of a request are within the API's limits as they are (no rewrite needed to be accepted). */
-export const strictToolsFit = (tools: unknown): boolean => fits(strictComplexity(tools));
+/** The estimated grammar cost of each strict tool (`grammarCost`), in the order of the list. */
+const strictCosts = (tools: unknown): number[] => (Array.isArray(tools) ? tools.filter(isStrict).map((tool) => grammarCost(tool.input_schema)) : []);
+const sum = (values: readonly number[]): number => values.reduce((total, value) => total + value, 0);
+/** Whether the strict tools are within the grammar budget: each one, and all of them together. */
+const withinGrammarBudget = (tools: unknown): boolean => { const costs = strictCosts(tools); return costs.every((cost) => cost <= STRICT_GRAMMAR_BUDGET.tool) && sum(costs) <= STRICT_GRAMMAR_BUDGET.total; };
+/** Whether the strict tools of a request are within the API's limits (the counts) and Rovara's grammar budget as they are (no rewrite needed to be accepted). */
+export const strictToolsFit = (tools: unknown): boolean => fits(strictComplexity(tools)) && withinGrammarBudget(tools);
 
 /**
  * The request's `tools` as Bedrock takes them: every schema made plain, and the strict tools within the API's limits. A list that holds no tool with an
@@ -184,17 +226,36 @@ export function bedrockSafeTools(tools: unknown): { tools: unknown; report: Tool
   if (!Array.isArray(tools)) return { tools, report: { before, after: before, unstrict: [] } };
   let sent: unknown[] = tools.map((tool: unknown): unknown => (isObject(tool) && isObject(tool.input_schema) ? { ...tool, input_schema: normalize(tool.input_schema).schema } : tool));
   const unstrict: string[] = [];
-  for (let complexity = strictComplexity(sent); !fits(complexity); complexity = strictComplexity(sent)) {
-    // The biggest strict tool (unions and optional parameters together; the later one on a tie) stops being strict.
+  const dropBiggest = (weigh: (tool: Json) => number): void => {
+    // The biggest strict tool (the later one on a tie) stops being strict.
     let biggest = -1; let size = -1;
     sent.forEach((tool, index) => {
       if (!isStrict(tool)) return;
-      const weight = countNode(tool.input_schema) + optionalOf(tool.input_schema);
+      const weight = weigh(tool);
       if (weight >= size) { biggest = index; size = weight; }
     });
     const tool = sent[biggest] as Json;
     unstrict.push(typeof tool.name === "string" ? tool.name : String(biggest));
     sent = sent.map((entry, index) => (index === biggest ? omit(entry as Json, "strict") : entry));
-  }
+  };
+  // The counts first (unions and optional parameters together decide which tool is the biggest), then the estimated grammar.
+  while (!fits(strictComplexity(sent))) dropBiggest((tool) => countNode(tool.input_schema) + optionalOf(tool.input_schema));
+  while (!withinGrammarBudget(sent)) dropBiggest((tool) => grammarCost(tool.input_schema));
   return { tools: sent, report: { before, after: strictComplexity(sent), unstrict } };
+}
+
+/** Bedrock's and Anthropic's words for a request whose strict tools were refused for their schemas: the grammar too large, a schema too complex to compile, too many union-typed parameters. Read only to classify (never logged or passed on). */
+const STRICT_REFUSED_WORDS = /compiled grammar is too large|too complex for compilation|too many parameters with union types/iu;
+/** Whether a provider's 400 answer says the strict tools of the request were refused for their schemas (not for anything else in the request). */
+export const strictRefused = (status: number, body: Uint8Array | undefined): boolean => status === 400 && body !== undefined && STRICT_REFUSED_WORDS.test(Buffer.from(body).toString("utf8"));
+
+/**
+ * The same request body with `strict` taken off every tool, or undefined when no tool of it is strict (the request would be the same: there is nothing to retry). Everything else is as it was. Pi checks every
+ * tool's arguments itself, and an answer tool has its refusal and text fallbacks (structured-answer.ts), so a tool that is not strict is still checked; only the provider's own sampling is no longer held to the schema.
+ */
+export function withoutStrict(bytes: Uint8Array): Buffer | undefined {
+  let body: unknown;
+  try { body = JSON.parse(Buffer.from(bytes).toString("utf8")); } catch { return undefined; }
+  if (!isObject(body) || !Array.isArray(body.tools) || !body.tools.some(isStrict)) return undefined;
+  return Buffer.from(JSON.stringify({ ...body, tools: body.tools.map((tool: unknown) => (isObject(tool) && tool.strict === true ? omit(tool, "strict") : tool)) }));
 }
