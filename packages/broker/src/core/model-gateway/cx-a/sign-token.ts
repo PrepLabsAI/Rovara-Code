@@ -8,7 +8,7 @@ import { invalidModelAccess } from "./access-error.js";
 
 const base64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 
-function claimsFor(deps: TaskTokenDeps, operation: TaskTokenOperation, description: TaskTokenDescription, runPrice: RunPrice | undefined): TaskTokenClaims {
+function claimsFor(deps: TaskTokenDeps, operation: TaskTokenOperation, description: TaskTokenDescription, runPrice: RunPrice | undefined, pin: readonly string[] | undefined): TaskTokenClaims {
   // An issuer alone over the total budget cannot fit; reject before allocation or key I/O.
   if (typeof deps.issuer !== "string" || Buffer.byteLength(deps.issuer) > TASK_TOKEN_SIGNING_INPUT_MAX_BYTES) throw invalidModelAccess();
   const iat = Math.floor((deps.now?.() ?? Date.now()) / 1000);
@@ -20,6 +20,8 @@ function claimsFor(deps: TaskTokenDeps, operation: TaskTokenOperation, descripti
     ...(description.origin === undefined ? {} : { src: description.origin }), mdl: description.models,
     ...(description.reviewer === undefined ? {} : { reviewer: description.reviewer }),
     ...(description.taskLimitMicros === undefined ? {} : { tlim: description.taskLimitMicros }),
+    // SOURCE-PIN: the sources the company's "Use AI from" choice allows (an empty list allows none). Absent: no pin.
+    ...(pin === undefined ? {} : { srcs: [...pin] as NonNullable<TaskTokenClaims["srcs"]> }),
   });
   if (claims === undefined) throw invalidModelAccess();
   return claims;
@@ -40,9 +42,9 @@ function signingInput(key: PublicSigningJwk, claims: TaskTokenClaims): Buffer {
   return input;
 }
 
-export async function signTaskToken(deps: TaskTokenDeps, operation: TaskTokenOperation, description: TaskTokenDescription, runPrice: RunPrice | undefined, deadline?: TaskTokenDeadline) {
+export async function signTaskToken(deps: TaskTokenDeps, operation: TaskTokenOperation, description: TaskTokenDescription, runPrice: RunPrice | undefined, deadline?: TaskTokenDeadline, pin?: readonly string[]) {
   try {
-    const claims = claimsFor(deps, operation, description, runPrice);
+    const claims = claimsFor(deps, operation, description, runPrice, pin);
     checkRenewal(description, claims);
     const key = await deps.signer.publicJwk();
     deadline?.check();

@@ -34,7 +34,11 @@ export const TASK_TOKEN_CLAIMS = [
   { name: "runPrice", type: "RunPrice", required: false },
   { name: "tlim", type: "integer", required: false },
   { name: "reviewer", type: "ReviewerGrant", required: false },
+  { name: "srcs", type: "string[]", required: false },
 ] as const;
+
+/** SOURCE-PIN: the gateway's agent sources, the words a company's "Use AI from" choice names (the gateway client's AGENT_SOURCE_NAMES; a contract test holds the copies equal). */
+export const GATEWAY_AGENT_SOURCES = ["rovara", "anthropic_key", "bedrock_byo", "openai_key", "openrouter_key", "custom_endpoint"] as const;
 
 const seconds = z.number().int().nonnegative();
 export const TaskTokenClaimsSchema = z.object({
@@ -60,6 +64,11 @@ export const TaskTokenClaimsSchema = z.object({
   tlim: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   /** One reviewer model; cid/pid/tid/ws/op bind the task. Gateway must atomically open or debit the bound jti session before spending. */
   reviewer: z.object({ kind: z.enum(["second_review", "design_review", "tier_review"]), slot: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/u), ceilingUsd: z.number().finite().positive().max(1_000_000) }).strict().optional(),
+  /**
+   * SOURCE-PIN: the AI sources the company's "Use AI from" choice allows for this call (derived from `effectiveModelRules`, signed with the token so the caller cannot widen it). The gateway considers only these and never
+   * falls back to another source; an empty list allows none. Absent: no saved setup (or "everything"), the legacy behaviour: the gateway picks from its own saved order as before.
+   */
+  srcs: z.array(z.enum(GATEWAY_AGENT_SOURCES)).max(GATEWAY_AGENT_SOURCES.length).refine((list) => new Set(list).size === list.length, "a source is listed once").optional(),
 }).strict().superRefine((claims, context) => {
   if (claims.runPrice !== undefined && (claims.runPrice.companyId !== claims.cid || claims.mdl.length !== 1 || claims.runPrice.model !== claims.mdl[0])) context.addIssue({ code: "custom", path: ["runPrice"], message: "price must bind the company and one allowed model" });
   if (claims.reviewer !== undefined && (claims.mdl.length !== 1 || claims.stp !== claims.reviewer.kind || (claims.reviewer.kind === "second_review" && claims.reviewer.slot !== "second_review") || claims.exp - claims.iat !== REVIEWER_GRANT_SECONDS)) {

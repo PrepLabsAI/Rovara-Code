@@ -9,6 +9,7 @@
 import type { ModelRules } from "./app-model-selection.js";
 import type { ModelSetup } from "./model-setup.js";
 import { modelCompany, type ModelIdentifier } from "./models-node.js";
+import { GATEWAY_AGENT_SOURCES } from "./model-gateway-token.js";
 
 /** The sources a company's own key serves, and the one AI company each serves. Every other source (Rovara's AI, an own Bedrock, OpenRouter, an own endpoint) serves several AI companies. */
 const SOURCE_MAKER: Readonly<Record<string, string>> = { anthropic_key: "anthropic", openai_key: "openai" };
@@ -71,4 +72,18 @@ export const sourceAllowedBy = (rules: ModelRules, model: ModelIdentifier): bool
 export function modelOffBy(rules: ModelRules, model: ModelIdentifier): "maker" | "source" | undefined {
   if (!makerAllowedBy(rules, model)) return "maker";
   return sourceAllowedBy(rules, model) ? undefined : "source";
+}
+
+/**
+ * SOURCE-PIN: the sources the model gateway may use for a company's calls, for the signed `srcs` claim of its task tokens. Undefined is the LEGACY behaviour and means "no pin": the company has not saved a setup (its old rules keep
+ * their own lines, the gateway picks from its saved order as it always did), or its choice is "everything connected". A saved setup that names sources gives exactly those the gateway knows, in the order saved (a name the gateway has
+ * no source for is dropped, so a list of only unknown names allows none: the pin fails closed, never open). The same derivation as the hosted resolver, the Preview and the Save (`effectiveModelRules`).
+ */
+export function allowedAgentSources(rules: ModelRules, setup: ModelSetup | undefined): Array<typeof GATEWAY_AGENT_SOURCES[number]> | undefined {
+  const effective = effectiveModelRules(rules, setup);
+  if (!effective.fromSources || effective.rules.sources === "all") return undefined;
+  const known = GATEWAY_AGENT_SOURCES as readonly string[];
+  const out: Array<typeof GATEWAY_AGENT_SOURCES[number]> = [];
+  for (const source of effective.rules.sources) if (known.includes(source) && !out.includes(source as typeof GATEWAY_AGENT_SOURCES[number])) out.push(source as typeof GATEWAY_AGENT_SOURCES[number]);
+  return out;
 }

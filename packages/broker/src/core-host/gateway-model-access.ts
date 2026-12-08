@@ -17,7 +17,8 @@
 import { BROKER_SETTINGS, CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, LEGACY_INSTALL_LAYOUT, TASK_KEY_PURPOSE, isCoreAgentModelId, type InvocationModelRoute, type ModelKeyStore, type SecretValue } from "@agentx/contracts";
 import { kmsTokenSigner, type TokenSigner } from "../developer/tokens.js";
 import type { ModelGateway } from "../core/model-gateway/route.js";
-import type { TaskTokenDescriber } from "../core/model-gateway/token.js";
+import type { SourcePinReader, TaskTokenDescriber } from "../core/model-gateway/token.js";
+import type { TaskKeyTokens } from "./offered-models-http.js";
 import { coreAdapter, type CoreAdapterModule } from "./registry.js";
 import { gatewayWorkerEntrySource, type GatewayParameterReader } from "./gateway-worker-entry.js";
 
@@ -110,8 +111,8 @@ export function taskKeySigner(signer: TokenSigner): TokenSigner {
  * The broker's core callback layer's model gateway: its address, the token issuer (the install's sign-in issuer, whose JWKS the gateway pins), the TASK signer (already
  * `taskKeySigner`, so the minter's own purpose check still means something) and the describer.
  */
-export function gatewayForCallbacks(settings: GatewayModelAccessSettings, inputs: { issuer: string; signer: TokenSigner; describer: TaskTokenDescriber; workerEntry?: ModelGateway["workerEntry"] }): ModelGateway {
-  return { gatewayUrl: settings.gatewayUrl, issuer: inputs.issuer, signer: inputs.signer, describer: inputs.describer, ...(inputs.workerEntry === undefined ? {} : { workerEntry: inputs.workerEntry }) };
+export function gatewayForCallbacks(settings: GatewayModelAccessSettings, inputs: { issuer: string; signer: TokenSigner; describer: TaskTokenDescriber; sourcePin?: SourcePinReader | undefined; workerEntry?: ModelGateway["workerEntry"] }): ModelGateway {
+  return { gatewayUrl: settings.gatewayUrl, issuer: inputs.issuer, signer: inputs.signer, describer: inputs.describer, ...(inputs.sourcePin === undefined ? {} : { sourcePin: inputs.sourcePin }), ...(inputs.workerEntry === undefined ? {} : { workerEntry: inputs.workerEntry }) };
 }
 
 /** Fixed words: the gateway is configured but the broker cannot mint task tokens (no task key or no issuer). */
@@ -128,7 +129,7 @@ export interface CoreModelGatewayWiring {
  * signer and issuer: throws GATEWAY_TASK_TOKENS_MISSING, so the runtime is refused and no task starts (no paid worker that could never reach its model).
  * #1690: with `readParameters` (a named environment's SSM), workers are told the install gateway's worker entrance (gateway-worker-entry.ts); the broker's own address stays.
  */
-export function coreModelGatewayWiring(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined, readParameters?: GatewayParameterReader): CoreModelGatewayWiring | undefined {
+export function coreModelGatewayWiring(env: NodeJS.ProcessEnv, taskTokens: (() => TaskKeyTokens | undefined) | undefined, readParameters?: GatewayParameterReader): CoreModelGatewayWiring | undefined {
   const settings = gatewayModelAccessFromEnvironment(env);
   if (settings === undefined) return undefined;
   const tokens = taskTokens?.();
@@ -140,7 +141,7 @@ export function coreModelGatewayWiring(env: NodeJS.ProcessEnv, taskTokens: (() =
   const workerEntry = readParameters === undefined || !named ? undefined : gatewayWorkerEntrySource({ environment: env.AGENTX_ENV, gatewayUrl: settings.gatewayUrl, read: readParameters });
   return {
     flowOptions: { modelAccess: gatewayModelRoute(settings) },
-    callbackGateway: (describer) => gatewayForCallbacks(settings, { issuer: tokens.issuer, signer: tokens.signer, describer, ...(workerEntry === undefined ? {} : { workerEntry }) }),
+    callbackGateway: (describer) => gatewayForCallbacks(settings, { issuer: tokens.issuer, signer: tokens.signer, describer, ...(tokens.sourcePin === undefined ? {} : { sourcePin: tokens.sourcePin }), ...(workerEntry === undefined ? {} : { workerEntry }) }),
   };
 }
 

@@ -77,6 +77,8 @@ import { estimatePathOf, recordRunCost } from "../core/cost/estimate.js";
 import { calibrationFields } from "../core/cost/stage-tokens.js";
 import { companyTaskReadersFromEnvironment, withCompanyTaskCap } from "../core-host/company-task-cap-read.js";
 import { gatewayTaskLimitProbeFromEnvironment } from "../core-host/gateway-capabilities.js";
+import { hostedSourcePinFromEnvironment, withSourcePin } from "../core-host/gateway-source-pin.js";
+import type { SourcePinReader } from "../core/model-gateway/token.js";
 import { withSharedMergeRecovery, policyCiReporting } from "./core-job-services.js";
 import type { CoreServiceWiring, CoreRuntimeOptions, CoreService, CoreServiceName } from "../core-host/core-runtime.js";
 import type { CiReporting } from "../core-host/core-wiring-guard.js";
@@ -195,7 +197,7 @@ import type { GatewayParameterReader } from "../core-host/gateway-worker-entry.j
 import { hostedAnswersModel } from "../core-host/gateway-answers.js";
 import type { HostedLearningContext } from "../core-host/hosted-learning.js";
 import { hostedStartRoute } from "../core/answers/model-start-router.js";
-import { adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment } from "../core-host/offered-models-http.js";
+import { adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment, type TaskKeyTokens } from "../core-host/offered-models-http.js";
 import { companyEngineModelRoute, companyEngineModelStartCheck, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
 import { companyRecordsGatewayFromEnvironment } from "../core-host/company-records-gateway.js";
 import { companyLearningProvider } from "../core-host/company-learning-source.js";
@@ -371,6 +373,11 @@ export interface BrokerCoreRoot {
   readonly adminNotice: ((orgId: string, developerId: string) => Promise<boolean>) | undefined;
   /** The company's owners and admins now (the people an admin notice is told to, such as a model's retirement). Undefined with `adminNotice`. */
   readonly adminsOf?: ((companyId: OrgId) => Promise<string[]>) | undefined;
+  /**
+   * SOURCE-PIN: the reader of a company's allowed AI sources this root signs with (core-host/gateway-source-pin.ts). The broker's own gateway readers outside the root (Slack chat, the offered lists, learning, the model test)
+   * read the same one through `pinnedTaskTokens`, so no token or service call a pinned company's work reaches the gateway by goes unpinned. Undefined where no gateway is configured (nothing to pin).
+   */
+  readonly sourcePin?: SourcePinReader | undefined;
   /** L4-SRC-SL: the person's own "Don't learn from my Slack messages" switch (`core-host/lessons-slack-switch-api.ts`), whenever the core serves. */
   readonly lessonsSlackSwitch?: LessonsSlackSwitchApi | undefined;
   /** L4-JA7: the company's "Knowledge stays in Rovara" and a project's "local coding tools can fetch lessons" (`core-host/knowledge-switch-api.ts`), whenever the core serves; it does not depend on the lessons switch. */
@@ -869,7 +876,11 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // The company's rules service, when the install has one, as the settings page reads it (read each time: unreadable settings or no install signer refuse).
   const engineHook = () => enginePolicyHook(hookSettings, hookProblem, inputs.policyHookInstall, inputs.policyHookFetch);
   // PRICING PR 12 (F2): the company's per-task budget, asked of the gateway that enforces it, is part of the one per-task maximum (lower of the project's and the company's).
-  const companyReaders = companyTaskReadersFromEnvironment(env, inputs.taskTokens);
+  // SOURCE-PIN: the company's "Use AI from" choice rides on everything this root signs for the gateway (task tokens, reviewer grants, tier reviews, and the offered-list and rate-quote calls that pick a source), read from its own policy
+  // row at the moment of each signing, and only where every gateway task says it reads the claim (the deploy order: the gateway first, then Code). Absent a gateway there is nothing to pin.
+  const sourcePinOf = hostedSourcePinFromEnvironment(env, { store: async () => (await app.registry()).require("storage"), log });
+  const taskTokens: (() => TaskKeyTokens | undefined) | undefined = withSourcePin(inputs.taskTokens, sourcePinOf);
+  const companyReaders = companyTaskReadersFromEnvironment(env, taskTokens);
   const projectTaskCap: ProjectTaskCap = withCompanyTaskCap(projectTaskCapReader({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, now: () => now().getTime() }, engineHook), companyReaders?.cap, companyReaders?.default);
   // L4-HW3d: one cached, company-scoped source for every company's CI mode (its cache is per company and project).
   const policySource = inputs.policySource ?? inputs.hostedPolicySource?.(engineHook);
@@ -888,26 +899,26 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const attention = attentionEmailFromEnvironment({ env, lambda: () => new LambdaClient({ maxAttempts: 1 }), documentClient: inputs.documentClient, signInTableName: inputs.signInTableName, callbackSigningKey: inputs.callbackSigningKey, now: () => now().getTime(), membershipOf, log });
   // L2b: read when first needed (a serving switch only); a broken setting throws in fixed words and refuses the runtime.
   // #1690: workers are told the install gateway's worker entrance where it exists (SSM); the broker's own calls keep the gateway setting.
-  const modelGateway = () => coreModelGatewayWiring(env, inputs.taskTokens, inputs.gatewayParameters);
+  const modelGateway = () => coreModelGatewayWiring(env, taskTokens, inputs.gatewayParameters);
   // L4-AG: the hosted answers model for each company (one gateway adapter for the deployment, made when first needed, never for an install without the gateway).
   // Only a built model is kept: a first attempt that found no signer yet is tried again on the next runtime build.
   let answersModelFor: ReturnType<typeof hostedAnswersModel>;
-  const answersModel = () => (answersModelFor ??= hostedAnswersModel(env, inputs.taskTokens));
+  const answersModel = () => (answersModelFor ??= hostedAnswersModel(env, taskTokens));
   // DEC 243c: with the gateway's offered-models reader, the company's per-step model rule chooses each step's model from that list (one rule per company, kept for its page's routes).
   // One reader for every company: the deployment's own (the gateway's route, signed with the task key) unless the root was given one.
-  const previewRates = previewRateReaderFromEnvironment(env, inputs.taskTokens);
+  const previewRates = previewRateReaderFromEnvironment(env, taskTokens);
   // PRICING PR 12: the task token carries the task's limit only where the live gateway says it enforces it (an older gateway would refuse the claim): the deploy-order guard.
   const gatewayTaskLimit = gatewayTaskLimitProbeFromEnvironment(env);
   // Task cost truth: ONE quote reader (its cache is shared) for the model-access answer (the worker prices from it) and the usage booking (its floor is priced from it).
-  const quoteReader = gatewayRateQuoteReaderFromEnvironment(env, inputs.taskTokens);
+  const quoteReader = gatewayRateQuoteReaderFromEnvironment(env, taskTokens);
   // LOST-RUN-ACTUAL-SPEND: the gateway's own record of a run's calls, the actual figure of a run whose usage never arrived (none where the gateway or the task key is not set up: the settler then counts without it).
-  const runCharges = gatewayRunChargesReaderFromEnvironment(env, inputs.taskTokens);
-  const companyRecordsGateway = companyRecordsGatewayFromEnvironment(env, inputs.taskTokens);
-  const resolveModelChoiceReader = () => inputs.offeredModels ?? offeredModelsReaderFromEnvironment(env, inputs.taskTokens);
+  const runCharges = gatewayRunChargesReaderFromEnvironment(env, taskTokens);
+  const companyRecordsGateway = companyRecordsGatewayFromEnvironment(env, taskTokens);
+  const resolveModelChoiceReader = () => inputs.offeredModels ?? offeredModelsReaderFromEnvironment(env, taskTokens);
   const modelChoices = createCompanyModelChoices({ reader: resolveModelChoiceReader(), rateQuote: previewRates, mutationCheck: pricedMutationCheckOf(inputs.codeSettings), now: () => now().getTime(), log, personName: displayNameOf });
   // DEC 254n (1): the company's own engine model (when it set one) replaces the install's for its tasks; its start is refused unless the gateway offers it THAT company now. The list is read
   // through the same reader as the model choice where the root was given one, else the gateway's own route signed with the task key (only the gateway's origin is needed).
-  const resolveEngineOffered = (): EngineModelOfferedReader | undefined => (inputs.offeredModels !== undefined ? (companyId) => inputs.offeredModels!.offered(companyId) : adminOfferedModelsFromEnvironment(env, inputs.taskTokens ?? (() => undefined)));
+  const resolveEngineOffered = (): EngineModelOfferedReader | undefined => (inputs.offeredModels !== undefined ? (companyId) => inputs.offeredModels!.offered(companyId) : adminOfferedModelsFromEnvironment(env, taskTokens ?? (() => undefined)));
   const engineOffered: EngineModelOfferedReader | undefined = resolveEngineOffered();
   const modelFlowOptions = (registry: AdapterRegistry, companyId: OrgId): Partial<RegistryTaskFlowOptions> => {
     const gateway = modelGateway()!.flowOptions;
@@ -916,7 +927,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const modelAccess = companyEngineModelRoute({ store, companyId, offered: engineOffered, install: gateway.modelAccess, now: () => now().getTime() });
     const modelCheck = companyEngineModelStartCheck({ store, companyId, offered: engineOffered, effective: modelAccess });
     // A task's end reaches the gateway, which then refuses (and cuts) the task's calls: sent at once and sent again by the notify-deliver pass (`withTaskEndReconcile`) when it did not get through.
-    const taskEnded = taskEndedSender({ gatewayUrl, tokens: () => inputs.taskTokens?.(), now: () => now().getTime(), log: (entry) => log({ ...entry, companyId }) });
+    const taskEnded = taskEndedSender({ gatewayUrl, tokens: () => taskTokens?.(), now: () => now().getTime(), log: (entry) => log({ ...entry, companyId }) });
     // A person's change of a task's model is refused for a model the gateway has no quote for, and for one whose quote could not be read just now (its calls could not be bounded against the task's limit).
     const quoted = previewRates === undefined ? undefined : async (model: ModelIdentifier): Promise<"quoted" | "not_priced" | "read_failed"> => { const name = agentModelName(model); return name === undefined ? "not_priced" : readStateOf(await previewRates(companyId, name).catch(() => undefined)); };
     return { ...modelChoices.flowOptionsFor(registry, companyId, { ...gateway, modelAccess }), ...(quoted === undefined ? {} : { modelQuoted: quoted }), taskEnded, startModelCheck: async () => {
@@ -926,7 +937,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       if (refusal !== undefined) return refusal;
       try {
         const route = await modelAccess.route();
-        const tokens = inputs.taskTokens?.();
+        const tokens = taskTokens?.();
         const price = route === undefined || tokens === undefined ? undefined : await runPriceReader({ gatewayUrl, ...tokens, now: () => now().getTime() })(companyId, route.alias);
         if (price === undefined) throw new Error("unavailable");
       } catch {
@@ -977,7 +988,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     return { gate, administers, pauses, setupBroken };
   };
   // L4-SR1: the gateway's cap read for one company (an injected reader wins; else the environment's, only where the gateway's origin and the task-token signer exist). One reader per company: it never reads another's.
-  const upkeepCapFor = (companyId: OrgId): UpkeepCapReader | undefined => inputs.upkeepCap !== undefined ? inputs.upkeepCap(companyId) : upkeepCapReaderFromEnvironment(env, inputs.taskTokens, companyId);
+  const upkeepCapFor = (companyId: OrgId): UpkeepCapReader | undefined => inputs.upkeepCap !== undefined ? inputs.upkeepCap(companyId) : upkeepCapReaderFromEnvironment(env, taskTokens, companyId);
   const lessonsByCompany = new Map<string, CoreLessons>();
   // R1 + L1 6.2: each company's milestones host, built outside lessons (`aws/milestone-home.ts`).
   const milestonesByCompany = new Map<string, DocumentMilestones>();
@@ -1007,7 +1018,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const app = createCoreHostApp({
     // B5: a company the lessons switch or the system-runs flag names has its scheduled jobs before its first core task writes an in-use mark.
     alsoNamedBy: [lessonsSwitch.value, systemRunsFlag.value],
-    modules: () => [...codeAdapterModules(inputs.codeModules({ storage: async () => (await app.registry()).require("storage") })), ...hostedSecurityModules({ env, identity, log, callbackSigningKey: inputs.callbackSigningKey, runStopWired: runStopWiredFrom(env), projectTaskCap, nextCall: (store) => nextCallReaderFromEnvironment(env, inputs.taskTokens, store, now, engineOffered), taskOwner, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }), ...(chatApproval === undefined ? {} : { chat: chatApproval }) }), ...gatewayModelKeysModules(env), ...(attention === undefined ? [] : [attentionEmailModule(attention.sender)]), ...evalReservationModules(env, inputs.taskTokens), ...companyInstructionsModules(env, inputs.taskTokens), ...savedEnvImageModules(env, inputs.savedEnvSessions ?? savedEnvRoleSessionsFromEnvironment(env)), ...(inputs.extraModules?.() ?? [])],
+    modules: () => [...codeAdapterModules(inputs.codeModules({ storage: async () => (await app.registry()).require("storage") })), ...hostedSecurityModules({ env, identity, log, callbackSigningKey: inputs.callbackSigningKey, runStopWired: runStopWiredFrom(env), projectTaskCap, nextCall: (store) => nextCallReaderFromEnvironment(env, taskTokens, store, now, engineOffered), taskOwner, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }), ...(chatApproval === undefined ? {} : { chat: chatApproval }) }), ...gatewayModelKeysModules(env), ...(attention === undefined ? [] : [attentionEmailModule(attention.sender)]), ...evalReservationModules(env, taskTokens), ...companyInstructionsModules(env, taskTokens), ...savedEnvImageModules(env, inputs.savedEnvSessions ?? savedEnvRoleSessionsFromEnvironment(env)), ...(inputs.extraModules?.() ?? [])],
     context: () => ({ now, env, clients: {}, log }),
     wrapStorage: (store) => hostedAuthorityStore(inputs.wrapStorage?.(store) ?? store, inputs),
     beforeSeal: (registry) => {
@@ -1251,7 +1262,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           return report;
         };
         // TIER-GROWTH-MERGE: the code and security reviews a change that grew must pass on its current head, over the gateway's agent route as the task's own paid call (the meter is the task's cap and the admission).
-        wireHostedTierReview({ env, taskTokens: inputs.taskTokens, flow: flow.deps, companyId, now, ...(gatewayTaskLimit === undefined ? {} : { taskLimitSupported: gatewayTaskLimit }), booking: createUsageBooking({ store: registry.require("storage"), metering: registry.require("metering"), now }),
+        wireHostedTierReview({ env, taskTokens, flow: flow.deps, companyId, now, ...(gatewayTaskLimit === undefined ? {} : { taskLimitSupported: gatewayTaskLimit }), booking: createUsageBooking({ store: registry.require("storage"), metering: registry.require("metering"), now }),
           taskRoomUsd: (task) => reviewerRoomUsd({ store: registry.require("storage"), metering: registry.require("metering"), companyId, settings: admissionSettings, now, projectTaskCap }, task),
           roomLimit: (task) => reviewerRoomLimit({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }, task) });
         flow.deps.secondReview = createHostedReviewers({ flow: flow.deps, registry, companyId, offered: engineOffered, taskRoomUsd: (task) => reviewerRoomUsd({ store: registry.require("storage"), metering: registry.require("metering"), companyId, settings: admissionSettings, now, projectTaskCap }, task) }).secondReview;
@@ -1663,7 +1674,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         const runtime = await app.runtimeFor(companyId);
         const registry = await app.registry();
         const lessons = lessonsByCompany.get(companyId);
-        const money = coreMoneyWiring(registry, companyId, now, admissionSettings, projectTaskCap, nextCallReaderFromEnvironment(env, inputs.taskTokens, registry.require("storage"), now, engineOffered), runCharges === undefined ? undefined : gatewayRunActualsFrom(runCharges));
+        const money = coreMoneyWiring(registry, companyId, now, admissionSettings, projectTaskCap, nextCallReaderFromEnvironment(env, taskTokens, registry.require("storage"), now, engineOffered), runCharges === undefined ? undefined : gatewayRunActualsFrom(runCharges));
         const wikiOnEvents = createWikiOnEvents({ store: registry.require("storage"), companyId, now: () => now().getTime() });
         // L2b: a worker's model-access request gets a task token for the gateway (its own operation, company, task and model only).
         const wiring = modelGateway();
@@ -1673,7 +1684,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         return createCallbackService({
           ...(saved === undefined || !saved.session.config.enabled ? {} : { savedEnv: { deps: saved, inspectGrant: (grant: string) => grants.inspect(grant), registryAuthSchema: HostedSavedEnvRegistryAuthSchema } }),
           ...(gateway === undefined ? {} : { modelGateway: { ...gateway, runPrice: async (model: string) => {
-            const tokens = inputs.taskTokens?.();
+            const tokens = taskTokens?.();
             return tokens === undefined ? undefined : runPriceReader({ gatewayUrl: gateway.gatewayUrl, ...tokens, now: () => now().getTime() })(companyId, model);
           }, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }) } }),
           authorizeDesignReviewPacket: async (claims) => withinTaskTokenDeadline(async (deadline) => {
@@ -1800,6 +1811,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     lessons,
     knowledge,
     adminNotice, adminsOf,
+    sourcePin: sourcePinOf,
     ...buildSwitchApis(),
     intake,
     ...(coreApp === undefined ? {} : { projectArchiveTakesEffect: () => true }),

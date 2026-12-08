@@ -16,7 +16,13 @@ export interface TaskTokenDescriber {
   describeReviewer?(operation: TaskTokenOperation, records: TaskTokenRecords, slot: string): Promise<TaskTokenDescription | undefined>;
   reviewerMinted?(operation: TaskTokenOperation, description: TaskTokenDescription, token: string, expiresAt: number): Promise<void>;
 }
-export interface TaskTokenDeps { signer: TaskTokenSigner; issuer: string; describer: TaskTokenDescriber; now?: () => number; runPrice?: (model: string) => Promise<RunPrice | undefined> }
+/**
+ * SOURCE-PIN: the AI sources the company's "Use AI from" choice allows, signed into the token as `srcs` so the gateway never serves a call from another source. Undefined: the legacy behaviour (no saved setup, or "everything"; nothing is signed).
+ * A throw is a refused token (a pin that cannot be read is never read as "no pin"). A pinned company's reader also throws where the live gateway is not confirmed to carry the claim (`gateway-capabilities.ts`, `gateway-source-pin.ts`): an older
+ * gateway refuses a token with a claim it does not know, and a pinned call is never sent without it (rollout order: the gateway first, then Code).
+ */
+export type SourcePinReader = (companyId: string) => Promise<readonly string[] | undefined>;
+export interface TaskTokenDeps { signer: TaskTokenSigner; issuer: string; describer: TaskTokenDescriber; now?: () => number; runPrice?: (model: string) => Promise<RunPrice | undefined>; sourcePin?: SourcePinReader | undefined }
 export { MODEL_ACCESS_INVALID, invalidModelAccess } from "./cx-a/access-error.js";
 
 export async function mintTaskToken(deps: TaskTokenDeps, operation: TaskTokenOperation, records?: TaskTokenRecords, deadline?: TaskTokenDeadline): Promise<{ token: string; expiresAt: number; companyId: string; models: string[]; runPrice?: RunPrice }> {
@@ -29,5 +35,8 @@ export async function mintTaskToken(deps: TaskTokenDeps, operation: TaskTokenOpe
   // A description never changes the tenant, task or project the route checked.
   if (records !== undefined && (description.companyId !== records.operation.companyId || description.project !== records.workspace.projectName || description.taskId !== records.task.taskId)) throw invalidModelAccess();
   const runPrice = await taskRunPrice(deps, operation, description, deadline);
-  return signTaskToken(deps, operation, description, runPrice, deadline);
+  // The pin is read for the company the description was checked to bind (above), never from the request; a read that fails refuses the token.
+  const pin = await deps.sourcePin?.(description.companyId);
+  deadline?.check();
+  return signTaskToken(deps, operation, description, runPrice, deadline, pin);
 }
