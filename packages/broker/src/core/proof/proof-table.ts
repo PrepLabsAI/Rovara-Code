@@ -64,7 +64,7 @@ export interface ProofRow {
   claimId: string;
   /** A `passed` row only: why its passing check does not prove it (the row says so in plain words); absent when nothing more specific is known. */
   notProvenWhy?: NotProvenWhy;
-  /** Every check of this row only reads files (nothing was run for it); the headline says so (2.9). */
+  /** Every check of this row only reads files (nothing was run for it); the headline says the checks read files (2.9). */
   readOnly?: true;
   /** G1204-100/109: present on a proven row proven by a file-reading check alone, for a change with no runtime behaviour (see `docsOnly`): `file_content`. Such a row has no test that fails on the original code; the section says so in fixed words. */
   basis?: "file_content" | "tests_ran";
@@ -279,7 +279,7 @@ function evidenceLabelOf(input: { madeByRovara: boolean; doubtedPass: boolean; r
   return input.replies === undefined ? oneLine(input.label, LABEL_MAX) : inertEvidenceText(`${REPLY_WORDS[input.replies]}: ${input.label}`, LABEL_MAX);
 }
 
-/** A row whose every check only reads files: nothing was run for it (the headline then says no tests ran). */
+/** A row whose every check only reads files: nothing was run for it (the headline then says the checks read files, 2.9). */
 function readOnlyField(evidence: readonly unknown[], checksUsed: readonly string[], staticChecks: ReadonlySet<string>): { readOnly?: true } {
   return evidence.length > 0 && evidence.length === checksUsed.length && checksUsed.every((checkId) => staticChecks.has(checkId)) ? { readOnly: true } : {};
 }

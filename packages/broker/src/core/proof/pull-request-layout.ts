@@ -62,7 +62,7 @@ export interface LayoutInput {
 
 const plainRows = (rows: readonly TestingRow[]): VerdictCheckRow[] => rows.map((row) => ({ label: row.label, status: row.status, ...(row.reason === undefined ? {} : { reason: row.reason }), ...(row.passedTests === undefined ? {} : { passedTests: row.passedTests }), ...(row.madeByRovara === true ? { madeByRovara: true as const } : {}), ...(row.detail === undefined ? {} : { detail: row.detail }) }));
 
-/** Whether a selected check ran the project's code (not only read a file) and gave a result, or the builder's own tests were rerun: then "No tests ran" is never said (2.9). */
+/** Whether a selected check ran the project's code (not only read a file) and gave a result, or the builder's own tests were rerun: then the headline never says the checks only read files (2.9). */
 function checksRanCodeOf(workflow: WorkflowSnapshot): boolean {
   if (workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy)) return rerunCheckRows(workflow, (command) => command).length > 0;
   const results = new Map(proofCheckResults(workflow).map((result) => [result.checkId, result.status]));
