@@ -238,7 +238,7 @@ describe("gateway process: answers on Rovara's AI", () => {
   });
   it("exempt A that saved its own source is paused as before (the saved choice is read from the Companies table)", async () => {
     const s = await serveRovara({ [cidA]: "openai_key" });
-    expect((await post(s.gateway.server, mint({ stp: ANSWERS_STEP, cid: cidA }))).headers[ANSWERS_PAUSE_HEADER]).toBe("no_provider");
+    expect((await post(s.gateway.server, mint({ stp: ANSWERS_STEP, cid: cidA }))).headers[ANSWERS_PAUSE_HEADER]).toBe("source_unsupported");
     expect(s.bedrock).toEqual([]);
   });
 });

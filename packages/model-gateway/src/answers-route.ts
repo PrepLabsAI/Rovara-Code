@@ -17,7 +17,7 @@
 //            Faults (an unreadable limit or budget) are errors, never a pause.
 //   Cost     a complete non-streaming success carries ANSWERS_COST_HEADER: the amount the same settle wrote to the meter (see GatewayRoute.costHeader).
 import type { Caps } from "./caps.js";
-import { createLearningRoutes, type CompanyKeyFlavor, type LearningPauseReason, type LearningRouteFactory, type LearningRouteOptions } from "./learning-route.js";
+import { createLearningRoutes, type CompanyKeyFlavor, type LearningRouteFactory, type LearningRouteOptions, type RoutePauseReason } from "./learning-route.js";
 import type { RouteRefusal } from "./server.js";
 
 /** The `stp` claim of an answers token. Code mints answers tokens with this step; no other step is an answers token. It has a hyphen, which no program step id has. */
@@ -31,22 +31,25 @@ export const ANSWERS_DEFAULT_MONTH_MICROS = 20_000_000;
 export const ANSWERS_PAUSE_HEADER = "x-rovara-answers-pause";
 /** The settled cost of THIS call in US dollars (a plain decimal, six places), on a complete non-streaming success with an exact price; absent when unknown (L4-E2). Code's AnswersGateway reads it for the per-answer ceiling. */
 export const ANSWERS_COST_HEADER = "x-rovara-cost-usd";
-export const ANSWERS_PAUSE_REASONS = ["no_provider", "monthly_limit", "no_budget", "cost_too_high"] as const;
+export const ANSWERS_PAUSE_REASONS = ["no_provider", "monthly_limit", "no_budget", "cost_too_high", "source_unsupported", "byo_model", "byo_refused"] as const;
 export type AnswersPauseReason = typeof ANSWERS_PAUSE_REASONS[number];
 export const ANSWERS_PAUSE_MESSAGES: Readonly<Record<AnswersPauseReason, string>> = Object.freeze({
   no_provider: "Answers are paused because the company's selected AI source cannot serve answers yet.",
   monthly_limit: "The company's monthly answers limit is used up, so answers are paused until next month.",
   no_budget: "The company's monthly budget has no room for answers, so answers are paused.",
   cost_too_high: "One answer of this size cannot fit the company's monthly answers limit.",
+  source_unsupported: "Answers are paused because the company's first AI source cannot serve answers. Choose Rovara's AI, an Anthropic key or Bedrock under Use AI from.",
+  byo_model: "Answers are paused because the company's Bedrock connection does not include the answers model, or AWS has not enabled it. Add the model to the connection and enable it in AWS Bedrock.",
+  byo_refused: "Answers are paused because AWS refused Rovara's use of the company's Bedrock role. Test the Bedrock connection again in settings.",
 });
-const STATUS: Readonly<Record<AnswersPauseReason, number>> = { no_provider: 403, monthly_limit: 422, no_budget: 422, cost_too_high: 422 };
+const STATUS: Readonly<Record<AnswersPauseReason, number>> = { no_provider: 403, monthly_limit: 422, no_budget: 422, cost_too_high: 422, source_unsupported: 403, byo_model: 403, byo_refused: 403 };
 export const answersPaused = (reason: AnswersPauseReason): RouteRefusal => ({ ok: false, status: STATUS[reason], code: "answers_paused", message: ANSWERS_PAUSE_MESSAGES[reason], headers: { [ANSWERS_PAUSE_HEADER]: reason } });
-// The shared route knows the learning reasons; the answers flavor has no lessons switch, so "lessons_off" is never asked for.
-const learningReason = (reason: LearningPauseReason): AnswersPauseReason => {
+// The shared route knows the learning reasons (and the answers-only ones); the answers flavor has no lessons switch, so "lessons_off" is never asked for.
+const learningReason = (reason: RoutePauseReason): AnswersPauseReason => {
   if (reason === "lessons_off") throw new Error("the answers route has no lessons switch");
   return reason;
 };
-export const ANSWERS_FLAVOR: CompanyKeyFlavor = Object.freeze({ purpose: "answers", pathPrefix: ANSWERS_PATH_PREFIX, paused: (reason: LearningPauseReason) => answersPaused(learningReason(reason)), costHeader: ANSWERS_COST_HEADER, clientBasePath: true });
+export const ANSWERS_FLAVOR: CompanyKeyFlavor = Object.freeze({ purpose: "answers", pathPrefix: ANSWERS_PATH_PREFIX, paused: (reason: RoutePauseReason) => answersPaused(learningReason(reason)), costHeader: ANSWERS_COST_HEADER, clientBasePath: true });
 
 /** The company's own answers limit, micro-dollars: undefined when it has none (the default applies), null when the stored item does not read (the call is refused). A failed read throws. */
 export interface AnswersLimits { limitFor(cid: string, signal?: AbortSignal): Promise<number | null | undefined> }

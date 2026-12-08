@@ -97,6 +97,9 @@ async function boundedText(response: Response): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** What the gateway's pause reason means here: no provider is "not set up", a source an admin can fix keeps its own reason (the words say what to change), anything else is a limit (`paused`). */
+const FIXABLE_PAUSES: readonly string[] = ["source_unsupported", "byo_model", "byo_refused"];
+const pauseRefusalOf = (why: string | null): AnswersGatewayRefusal => why === "no_provider" ? "not_set_up" : why !== null && FIXABLE_PAUSES.includes(why) ? why as AnswersGatewayRefusal : "paused";
 const parse = (text: string): unknown => { try { return JSON.parse(text) as unknown; } catch { return undefined; } };
 const whole = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
@@ -186,7 +189,7 @@ export function createHttpAnswersGateway(options: HttpAnswersGatewayOptions): An
       const body = parse(text) as { error?: { type?: unknown }; content?: unknown; model?: unknown; usage?: { input_tokens?: unknown; output_tokens?: unknown } } | undefined;
       if (!response.ok) {
         const type = body?.error?.type;
-        if (type === "answers_paused" && PAUSE_STATUSES.includes(response.status)) throw refused(response.headers.get(ANSWERS_PAUSE_HEADER) === "no_provider" ? "not_set_up" : "paused");
+        if (type === "answers_paused" && PAUSE_STATUSES.includes(response.status)) throw refused(pauseRefusalOf(response.headers.get(ANSWERS_PAUSE_HEADER)));
         // A gateway that does not have the answers purpose yet answers "not found" for its path.
         if (response.status === 404 && type === "not_found") throw refused("not_set_up");
         throw refused("unavailable");

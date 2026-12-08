@@ -5,9 +5,10 @@ import type { CitationFileReader } from "../citations/citation-check.js";
 
 /**
  * Why a model could not be used: `not_set_up` (no model or no key here, or the hosted gateway's answers purpose is not wired yet), `over_budget` (this answer's own ceiling), `paused` (the company's monthly
- * answers limit or budget has no room: the gateway's `answers_paused`), `unavailable` (a fault). Fixed words only.
+ * answers limit or budget has no room: the gateway's `answers_paused`), `unavailable` (a fault). `source_unsupported`, `byo_model` and `byo_refused` are `not_set_up` with the fix an admin can make
+ * (the company's first AI source cannot answer; its own Bedrock lacks the model; AWS refused its role). Fixed words only.
  */
-export type AnswerModelRefusal = "not_set_up" | "over_budget" | "paused" | "unavailable";
+export type AnswerModelRefusal = "not_set_up" | "source_unsupported" | "byo_model" | "byo_refused" | "over_budget" | "paused" | "unavailable";
 export class AnswerModelRefused extends Error {
   constructor(readonly reason: AnswerModelRefusal) {
     super(reason);

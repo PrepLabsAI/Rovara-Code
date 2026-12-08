@@ -9,6 +9,8 @@ import { ClassifierError, ClassifierTimeoutError, completeBeforeDeadline, usable
 export interface RequestRoute {
   kind: RequestRouteKind;
   outcome: RequestRouteOutcome;
+  /** Set when the company's gateway refused because its AI source cannot serve the call and an admin has something to fix (the card says what). Never the gateway's own words. */
+  fix?: "source" | "model" | "role";
 }
 
 export type RequestRouter = (message: string, signal?: AbortSignal) => Promise<RequestRoute>;

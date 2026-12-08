@@ -122,7 +122,11 @@ export function requestRouterFor(options: {
       const route = await createModelRequestRouter({ model: models.models.model, timeoutMs: options.timeoutMs, modelRuntime: models.models.runtime });
       const routed = await route(message, signal);
       // A refusal the company's gateway made (no AI connected, no room, a fault) is `unavailable`, as the hosted start box reads it, never a model that answered badly.
-      return models.models.refusal() === undefined ? routed : UNAVAILABLE;
+      const refusal = models.models.refusal();
+      if (refusal === undefined) return routed;
+      // A refusal an admin can fix says so on the card; any other refusal is the plain "couldn't check".
+      const fix = refusal === "sourceUnsupported" ? "source" : refusal === "byoModel" ? "model" : refusal === "byoRefused" ? "role" : undefined;
+      return fix === undefined ? UNAVAILABLE : { ...UNAVAILABLE, fix };
     } catch { return UNAVAILABLE; }
   };
 }

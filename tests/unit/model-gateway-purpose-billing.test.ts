@@ -206,7 +206,9 @@ for (const path of paths) {
     const g = await world(); g.choose(saved); g.connect();
     const sink = await g.send(path);
     expect(sink.status).toBe(403);
-    expect(sink.text()).toContain("selected AI source cannot serve");
+    // Learning keeps its one no_provider words; answers says why (source_unsupported) so the admin knows what to change.
+    expect(sink.text()).toContain(path.includes("learning") ? "selected AI source cannot serve" : "first AI source cannot serve answers");
+    if (!path.includes("learning")) expect(sink.headers["x-rovara-answers-pause"]).toBe("source_unsupported");
     expect(g.counts()).toEqual({ sent: 0, ownReads: 0 });
     expect(g.receipts).toEqual([]);
     expect(g.reserve).not.toHaveBeenCalled();

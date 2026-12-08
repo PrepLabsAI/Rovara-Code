@@ -225,6 +225,14 @@ describe("what the gateway says", () => {
     return reasonOf(callOf(g, (await reserveFor(g)).reservationId));
   };
 
+  it("a pause an admin can fix (the first source cannot answer, own Bedrock lacks the model, AWS refused the role) keeps its own reason; a limit stays 'paused', no provider stays 'not set up'", async () => {
+    expect(await run(refusal(403, "answers_paused", "source_unsupported"))).toBe("source_unsupported");
+    expect(await run(refusal(403, "answers_paused", "byo_model"))).toBe("byo_model");
+    expect(await run(refusal(403, "answers_paused", "byo_refused"))).toBe("byo_refused");
+    expect(await run(refusal(403, "answers_paused", "no_provider"))).toBe("not_set_up");
+    for (const reason of ["monthly_limit", "no_budget", "cost_too_high", "a_reason_nobody_knows"]) expect(await run(refusal(422, "answers_paused", reason))).toBe("paused");
+  });
+
   it("a gateway without the answers purpose yet (404) is 'not set up'; the fixed 401 for a wrong step or an unknown token, a busy 429 and any fault are 'unavailable'", async () => {
     expect(await run(refusal(404, "not_found"))).toBe("not_set_up");
     // A provider's own 404 (an unknown model) is a fault, never "not set up".

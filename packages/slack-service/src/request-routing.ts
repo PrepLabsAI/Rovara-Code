@@ -96,7 +96,7 @@ async function routeOnce(message: SlackRequestMessage, deps: RequestRoutingDepen
   if (await answeredFirst(message, route, choiceId, deps) || route.kind === "question") return;
   if (await autoStarted(message, route, choiceId, deps)) return;
   try {
-    await deps.offer({ thread: message.thread, userId: message.userId, instructions: message.text, choiceId, suggestion: route.kind === "unclear" && route.outcome !== "ok" ? "unchecked" : route.kind });
+    await deps.offer({ thread: message.thread, userId: message.userId, instructions: message.text, choiceId, suggestion: suggestionOf(route) });
   } catch (error) {
     // Never retried: a redelivery would only come after the queue's 15-minute visibility timeout. The requester is told
     // at once, and the request counts as done, as the chat agent's path does with a request it could not run.
@@ -105,6 +105,14 @@ async function routeOnce(message: SlackRequestMessage, deps: RequestRoutingDepen
       .catch((postError: unknown) => deps.log("route.card_failed_notice_failed", { eventId: message.eventId, errorName: errorName(postError) }));
   }
   await finishQuietly(message, deps);
+}
+
+const UNCHECKED_OF = { source: "unchecked_source", model: "unchecked_model", role: "unchecked_role" } as const;
+/** What the card suggests: the path the classifier read, or (it could not run) "unchecked", naming the fix when the company's AI needs one. */
+function suggestionOf(route: RequestRoute): RequestSuggestion {
+  // A question is answered before any card is offered, so the kind here is a change or unclear.
+  if (route.kind !== "unclear" || route.outcome === "ok") return route.kind as RequestSuggestion;
+  return route.fix === undefined ? "unchecked" : UNCHECKED_OF[route.fix];
 }
 
 /** The classifier's route; no classifier is `unavailable`, and one that threw is `invalid`. */
