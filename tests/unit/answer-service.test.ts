@@ -1620,4 +1620,33 @@ describe("BETA-ANSWERS-1208: every part of a question is answered or named, with
     expect(JSON.stringify(result)).not.toContain("nothere");
     expect(JSON.stringify(result)).not.toContain(".env");
   });
+
+  it("a part with no sentence and no line from the model still makes the answer partly, never answered", async () => {
+    const result = await ask(ready(), [answer([TEST], { parts: PARTS })]);
+    expect(result).toMatchObject({ outcome: "partly", honesty: ANSWER_WORDS.partly, unconfirmed: ["Database (checked: config.py)"] });
+  });
+
+  it("a removed sentence that names no part is shown only as could-not-confirm words, next to the missing part, and only on a partly answer", async () => {
+    const unlabelledWrong = { text: "The database is MySQL.", cites: WRONG_DATABASE.cites };
+    const result = await ask(ready(), [answer([TEST, unlabelledWrong], { parts: PARTS })]);
+    expect(result.outcome).toBe("partly");
+    expect(result.unconfirmed).toEqual(["Database (checked: config.py)", "The database is MySQL."]);
+    expect(result.text).not.toContain("MySQL");
+  });
+
+  it("at most three could-not-confirm lines even when three parts are missing and the model adds another line", async () => {
+    const result = await ask(ready(), [answer([], { parts: ["One", "Two", "Three"], not_confirmed: ["Four: nothing"] })]);
+    expect(result.unconfirmed).toHaveLength(3);
+  });
+
+  it("the longest line the files can make still fits 150 characters", async () => {
+    const deep = ["web/deeply/nested/directory/tree/settings_module_one.py", "web/deeply/nested/directory/tree/settings_module_two.py", "web/deeply/nested/directory/tree/settings_module_three.py"];
+    const files = { ...FILES, ...Object.fromEntries(deep.map((path) => [path, "x = 1"])) };
+    const opens = deep.map((path) => path.slice(4));
+    const model = scriptedModel([...opens.map((path) => tool({ tool: "code_read", repo: "web", path, from: 1, to: 5 })), answer([TEST], { parts: PARTS, not_confirmed: ["Database: I found nothing at all that could possibly be a database setting in any file that I read for this project, sorry about that"] })]);
+    const result = await ready().service({ model, code: () => codeSource(files) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result.unconfirmed).toHaveLength(1);
+    expect(Array.from(result.unconfirmed[0]!).length).toBeLessThanOrEqual(150);
+    expect(result.unconfirmed[0]).toMatch(/ \(checked: .*\)$/u);
+  });
 });
