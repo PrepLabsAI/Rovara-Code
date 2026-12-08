@@ -58,3 +58,16 @@ describe("the calls that leave the gateway", () => {
     expect(anthropicKeyCall(old)).toBe(old);
   });
 });
+
+// Name-parsing edge cases: dated ids, Bedrock version suffixes, ARNs, a preview name with no version number, and a two-digit minor.
+describe("refusesSampling name edge cases", () => {
+  it.each([
+    "claude-mythos-preview", "anthropic.claude-mythos-preview", "us.anthropic.claude-mythos-preview-v1:0",
+    "claude-opus-4-7-20260416", "us.anthropic.claude-opus-4-7-20260416-v1:0", "claude-sonnet-5-5-20261201", "global.anthropic.claude-haiku-5-5-20261201-v1:0", "claude-opus-4-10", "claude-sonnet-6", "claude-fable-5-3", "claude-fable-6",
+    "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-opus-5-5-v1:0", "anthropic/claude-opus-4-8",
+  ])("%s refuses", (id) => expect(refusesSampling(id)).toBe(true));
+  it.each([
+    "claude-opus-4-20250514", "us.anthropic.claude-opus-4-20250514-v1:0", "claude-sonnet-4-20250514", "claude-sonnet-4-5-20250929", "claude-haiku-4-5@20251001", "claude-opus-4-6-20260101",
+    "us.anthropic.claude-opus-4-1-20250805-v1:0", "claude-opus-4-0", "claude-3-opus-20240229", "claude-instant-1",
+  ])("%s takes them", (id) => expect(refusesSampling(id)).toBe(false));
+});

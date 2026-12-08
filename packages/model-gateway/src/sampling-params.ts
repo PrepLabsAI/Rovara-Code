@@ -1,5 +1,5 @@
 // The sampling controls (`temperature`, `top_p`, `top_k`) a Claude model refuses, and the one place the gateway drops them before a call leaves.
-// Anthropic's thinking guide ("Sampling parameters", platform.claude.com/docs/en/build-with-claude/thinking) says: on Claude Fable and Mythos 5 and later, Claude Opus 4.7 and later (4.7, 4.8, 5, 5.5),
+// Anthropic's thinking guide ("Sampling parameters", platform.claude.com/docs/en/build-with-claude/thinking) says: on Claude Fable and Mythos (every version, Mythos Preview included), Claude Opus 4.7 and later (4.7, 4.8, 5, 5.5),
 // Claude Sonnet 5 and later (5, 5.5) and Claude Haiku 5.5, a non-default `temperature`, `top_p` or `top_k` returns a 400 on every request (the Haiku 5.5, Sonnet 5.5 and Opus 5.5 migration guides: "omit
 // `temperature`, `top_p`, and `top_k`"). Bedrock's InvokeModel words the same refusal "`temperature` is deprecated for this model". Opus 4.6 and Sonnet 4.6, Haiku 4.5 and every older model still take them.
 // The model that answers is only known after admission (an answers call on a company's own Bedrock may be answered by a substitute model, byo-substitute.ts), so the decision is made on the model the
@@ -11,13 +11,17 @@ import type { RouteCall } from "./server.js";
 export const SAMPLING_FIELDS: readonly string[] = Object.freeze(["temperature", "top_p", "top_k"]);
 
 /** `claude-<family>-<major>[-<minor>]` inside an Anthropic name or a Bedrock id (`us.anthropic.claude-haiku-5-5-v1:0`, `anthropic.claude-opus-4-8`); an older `claude-3-5-haiku` name has no match and keeps its fields. */
-const FAMILY = /(?:^|[./])claude-(opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:-(\d{1,2})(?!\d))?/u;
+const FAMILY = /(?:^|[./])claude-(opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2})(?!\d))?/u;
 
-/** The first version of each family that refuses sampling controls, as [major, minor]. Fable and Mythos have refused them from their first release. */
-const FIRST_REFUSING: Readonly<Record<string, readonly [number, number]>> = Object.freeze({ opus: [4, 7], sonnet: [5, 0], haiku: [5, 0], fable: [0, 0], mythos: [0, 0] });
+/** Fable and Mythos have refused them from their first release, whatever follows the family (`claude-mythos-preview` has no version number; the thinking guide lists it). */
+const ALWAYS_REFUSING = /(?:^|[./])claude-(?:fable|mythos)(?:-|$)/u;
+
+/** The first version of each other family that refuses sampling controls, as [major, minor]. */
+const FIRST_REFUSING: Readonly<Record<string, readonly [number, number]>> = Object.freeze({ opus: [4, 7], sonnet: [5, 0], haiku: [5, 0] });
 
 /** Whether this Claude model (an Anthropic name or a Bedrock id) refuses `temperature`, `top_p` and `top_k`. A name that is not a recognisable Claude name never does: its request is left as it was. */
 export function refusesSampling(model: string): boolean {
+  if (ALWAYS_REFUSING.test(model)) return true;
   const found = FAMILY.exec(model);
   if (found === null) return false;
   const [major, minor] = [Number(found[2]), Number(found[3] ?? "0")];
