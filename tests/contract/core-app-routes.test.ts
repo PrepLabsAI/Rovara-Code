@@ -47,7 +47,7 @@ describe("the /v1/app route table", () => {
     ["POST", "/v1/app/sessions/s1/follow", "tasks:read"], ["DELETE", "/v1/app/sessions/s1/follow", "tasks:read"], ["POST", "/v1/app/sessions/s1/unfollow", "tasks:read"], ["POST", "/v1/app/sessions/s1/presence", "tasks:read"],
     ["POST", "/v1/app/sessions/s1/stop", "tasks:act"], ["POST", "/v1/app/sessions/s1/retry", "tasks:act"], ["POST", "/v1/app/sessions/s1/messages", "tasks:act"],
     ["POST", "/v1/app/sessions/s1/answers", "tasks:act"], ["POST", "/v1/app/sessions/s1/revise-plan", "tasks:act"], ["POST", "/v1/app/sessions/s1/close", "tasks:act"], ["GET", "/v1/app/sessions/s1/close", "tasks:read"],
-    ["GET", "/v1/app/decisions", "decisions:decide"], ["POST", "/v1/app/decisions/plan/t1/approve", "decisions:decide"], ["POST", "/v1/app/decisions/plan/t1/reject", "decisions:decide"],
+    ["GET", "/v1/app/decisions", "decisions:decide"], ["GET", "/v1/app/decisions/approve_plan/t1", "decisions:decide"], ["POST", "/v1/app/decisions/plan/t1/approve", "decisions:decide"], ["POST", "/v1/app/decisions/plan/t1/reject", "decisions:decide"],
     ["POST", "/v1/app/decisions/plan/t1/request-changes", "decisions:decide"], ["POST", "/v1/app/decisions/plan/t1/evidence-opened", "decisions:decide"],
     ["GET", "/v1/app/projects/payments/how-we-work", "full"], ["GET", "/v1/app/projects/payments/playbook", "full"],
     // DEC 254z-amend3: the project's test environment state, read only.
