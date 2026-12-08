@@ -1461,6 +1461,16 @@ describe("BETA-ANSWERS-1208: a question with two parts", () => {
     expect(result.unconfirmed).toEqual(["Main entry point: not found."]);
   });
 
+  it("when the model named one removed part and a second part was removed too, the second is added and the first is not repeated", async () => {
+    const w = ready();
+    const second = { text: "The test command is `npm run check`.", cites: [{ repo: "web", path: "package.json", line: 3, quote: '  "test": "npm run check",' }] };
+    const named = { text: "The package is named demo-collector.", cites: [{ repo: "web", path: "package.json", line: 2, quote: '  "name": "demo-collector",' }] };
+    const model = scriptedModel([answer([WHAT, named, WRONG_ENTRY, second], { not_confirmed: ["The main entry point is `src/main.ts`."] })]);
+    const result = await w.service({ model, code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
+    expect(result.outcome).toBe("partly");
+    expect(result.unconfirmed).toEqual(["The main entry point is `src/main.ts`.", "The test command is `npm run check`."]);
+  });
+
   it("a removed sentence is added only to a partly answer, never to a not-found one (an answer that has nothing to stand on repeats no claim)", async () => {
     const w = ready();
     const result = await w.service({ model: scriptedModel([answer([WRONG_ENTRY])]), code: () => codeSource(FILES) }).ask({ personId: ADA, project: "alpha", body: body({ question: QUESTION }) });
