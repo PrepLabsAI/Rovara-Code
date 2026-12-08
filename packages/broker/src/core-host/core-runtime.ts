@@ -6,7 +6,7 @@
 // The other core services (merge tracking, the session sweep, notices) are joined on a laptop by the local root (`local/app/app.ts`), which carries laptop rules (fixed code settings, a sole
 // owner). A deployed install needs the same joins with its own settings and people; each is a `CoreService` the deployment supplies, and `coreWiringGaps` (core-wiring-guard.ts) names the required
 // ones that are missing so a runtime is never handed out half wired.
-import type { AdapterRegistry, DocumentStore, OrgId } from "@agentx/contracts";
+import type { AdapterRegistry, DocumentChange, DocumentStore, OrgId } from "@agentx/contracts";
 import { RepositoryGrantService } from "../repository-access.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
 import { createTaskFlowFromRegistry, type RegistryTaskFlowOptions, type TaskFlow } from "../core/task-flow/flow.js";
@@ -20,12 +20,12 @@ import { CI_MODE_UNREADABLE_WORDS, checkedCiReporting, type CheckedCiReporting, 
 
 /** A core service a scheduled job runs, per company. */
 export interface CoreService {
-  /** One pass (a sweep); returns a small report for the log. */
-  pass(options: { budgetMs: number }): Promise<Record<string, unknown>>;
+  /** One pass (a sweep); returns a small report for the log. `changes`: the committed changes of ONE company's records that a change-triggered service (`session-refresh`) acts on; a timer's pass has none. */
+  pass(options: { budgetMs: number; changes?: readonly DocumentChange[] }): Promise<Record<string, unknown>>;
 }
 
 /** The required services (`REQUIRED_CORE_SERVICES`, core-wiring-guard.ts) and the optional ones: a runtime without an optional one skips its job (`service_not_wired`), and is never refused for it. */
-export type CoreServiceName = (typeof REQUIRED_CORE_SERVICES)[number] | "automation-stop" | "lessons" | "person-erase-resume" | "after-merge" | "upkeep";
+export type CoreServiceName = (typeof REQUIRED_CORE_SERVICES)[number] | "automation-stop" | "lessons" | "person-erase-resume" | "after-merge" | "upkeep" | "session-refresh";
 
 export interface CoreRuntime {
   companyId: OrgId;

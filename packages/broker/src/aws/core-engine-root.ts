@@ -52,6 +52,7 @@ import { profileDisplayName } from "../developer/github-profile.js";
 import { projectTaskCapReader, type ProjectSettingsHook } from "./project-settings.js";
 import { enginePolicyHook, policyHookSettingsFromEnvironment } from "./engine-policy-hook.js";
 import { outboxCompaniesOf, relayCoreOutboxStream } from "./core-outbox-stream.js";
+import { TASK_CHANGE_BUDGET_MS, projectTaskChangeStream } from "./core-session-stream.js";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import {
   HostedSavedEnvRegistryAuthSchema,
@@ -1884,7 +1885,14 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     async handleEvent(event, options) {
       if (settingsBlocked && (isCoreJobEvent(event) || outboxCompaniesOf(event) !== undefined)) throw new Error(CORE_SETTINGS_REFUSAL_WORDS);
       if (isCoreJobEvent(event)) return await withSharedMergeRecovery(() => app.handleScheduledJob(event, options));
-      return await relayCoreOutboxStream(event, (companies) => app.relayOutbox(companies));
+      // A State table stream batch: the outbox inserts are relayed, and the task records that changed refresh their sessions, each company's through its own view of the batch (core-session-stream.ts). The refresh
+      // never fails the batch (the sweep is its backstop): a throw here would hold the outbox relay for a refresh.
+      const relayed = await relayCoreOutboxStream(event, (companies) => app.relayOutbox(companies));
+      // The batch's budget is fixed once; each call (a company's first attempt or its retry) is given only what is left of it.
+      const budgetMs = Math.min(options?.remainingMs ?? TASK_CHANGE_BUDGET_MS, TASK_CHANGE_BUDGET_MS);
+      const sessions = await projectTaskChangeStream(event, (companyId, changes, leftMs) => app.refreshSessions(companyId, changes, { remainingMs: leftMs }), { budgetMs, nowMs: () => now().getTime() }).catch(() => undefined);
+      if (sessions !== undefined) log({ event: "core_engine.session_change_batch", ...sessions });
+      return relayed === undefined ? relayed : sessions === undefined ? relayed : { ...relayed, sessions };
     },
   };
 }
