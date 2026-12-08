@@ -156,6 +156,8 @@ export function createHostedBrokerCoreServices(options: Omit<BrokerCoreServicesO
 const SWEEP_FAILURE_EVENTS: ReadonlySet<string> = new Set(["sweep.read_failed", "sweep.row_failed", "sweep.settle_failed", "sweep.pass_failed"]);
 /** The tier checks start only with at least this much of the pass left. */
 const TIER_PASS_MIN_LEFT_MS = 6_000;
+/** The most open sessions one session pass looks at. A session that did not change costs about two items of the pass's 1000 (its list row and its task record), so this leaves the pass room to refresh the ones that did. */
+const SESSION_PASS_SCAN_MAX = 300;
 /** MARK-READY: why a draft was not taken out of draft (autonomy, a head that is not Rovara's, GitHub refusing a step): fixed words, the pull request number and an error code only (merge-tracking.ts `refusalDetailOf`: never GitHub's own text). */
 const MARK_READY_LOG_EVENTS = ["merge_tracking.ready_held_autonomy", "merge_tracking.ready_held_head", "merge_tracking.step_refused", "merge_tracking.autonomy_unreadable"] as const;
 /** The sweep lines a deployed job logs, and the only fields of them it keeps (fixed words, numbers and class names: never a message, an id of GitHub's, a path or a token). */
@@ -213,9 +215,9 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
         await options.threadRefresh?.(orgId, sessionId, store);
       };
       const sessions = createSessionService({ store, ...summary, afterRefresh, notices: noticesFor(store), onChange: moments, now: clock, log });
-      const swept = await sessions.sweep({ companyId, hasRoom, maxItems: 100, budgetMs: Math.max(0, deadlineMs - now()) });
+      const swept = await sessions.sweep({ companyId, hasRoom, maxItems: SESSION_PASS_SCAN_MAX, budgetMs: Math.max(0, deadlineMs - now()) });
       // The pass's own words, counts and the time of the oldest refresh only: the core job's `log` says no more than that something happened, so without this a sweep that reached few of the open sessions looked the same as one that reached all.
-      options.log?.({ event: "agent_session.sweep_pass", companyId, open: swept.open, refreshed: swept.visited, updated: swept.updated, failed: swept.failed, deferred: swept.deferred, neverSwept: swept.neverSwept, resumedFrom: swept.resumedFrom, complete: swept.complete });
+      options.log?.({ event: "agent_session.sweep_pass", companyId, open: swept.open, refreshed: swept.visited, updated: swept.updated, failed: swept.failed, deferred: swept.deferred, skipped: swept.skipped, due: swept.due, neverSwept: swept.neverSwept, resumedFrom: swept.resumedFrom, complete: swept.complete });
       return { ...swept };
     }),
     "notify-deliver": pass(async (store, deadlineMs) => {

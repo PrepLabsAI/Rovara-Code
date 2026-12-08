@@ -36,7 +36,8 @@ export const CORE_JOBS: readonly CoreJob[] = [
   { name: "machine-queue", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: async (runtime) => ({ ...(await runtime.flow.machineQueueOnce()) }) },
   // Merge tracking's sweep. Its own exit margin (10 s of the 30 s function) gives the sweep a 20 s pass: reads, then its settle writes.
   { name: "merge-tracking", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("merge-tracking") },
-  { name: "session-sweep", trigger: { kind: "schedule", rate: "rate(5 minutes)" }, run: service("session-sweep") },
+  // Every minute: a pass over sessions whose task did not change is a list read and a batch read of the task records (`core/sessions/sweep.ts`), so the minute is what a changed session waits for (its requirements, design or plan card in the thread).
+  { name: "session-sweep", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: service("session-sweep") },
   { name: "notify-deliver", trigger: { kind: "schedule", rate: "rate(5 minutes)" }, run: service("notify-deliver") },
   // A hold whose caller died is closed by the admission adapter's own sweep, on a schedule.
   { name: "admission-hold-sweep", trigger: { kind: "schedule", rate: "rate(15 minutes)" }, run: service("admission-hold-sweep") },

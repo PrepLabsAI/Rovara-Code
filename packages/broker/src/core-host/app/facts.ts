@@ -2,7 +2,8 @@
 // derived from operation records only the task flow knows, so the wiring lane writes this thin function once.
 import { redactBlockReason, type DeveloperTaskStatus, type TaskStatus } from "@agentx/contracts";
 import { developerIdOf } from "../../core/sessions/create.js";
-import type { SessionTaskFacts, TaskFactsSource, TaskRunStatus } from "../../core/sessions/facts.js";
+import { TASK_STAMP_ABSENT, type SessionTaskFacts, type TaskFactsSource, type TaskRunStatus } from "../../core/sessions/facts.js";
+import { taskKey } from "../../core/task-flow/keys.js";
 import { readTask, taskViewOf } from "../../core/task-flow/reads.js";
 import { stateOf, standingFactsOf, type StandingFacts, type TaskState } from "../../core/task-view/index.js";
 import { attentionOf } from "./attention.js";
@@ -42,12 +43,23 @@ async function ruleOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Tas
   return { display: ruleWins(rule, facts, attention) ? rule.status : attention!, ...(facts.stoppedByPerson === true ? { stoppedByPerson: true } : {}) };
 }
 
+/**
+ * The stamp of a task from its own record: what moves when the task flow moves the task (every stage and state change, a close, a stop, a place in the queue, the spend). It is a plain text of the fields (never a hash), so two reads
+ * of an unchanged record are equal. What only other records say (a run's events, the cost ledger) is not in it: the sweep's age limit catches those.
+ */
+export function taskSourceStamp(task: TaskRecord): string {
+  const workflow = task.workflow;
+  return [task.updatedAt, workflow?.revision, workflow?.stage, workflow?.state, task.closedAt, task.closeOperationId, task.personStop?.at, task.placeWaiting?.at, task.placeParkedAt, task.spentUpdatedAt].map((part) => String(part ?? "")).join("|");
+}
+
 export function createTaskFactsSource(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<TaskFlowDeps>): TaskFactsSource {
   return {
     async read(companyId, taskId): Promise<SessionTaskFacts | undefined> {
       if (companyId !== deps.companyId) return undefined;
       const task = await readTask(deps, taskId);
       if (task === undefined || task.companyId !== companyId) return undefined;
+      // Taken from the record read first: a change made while the rest is read moves the stamp past this one.
+      const stamp = taskSourceStamp(task);
       const view = await taskViewOf(deps as TaskFlowDeps, task);
       const workflow = task.workflow;
       const failed = view.failure;
@@ -65,7 +77,23 @@ export function createTaskFactsSource(deps: Pick<TaskFlowDeps, "store" | "compan
         pendingApprovals: 0,
         ...(task.closedAt === undefined ? {} : { endedAt: task.closedAt }),
         updatedAt: task.updatedAt,
+        stamp,
       };
+    },
+    async stamps(companyId, taskIds): Promise<(string | undefined)[]> {
+      if (companyId !== deps.companyId) return taskIds.map(() => TASK_STAMP_ABSENT);
+      // One read per hundred tasks (the store's own limit for a batch, whose keys must differ: a task two sessions name is read once).
+      const unique = [...new Set(taskIds)];
+      const byTask = new Map<string, string>();
+      for (let at = 0; at < unique.length; at += 100) {
+        const ids = unique.slice(at, at + 100);
+        const rows = await deps.store.getMany(ids.map(taskKey));
+        rows.forEach((row, index) => {
+          const task = row as unknown as TaskRecord | undefined;
+          byTask.set(ids[index]!, task === undefined || task.companyId !== companyId ? TASK_STAMP_ABSENT : taskSourceStamp(task));
+        });
+      }
+      return taskIds.map((taskId) => byTask.get(taskId) ?? TASK_STAMP_ABSENT);
     },
   };
 }

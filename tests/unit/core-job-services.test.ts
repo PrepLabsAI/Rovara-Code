@@ -1,7 +1,7 @@
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import type { DocumentStore } from "@agentx/contracts";
 import { expect, it, vi } from "vitest";
-import { sweepOpenSessions } from "../../packages/broker/src/core/sessions/sweep.js";
+import { SESSION_FULL_REFRESH_MS, sweepOpenSessions } from "../../packages/broker/src/core/sessions/sweep.js";
 import { deliverAttention } from "../../packages/broker/src/core/notify/attention.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
@@ -114,6 +114,9 @@ it("runs the deployed session defaults over a real flow task and cost ledger", a
   expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 1, failed: 0 });
   expect(started.task.taskId).toBeTruthy();
   await h.store.put({ item: { pk: `ORG#${COMPANY}#COST#${started.task.taskId}`, sk: "TOTAL", currency: "EUR", micros: 100 } });
+  // The cost is not in the stamp of the task's record: a session whose task did not change reads it again once its last full refresh is older than the age limit (never later), and before that it is skipped.
+  expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 0, failed: 0, skipped: 1 });
+  h.clock.now += SESSION_FULL_REFRESH_MS + 1000;
   expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 1, failed: 1, updated: 0 });
 });
 
@@ -133,10 +136,11 @@ it("the session sweep tells its pass in counts only, so a sweep that reached few
   const services = createBrokerCoreServices({ companyId: COMPANY, flow: h.flow, registry, ciMode: async () => "their_ci_fix" as const, people: soleOwnerPeople, now: () => new Date(h.clock.now), log: (entry) => lines.push(entry) });
   await services["session-sweep"].pass({ budgetMs: 1000 });
   const pass = lines.find((entry) => entry["event"] === "agent_session.sweep_pass");
-  expect(pass).toEqual({ event: "agent_session.sweep_pass", companyId: COMPANY, open: 1, refreshed: 1, updated: 1, failed: 0, deferred: 0, neverSwept: 1, resumedFrom: "never", complete: true });
+  expect(pass).toEqual({ event: "agent_session.sweep_pass", companyId: COMPANY, open: 1, refreshed: 1, updated: 1, failed: 0, deferred: 0, skipped: 0, due: 0, neverSwept: 1, resumedFrom: "never", complete: true });
   await services["session-sweep"].pass({ budgetMs: 1000 });
   const second = lines.filter((entry) => entry["event"] === "agent_session.sweep_pass")[1];
-  expect(second).toMatchObject({ open: 1, refreshed: 1, neverSwept: 0, deferred: 0 });
+  // The session's task did not change and its full refresh is recent: the stamp lets the second pass skip it.
+  expect(second).toMatchObject({ open: 1, refreshed: 0, skipped: 1, due: 0, neverSwept: 0, deferred: 0 });
   expect(String(second!["resumedFrom"])).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
 });
 

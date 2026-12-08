@@ -33,7 +33,7 @@ describe("a session too large for one pass", () => {
           refreshed.push(taskId);
           return { companyId: ORG, taskId, project: "web", ownerDeveloperId: OWNER_ID, runStatus: "RUNNING", workflow: { stage: "PLAN_REVIEW", state: "WAITING" }, step: "Waiting", updatedAt: T0 };
         } },
-        cost: { costUsd: async () => 0 }, now: () => new Date((tick += 1000)), log: () => undefined,
+        cost: { costUsd: async () => 0 }, now: () => new Date((tick += 1)), log: () => undefined,
       };
       return { ...await sweepOpenSessions(deps, { companyId: ORG, hasRoom, maxItems: 100, budgetMs: Math.max(0, deadlineMs - Date.now()) }) };
     });
