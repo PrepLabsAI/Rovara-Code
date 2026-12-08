@@ -189,7 +189,6 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
   const settings = options.settings ?? fixedCodeSettings(DEFAULT_CODE_SETTINGS);
   const pass = (work: Parameters<typeof boundedCorePass>[2]) => boundedCorePass(flow.deps.store, now, work);
   const depsFor = (store: TaskFlow["deps"]["store"]): TaskFlow["deps"] => ({ ...flow.deps, store, projects: createStoreProjectSource(store, companyId) });
-  const notifyScan = { cursor: undefined as string | undefined };
   const mergeScan = { cursor: undefined as string | undefined, complete: false };
   // L4-HW7: the merge's milestones (`merged`, `stuck`, the order warning) are the COMPANY's own milestone service, the one that has the handlers registered on it (the chat thread, the ticket write-back, the lessons
   // and team-record capture, as on the laptop's one `milestones`), so each is told once and a handler that failed is told again by the lessons pass's `deliverDue`. Read at pass time: the company's lessons attach it to the
@@ -225,7 +224,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       // A model the company's agents are set to is being retired: told once per moment (never a reason for the delivery to fail).
       const retirement = options.modelRetirement;
       if (retirement !== undefined) await sweepModelRetirement({ store, pinned: (company) => readCompanyEngineModel(store, company), list: (company) => offeredEngineModelList(retirement.offered, company), adminsOf: (company) => retirement.admins(company), queueAdmin: (notice) => notices.queueAdmin(notice), now, log: (entry) => options.log?.({ ...entry, companyId }) }, companyId);
-      const report = await notices.deliver({ deadlineMs, companyId, scan: notifyScan, maxItems: 100 });
+      const report = await notices.deliver({ deadlineMs, companyId, resume: true, maxItems: 100 });
       return report === undefined ? { skipped: "no_notification_transport" } : { ...report };
     }),
     "merge-tracking": pass(async (store, deadlineMs) => {

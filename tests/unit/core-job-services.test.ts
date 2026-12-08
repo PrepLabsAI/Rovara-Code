@@ -60,6 +60,26 @@ it("composes exactly the three L3 company passes and rejects a flow from another
   expect(() => createBrokerCoreServices({ ...options, companyId: B })).toThrow("the core job company does not match its flow");
 });
 
+it("the deployed notify-deliver pass goes on where the last one stopped, on a fresh instance each time", async () => {
+  const { host, ORG } = await import("../support/service-host.js");
+  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
+  const { notifySentKey } = await import("../../packages/broker/src/core/notify/attention.js");
+  const w = await host();
+  w.clock.ms = Date.now(); // The fixture store expires notification rows against the real clock.
+  // 105 people inside their batching window (more than the pass's 100 rows), then one who is due for a session that is gone: the row behind the first hundred.
+  for (let n = 0; n < 105; n++) {
+    const developerId = `p${String(n).padStart(3, "0")}`;
+    await w.h.store.put({ item: { pk: "NOTIFY_PENDING", sk: `${ORG}#${developerId}#session#ready`, orgId: ORG, developerId, sessionId: "session", kind: "ready", at: "2026-11-09T10:00:00.000Z" } });
+    await w.h.store.put({ item: { ...notifySentKey(ORG, developerId), entityType: "NOTIFY_SENT", orgId: ORG, developerId, lastAt: w.clock.ms, failures: {}, retryAt: {} } });
+  }
+  await w.h.store.put({ item: { pk: "NOTIFY_PENDING", sk: `${ORG}#zz-due#session#ready`, orgId: ORG, developerId: "zz-due", sessionId: "session", kind: "ready", at: "2026-11-09T10:00:00.000Z" } });
+  const options = { companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, notification: { companyOf: async () => ORG }, now: () => new Date(w.clock.ms) };
+  const first = await createBrokerCoreServices(options)["notify-deliver"].pass({ budgetMs: 1000 });
+  expect(first).toMatchObject({ dropped: 0, complete: false });
+  // A new instance (new services, no memory of the first pass) reads the rest.
+  expect(await createBrokerCoreServices(options)["notify-deliver"].pass({ budgetMs: 1000 })).toMatchObject({ dropped: 1 });
+});
+
 it("refuses an unscoped notification transport with fixed words", async () => {
   const { host, ORG } = await import("../support/service-host.js");
   const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
