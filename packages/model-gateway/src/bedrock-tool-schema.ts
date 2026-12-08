@@ -15,8 +15,8 @@
 //      (the model leaves it out where it would have sent null); an `anyOf|oneOf` whose every entry is only a const or an enum becomes one `enum`.
 //   2. If the strict tools STILL exceed a limit above, `strict` is taken off the biggest strict tool (the later one on a tie), one at a time, until they fit. That
 //      tool is then an ordinary tool: Pi still checks its arguments, and an answer tool already has its refusal and text fallbacks (structured-answer.ts).
-// Pure and deterministic: the same tools give the same bytes (a prompt cache is not disturbed), and nothing is mutated. Used by invokeCall only, so the Anthropic-key
-// route is not touched (see the PR: the same limits hold there; not changed in this fix).
+// Pure and deterministic: the same tools give the same bytes (a prompt cache is not disturbed), and nothing is mutated. Used by invokeCall (Rovara's AI and a company's own
+// Bedrock) and by anthropicKeyCall (a company's own Anthropic key: the same limits hold on the Messages API; Anthropic docs, "Structured outputs", "Schema complexity limits").
 
 type Json = Record<string, unknown>;
 

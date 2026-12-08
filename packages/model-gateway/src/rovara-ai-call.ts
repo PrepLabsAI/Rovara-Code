@@ -41,13 +41,27 @@ export const BEDROCK_ANTHROPIC_VERSION = "bedrock-2023-05-31";
 /**
  * The checked Anthropic body as Bedrock's InvokeModel takes it for a Claude id: no model or stream field (the path says both),
  * Bedrock's version, the allowed beta flags as a body field, and no metadata (Bedrock's Anthropic body has none). The tools are made safe for Bedrock's limit on
- * union-typed parameters (bedrock-tool-schema.ts): this is the one place both Rovara's own Bedrock and a company's own pass, and no Anthropic-key call does.
+ * union-typed parameters (bedrock-tool-schema.ts): this is the one place both Rovara's own Bedrock and a company's own pass (the company's own Anthropic key has anthropicKeyCall).
  */
 export function invokeCall(checked: RouteCall, id: string): RouteCall {
   const rest = Object.fromEntries(Object.entries(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>).filter(([name]) => !["model", "stream", "metadata"].includes(name)));
   const beta = checked.headers["anthropic-beta"];
   const body = { anthropic_version: BEDROCK_ANTHROPIC_VERSION, ...rest, ...(rest.tools === undefined ? {} : { tools: bedrockSafeTools(rest.tools).tools }), ...(beta === undefined ? {} : { anthropic_beta: beta.split(",").map((flag) => flag.trim()) }) };
   return { ...checked, model: id, bytes: Buffer.from(JSON.stringify(body)), headers: { "content-type": "application/json" }, path: bedrockInvokePath(id, checked.streaming) };
+}
+
+/**
+ * The checked call as the company's OWN Anthropic key sends it (api.anthropic.com Messages): the same tool rewrite as invokeCall, and nothing else. The API holds the strict tools of one request to the same
+ * limits as Bedrock does (20 strict tools, 24 optional parameters, 16 union-typed parameters; Anthropic docs, "Structured outputs", "Schema complexity limits": they "apply to all requests with `strict: true`"),
+ * and a refused request here comes back to Pi as this route's 502 `provider_error`, which Pi's own retry without strict (it reads a 400 `invalid_request_error`) never sees. So the limits are kept before the call,
+ * not after it fails. A request with no tools, or whose tools the rewrite leaves as they were, goes through byte for byte (a prompt cache is not disturbed).
+ */
+export function anthropicKeyCall(checked: RouteCall): RouteCall {
+  let body: Record<string, unknown>;
+  try { body = JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>; } catch { return checked; }
+  if (!Array.isArray(body.tools)) return checked;
+  const tools = bedrockSafeTools(body.tools).tools;
+  return JSON.stringify(tools) === JSON.stringify(body.tools) ? checked : { ...checked, bytes: Buffer.from(JSON.stringify({ ...body, tools })) };
 }
 
 /**

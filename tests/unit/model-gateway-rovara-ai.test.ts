@@ -716,12 +716,15 @@ describe("Bedrock's limit on union-typed tool parameters (Rovara's own Bedrock)"
     expect(body.max_tokens).toBe(requestBody.max_tokens);
   });
 
-  it("the company's own Anthropic key is sent the tools as they came (Anthropic has no such limit)", async () => {
+  it("the company's own Anthropic key is sent the same tools within the same strict limits (the Messages API holds them to 20 / 24 / 16 too)", async () => {
     const g = gateway();
     g.choices.saved.set(cidA, "anthropic_key");
     expect((await call(g.deps, { ...requestBody, tools: betaTools() })).status).toBe(200);
     expect(g.bedrockSent).toEqual([]);
-    expect((JSON.parse(Buffer.from(g.keySent[0]!.body).toString("utf8")) as { tools: unknown }).tools).toEqual(betaTools());
+    const body = JSON.parse(Buffer.from(g.keySent[0]!.body).toString("utf8")) as { tools: unknown; messages: unknown; max_tokens: unknown };
+    expect(body.tools).toEqual([strictSafeTool("submit_plan", 22), strictSafeTool("submit_review", 22, false), safeTool(0), safeTool(1)]);
+    expect(body.messages).toEqual(requestBody.messages);
+    expect(body.max_tokens).toBe(requestBody.max_tokens);
   });
 
   it("logs a Bedrock 400 as a fixed class: the tool-union limit by its own word, any other validation error as upstream_validation, never the text", async () => {
