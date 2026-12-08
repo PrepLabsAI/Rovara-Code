@@ -1,7 +1,7 @@
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import type { DocumentStore } from "@agentx/contracts";
 import { expect, it, vi } from "vitest";
-import { sweepOpenSessions } from "../../packages/broker/src/core/sessions/sweep.js";
+import { SESSION_FULL_REFRESH_MS, sweepOpenSessions } from "../../packages/broker/src/core/sessions/sweep.js";
 import { deliverAttention } from "../../packages/broker/src/core/notify/attention.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
@@ -114,6 +114,9 @@ it("runs the deployed session defaults over a real flow task and cost ledger", a
   expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 1, failed: 0 });
   expect(started.task.taskId).toBeTruthy();
   await h.store.put({ item: { pk: `ORG#${COMPANY}#COST#${started.task.taskId}`, sk: "TOTAL", currency: "EUR", micros: 100 } });
+  // The cost is not in the stamp of the task's record: a session whose task did not change reads it again once its last full refresh is older than the age limit (never later), and before that it is skipped.
+  expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 0, failed: 0, skipped: 1 });
+  h.clock.now += SESSION_FULL_REFRESH_MS + 1000;
   expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 1, failed: 1, updated: 0 });
 });
 

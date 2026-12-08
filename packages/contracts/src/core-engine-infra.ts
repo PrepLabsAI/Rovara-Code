@@ -22,7 +22,8 @@ export const CORE_JOB_SCHEDULES: readonly CoreJobSchedule[] = [
   // The task queue's pump and reconcile (core-host/jobs.ts `machine-queue`).
   { job: "machine-queue", rate: "rate(1 minute)" },
   { job: "merge-tracking", rate: "rate(1 minute)" },
-  { job: "session-sweep", rate: "rate(5 minutes)" },
+  // Every minute (core-host/jobs.ts): a pass over sessions whose task did not change is a list read and a batch read of the task records, so a changed session waits one pass.
+  { job: "session-sweep", rate: "rate(1 minute)" },
   { job: "notify-deliver", rate: "rate(5 minutes)" },
   { job: "admission-hold-sweep", rate: "rate(15 minutes)" },
   { job: "automation-stop", rate: "rate(1 minute)" },
