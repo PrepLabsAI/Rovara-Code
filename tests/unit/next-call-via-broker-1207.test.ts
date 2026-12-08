@@ -21,7 +21,7 @@ import { FakeDynamoDb } from "../support/ports/dynamodb-fake.js";
 import { FakeSqs } from "../support/ports/sqs-fake.js";
 import { FakeS3 } from "../support/ports/aws-fakes.js";
 
-const A = COMPANY_A as OrgId;
+const A = COMPANY_A;
 const B = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
 const FUNCTION = "agentx-test-broker-model-access";
 const ONE_CALL = 210_000;
@@ -92,7 +92,7 @@ describe("the dispatcher's reader", () => {
   function ask(env: NodeJS.ProcessEnv, send: (command: InvokeCommand) => Promise<unknown>) {
     const lines: Array<Record<string, unknown>> = [];
     const sent: InvokeCommand[] = [];
-    const reader = nextCallReaderFromBroker(env, {}, (entry) => { lines.push(entry); }, { send: async (command: InvokeCommand) => { sent.push(command); return send(command); } } as never);
+    const reader = nextCallReaderFromBroker(env, {}, (entry) => { lines.push(entry); }, { send: async (command: InvokeCommand) => { sent.push(command); return send(command); } });
     return { lines, sent, reader };
   }
 
@@ -193,7 +193,7 @@ describe("the dispatcher as deployed: no task key, the broker answers", () => {
       flow: { standingInstructions: null, modelAccess: { route: async () => ({ alias: "claude-sonnet-5-5", api: "anthropic-messages" as const, catalog: "claude-sonnet-5-5" }) }, learned: null },
       // The very assembly dispatcher.ts uses (dispatcherSecurityModules), with only the Lambda client and the log swapped.
       extraModules: dispatcherSecurityModules({ env, runStopWired: runStopWiredFrom({ ...env, ...{} }), projectTaskCap: undefined, clientConfiguration: {}, log: (entry) => { lines.push(entry); }, brokerClient }),
-    } as Parameters<typeof createDispatcherCoreHost>[0]);
+    });
     const registry = await built.app.registry();
     const store = registry.require("storage") as unknown as MemoryDocumentStore;
     held.store = store;
@@ -307,7 +307,7 @@ describe("the helper function (BrokerModelAccess) answers the next-call event", 
     const lines: Array<Record<string, unknown>> = [];
     const reader = nextCallReaderFromBroker({ [NEXT_CALL_BOUND_FUNCTION_VARIABLE]: FUNCTION }, {}, (entry) => { lines.push(entry); }, {
       send: async (command: InvokeCommand) => ({ StatusCode: 200, Payload: Buffer.from(JSON.stringify(await h.handle(payloadOf(command)))) }),
-    } as never);
+    });
     expect(await reader(A, "web", undefined, taskId)).toBe(ONE_CALL);
     expect(await reader(A, "web", undefined, "../bad")).toBeUndefined();
     expect(lines).toEqual([{ event: "dispatch.next_call_bound_unknown", companyId: A, stage: "answer", reason: "bad_answer" }]);
@@ -332,8 +332,8 @@ describe("the helper builds the broker's reader from its own four environment va
     const kms = { send: async (command: { constructor: { name: string } }) => { signed.push(command.constructor.name); return { Signature: Buffer.alloc(256, 1), PublicKey: publicKey, KeyUsage: "SIGN_VERIFY" }; } };
     const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(fetchAnswer);
     try {
-      const answer = await answerNextCallBound({ source: NEXT_CALL_BOUND_SOURCE, companyId: A, taskId }, nextCallBoundDepsFromEnvironment({ env, store: () => store, kms: () => kms as never, now: Date.now }));
-      return { answer, signed, urls: fetcher.mock.calls.map((call) => String(call[0])) };
+      const answer = await answerNextCallBound({ source: NEXT_CALL_BOUND_SOURCE, companyId: A, taskId }, nextCallBoundDepsFromEnvironment({ env, store: () => store, kms: () => kms, now: Date.now }));
+      return { answer, signed, urls: fetcher.mock.calls.map((call) => typeof call[0] === "string" ? call[0] : "") };
     } finally { fetcher.mockRestore(); }
   }
 
@@ -345,7 +345,8 @@ describe("the helper builds the broker's reader from its own four environment va
   });
 
   it("without the task key nothing is sent and the answer is unknown (the bound is never guessed)", async () => {
-    const { TASK_TOKEN_KEY_ARN: _removed, ...without } = helperEnvironment;
+    const without = { ...helperEnvironment };
+    delete without.TASK_TOKEN_KEY_ARN;
     const w = await answerWith(without, async () => new Response(JSON.stringify(quoteBody())));
     expect(w.answer).toEqual({ state: "unknown", reason: "bound_unavailable" });
     expect(w.urls).toEqual([]);
