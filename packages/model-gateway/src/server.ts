@@ -18,7 +18,7 @@ import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
 import { chatDeniedWhy, notifyModelDenied, type ModelDenied } from "./model-denied.js";
 import { ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
 import { retiredModelWords, type RetiredModelRow } from "@preplabsai/rovara-gateway-client/retired-models";
-import { bedrockValidationReason, byoCall, byoServable, claudePricedAs, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
+import { anthropicKeyCall, bedrockValidationReason, byoCall, byoServable, claudePricedAs, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
 export { BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_FEATURE, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE } from "./rovara-ai-call.js";
 import { validCaps, withTaskLimit, type Caps, type CapsSource } from "./caps.js";
 import type { EndedTasks } from "./ended.js";
@@ -398,7 +398,8 @@ export function agentRoute(deps: GatewayDependencies): GatewayRoute {
 function installKeyAgentRoute(deps: GatewayDependencies): GatewayRoute {
   return {
     provider: "anthropic", product: false, meter: deps.meter, prefix: PREFIX,
-    guard: (bytes, headers, claims) => guardRequest(bytes, headers, claims.mdl, deps.modelLimits),
+    // The install's own key (and, through companyKeyAgentRoute, a company's own Anthropic key) is sent the Messages request with its strict tools inside the API's limits (anthropicKeyCall).
+    guard: (bytes, headers, claims) => { const checked = guardRequest(bytes, headers, claims.mdl, deps.modelLimits); return checked.ok ? anthropicKeyCall(checked) : checked; },
     // The signed payer owns the budget; `claims.per` remains the requester for audit/key lookup.
     scope: (claims) => ({ iss: claims.iss, cid: claims.cid, pid: claims.pid, tid: claims.tid, ...(claims.pay.kind === "member" ? { per: claims.pay.developerId } : {}) }),
     caps: (scope, _claims, signal) => deps.caps.capsFor(scope, signal),
@@ -622,7 +623,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       return undefined;
     },
     guard(bytes, headers, claims) {
-      const checked = base.guard(bytes, headers, claims);
+      // The request as the guard checked it, before any source's own shape: each source below sends it its own way (a company's own Anthropic key: anthropicKeyCall, last).
+      const checked = guardRequest(bytes, headers, claims.mdl, deps.modelLimits);
       if (endpoint !== undefined && checked.ok) {
         // Only a model the company registered, sent under the name the endpoint serves it by, priced and limited as its catalog model.
         const model = endpoint.connection.models.find((m) => m.name === checked.model);
@@ -666,8 +668,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         byoModel = id;
         return byoCall(checked, id, byo.connection.allowGlobal);
       }
-      if (rovara === undefined || !checked.ok) return checked;
-      return rovaraGuard(checked, rovara.ai, rovara.disabled);
+      if (!checked.ok) return checked;
+      return rovara === undefined ? anthropicKeyCall(checked) : rovaraGuard(checked, rovara.ai, rovara.disabled);
     },
     // DEC 238: the company's own Bedrock is priced at the dearer of its Bedrock row and the Anthropic row of the model it stands for
     // (like Vertex's), so the cap never counts less than either list price.
