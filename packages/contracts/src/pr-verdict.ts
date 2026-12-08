@@ -317,13 +317,14 @@ export const CHECK_CANNOT_PROVE_WORDS = "this kind of check can't prove it";
  */
 export const NOT_PROVEN_WHY_WORDS = {
   always_passes: "this check always passes",
+  passes_without_change: "this check also passes without the change",
   runs_code_text: "this check runs code, so it can't show the text is there",
   other_file: "this check doesn't read the changed file",
   no_failing_run: "it passed, but nothing shows it would fail without the change",
 } as const;
 export type NotProvenWhy = keyof typeof NOT_PROVEN_WHY_WORDS;
 /** The order a row with several unproven checks names one reason in: the first that applies to any of them. */
-export const NOT_PROVEN_WHY_ORDER: readonly NotProvenWhy[] = ["always_passes", "runs_code_text", "other_file", "no_failing_run"];
+export const NOT_PROVEN_WHY_ORDER: readonly NotProvenWhy[] = ["always_passes", "passes_without_change", "runs_code_text", "other_file", "no_failing_run"];
 export function checkedNotProvenRowWords(reason?: keyof typeof NOT_PROVEN_WORDS, why?: NotProvenWhy): string {
   return `${CHECKED_NOT_PROVEN_WORDS}: ${reason !== undefined ? NOT_PROVEN_WORDS[reason] : NOT_PROVEN_WHY_WORDS[why ?? "no_failing_run"]}`;
 }

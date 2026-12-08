@@ -25,6 +25,8 @@ export interface ProofContext {
   plan?: PlanDocument | undefined;
   /** The rows of the task's browser and API round for this code, when it had one. */
   scenarioRows?: readonly ProofScenarioRow[] | undefined;
+  /** What the plan's dry run found for each proposed check on the unchanged code (see `ProofTableInput.checkBaseRuns`); absent when none was recorded. */
+  checkBaseRuns?: ProofTableInput["checkBaseRuns"];
   /** The test proof read for this code; the table ignores it unless it is bound to the workflow's candidate digest. */
   testProof?: TestProof | undefined;
   /** Dependencies actually used by the workflow's recorded check results. Optional reader input; old writers need not supply it. */
@@ -158,7 +160,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
-    checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
+    checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
     ...(designLinks === undefined ? {} : { designLinks }),
   });
   return (level) => {
@@ -229,7 +231,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
-    checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
+    checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
     ...(designLinks === undefined ? {} : { designLinks }),
   });
   const claimTexts = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text]));

@@ -27,8 +27,10 @@ const reads = (id: string, label: string, text: string, path = "README.md") => (
 /** The check the beta task wrote: python reading the end of the file. Not a command the broker can show only reads. */
 const pythonTail = { id: "py", label: "README ends with the new line", command: { cwd, executable: "python3", args: ["-c", `with open('README.md','rb') as f: f.seek(-100, 2); exit(0 if b'${LINE}' in f.read() else 1)`], timeoutSeconds: 30 } };
 
+/** A plan's checks as the planner writes them for proof by reading: each is predicted to FAIL on the unchanged code (`expectOnBase: "fail"`), so reading it is a proof of the change (a reader that passes there too proves nothing: proof-holes-1208.test.ts). */
+const expectingFail = <T extends NonNullable<PlanDocument["checks"]>>(checks: T): T => ({ ...checks, expectOnBase: checks.expectOnBase ?? Object.fromEntries(checks.proposed.map((check) => [check.id, "fail" as const])) });
 function planOf(overrides: Partial<PlanDocument>): PlanDocument {
-  return { schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], claims: [], notChanging: [], risks: [], decisions: [], ...overrides };
+  return { schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], claims: [], notChanging: [], risks: [], decisions: [], ...overrides, ...(overrides.checks === undefined ? {} : { checks: expectingFail(overrides.checks) }) };
 }
 const README_PLAN = planOf({ claims: [{ id: "1", text: `README.md ends with the line '${LINE}'` }], checks: { proposed: [reads("q1", "README contains the new line", LINE)], proves: { q1: ["1"] } } });
 const PYTHON_PLAN = planOf({ claims: [{ id: "1", text: `README.md ends with the line '${LINE}'` }], checks: { proposed: [pythonTail], proves: { py: ["1"] } } });
@@ -230,7 +232,8 @@ describe("the pull request's requirement row never says 'passed' for a requireme
 // "this kind of check can't prove it". Beta Full task: an inline python3 -c compare of the last line gave "0 of 1 requirements proven".
 describe("a text requirement planned with the built-in file check is proven, and a row that is not proven says why", () => {
   const endsWith = (id: string, label: string, text = LINE, path = "README.md") => ({ id, label, command: { ...builtinFileCheckCommand({ kind: "file-ends-with", cwd, path, text }), timeoutSeconds: 30 } });
-  const ENDS_PLAN = planOf({ claims: [{ id: "1", text: `README.md ends with the line '${LINE}'` }], checks: { proposed: [endsWith("e1", "README ends with the new line")], proves: { e1: ["1"] } } });
+  // The beta case: the planner's `file-ends-with` check, predicted to fail on the unchanged README (`expectOnBase: "fail"`), appended line proven by reading.
+  const ENDS_PLAN = planOf({ claims: [{ id: "1", text: `README.md ends with the line '${LINE}'` }], checks: { proposed: [endsWith("e1", "README ends with the new line")], proves: { e1: ["1"] }, expectOnBase: { e1: "fail" } } });
   const docsFlow = recordTier(recordTier(undefined, estimateTier({ plannedPaths: ["repo/sample-agent-py/README.md"] }, { at: now })).flow, diffTierWithHead(hostFile("README.md", [LINE]))).flow;
   const strictFlow = flowOf({ level: "small", kinds: ["docs"], source: "diff", reasons: [], at: now });
   const planWith = (check: { id: string; label: string; command: unknown }): PlanDocument => planOf({ claims: [{ id: "1", text: `README.md ends with the line '${LINE}'` }], checks: { proposed: [check as never], proves: { [check.id]: ["1"] } } });
@@ -334,7 +337,7 @@ describe("a Full task whose requirements have criteria under them (PR 15's shape
   });
 
   it("with the criteria's checks all readers, 4 of 4 requirements are proven and the heading says the checks passed", () => {
-    const plan = { ...PLAN, checks: { proposed: [...checks], proves: { c1: ["1"], c2: ["2"], c3: ["3"], c4: ["4"] } } };
+    const plan = { ...PLAN, checks: expectingFail({ proposed: [...checks], proves: { c1: ["1"], c2: ["2"], c3: ["3"], c4: ["4"] } }) };
     const body = bodyOf(workflowWith(checks, flow), plan, files);
     expect(proofLine(body)).toBe("**Proven** 4 of 4 requirements proven.");
     // 2.9: every requirement is proven by reading the changed files, and the heading says that.
@@ -345,7 +348,7 @@ describe("a Full task whose requirements have criteria under them (PR 15's shape
   it("a document that puts the commands in a code fence is still a document: reading proves what it says (owner decision), because Rovara never runs the document", () => {
     const fenced = recordTier(undefined, diffTierWithHead(hostFile("CONTRIBUTING.md", FENCED, { status: "added", patch: `@@ -0,0 +1,${FENCED.length} @@\n${FENCED.map((line) => `+${line}`).join("\n")}` }), hostFile("README.md", ["", LINK]))).flow;
     expect(fenced.tier!.reasons.map((reason) => reason.code)).toEqual(["docs_not_plain"]);
-    const plan = { ...PLAN, checks: { proposed: [...checks], proves: { c1: ["1"], c2: ["2"], c3: ["3"], c4: ["4"] } } };
+    const plan = { ...PLAN, checks: expectingFail({ proposed: [...checks], proves: { c1: ["1"], c2: ["2"], c3: ["3"], c4: ["4"] } }) };
     expect(proofLine(bodyOf(workflowWith(checks, fenced), plan, files))).toBe("**Proven** 4 of 4 requirements proven.");
     // The host's list must say every file is a document, and it must be known: without it the tier alone never proves.
     expect(proofLine(bodyOf(workflowWith(checks, fenced), plan, undefined))).toContain("0 of 4 requirements proven.");

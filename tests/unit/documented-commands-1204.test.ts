@@ -57,7 +57,7 @@ const PLAN: PlanDocument = {
     { id: "2", text: "CONTRIBUTING.md explains test running commands" },
     { id: "3", text: "README.md has a link to CONTRIBUTING.md at the end" },
   ],
-  checks: { proposed: [reads("c1", "CONTRIBUTING.md has uv sync", "uv sync", "CONTRIBUTING.md"), reads("c2", "CONTRIBUTING.md has uv run pytest", "uv run pytest", "CONTRIBUTING.md"), reads("c3", "README.md has the link", LINK, "README.md")], proves: { c1: ["1"], c2: ["2"], c3: ["3"] } },
+  checks: { proposed: [reads("c1", "CONTRIBUTING.md has uv sync", "uv sync", "CONTRIBUTING.md"), reads("c2", "CONTRIBUTING.md has uv run pytest", "uv run pytest", "CONTRIBUTING.md"), reads("c3", "README.md has the link", LINK, "README.md")], proves: { c1: ["1"], c2: ["2"], c3: ["3"] }, expectOnBase: { c1: "fail", c2: "fail", c3: "fail" } },
 };
 
 function workflowWith(options: { flow: unknown; required?: Array<{ id: string; label: string; command: ReturnType<typeof command> }>; optional?: Array<{ id: string; label: string; command: ReturnType<typeof command> }>; selected?: string[]; failed?: string[] }): WorkflowSnapshot {

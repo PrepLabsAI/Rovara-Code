@@ -382,7 +382,7 @@ function planOf(over: Partial<PlanDocument>): PlanDocument {
 }
 const B_PLAN = planOf({
   claims: [{ id: "1", text: "Comment 'No-setup check' added at top of calc.py" }, { id: "2", text: "Full test suite runs with pytest" }],
-  checks: { proposed: [CALC, suite], proves: { calc: ["1"], suite: ["2"] } },
+  checks: { proposed: [CALC, suite], proves: { calc: ["1"], suite: ["2"] }, expectOnBase: { calc: "fail" } },
 });
 function workflowWith(proposed: Array<{ id: string; label: string; command: unknown }>, results: object[]): WorkflowSnapshot {
   const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: NOW });

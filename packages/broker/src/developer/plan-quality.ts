@@ -1,5 +1,5 @@
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -202,6 +202,8 @@ export function checkAlwaysPasses(command: Pick<WorkflowCheck["command"], "execu
 /** True when a command only reads files (a built-in file check, `grep`, `git grep`, `sed -n`...): it cannot show that code ran. Anything not recognised counts as running code. */
 export function isStaticReaderCommand(command: Pick<WorkflowCheck["command"], "executable" | "args">): boolean {
   if (builtinFileCheckOf(command) !== undefined) return true;
+  // The built-in script with a text or a file the built-in check refuses (an empty text, an absolute path, `..`, a secret file) is a model-written command, never a reader: what it reads is not what a file check may read.
+  if (builtinFileCheckShapeOf(command) !== undefined) return false;
   const commands = simpleCommands(command);
   return commands.length > 0 && commands.every(isStaticSimple);
 }

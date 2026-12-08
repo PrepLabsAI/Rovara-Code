@@ -34,7 +34,7 @@ import { iso, log } from "../task-flow/support.js";
 import { setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
 import { setupContextOf } from "../prepare/outcome.js";
 import { startPullRequestUpdate } from "./maintain.js";
-import { approvedCodingPlan, proofContextOf } from "./plan-input.js";
+import { approvedCodingPlan, proofContextWithBaseRuns } from "./plan-input.js";
 import { pullRequestRecordKey, taskOfOperation, type PullRequestRecord } from "./records.js";
 import { byOf, jsonOf, locate, settled, type RowRef } from "./start.js";
 import type { Ended } from "./results.js";
@@ -86,7 +86,7 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
   // AFTER the push (`verifyPublishedChanges`), never from what the worker reports, so until then the level is high and says why.
   const judged = rovaraV2 ? riskFromFiles(workflow, undefined) : workflow;
   const title = pullRequestTitle(task.title, rovaraV2);
-  const proof = proofContextOf(await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan);
+  const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan);
   const secondLines = deps.secondReview?.prLines(task, candidate.digest, workflow.acceptedFindings) ?? []; const secondStatus = deps.secondReview?.prStatus?.(task, candidate.digest, workflow.acceptedFindings);
   const lessonsUsed = await lessonsUsedOf(deps, task, repository.repositoryId);
   const modelLines = modelPickLinesOf(await picksOfTask(deps, task));

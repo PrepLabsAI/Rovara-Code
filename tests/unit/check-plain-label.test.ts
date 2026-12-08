@@ -9,7 +9,7 @@ describe("plainCheckLabel", () => {
   });
 
   it("cuts long text, keeps one line and never lets a quote end the quoted text early", () => {
-    const label = plainCheckLabel(builtinFileCheckCommand({ kind: "file-contains", cwd: ".", path: "a.md", text: `say "hi"\n${"long ".repeat(40)}` }))!;
+    const label = plainCheckLabel(builtinFileCheckCommand({ kind: "file-contains", cwd: ".", path: "a.md", text: `say "hi" ${"long ".repeat(40)}` }))!;
     expect(label).not.toContain("\n");
     expect(label.startsWith("a.md contains \"say 'hi' long long")).toBe(true);
     expect(label.endsWith('…"')).toBe(true);

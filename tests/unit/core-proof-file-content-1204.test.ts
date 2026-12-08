@@ -22,8 +22,10 @@ const absent = (id: string, label: string, text: string, path: string) => ({ id,
 const onlyReadme = { id: "only", label: "Only README.md changed", command: { cwd, executable: "git", args: ["diff", "--quiet", "$ROVARA_BASE_SHA", "HEAD", "--", ".", ":(exclude)README.md"], timeoutSeconds: 30 } };
 const runner = { id: "run", label: "Documented test command works", command: { cwd, executable: "uv", args: ["run", "pytest", "-q"], timeoutSeconds: 60 } };
 
+/** A plan's checks as the planner writes them for proof by reading: each is predicted to FAIL on the unchanged code (`expectOnBase: "fail"`), so reading it is a proof of the change (a reader that passes there too proves nothing). */
+const expectingFail = <T extends NonNullable<PlanDocument["checks"]>>(checks: T): T => ({ ...checks, expectOnBase: Object.fromEntries(checks.proposed.map((check) => [check.id, "fail" as const])) });
 function planOf(overrides: Partial<PlanDocument>): PlanDocument {
-  return { schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], claims: [], notChanging: [], risks: [], decisions: [], ...overrides };
+  return { schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], claims: [], notChanging: [], risks: [], decisions: [], ...overrides, ...(overrides.checks === undefined ? {} : { checks: expectingFail(overrides.checks) }) };
 }
 /** The tier the code host's diff gives a README-only change (verifyPublishedChanges records it beside the list). */
 const DOCS_DIFF_FLOW = { rulesVersion: 1, tier: { level: "small", kinds: ["docs"], source: "diff", reasons: [], at: now } };
@@ -106,7 +108,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     const table = buildProofTable({ plan, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "f1", status: "PASS" }, { checkId: "f2", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
     expect(table.rows.map((row) => [row.claimId, row.result, row.basis])).toEqual([["1", "proven", "file_content"], ["1.1", "proven", "file_content"], ["1.2", "proven", "file_content"]]);
     // One child with no check: the parent is partly tested, never proven.
-    const partly = buildProofTable({ plan: { ...plan, checks: { proposed: FULL_CHECKS.slice(0, 1), proves: { f1: ["1.1"] } } }, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "f1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    const partly = buildProofTable({ plan: { ...plan, checks: expectingFail({ proposed: FULL_CHECKS.slice(0, 1), proves: { f1: ["1.1"] } }) }, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "f1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
     expect(partly.rows.map((row) => [row.claimId, row.result])).toEqual([["1", "partly_tested"], ["1.1", "proven"], ["1.2", "not_tested"]]);
   });
 
