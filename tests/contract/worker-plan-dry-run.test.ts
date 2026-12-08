@@ -13,7 +13,7 @@ import {
 } from "@agentx/contracts";
 import type { DockerCli } from "@agentx/verifier";
 import { awkFileOperands, awkWroteDiagnostic } from "../../packages/worker/src/plan-dry-run-awk.js";
-import { classifyDryRunExit, dryRunTries, grepFileOperands, proposedChecksOfPlan, runPlanDryRun, type ProposedCheckToTry } from "../../packages/worker/src/plan-dry-run.js";
+import { classifyDryRunExit, dryRunTries, grepFileOperands, planDryRunScope, proposedChecksOfPlan, runPlanDryRun, type ProposedCheckToTry } from "../../packages/worker/src/plan-dry-run.js";
 import { materializeBaseSource } from "../../packages/worker/src/baseline-source-export.js";
 import { WorkerCancellationController, WorkerOperationCancelledError } from "../../packages/worker/src/cancel.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
@@ -100,7 +100,7 @@ const hangingDocker = (observed: Observed): DockerCli => ({
 function OK(): ProposedCheckToTry { return program("test", ["-f", "keep.txt"]); }
 const program = (executable: string, args: string[], timeoutSeconds = 30, cwd = REPO_PATH): ProposedCheckToTry => ({ command: { cwd, executable, args, timeoutSeconds } });
 
-async function dryRun(checks: ProposedCheckToTry[], options: { signal?: AbortSignal; docker?: (observed: Observed) => DockerCli; totalBudgetMs?: number; config?: boolean; materialize?: Parameters<typeof runPlanDryRun>[0]["materialize"] } = {}) {
+async function dryRun(checks: ProposedCheckToTry[], options: { signal?: AbortSignal; docker?: (observed: Observed) => DockerCli; totalBudgetMs?: number; config?: boolean; materialize?: Parameters<typeof runPlanDryRun>[0]["materialize"]; builtinOnly?: boolean } = {}) {
   const ws = workspace();
   const observed: Observed = { calls: [], outputs: [], sourceDuringRun: [] };
   const base = track(mkdtempSync(join(tmpdir(), "plan-dry-run-shared-")));
@@ -112,6 +112,7 @@ async function dryRun(checks: ProposedCheckToTry[], options: { signal?: AbortSig
     signal: options.signal ?? new AbortController().signal, docker, ...(options.config === false ? {} : { config }),
     ...(options.totalBudgetMs === undefined ? {} : { totalBudgetMs: options.totalBudgetMs }),
     ...(options.materialize === undefined ? {} : { materialize: options.materialize }),
+    ...(options.builtinOnly === undefined ? {} : { builtinOnly: options.builtinOnly }),
     ...(options.config === false ? { environment: {} } : {}),
   });
   return { report, observed, ws, planText, base };
@@ -446,11 +447,12 @@ describe("a planning run reports the dry run and is never failed by it", () => {
     return { result, sent, artifacts, ws };
   }
 
-  it("START: a plan written on a clone whose install has not run tries nothing and reports nothing (the checks would read broken on a tree with no dependencies), and the plan is still saved; the same plan after the install is tried", async () => {
-    const answer = codingPlanText([SECRET_PLAN_CHECK]);
-    const tried: string[] = [];
+  it("START: a plan written on a clone whose install has not run tries no check that could depend on the install and reports nothing for them; the plan is still saved; the same plan after the install is tried", async () => {
+    // A grep could read a file the install writes (or read as broken on a tree with no dependencies): never tried before the install.
+    const answer = codingPlanText([{ label: "App has the token", cwd: FOLDER, executable: "grep", args: ["-q", "BASE-TOKEN", "src/app.js"], proves: ["1"], expectOnBase: "pass" }]);
+    const tried: Array<Parameters<typeof runPlanDryRun>[0]> = [];
     const fake: typeof runPlanDryRun = async (input) => {
-      tried.push(input.planText);
+      tried.push(input);
       return { schemaVersion: "workflow-plan-dry-run/v1", status: "COMPLETE", planSha256: sha256(input.planText), checks: [], totalMs: 1 };
     };
     const pending = await planningRun({ answer, planDryRun: fake, installPending: true });
@@ -460,6 +462,22 @@ describe("a planning run reports the dry run and is never failed by it", () => {
     expect(pending.sent.some((event) => event.type === "progress" && Object.hasOwn(event.payload as object, "planDryRun")), "no report either").toBe(false);
     await planningRun({ answer, planDryRun: fake });
     expect(tried, "once installed, the checks are tried").toHaveLength(1);
+    expect(tried[0]!.builtinOnly, "every check is tried after the install").toBeUndefined();
+  });
+
+  it("README proof 1208: while the install is pending Rovara's built-in file checks ARE tried (only they: they read one file of the base export, which no install changes), so a Quick task that plans before its install still records the check failing on the unchanged code", async () => {
+    const answer = codingPlanText([SECRET_PLAN_CHECK, { label: "App has the token", cwd: FOLDER, executable: "grep", args: ["-q", "BASE-TOKEN", "src/app.js"], proves: ["1"], expectOnBase: "pass" }]);
+    const tried: Array<Parameters<typeof runPlanDryRun>[0]> = [];
+    const fake: typeof runPlanDryRun = async (input) => {
+      tried.push(input);
+      return { schemaVersion: "workflow-plan-dry-run/v1", status: "COMPLETE", planSha256: sha256(input.planText), checks: [], totalMs: 1 };
+    };
+    const pending = await planningRun({ answer, planDryRun: fake, installPending: true });
+    expect(pending.result.ok).toBe(true);
+    expect(tried, "the plan's checks are handed to the dry run once").toHaveLength(1);
+    expect(tried[0]!.builtinOnly, "only the built-in file checks are tried").toBe(true);
+    expect(tried[0]!.checks.map((check) => dryRunTries(check.command, { builtinOnly: true })), "the built-in check is tried, the grep is not").toEqual([true, false]);
+    expect(pending.sent.some((event) => event.type === "progress" && Object.hasOwn(event.payload as object, "planDryRun")), "its report is sent").toBe(true);
   });
 
   it("tries the saved plan's proposed checks and sends the fixed report before the result; the plan is uploaded as it was", async () => {
@@ -625,5 +643,47 @@ describe("the control plane reads the report", () => {
     expect(planDryRunFindings({ outcome })).toEqual([]);
     expect(planDryRunWarnings(outcome)).toEqual(["None of the proposed checks were tried on the current code."]);
     expect(planDryRunOriginalResults(outcome)).toEqual({});
+  });
+});
+
+describe("README proof 1208: the built-in file-ends-with script, exactly as a plan stores it, is tried on the unchanged code and recorded", () => {
+  const endsWith = (path: string, text: string): ProposedCheckToTry => ({ command: { ...builtinFileCheckCommand({ kind: "file-ends-with", cwd: REPO_PATH, path, text }), timeoutSeconds: 600 } });
+
+  it("the script starts with the symbolic-link walk of #1993 and is still Rovara's own check", () => {
+    const check = endsWith("keep.txt", "Slack proof retest 1208e");
+    expect(check.command.args[1]!.startsWith('p="$2"; while [ "$p" != "${p%/*}" ]; do p="${p%/*}"; test ! -L "$p" || exit 1; done; test -f "$2" && test -r')).toBe(true);
+    expect(dryRunTries(check.command)).toBe(true);
+    expect(dryRunTries(check.command, { builtinOnly: true })).toBe(true);
+  });
+
+  it("which checks are tried: all after the install; only the built-in file checks while it is pending; none for a plan with no check, or with no built-in check while the install is pending", () => {
+    const grep = program("grep", ["-q", "kept", "keep.txt"]);
+    const ends = endsWith("keep.txt", "x");
+    expect(planDryRunScope([ends, grep], false)).toEqual({});
+    expect(planDryRunScope([ends, grep], true)).toEqual({ builtinOnly: true });
+    expect(planDryRunScope([grep], true)).toBeUndefined();
+    expect(planDryRunScope([], false)).toBeUndefined();
+  });
+
+  it("builtinOnly never lets a hand-written look-alike through: the built-in script with an empty text, an absolute path, a `..` path or a secret file, an edited script, or an extra argument is not a built-in check", () => {
+    const real = builtinFileCheckCommand({ kind: "file-contains", cwd: REPO_PATH, path: "keep.txt", text: "kept" });
+    const [flag, script] = real.args as [string, string];
+    const shaped = (args: string[]) => ({ executable: "sh", args });
+    const only = { builtinOnly: true };
+    expect(dryRunTries(shaped(real.args), only), "the real script is tried").toBe(true);
+    expect(dryRunTries(shaped([flag, script, "sh", "", "keep.txt"]), only), "empty text").toBe(false);
+    expect(dryRunTries(shaped([flag, script, "sh", "kept", "/etc/hosts"]), only), "absolute path").toBe(false);
+    expect(dryRunTries(shaped([flag, script, "sh", "kept", "../keep.txt"]), only), "parent path").toBe(false);
+    expect(dryRunTries(shaped([flag, script, "sh", "kept", ".env"]), only), "secret file").toBe(false);
+    expect(dryRunTries(shaped([flag, `${script}; true`, "sh", "kept", "keep.txt"]), only), "edited script").toBe(false);
+    expect(dryRunTries(shaped([flag, script, "sh", "kept", "keep.txt", "extra"]), only), "extra argument").toBe(false);
+    expect(dryRunTries({ executable: "bash", args: real.args }, only), "another shell").toBe(false);
+    expect(dryRunTries(shaped(["-c", "echo hi"]), only), "any other sh -c").toBe(false);
+  });
+
+  it("a line the change will append FAILS on the base (the record that lets reading prove it), the base's own last line passes, and with builtinOnly a grep is not tried", async () => {
+    const { report } = await dryRun([endsWith("keep.txt", "Slack proof retest 1208e"), endsWith("keep.txt", "kept"), program("grep", ["-q", "kept", "keep.txt"])], { builtinOnly: true });
+    expect(report.status).toBe("COMPLETE");
+    expect(classes(report)).toEqual(["failed", "passed", "not-checked"]);
   });
 });
