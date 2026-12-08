@@ -55,8 +55,17 @@ export function proposedChecksOfPlan(planText: string, repositoryPaths: readonly
  * Whether a proposed check is tried at all. The export has no installed dependencies and the sandbox image has few tools, so `npm test`, `rg`, `git`, `pytest` and the like would
  * read as broken or failed on code they work fine on. Those are "not-checked": no container, no finding.
  */
-export function dryRunTries(command: { executable: string; args: readonly string[] }): boolean {
-  return builtinFileCheckOf(command) !== undefined || TRIED_PROGRAMS.has(command.executable);
+export function dryRunTries(command: { executable: string; args: readonly string[] }, options: { builtinOnly?: boolean } = {}): boolean {
+  return builtinFileCheckOf(command) !== undefined || (options.builtinOnly !== true && TRIED_PROGRAMS.has(command.executable));
+}
+
+/**
+ * Which of a saved plan's proposed checks the planning worker tries: none (undefined) when it proposes none, or when the install is still pending and none is Rovara's built-in file check; only the built-in file checks
+ * (`builtinOnly`) while the install is pending (any other check could read as broken or failing on a clone with no dependencies); otherwise every check `dryRunTries` allows.
+ */
+export function planDryRunScope(checks: readonly ProposedCheckToTry[], installPending: boolean): { builtinOnly?: true } | undefined {
+  if (!installPending) return checks.length > 0 ? {} : undefined;
+  return checks.some((check) => dryRunTries(check.command, { builtinOnly: true })) ? { builtinOnly: true } : undefined;
 }
 
 const GREP_PROGRAMS = new Set(["grep", "egrep", "fgrep"]);
@@ -135,6 +144,11 @@ export interface PlanDryRunInput {
   arch?: string;
   docker?: DockerCli;
   now?: () => number;
+  /**
+   * Try only Rovara's built-in file checks (every other check is "not-checked"). The planning worker asks for this while the install is pending: a built-in check reads one file of the base export and nothing an install
+   * adds can change what it finds, so its "failed" on the unchanged code is the record that lets reading a file prove a requirement about its text.
+   */
+  builtinOnly?: boolean;
   /** Test seams. */
   config?: { executorImage: string; runRoot: string };
   runId?: () => string;
@@ -162,7 +176,7 @@ export async function runPlanDryRun(input: PlanDryRunInput): Promise<PlanDryRunR
 async function tryChecks(input: PlanDryRunInput, planSha256: string): Promise<PlanDryRunReport> {
   if (input.signal.aborted) throw cancelled(input.signal);
   if (input.checks.length === 0) return unavailable(planSha256, "internal-error");
-  const tried = input.checks.map((check) => dryRunTries(check.command));
+  const tried = input.checks.map((check) => dryRunTries(check.command, { builtinOnly: input.builtinOnly === true }));
   const now = input.now ?? Date.now;
   const startedAt = now();
   const budgetMs = input.totalBudgetMs ?? PLAN_DRY_RUN_TOTAL_BUDGET_MS;
