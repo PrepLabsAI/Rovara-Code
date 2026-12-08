@@ -6,6 +6,7 @@ import { gatewayModelCost } from "./gateway-cost.js";
 export { ROUTE_PROVIDER };
 import { TRANSPORTS, carriesUnsignedReasoning, gatewayAnthropicCompat, requestCompat } from "./transport.js";
 import { TOOL_DECLARATIONS_MISSING_WORDS, toolBlocksWithoutTools } from "./tool-history.js";
+import { transcriptSentTo } from "./thinking-binding.js";
 import { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedMarker, budgetFiguresOfProxyBody, budgetOverOfProxyBody, budgetScopeOfProxyBody, modelNotAllowedMarker, type ModelBudgetScope, type TaskFiguresRead } from "./budget.js";
 export { CallLimitGuard, type TaskCallLimit, type TaskCallLimitReader } from "./call-limit.js";
 export { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedFromMarker, modelNotAllowedFromMarker, type ModelBudgetScope } from "./budget.js";
@@ -291,7 +292,7 @@ async function createProxiedModelRuntime(selected: ModelIdentifier & { thinkingL
     baseUrl: proxy.baseUrl, api,
     models: runtime.getModels(selected.provider).filter((entry) => served.has(entry.id))
       .map((entry) => ({ ...entry, api, baseUrl: proxy.baseUrl, compat: gatewayAnthropicCompat(undefined) })),
-    streamSimple: (entry, context, streamOptions) => safeProviderStream("anthropic", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy), undefined, guard),
+    streamSimple: (entry, context, streamOptions) => safeProviderStream("anthropic", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy), undefined, guard, true),
   });
   try { await runtime.setRuntimeApiKey(selected.provider, initialKey); }
   catch { throw agentXError("RUNTIME_UNAVAILABLE", "the model proxy key could not be initialized"); }
@@ -373,7 +374,7 @@ async function createRoutedModelRuntime(selected: ModelIdentifier & { thinkingLe
       ...(catalog?.promptCache === undefined ? {} : { promptCache: catalog.promptCache }),
       compat: routeCompat(route.api, catalog?.api === route.api ? catalog.compat : undefined, route.catalog),
     }],
-    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, pinnedToSource: () => isPinnedToQuotedSource(proxy) }, guard),
+    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, pinnedToSource: () => isPinnedToQuotedSource(proxy) }, guard, true),
   });
   try { await runtime.setRuntimeApiKey(ROUTE_PROVIDER, initialKey); }
   catch { throw agentXError("RUNTIME_UNAVAILABLE", "the model proxy key could not be initialized"); }
@@ -565,7 +566,8 @@ function markOutputCapped(message: AssistantMessage, cap: CallOutputCap | undefi
 function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined, routing: Record<string, unknown> | undefined, transport: typeof fetch = fetch, onUsage = (record: Record<string, unknown>) => console.info(JSON.stringify(record)), plan?: ChatGptPlan, proxyKey?: (model: Model<Api>) => Promise<ProxyRequestKey>,
   /** A routed model (Task 27): its API, which picks the client, and the catalog identity its usage is reported under. */
   route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier; /** Whether the gateway settles a 5xx of this run at zero (see isPinnedToQuotedSource). */ pinnedToSource?: () => Promise<boolean> },
-  /** LIMIT-001: the task limit, checked before every call (call-limit.ts); only a proxied runtime has one. */ guard?: CallLimitGuard) {
+  /** LIMIT-001: the task limit, checked before every call (call-limit.ts); only a proxied runtime has one. */ guard?: CallLimitGuard,
+  /** The call goes to Rovara's model gateway (a proxied or routed runtime), not to a provider with the company's own key. */ viaGateway?: boolean) {
   model = { ...model };
   const output = createAssistantMessageEventStream();
   const chatgpt = plan !== undefined;
@@ -694,6 +696,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
           return await fallBack(plan.fallback, "revoked");
         }
       }
+      // BEDROCK-BUILD-400-1207: an Anthropic-format call to the model gateway of a model that checks thinking blocks (Claude 5.5 and later) sends a thinking block only under the prompt and tools it was made under (thinking-binding.ts); the stored transcript is not changed.
+      const sentTranscript = transcriptSentTo(provider, viaGateway, route, model, context);
       const open = async () => {
         // Each send starts with no failure status: a retry that answers must not carry the status of the send before it.
         failureStatus = undefined; failureCharged = false; failureReleased = false; failureNeverSent = false;
@@ -708,7 +712,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         // telemetry off, and the attribution is dropped here as well, so no request announces Pi whatever a caller's settings say.
         const upstreamOptions = { ...options, ...key, ...(plan === undefined ? {} : { maxRetries: 0 }), identity: { ...options?.identity, attribution: null }, fetch: observedFetch };
         return route?.api === "openai-completions" ? openAICompletionsStream(model as Model<"openai-completions">, context, upstreamOptions)
-          : upstreamStream(provider, model, context, upstreamOptions, routing);
+          : upstreamStream(provider, model, sentTranscript, upstreamOptions, routing);
       };
       // NOSTATUS-FAILSAFE-1204 (comment at openWithRetry): a call with no status is tried once more only when its connection was provably never made; any other is one send (CUT_BEFORE_ANSWER_WORDS), on every source.
       // G1204-87: a gateway 5xx is tried again, at most GATEWAY_5XX_RETRY.retriesMax times, after a short wait (it costs nothing: see transientGatewayFault).
