@@ -9,8 +9,12 @@ import { z } from "zod";
 export const MODEL_CHECK_REFRESH_SOURCE = "agentx.model-check-refresh";
 /** The next-call reader's source (a stacked change wires its handler; until then the helper refuses it as not wired). */
 export const NEXT_CALL_BOUND_SOURCE = "agentx.next-call-bound";
+/** The project's own AI-address host names (the egress refusal of those hosts): the helper reads them from the gateway with the task key; the dispatcher cannot sign. */
+export const ENDPOINT_HOSTS_SOURCE = "agentx.endpoint-hosts";
+/** The company's per-task budget (the gateway's company settings), read with the task key for the dispatcher's cap. */
+export const COMPANY_TASK_CAP_SOURCE = "agentx.company-task-cap";
 /** THE allowlist of events the helper function answers. Any other event, or one carrying keys its source does not name (a `requestContext`, an authorizer, a Slack action), is refused before anything is read. */
-export const MODEL_ACCESS_SOURCES = [MODEL_CHECK_REFRESH_SOURCE, NEXT_CALL_BOUND_SOURCE] as const;
+export const MODEL_ACCESS_SOURCES = [MODEL_CHECK_REFRESH_SOURCE, NEXT_CALL_BOUND_SOURCE, ENDPOINT_HOSTS_SOURCE, COMPANY_TASK_CAP_SOURCE] as const;
 export type ModelAccessSource = (typeof MODEL_ACCESS_SOURCES)[number];
 /** The helper function the dispatcher invokes (a plain variable of the dispatcher, set by the infrastructure beside the invoke permission on that function only). */
 export const MODEL_CHECK_REFRESH_FUNCTION_VARIABLE = "BROKER_MODEL_ACCESS_FUNCTION_NAME";
