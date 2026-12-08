@@ -110,6 +110,19 @@ describe("notify-deliver keeps its place in the store", () => {
     await expect(pass(store, A, 5)).resolves.toMatchObject({ dropped: 0, complete: false });
   });
 
+  it("a row put in before the place, and a place whose own row is gone, are both still reached", async () => {
+    const store = new MemoryDocumentStore();
+    for (let n = 0; n < 10; n++) await notDue(store, A, n);
+    // The place names a row that has since been delivered (deleted), and a due row arrived that sorts before everything already read.
+    await store.put({ item: { ...notifyScanKey(A), entityType: "NOTIFY_SCAN", orgId: A, after: `${A}#${person(4)}#session#ready` } });
+    await store.delete({ key: { pk: PENDING_PK, sk: `${A}#${person(4)}#session#ready` } });
+    await dueGone(store, A, "a-early");
+    let dropped = 0;
+    // 10 rows are left at 5 a pass: the first pass reads the 5 after the place, the second wraps round to the start.
+    for (let passes = 0; passes < 2; passes++) dropped += (await pass(store, A, 5)).dropped;
+    expect(dropped).toBe(1);
+  });
+
   it("a place that names another company's row is ignored", async () => {
     const store = new MemoryDocumentStore();
     for (let n = 0; n < 3; n++) await notDue(store, A, n);
