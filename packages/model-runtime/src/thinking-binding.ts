@@ -53,4 +53,6 @@ function dropStale(context: TranscriptContext): TranscriptContext {
 export const bindsThinking = (modelName: string): boolean => /claude-(?:(?:sonnet|opus|haiku)-5-(?:[5-9]|[1-9]\d)|(?:fable|mythos)-5-[1-9])(?!\d)/u.test(modelName.toLowerCase().replaceAll(".", "-"));
 
 /** The transcript a call sends: an Anthropic-format call to Rovara's model gateway for a model that checks thinking blocks goes without the thinking it no longer fits, any other call as it is. */
-export const transcriptSentTo = (provider: string, viaGateway: boolean | undefined, modelName: string, context: TranscriptContext): TranscriptContext => (provider === "anthropic" && viaGateway === true && bindsThinking(modelName) ? withoutStaleThinking(context) : context);
+/** The model a call is billed and checked as: a routed model's catalog identity, otherwise the model Pi was given. */
+const checkedModelName = (route: { identity: { modelId: string } } | undefined, model: { id: string }): string => route?.identity.modelId ?? model.id;
+export const transcriptSentTo = (provider: string, viaGateway: boolean | undefined, route: { identity: { modelId: string } } | undefined, model: { id: string }, context: TranscriptContext): TranscriptContext => (provider === "anthropic" && viaGateway === true && bindsThinking(checkedModelName(route, model)) ? withoutStaleThinking(context) : context);
