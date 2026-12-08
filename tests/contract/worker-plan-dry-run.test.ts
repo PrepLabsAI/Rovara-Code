@@ -665,6 +665,22 @@ describe("README proof 1208: the built-in file-ends-with script, exactly as a pl
     expect(planDryRunScope([], false)).toBeUndefined();
   });
 
+  it("builtinOnly never lets a hand-written look-alike through: the built-in script with an empty text, an absolute path, a `..` path or a secret file, an edited script, or an extra argument is not a built-in check", () => {
+    const real = builtinFileCheckCommand({ kind: "file-contains", cwd: REPO_PATH, path: "keep.txt", text: "kept" });
+    const [flag, script] = real.args as [string, string];
+    const shaped = (args: string[]) => ({ executable: "sh", args });
+    const only = { builtinOnly: true };
+    expect(dryRunTries(shaped(real.args), only), "the real script is tried").toBe(true);
+    expect(dryRunTries(shaped([flag, script, "sh", "", "keep.txt"]), only), "empty text").toBe(false);
+    expect(dryRunTries(shaped([flag, script, "sh", "kept", "/etc/hosts"]), only), "absolute path").toBe(false);
+    expect(dryRunTries(shaped([flag, script, "sh", "kept", "../keep.txt"]), only), "parent path").toBe(false);
+    expect(dryRunTries(shaped([flag, script, "sh", "kept", ".env"]), only), "secret file").toBe(false);
+    expect(dryRunTries(shaped([flag, `${script}; true`, "sh", "kept", "keep.txt"]), only), "edited script").toBe(false);
+    expect(dryRunTries(shaped([flag, script, "sh", "kept", "keep.txt", "extra"]), only), "extra argument").toBe(false);
+    expect(dryRunTries({ executable: "bash", args: real.args }, only), "another shell").toBe(false);
+    expect(dryRunTries(shaped(["-c", "echo hi"]), only), "any other sh -c").toBe(false);
+  });
+
   it("a line the change will append FAILS on the base (the record that lets reading prove it), the base's own last line passes, and with builtinOnly a grep is not tried", async () => {
     const { report } = await dryRun([endsWith("keep.txt", "Slack proof retest 1208e"), endsWith("keep.txt", "kept"), program("grep", ["-q", "kept", "keep.txt"])], { builtinOnly: true });
     expect(report.status).toBe("COMPLETE");
