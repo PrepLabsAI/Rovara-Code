@@ -44,8 +44,10 @@ export interface AnswerDoorDeps {
   log: ServiceLog;
 }
 
-/** `final` (#1668): nothing else in Slack answers this request, so a decline is said in fixed words too, and the door answers `handled`. */
-export type AnswerDoor = (message: SlackRequestMessage, options?: { final?: boolean }) => Promise<"handled" | "declined">;
+/** `final` (#1668): nothing else in Slack answers this request, so a decline is said in fixed words too, and the door answers `handled`.
+ * `looking` (SLACK-UX-1208): the timestamp of a "Looking at this..." message the caller already posted. The door uses it as its own "Looking..." line (no second one, no delay) and edits the answer into it; a decline that is not `final`
+ * leaves it for the caller, which is still to say something there (the card). */
+export type AnswerDoor = (message: SlackRequestMessage, options?: { final?: boolean; looking?: string }) => Promise<"handled" | "declined">;
 
 const LOOKING_DELAY_MS = 1_500;
 
@@ -83,17 +85,18 @@ export function createAnswerDoor(deps: AnswerDoorDeps): AnswerDoor {
   return async function answerDoor(message, options = {}) {
     const fields = { eventId: message.eventId };
     const question = questionOf(message.text);
+    const callerOwnsLooking = options.looking !== undefined;
     const api = deps.api(message);
     if (question === undefined || api.askAnswer === undefined) {
       deps.log("answer.declined", { ...fields, reason: question === undefined ? "not_a_question" : "no_api" });
-      return await decline({ thread: message.thread, lookingTs: undefined, words: question === undefined ? SLACK_ANSWER_WORDS.badQuestion : ANSWER_WORDS.unavailable, final: options.final === true, fields });
+      return await decline({ thread: message.thread, lookingTs: options.looking, callerOwnsLooking, words: question === undefined ? SLACK_ANSWER_WORDS.badQuestion : ANSWER_WORDS.unavailable, final: options.final === true, fields });
     }
     const thread = message.thread;
     const choiceId = routedChoiceId(message.eventId);
 
     // "Looking..." only when the answer takes a moment, and only where the message can be edited into the answer afterwards.
-    let looking: Promise<string | undefined> | undefined;
-    const timer = deps.update === undefined ? undefined : setTimeout(() => {
+    let looking: Promise<string | undefined> | undefined = options.looking === undefined ? undefined : Promise.resolve(options.looking);
+    const timer = deps.update === undefined || callerOwnsLooking ? undefined : setTimeout(() => {
       looking = deps.post(thread, SLACK_ANSWER_WORDS.looking).catch((error: unknown) => { deps.log("answer.looking_failed", { ...fields, errorName: errorName(error) }); return undefined; });
     }, delayMs);
     timer?.unref();
@@ -109,7 +112,7 @@ export function createAnswerDoor(deps: AnswerDoorDeps): AnswerDoor {
 
     if (result?.status === "declined") {
       deps.log("answer.declined", { ...fields, reason: result.reason });
-      return await decline({ thread, lookingTs, words: DECLINE_WORDS[result.reason], final: options.final === true, fields });
+      return await decline({ thread, lookingTs, callerOwnsLooking, words: DECLINE_WORDS[result.reason], final: options.final === true, fields });
     }
 
     // Said in fixed words, in the same message.
@@ -121,17 +124,12 @@ export function createAnswerDoor(deps: AnswerDoorDeps): AnswerDoor {
 
     const { answer, attach } = result;
     const text = answerSlackText(answer);
-    let button: { requesterId: string; choiceId: string } | undefined;
-    if (answer.action !== undefined && attach !== undefined) {
-      try {
-        const saved = await deps.choices.save({ thread, userId: message.userId, choiceId, instructions: `${question}\n\n${attach}`, cardText: text });
-        // This request's message was already posted (a redelivery): nothing more is said.
-        if (saved === "posted") { deps.log("answer.already_posted", fields); return "handled"; }
-        if (saved === "saved") button = { requesterId: message.userId, choiceId };
-      } catch (error) {
-        deps.log("answer.choice_not_saved", { ...fields, errorName: errorName(error) });
-      }
-    }
+    const kept = answer.action !== undefined && attach !== undefined
+      ? await saveButton({ thread, userId: message.userId, choiceId, instructions: `${question}\n\n${attach}`, cardText: text, lookingTs, fields })
+      : { button: undefined };
+    // This request's message was already posted (a redelivery): nothing more is said.
+    if (kept.posted === true) return "handled";
+    const button = kept.button;
     const card = slackAnswerCard({ text, ...(button === undefined ? {} : { button }) });
     const ts = await deliver({ thread, lookingTs, text: card.text, blocks: card.blocks, fields });
     deps.log("answer.posted", { ...fields, outcome: answer.outcome, button: button !== undefined, sources: answer.sources.length });
@@ -142,16 +140,34 @@ export function createAnswerDoor(deps: AnswerDoorDeps): AnswerDoor {
     return "handled";
   };
 
+  /** Saves the answer's one button before its message goes out. `posted`: this request's message already went out (a redelivery), and any "Looking..." line is taken away. Never throws. */
+  async function saveButton(input: { thread: SlackThread; userId: string; choiceId: string; instructions: string; cardText: string; lookingTs: string | undefined; fields: Record<string, string> }): Promise<{ button?: { requesterId: string; choiceId: string } | undefined; posted?: true }> {
+    const { thread, choiceId, lookingTs, fields } = input;
+    try {
+      const saved = await deps.choices.save({ thread, userId: input.userId, choiceId, instructions: input.instructions, cardText: input.cardText });
+      if (saved === "posted") {
+        deps.log("answer.already_posted", fields);
+        if (lookingTs !== undefined) await deps.remove?.(thread, lookingTs).catch((error: unknown) => deps.log("answer.looking_not_removed", { ...fields, errorName: errorName(error) }));
+        return { posted: true };
+      }
+      return { button: saved === "saved" ? { requesterId: input.userId, choiceId } : undefined };
+    } catch (error) {
+      deps.log("answer.choice_not_saved", { ...fields, errorName: errorName(error) });
+      return { button: undefined };
+    }
+  }
+
   /**
    * A decline. Where nothing else answers the request (`final`, #1668) it is said in fixed words, in the one message. Otherwise nothing is said: the "Looking..." line of an answer that was not made
    * goes away, and the caller does what it did before. Never throws.
    */
-  async function decline(input: { thread: SlackThread; lookingTs: string | undefined; words: string; final: boolean; fields: Record<string, string> }): Promise<"handled" | "declined"> {
+  async function decline(input: { thread: SlackThread; lookingTs: string | undefined; callerOwnsLooking: boolean; words: string; final: boolean; fields: Record<string, string> }): Promise<"handled" | "declined"> {
     if (input.final) {
       await deliver({ thread: input.thread, lookingTs: input.lookingTs, text: input.words, fields: input.fields });
       return "handled";
     }
-    if (input.lookingTs !== undefined) {
+    // A "Looking at this..." message the caller posted stays for the caller's card.
+    if (input.lookingTs !== undefined && !input.callerOwnsLooking) {
       await deps.remove?.(input.thread, input.lookingTs).catch((error: unknown) => deps.log("answer.looking_not_removed", { ...input.fields, errorName: errorName(error) }));
     }
     return "declined";
