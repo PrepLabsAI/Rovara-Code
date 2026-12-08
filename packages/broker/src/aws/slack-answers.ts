@@ -13,7 +13,7 @@
 import { ANSWER_WORDS, AgentXError, agentXError, SLACK_ANSWER_ATTACH_MAX, SlackAnswerAskSchema, SlackAnswerResultSchema, slackAnswerThreadId, type AnswerResponse, type SlackAnswerResult, type SlackChannelBinding, type SlackRequester, type SlackThread } from "@agentx/contracts";
 import type { SlackThreadAnswer, SlackThreadAnswerInput } from "../core-host/dev-routes.js";
 import type { CoreAppEntry } from "./core-app-routes.js";
-import { slackCompanyPerson, slackCompanyProject, type SlackCompanyDependencies } from "./slack-person.js";
+import { answeredOrThrow, slackCompanyIdentity, slackCompanyProject, type SlackCompanyDependencies } from "./slack-person.js";
 
 export interface SlackAnswerDeps {
   /** The company-linked person this Slack account is, live; undefined: nobody (or a link that cannot be read). Never throws into the route. */
@@ -34,8 +34,8 @@ export function slackAnswerDeps(input: { company: SlackCompanyDependencies; core
   return {
     async person(teamId, userId) {
       try {
-        const person = await slackCompanyPerson(input.company, teamId, userId);
-        return person.kind === "linked" ? { companyId: person.companyId, personId: person.personId } : undefined;
+        const person = answeredOrThrow(await slackCompanyIdentity(input.company, teamId, userId));
+        return person.answer === "linked" ? { companyId: person.companyId, personId: person.personId } : undefined;
       } catch { return undefined; }
     },
     projectInCompany: (teamId, project) => slackCompanyProject(input.company, teamId, project),

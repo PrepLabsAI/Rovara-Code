@@ -41,6 +41,7 @@ import type { OperationRecord } from "../core/task-flow/records.js";
 import { costMicrosOf, createModelPrices, type ModelPrices } from "../core/cost/price-table.js";
 import { createHostedApprovers, approvalProofKeyOf, type HostedChatApproval } from "./hosted-approvers.js";
 import { GITHUB_LINK_PROVIDER, githubLinkReaderOver, type GithubLinkReader } from "../core/people/github-links.js";
+import { answeredOrThrow, connectedGithubAccountOf, githubIdentityReader, resolveConnectedIdentity } from "../core/people/connected-identity.js";
 import { coreAdapter, type CoreAdapterModule } from "./registry.js";
 
 /** The identity adapter's name on a deployed install: the principals it names were signed in by Code's own sign-in. */
@@ -778,6 +779,7 @@ export function createHostedIdentity(options: HostedIdentityOptions): IdentityPr
     if (displayName === undefined) return undefined;
     return { companyId, personId, displayName, roles: [membership.role], provider: HOSTED_IDENTITY_PROVIDER };
   }
+  const githubReaders = links === undefined ? {} : { github: githubIdentityReader({ links, principalOf: getPrincipal }) };
   return {
     capabilities: { interactiveSignIn: false, externalAccounts: links !== undefined },
     async authenticate() {
@@ -788,17 +790,16 @@ export function createHostedIdentity(options: HostedIdentityOptions): IdentityPr
       if (links === undefined || account.provider !== GITHUB_LINK_PROVIDER || account.tenant !== "") return undefined;
       const company = OrgIdSchema.safeParse(companyId);
       if (!company.success) return undefined;
-      const personId = await links.personOf(company.data, account.accountId);
-      if (personId === undefined) return undefined;
-      const person = await getPrincipal(company.data, personId);
-      return person !== undefined && person.companyId === company.data && person.personId === personId ? person : undefined;
+      // The one resolver (core/people/connected-identity.ts); a failed read is thrown, as before.
+      const identity = answeredOrThrow(await resolveConnectedIdentity(githubReaders, { tool: "github", company: company.data, account: account.accountId }));
+      return identity.answer === "linked" ? identity.principal : undefined;
     },
     getPrincipal,
     ...(links === undefined ? {} : {
       async accountsOf(companyId: string, personId: string) {
         const company = OrgIdSchema.safeParse(companyId);
-        if (!company.success || await getPrincipal(company.data, personId) === undefined) return [];
-        const accountId = await links.accountOf(company.data, personId);
+        if (!company.success) return [];
+        const accountId = await connectedGithubAccountOf({ accountOf: (c, p) => links.accountOf(c, p), principalOf: getPrincipal }, company.data, personId);
         return accountId === undefined ? [] : [{ provider: GITHUB_LINK_PROVIDER, tenant: "", accountId }];
       },
     }),
