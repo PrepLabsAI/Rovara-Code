@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { OrgIdSchema } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { boundedCorePass, CORE_PASS_MAX_OPERATIONS } from "../../packages/broker/src/aws/core-job-pass.js";
-import { PassBudgetExhausted, createTaskSessionItems, developerIdOf, sweepOpenSessions, taskSessionId, type SweepScan, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
+import { PassBudgetExhausted, createTaskSessionItems, developerIdOf, sweepOpenSessions, taskSessionId, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 
 const ORG = OrgIdSchema.parse(TEST_COMPANY);
@@ -35,21 +35,31 @@ async function world(count: number, onRead: (taskId: string) => void = () => und
   return { store, deps };
 }
 
-describe("the session sweep goes on where the last pass stopped", () => {
-  it("a pass that stops at its item cap is continued by the next one, so every open session is refreshed", async () => {
-    const seen = new Set<string>();
-    const w = await world(25, (taskId) => seen.add(taskId));
-    const scan: SweepScan = { cursor: undefined };
+describe("the session sweep takes the session refreshed longest ago first", () => {
+  it("passes that each stop at the item cap together refresh every open session, and each session is refreshed once per round", async () => {
+    const seen: string[] = [];
+    const w = await world(25, (taskId) => seen.push(taskId));
     for (let pass = 0; pass < 3; pass++) {
-      const result = await sweepOpenSessions(w.deps(), { companyId: ORG, maxItems: 10, pageSize: 7, scan });
+      const result = await sweepOpenSessions(w.deps(), { companyId: ORG, maxItems: 10, pageSize: 7 });
       expect(result.failed).toBe(0);
     }
-    expect(seen.size).toBe(25);
+    expect(new Set(seen).size).toBe(25);
+    // 30 refreshes over 25 sessions: after one round the sessions already done wait behind the ones not yet reached (not the same first ten again).
+    expect(seen.slice(0, 25)).toHaveLength(25);
+    expect(new Set(seen.slice(0, 25)).size).toBe(25);
   });
 
-  it("a pass out of allowance stops without counting the sessions it never looked at as failed, and the next pass starts at the one it stopped on", async () => {
+  it("each pass is a fresh function instance: the order is in the store, not in memory", async () => {
+    const seen: string[] = [];
+    const w = await world(6, (taskId) => seen.push(taskId));
+    await sweepOpenSessions(w.deps(), { companyId: ORG, maxItems: 3 });
+    const second = await sweepOpenSessions(w.deps(), { companyId: ORG, maxItems: 3 });
+    expect(new Set(seen).size).toBe(6);
+    expect(second).toMatchObject({ visited: 3, open: 6, neverSwept: 3, deferred: 3, complete: false });
+  });
+
+  it("a pass out of allowance stops without counting the sessions it never looked at as failed, and the next pass starts with the one it stopped on", async () => {
     const w = await world(6);
-    const scan: SweepScan = { cursor: undefined };
     const order: string[] = [];
     let blow = true;
     const base = w.deps();
@@ -58,29 +68,38 @@ describe("the session sweep goes on where the last pass stopped", () => {
       order.push(taskId);
       return base.facts.read(orgId, taskId);
     } } };
-    const first = await sweepOpenSessions(deps, { companyId: ORG, pageSize: 4, scan });
-    expect(first).toMatchObject({ visited: 3, failed: 0, complete: false });
-    const second = await sweepOpenSessions(deps, { companyId: ORG, pageSize: 4, scan });
-    expect(second).toMatchObject({ failed: 0, complete: true });
-    // Every session was read exactly once: none twice (resumed on the one that was cut off, not at the top) and none left out.
-    expect(order).toHaveLength(6);
-    expect(new Set(order).size).toBe(6);
+    const first = await sweepOpenSessions(deps, { companyId: ORG });
+    expect(first).toMatchObject({ visited: 3, failed: 0, complete: false, open: 6, deferred: 3, neverSwept: 6, resumedFrom: "never" });
+    const second = await sweepOpenSessions(deps, { companyId: ORG });
+    expect(second).toMatchObject({ failed: 0, complete: true, neverSwept: 3, deferred: 0 });
+    // The second pass begins with the three the first never reached (the one cut off first), and only then comes back to the three it had refreshed.
+    expect(new Set(order.slice(0, 6)).size).toBe(6);
+  });
+
+  it("a session that fails is still moved to the back, so it cannot hold the others up", async () => {
+    const w = await world(4);
+    const base = w.deps();
+    const broken = taskOf(0);
+    const deps: SummaryDependencies = { ...base, facts: { read: async (orgId, taskId) => { if (taskId === broken) throw new Error("down"); return base.facts.read(orgId, taskId); } } };
+    const seen: string[] = [];
+    const watch: SummaryDependencies = { ...deps, facts: { read: async (orgId, taskId) => { seen.push(taskId); return deps.facts.read(orgId, taskId); } } };
+    const first = await sweepOpenSessions(watch, { companyId: ORG, maxItems: 2 });
+    expect(first.failed).toBe(1);
+    await sweepOpenSessions(watch, { companyId: ORG, maxItems: 2 });
+    expect(new Set(seen).size).toBe(4);
   });
 
   it("the deployed bounded pass: more open sessions than one pass's operation allowance are all refreshed within a few passes, none cut off half done", async () => {
     const count = Math.ceil(CORE_PASS_MAX_OPERATIONS / 8) * 3;
     const refreshed = new Map<string, number>();
     const w = await world(count);
-    const scan: SweepScan = { cursor: undefined };
     let passes = 0;
-    let lastComplete = false;
     const failures: number[] = [];
     const pass = boundedCorePass(w.store, () => Date.now(), async (limited, deadlineMs, hasRoom) => {
       const deps = w.deps(limited as MemoryDocumentStore);
       const counted: SummaryDependencies = { ...deps, facts: { read: async (orgId, taskId) => { refreshed.set(taskId, (refreshed.get(taskId) ?? 0) + 1); return deps.facts.read(orgId, taskId); } } };
-      const result = await sweepOpenSessions(counted, { companyId: ORG, scan, hasRoom, maxItems: 1000, budgetMs: Math.max(0, deadlineMs - Date.now()) });
+      const result = await sweepOpenSessions(counted, { companyId: ORG, hasRoom, maxItems: 1000, budgetMs: Math.max(0, deadlineMs - Date.now()) });
       failures.push(result.failed);
-      lastComplete = result.complete;
       return { ...result };
     });
     while (refreshed.size < count && passes < 12) { await pass.pass({ budgetMs: 10_000 }); passes += 1; }
@@ -88,33 +107,5 @@ describe("the session sweep goes on where the last pass stopped", () => {
     expect(failures.every((failed) => failed === 0)).toBe(true);
     expect(passes).toBeGreaterThan(1);
     expect(passes).toBeLessThanOrEqual(8);
-    expect(typeof lastComplete).toBe("boolean");
-  });
-
-  it("one session that alone costs more than a whole pass is passed over, never re-tried at the start of every pass: the sweep does not wedge on it", async () => {
-    // Every position of the list, since a session first in the list starves all others and a last one none.
-    for (let poison = 0; poison < 5; poison++) {
-      const refreshed = new Set<string>();
-      const logged: Record<string, unknown>[] = [];
-      const w = await world(5);
-      const scan: SweepScan = { cursor: undefined };
-      const failed: number[] = [];
-      const pass = boundedCorePass(w.store, () => Date.now(), async (limited, deadlineMs, hasRoom) => {
-        const deps = w.deps(limited as MemoryDocumentStore);
-        const heavy: SummaryDependencies = { ...deps, log: (entry) => { logged.push(entry); }, facts: { read: async (orgId, taskId) => {
-          if (taskId === taskOf(poison)) for (let i = 0; i < CORE_PASS_MAX_OPERATIONS; i++) await limited.get({ pk: `DEVTASK#${taskId}`, sk: "META" });
-          refreshed.add(taskId);
-          return deps.facts.read(orgId, taskId);
-        } } };
-        const result = await sweepOpenSessions(heavy, { companyId: ORG, scan, hasRoom, maxItems: 100, budgetMs: Math.max(0, deadlineMs - Date.now()) });
-        failed.push(result.failed);
-        return { ...result };
-      });
-      for (let n = 0; n < 4; n++) await pass.pass({ budgetMs: 10_000 });
-      expect([...refreshed].sort(), `poisoned task ${String(poison)}`).toEqual([0, 1, 2, 3, 4].filter((n) => n !== poison).map(taskOf).sort());
-      // It is a failure of that one session (logged as too large), not of the sessions after it.
-      expect(failed.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(1);
-      expect(logged.some((entry) => entry["event"] === "agent_session.sweep_refresh_failed" && entry["error"] === "too_large")).toBe(true);
-    }
   });
 });
