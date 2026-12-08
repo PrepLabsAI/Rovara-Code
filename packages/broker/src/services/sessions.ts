@@ -4,10 +4,11 @@
 //   start    subscribes the projector to the store's change feed. A store without one answers `undefined`: the sweep alone keeps the summaries current.
 //   sweep    refreshes every open session, so a change nothing told the projector about (a worker that died, a clock) still shows. It stops starting new work at its budget; the next call goes on.
 //   refresh  one session, now.
+//   project  the sessions a batch of committed changes is about, each refreshed once (the projector's work, for a host that is handed changes by a stream reader rather than subscribing to a feed).
 //
 // Delivery of the notices a change queued is the notice service's (`deliver`), which the host's tick calls after the sweep.
-import type { DocumentStore, OrgId, SessionId } from "@agentx/contracts";
-import { startSessionProjector } from "../core/sessions/projector.js";
+import type { DocumentChange, DocumentStore, OrgId, SessionId } from "@agentx/contracts";
+import { projectChanges, startSessionProjector, type ProjectOptions } from "../core/sessions/projector.js";
 import { settleSteerDeliveriesFor } from "../core/sessions/steer.js";
 import { sweepOpenSessions, type SweepResult } from "../core/sessions/sweep.js";
 import { refreshSessionSummary, type SessionChangeHook, type SummaryDependencies } from "../core/sessions/summary.js";
@@ -36,6 +37,7 @@ export interface SessionService {
   start(): Promise<{ stop(): Promise<void> } | undefined>;
   sweep(options?: { budgetMs?: number; pageSize?: number; companyId?: OrgId; maxItems?: number; hasRoom?: () => boolean }): Promise<SweepResult>;
   refresh(orgId: OrgId, sessionId: SessionId): Promise<"unchanged" | "updated">;
+  project(changes: readonly DocumentChange[], options?: ProjectOptions): ReturnType<typeof projectChanges>;
 }
 
 export function createSessionService(options: SessionServiceOptions): SessionService {
@@ -55,5 +57,6 @@ export function createSessionService(options: SessionServiceOptions): SessionSer
     start: () => startSessionProjector(deps),
     sweep: (sweepOptions) => sweepOpenSessions(deps, sweepOptions),
     refresh: (orgId, sessionId) => refreshSessionSummary(deps, orgId, sessionId),
+    project: (changes, projectOptions) => projectChanges(deps, changes, projectOptions),
   };
 }

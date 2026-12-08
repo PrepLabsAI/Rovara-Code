@@ -44,14 +44,14 @@ it("rechecks company on shared index rows even if a store returns foreign rows",
   expect(get).not.toHaveBeenCalled();
 });
 
-it("composes exactly the three L3 company passes and rejects a flow from another company", async () => {
+it("composes exactly the three L3 company passes, and the change-triggered session refresh, and rejects a flow from another company", async () => {
   const { host, ORG } = await import("../support/service-host.js");
   const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
   const w = await host();
   const options = { companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, notification: { companyOf: async () => ORG }, now: () => new Date(w.clock.ms) };
   await w.h.store.transact(createTaskSessionItems({ orgId: B, sessionId: taskSessionId("8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6"), taskId: "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", project: "web", agent: { agentId: "rovara-code", name: "Rovara Code", version: 1 }, title: "Other", owner: testOwnerPrincipal(), origin: "app", payer: { kind: "member", developerId: "a".repeat(64) } as never, now: "2026-11-09T10:00:00.000Z" }));
   const services = createBrokerCoreServices(options);
-  expect(Object.keys(services).sort()).toEqual(["merge-tracking", "notify-deliver", "session-sweep"]);
+  expect(Object.keys(services).sort()).toEqual(["merge-tracking", "notify-deliver", "session-refresh", "session-sweep"]);
   expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 1 });
   expect(await services["merge-tracking"].pass({ budgetMs: 1000 })).toMatchObject({ attempted: 1 });
   for (const orgId of [ORG, B]) await w.h.store.put({ item: { pk: "NOTIFY_PENDING", sk: `${orgId}#person#session#ready`, orgId, developerId: "person", sessionId: "session", kind: "ready", at: "2026-11-09T10:00:00.000Z" } });

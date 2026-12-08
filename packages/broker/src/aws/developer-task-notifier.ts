@@ -9,6 +9,7 @@ import type { SlackWorkspaceScope } from "./slack-workspace-tokens.js";
 // Spec 025 E13: it also posts an admin change's Slack Confirm message, and edits it when the change ends.
 import { LambdaClient } from "@aws-sdk/client-lambda";
 import { invokeCoreOutbox, outboxCompanyOf, streamFailures, type StreamBatchResponse } from "./core-outbox-stream.js";
+import { forwardTaskChanges, invokeCoreTaskChanges, type TaskChangeResult } from "./core-session-stream.js";
 import { chatGptFallbackText } from "../chatgpt/fallback-notice.js";
 import { developerIdForSlackUser } from "./admin-actions.js";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
@@ -46,6 +47,8 @@ interface UpdateInput { workspace?: SlackWorkspaceScope; channel: string; ts: st
 export interface NotifierDependencies {
   /** Named environments reuse this stream reader for core outbox inserts. */
   relayCoreOutbox?: (records: unknown[], remainingMs?: number) => Promise<StreamBatchResponse>;
+  /** Named environments tell the broker when a task's own record changed, so its session views refresh at once; best effort (the session sweep is the backstop). */
+  relayCoreTaskChanges?: (records: unknown[], remainingMs?: number) => Promise<TaskChangeResult | undefined>;
   workspaces?: SlackCallerWorkspaces;
   documentClient: Client;
   tableName: string;
@@ -1535,6 +1538,8 @@ export function createNotifierHandler(deps: NotifierDependencies) {
       const coreSet = new Set(coreRecords);
       const noticeRecords = records.filter((record) => !coreSet.has(record));
       const batchItemFailures: StreamBatchResponse["batchItemFailures"] = [];
+      // A task's own record changed: its session views are refreshed now, beside the notices below (core-session-stream.ts). Never a reason to retry the batch: the session sweep catches what this misses.
+      const refreshing = forwardTaskChanges(deps.relayCoreTaskChanges, records, context, (entry) => { deps.log(entry); });
       try {
         const { notices, skipped } = readStream(noticeRecords as StreamRecord[]);
         for (const record of skipped) deps.log({ event: "developer_notifier.record_unreadable", ...record });
@@ -1552,6 +1557,7 @@ export function createNotifierHandler(deps: NotifierDependencies) {
           batchItemFailures.push(...streamFailures(coreRecords));
         }
       }
+      await refreshing;
       return { batchItemFailures };
     }
     const batchItemFailures: Array<{ itemIdentifier: string }> = [];
@@ -1805,6 +1811,7 @@ export function createAwsNotifierHandler(workspaces?: SlackCallerWorkspaces) {
   const coreLambda = coreBroker === undefined ? undefined : new LambdaClient({});
   return createNotifierHandler({
     ...(coreBroker === undefined ? {} : { relayCoreOutbox: (records: unknown[], remainingMs?: number) => invokeCoreOutbox(coreLambda!, coreBroker, records, remainingMs) }),
+    ...(coreBroker === undefined ? {} : { relayCoreTaskChanges: (records: unknown[], remainingMs?: number) => invokeCoreTaskChanges(coreLambda!, coreBroker, records, remainingMs) }),
     ...(workspaces === undefined ? {} : { workspaces }),
     documentClient,
     tableName: requiredEnvironment("STATE_TABLE_NAME"),

@@ -7,7 +7,8 @@
 //   - Whether an EXISTING task is the core's is its mark (aws/engine-boundary.ts `isCoreTask`), not asked of this object (D1).
 //   - `handleScheduledJob(event)`: a schedule's event (`agentx.core-job`) runs one row of the jobs table, per company, isolated.
 //   - `relayOutbox(companies)`: the stream reader's hook on outbox inserts.
-import type { AdapterRegistry, DocumentStore, OrgId } from "@agentx/contracts";
+//   - `refreshSessions(company, changes)`: the stream reader's hook on a task record's change (the one company's own changes: the broker's per-company feed hands each company only its own).
+import type { AdapterRegistry, DocumentChange, DocumentStore, OrgId } from "@agentx/contracts";
 import { createCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from "./core-runtime.js";
 import { listCoreInUse } from "./core-task-mark.js";
 import { CoreWiringIncompleteError, coreWiringGaps } from "./core-wiring-guard.js";
@@ -55,10 +56,18 @@ export interface CoreHostApp {
   handleScheduledJob(event: unknown, options?: { remainingMs?: number | undefined }): Promise<undefined | { skipped: "unknown_job" | "dispatch_only" } | { job: string; companies: CompanyRunReport[] }>;
   /** The stream reader's hook: relay the outbox of these companies. */
   relayOutbox(companies: readonly string[]): Promise<CompanyRunReport[]>;
+  /**
+   * The stream reader's hook on a task record's change: refresh the sessions these changes (of ONE company) are about, now, instead of at the sweep's next pass. `remainingMs`: the function's time left, which caps the
+   * budget. A runtime that wires no `session-refresh` service, and a dispatch-only root, do nothing (the sweep keeps the sessions current either way).
+   */
+  refreshSessions(companyId: string, changes: readonly DocumentChange[], options?: { remainingMs?: number | undefined }): Promise<CompanyRunReport>;
 }
 
 /** What a scheduled run leaves of its function's time for the run's own end (logging, the answer): its budget is the time left less this. */
 export const JOB_EXIT_MARGIN_MS = 20_000;
+
+/** What a change-triggered refresh leaves of its function's time for its own end (the answer to the stream reader): its budget is the time left less this. */
+export const STREAM_EXIT_MARGIN_MS = 5_000;
 
 /** Fixed refusal: a dispatch-only root cannot run merge tracking without the wiring guard's checks (honest CI, the required services). */
 export const DISPATCH_ONLY_MERGE_TRACKING_REFUSED = "the dispatch-only core runtime cannot include merge tracking";
@@ -142,6 +151,16 @@ export function createCoreHostApp(options: CoreHostAppOptions): CoreHostApp {
       const served = [...new Set(companies)];
       const budgetMs = options.jobBudgetMs ?? 50_000;
       return await runPerCompany(served, async (companyId) => await relay.run(await runtimeFor(companyId), budgetMs), { rotation: rotationAt(relay.trigger, nowMs()), budgetMs, nowMs });
+    },
+    async refreshSessions(companyId, changes, run) {
+      if (options.dispatchOnly === true) return { companyId, outcome: "ran", report: { skipped: "dispatch_only" } };
+      const configured = options.jobBudgetMs ?? 50_000;
+      const budgetMs = Math.max(0, run?.remainingMs === undefined ? configured : Math.min(configured, run.remainingMs - STREAM_EXIT_MARGIN_MS));
+      const [report] = await runPerCompany([companyId], async () => {
+        const wired = (await runtimeFor(companyId)).services["session-refresh"];
+        return wired === undefined ? { skipped: "service_not_wired" } : await wired.pass({ budgetMs, changes });
+      }, { rotation: 0, budgetMs, nowMs });
+      return report!;
     },
   };
 }
