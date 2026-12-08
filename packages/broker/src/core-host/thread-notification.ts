@@ -10,7 +10,7 @@
 //   doneToldInThread  the thread's own "done" line is told by the thread's milestones, only where those run (the company has milestones).
 import type { AdapterRegistry, DocumentStore, OrgId, WorkflowSnapshot } from "@agentx/contracts";
 import type { OfferCapabilities } from "../core/task-actions/index.js";
-import { channelThreadHandler, messageSeenThreadNotice, planCardPosted, queueThreadNotice, setupPausedPosted, taskMovedOn } from "../core/channel/thread-notices.js";
+import { channelThreadHandler, messageSeenThreadNotice, planCardPosted, queueThreadNotice, setupPausedPosted } from "../core/channel/thread-notices.js";
 import type { CodeMilestoneHandler } from "../core/milestones/milestones.js";
 import { PendingMilestoneDelivery } from "../core/milestones/pending-delivery.js";
 import type { ChannelMemberRule } from "../core/channel/company.js";
@@ -54,7 +54,7 @@ export function hostedChannelView(threads: Pick<ChatThreads, "adapterFor" | "cha
   };
 }
 
-export function hostedThreadNotification(input: HostedThreadNotificationInputs): Pick<AttentionDeliveryDependencies, "registry" | "companyOf" | "link" | "thread" | "planCarded" | "setupPausedTold" | "taskMoved" | "doneToldInThread"> {
+export function hostedThreadNotification(input: HostedThreadNotificationInputs): Pick<AttentionDeliveryDependencies, "registry" | "companyOf" | "link" | "thread" | "planCarded" | "setupPausedTold" | "doneToldInThread"> {
   const { threads, registry, companyId, store } = input;
   return {
     registry: hostedChannelView(threads, registry, companyId),
@@ -69,7 +69,6 @@ export function hostedThreadNotification(input: HostedThreadNotificationInputs):
       return { conversation: row.conversation, personId: developerIdOf(person) };
     },
     planCarded: planCardPosted({ store, now: input.now }),
-    taskMoved: taskMovedOn({ store }),
     setupPausedTold: setupPausedPosted({ store }),
     doneToldInThread: () => input.threadsTold,
   };

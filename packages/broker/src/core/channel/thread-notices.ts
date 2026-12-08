@@ -27,7 +27,7 @@ import type { DecisionGate } from "../decisions/approval-gate.js";
 import { CHAT_METHOD_PREFIX } from "../decisions/strong-methods.js";
 import { WORKFLOW_DOCUMENT_KIND, waitingDocumentDigest } from "../decisions/workflow-subject.js";
 import { taskKey } from "../task-flow/keys.js";
-import { workflowAsksPerson } from "../task-view/status.js";
+import { statusOfTask } from "../task-view/status.js";
 import type { AttentionKind } from "../notify/attention.js";
 import { readPlanFeature } from "../report/plan-feature.js";
 import { taskSessionId } from "../sessions/create.js";
@@ -164,13 +164,14 @@ export function planCardPosted(deps: { store: Pick<DocumentStore, "get">; now: (
  */
 export function taskMovedOn(deps: { store: Pick<DocumentStore, "get"> }): (session: AgentSessionRecord, kind: AttentionKind) => Promise<boolean> {
   return async (session, kind) => {
-    if (session.subject.kind !== "task") return false;
+    // Only a "needs you" and a "ready to merge" are judged here: any other kind (a failure, a pause, the end) is never dropped by this read, so it costs no read at all.
+    if (session.subject.kind !== "task" || (kind !== "needs_you" && kind !== "ready")) return false;
     const task = await deps.store.get(taskKey(session.subject.taskId));
     const workflow = task?.["workflow"] as Partial<WorkflowSnapshot> | undefined;
     if (task === undefined || (task["orgId"] ?? task["companyId"]) !== session.orgId || typeof workflow?.stage !== "string" || typeof workflow.state !== "string") return false;
-    if (kind === "needs_you") return !workflowAsksPerson({ stage: workflow.stage, state: workflow.state });
-    if (kind === "ready") return workflow.stage !== "WAIT_FOR_MERGE";
-    return false;
+    // The status model's own answer for the workflow as it is now (`statusOfTask`, the rule the summary was made by), so a notice is dropped only when the task no longer has the state the notice tells.
+    const now = statusOfTask({ workflow: { stage: workflow.stage, state: workflow.state, ...(typeof workflow.outcome === "string" ? { outcome: workflow.outcome } : {}) } }, "running").state;
+    return now !== (kind === "needs_you" ? "needs_you" : "ready_to_merge");
   };
 }
 

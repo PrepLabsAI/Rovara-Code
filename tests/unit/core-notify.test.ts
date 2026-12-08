@@ -356,11 +356,39 @@ describe("a stale needs-you (beta 1208): the task is read again right before it 
     expect(await moved(session, "failed")).toBe(false);
   });
 
+  it("taskMovedOn follows the status model for needs-you and ready on every stage and state, and reads nothing for a kind it never drops", async () => {
+    const { taskMovedOn } = await import("../../packages/broker/src/core/channel/thread-notices.js");
+    const { statusOfTask } = await import("../../packages/broker/src/core/task-view/status.js");
+    const { taskKey } = await import("../../packages/broker/src/core/task-flow/keys.js");
+    const store = new MemoryDocumentStore();
+    let reads = 0;
+    const counting = { get: async (key: Parameters<typeof store.get>[0]) => { reads += 1; return store.get(key); } };
+    const session = { orgId: ORG, sessionId: SESSION, subject: { kind: "task", taskId: TASK } } as never;
+    const moved = taskMovedOn({ store: counting });
+    for (const stage of ["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "PLAN_REVIEW", "IMPLEMENT", "VERIFY", "REVIEW", "PULL_REQUEST", "WAIT_FOR_MERGE", "MERGED", "CLOSED"]) {
+      for (const state of ["READY", "RUNNING", "WAITING", "BLOCKED", "COMPLETE"]) {
+        await store.put({ item: { ...taskKey(TASK), entityType: "DEVELOPER_TASK", companyId: ORG, orgId: ORG, taskId: TASK, workflow: { stage, state } } });
+        const now = statusOfTask({ workflow: { stage, state } }, "running").state;
+        expect(await moved(session, "needs_you"), "needs_you " + stage + "/" + state).toBe(now !== "needs_you");
+        // A merged task and a blocked merge wait are no longer "ready to merge" either; the merge wait that nobody is asked about is.
+        expect(await moved(session, "ready"), "ready " + stage + "/" + state).toBe(now !== "ready_to_merge");
+      }
+    }
+    reads = 0;
+    for (const kind of ["failed", "paused", "done"] as const) expect(await moved(session, kind)).toBe(false);
+    expect(reads).toBe(0);
+    // A read that fails sends: a task that cannot be read is judged by the summary alone.
+    const broken = taskMovedOn({ store: { get: async () => { throw new Error("store down"); } } });
+    await expect(broken(session, "needs_you")).rejects.toThrow("store down");
+  });
+
   it("workflowAsksPerson agrees with the status model on every stage and state", async () => {
     const { workflowAsksPerson, statusOfTask } = await import("../../packages/broker/src/core/task-view/status.js");
     for (const stage of ["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "PLAN_REVIEW", "IMPLEMENT", "VERIFY", "REVIEW", "PULL_REQUEST", "WAIT_FOR_MERGE"]) {
       for (const state of ["RUNNING", "WAITING", "BLOCKED", "COMPLETE"]) {
         expect(workflowAsksPerson({ stage, state }), stage + "/" + state).toBe(statusOfTask({ workflow: { stage, state } }, "running").state === "needs_you");
+        // The status model now takes this rule from `workflowAsksPerson`, so the two cannot disagree; what is asked is pinned by hand: a block, a plan to approve, questions to answer, and nothing else.
+        expect(workflowAsksPerson({ stage, state }), "pinned " + stage + "/" + state).toBe(state === "BLOCKED" || (state === "WAITING" && (stage === "PLAN_REVIEW" || stage === "UNDERSTAND")));
       }
     }
   });

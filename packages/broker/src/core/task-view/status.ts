@@ -28,9 +28,7 @@ export function workflowAsksPerson(workflow: { stage: string; state: string }): 
 
 /** What the workflow's own stage and state say, once nothing outside it (an ended task, a prepare that failed, a budget pause) has spoken. */
 function workflowStatus(workflow: NonNullable<StatusFacts["workflow"]>): TaskStatus {
-  if (workflow.state === "BLOCKED") return { state: "needs_you", ...STATUS_LINES.blocked };
-  if (workflow.stage === "PLAN_REVIEW" && workflow.state === "WAITING") return { state: "needs_you", ...STATUS_LINES.planWaiting };
-  if (workflow.stage === "UNDERSTAND" && workflow.state === "WAITING") return { state: "needs_you", ...STATUS_LINES.questionsWaiting };
+  if (workflowAsksPerson(workflow)) return { state: "needs_you", ...(workflow.state === "BLOCKED" ? STATUS_LINES.blocked : workflow.stage === "PLAN_REVIEW" ? STATUS_LINES.planWaiting : STATUS_LINES.questionsWaiting) };
   if (workflow.stage === "WAIT_FOR_MERGE") return { state: "ready_to_merge", ...STATUS_LINES.readyToMerge };
   switch (workflow.stage) {
     case "UNDERSTAND": return { state: "understanding", ...STATUS_LINES.understanding };
