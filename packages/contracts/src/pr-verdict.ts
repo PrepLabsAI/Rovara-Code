@@ -311,8 +311,21 @@ function requirementWords(counts: RequirementCounts, kept: PrVerdictInput["notCh
 /** The table row of a requirement that is counted as not proven (the words of the task page): the reason is the mock or scripted reply behind the pass, or, when none, that this kind of check cannot prove it. */
 export const CHECKED_NOT_PROVEN_WORDS = "Checked, not proven";
 export const CHECK_CANNOT_PROVE_WORDS = "this kind of check can't prove it";
-export function checkedNotProvenRowWords(reason?: keyof typeof NOT_PROVEN_WORDS): string {
-  return `${CHECKED_NOT_PROVEN_WORDS}: ${reason === undefined ? CHECK_CANNOT_PROVE_WORDS : NOT_PROVEN_WORDS[reason]}`;
+/**
+ * Why a check that passed does not prove its requirement, in plain words (owner 2026-12-08: a "not proven" row says WHY, never only "this kind of check can't prove it"). `no_failing_run` is the one said when nothing more
+ * specific is known: the check passed, but nothing shows it would fail without the change.
+ */
+export const NOT_PROVEN_WHY_WORDS = {
+  always_passes: "this check always passes",
+  runs_code_text: "this check runs code, so it can't show the text is there",
+  other_file: "this check doesn't read the changed file",
+  no_failing_run: "it passed, but nothing shows it would fail without the change",
+} as const;
+export type NotProvenWhy = keyof typeof NOT_PROVEN_WHY_WORDS;
+/** The order a row with several unproven checks names one reason in: the first that applies to any of them. */
+export const NOT_PROVEN_WHY_ORDER: readonly NotProvenWhy[] = ["always_passes", "runs_code_text", "other_file", "no_failing_run"];
+export function checkedNotProvenRowWords(reason?: keyof typeof NOT_PROVEN_WORDS, why?: NotProvenWhy): string {
+  return `${CHECKED_NOT_PROVEN_WORDS}: ${reason !== undefined ? NOT_PROVEN_WORDS[reason] : NOT_PROVEN_WHY_WORDS[why ?? "no_failing_run"]}`;
 }
 
 /** The heading's words before G1204-173. No longer said; kept so the contract only grows (an older reader may still import it). */

@@ -16,7 +16,7 @@ const WIRE_NOTE = [
   "The arguments are the same document the instructions above describe, in this form:",
   "claims are one flat list in document order (a claim's number says where it belongs: 1.1 is under 1, 1.1.1 under 1.1; there is no `children`);",
   "each evidence item is one object with a `kind` and only the members of that kind;",
-  "each check is one object with a `kind` (command, file-contains or file-not-contains) and `proves`;",
+  "each check is one object with a `kind` (command, file-contains, file-not-contains or file-ends-with) and `proves`;",
   "a setup change is one object with a `kind` and only the members of that kind;",
   "leave out any member you do not need.",
 ].join(" ");

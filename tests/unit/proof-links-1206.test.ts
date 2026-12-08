@@ -113,7 +113,7 @@ describe("A: a passing suite run with tests added to the planned test file prove
     const { rows, workflow, parts } = resultsOf(A_PLAN, srcOnly);
     // Only "the tests pass" is proven by the run passing; the behaviour is checked, not proven.
     expect(rows).toEqual({ "1": "passed", "2": "passed", "3": "passed", "3.1": "passed", "3.2": "passed", "3.3": "passed", "4": "proven" });
-    expect(bodyOf(workflow, A_PLAN, srcOnly)).toContain("Checked, not proven: this kind of check can't prove it");
+    expect(bodyOf(workflow, A_PLAN, srcOnly)).toContain("Checked, not proven: it passed, but nothing shows it would fail without the change");
     expect(requirementSummaryOf(parts)).toMatchObject({ total: 4, proven: 1 });
   });
 

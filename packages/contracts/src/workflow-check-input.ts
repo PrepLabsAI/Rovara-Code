@@ -46,10 +46,13 @@ export type WorkflowCheckExpectOnBase = z.infer<typeof WorkflowCheckExpectOnBase
  * Built-in check kinds with fixed meanings, so a plan never needs a hand-written `grep` to test that a file holds, or
  * lacks, a piece of text. The planner names the kind, the file and the literal text; AgentX writes the command (below),
  * so the exit code can only mean what the kind says: `file-contains` passes when the text is in the file;
- * `file-not-contains` passes only when the file is readable and the text is not in it (a missing file fails both).
+ * `file-not-contains` passes only when the file is readable and the text is not in it; `file-ends-with` passes only when the file's LAST line is exactly the text (a missing file fails all three).
+ * Rovara's own command, never a model-written script: a requirement about a file's text is proved by reading it (a document that "ends with this line", "holds" or "lacks" some text), and only these commands are shown to read nothing else.
  */
-export const WORKFLOW_BUILTIN_CHECK_KINDS = ["file-contains", "file-not-contains"] as const;
+export const WORKFLOW_BUILTIN_CHECK_KINDS = ["file-contains", "file-not-contains", "file-ends-with"] as const;
 export type WorkflowBuiltinCheckKind = (typeof WORKFLOW_BUILTIN_CHECK_KINDS)[number];
+/** What a built-in file check says of its file, as words after "the file": `src/a.ts contains "x"`, `README.md ends with "x"`. */
+export const WORKFLOW_BUILTIN_CHECK_VERBS: Record<WorkflowBuiltinCheckKind, string> = { "file-contains": "contains", "file-not-contains": "does not contain", "file-ends-with": "ends with" };
 /** The longest literal text a built-in file check looks for. */
 export const WORKFLOW_BUILTIN_CHECK_TEXT_MAX = 300;
 
@@ -64,6 +67,8 @@ const BUILTIN_SCRIPTS: Record<WorkflowBuiltinCheckKind, string> = {
   "file-contains": 'test ! -L "$2" && grep -qF -e "$1" -- "$2"',
   // grep exits 1 for "no match" and 2 for a trouble (such as a missing file); only "no match" passes.
   "file-not-contains": 'test ! -L "$2" && { grep -qF -e "$1" -- "$2"; test "$?" -eq 1; }',
+  // The last line of a plain readable file, with a Windows line ending read as the same line, is exactly the text. A last line that is blank (a file ending in an empty line) is not the text. No symbolic link is followed.
+  "file-ends-with": 'test -f "$2" && test -r "$2" && test ! -L "$2" && [ "$(tail -n 1 -- "$2" | tr -d \'\\r\')" = "$1" ]',
 };
 
 /** The `file-contains` script that reads both quote characters as one (see above). A file that is not a plain readable file fails it; no symbolic link is followed. */

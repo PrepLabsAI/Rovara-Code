@@ -1,6 +1,6 @@
 // G1204-100, G1204-109: the requirement counts of a task's current code, from the SAME table the pull request description's "Proven" line is written from (`proofParts` over the same plan, proof context and host file list), so
 // the task page's "criteria proven" and the description can never count with two rules. Read-only: it writes nothing, and a read that fails leaves it out (the evidence index then sends no counts and a client says nothing more).
-import { provenRequirementCount, redactText, type VerdictRequirement, type WorkflowSnapshot } from "@agentx/contracts";
+import { NOT_PROVEN_WHY_WORDS, provenRequirementCount, redactText, type VerdictRequirement, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { requirementsOf } from "../proof/pull-request-layout.js";
@@ -32,7 +32,8 @@ export function requirementSummaryOf(parts: ReturnType<typeof proofParts>): Requ
   const requirements = requirementsOf(parts);
   if (requirements === undefined || parts === undefined) return undefined;
   const basisOf = new Map(parts.table.rows.map((row) => [row.claimId, row.basis]));
-  const whyNot = new Map(parts.table.notTested.filter((item) => item.kind === "claim").map((item) => [item.id, item.reason]));
+  // A requirement that is "checked, not proven" says why too (owner 2026-12-08), in the words of the description's row.
+  const whyNot = new Map<string, string>([...parts.table.rows.flatMap((row) => (row.notProvenWhy === undefined ? [] : [[row.claimId, NOT_PROVEN_WHY_WORDS[row.notProvenWhy]] as const])), ...parts.table.notTested.filter((item) => item.kind === "claim").map((item) => [item.id, item.reason] as const)]);
   return { ...provenRequirementCount(requirements), results: requirements.map((requirement) => ({ id: requirement.id, ...titleOf(requirement.text), result: requirement.notProvenReason === undefined || requirement.result !== "proven" ? requirement.result : "passed", ...(basisOf.get(requirement.id) !== "file_content" ? {} : { basis: "file_content" as const }), ...(whyNot.get(requirement.id) === undefined ? {} : { reason: whyNot.get(requirement.id)! }) })) };
 }
 

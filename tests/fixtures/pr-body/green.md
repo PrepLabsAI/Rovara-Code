@@ -21,8 +21,8 @@
 | Requirement | Evidence | Result |
 | --- | --- | --- |
 | 1: The invoice page shows subtotal, tax and total. | Unit tests (passed, fails on the original code) | ✅ proven |
-| 2: The PDF shows the same three lines. | Integration tests (passed) | Checked, not proven: this kind of check can't prove it |
-| 3: An order with no tax shows a zero tax line. | Lint (passed) | Checked, not proven: this kind of check can't prove it |
+| 2: The PDF shows the same three lines. | Integration tests (passed) | Checked, not proven: it passed, but nothing shows it would fail without the change |
+| 3: An order with no tax shows a zero tax line. | Lint (passed) | Checked, not proven: it passed, but nothing shows it would fail without the change |
 
 What wasn't tested:
 - Stripe: answers were recorded on 2026-10-14; real behaviour may have changed

@@ -16,7 +16,7 @@ const FILE_MEMBERS = "label, kind, cwd, path, text, timeoutSeconds, proves and e
 
 const MEMBER_WORDS: Readonly<Record<string, string>> = {
   expectOnBase: "expectOnBase must be \"pass\" or \"fail\"",
-  kind: "kind must be \"file-contains\" or \"file-not-contains\"",
+  kind: "kind must be \"file-contains\", \"file-not-contains\" or \"file-ends-with\"",
   executable: "executable must be a plain program name or a ./ path inside the repository, with no spaces or shell operators",
   cwd: "cwd must be a folder path inside the repository",
   timeoutSeconds: "timeoutSeconds must be a whole number of seconds from 1 to 1800",

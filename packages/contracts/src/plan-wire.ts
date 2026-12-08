@@ -70,7 +70,7 @@ const WireDecisionSchema = z.object({
 const WireCheckSchema = z.object({
   label: z.string(),
   cwd: words("one of the task's repository folders, or a folder inside one"),
-  kind: z.enum(["command", "file-contains", "file-not-contains"]).describe("command: a program with arguments; file-contains and file-not-contains: look for exact text in a file"),
+  kind: z.enum(["command", "file-contains", "file-not-contains", "file-ends-with"]).describe("command: a program with arguments; file-contains and file-not-contains: look for exact text in a file; file-ends-with: the file's last line is exactly the text"),
   executable: z.string().optional().describe("command: a plain program name, or ./ and a path"),
   args: z.array(z.string()).optional().describe("command: its arguments, one per item"),
   timeoutSeconds: z.number().optional(),

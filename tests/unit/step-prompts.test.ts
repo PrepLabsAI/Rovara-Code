@@ -204,7 +204,8 @@ describe("PLAN-CHECK-GITSTATUS: the planner is told checks run after the change 
   it("asks for simple proofs, the repository's CI checks, and workspace-relative citations", () => {
     const asked = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true, anchors: true });
     expect(asked).toContain("Keep every proof simple and correct");
-    expect(asked).toContain("`file-contains` check, never an awk or grep script");
+    expect(asked).toContain("`file-ends-with` check");
+    expect(asked).toContain("never an awk, grep, python or node script");
     expect(asked).toContain("`git diff --name-only`) proves nothing");
     expect(asked).toContain("Checks the repository's CI runs");
     for (const kind of ["requirements", "design", "plan"] as const) {

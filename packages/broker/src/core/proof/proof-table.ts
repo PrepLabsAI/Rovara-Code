@@ -6,8 +6,8 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type TestProof } from "@agentx/contracts";
-import { isStaticReaderCommand, planQualityFindings, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
+import { NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type TestProof } from "@agentx/contracts";
+import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
 import { testProofPullRequestLines } from "../../developer/test-proof-lines.js";
@@ -62,6 +62,8 @@ export interface ProofEvidence {
 
 export interface ProofRow {
   claimId: string;
+  /** A `passed` row only: why its passing check does not prove it (the row says so in plain words); absent when nothing more specific is known. */
+  notProvenWhy?: NotProvenWhy;
   /** Every check of this row only reads files (nothing was run for it); the headline says so (2.9). */
   readOnly?: true;
   /** G1204-100/109: present on a proven row proven by a file-reading check alone, for a change with no runtime behaviour (see `docsOnly`): `file_content`. Such a row has no test that fails on the original code; the section says so in fixed words. */
@@ -366,6 +368,24 @@ function evidenceProvesText(claim: PlanClaim, input: { contentOnly: boolean; evi
 /** A check that only reads files and names one of the changed documents (none when the documents are unknown). */
 const readsChangedDocument = (command: Parameters<typeof isStaticReaderCommand>[0], documents: readonly string[]): boolean => documents.length > 0 && isStaticReaderCommand(command) && commandNamesDocument(command, documents);
 
+/**
+ * Why the passing checks of a requirement that is "checked, not proven" do not prove it (owner 2026-12-08), from the check's command and the requirement's words, never from model text: a check that always passes; a check that runs code
+ * for a requirement about the text of a file; or a check that reads a file other than the changed one. Anything else: it passed, but nothing shows it fails without the change.
+ */
+function whyNotProven(claim: PlanClaim, input: { checks: ReadonlyArray<{ command: Parameters<typeof isStaticReaderCommand>[0] }>; documents: readonly string[] }): NotProvenWhy {
+  const files = textFilesOf(claim) ?? [];
+  const named = fileTextRequirementFiles(claim.text);
+  const isText = files.length > 0 || named.length > 0;
+  const reasons = new Set<NotProvenWhy>(input.checks.map((check): NotProvenWhy => {
+    if (checkAlwaysPasses(check.command)) return "always_passes";
+    if (!isStaticReaderCommand(check.command)) return isText ? "runs_code_text" : "no_failing_run";
+    // A check that reads files in a change that is more than documents is "not tested" (its checks only read files), never "checked, not proven": here it reads the wrong file, or the right one beside a check that does not.
+    if (readsOneOf(check.command, [...files, ...named]) || readsChangedDocument(check.command, input.documents)) return "no_failing_run";
+    return input.documents.length > 0 || isText ? "other_file" : "no_failing_run";
+  }));
+  return NOT_PROVEN_WHY_ORDER.find((why) => reasons.has(why)) ?? "no_failing_run";
+}
+
 /** The row's `basis`: a row proven by reading alone, or by a passing run of the project's tests, with no test that fails on the original code behind it. */
 const basisOf = (result: ProofResult, byReading: boolean, hasTestProof: boolean, bySuite: boolean): Pick<ProofRow, "basis"> => {
   if (result !== "proven" || hasTestProof) return {};
@@ -562,7 +582,13 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const result: ProofResult = (base === "proven" || base === "passed") && (partChildren.length > 0 || linkedDidNotRun) ? "partly_tested" : base;
     const requirement = oneLine(claim.text, CLAIM_TEXT_MAX);
     const designSections = input.designLinks?.get(claim.id);
-    rows.push({ claimId: claim.id, ...basisOf(result, provenOnEvidence, has("proven"), suiteProves), ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...(designSections === undefined || designSections.length === 0 ? {} : { designSections: [...designSections] }) });
+    // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
+    const unproven = result === "passed" && !evidence.some((item) => item.notProvenReason !== undefined);
+    const passing = unproven ? proposed.filter((check) => checksUsed.includes(check.id) && stateOfCheck(check.id) === "passed") : [];
+    const why = unproven && passing.length > 0 ? whyNotProven(claim, { checks: passing, documents: input.changedDocuments ?? [] }) : undefined;
+    // `no_failing_run` is what the row says when nothing more is known, so it is not recorded.
+    const notProvenWhy = why === "no_failing_run" ? undefined : why;
+    rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basisOf(result, provenOnEvidence, has("proven"), suiteProves), ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...(designSections === undefined || designSections.length === 0 ? {} : { designSections: [...designSections] }) });
     if (result === "not_tested") {
       notTested.push({
         kind: "claim", id: claim.id, text: requirement,

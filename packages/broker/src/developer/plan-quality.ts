@@ -1,5 +1,5 @@
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, claimsProvedByReadingCode, codeFilesReadBy, hasShaLiteral, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -163,6 +163,27 @@ function isStaticSimple(item: SimpleCommand): boolean {
   if (executable === "sed") return !args.some((arg) => /^-[A-Za-z]*[iI]/u.test(arg) || arg.startsWith("--in-place")) && !args.some((arg) => !arg.startsWith("-") && /(?:^|[;{}\s])[we]\s/u.test(arg));
   if (executable === "awk" || executable === "gawk" || executable === "mawk") return !args.some((arg) => UNSAFE_AWK.test(arg));
   return false;
+}
+
+/** Programs that exit 0 whatever they are given. */
+const ALWAYS_EXIT_ZERO = new Set(["true", ":", "echo", "printf"]);
+/** A whole one-line script that does nothing but succeed (shell, python, node), and the tail of a shell script that makes any earlier failure not count (`|| true`, `; exit 0`). */
+const SUCCEEDS_ALONE = /^\s*(?:true|:|exit(?:\s+0)?|pass|exit\(0?\)|sys\.exit\(0?\)|process\.exit\(0?\)|assert\s+True)\s*;?\s*$/u;
+const SUCCEEDS_AT_END = /(?:\|\||;)\s*(?:true|:|exit(?:\s+0)?)\s*;?\s*$/u;
+const INLINE_RUNNERS = new Set(["python", "python3", "node", "ruby", "perl"]);
+
+/**
+ * True when a check cannot fail: a program that always exits 0 (`true`, `echo`), a script that is only `exit 0`, or a shell script whose last word is `|| true` or `; exit 0`. Read for the row's reason ("this check always passes"); a check it
+ * does not recognise is not said to pass always. The command is Rovara's own reading of the planned command, never run.
+ */
+export function checkAlwaysPasses(command: Pick<WorkflowCheck["command"], "executable" | "args">): boolean {
+  const program = baseName(command.executable);
+  if (ALWAYS_EXIT_ZERO.has(program)) return true;
+  if (SHELLS.has(program)) {
+    const commands = simpleCommands(command);
+    return (commands.length > 0 && commands.every((item) => ALWAYS_EXIT_ZERO.has(item.executable))) || command.args.some((arg) => SUCCEEDS_ALONE.test(arg) || SUCCEEDS_AT_END.test(arg));
+  }
+  return INLINE_RUNNERS.has(program) && command.args.some((arg) => SUCCEEDS_ALONE.test(arg));
 }
 
 /** True when a command only reads files (a built-in file check, `grep`, `git grep`, `sed -n`...): it cannot show that code ran. Anything not recognised counts as running code. */
@@ -338,7 +359,9 @@ function commandLintFindings(plan: PlanDocument): PlanQualityFinding[] {
     // D1: a check that only reads a code file may not prove what the code does (a built-in file check is no exception: its meaning is fixed, but what it can prove is not). It is reported beside any other lint of the command.
     const readsCode = claimsProvedByReadingCode({ reads: isStaticReaderCommand(check.command) || inlineScriptReadsFile(check.command), codeFiles: codeFilesReadBy(check.command, builtinFileCheckOf(check.command)?.path), claims: proved.map((id) => ({ id, text: textOf(id), ancestors: ancestorsOf(id) })) }).length > 0;
     const other = lintOf(check, wording);
-    const lints: PlanQualityLint[] = [...(readsCode ? ["reads-code-text" as const] : []), ...(other === undefined ? [] : [other])];
+    // Owner 2026-12-08: a requirement about the text of a file is proved by Rovara's own file check; a script that reads the file cannot be shown to only read it, so it proves nothing. A check that only reads files (grep, sed -n) is left to its own lints.
+    const byScript = !isStaticReaderCommand(check.command) && proved.length > 0 && proved.every((id) => { const claim = textOf(id); return fileTextRequirementFiles(claim).length > 0 || textRequirementFiles(claim, ancestorsOf(id)).length > 0; });
+    const lints: PlanQualityLint[] = [...(readsCode ? ["reads-code-text" as const] : []), ...(byScript ? ["text-by-script" as const] : []), ...(other === undefined ? [] : [other])];
     return lints.map((lint) => planQualityFinding({ code: "check-command-lint", checkIds: [check.id], lint }));
   });
 }

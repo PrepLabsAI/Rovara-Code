@@ -1,7 +1,7 @@
 // A check's name in plain words, for the check Rovara itself wrote the command of. The worker names each check it runs by its command; a person reading the Checks panel or the Proof table should read what the check
 // does, never the `sh -c` script that does it. Any other command keeps the program and its arguments as its name (it is the person's own, and the command is the plainest words there are). Generic: nothing here names a
 // project, a language or a program beyond `git`.
-import { builtinFileCheckOf } from "./workflow-check-input.js";
+import { WORKFLOW_BUILTIN_CHECK_VERBS, builtinFileCheckOf } from "./workflow-check-input.js";
 
 /** The longest text of a file check that its plain name quotes; longer text is cut and ends in "…". */
 export const PLAIN_CHECK_LABEL_TEXT_MAX = 60;
@@ -27,7 +27,7 @@ const quotedText = (text: string): string => cut(oneLine(text).replaceAll('"', "
  */
 export function plainCheckLabel(command: { executable: string; args: readonly string[] }): string | undefined {
   const builtin = builtinFileCheckOf(command);
-  if (builtin !== undefined) return `${cut(oneLine(builtin.path), 80)} ${builtin.kind === "file-contains" ? "contains" : "does not contain"} "${quotedText(builtin.text)}"`;
+  if (builtin !== undefined) return `${cut(oneLine(builtin.path), 80)} ${WORKFLOW_BUILTIN_CHECK_VERBS[builtin.kind]} "${quotedText(builtin.text)}"`;
   return awkLastLineLabel(command.executable, command.args) ?? grepFixedLabel(command.executable, command.args) ?? gitBaseDiffLabel(command.executable, command.args);
 }
 
