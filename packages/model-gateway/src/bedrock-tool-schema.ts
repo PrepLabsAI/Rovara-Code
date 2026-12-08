@@ -172,6 +172,8 @@ export function strictComplexity(tools: unknown): StrictComplexity {
   return { strictTools: strict.length, optional: strict.reduce((sum, tool) => sum + optionalOf(tool.input_schema), 0), unions: strict.reduce((sum, tool) => sum + countNode(tool.input_schema), 0) };
 }
 const fits = (c: StrictComplexity): boolean => c.strictTools <= STRICT_TOOL_LIMITS.tools && c.optional <= STRICT_TOOL_LIMITS.optional && c.unions <= STRICT_TOOL_LIMITS.unions;
+/** Whether the strict tools of a request are within the API's limits as they are (no rewrite needed to be accepted). */
+export const strictToolsFit = (tools: unknown): boolean => fits(strictComplexity(tools));
 
 /**
  * The request's `tools` as Bedrock takes them: every schema made plain, and the strict tools within the API's limits. A list that holds no tool with an

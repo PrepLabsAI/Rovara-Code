@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import type { ChargeSource } from "./charge-producer.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
 import { BEDROCK_CONVERSE_ID, CONVERSE_DEFAULT_MAX_OUTPUT_TOKENS, REASONING_CARRYOVER_MODEL, REDACTED_REASONING_MODEL, toConverse } from "./bedrock-converse.js";
-import { bedrockSafeTools } from "./bedrock-tool-schema.js";
+import { bedrockSafeTools, strictToolsFit } from "./bedrock-tool-schema.js";
 import { BEDROCK_CLAUDE_ID, bedrockConversePath, bedrockInvokePath } from "./bedrock-transport.js";
 import { BEDROCK_GLOBAL_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 import type { GuardFailure } from "./guard.js";
@@ -54,12 +54,13 @@ export function invokeCall(checked: RouteCall, id: string): RouteCall {
  * The checked call as the company's OWN Anthropic key sends it (api.anthropic.com Messages): the same tool rewrite as invokeCall, and nothing else. The API holds the strict tools of one request to the same
  * limits as Bedrock does (20 strict tools, 24 optional parameters, 16 union-typed parameters; Anthropic docs, "Structured outputs", "Schema complexity limits": they "apply to all requests with `strict: true`"),
  * and a refused request here comes back to Pi as this route's 502 `provider_error`, which Pi's own retry without strict (it reads a 400 `invalid_request_error`) never sees. So the limits are kept before the call,
- * not after it fails. A request with no tools, or whose tools the rewrite leaves as they were, goes through byte for byte (a prompt cache is not disturbed).
+ * not after it fails. A request whose strict tools are within the limits (or with no tools) goes through byte for byte: not reshaped, and a prompt cache is not disturbed.
  */
 export function anthropicKeyCall(checked: RouteCall): RouteCall {
   let body: Record<string, unknown>;
   try { body = JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>; } catch { return checked; }
-  if (!Array.isArray(body.tools)) return checked;
+  // Only a request past the limits is reshaped: the Messages API takes nullable types and Pi's strict form as they are, so anything within them goes out as it came.
+  if (!Array.isArray(body.tools) || strictToolsFit(body.tools)) return checked;
   const tools = bedrockSafeTools(body.tools).tools;
   return JSON.stringify(tools) === JSON.stringify(body.tools) ? checked : { ...checked, bytes: Buffer.from(JSON.stringify({ ...body, tools })) };
 }

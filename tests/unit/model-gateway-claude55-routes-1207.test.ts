@@ -32,6 +32,20 @@ describe("the install's own Anthropic key (the agent route with no company keys)
     expect(Buffer.from(sent[0]!.body).toString("utf8")).toBe(JSON.stringify({ ...requestBody, tools: fits }));
   });
 
+  // The Messages API takes nullable types and Pi's strict form within the limits as they are: a request under the limits is never reshaped (a vendor tool's required-and-nullable
+  // field stays required, so the model can still send null where the server wants it), only one past them.
+  for (const [label, tools] of [
+    ["vendor tools with nullable fields and no strict tool", unionTools(2)],
+    ["a strict answer tool as Pi sends it, within the limits, beside nullable vendor tools", [strictWireTool("submit_plan", 5), ...unionTools(2)]],
+  ] as const) {
+    it(`${label} are sent byte for byte`, async () => {
+      const sent: ProviderRequest[] = [];
+      const g = setup({ transport: async (request) => { sent.push(request); return { status: 200, body: answer() }; } });
+      expect((await call(g.deps, { ...requestBody, tools })).status).toBe(200);
+      expect(Buffer.from(sent[0]!.body).toString("utf8")).toBe(JSON.stringify({ ...requestBody, tools }));
+    });
+  }
+
   it("a request with no tools is sent as it came", async () => {
     const sent: ProviderRequest[] = [];
     const g = setup({ transport: async (request) => { sent.push(request); return { status: 200, body: answer() }; } });
