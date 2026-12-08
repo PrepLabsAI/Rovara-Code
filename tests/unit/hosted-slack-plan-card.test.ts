@@ -16,6 +16,7 @@ import { type DeployedPeople } from "../../packages/broker/src/core-host/deploye
 import { hostedThreadHandler, hostedThreadNotification } from "../../packages/broker/src/core-host/thread-notification.js";
 import { hostedTaskAccess } from "../../packages/broker/src/aws/core-engine-root.js";
 import { hostedSlackThreads } from "../../packages/broker/src/aws/slack-thread-channel.js";
+import { taskMovedOn } from "../../packages/broker/src/core/channel/thread-notices.js";
 import { recordTaskThread } from "../../packages/broker/src/core/channel/threads.js";
 import { projectPageUrl, sessionPageUrl } from "../../packages/broker/src/core/decisions/open-path.js";
 import { PENDING_PK, deliverAttention } from "../../packages/broker/src/core/notify/index.js";
@@ -330,6 +331,23 @@ describe("what needs a person also reaches the hosted thread", () => {
     expect(w.slack.posts).toHaveLength(1);
   });
 
+  it("the task is read again before the nudge: a plan approved while the notice waited is not told, a plan that still waits is", async () => {
+    const waiting = await sweepWorld();
+    const told = await deliverAttention({ store: waiting.store, now: () => waiting.fake.clock.now, log: () => undefined, ...waiting.notification, taskMoved: taskMovedOn({ store: waiting.storage }) }, { companyId: ORG });
+    expect(told).toMatchObject({ sent: 1 });
+    expect(waiting.slack.posts).toHaveLength(1);
+    const approved = await sweepWorld();
+    // The session summary still says the plan waits; the task itself has gone on to build.
+    const workflow = await approved.stepWorkflow();
+    expect(workflow.stage).toBe("PLAN_REVIEW");
+    const stored = (await approved.store.get(taskKey(approved.task.taskId)))!;
+    await approved.store.put({ item: { ...stored, workflow: JSON.parse(JSON.stringify({ ...workflow, stage: "IMPLEMENT", state: "RUNNING" })) as JsonValue } });
+    const dropped = await deliverAttention({ store: approved.store, now: () => approved.fake.clock.now, log: () => undefined, ...approved.notification, taskMoved: taskMovedOn({ store: approved.storage }) }, { companyId: ORG });
+    expect(dropped).toMatchObject({ sent: 0 });
+    expect(approved.slack.posts).toEqual([]);
+    expect((await approved.store.get({ pk: PENDING_PK, sk: `${ORG}#${approved.developerId}#${approved.sessionId}#needs_you` }))).toBeUndefined();
+  });
+
   it("the plan card already in the thread means the needs-you reminder is NOT sent there again", async () => {
     const w = await sweepWorld();
     await w.handler.on(w.milestone("plan_ready"));
@@ -388,6 +406,8 @@ describe("the wiring (guards on the source, beside the behaviour above)", () => 
     // Batch b18: the thread notification shares one notification object with the attention email's seams (#1030 beside #994's email).
     expect(root).toContain("...(inputs.chatThreads === undefined ? {} : hostedThreadNotification({ threads: inputs.chatThreads");
     expect(root).toContain("threadMoments: milestones !== undefined");
+    // Every way a nudge is told (the chat thread and the email) reads the task right before sending, with or without chat threads.
+    expect(root).toContain('taskMoved: taskMovedOn({ store: registry.require("storage") })');
     expect(root).toContain("startExtras: ticketSessionStartExtras(companyId, { chatThreads: inputs.chatThreads !== undefined })");
     expect(root).toContain("setupLink: (project) => projectPageUrl(originOf(), project)");
     const broker = read("packages/broker/src/aws/broker.ts");

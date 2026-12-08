@@ -342,6 +342,11 @@ export interface AttentionDeliveryDependencies {
    * conversation as well (one message for the requester); it still goes to the places the person chose. A failure counts as "not told", so the reminder is sent.
    */
   setupPausedTold?: (session: AgentSessionRecord) => Promise<boolean>;
+  /**
+   * Whether the task itself, read right now, has moved past the state a queued row tells (a plan approved while its "needs you" waited). The session summary the delivery reads can lag the task by a refresh, so a row this says
+   * moved on is dropped without a word instead of nagging about something already done. A failure counts as "not moved" (the summary decides, as before). Absent: the summary alone decides.
+   */
+  taskMoved?: (session: AgentSessionRecord, kind: AttentionKind) => Promise<boolean>;
   /** Whether the person may READ the session now. Default: the session's owner. */
   access?: (orgId: OrgId, developerId: string, session: AgentSessionRecord) => Promise<{ owner: boolean } | undefined>;
   /** The person's own email address (from their sign-in record), or undefined. Absent: nobody has one, and email is never used. */
@@ -691,6 +696,8 @@ async function resolveTaskRow(
   const kind = attentionKindOf(session.summary);
   // Still current (a later change of state supersedes the row), never "needs you" for an ended session, and still theirs to read: anything else is dropped without a word.
   if (access === undefined || kind !== row.kind || (session.endedAt !== undefined && kind !== "done" && kind !== "failed")) return { state: "stale" };
+  // The summary can lag the task: read the task itself right before it is told, and drop a row whose state it has moved past (a plan approved while the "needs you" waited).
+  if (deps.taskMoved !== undefined && await deps.taskMoved(session, kind).catch(() => false)) return { state: "stale" };
   if (await isAlreadyCarded(deps, kind, session)) carded.add(row.sessionId);
   allowedSessions.set(row.sessionId, session);
   const link = deps.link?.(session);
