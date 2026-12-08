@@ -8,6 +8,7 @@ import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { runCorrections, type CorrectionLog } from "../../packages/model-gateway/src/correction.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
+import { PENDING_RETENTION_DAYS } from "../../packages/model-gateway/src/price-constants.js";
 beforeAll(denyNetwork);
 const tables = { meter: "meter", ledger: "ledger", markers: "markers" };
 const at = Date.parse("2026-01-31T23:59:00.000Z");
@@ -49,4 +50,7 @@ for (const adapter of ["memory", "dynamo"]) it(`${adapter}: a receipted pending 
   expect(again).toEqual([]);
   expect(asked).toHaveLength(1);
   expect((await meter.pendingFor({ provider: model.provider, model: model.modelId }, 10)).items.map((call) => call.callKey)).toEqual([expect.stringContaining(held.reservation.id)]);
+  // The expiry read marks it the same way in both meters (the memory and DynamoDB adapters agree on every pending read).
+  const old = await meter.pendingExpired(at + (PENDING_RETENTION_DAYS + 1) * 86_400_000, 10);
+  expect(old.items.map((call) => [call.callKey.includes(held.reservation.id), call.receipted])).toEqual([[true, true]]);
 });
