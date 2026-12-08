@@ -237,6 +237,29 @@ describe("agent route: the company's own Bedrock (DEC 238)", () => {
     }
   });
 
+  it("the same refused request has the same money outcome on bedrock_byo and on the company's anthropic_key: every error head is free on both (ANTHROPIC-FREE-ERRORS-1208)", async () => {
+    const money = async (g: ReturnType<typeof gateway>) => ({
+      committed: await committed(g.meter),
+      rows: (await g.meter.read(scope)).map((row) => [row.committed, row.reservedMicros, row.spentMicros, row.estimatedMicros]),
+      billed: g.meter.billedCalls(claims.iss, cidA),
+    });
+    for (const status of [400, 404, 413, 422, 429, 500, 529]) {
+      const outcomes = [];
+      for (const source of ["bedrock_byo", "anthropic_key"] as const) {
+        let keyCalls = 0;
+        const g = gateway({ bedrock: () => failing(status), overrides: { transport: async (request) => { keyCalls += 1; return failing(status)(request); } } });
+        g.choices.saved.set(cidA, source);
+        await call(g.deps);
+        expect(source === "bedrock_byo" ? g.sent.length : keyCalls, `${source} ${status} was sent`).toBe(1);
+        outcomes.push(await money(g));
+      }
+      expect(outcomes[1], String(status)).toEqual(outcomes[0]);
+      expect(outcomes[1]!.committed, String(status)).toBe(0);
+      expect(outcomes[1]!.billed, String(status)).toEqual([]);
+      expect(outcomes[1]!.rows.every((row) => row.every((n) => n === 0)), String(status)).toBe(true);
+    }
+  });
+
   it("a Bedrock throttle in the company's own account (a model whose quota is 0 there) names the quota and the Region, free", async () => {
     const canary = '{"message":"Too many tokens. arn:aws:bedrock:eu-west-1:111111111111:inference-profile/secret"}';
     const g = gateway({ bedrock: () => failing(429, canary) });

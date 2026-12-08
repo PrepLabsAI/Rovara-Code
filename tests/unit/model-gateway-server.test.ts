@@ -81,8 +81,8 @@ it("keeps a failed settle reserved, handles key-port failures and strips all pro
     const e = setup(); e.deps.transport = async () => ({ status, body: (async function* () { yield Buffer.from(e.providerKey); })() });
     const response = await call(e.deps); expect(response.status).toBe(502); expect(response.text()).toBe('{"error":{"type":"provider_error","message":"provider unavailable"}}');
     const spent = (await e.meter.read(scope))[0]!.spentMicros;
-    // RETRY-PARITY-1204: a 429 and any 5xx carry no output and are free (the hold is released); a redirect, 401 and 403 keep their earlier accounting.
-    if (status === 429 || status === 500) expect(spent).toBe(0); else expect(spent).toBeGreaterThan(0);
+    // RETRY-PARITY-1204 and ANTHROPIC-FREE-ERRORS-1208: an error answer head (a redirect, 401, 403, 429, any 5xx) carries no output and is free (the hold is released), as on every other source.
+    expect(spent).toBe(0);
   }
 });
 it("uses person caps for member payers, refuses ambiguous auth, and isolates companies through the full handler", async () => {
