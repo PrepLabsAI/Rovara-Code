@@ -207,7 +207,7 @@ describe("the Slack Lambda's entry taking a handed-off event", () => {
   it("trusts nothing on the hand-off alone: the real ingress checks the carried signature and timestamp again", async () => {
     const claimEvent = vi.fn(async () => true);
     const ingress = createSlackIngressHandler({ secrets: async () => ({ signingSecret, botToken: "xoxb-1" }), now, claimEvent } as never);
-    const handler = createSlackAckHandler({ secrets: async () => ({ signingSecret }), handOff: async () => undefined, loadFull: async () => ingress as never, now });
+    const handler = createSlackAckHandler({ secrets: async () => ({ signingSecret }), handOff: async () => undefined, loadFull: async () => ingress, now });
     for (const forged of [
       { ...signedRequest(mention), body: JSON.stringify({ ...mention, event_id: "Ev2" }) },
       signedRequest(mention, { secret: "another-signing-secret-1234" }),
