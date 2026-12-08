@@ -22,6 +22,8 @@ import type { AssumeResult, BedrockSessionSource } from "../../packages/model-ga
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
 import type { LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
+import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
+import { ANSWERS_STEP } from "../../packages/model-gateway/src/answers-route.js";
 import type { ProductKeyRow } from "../../packages/model-gateway/src/product-seal.js";
 import type { ProviderRequest, ProviderTransport } from "../../packages/model-gateway/src/provider.js";
 import { AGENT_SOURCE_NOT_OFFERED, AGENT_SOURCE_SWITCHED_OFF, BEDROCK_ANTHROPIC_VERSION, BYO_BEDROCK_MODEL, BYO_BEDROCK_MODEL_NOT_ENABLED, BYO_BEDROCK_NOT_CONNECTED, BYO_BEDROCK_REFUSED, byoBedrockQuota, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
@@ -455,8 +457,9 @@ const running: RunningGateway[] = [];
 afterEach(async () => { for (const g of running.splice(0)) await g.drain(); });
 
 describe("gateway process: each company's own Bedrock from its saved choice", () => {
-  async function serve(byoOn: boolean, priced = false, kinds?: ReadonlySet<string>) {
-    const wire = new WireDynamo(Object.values(TABLES), { namespaceTables: true });
+  const ANSWERS_TABLES = { meter: "gwa-meter", ledger: "gwa-ledger", markers: "gwa-markers" };
+  async function serve(byoOn: boolean, priced = false, kinds?: ReadonlySet<string>, withAnswers = false) {
+    const wire = new WireDynamo([...Object.values(TABLES), ...Object.values(ANSWERS_TABLES)], { namespaceTables: true });
     const credentials = async () => ({ accessKeyId: "AKIATEST", secretAccessKey: "x" });
     const db = new Dynamo({ region: "us-west-2", credentials, transport: wire.transport });
     for (const cid of [cidA, cidB]) await db.put(TABLES.companies, { pk: `COMPANY#${cid}`, sk: "SETTINGS", companyId: cid, version: 1, settings: { budgets: { companyMonthlyUsdMicros: 500_000_000, memberMonthlyUsdMicros: null, projectMonthlyUsdMicros: null, taskUsdMicros: null } } });
@@ -469,6 +472,7 @@ describe("gateway process: each company's own Bedrock from its saved choice", ()
       db, fetch: async () => new Response(JSON.stringify({ keys: [jwk] }), { status: 200 }), now: () => now, listen: false, log: () => undefined,
       keys: { keyFor: async () => "rovara-install-key" }, agentKeys: g.companyKeys, byoBedrock: g.deps.agentAi!.byo!,
       transport: async (request) => { g.keySent.push(request); return { status: 200, body: answer() }; },
+      ...(withAnswers ? { answers: { keys: g.companyKeys, meter: new DynamoMeter({ db, tables: ANSWERS_TABLES, now: () => now, combinedCompany: { meter: TABLES.meter, markers: TABLES.markers } }) } } : {}),
     });
     running.push(started);
     return { started, g };
@@ -487,6 +491,18 @@ describe("gateway process: each company's own Bedrock from its saved choice", ()
     expect((await post(s.started.server, mint({ cid: cidB }))).statusCode).toBe(200);
     expect(s.g.sent.map((x) => x.region)).toEqual(["eu-west-1"]);
     expect(s.g.companyKeys.reads).toEqual([cidB]);
+  });
+
+  it("the deployed process answers A's questions on its own Bedrock too (same connection, role and Region), and B's on its own key", async () => {
+    const s = await serve(true, true, undefined, true);
+    const answers = (cid: string) => post(s.started.server, mint({ cid, stp: ANSWERS_STEP }), "/v1/answers/messages");
+    expect((await answers(cidA)).statusCode).toBe(200);
+    expect(s.g.sent.map((x) => x.region)).toEqual(["eu-west-1"]);
+    expect(s.g.sessions.asked.map((a) => a.row.cid)).toEqual([cidA]);
+    expect(s.g.keySent).toEqual([]);
+    expect((await answers(cidB)).statusCode).toBe(200);
+    expect(s.g.companyKeys.reads).toEqual([cidB]);
+    expect(s.g.sent).toHaveLength(1);
   });
 
   it("no authoritative snapshot: A is refused before STS or transport; B on its own key works", async () => {

@@ -4,7 +4,7 @@
 import { AnswerModelRefused, type AnswerModel, type AnswerModelReply, type AnswerModelSession, type AnswerModelTurn } from "./ports.js";
 import { rethrowRovaraAiPause } from "@agentx/contracts";
 
-export type AnswersGatewayRefusal = "not_set_up" | "over_budget" | "paused" | "unavailable";
+export type AnswersGatewayRefusal = "not_set_up" | "source_unsupported" | "byo_model" | "byo_refused" | "over_budget" | "paused" | "unavailable";
 
 /** What L4-E provides: reserve the answer's ceiling once, call the model inside that reservation, and settle (or release) it. Every method rejects with `AnswersGatewayError` for a refusal. */
 export interface AnswersGateway {

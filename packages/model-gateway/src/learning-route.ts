@@ -24,13 +24,14 @@ import type { CatalogEndpointModel } from "./endpoint-source.js";
 //            never a pause.
 import type { ChargeReceiptV1 } from "./charge-receipt.js";
 import { pinnedOrder, allowedSourcesOf, providerAllowedByPin, ownPathServing } from "./source-pin.js";
-import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSourceReader, type RovaraAi } from "./agent-ai.js";
+import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSourceReader, type ByoBedrock, type RovaraAi } from "./agent-ai.js";
+import { admitByo, failureByo, guardByo, keyByo, type ByoState } from "./answers-byo.js";
 import { validCaps, type Caps, type CapsScope, type CapsSource } from "./caps.js";
 import { guardRequest, type GuardFailure, type ModelLimitsSource } from "./guard.js";
 import { guardOpenAi, OpenAiUsageCollector } from "./learning-openai.js";
 import type { Meter, MeterItem } from "./meter.js";
 import type { ProviderTransport } from "./provider.js";
-import { rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
+import { claudePricedAs, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
 import type { TaskClaims } from "./model-gateway-token.js";
 import { GeminiUsageCollector, guardGemini, parseGeminiPath } from "./product-gemini.js";
 import { guardVertex, parseVertexPath, type VertexTarget } from "./product-vertex.js";
@@ -66,6 +67,12 @@ export const LEARNING_PAUSE_MESSAGES: Readonly<Record<LearningPauseReason, strin
   cost_too_high: "One learning call of this size cannot fit the company's monthly learning limit.",
 });
 const STATUS: Readonly<Record<LearningPauseReason, number>> = { lessons_off: 403, no_provider: 403, monthly_limit: 422, no_budget: 422, cost_too_high: 422 };
+/**
+ * Pause reasons only the answers purpose has (it can run on the company's own Bedrock, and says what to fix): `source_unsupported` (the company's first "Use AI from" source is one answers cannot serve),
+ * `byo_model` (its own Bedrock connection does not carry the answers model, or AWS has not enabled it) and `byo_refused` (AWS refused Rovara's use of its role). The learning purpose reads each as `no_provider`.
+ */
+export const ANSWERS_ONLY_PAUSE_REASONS = ["source_unsupported", "byo_model", "byo_refused"] as const;
+export type RoutePauseReason = LearningPauseReason | typeof ANSWERS_ONLY_PAUSE_REASONS[number];
 const NO_CAP = Number.MAX_SAFE_INTEGER;
 const UNAVAILABLE_CAPS = Object.freeze({}) as unknown as Caps;
 const unavailable: RouteRefusal = { ok: false, status: 503, code: "unavailable", message: "model access unavailable" };
@@ -80,7 +87,7 @@ export interface CompanyKeyFlavor {
   /** Every path of the purpose starts with this (`/v1/learning/`). */
   readonly pathPrefix: string;
   /** The refusal for a pause reason (a fixed message and the reason in the purpose's own header). */
-  paused(reason: LearningPauseReason): RouteRefusal;
+  paused(reason: RoutePauseReason): RouteRefusal;
   /** The response header that carries the call's settled cost (see GatewayRoute.costHeader). Absent: the purpose sends none (learning). */
   readonly costHeader?: string;
   /**
@@ -91,7 +98,7 @@ export interface CompanyKeyFlavor {
 }
 /** The default refusal words per meter row (unused in practice: `capRefusal` answers every permanent cap refusal). */
 const prefixOf = (text: string): Readonly<Record<MeterItem, string>> => ({ task: text, person: text, project: text, company: text, upkeep: text });
-export const LEARNING_FLAVOR: CompanyKeyFlavor = Object.freeze({ purpose: "learning", pathPrefix: LEARNING_PATH_PREFIX, paused: learningPaused });
+export const LEARNING_FLAVOR: CompanyKeyFlavor = Object.freeze({ purpose: "learning", pathPrefix: LEARNING_PATH_PREFIX, paused: (reason: RoutePauseReason) => learningPaused((ANSWERS_ONLY_PAUSE_REASONS as readonly string[]).includes(reason) ? "no_provider" : reason as LearningPauseReason) });
 
 /** The company's lessons switch. `true` only when it is on; a read that fails throws (the call answers 503). */
 export interface LessonsSwitch { isOn(cid: string, signal?: AbortSignal): Promise<boolean> }
@@ -119,11 +126,17 @@ export interface LearningKeySource {
 /**
  * DEC 254zzz312 slice 1: Messages purposes use the agent resolver. A company with no own source defaults to company-billed
  * Rovara AI; saved choices win. Only the configured exempt list is free. Signed exact prices, receipts and both caps apply.
- * Own-source adapter expansion follows separately; an unsupported selected source refuses without changing payer.
+ * An unsupported selected source refuses without changing payer. The answers purpose also serves a company that chose its own Bedrock ("bedrock_byo", `byoSource`): through the same role, session, call shape and
+ * spend records as the agent route (rovara-ai-call.ts byoCall); the customer pays AWS, and the meter counts the call at list price under the answers month and the one company cap. Any other source answers cannot
+ * serve (its own OpenAI or OpenRouter key, its own endpoint) refuses with `source_unsupported`, never moving to another source.
  */
 export interface RovaraDefaultOptions { ai: RovaraAi; sources: AgentAiSourceReader; disabled?: ReadonlySet<string>; switchedOn?: ReadonlySet<string> }
+/** The company's own Bedrock for the answers purpose (the agent route's ByoBedrock, the saved-order reader and the install's switched-on kinds). Absent: a company that chose its own Bedrock gets `source_unsupported`. */
+export interface ByoSourceOptions { byo: ByoBedrock; sources: AgentAiSourceReader; switchedOn?: ReadonlySet<string> }
 export interface LearningRouteOptions {
   rovaraDefault?: RovaraDefaultOptions;
+  /** Answers only (ignored by the learning purpose): serve a company whose "Use AI from" is its own Bedrock. */
+  byoSource?: ByoSourceOptions;
   keys: LearningKeySource;
   /** Its OWN meter (separate tables), combined with the agent meter's company row (`combinedCompany` must be true, DEC 228c). */
   meter: Meter;
@@ -192,18 +205,28 @@ export function createPurposeCaps(companyCaps: CapsSource, monthFor: (company: C
  * Read on the Anthropic path, and on the learning flavor's OpenAI path: that path serves only a company that SELECTED its own OpenAI key (a connected key alone, or a client that picks the wrong path,
  * never moves a company that chose another source onto it). Gemini, Vertex and the answers flavor's OpenAI path keep their own rule (their connection alone).
  */
-async function sourceServing(rovaraDefault: RovaraDefaultOptions | undefined, keys: LearningKeySource, provider: "anthropic" | "gemini" | "vertex" | "openai", purpose: CompanyKeyFlavor["purpose"], claims: { iss: string; cid: string; srcs?: readonly string[] | undefined }, signal: AbortSignal | undefined): Promise<"rovara" | "own" | "pause"> {
+async function sourceServing(rovaraDefault: RovaraDefaultOptions | undefined, byoSource: ByoSourceOptions | undefined, keys: LearningKeySource, provider: "anthropic" | "gemini" | "vertex" | "openai", purpose: CompanyKeyFlavor["purpose"], claims: { iss: string; cid: string; srcs?: readonly string[] | undefined }, signal: AbortSignal | undefined): Promise<"rovara" | "own" | "byo" | "unsupported" | "pause"> {
   // SOURCE-PIN: Gemini and Vertex are no choice of "Use AI from" and the OpenAI key serves only a list that names it, whatever the purpose: a pinned company's call is refused, never sent on a source it left out.
   if (!providerAllowedByPin(provider, allowedSourcesOf(claims))) return "pause";
   const checked = provider === "anthropic" || (provider === "openai" && purpose === "learning");
   // SOURCE-PIN: with no saved order to read (no Rovara's AI here), the Anthropic path is the company's own Anthropic key: a pinned call may use it only when its list names it.
-  if (!checked || rovaraDefault === undefined) return ownPathServing(provider, allowedSourcesOf(claims));
-  const resolved = await resolveAgentSource({ sources: rovaraDefault.sources, keys }, claims.iss, claims.cid, signal);
+  const reader = rovaraDefault?.sources ?? byoSource?.sources;
+  if (!checked || reader === undefined) return ownPathServing(provider, allowedSourcesOf(claims));
+  const resolved = await resolveAgentSource({ sources: reader, keys }, claims.iss, claims.cid, signal);
   // SOURCE-PIN: a token that carries the company's allowed sources is served by the first of THEM (the saved order cut down to them), so a source the "Use AI from" choice left out (Rovara's AI included) never serves it.
   const first = claims.srcs === undefined ? resolved.source : pinnedOrder(resolved, allowedSourcesOf(claims))[0];
   if (provider === "openai") return first === "openai_key" ? "own" : "pause";
+  return anthropicPathServing(first, rovaraDefault, purpose === "answers" ? byoSource : undefined, ownPathServing(provider, allowedSourcesOf(claims)));
+}
+/** Who serves the Anthropic Messages path for the company's first source. `legacy` is what the path does with no saved order to read (no Rovara's AI here). */
+function anthropicPathServing(first: string | undefined, rovaraDefault: RovaraDefaultOptions | undefined, byoSource: ByoSourceOptions | undefined, legacy: "own" | "pause"): "rovara" | "own" | "byo" | "unsupported" | "pause" {
+  // The company's own Bedrock serves the answers purpose on the Anthropic Messages path (the agent route's call shape); never when the install has not switched that kind on.
+  if (first === "bedrock_byo" && byoSource !== undefined) return agentSourceSwitchedOn("bedrock_byo", byoSource.switchedOn ?? new Set<string>()) ? "byo" : "unsupported";
+  if (rovaraDefault === undefined) return legacy;
   if (first === "rovara") return agentSourceSwitchedOn("rovara", rovaraDefault.switchedOn ?? new Set<string>()) ? "rovara" : "pause";
-  return first === "anthropic_key" ? "own" : "pause";
+  if (first === "anthropic_key") return "own";
+  // A source this purpose has no way to serve (own Bedrock for learning, an OpenAI or OpenRouter key, an own endpoint): its own words, never another source.
+  return first === undefined ? "pause" : "unsupported";
 }
 
 export function createLearningRoutes(options: LearningRouteOptions): LearningRouteFactory & { caps: CapsSource } {
@@ -212,7 +235,7 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
   const flavor = options.flavor ?? LEARNING_FLAVOR;
   if (flavor.purpose === "learning" && options.lessons === undefined) throw new Error("the learning route needs the lessons switch");
   const learningCaps = options.monthFor === undefined ? createLearningCaps(options.companyCaps, ceiling) : createPurposeCaps(options.companyCaps, options.monthFor);
-  const paused = (reason: LearningPauseReason): RouteRefusal => flavor.paused(reason);
+  const paused = (reason: RoutePauseReason): RouteRefusal => flavor.paused(reason);
   return {
     caps: learningCaps,
     route(path, query) {
@@ -231,36 +254,58 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
       let target: VertexTarget | undefined;
       // Set by admit when the company is served by Rovara's AI (DEC 254zzz3(1)); then its own key is never read.
       let rovara: { ai: RovaraAi; marker: string } | undefined;
+      // Set by admit when an answers call is served by the company's own Bedrock (as the agent route's `byo`): its role, session and transport; neither its key nor Rovara's account is used.
+      let byo: ByoState | undefined;
+      let byoCharge: GatewayRoute["chargeSource"];
       let ownSource: GatewayRoute["chargeSource"];
       let boundKey: (() => Promise<string | undefined>) | undefined;
+      /** The company's own account of this provider (the charge source and the key it opens), or the refusal. */
+      const bindOwnAccount = async (claims: TaskClaims, signal: AbortSignal | undefined): Promise<RouteRefusal | undefined> => {
+        if (options.keys.resolveForCharge === undefined) return (await options.keys.connected(claims.iss, claims.cid, provider, signal)) === true ? undefined : paused("no_provider");
+        const saved = await options.keys.resolveForCharge(claims.iss, claims.cid, provider, signal);
+        if (saved === undefined) return paused("no_provider");
+        ownSource = { source: saved.source, billing: "external_provider" };
+        boundKey = () => saved.key();
+        return undefined;
+      };
+      /** Vertex: the company's connected project and location; the path must name them, whatever the token could reach. */
+      const bindVertex = async (claims: TaskClaims, signal: AbortSignal | undefined): Promise<RouteRefusal | undefined> => {
+        target = await options.keys.vertexTarget?.(claims.iss, claims.cid, signal);
+        if (target === undefined) return paused("no_provider");
+        return vertexPath!.project !== target.projectId || vertexPath!.location !== target.location ? { ok: false, status: 400, code: "not_allowed", message: "request not allowed" } : undefined;
+      };
+      /** The checked call as the admitted source sends it: the model is one of the token's; own Bedrock sends the id the company picked; Rovara's AI only an allow-listed model. */
+      const forSource = (checked: RouteCall, claims: TaskClaims): RouteCall | GuardFailure => {
+        if (!claims.mdl.includes(checked.model)) return notAllowed;
+        if (byo !== undefined) return guardByo(byo, checked);
+        if (rovara === undefined) return checked;
+        return options.rovaraDefault?.disabled?.has(checked.model) === true ? notAllowed : rovaraGuard(checked, rovara.ai);
+      };
       const route: GatewayRoute = {
-        get chargeSource() { return rovara === undefined || who === undefined ? ownSource : rovaraChargeSource(rovara.ai, who.cid); },
-        get payer() { return rovara === undefined ? undefined : "rovara"; },
+        get chargeSource() { return byo !== undefined ? byoCharge : rovara === undefined || who === undefined ? ownSource : rovaraChargeSource(rovara.ai, who.cid); },
+        // Own Bedrock: the customer pays AWS (the core meters it spend-first at list price and records `customerSource`, as for the agent route); Rovara's AI: Rovara bills the company.
+        get payer() { return byo !== undefined ? "bedrock_byo" : rovara === undefined ? undefined : "rovara"; },
         // The price rows' provider: Vertex is priced on the Gemini rows and the Vertex rows, at the dearer (alsoPricedAs). Rovara's AI is priced on the Bedrock rows.
-        get provider() { return rovara !== undefined ? "bedrock" : provider === "vertex" ? "gemini" : provider; }, product: false, purpose: flavor.purpose, ...(flavor.costHeader === undefined ? {} : { costHeader: flavor.costHeader }), stopsWithTask: false, meter: options.meter, prefix: prefixOf(paused("monthly_limit").message),
+        get provider() { return rovara !== undefined || byo !== undefined ? "bedrock" : provider === "vertex" ? "gemini" : provider; }, product: false, purpose: flavor.purpose, ...(flavor.costHeader === undefined ? {} : { costHeader: flavor.costHeader }), stopsWithTask: false, meter: options.meter, prefix: prefixOf(paused("monthly_limit").message),
         async admit(claims, signal) {
           try {
             // The switch first: while it is off nothing else is read, held or sent.
             if (options.lessons !== undefined && (await options.lessons.isOn(claims.cid, signal)) !== true) return paused("lessons_off");
             const ai = options.rovaraDefault;
-            const serving = await sourceServing(options.rovaraDefault, options.keys, provider, flavor.purpose, claims, signal);
+            const serving = await sourceServing(options.rovaraDefault, flavor.purpose === "answers" ? options.byoSource : undefined, options.keys, provider, flavor.purpose, claims, signal);
             if (serving === "pause") return paused("no_provider");
+            if (serving === "unsupported") return paused("source_unsupported");
             if (serving === "rovara" && ai !== undefined) rovara = { ai: ai.ai, marker: `rovara-ai-${randomUUID()}` };
+            if (serving === "byo" && options.byoSource !== undefined) {
+              const own = await admitByo(options.byoSource, claims, signal, paused);
+              if ("ok" in own) return own;
+              byo = own.state; byoCharge = own.charge;
+            }
             // Connected FOR THIS provider: one account's key is never used on another provider's path.
-            if (rovara === undefined) {
-              if (options.keys.resolveForCharge !== undefined) {
-                const saved = await options.keys.resolveForCharge(claims.iss, claims.cid, provider, signal);
-                if (saved === undefined) return paused("no_provider");
-                ownSource = { source: saved.source, billing: "external_provider" };
-                boundKey = () => saved.key();
-              } else if ((await options.keys.connected(claims.iss, claims.cid, provider, signal)) !== true) return paused("no_provider");
-            }
-            if (provider === "vertex") {
-              target = await options.keys.vertexTarget?.(claims.iss, claims.cid, signal);
-              if (target === undefined) return paused("no_provider");
-              // The path must name the CONNECTED project and location, whatever the token could reach.
-              if (vertexPath!.project !== target.projectId || vertexPath!.location !== target.location) return { ok: false, status: 400, code: "not_allowed", message: "request not allowed" };
-            }
+            const bound = rovara === undefined && byo === undefined ? await bindOwnAccount(claims, signal) : undefined;
+            if (bound !== undefined) return bound;
+            const vertex = provider === "vertex" ? await bindVertex(claims, signal) : undefined;
+            if (vertex !== undefined) return vertex;
           } catch { return unavailable; }
           who = { iss: claims.iss, cid: claims.cid };
           admitted = true;
@@ -271,14 +316,8 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
             : provider === "openai" ? guardOpenAi(bytes, headers, options.modelLimits)
             : provider === "gemini" ? guardGemini(bytes, headers, geminiPath!, options.modelLimits)
             : target === undefined ? unavailableGuard : guardVertex(bytes, headers, vertexPath!, target, options.modelLimits);
-          // Every provider: the model is one of the token's (Code decides which model a learning call uses).
-          if (checked.ok && !claims.mdl.includes(checked.model)) return notAllowed;
-          // Rovara's AI: only an allow-listed model, as Bedrock takes it (the same translation as the agent route's).
-          if (rovara !== undefined && checked.ok) {
-            if (options.rovaraDefault?.disabled?.has(checked.model) === true) return notAllowed;
-            return rovaraGuard(checked, rovara.ai);
-          }
-          return checked;
+          // Every provider: the model is one of the token's (Code decides which model a learning call uses); then the admitted source's own call shape.
+          return checked.ok ? forSource(checked, claims) : checked;
         },
         // The company pays: no person row, whoever started the task.
         scope: (claims) => ({ iss: claims.iss, cid: claims.cid, pid: claims.pid, tid: claims.tid }),
@@ -309,19 +348,26 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
           try { if (options.lessons !== undefined && (await options.lessons.isOn(claims.cid, signal)) !== true) { notSent = paused("lessons_off"); return ""; } }
           catch { notSent = unavailable; return ""; }
           if (rovara !== undefined) return rovara.marker;
+          if (byo !== undefined) {
+            const own = await keyByo(byo, claims, signal, paused, unavailable);
+            if ("notSent" in own) { notSent = own.notSent; return ""; }
+            return own.key;
+          }
           const key = await (boundKey !== undefined ? boundKey() : options.keys.keyFor(claims.iss, claims.cid, provider, signal));
           if (key === undefined) { notSent = paused("no_provider"); return ""; }
           return key;
         },
         notSent: () => notSent,
-        get transport() { return rovara !== undefined ? rovara.ai.transport : transport; },
+        get transport() { return byo !== undefined ? byo.transport : rovara !== undefined ? rovara.ai.transport : transport; },
         line: (claims, model) => rovara === undefined ? undefined : { source: "rovara_ai", charge: rovara.ai.exempt.has(claims.cid) ? "exempt" : "customer", model },
         usage: () => provider === "anthropic" ? new UsageCollector() : provider === "openai" ? new OpenAiUsageCollector() : new GeminiUsageCollector(),
         // Gemini, Vertex and OpenAI: the first bytes of a failed answer are read to tell a refused key from a refused request.
-        get failureBody() { return provider !== "anthropic" || rovara !== undefined; },
+        get failureBody() { return provider !== "anthropic" || rovara !== undefined || byo !== undefined; },
         // Bedrock on Rovara's own account: a call that fails after it was sent settles at what was used (failed-call.ts).
         get settlesFailedCalls() { return rovara !== undefined ? true as const : undefined; },
         providerFailure(status, body) {
+          // A Bedrock error answer on the company's OWN account: the agent route's rules, in the answers pause words (answers-byo.ts).
+          if (byo !== undefined) return failureByo(byo, status, body, paused);
           // A Bedrock error answer on Rovara's own account: free; its refusal of Rovara's own role is Rovara's to fix (not the company's key).
           if (rovara !== undefined) return rovaraProviderFailure(status, body);
           const refusedKey = () => {
@@ -339,7 +385,8 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
           // Otherwise the agent route's rule (RETRY-PARITY-1204): a 429 or any 5xx has no output and is free (the hold is released); the rest keep the hold.
           return { charged: !errorHeadReleasesHold(status), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
         },
-        ...(provider === "vertex" ? { alsoPricedAs: (model: string) => [{ provider: "vertex", model }, { provider: "vertex", model: `vertex_ai/${model}` }] } : {}),
+        // Own Bedrock is priced at the dearer of its Bedrock row and the Anthropic row of the Claude model it stands for (the agent route's rule), so the cap never counts less than either list price.
+        ...(provider === "vertex" ? { alsoPricedAs: (model: string) => [{ provider: "vertex", model }, { provider: "vertex", model: `vertex_ai/${model}` }] } : provider === "anthropic" ? { alsoPricedAs: (model: string) => byo === undefined ? [] : claudePricedAs(byo.connection.models, model) } : {}),
       };
       return route;
     },

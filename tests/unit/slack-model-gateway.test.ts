@@ -9,7 +9,7 @@ import { signedRunPriceResponse } from "../support/signed-run-price-fetch.js";
 // runtime. An injected fetch stands in for both the broker and the gateway; nothing reaches a network.
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { SLACK_MODEL_WORDS, TaskTokenClaimsSchema, type SlackChannelBinding, type SlackThread } from "@agentx/contracts";
+import { SLACK_MODEL_WORDS, modelRefusalFor, TaskTokenClaimsSchema, type SlackChannelBinding, type SlackThread } from "@agentx/contracts";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { ANSWERS_STEP } from "../../packages/broker/src/core-host/gateway-answers.js";
 import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
@@ -234,6 +234,22 @@ describe("the chat runtime of a company's thread", () => {
     expect(turnRefusalWords(models)).not.toContain("sk-ant");
   });
 
+  it.each([
+    ["source_unsupported", SLACK_MODEL_WORDS.sourceUnsupported],
+    ["byo_model", SLACK_MODEL_WORDS.byoModel],
+    ["byo_refused", SLACK_MODEL_WORDS.byoRefused],
+  ] as const)("a company AI choice an admin can fix (%s) says what to change, in its own fixed words, never as a limit", async (reason, words) => {
+    const w = world({ gateway: () => paused(403, reason) });
+    const models = await w.resolve(TEAM_A);
+    if (models.kind !== "gateway") throw new Error("gateway expected");
+    const model = models.models.runtime.getModel(models.models.model.provider, models.models.model.modelId)!;
+    await models.models.runtime.completeSimple(model, ask);
+    expect(turnRefusalWords(models)).toBe(words);
+    expect(words).not.toBe(SLACK_MODEL_WORDS.paused);
+    expect(words).not.toBe(SLACK_MODEL_WORDS.noProvider);
+    expect(modelRefusalFor(reason)).toBeDefined();
+  });
+
   it("a company over its cap (monthly limit, no room, a call too big) gets the fixed limit words", async () => {
     for (const reason of ["monthly_limit", "no_budget", "cost_too_high", "a_reason_nobody_knows"]) {
       const w = world({ gateway: () => paused(422, reason) });
@@ -327,6 +343,17 @@ describe("the gate's classifier and the message router use the same company runt
     const w = world({ gateway: () => paused(403, "no_provider") });
     const result = await routerOf(w, TEAM_A)("fix the bug");
     expect(result).toEqual({ kind: "unclear", outcome: "unavailable" });
+    expect(JSON.stringify(result)).not.toContain("sk-ant");
+  });
+
+  it.each([
+    ["source_unsupported", "sourceUnsupported", "source"],
+    ["byo_model", "byoModel", "model"],
+    ["byo_refused", "byoRefused", "role"],
+  ] as const)("a company AI choice an admin can fix (%s) routes `unavailable` with the fix named, never the gateway's words", async (reason, _words, fix) => {
+    const w = world({ gateway: () => paused(403, reason) });
+    const result = await routerOf(w, TEAM_A)("fix the bug");
+    expect(result).toEqual({ kind: "unclear", outcome: "unavailable", fix });
     expect(JSON.stringify(result)).not.toContain("sk-ant");
   });
 

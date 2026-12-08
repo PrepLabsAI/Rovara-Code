@@ -325,7 +325,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
         await rate.give(personId);
         rethrowRovaraAiPause(error);
         if (error instanceof AnswerModelRefused) {
-          if (error.reason === "not_set_up") return AnswerResponseSchema.parse({ threadId, outcome: "not_set_up", text: "", honesty: ANSWER_WORDS.notSetUp, unconfirmed: [], sources: [], wikiPages: [] });
+          if (isNotSetUp(error.reason)) return AnswerResponseSchema.parse({ threadId, outcome: "not_set_up", text: "", honesty: notSetUpWords(error.reason), unconfirmed: [], sources: [], wikiPages: [] });
           if (error.reason === "unavailable") failed("model_unavailable");
           throw agentXError("TOO_MANY_REQUESTS", error.reason === "over_budget" ? ANSWER_WORDS.limitReached : error.reason === "paused" ? ANSWER_WORDS.paused : ANSWER_WORDS.unavailable);
         }
@@ -354,10 +354,10 @@ export function createAnswerService(deps: AnswerServiceDeps) {
           await rethrowPausedAnswer(error, turn, () => rate.give(personId));
           if (error instanceof AnswerModelRefused && (error.reason === "over_budget" || (error.reason === "paused" && turn > 0))) { ranOut = true; break; }
           // The hosted gateway holds the money call by call, so its refusals (no key connected, the month's limit) come on the first turn: nothing was asked of the model, so the place is given back.
-          if (turn === 0 && error instanceof AnswerModelRefused && (error.reason === "not_set_up" || error.reason === "paused")) {
+          if (turn === 0 && error instanceof AnswerModelRefused && (isNotSetUp(error.reason) || error.reason === "paused")) {
             await rate.give(personId);
             if (error.reason === "paused") throw agentXError("TOO_MANY_REQUESTS", ANSWER_WORDS.paused);
-            return AnswerResponseSchema.parse({ threadId, outcome: "not_set_up", text: "", honesty: ANSWER_WORDS.notSetUp, unconfirmed: [], sources: [], wikiPages: [] });
+            return AnswerResponseSchema.parse({ threadId, outcome: "not_set_up", text: "", honesty: notSetUpWords(error.reason), unconfirmed: [], sources: [], wikiPages: [] });
           }
           failed("model_unavailable");
           if (turn === 0) throw unavailable();
@@ -470,6 +470,11 @@ export function createAnswerService(deps: AnswerServiceDeps) {
 export type AnswerService = ReturnType<typeof createAnswerService>;
 
 /** A first-call install refusal did no model work, so it returns the person's place just like the other gateway pauses. */
+/** Whether a model refusal reads as "not set up": no key or gateway purpose, or an AI choice the company's admin can fix. */
+const NOT_SET_UP_WORDS: Readonly<Partial<Record<AnswerModelRefused["reason"], string>>> = { not_set_up: ANSWER_WORDS.notSetUp, source_unsupported: ANSWER_WORDS.sourceUnsupported, byo_model: ANSWER_WORDS.byoModel, byo_refused: ANSWER_WORDS.byoRefused };
+const isNotSetUp = (reason: AnswerModelRefused["reason"]): boolean => NOT_SET_UP_WORDS[reason] !== undefined;
+/** The fixed words of a not-set-up refusal: the plain ones, or the fix the admin can make. */
+const notSetUpWords = (reason: AnswerModelRefused["reason"]): string => NOT_SET_UP_WORDS[reason] ?? ANSWER_WORDS.notSetUp;
 async function rethrowPausedAnswer(error: unknown, turn: number, giveBack: () => Promise<void>): Promise<void> {
   if (!isRovaraAiPauseError(error)) return;
   if (turn === 0) await giveBack();

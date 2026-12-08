@@ -171,6 +171,19 @@ describe("the Slack service's routing (Task 21)", () => {
     }
   });
 
+  it.each([
+    ["source", "unchecked_source", "I couldn't check this request: your company's first AI source can't answer here. A company admin can pick another under Use AI from in Rovara."],
+    ["model", "unchecked_model", "I couldn't check this request: your company's Bedrock doesn't have the model I use. A company admin can add it to the connection in Rovara."],
+    ["role", "unchecked_role", "I couldn't check this request: AWS refused Rovara's use of your company's Bedrock role. A company admin can test the connection in Rovara settings."],
+  ] as const)("a check the company's AI could not run (%s) posts the card with the fix named, saves it, and a rebuilt card reads the same", async (fix, suggestion, words) => {
+    const { slack, log, offer, notify, store } = setup();
+    await routeSlackRequest(message, { route: async () => ({ kind: "unclear", outcome: "unavailable", fix }), offer, notify, answer: async () => undefined, finish: async () => undefined, log });
+    const card = slack.lastPostWithAction(WORKFLOW_PATH_ANSWER_ACTION);
+    expect(card.text).toContain(words);
+    expect(JSON.stringify(card.blocks)).not.toContain("\"style\":\"primary\"");
+    expect(await store.choose({ thread, userId: message.userId, workflowPath: "QUICK" })).toMatchObject({ suggestion });
+  });
+
   it("keeps the card's choice with its message, so a typed answer can retire it, and counts the request done", async () => {
     const { slack, log, offer, notify, store } = setup();
     const finished: string[] = [];

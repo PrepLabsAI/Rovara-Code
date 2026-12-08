@@ -475,7 +475,8 @@ for (const purpose of ["answers", "learning"] as const) {
       for (const saved of ["openai_key", "custom_endpoint", "bedrock_byo", "anthropic_key"] as const) {
         const g = purposeGateway(purpose); g.choices.saved.set(cidA, saved);
         const sink = await ask(g.deps, purpose);
-        expect(sink.headers[purpose === "answers" ? ANSWERS_PAUSE_HEADER : "x-rovara-lessons-pause"]).toBe("no_provider");
+        // Answers says why when the saved source is one it cannot serve (source_unsupported); learning keeps its one no_provider; an own Anthropic key that is not connected is no_provider on both.
+        expect(sink.headers[purpose === "answers" ? ANSWERS_PAUSE_HEADER : "x-rovara-lessons-pause"]).toBe(purpose === "answers" && saved !== "anthropic_key" ? "source_unsupported" : "no_provider");
         expect(g.rovaraSent).toEqual([]);
       }
     });

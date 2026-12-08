@@ -122,6 +122,21 @@ describe("outcomes", () => {
     expect((await svc.ask({ personId: ADA, project: "alpha", body: body() })).outcome).toBe("not_set_up");
   });
 
+  it("a company AI choice the admin can fix reads as 'not set up' in its own fixed words, on open and on the first turn, and gives the place back", async () => {
+    const w = ready();
+    const words = { source_unsupported: ANSWER_WORDS.sourceUnsupported, byo_model: ANSWER_WORDS.byoModel, byo_refused: ANSWER_WORDS.byoRefused } as const;
+    for (const [reason, honesty] of Object.entries(words) as Array<[keyof typeof words, string]>) {
+      expect(honesty, reason).not.toBe(ANSWER_WORDS.notSetUp);
+      const onOpen = w.service({ model: scriptedModel([answer([goodSentence])], { openRefusal: new AnswerModelRefused(reason) }), over: { perPersonPerHour: 1 } });
+      for (let n = 0; n < 2; n += 1) expect(await onOpen.ask({ personId: ADA, project: "alpha", body: body() }), reason).toMatchObject({ outcome: "not_set_up", text: "", honesty, sources: [] });
+      const onTurn = scriptedModel([new AnswerModelRefused(reason)]);
+      const result = await w.service({ model: onTurn, over: { perPersonPerHour: 1 } }).ask({ personId: ADA, project: "alpha", body: body() });
+      expect(result, reason).toMatchObject({ outcome: "not_set_up", text: "", honesty, sources: [] });
+      expect(result.action).toBeUndefined();
+      expect(onTurn.finished).toHaveLength(1);
+    }
+  });
+
   it("a spending limit at the gateway is a fixed 429, and a fault is a fixed 503; neither echoes anything", async () => {
     const w = ready();
     expect(await refusal(w.service({ model: scriptedModel([], { openRefusal: new AnswerModelRefused("over_budget") }) }).ask({ personId: ADA, project: "alpha", body: body() }))).toEqual({ code: "TOO_MANY_REQUESTS", message: ANSWER_WORDS.limitReached });

@@ -96,6 +96,10 @@ export const ANSWER_WORDS = {
   rate: "You've asked a lot of questions lately. Try again a little later.",
   unavailable: "Couldn't answer that just now.",
   limitReached: "This project has reached its spending limit for now.",
+  /** The gateway paused answers because of the company's AI choice, and an admin can fix it (each its own words; the outcome is still `not_set_up`). */
+  sourceUnsupported: "Answers can't run on your company's first AI source yet. A company admin can choose Rovara's AI, Anthropic or Bedrock under Use AI from.",
+  byoModel: "Your company's Bedrock doesn't have the model answers use. A company admin can add it to the connection and enable it in AWS.",
+  byoRefused: "AWS refused Rovara's use of your company's Bedrock role. A company admin can test the connection in settings.",
   /** The company's monthly answers limit or budget has no room (the gateway's `answers_paused`), or one answer cannot fit it. */
   paused: "Answers are paused for this month.",
   badRequest: "An answer needs a request ID and a question of 1 to 1,000 characters.",

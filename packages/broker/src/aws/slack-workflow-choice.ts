@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import {
   REQUEST_SUGGESTIONS,
+  isUncheckedSuggestion,
   SlackMessageTimestampSchema,
   SlackThreadSchema,
   SlackUserIdSchema,
@@ -70,7 +71,7 @@ export function choiceWordsNotice(pending: WaitingChoice): string {
   if (pending.fromAnswer === true) return "This request is waiting for your choice. Press Start a Quick task, or reply `start` or `quick`.";
   const words = pending.suggestion === "small_change" ? "`start`, `full` or `answer`"
     : pending.suggestion === "large_change" ? "`start`, `quick` or `answer`"
-      : pending.suggestion === "unclear" || pending.suggestion === "unchecked" ? "`answer`, `quick` or `full`" : "`quick` or `full`";
+      : pending.suggestion === "unclear" || isUncheckedSuggestion(pending.suggestion) ? "`answer`, `quick` or `full`" : "`quick` or `full`";
   return `This request is waiting for your choice. Press a button, or reply ${words}.`;
 }
 

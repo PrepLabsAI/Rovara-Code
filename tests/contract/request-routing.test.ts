@@ -105,8 +105,22 @@ describe("the routed request's card", () => {
     expect(suggestionCardText("unchecked")).toBe(card.text.split("\nPick a button")[0]);
   });
 
+  it.each([
+    ["unchecked_source", "I couldn't check this request: your company's first AI source can't answer here. A company admin can pick another under Use AI from in Rovara. Choose how to handle it."],
+    ["unchecked_model", "I couldn't check this request: your company's Bedrock doesn't have the model I use. A company admin can add it to the connection in Rovara. Choose how to handle it."],
+    ["unchecked_role", "I couldn't check this request: AWS refused Rovara's use of your company's Bedrock role. A company admin can test the connection in Rovara settings. Choose how to handle it."],
+  ] as const)("a check that could not run because the company's AI needs a fix (%s) names the fix, marks no button and offers the same three choices", (suggestion, first) => {
+    const { card, elements } = buttons(suggestion);
+    expect(card.text.startsWith(first)).toBe(true);
+    expect(card.text).not.toMatch(/I suggest|couldn't tell|recommend/iu);
+    expect(card.text).toContain("Pick a button, or reply `answer`, `quick` or `full`.");
+    expect(elements).toEqual([["Just answer", WORKFLOW_PATH_ANSWER_ACTION, ""], ["Quick", WORKFLOW_PATH_QUICK_ACTION, ""], ["Full", WORKFLOW_PATH_FULL_ACTION, ""]]);
+    expect(routeChoiceLabel(suggestion, "QUICK")).toBe("picked_path");
+    expect(routeChoiceLabel(suggestion, "ANSWER")).toBe("just_answer");
+  });
+
   it("binds every button to the one saved request, says who can choose, and passes Slack's limits and the copy rules", () => {
-    for (const suggestion of ["small_change", "large_change", "unclear", "unchecked"] as const) {
+    for (const suggestion of ["small_change", "large_change", "unclear", "unchecked", "unchecked_source", "unchecked_model", "unchecked_role"] as const) {
       const { card, values } = buttons(suggestion);
       expect(values.every((value) => (JSON.parse(value) as { choiceId?: unknown }).choiceId === CHOICE_ID)).toBe(true);
       expect(JSON.stringify(card.blocks)).toContain("Only <@U0123456789> can choose.");
