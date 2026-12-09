@@ -25,8 +25,9 @@ export interface SignInProvider {
   /**
    * `workspaceHint` (L4-SIGNIN): a Slack workspace id the browser remembers, passed on as Slack's `team` so Slack opens on that workspace. Slack alone uses it, and only when
    * any workspace may sign in; it is a convenience and never decides who is signed in (`complete` never sees it). Anything that is not a workspace id is dropped.
+   * `accountChooser` (#27): ask the provider to show its account picker. GitHub alone uses it (`prompt=select_account`); it is a display request and never decides who is signed in.
    */
-  authorizeUrl(input: { state: string; nonce: string; redirectUri: string; workspaceHint?: string }): Promise<string>;
+  authorizeUrl(input: { state: string; nonce: string; redirectUri: string; workspaceHint?: string; accountChooser?: boolean }): Promise<string>;
   complete(input: { code: string; nonce: string; redirectUri: string }): Promise<ProviderResult>;
   /**
    * Cloud sign-out, issue 314: where to send the browser to end the provider's own session (its sign-in cookie), so the next sign-in shows the provider's
@@ -303,9 +304,10 @@ export function githubSignInProvider(input: { clientId: string; clientSecret: ()
   const refused = (reason: string): ProviderResult => ({ ok: false, reason: `GitHub refused the sign-in (${reason}); run agentx login again` });
   return {
     method: "github",
-    async authorizeUrl({ state, nonce, redirectUri }) {
+    async authorizeUrl({ state, nonce, redirectUri, accountChooser }) {
       const url = new URL("https://github.com/login/oauth/authorize");
-      for (const [key, value] of Object.entries({ client_id: input.clientId, redirect_uri: redirectUri, scope: GITHUB_SCOPES, state, code_challenge: challenge(nonce), code_challenge_method: "S256", allow_signup: "true" })) url.searchParams.set(key, value);
+      // GitHub's docs (authorizing OAuth apps; user access tokens for GitHub Apps): `prompt=select_account` forces the account picker. Sent only when asked.
+      for (const [key, value] of Object.entries({ client_id: input.clientId, redirect_uri: redirectUri, scope: GITHUB_SCOPES, state, code_challenge: challenge(nonce), code_challenge_method: "S256", allow_signup: "true", ...(accountChooser === true ? { prompt: "select_account" } : {}) })) url.searchParams.set(key, value);
       return url.toString();
     },
     async complete({ code, nonce, redirectUri }) {
