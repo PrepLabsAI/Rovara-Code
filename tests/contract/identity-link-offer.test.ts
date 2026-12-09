@@ -470,7 +470,7 @@ describe("the sign-in alert of a link (AUTH-SESSIONS)", () => {
       throw new Error("Slack is down");
     });
     expect(answer).toEqual({ method: "slack", signInAgain: true });
-    expect(seen).toEqual([{ merged: P, alerts: 1, alert: expect.objectContaining({ personId: P, kind: "added", method: "slack", by: "self", id: alerts(w)[0]!.id }) }]);
+    expect(seen).toEqual([{ merged: P, alerts: 1, alert: { personId: P, kind: "added", method: "slack", by: "self", id: alerts(w)[0]!.id } }]);
   });
 
   it("'That was me' is refused from a session signed in with the linked method; P's own GitHub session may dismiss it", async () => {
