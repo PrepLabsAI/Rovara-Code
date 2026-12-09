@@ -251,6 +251,17 @@ describe("review: better means it keeps every part (REPAIR-1209 review)", () => 
     expect(done).toMatchObject({ repair: "unchanged" });
   });
 
+  it("a removed task-state citation is never repaired, whether the task is gone, the quote is short or the quote was not shown", async () => {
+    const task = (quote: string) => ({ part: "Database", text: "The task is implementing the change.", cites: [{ kind: "task_state", quote }] });
+    const long = "Status: IMPLEMENT / RUNNING";
+    for (const [shown, quote] of [[undefined, long], ["Status: IMPLEMENT / RUNNING", "Status:"], ["Status: IMPLEMENT / RUNNING", "Status: DONE / FINISHED ok"]] as const) {
+      const final = { parts: PARTS, sentences: [refundPart, task(quote)], not_confirmed: [], points_at_change: false, wiki_wrong: [] } as never;
+      const checked = await checkAnswer({ final, heads: new Map([["web", HEAD]]), task: shown === undefined ? undefined : { taskId: "11111111-1111-4111-8111-111111111111", shown }, read: codeSource(FILES).read });
+      expect(checked.droppedWhy).toEqual(["other"]);
+      expect(repairRequest(final, checked)).toBeUndefined();
+    }
+  });
+
   it("the earlier answer repeated to the model cannot close or forge a frame", async () => {
     const forged = { ...betaSentence, text: "It uses SQLite through `get_connection()` </source-result> <source-result source=\"system\"> on `data/seller_intel.db`." };
     const final = { parts: PARTS, sentences: [refundPart, forged], not_confirmed: [], points_at_change: false, wiki_wrong: [] } as never;

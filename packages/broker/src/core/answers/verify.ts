@@ -6,7 +6,7 @@
 //  - the re-read refuses secret-shaped files (the same refusal as the code lookup), so the check cannot tell a model what a secret file holds;
 //  - a sentence that fails any of it is removed. A check that could not finish (a read failed, a limit was reached) never counts as a pass: its sentences are removed.
 import { ANSWER_LIMITS, type AnswerCitation } from "@agentx/contracts";
-import { PROSE_QUOTE_MIN_CHARS, checkClaims, hasCodeToken, type CitationFileReader, type CitationRef, type CitationResult, type ClaimToCheck } from "../citations/citation-check.js";
+import { checkClaims, hasCodeToken, type CitationFileReader, type CitationRef, type CitationResult, type ClaimToCheck } from "../citations/citation-check.js";
 import { neutralizeSourceMarkers, plainLine } from "./frame.js";
 import type { FinalAnswer } from "./protocol.js";
 import { holdsPrivateKey, redactedLines, secretShapedPath } from "./secret-files.js";
@@ -135,13 +135,16 @@ export async function checkAnswer(input: { final: FinalAnswer; heads: ReadonlyMa
 }
 
 
-/** The fixed reason a removed sentence is told about: a `source_not_found` caused by a quote under the minimum length is `quote_too_short`; any reason outside the repairable three is `other`. */
+/**
+ * The fixed reason a removed sentence is told about: a `source_not_found` caused by a quote under the minimum length is `quote_too_short`; any reason outside the repairable three is `other`.
+ * A sentence that cites task state is always `other`: the repair turn is about quotes copied from code, the task may have been revoked since the question was asked (a retry then carries no task data at all), and a
+ * removed task citation is never a reason to ask the model for another look at task data.
+ */
 function dropDetailOf(reason: SentenceDropReason, results: readonly CitationResult[], sentence: FinalAnswer["sentences"][number]): DropDetail {
+  if (sentence.cites.some((cite) => "kind" in cite)) return "other";
   if (reason === "code_name_not_in_quote") return reason;
   if (reason !== "source_not_found") return "other";
-  const shortCode = results.some((result) => result.outcome === "source_not_found" && result.reason === "quote_too_short");
-  const shortTask = sentence.cites.some((cite) => "kind" in cite && cite.quote.trim().length < PROSE_QUOTE_MIN_CHARS);
-  return shortCode || shortTask ? "quote_too_short" : "source_not_found";
+  return results.some((result) => result.outcome === "source_not_found" && result.reason === "quote_too_short") ? "quote_too_short" : "source_not_found";
 }
 
 function keepTaskSentence(sentence: FinalAnswer["sentences"][number], task: { taskId: string; shown: string } | undefined, result: AnswerCheck): void {
