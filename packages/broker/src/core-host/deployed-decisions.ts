@@ -421,7 +421,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     // The document and whether this viewer sees the money are independent reads: they run together (a card was a chain of them, one after another).
     const [loaded, revealMoney] = await Promise.all([
       artifact.objectKey.startsWith(ownPrefix) ? loadWorkflowDocument(textReaderOf(blobs), artifact, {}).catch(() => undefined) : Promise.resolve(undefined),
-      moneyShownTo(deps, task, viewer),
+      moneyShownTo(flow, task, viewer),
     ]);
     if (artifact.format === "structured" && loaded?.format !== "structured") return undefined;
     const facts = planFactsOf(loaded, workflow);
@@ -488,16 +488,20 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
      * list any more (gone, another company's, not waiting or blocked, or the person is no owner of it or lacks the grant): the index row that nominated it is then removed. A task that is still blocked or waiting
      * and has no card to draw is NOT stale (a blocked task is still observed).
      */
-    const judge = async (taskId: string): Promise<{ item?: DecisionItem | undefined; stale: boolean }> => {
+    const judge = async (taskId: string, listing = false): Promise<{ item?: DecisionItem | undefined; stale: boolean }> => {
       const task = await readTask(deps, taskId);
       // A task that is neither blocked nor waiting on a document answers nothing for anyone, so it never pays the grant and owner checks (a People list's live proof of each person is several reads).
       if (task === undefined || task.companyId !== companyId || !mayDrawCard(task)) return { stale: true };
+      // A LISTING does not pay those checks for a task that can draw no card at all (blocked, and not at its limit, so no "Keep going?"; waiting on no document): its answer is "no card" whoever the person is. What the full
+      // judgement adds for such a task is the known-failing observation and the removal of a row the person no longer owns: both belong to the reconcile (which judges in full, off the request path), so a person with
+      // many stopped tasks does not wait for a chain of live proofs per task on every listing. A closed task is stale as before (it needs no proof to say so).
+      if (listing && !waitsForKeepGoing(task) && waitingDocument(task) === undefined) return { stale: task.closedAt !== undefined };
       // Not the task's owner or a People co-owner (the plan's rule): no card (D4: nobody else answers "Keep going?", an admin included).
       // The grant and the owner check do not depend on each other: both are asked together, and either failing to hold is the same answer (the row is stale). The membership and grant they share are one read for the whole listing.
       const [hasGrant, owns] = await Promise.all([granted(task.project), isOwner(caller.principal, task, asked)]);
       if (!hasGrant || !owns) return { stale: true };
       if (task.workflow !== undefined) await observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
-      if (waitsForKeepGoing(task)) return { item: await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer)), stale: false };
+      if (waitsForKeepGoing(task)) return { item: await keepGoingCardItem(deps, task, async () => moneyShownTo(asked, task, viewer)), stale: false };
       // A closed task (closing leaves a blocked workflow as it was) waits on no one: nothing to nominate, and the reconcile never counts it as a missing row.
       if (waitingDocument(task) === undefined) return { stale: task.closedAt !== undefined };
       return { item: await itemOf(task, viewer, live, asked, true), stale: false };
@@ -558,7 +562,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       let drawn = 0;
       const drawCards = (taskIds: readonly string[], most?: number): Promise<void> => readRowsInOrder(
         taskIds, { alone: () => most === undefined && drawn === 0, room: () => Number.POSITIVE_INFINITY, ...(most === undefined ? {} : { most }) }, async (taskId) => {
-          const judged = await judge(taskId);
+          const judged = await judge(taskId, true);
           if (judged.stale) staleTasks.add(taskId);
           return judged.item;
         },
@@ -652,10 +656,16 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     const fresh = ids.filter((id) => !seen.has(id));
     for (const id of fresh) seen.add(id);
     counts.scanned += fresh.length;
+    // The person's rows for these tasks, read BEFORE judging: a task judged stale has its row removed only if it is still the row read here (a row a transition or a People change wrote after the judgement stays). A listing
+    // leaves the row of a task that can draw no card to this judgement, so a scanned task's stale row is removed here, not only an unscanned one's (`confirmUnscannedRows`).
+    const before = fresh.length === 0 ? [] : await deps.store.getMany(fresh.map((taskId) => waitingRowKey({ companyId, personId: person.personId, taskId })));
     const judged: Array<{ taskId: string; item: DecisionItem | undefined }> = [];
-    for (const taskId of fresh) {
+    for (const [index, taskId] of fresh.entries()) {
       const result = await person.judge(taskId);
-      if (!result.stale) judged.push({ taskId, item: result.item });
+      if (!result.stale) { judged.push({ taskId, item: result.item }); continue; }
+      const stored = before[index];
+      const row = stored === undefined ? undefined : waitingRowOf(stored, companyId, person.personId);
+      if (row !== undefined) await dropWaitingRow(deps.store, row).catch(() => false);
     }
     counts.nominated += judged.length;
     counts.cards += judged.filter((entry) => entry.item !== undefined).length;
