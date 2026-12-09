@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { CLOSED_SHARED_NOTICE, SlackRequestMessageSchema, VIEW_ONLY_NOTICE, sharedNoticeClaim, sharedNoticeKey, taskQuestionAttributes, taskQuestionOf, type SlackRequestMessage, type TaskQuestionRoute } from "../../packages/contracts/src/index.js";
 import {
   captureFeedbackNoteThroughBroker,
+  createSlackAdapterFront,
   createSlackIngressHandler,
   parseSlackSecrets,
   recordThreadNoteThroughBroker,
@@ -637,6 +638,85 @@ describe("Slack mention ingress", () => {
     const { handler, logs } = harness();
     await send(handler, signedEvent(mention()));
     expect(JSON.stringify(logs)).not.toContain("navigation");
+  });
+});
+
+describe("the adapter front in an unbound channel (DEC 254zzz80)", () => {
+  const otherCompany = "company_other";
+  /** The adapter front (SLACK_VIA_CHANNEL=enabled): `bindingOf` is what the channel's binding lookup finds. */
+  function adapterFront(bindingOf: (teamId: string, channelId: string) => Awaited<ReturnType<NonNullable<Parameters<typeof createSlackAdapterFront>[0]["getBinding"]>>>, rovaraThreads: string[] = []) {
+    const claimed = new Set<string>();
+    const posts: Array<{ channel: string; threadTs: string; text: string }> = [];
+    const handedOff: unknown[] = [];
+    const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    const handler = createSlackAdapterFront({
+      ...slackCompanyFake({ teams: [team], token: () => "xoxb-test" }),
+      secrets: async () => ({ signingSecret }),
+      getBinding: async (teamId, channelId) => bindingOf(teamId, channelId),
+      claimEvent: async (eventId) => (claimed.has(eventId) ? false : Boolean(claimed.add(eventId))),
+      postMessage: async (input) => { posts.push(input); },
+      isRovaraThread: async (thread) => rovaraThreads.includes(thread.threadTs),
+      handOff: async (message) => { handedOff.push(message); },
+      now: () => nowSeconds * 1_000,
+      log: (event, fields) => { logs.push({ event, fields: fields ?? {} }); },
+    });
+    return { handler, posts, handedOff, logs };
+  }
+  const unbound = () => undefined;
+  const appPosted = { bot_id: "B0CLAUDE001", app_id: "A0CLAUDE001", bot_profile: { app_id: "A0CLAUDE001" } };
+
+  it("answers a typed mention in an unbound channel once, in its thread, and hands nothing on", async () => {
+    const { handler, posts, handedOff, logs } = adapterFront(unbound);
+    const response = await send(handler, signedEvent(mention({ event: { channel: "C0999999999" } })));
+    expect(response.status).toBe(200);
+    expect(posts).toEqual([{ channel: "C0999999999", threadTs: "1695500000.000001", text: SLACK_CHANNEL_NOT_BOUND_NOTICE }]);
+    expect(handedOff).toHaveLength(0);
+    expect(logs.some((entry) => entry.event === "event.channel_not_bound_answered")).toBe(true);
+  });
+
+  it("posts once when Slack sends the same event again", async () => {
+    const { handler, posts, logs } = adapterFront(unbound);
+    const event = signedEvent(mention({ event: { channel: "C0999999999" } }));
+    expect((await send(handler, event)).status).toBe(200);
+    expect((await send(handler, event)).status).toBe(200);
+    expect(posts).toHaveLength(1);
+    expect(logs.at(-1)).toMatchObject({ event: "event.ignored", fields: { reason: "duplicate_event" } });
+  });
+
+  it("still answers 200 when the notice cannot be posted", async () => {
+    const claimed = new Set<string>();
+    const logs: string[] = [];
+    const handler = createSlackAdapterFront({
+      ...slackCompanyFake({ teams: [team], token: () => "xoxb-test" }),
+      secrets: async () => ({ signingSecret }),
+      getBinding: async () => undefined,
+      claimEvent: async (eventId) => Boolean(!claimed.has(eventId) && claimed.add(eventId)),
+      postMessage: async () => { throw new Error("Slack unavailable"); },
+      isRovaraThread: async () => false,
+      handOff: async () => undefined,
+      now: () => nowSeconds * 1_000,
+      log: (event) => { logs.push(event); },
+    });
+    expect((await send(handler, signedEvent(mention()))).status).toBe(200);
+    expect(logs).toContain("channel_not_bound.notice_failed");
+  });
+
+  it("stays silent for a plain message, an app-posted mention, and a binding another company owns", async () => {
+    const plain = adapterFront(unbound, ["1695500000.000001"]);
+    expect((await send(plain.handler, signedEvent(mention({ event: { type: "message", channel: "C0999999999", thread_ts: "1695500000.000001", ts: "1695500000.000009" } })))).status).toBe(200);
+    expect(plain.posts).toHaveLength(0);
+    expect(plain.handedOff).toHaveLength(0);
+
+    const viaApp = adapterFront(unbound);
+    expect((await send(viaApp.handler, signedEvent(mention({ event: { channel: "C0999999999", ...appPosted } })))).status).toBe(200);
+    expect(viaApp.posts).toHaveLength(0);
+    expect(viaApp.handedOff).toHaveLength(0);
+
+    const foreign = adapterFront((teamId, channelId) => ({ teamId, channelId, projectName: "payments", updatedAt: "2026-09-23T21:00:00.000Z", companyId: otherCompany }));
+    expect((await send(foreign.handler, signedEvent(mention()))).status).toBe(200);
+    expect(foreign.posts).toHaveLength(0);
+    expect(foreign.handedOff).toHaveLength(0);
+    expect(foreign.logs.at(-1)).toMatchObject({ event: "event.ignored", fields: { reason: "channel_not_bound" } });
   });
 });
 
