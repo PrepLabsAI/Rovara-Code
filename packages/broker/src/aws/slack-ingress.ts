@@ -19,7 +19,7 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
-import { cachedSlackSecrets, parseSlackSecrets, validSignature, type SlackSecrets } from "./slack-signing.js";
+import { cachedSlackSecrets, parseSlackSecrets, validSignature, validSignatureAtAck, type SlackSecrets } from "./slack-signing.js";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import {
@@ -31,7 +31,7 @@ import {
   SLACK_CHANNEL_COMMANDS_PATH, SLACK_CHANNEL_EVENTS_PATH, createAwsSlackChannelCommandsHandler, createAwsSlackChannelEventsHandler, rovaraThreads, slackChannelForwarderFromEnvironment,
 } from "./slack-adapter.js";
 import { createAwsSlackInteractivityHandler } from "./slack-interactivity.js";
-import { isHandedOffSlackPress, type HandedOffSlackPress } from "./slack-ack-presses.js";
+import { isHandedOffSlackEvent, isHandedOffSlackPress, type HandedOffSlackEvent, type HandedOffSlackPress } from "./slack-ack-presses.js";
 import { isHandedOffTaskAction, type HandedOffTaskAction } from "./slack-task-actions.js";
 import { chatPostEphemeral, chatPostMessage, chatUpdate, slackWebFetch } from "./slack-web.js";
 import { chatGptCommandReply, chatGptSlackCommand, isHandedOffChatGptFinish, readBrokerAnswer, type BrokerAnswer, type ChatGptSlackCommand, type HandedOffChatGptFinish } from "./slack-chatgpt.js";
@@ -336,11 +336,23 @@ function startedOf(value: unknown): { path?: "QUICK" | "FULL"; link?: string } |
   return { ...(record.path === "QUICK" || record.path === "FULL" ? { path: record.path } : {}), ...(typeof record.link === "string" ? { link: record.link } : {}) };
 }
 
+/**
+ * The ack time of an event the Slack Lambda's entry acknowledged, for its handed-off copy (slack-ack-handler.ts). Set only by `createAwsSlackHandler`, from a hand-off recognised without a `requestContext`, never from a request's own fields.
+ */
+export interface SlackEventAck { ackedAt: number }
+
+/** Slack's signature against now, as for every request that comes from outside; for the copy of an acknowledged event, against the time the entry acknowledged it (slack-signing.ts `validSignatureAtAck`). */
+function eventSignatureHolds(signingSecret: string, headers: Record<string, string | undefined>, rawBody: string, nowMilliseconds: number, ack: SlackEventAck | undefined): boolean {
+  return ack === undefined
+    ? validSignature(signingSecret, headers["x-slack-request-timestamp"], headers["x-slack-signature"], rawBody, nowMilliseconds)
+    : validSignatureAtAck(signingSecret, headers["x-slack-request-timestamp"], headers["x-slack-signature"], rawBody, ack.ackedAt, nowMilliseconds);
+}
+
 export function createSlackIngressHandler(dependencies: SlackIngressDependencies) {
   const now = dependencies.now ?? Date.now;
   const log: SlackIngressLog = dependencies.log ?? (() => undefined);
   const route = createSlackMentionRouter(dependencies);
-  return async (event: HttpApiV2Event): Promise<HttpResponse> => {
+  return async (event: HttpApiV2Event, ack?: SlackEventAck): Promise<HttpResponse> => {
     const rawBody = event.body === undefined
       ? ""
       : event.isBase64Encoded ? Buffer.from(event.body, "base64").toString("utf8") : event.body;
@@ -348,7 +360,7 @@ export function createSlackIngressHandler(dependencies: SlackIngressDependencies
       Object.entries(event.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
     );
     const secrets = await dependencies.secrets();
-    if (!validSignature(secrets.signingSecret, headers["x-slack-request-timestamp"], headers["x-slack-signature"], rawBody, now())) {
+    if (!eventSignatureHolds(secrets.signingSecret, headers, rawBody, now(), ack)) {
       log("request.rejected", { reason: "invalid_signature" });
       return respond(401, { error: "invalid Slack signature" });
     }
@@ -397,11 +409,11 @@ export function createSlackAdapterFront(deps: {
 } & SlackCompanyDependencies) {
   const now = deps.now ?? Date.now;
   const log: SlackIngressLog = deps.log ?? (() => undefined);
-  return async (event: HttpApiV2Event): Promise<HttpResponse> => {
+  return async (event: HttpApiV2Event, ack?: SlackEventAck): Promise<HttpResponse> => {
     const rawBody = event.body === undefined ? "" : event.isBase64Encoded ? Buffer.from(event.body, "base64").toString("utf8") : event.body;
     const headers = Object.fromEntries(Object.entries(event.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
     const secrets = await deps.secrets();
-    if (!validSignature(secrets.signingSecret, headers["x-slack-request-timestamp"], headers["x-slack-signature"], rawBody, now())) {
+    if (!eventSignatureHolds(secrets.signingSecret, headers, rawBody, now(), ack)) {
       log("request.rejected", { reason: "invalid_signature" });
       return respond(401, { error: "invalid Slack signature" });
     }
@@ -1844,7 +1856,21 @@ async function takeHandedOffPress(event: HandedOffTaskAction | HandedOffSlackPre
   return respond(200, { ok: true });
 }
 
-return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptFinish | HandedOffSlackMessage | RovaraHandOff | HandedOffTaskAction | HandedOffSlackPress): Promise<HttpResponse> => {
+/** Slack's events: through the channel API when Slack goes that way, else the ingress's own router. `ack` is set for the copy of an event the entry acknowledged. */
+function takeSlackEvent(event: HttpApiV2Event, ack?: SlackEventAck): Promise<HttpResponse> {
+  // Phase 7c2: with SlackViaChannel on, Slack's events go to the channel API, which decides what they are.
+  if (process.env.SLACK_VIA_CHANNEL === "enabled") {
+    awsAdapterFront ??= createAwsSlackAdapterFront(company);
+    return awsAdapterFront(event, ack);
+  }
+  awsHandler ??= createAwsSlackIngressHandler(company);
+  return awsHandler(event, ack);
+}
+
+return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptFinish | HandedOffSlackMessage | RovaraHandOff | HandedOffTaskAction | HandedOffSlackPress | HandedOffSlackEvent): Promise<HttpResponse> => {
+  // A Slack event the entry acknowledged (slack-ack-presses.ts): checked again against the ack time, then run as the event was run when the whole ingress took it directly. Only a hand-off, which API Gateway never builds
+  // (no `requestContext`), carries an ack time: a request from outside has its signature checked against now.
+  if (isHandedOffSlackEvent(event)) return takeSlackEvent(event.event, { ackedAt: event.ackedAt });
   // A task action press handed on after Slack had its answer: the interactivity half takes it with the longer wait. Or a task button press the Slack Lambda's entry acknowledged (slack-ack-presses.ts): checked again against the ack time, then run
   // as an early-handed press is; the entry answers 5xx and 401 by throwing, so Lambda runs it again, then the failure queue.
   if (isHandedOffPress(event)) return takeHandedOffPress(event);
@@ -1894,13 +1920,7 @@ return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptF
     awsInteractivityHandler ??= createAwsSlackInteractivityHandler(company);
     return awsInteractivityHandler(event);
   }
-  // Phase 7c2: with SlackViaChannel on, Slack's events go to the channel API, which decides what they are.
-  if (process.env.SLACK_VIA_CHANNEL === "enabled") {
-    awsAdapterFront ??= createAwsSlackAdapterFront(company);
-    return awsAdapterFront(event);
-  }
-  awsHandler ??= createAwsSlackIngressHandler(company);
-  return awsHandler(event);
+  return takeSlackEvent(event);
 };
 
 }

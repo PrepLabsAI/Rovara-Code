@@ -98,7 +98,8 @@ describe("the Slack Lambda's entry answering a Slack event", () => {
     const response = await handler(request);
     expect(response).toMatchObject({ statusCode: 200 });
     expect(handOff).toHaveBeenCalledTimes(1);
-    expect(handOff.mock.calls[0]![0]).toEqual({ source: "agentx.slack-ack", kind: "event", event: request });
+    // The ack time is the reading of the clock the signature was checked at: the copy checks the signature against it.
+    expect(handOff.mock.calls[0]![0]).toEqual({ source: "agentx.slack-ack", kind: "event", event: request, ackedAt: now() });
     expect(loadFull).not.toHaveBeenCalled();
   });
 
@@ -185,10 +186,13 @@ describe("the Slack Lambda's entry answering a Slack event", () => {
 });
 
 describe("the Slack Lambda's entry taking a handed-off event", () => {
-  const handedOff = (event: unknown) => ({ source: "agentx.slack-ack", kind: "event", event });
+  const handedOff = (event: unknown, ackedAt: number = now()) => ({ source: "agentx.slack-ack", kind: "event", event, ackedAt });
 
   it("recognises only its own hand-off", () => {
     expect(isHandedOffSlackEvent(handedOff({}))).toBe(true);
+    // an event is taken only with its ack time: without one, or with one that is not a finite number, the signature would have no time to be checked at
+    expect(isHandedOffSlackEvent({ source: "agentx.slack-ack", kind: "event", event: {} })).toBe(false);
+    for (const ackedAt of ["1800000000000", Number.NaN, Number.POSITIVE_INFINITY, null]) expect(isHandedOffSlackEvent(handedOff({}, ackedAt as never))).toBe(false);
     expect(isHandedOffSlackEvent({ source: "agentx.slack-adapter", kind: "forward", message: {} })).toBe(false);
     expect(isHandedOffSlackEvent({ source: "agentx.slack-ack", kind: "event" })).toBe(false);
     expect(isHandedOffSlackEvent({ source: "agentx.slack-adapter", kind: "event", event: {} })).toBe(false);
@@ -199,19 +203,36 @@ describe("the Slack Lambda's entry taking a handed-off event", () => {
     expect(isHandedOffSlackEvent({ ...signedRequest(mention), requestContext: { http: { method: "POST" } }, source: "agentx.slack-ack", kind: "event", event: signedRequest(mention) })).toBe(false);
   });
 
-  it("runs the carried request through the whole ingress, which checks its signature again", async () => {
+  it("runs the carried request through the whole ingress with its ack time, which checks its signature again", async () => {
     const full = vi.fn(async () => ({ statusCode: 200, body: "{}" }));
     const { handler, handOff } = ack(full);
     const request = signedRequest(mention);
     expect(await handler(handedOff(request))).toEqual({ statusCode: 200, body: "{}" });
+    expect(full).toHaveBeenCalledWith(handedOff(request), undefined);
+    expect(handOff).not.toHaveBeenCalled();
+  });
+
+  it("still takes a hand-off from before events carried an ack time (a deploy leaves some in flight): the bare request, checked against now", async () => {
+    const full = vi.fn(async () => ({ statusCode: 200, body: "{}" }));
+    const { handler, handOff } = ack(full);
+    const request = signedRequest(mention);
+    expect(await handler({ source: "agentx.slack-ack", kind: "event", event: request })).toEqual({ statusCode: 200, body: "{}" });
     expect(full).toHaveBeenCalledWith(request, undefined);
     expect(handOff).not.toHaveBeenCalled();
+    // never for a request from outside, which API Gateway gives a requestContext: it is the request it is, checked and acknowledged at its own reading of the clock, whatever else it carries
+    const outside = { ...request, requestContext: { http: { method: "POST" } }, source: "agentx.slack-ack", kind: "event", event: request, ackedAt: now() + 60_000 };
+    const checked = ack();
+    expect((await checked.handler(outside)).statusCode).toBe(200);
+    expect(checked.loadFull).not.toHaveBeenCalled();
+    expect(checked.handOff).toHaveBeenCalledWith({ source: "agentx.slack-ack", kind: "event", event: outside, ackedAt: now() });
   });
 
   it("trusts nothing on the hand-off alone: the real ingress checks the carried signature and timestamp again", async () => {
     const claimEvent = vi.fn(async () => true);
     const ingress = createSlackIngressHandler({ secrets: async () => ({ signingSecret, botToken: "xoxb-1" }), now, claimEvent } as never);
-    const handler = createSlackAckHandler({ secrets: async () => ({ signingSecret }), handOff: async () => undefined, loadFull: async () => ingress, now });
+    // As createAwsSlackHandler gives the ingress a hand-off: the request, with the ack time.
+    const full = async (carried: HandedOffSlackEvent) => ingress(carried.event, { ackedAt: carried.ackedAt });
+    const handler = createSlackAckHandler({ secrets: async () => ({ signingSecret }), handOff: async () => undefined, loadFull: async () => full, now });
     for (const forged of [
       { ...signedRequest(mention), body: JSON.stringify({ ...mention, event_id: "Ev2" }) },
       signedRequest(mention, { secret: "another-signing-secret-1234" }),

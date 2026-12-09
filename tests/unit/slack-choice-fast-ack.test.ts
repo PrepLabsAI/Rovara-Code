@@ -252,7 +252,7 @@ describe("a typed reply (quick, full, answer)", () => {
     const request = { version: "2.0", rawPath: "/v1/slack/events", headers: signed.headers, body: signed.body, isBase64Encoded: false, requestContext: signed.requestContext };
     expect(await w.entry(request)).toMatchObject({ statusCode: 200 });
     expect(w.loadFull).not.toHaveBeenCalled();
-    expect(w.entryHandOffs).toEqual([{ source: "agentx.slack-ack", kind: "event", event: request }]);
+    expect(w.entryHandOffs).toEqual([{ source: "agentx.slack-ack", kind: "event", event: request, ackedAt: Date.now() }]);
     expect(w.item()?.["selectedPath"]).toBeUndefined();
   });
 });
