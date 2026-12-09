@@ -4,6 +4,7 @@
 // their verified access token (never body values of a public route); DeveloperIdentity reads that session from its own table.
 import { z } from "zod";
 import { DeveloperSignInMethodSchema } from "./developer-web.js";
+import type { SignInAlertRef } from "./person-security.js";
 
 /**
  * The methods a person may connect as a second sign-in. Today Slack and GitHub; a later method (Google) is added here and given a provider, and
@@ -67,9 +68,10 @@ export type SignInLinkStartResponse = { ok: true; authorizeUrl: string; linkId: 
  * Finish's answer. `slack` (a Slack sign-in only): the Slack account the person just connected, for the broker's second step (the same account becomes their company channel link, aws/slack-person-link.ts afterSlackSignIn). `teamId` is
  * absent for the install's own workspace (the broker knows it). It goes no further than the broker: the route answers `{ method }` and the link's state.
  */
-export type SignInLinkFinishResponse = { ok: true; method: LinkableSignInMethod; slack?: { userId: string; teamId?: string } } | SignInLinkRefusal;
+export type SignInLinkFinishResponse = { ok: true; method: LinkableSignInMethod; slack?: { userId: string; teamId?: string }; alert?: SignInAlertRef } | SignInLinkRefusal;
 export type SignInLinksListResponse = { ok: true; signIns: ConnectedSignIn[] } | SignInLinkRefusal;
-export type SignInUnlinkResponse = { ok: true } | SignInLinkRefusal;
+/** `alert` (AUTH-SESSIONS): the alert the change wrote in its own transaction, so the broker can tell the person on Slack (it goes no further than the broker). */
+export type SignInUnlinkResponse = { ok: true; alert?: SignInAlertRef } | SignInLinkRefusal;
 
 /** Fixed words, never echoing anything a request or a provider sent. */
 export const SIGN_IN_LINK_TEXT = {

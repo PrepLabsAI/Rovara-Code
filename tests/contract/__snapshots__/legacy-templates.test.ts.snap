@@ -3674,6 +3674,7 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                     "ORG#org_????????????????????#PREAPPROVAL",
                     "COMPANY_INVITE_CODES",
                     "SIGNIN_LINKS#*",
+                    "PERSON_SECURITY#*",
                   ],
                 },
                 "Null": {

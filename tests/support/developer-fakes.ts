@@ -299,6 +299,8 @@ export function identityHarness(options: {
   slackUsers?: FakeSlackUser[]; oidcUsers?: FakeOidcUser[]; channels?: Record<string, string[]>;
   channelInfo?: Record<string, { name: string; isPrivate?: boolean }>;
   slackCredentials?: { clientId?: string; clientSecret?: string };
+  /** AUTH-SESSIONS: the sign-in role's own store writes each session into the person's session index. */
+  indexSessions?: true;
 } = {}): IdentityHarness {
   let clock = T0;
   const now = () => clock;
@@ -326,7 +328,7 @@ export function identityHarness(options: {
       slack: { enabled: options.slack ?? true, ...(teamId === undefined ? {} : { teamId }) },
       ...(options.oidc === undefined ? {} : { oidc: { displayName: "Okta" } }),
     },
-    store: new DeveloperSignInStore({ documentClient: db, tableName: "signin", now }),
+    store: new DeveloperSignInStore({ documentClient: db, tableName: "signin", now, ...(options.indexSessions === true ? { indexSessions: true as const } : {}) }),
     signer,
     providers,
     directory: slackDirectory({ teamId, botToken: async () => BOT_TOKEN, fetch, now }),

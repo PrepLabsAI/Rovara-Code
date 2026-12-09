@@ -121,6 +121,15 @@ export const ROUTES: readonly Route[] = [
   { method: "DELETE", path: "/v1/dev/me/sign-ins/{method}", requires: "full" },
   { method: "GET", path: "/v1/dev/company/members/{personId}/sign-ins", requires: "full" },
   { method: "DELETE", path: "/v1/dev/company/members/{personId}/sign-ins/{method}", requires: "full" },
+  // AUTH-SESSIONS (aws/person-security-routes.ts): a person's own sessions and sign-in alerts, for the web app's Account screen. The web app only (the handler refuses any other caller); every write carries the session's CSRF value in
+  // the `x-rovara-csrf` header, which the two reads answer as `csrf`. `ref` is a handle, never a session id.
+  { method: "GET", path: "/v1/dev/me/sessions", requires: "full" },
+  { method: "DELETE", path: "/v1/dev/me/sessions/{ref}", requires: "full" },
+  { method: "POST", path: "/v1/dev/me/sessions/revoke-others", requires: "full" },
+  { method: "POST", path: "/v1/dev/me/sessions/revoke-all", requires: "full" },
+  { method: "GET", path: "/v1/dev/me/sign-in-alerts", requires: "full" },
+  { method: "POST", path: "/v1/dev/me/sign-in-alerts/{id}/not-me", requires: "full" },
+  { method: "POST", path: "/v1/dev/me/sign-in-alerts/{id}/dismiss", requires: "full" },
   // DEC 254zzz73: GET /v1/dev/me/sign-in-factors (the step-up confirmation email and passkeys) is removed with the step-up.
   // Spec 065b: a project from a repository the GitHub App can reach.
   { method: "POST", path: "/v1/dev/client/projects", requires: "projects:create" },

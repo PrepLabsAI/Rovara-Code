@@ -67,7 +67,7 @@ export function withoutSignInCompanyGrants<T>(input: T): T {
   expect(statements.slice(0, 4)).toEqual([
     // #1643: and the install company record, which a member's join into the install's own company checks (install-company.ts seat).
     { Action: "dynamodb:ConditionCheckItem", Condition: keys("COMPANY_MEMBER#*", "COMPANY_SELF_SERVE", "DEVELOPER#*", "SESSION#*", "INSTALL_COMPANY"), Effect: "Allow", Resource: resource },
-    { Action: "dynamodb:Query", Condition: keys("ORG#org_????????????????????#MEMBERS", "ORG#org_????????????????????#PREAPPROVAL", "COMPANY_INVITE_CODES", "SIGNIN_LINKS#*"), Effect: "Allow", Resource: resource },
+    { Action: "dynamodb:Query", Condition: keys("ORG#org_????????????????????#MEMBERS", "ORG#org_????????????????????#PREAPPROVAL", "COMPANY_INVITE_CODES", "SIGNIN_LINKS#*", "PERSON_SECURITY#*"), Effect: "Allow", Resource: resource },
     { Action: "dynamodb:DeleteItem", Condition: keys("SIGNIN_LINKS#*"), Effect: "Allow", Resource: resource },
     { Action: "dynamodb:DeleteItem", Condition: keys("ORG#org_????????????????????#COMPANY", "ORG#org_????????????????????#MEMBERS", "COMPANY_MEMBER#*"), Effect: "Allow", Resource: resource },
   ]);
