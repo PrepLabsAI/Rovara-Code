@@ -165,7 +165,7 @@ describe("GitHub sign-in (DEC 254h)", () => {
     const w = world();
     const signed = await githubSignIn(w, "octo-verified");
     expect(signed.refused).toBeUndefined();
-    expect((await w.access(signed.access)).body).toEqual({ developerId: gid(1001), displayName: "Octo Verified", nameChosen: false, administrator: false, projects: [], notices: [] });
+    expect((await w.access(signed.access)).body).toEqual({ developerId: gid(1001), displayName: "Octo Verified", nameChosen: false, administrator: false, projects: [], notices: [], signInMethod: "github", signInEmail: "octo@example.test" });
     expect(w.db.get(`DEVELOPER#${gid(1001)}`, "META")).toMatchObject({ provider: "github", issuer: "https://github.com", subject: "1001", companyless: true });
     expect(w.db.find((row) => row.entityType === "SESSION" && row.developerId === gid(1001))).toEqual([expect.objectContaining({ amr: "github" })]);
     // The CLI never gets a company-less session.

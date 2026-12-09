@@ -71,7 +71,7 @@ import type { SlackDirectory } from "./slack-directory.js";
 import { createSignInLinks } from "./sign-in-links.js";
 import { createPersonSecurity } from "./person-security.js";
 import { deviceHintOf } from "./device-hint.js";
-import { companyMayMint as mayMint, mintSession } from "./session-mint.js";
+import { adoptNewCompany, companyMayMint as mayMint, mintSession } from "./session-mint.js";
 import { sessionLogId } from "./session-log-id.js";
 import { endedByAdmin, sessionEndBasis, refreshableBy, startedBeforeMethodOn, type AuthRequestRecord, type CodeGrant, type DeveloperRecord, type DeveloperSignInStore, type SessionRecord } from "./store.js";
 import { issueAccessToken, pkceChallengeMatches, type TokenSigner, type PublicSigningJwk, type SigningKeyPurpose } from "./tokens.js";
@@ -257,8 +257,9 @@ const SIGN_IN_ENDED = ["invalid_grant", "your Rovara sign-in has ended; start si
 const COMPANY_OWN_SIGNIN = "your company signs in with its own sign-in method";
 
 /** Fixed invite guidance; the existing audit vocabulary records email proof failures as not invited. */
-function joinRefusal(reason: Extract<CompanyJoin, { ok: false }>["reason"], byInvite: boolean): { cause: CompanySignInCause; params: Record<string, string> } {
-  if (reason === "invite_email_mismatch") return { cause: "not_invited", params: { error: "access_denied", error_description: "This invite is for another email", invite_error: "mismatch" } };
+function joinRefusal(reason: Extract<CompanyJoin, { ok: false }>["reason"], byInvite: boolean, signedInEmail?: string): { cause: CompanySignInCause; params: Record<string, string> } {
+  // AUTH-P1-FLOW: on a mismatch ONLY, the client's redirect also names the verified email this sign-in carried, so its page can say "You signed in as ..." (the person's own email, to the client that started this sign-in; never logged or audited).
+  if (reason === "invite_email_mismatch") return { cause: "not_invited", params: { error: "access_denied", error_description: "This invite is for another email", invite_error: "mismatch", ...(signedInEmail === undefined ? {} : { signed_in_email: signedInEmail }) } };
   if (reason === "invite_email_unverified") return { cause: "not_invited", params: { error: "access_denied", error_description: "This sign-in has no verified email. Sign in with the invited email.", invite_error: "unverified" } };
   const text = byInvite ? "not invited" : { not_invited: "not invited", member_elsewhere: "already a member of another company", member_revoked: "access ended by a company admin" }[reason];
   return { cause: reason, params: { error: "access_denied", error_description: text } };
@@ -865,7 +866,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       companyless = !joined.ok && joined.reason === "not_invited" && request.companyId === undefined && request.browserReturnTo === undefined
         && await companylessMayMint(developerId, method, registered);
       if (!joined.ok && !companyless) {
-        const refusal = joinRefusal(joined.reason, byInvite);
+        const refusal = joinRefusal(joined.reason, byInvite, identity.email);
         outcome.cause = refusal.cause;
         deps.log({ event: "signin.refused", reason: joined.reason, developerId });
         return request.browserReturnTo === undefined ? client(refusal.params) : browserRefused(refusal.params.error_description);
@@ -1007,10 +1008,14 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       return ended;
     }
     // "active", or "recently_rotated": the same token presented again inside the grace window.
-    const { session } = lookup;
+    let { session } = lookup;
     if (!refreshableBy(session, client?.clientId)) return refreshRefused(deps.log, session, ended);
     if (!await companyMayMint(session.developerId, session.amr, session.companyId, client, session.installMethod)) {
-      await revoke(session.sessionId, "company_changed"); return ended;
+      // AUTH-P1 (17): a companyless session whose person now has a company continues in it (session-mint.ts holds the rule); anything else ends as before.
+      const adopted = await adoptNewCompany({ company: deps.company, slackCompany, companyless: companylessMayMint }, store, session, client);
+      if (adopted === undefined) { await revoke(session.sessionId, "company_changed"); return ended; }
+      deps.log({ event: "signin.session_adopted_company", session: sessionLogId(session.sessionId) });
+      session = adopted;
     }
     let companySince: number | undefined;
     // A shared-method session (checked just above: its company still has no issuer) is held to the install's own methods.

@@ -1068,8 +1068,14 @@ export async function checkSignInAccess(deps: DeveloperRouteDependencies, reques
   const { access, company } = await resolveAccessCheckProjectsAndCompany(deps, subject, refused);
   if (access === undefined) throw refused();
   // L4-SIGNIN: a Slack session of the person's own token also names its workspace (a convenience for the browser; best effort: unreadable is left out).
-  const slackTeamId = subject.via === "token" && subject.sessionFacts?.amr === "slack" ? await slackWorkspaceOf(deps, subject.developerId, subject.signedInId) : undefined;
-  const answer: AccessCheckResponse = { developerId: subject.developerId, displayName: access.displayName, nameChosen: access.nameChosen, administrator: subject.administrator, projects: access.projects, notices: access.notices, ...company, ...(slackTeamId === undefined ? {} : { slackTeamId }) };
+  // AUTH-P1-FLOW: the same record also gives the strip its method, email and workspace name (the person's own token only).
+  const own = subject.via === "token" && subject.sessionFacts !== undefined;
+  // Only with Code's company layer on: an install without it answers byte for byte as before.
+  const strip = own && deps.companies !== undefined;
+  const amr = subject.sessionFacts?.amr, method = strip && (amr === "slack" || amr === "github" || amr === "oidc") ? amr : undefined;
+  const found = own ? await signInFactsOf(deps, subject.developerId, subject.signedInId, subject.sessionFacts?.amr === "slack") : {};
+  const facts = strip ? found : found.slackTeamId === undefined ? {} : { slackTeamId: found.slackTeamId };
+  const answer: AccessCheckResponse = { developerId: subject.developerId, displayName: access.displayName, nameChosen: access.nameChosen, administrator: subject.administrator, projects: access.projects, notices: access.notices, ...company, ...facts, ...(method === undefined ? {} : { signInMethod: method }) };
   const context: AccessCheckContext = { clientId: subject.clientId, via: subject.via, developerId: subject.developerId, ...(subject.sessionFacts === undefined ? {} : { session: subject.sessionFacts }), now: deps.now() };
   const ruled = await applyAccessRules(deps.developer.accessRules, context, answer);
   if (ruled === undefined) throw refused();
@@ -1079,18 +1085,26 @@ export async function checkSignInAccess(deps: DeveloperRouteDependencies, reques
   return checked.data;
 }
 
-/** L4-SIGNIN: the Slack workspace id on the person's own stored profile, only when it is a workspace id. Any failure is no workspace: it is a convenience, never a gate. */
-async function slackWorkspaceOf(deps: DeveloperRouteDependencies, developerId: string, signedInId?: string): Promise<string | undefined> {
+/**
+ * L4-SIGNIN and AUTH-P1-FLOW: what the person's own sign-in record says about how they signed in, for the browser's hint and the "Signed in as" strip: the Slack workspace id and name (a Slack
+ * sign-in only), and the verified email stored on the identity that signed in. The identity recorded by this session must still belong to its person: a record that walks to another survivor gives
+ * nothing, never another person's facts and never a fallback to the survivor's. Every field is best effort and shape-checked; any failure is no field (a convenience, never a gate).
+ */
+async function signInFactsOf(deps: DeveloperRouteDependencies, developerId: string, signedInId: string | undefined, slack: boolean): Promise<{ slackTeamId?: string; slackTeamName?: string; signInEmail?: string }> {
   try {
+    let record: Pick<DeveloperRecord, "slackTeamId" | "slackTeamName" | "email"> | undefined;
     if (signedInId !== undefined) {
       const walk = await mergeSurvivor((id) => getSignIn(deps, `DEVELOPER#${id}`), signedInId);
-      // The identity recorded by this session must still belong to its person; never use another person's workspace or fall back to the survivor's.
-      if (walk.survivorId !== developerId) return undefined;
-      return slackWorkspaceHint(walk.signedIn.slackTeamId);
-    }
-    return slackWorkspaceHint((await getSignIn<Pick<DeveloperRecord, "slackTeamId">>(deps, `DEVELOPER#${developerId}`))?.slackTeamId);
+      if (walk.survivorId !== developerId) return {};
+      record = walk.signedIn as Pick<DeveloperRecord, "slackTeamId" | "slackTeamName" | "email">;
+    } else record = await getSignIn<Pick<DeveloperRecord, "slackTeamId" | "slackTeamName" | "email">>(deps, `DEVELOPER#${developerId}`);
+    if (record === undefined) return {};
+    const email = typeof record.email === "string" && record.email.length >= 3 && record.email.length <= 254 && record.email.includes("@") && !/[\p{Cc}\p{Cf}\s]/u.test(record.email) ? record.email : undefined;
+    const team = slack ? slackWorkspaceHint(record.slackTeamId) : undefined;
+    const name = team !== undefined && typeof record.slackTeamName === "string" && record.slackTeamName.trim() !== "" && record.slackTeamName.length <= 100 && !/[\p{Cc}\p{Cf}]/u.test(record.slackTeamName) ? record.slackTeamName : undefined;
+    return { ...(team === undefined ? {} : { slackTeamId: team }), ...(name === undefined ? {} : { slackTeamName: name }), ...(email === undefined ? {} : { signInEmail: email }) };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
