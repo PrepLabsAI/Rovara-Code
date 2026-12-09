@@ -18,8 +18,8 @@ export function checksToKeep(plan: PlanDocument): PlanSelfCheckState["lastReadab
 }
 
 /** The plan self-check state a revision is asked with: one more revision used, and the readable checks of the plan it replaces (when it had any). */
-export function revisionState(artifactType: PlanSelfCheckState["artifactType"], version: number, used: number, lastReadable: PlanSelfCheckState["lastReadable"]): PlanSelfCheckState {
-  return { artifactType, version, used: used + 1, ...(lastReadable === undefined ? {} : { lastReadable }) };
+export function revisionState(artifactType: PlanSelfCheckState["artifactType"], version: number, used: number, lastReadable: PlanSelfCheckState["lastReadable"], runRevision?: number): PlanSelfCheckState {
+  return { artifactType, version, used: used + 1, ...(runRevision === undefined ? {} : { runRevision }), ...(lastReadable === undefined ? {} : { lastReadable }) };
 }
 
 /** The readable checks the plan before this revision had, when this answer is a revision (the first answer has none). */

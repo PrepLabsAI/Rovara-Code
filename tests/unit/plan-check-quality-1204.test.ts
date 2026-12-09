@@ -199,7 +199,8 @@ describe("a plan whose checks cannot run is sent back to the planner once, unsee
       expect(result.prompt).toContain("ONE argument");
       expect(result.prompt).not.toMatch(/AgentX/u);
       // The one revision is counted the way every automatic retry is: it is spent on this version of the plan.
-      expect(result.selfCheck).toMatchObject({ artifactType: "plan", used: 1 });
+      // DUPPOST-1209: it also keeps the revision the planning run was at (the revision its thread post is keyed by), so the revision's later steps are the same post.
+      expect(result.selfCheck).toMatchObject({ artifactType: "plan", used: 1, runRevision: 1 });
     }
   });
 

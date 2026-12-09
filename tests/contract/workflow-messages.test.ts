@@ -372,7 +372,7 @@ describe("workflow Slack messages", () => {
       const base = snapshot(stage, state, { checkPolicy: { required: [], optional: [], selectedOptionalIds: [] } });
       return WorkflowSnapshotSchema.parse({ ...base, verification: { ...base.verification!, results: [], reviewOnly: true } });
     };
-    expect(workflowMessage({ taskId, workflow: reviewOnly("REVIEW", "WAITING") })!.text).toBe("Not verified: no tests ran. Starting the code and security reviews.");
+    expect(workflowMessage({ taskId, workflow: reviewOnly("REVIEW", "WAITING") })!.text).toBe("Not verified: no tests ran. Code and security reviews are running on the current code.");
     expect(workflowMessage({ taskId, workflow: reviewOnly("REVIEW", "RUNNING") })!.text).toBe("Not verified: no tests ran. Code and security reviews are running on the current code.");
     expect(workflowMessage({ taskId, workflow: reviewOnly("PULL_REQUEST", "READY") })!.text).toBe("Reviews passed (not verified: no tests ran). Opening a draft pull request.");
     expect(workflowMessage({ taskId, workflow: { ...reviewOnly("REVIEW", "BLOCKED"), blockReason: WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE } })!.text).toMatch(/^Not verified: no tests ran\. But the reviews couldn't finish\./u);

@@ -855,7 +855,8 @@ function stageCopyOf(context: WorkflowMessageContext): { text: string; buttons: 
     case "IMPLEMENT/BLOCKED": return implementBlocked(context, exits);
     case "VERIFY/RUNNING": return plain(`Running the selected checks${checksRunBefore(workflow) ? " again" : ""} on the current code. No code is being changed.`);
     case "VERIFY/BLOCKED": return withAutoFix(context, verifyBlocked(context, exits));
-    case "REVIEW/WAITING": return plain(`${allPassed} Starting the code and security reviews.`);
+    // One message for the one stage: the review starts by itself, so waiting to start and running are said once (`workflowMessageKey` keys both by the run's revision).
+    case "REVIEW/WAITING":
     case "REVIEW/RUNNING": return plain(`${allPassed} Code and security reviews are running on the ${reviewOnly ? "current" : "checked"} code.`);
     case "REVIEW/BLOCKED": return withAutoFix(context, reviewBlocked(context, exits));
     // The pull requests are already open after approved PR feedback: the fix is pushed to them. While it runs, nothing new is said.
@@ -909,7 +910,7 @@ export function answeredWorkflowCard(text: string, note: string): Array<Record<s
  * What makes two posts the same post, so the thread hears it once: by default the step's revision. The merge step is
  * keyed by what it says (each required pull request's head and state), so a later revision that left them as they
  * were says nothing; opening the pull requests is said once per checked code. A planning run that the plan self-check sent back to the planner
- * (`planAutoRevisions` of them, each one revision on, nothing else changed) is the same run: it is keyed by the revision the run started at.
+ * (`planAutoRevisions`: how many revisions past the run's own the step is, nothing else changed) is the same run: it is keyed by the revision the run started at.
  */
 export function workflowMessageKey(workflow: WorkflowSnapshot, options: { planAutoRevisions?: number } = {}): string {
   if (workflow.stage === "PLAN" && workflow.state === "RUNNING" && (options.planAutoRevisions ?? 0) > 0) return `revision:${workflow.revision - options.planAutoRevisions!}`;
@@ -918,6 +919,8 @@ export function workflowMessageKey(workflow: WorkflowSnapshot, options: { planAu
       .map((pullRequest) => `${pullRequest.repositoryId}#${pullRequest.number}@${pullRequest.headSha ?? pullRequest.candidateDigest}=${pullRequest.state === "MERGED" ? "merged" : pullRequest.state === "CLOSED" ? "closed" : "open"}`)
       .join(",")}`;
   }
+  // The reviews start by themselves one revision after the checks pass (WAITING, then RUNNING): they are one run, said once, under the revision the run is RUNNING at. A step that stopped keeps its own key.
+  if (workflow.stage === "REVIEW" && (workflow.state === "WAITING" || workflow.state === "RUNNING")) return `review-run:${workflow.revision + (workflow.state === "WAITING" ? 1 : 0)}`;
   // READY and RUNNING are the same fix-start notice; accepting the run increments the revision once.
   if (ciFixStarting(workflow) !== undefined) return `revision:${workflow.revision - (workflow.state === "RUNNING" ? 1 : 0)}`;
   // Pushing a fix to the pull requests already open says the same as getting ready to: said once per checked code.

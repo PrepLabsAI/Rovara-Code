@@ -121,7 +121,7 @@ export async function processPlanAnswer(
   const revisionLeft = used < PLAN_AUTO_REVISIONS_MAX && deps.planSelfCheck !== false;
   // A revision asked for a plan that parsed carries that plan's readable checks: if the revision's own cannot be read they are put back (`withEarlierChecks`), never lost.
   const askAgain = (prompt: string, lastReadable?: PlanSelfCheckState["lastReadable"]): StepOutcome => ({
-    kind: "plan_again", prompt, selfCheck: revisionState(kind, version, used, lastReadable),
+    kind: "plan_again", prompt, selfCheck: revisionState(kind, version, used, lastReadable, workflow.revision),
   });
   const unreadable = (errors: string[]): StepOutcome => revisionLeft
     ? askAgain(planUnreadablePrompt(errors))

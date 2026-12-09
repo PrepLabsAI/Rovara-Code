@@ -27,6 +27,11 @@ export const PlanSelfCheckStateSchema = z.object({
   /** The version the planner is writing (the number of documents of that type already stored, plus one). */
   version: z.number().int().min(1).max(1_000),
   used: z.number().int().min(0).max(PLAN_AUTO_REVISIONS_MAX),
+  /**
+   * The workflow revision the planning run that asked for the automatic revision was RUNNING at (the revision its thread notice is keyed by). The revision is committed one revision on, and starting the planner
+   * again commits one more, so the thread's "working on it" post of the later revisions is the same post as this one's. Absent: a record from before this existed.
+   */
+  runRevision: z.number().int().min(1).optional(),
   /** The findings the automatic revision was spent on (absent for an unreadable-answer retry, and on a record written before this existed); stored with the revised plan so the owner can see why it was sent back. */
   revised: z.array(PlanQualityFindingSchema).max(PLAN_REVISION_FINDINGS_MAX).optional(),
   /** The checks member of the plan the revision was asked for, as it was read (never lost: a revision whose checks cannot be read keeps these). Absent: that plan proposed no checks, or a record from before this existed. */
@@ -44,6 +49,23 @@ export function planRevisionChecks(state: unknown, artifactType: PlanSelfCheckAr
 export function planRevisionsUsed(state: unknown, artifactType: PlanSelfCheckArtifactType, version: number): number {
   const parsed = PlanSelfCheckStateSchema.safeParse(state);
   return parsed.success && parsed.data.artifactType === artifactType && parsed.data.version === version ? parsed.data.used : 0;
+}
+
+/** The revisions one planning run takes after its own: the automatic revision asked for, and the planner starting again. */
+const PLAN_RUN_REVISIONS_MAX = 2;
+
+/**
+ * How many revisions the planning step at `revision` is past the run its thread notice is keyed by: the automatic revision of the document version being written is the same planning run, however many revisions it took
+ * to commit and to start (two: the revision asked for, then its start). Falls back to the revisions spent for a record without `runRevision`. Zero when no automatic revision is spent on this version, or the step is a later run (a retry).
+ */
+export function planRunRevisionsPast(state: unknown, artifactType: PlanSelfCheckArtifactType, version: number, revision: number): number {
+  const parsed = PlanSelfCheckStateSchema.safeParse(state);
+  if (!parsed.success || parsed.data.artifactType !== artifactType || parsed.data.version !== version || parsed.data.used === 0) return 0;
+  const { runRevision, used } = parsed.data;
+  if (runRevision === undefined) return used;
+  // Only the revisions of the run itself (the one asked for, then its start) are the same run: a later revision of the same document version (Retry planning after the run stopped) is a new run, keyed by its own revision and said again.
+  const past = revision - runRevision;
+  return past >= 1 && past <= PLAN_RUN_REVISIONS_MAX ? past : 0;
 }
 
 export const PLAN_SELF_CHECK_NOTE_CODES = ["checks-not-tried", "grounding-not-checked", "grounding-undecided", "check-dropped", "checks-kept", "checks-cut"] as const;
