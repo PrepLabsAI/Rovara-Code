@@ -145,9 +145,9 @@ describe("what stays on the whole ingress", () => {
     expect(w.loadFull).toHaveBeenCalledTimes(1);
   });
 
-  it("a Quick or Full choice keeps its own path, which takes the choice while Slack waits", async () => {
+  it("an older card's Stop keeps its own path, which answers while Slack waits (the Quick, Full and Just answer choices are handed on: slack-choice-fast-ack.test.ts)", async () => {
     const w = world();
-    await w.entry(requestOf(payloadOf("agentx_workflow_path_quick", { choiceId: TASK })));
+    await w.entry(requestOf(payloadOf("agentx_workflow_stop", { taskId: TASK })));
     expect(w.entryHandOffs).toEqual([]);
     expect(w.loadFull).toHaveBeenCalledTimes(1);
   });
