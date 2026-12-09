@@ -79,6 +79,8 @@ export interface ControlPlaneStackProps extends StackProps {
   naming?: AgentXNaming;
   /** INFRA-BETA-1130: the legacy install's recorded open phase (open-phase-resolver.ts) puts the workers behind the egress gateway whatever the WorkerSandboxEgress parameter holds. Absent: the parameter decides, as before. */
   workerSandboxEgress?: "gateway";
+  /** What the sign-in page calls the environment (signin-env-label.ts); app.ts sets it from the release's context in the legacy deployment only. Absent: the page says the environment's own name. */
+  signInEnvLabel?: string;
 }
 
 /**
@@ -1034,6 +1036,8 @@ export class ControlPlaneStack extends Stack {
       const developerSignIn = new DeveloperSignIn(this, "DeveloperSignIn", {
         naming, env: naming.env ?? "production", api, stage: defaultStage, brokerIntegration: integration, broker, dispatcher, modelAccess: modelAccess.function, slackSecret, parameters: signInParameters, turnRecords, stateTable: state, alerts: operatorAlerts,
         company: companySignIn,
+        // app.ts gives it only to the legacy deployment (production to the API) and only where the release names one (beta); absent, the template is unchanged.
+        envLabel: props?.signInEnvLabel,
       });
       // The dispatcher's lessons people port (a worker step's source lessons need the project roster): the sign-in table's name and two projected GetItem reads of it, from the real table, both layouts, no switch.
       connectDispatcherLessonsPeople(this, dispatcher, developerSignIn.table);

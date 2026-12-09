@@ -20,6 +20,7 @@ import { maybeApiAddressStack } from "./api-address.js";
 import { BetaDomainStack } from "./beta-domain.js";
 import { BetaReleaseAccessStack } from "./beta-release-access.js";
 import { maybeMachineImageStack } from "./machine-image.js";
+import { SIGNIN_ENV_LABEL_CONTEXT_KEY, signInEnvLabelProps } from "./signin-env-label.js";
 import { OPEN_PHASE_CONTEXT_KEY, controlPlaneOpenPhaseProps, foundationOpenPhaseProps, openPhaseFromContext } from "./open-phase-resolver.js";
 import { WorkerSettingsStack } from "./worker-settings.js";
 import { maybeModelGateway } from "./model-gateway-app.js";
@@ -133,6 +134,8 @@ export function buildAgentXApp(context: Record<string, unknown> = {}): App {
     description: "AgentX authenticated control plane and durable dispatch foundation",
     naming,
     ...controlPlaneOpenPhaseProps(openPhase),
+    // The beta release's page label (signin-env-label.ts), read from the merged context like agentxEnv above; the legacy deployment only.
+    ...signInEnvLabelProps(naming.env, mergedContext[SIGNIN_ENV_LABEL_CONTEXT_KEY]),
     ...(naming.env === undefined ? {} : { stackName: naming.stackName("control-plane") }),
   });
   const foundationStack = new ProductionFoundationStack(app, "AgentXProductionFoundation", {
