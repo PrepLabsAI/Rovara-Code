@@ -4,7 +4,7 @@ import {
   DeveloperTaskListQueueSchema, QUEUE_REASONS, QUEUED_PLAIN_WORDS, queuedDetailWords, queuedNext, queuedOthersWords, queuedStatusReason, queuedWords, taskStatusText,
 } from "@agentx/contracts";
 import {
-  SLACK_QUEUED_HOLDERS_MAX, WORKFLOW_QUEUED_NOTICE, queuedHolderBlocks, startWorkflowThroughBroker, workflowChoiceAnsweredMessage, workflowChosenNotice, workflowStartedMessage, workflowStartedNotice,
+  SLACK_QUEUED_HOLDERS_MAX, SLACK_QUEUED_HOLDERS_TEXT, WORKFLOW_QUEUED_NOTICE, queuedHolderBlocks, startWorkflowThroughBroker, workflowChoiceAnsweredMessage, workflowChosenNotice, workflowStartedMessage, workflowStartedNotice,
   type SlackQueuedNotice, type SlackWorkflowStartInput,
 } from "../../packages/broker/src/aws/slack-workflow-choice.js";
 import { queuedNoticeOf } from "../../packages/broker/src/aws/slack-core-start.js";
@@ -107,19 +107,33 @@ describe("what a Slack thread is told when its task waits", () => {
     expect(queuedHolderBlocks({ ...some, holders: [{ taskId: "r", title: "running one", needsPerson: false }] })).toEqual([]);
   });
 
-  it("posts the words alone when no task waits on the person, and the words with the list when some do", () => {
+  it("posts the words alone in the thread, and keeps the list of the person's own tasks apart, for them alone", () => {
     expect(workflowStartedMessage("QUICK", { ...NOTICE, holders: [] })).toEqual({ text: NOTICE.words });
     expect(workflowStartedMessage("QUICK", true)).toEqual({ text: WORKFLOW_QUEUED_NOTICE });
     expect(workflowStartedMessage("QUICK")).toEqual({ text: workflowStartedNotice("QUICK") });
     const told = workflowStartedMessage("FULL", NOTICE);
+    // What the thread (the whole channel) is told: the sentence, no title, id or link of the person's own tasks.
     expect(told.text).toBe(NOTICE.words);
-    expect(told.blocks).toHaveLength(2);
-    expect(told.blocks?.[0]).toEqual({ type: "section", text: { type: "mrkdwn", text: NOTICE.words } });
+    expect(told).not.toHaveProperty("blocks");
+    // The list goes to the person who started the task alone (slack-ingress `postStarted`, chat.postEphemeral).
+    expect(told.holders?.text).toBe(SLACK_QUEUED_HOLDERS_TEXT);
+    expect(told.holders?.blocks).toEqual(queuedHolderBlocks(NOTICE));
+  });
+
+  it("never puts the person's own tasks on the answered question, which stays in the channel", () => {
+    const answered = workflowChoiceAnsweredMessage("U1", "QUICK", undefined, undefined, NOTICE);
+    const shown = JSON.stringify(answered);
+    expect(answered.text).toContain(NOTICE.words);
+    for (const holder of NOTICE.holders) {
+      expect(shown).not.toContain(holder.taskId);
+      expect(shown).not.toContain(holder.url!);
+    }
+    expect(shown).not.toContain("Waiting on you");
   });
 
   it("offers no close button: the only action beside a holder is its Open link", () => {
     const told = workflowStartedMessage("FULL", NOTICE);
-    expect(JSON.stringify(told.blocks)).not.toMatch(/"type":"button"|accessory|action_id/u);
+    expect(JSON.stringify(told.holders?.blocks)).not.toMatch(/"type":"button"|accessory|action_id/u);
   });
 });
 

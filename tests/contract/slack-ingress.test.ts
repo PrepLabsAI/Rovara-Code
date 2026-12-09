@@ -16,7 +16,7 @@ import {
   validSignature,
 } from "../../packages/broker/src/aws/slack-ingress.js";
 import type { SlackMemberCheck } from "../../packages/broker/src/aws/slack-members.js";
-import { WORKFLOW_CHOICE_WAITING_NOTICE, WorkflowChoiceWaitingError, choiceWordsNotice, workflowChoiceRefusal, workflowStartedNotice, workflowStartFailureNotice, type WorkflowChoiceOutcome } from "../../packages/broker/src/aws/slack-workflow-choice.js";
+import { WORKFLOW_CHOICE_WAITING_NOTICE, WorkflowChoiceWaitingError, choiceWordsNotice, workflowChoiceRefusal, workflowStartedNotice, workflowStartFailureNotice, type SlackQueuedNotice, type WorkflowChoiceOutcome, type WorkflowChoiceResult } from "../../packages/broker/src/aws/slack-workflow-choice.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { chatPostEphemeral } from "../../packages/broker/src/aws/slack-web.js";
 import { StrictSlackWeb } from "../support/strict-slack.js";
@@ -40,9 +40,9 @@ function harness(options: {
   failRelease?: number;
   failDecrement?: number;
   stop?: { outcome?: "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER"; throws?: boolean };
-  workflowStart?: { throws?: boolean; errorCode?: string };
+  workflowStart?: { throws?: boolean; errorCode?: string; /** The broker said the task waits in line, and why (with the holders). */ queue?: SlackQueuedNotice };
   workflowChoice?: { throws?: boolean; waiting?: boolean };
-  workflowSelection?: { outcome?: WorkflowChoiceOutcome; throws?: boolean; errorCode?: string };
+  workflowSelection?: { outcome?: WorkflowChoiceResult; throws?: boolean; errorCode?: string };
   /** threadTs to the requester of the Quick or Full choice waiting there. */
   pendingChoice?: Record<string, string>;
   shared?: { threads: Record<string, { mode: "view" | "continue"; closed?: boolean; taskId?: string; workflowThread?: true }>; lookupThrows?: boolean; claimThrows?: boolean; /** SLACK-UX-1207: the deployment has no claim for the one "Already started" notice; `startedClaimThrows`: it cannot be made. */ noStartedClaim?: boolean; startedClaimThrows?: boolean };
@@ -70,7 +70,7 @@ function harness(options: {
   let routeFailures = options.routing?.fail ?? 0;
   const threadNotes: Array<{ taskId: string; thread: unknown; userId: string; messageTs: string; eventId: string; text: string }> = [];
   const startedClaims = new Set<string>();
-  const ephemerals: Array<{ channel: string; threadTs: string; user: string; text: string }> = [];
+  const ephemerals: Array<{ channel: string; threadTs: string; user: string; text: string; blocks?: Array<Record<string, unknown>> }> = [];
   const memberChecks: string[] = [];
   const clock = { seconds: nowSeconds };
   const turnWindows: Array<{ subject: string; windowStart: number; expiresAt: number }> = [];
@@ -85,7 +85,7 @@ function harness(options: {
   const claimed = new Set<string>();
   const pending = new Map<string, number>();
   const queue: Array<{ message: SlackRequestMessage; groupId: string; queuedBehind?: number }> = [];
-  const posts: Array<{ channel: string; threadTs: string; text: string }> = [];
+  const posts: Array<{ channel: string; threadTs: string; text: string; blocks?: Array<Record<string, unknown>> }> = [];
   const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
   let enqueueFailures = options.failEnqueue ?? 0;
   let releaseFailures = options.failRelease ?? 0;
@@ -121,12 +121,12 @@ function harness(options: {
       }
       queue.push({ message, groupId, queuedBehind });
     },
-    postMessage: async (input: { channel: string; threadTs: string; text: string }) => {
+    postMessage: async (input: { channel: string; threadTs: string; text: string; blocks?: Array<Record<string, unknown>> }) => {
       if (options.failPost) throw new Error("Slack unavailable");
       await strict.postMessage(input);
       posts.push(input);
     },
-    postEphemeral: async (input: { channel: string; threadTs: string; user: string; text: string }) => {
+    postEphemeral: async (input: { channel: string; threadTs: string; user: string; text: string; blocks?: Array<Record<string, unknown>> }) => {
       if (options.failPost) throw new Error("Slack unavailable");
       strict.postEphemeral(input);
       ephemerals.push(input);
@@ -173,6 +173,7 @@ function harness(options: {
       startWorkflow: async (input: { thread: unknown; userId: string; instructions: string; requestId: string }) => {
         workflowStarts.push(input);
         if (options.workflowStart?.throws) throw new SlackWorkflowStartError(options.workflowStart.errorCode ?? "UNKNOWN");
+        return options.workflowStart?.queue === undefined ? undefined : { queued: true, queue: options.workflowStart.queue };
       },
     }),
     ...(options.workflowChoice === undefined ? {} : {
@@ -1172,6 +1173,45 @@ describe("starting a task from a Slack mention (gap 3)", () => {
     expect(posts.map((post) => post.text)).toEqual([workflowStartedNotice("QUICK"), workflowStartedNotice("FULL"), workflowStartedNotice("FULL")]);
     expect(workflowChoices).toEqual([]);
     expect(queue).toEqual([]);
+  });
+
+  // Q2 review (2026-12-09): the tasks that hold a person's places are their own tasks (any project, shared or not). A queued start says why it waits in the thread, where the whole channel reads it,
+  // and lists those tasks to the person who started it alone (chat.postEphemeral), never in the thread.
+  const HOLDING: SlackQueuedNotice = {
+    position: 1, reason: "all_need_you", words: "Queued (1st in line). Your 2 open tasks are all waiting on you. Approve, merge or close one and this starts.",
+    holders: [{ taskId: "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "Private payroll fix", needsPerson: true, url: "https://app.example.test/app/sessions/ses_aaaaaaaaaaaaaaaaaaaa" }, { taskId: "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb", title: "Secret acquisition memo", needsPerson: true }],
+  };
+
+  it("tells the thread a queued start's reason, and lists the tasks that hold the person's places to that person alone", async () => {
+    const { handler, posts, ephemerals } = harness({ ...starting, workflowStart: { queue: HOLDING } });
+    await send(handler, signedEvent(mention({ eventId: "EvQueuedHolders1", event: { text: `<@${bot}> quick: fix the typo` } })));
+    expect(posts.map((post) => post.text)).toEqual([HOLDING.words]);
+    const inThread = JSON.stringify(posts);
+    for (const holder of HOLDING.holders) {
+      expect(inThread).not.toContain(holder.title);
+      expect(inThread).not.toContain(holder.taskId);
+    }
+    expect(inThread).not.toContain("ses_aaaaaaaaaaaaaaaaaaaa");
+    expect(ephemerals).toHaveLength(1);
+    expect(ephemerals[0]).toMatchObject({ channel, user: pratik });
+    expect(JSON.stringify(ephemerals[0]!.blocks)).toContain("Private payroll fix");
+    expect(JSON.stringify(ephemerals[0]!.blocks)).toContain("Secret acquisition memo");
+  });
+
+  it("tells a typed Quick or Full answer that queued the same way: the reason in the thread, the holders only to the person who answered", async () => {
+    const { handler, posts, ephemerals } = harness({ ...starting, ...waitingForPratik, workflowSelection: { outcome: { outcome: "queued", queue: HOLDING } } });
+    await send(handler, threadReply("EvQueuedHolders2", `<@${bot}> quick please`));
+    expect(posts.map((post) => post.text)).toEqual([HOLDING.words]);
+    for (const holder of HOLDING.holders) expect(JSON.stringify(posts)).not.toContain(holder.title);
+    expect(ephemerals.map((note) => note.user)).toEqual([pratik]);
+    expect(JSON.stringify(ephemerals[0]!.blocks)).toContain("Private payroll fix");
+  });
+
+  it("posts no private list when no holder waits on the person", async () => {
+    const { handler, posts, ephemerals } = harness({ ...starting, workflowStart: { queue: { ...HOLDING, reason: "some_running", holders: HOLDING.holders.map((holder) => ({ ...holder, needsPerson: false })) } } });
+    await send(handler, signedEvent(mention({ eventId: "EvQueuedHolders3", event: { text: `<@${bot}> quick: fix the typo` } })));
+    expect(posts.map((post) => post.text)).toEqual([HOLDING.words]);
+    expect(ephemerals).toEqual([]);
   });
 
   it("accepts a loose answer by mention, and confirms the start", async () => {

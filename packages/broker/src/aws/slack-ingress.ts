@@ -1072,7 +1072,7 @@ async function chooseFromThread(dependencies: SlackRouterDependencies, log: Slac
   const outcome = choiceOutcomeOf(result);
   log("workflow.choice", { eventId, outcome, ...(workflowPath === "ANSWER" ? { chosen: "ANSWER" } : {}) });
   if (outcome === "started" || outcome === "queued") {
-    if (workflowPath !== "ANSWER") await postStarted(dependencies, log, thread, workflowPath, choiceQueuedOf(result));
+    if (workflowPath !== "ANSWER") await postStarted(dependencies, log, thread, workflowPath, choiceQueuedOf(result), mention.userId);
   } else {
     await ephemeral(dependencies, log, thread, mention.userId, workflowChoiceRefusal(outcome));
   }
@@ -1176,7 +1176,7 @@ async function startFromMention(
     await post(dependencies, log, thread, startFailureNotice(error, eventId), "workflow.start_failure_notice_failed");
     return respond(200, { ok: true });
   }
-  await postStarted(dependencies, log, thread, request.path, queued);
+  await postStarted(dependencies, log, thread, request.path, queued, mention.userId);
   return respond(200, { ok: true });
 }
 
@@ -1268,10 +1268,14 @@ export function parseMention(payload: Record<string, unknown>): SlackMention | S
   };
 }
 
-/** Tells the thread the workflow started or waits, with the tasks that hold the person's places when it waits. */
-async function postStarted(dependencies: SlackRouterDependencies, log: SlackIngressLog, thread: SlackThread, path: WorkflowPath, queued: SlackQueued): Promise<void> {
+/**
+ * Tells the thread the workflow started or waits. When it waits, the tasks that hold the places of the person who started it are told to that person alone (an ephemeral message): they are the person's own tasks, and
+ * the thread is read by the whole channel.
+ */
+async function postStarted(dependencies: SlackRouterDependencies, log: SlackIngressLog, thread: SlackThread, path: WorkflowPath, queued: SlackQueued, userId: string): Promise<void> {
   const told = workflowStartedMessage(path, queued);
-  await post(dependencies, log, thread, told.text, "workflow.start_notice_failed", told.blocks);
+  await post(dependencies, log, thread, told.text, "workflow.start_notice_failed");
+  if (told.holders !== undefined) await ephemeral(dependencies, log, thread, userId, told.holders.text, told.holders.blocks);
 }
 
 async function post(
@@ -1280,10 +1284,9 @@ async function post(
   thread: SlackThread,
   text: string,
   failureEvent = "acknowledgement.failed",
-  blocks?: Array<Record<string, unknown>>,
 ) {
   try {
-    await dependencies.postMessage({ channel: thread.channelId, threadTs: thread.threadTs, text, ...(blocks === undefined ? {} : { blocks }) });
+    await dependencies.postMessage({ channel: thread.channelId, threadTs: thread.threadTs, text });
   } catch (error) {
     // The event is already claimed and handled; a failed thread post must not make Slack retry it.
     log(failureEvent, { errorName: errorName(error) });

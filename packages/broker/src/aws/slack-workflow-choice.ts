@@ -154,8 +154,8 @@ function firstStep(path: WorkflowPath): string {
  */
 export function workflowChoiceAnsweredMessage(userId: string, path: WorkflowChoice, suggestion?: RequestSuggestion, cardText?: string, queued: SlackQueued = false): { text: string; blocks: Array<Record<string, unknown>> } {
   const chosen = path === "ANSWER" ? `<@${userId}> asked for an answer. I'll reply here.` : workflowChosenNotice(userId, path, queued);
-  const holders = path !== "ANSWER" && typeof queued === "object" ? queuedHolderBlocks(queued) : [];
-  return { text: chosen, blocks: [...answeredWorkflowCard(cardText ?? (suggestion === undefined ? QUESTION_TEXT : suggestionCardText(suggestion)), chosen), ...holders] };
+  // The answered question stays where the whole channel reads it: it carries the queued sentence, never the tasks that hold the person's places (their own titles, any project, shared or not).
+  return { text: chosen, blocks: answeredWorkflowCard(cardText ?? (suggestion === undefined ? QUESTION_TEXT : suggestionCardText(suggestion)), chosen) };
 }
 
 /** What a thread hears when its task was made but its place is not free yet and the answer did not say why: it waits in line and starts by itself. When the answer says why, the thread hears that (`SlackQueuedNotice`, the broker's own `queuedWords`). */
@@ -198,12 +198,18 @@ export function queuedHolderBlocks(notice: SlackQueuedNotice): Array<Record<stri
   return [{ type: "section", text: { type: "mrkdwn", text: `Waiting on you:\n${lines.join("\n")}${more > 0 ? `\nand ${String(more)} more` : ""}` } }];
 }
 
-/** What a thread is told once its task was made: that it started on `path` with its first step, or that it waits in line (with the cause and what to do when the answer said so). `blocks` when the message also lists the tasks that wait on the person. */
-export function workflowStartedMessage(path: WorkflowPath, queued: SlackQueued = false): { text: string; blocks?: Array<Record<string, unknown>> } {
+/** The fallback text of the private list of the tasks that wait on the person (what a notification shows). */
+export const SLACK_QUEUED_HOLDERS_TEXT = "Your tasks that are waiting on you";
+
+/**
+ * What a thread is told once its task was made: `text`, posted where the channel reads it, says that it started on `path` with its first step, or that it waits in line (with the cause and what to do when the answer said so).
+ * `holders`, when some of the person's tasks wait on them: the list of those tasks, for the person alone (chat.postEphemeral). The holders are the person's own tasks (any project, shared or not), so they are never posted in the thread.
+ */
+export function workflowStartedMessage(path: WorkflowPath, queued: SlackQueued = false): { text: string; holders?: { text: string; blocks: Array<Record<string, unknown>> } } {
   if (queued === false) return { text: workflowStartedNotice(path) };
   const text = queuedWordsOf(queued === true ? true : queued);
-  const holders = typeof queued === "object" ? queuedHolderBlocks(queued) : [];
-  return holders.length === 0 ? { text } : { text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }, ...holders] };
+  const blocks = typeof queued === "object" ? queuedHolderBlocks(queued) : [];
+  return blocks.length === 0 ? { text } : { text, holders: { text: SLACK_QUEUED_HOLDERS_TEXT, blocks } };
 }
 
 /** The one-line confirmation that a task started on `path`, or the words of one that waits. */
