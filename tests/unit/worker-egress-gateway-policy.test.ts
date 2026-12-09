@@ -60,6 +60,33 @@ async function load(config: Record<string, unknown>, environment: Record<string,
 const folder = async (): Promise<string> => { const d = await mkdtemp(join(tmpdir(), "gw-policy-file-")); scratch.push(d); return d; };
 const writePolicy = (file: string, policy: EgressPolicy, now = Date.now()): void => writeFileSync(file, JSON.stringify(policyFileOf(policy, now)));
 
+/**
+ * Start a gateway whose refused-port listener sits on a port the test picked, and hand back that port.
+ * A port cannot be reserved between "pick one" and "listen on it": the gateway's own listeners (plain, TLS, name server) bind port 0 and,
+ * as another test file's servers do, can be given the very port that was just freed. The client then reaches the wrong server (the plain
+ * forwarder answers 403 chunked with a different body) and the test fails by chance. So the refused listener is asked whether it really bound
+ * (listening, not EADDRINUSE), and on a clash everything is closed and a new port is tried. Only the test's port choice changes, not the gateway.
+ */
+async function refusedGateway(limits?: Record<string, number>): Promise<{ free: number; started: Array<Started & { refused: Server[] }> }> {
+  const directory = await folder();
+  const file = join(directory, "egress-policy.json");
+  writePolicy(file, OPEN);
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
+    const gateway = await load(baseConfig(file, limits === undefined ? {} : { limits }), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
+    const started = gateway.main() as Array<Started & { refused: Server[] }>;
+    const close = (): void => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); };
+    const bound = await Promise.all(started[0]!.refused.map((server) => new Promise<boolean>((resolve) => {
+      if (server.listening) { resolve(true); return; }
+      server.once("listening", () => { resolve(true); });
+      server.once("error", () => { resolve(false); });
+    })));
+    if (bound.every((one) => one)) { cleanup.push(async () => { close(); }); return { free, started }; }
+    close();
+  }
+  throw new Error("no free port for the refused-port listener after 20 tries");
+}
+
 /** The host resolver, replaced: `answers` maps a name to its addresses, any other name is NXDOMAIN. Returns every name asked. */
 function hostResolver(answers: Record<string, string[]>): string[] {
   const asked: string[] = [];
@@ -768,13 +795,7 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
   });
 
   it("a connection to another common port is answered with the fixed words and closed, and only from the sandbox network", async () => {
-    const directory = await folder();
-    const file = join(directory, "egress-policy.json");
-    writePolicy(file, OPEN);
-    const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
-    const gateway = await load(baseConfig(file), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
-    const started = gateway.main() as Array<Started & { refused: Server[] }>;
-    cleanup.push(async () => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); });
+    const { free, started } = await refusedGateway();
     expect(started[0]!.refused.length).toBe(1);
     const text = await new Promise<string>((resolve) => {
       const socket = netConnect({ host: "127.0.0.1", port: free });
@@ -788,13 +809,7 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
   });
 
   it("a client that speaks HTTP on another port gets a real 403 status line (not bare words, which read as an HTTP/0.9 success), and a client that sends something else gets the words", async () => {
-    const directory = await folder();
-    const file = join(directory, "egress-policy.json");
-    writePolicy(file, OPEN);
-    const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
-    const gateway = await load(baseConfig(file), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
-    const started = gateway.main() as Array<Started & { refused: Server[] }>;
-    cleanup.push(async () => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); });
+    const { free } = await refusedGateway();
     const send = (bytes: string | Buffer): Promise<string> => new Promise((resolve) => {
       const socket = netConnect({ host: "127.0.0.1", port: free });
       let got = "";
@@ -824,13 +839,7 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
     const handler = EGRESS_GATEWAY_SOURCE.slice(EGRESS_GATEWAY_SOURCE.indexOf("function startRefusedPorts("), EGRESS_GATEWAY_SOURCE.indexOf("function startNetwork("));
     expect(handler.length).toBeGreaterThan(100);
     expect(handler).not.toMatch(/\bconnect\(|createConnection|\.pipe\(|tls\.|http\.request|dns\./);
-    const directory = await folder();
-    const file = join(directory, "egress-policy.json");
-    writePolicy(file, OPEN);
-    const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
-    const gateway = await load(baseConfig(file, { limits: { refusedPeekMs: 50 } }), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
-    const started = gateway.main() as Array<Started & { refused: Server[] }>;
-    cleanup.push(async () => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); });
+    const { free } = await refusedGateway({ refusedPeekMs: 50 });
     const WORDS = "Blocked by Rovara: this machine can only reach web addresses on ports 80 and 443; any other port is not allowed.";
     const talk = (bytes: string | Buffer | undefined, endAtOnce = false): Promise<string> => new Promise((resolve) => {
       const socket = netConnect({ host: "127.0.0.1", port: free });
@@ -862,13 +871,7 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
   });
 
   it("INFRA-BETA-1130: the other-port listeners are bounded: a client that keeps its side open is closed after the idle limit, and past the cap a new connection is closed at once with no words", async () => {
-    const directory = await folder();
-    const file = join(directory, "egress-policy.json");
-    writePolicy(file, OPEN);
-    const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
-    const gateway = await load(baseConfig(file, { limits: { refusedMax: 2, refusedIdleMs: 300, refusedPeekMs: 10 } }), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
-    const started = gateway.main() as Array<Started & { refused: Server[] }>;
-    cleanup.push(async () => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); });
+    const { free } = await refusedGateway({ refusedMax: 2, refusedIdleMs: 300, refusedPeekMs: 10 });
     // allowHalfOpen: the client never closes its own side. Its sockets are kept open on the client for the whole test, so only the gateway's own idle limit can free the cap.
     const clients: Array<ReturnType<typeof netConnect>> = [];
     cleanup.push(() => { for (const socket of clients) socket.destroy(); });
@@ -891,13 +894,7 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
   });
 
   it("review 1: the close is an absolute deadline from accept: a client that keeps sending bytes is still closed, and the cap frees", async () => {
-    const directory = await folder();
-    const file = join(directory, "egress-policy.json");
-    writePolicy(file, OPEN);
-    const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
-    const gateway = await load(baseConfig(file, { limits: { refusedMax: 1, refusedIdleMs: 300 } }), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
-    const started = gateway.main() as Array<Started & { refused: Server[] }>;
-    cleanup.push(async () => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); });
+    const { free } = await refusedGateway({ refusedMax: 1, refusedIdleMs: 300 });
     const opened = Date.now();
     const closedAfter = await new Promise<number>((resolve) => {
       const socket = netConnect({ host: "127.0.0.1", port: free, allowHalfOpen: true });
