@@ -8,7 +8,7 @@ import { connectionImpactRoute } from "./connection-impact.js";
 import { taskOwnerView } from "../developer/task-owner-view.js";
 import { slackRecordScope } from "./slack-workspace-tokens.js";
 import { listSlackWorkspaceScopes, SlackWorkspaceRefused, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
-import { routeNotServed, SlackWorkspaceScopeSchema, type SlackWorkspaceScope } from "@agentx/contracts";
+import { routeNotServed, SlackWorkspaceScopeSchema, type SignInAlertRef, type SlackWorkspaceScope } from "@agentx/contracts";
 import { CompanySelfServeNameSchema, COMPANY_INVITE_CODE_MAX, COMPANY_SELF_CREATE_TEXT, CompanyInviteCodeHashSchema, CompanyInviteCodeIdSchema, CompanyInviteListSchema, CompanySelfCreateBodySchema, companyInviteCodeHash, newCompanyInviteLink, type CompanyInviteList, type CompanyPreapprovalCreated, type CompanyPreapprovalList, type CompanySelfCreateResponse } from "@agentx/contracts";
 import { listCompanyPreapprovals, type StoredPreapprovals } from "./company-preapproval-list.js";
 import { projectSettingsComplianceRoute, projectSettingsRoute, type ProjectSettingsHook } from "./project-settings.js";
@@ -63,7 +63,7 @@ import { CompanyRecord, companyKey } from "../developer/company-membership.js";
 import { INSTALL_COMPANY_PROJECTS_MAX, InstallCompanyRefused, installCompanyCatalog, installCompanyGrants, installCompanyLatestDefinition, installCompanyOf, installUsesCompanyLayout, mergeSurvivor } from "./install-company.js";
 import { installCompanyBindings } from "./slack-install-company.js";
 import { slackWorkspaceHint } from "../developer/providers.js";
-import { META, developerRecordKeyedBy, endedByAdmin, methodSince, startedBeforeMethodOn, type DeveloperRecord, type SessionRecord } from "../developer/store.js";
+import { META, developerRecordKeyedBy, endedByAdmin, sessionEndBasis, methodSince, startedBeforeMethodOn, type DeveloperRecord, type SessionRecord } from "../developer/store.js";
 import type { ChatGptConnections } from "../chatgpt/connections.js";
 import type { DeveloperTaskRecord } from "../developer/task-records.js";
 import type { DeveloperTaskActions } from "./developer-task-actions.js"; import type { ClientProjectNaming } from "./company-project-names.js";
@@ -79,7 +79,7 @@ import type { AdaptedHttpRequest } from "./lambda.js";
 import { coreAnswerValue, isCoreTaskThatExists, type CoreTaskEntry } from "./engine-boundary.js";
 import type { CoreAppEntry } from "./core-app-routes.js";
 import type { BrokerResponse } from "../handler.js"; import { profileDisplayName } from "../developer/github-profile.js";
-import type { CompanyImportRegistry } from "./company-import-forwarding.js"; import { routeSignInLinks, type SignInLinkForward, type SlackAfterSignIn } from "./sign-in-link-routes.js";
+import type { CompanyImportRegistry } from "./company-import-forwarding.js"; import { routeSignInLinks, type SignInLinkForward, type SlackAfterSignIn } from "./sign-in-link-routes.js"; import { PERSON_SECURITY_PATH, routePersonSecurity, type PersonSecurityForward } from "./person-security-routes.js"; import { announceSignInChange } from "./sign-in-alerts-announce.js";
 import {
   createChannelByNameForwarder,
   createChannelInfoForwarder,
@@ -142,7 +142,7 @@ export interface DeveloperApiConfiguration {
   /** Spec 025 E9: an admin ends a developer's sign-in sessions, through DeveloperIdentity (the broker only reads the sign-in table). */
   endDeveloperSessions?: (request: EndDeveloperSessionsRequest) => Promise<EndDeveloperSessionsResponse>;
   /** #634: a person sets their own name, through DeveloperIdentity (the broker only reads the sign-in table). */
-  setDisplayName?: (request: SetDisplayNameRequest) => Promise<SetDisplayNameResponse>; /** DEC 254w: connected sign-ins, through DeveloperIdentity. Absent: those routes answer not set up. */ signInLinks?: SignInLinkForward;
+  setDisplayName?: (request: SetDisplayNameRequest) => Promise<SetDisplayNameResponse>; /** DEC 254w: connected sign-ins, through DeveloperIdentity. Absent: those routes answer not set up. */ signInLinks?: SignInLinkForward; /** AUTH-SESSIONS: the person's sessions and sign-in alerts, through DeveloperIdentity. Absent: those routes answer not set up. */ personSecurity?: PersonSecurityForward;
   /** Spec 063: the sign-in clients' registry, which the sign-in Lambda owns. */
   signInClients?: SignInClientRegistry;
   companies?: CompanyMembershipReader;
@@ -629,7 +629,7 @@ async function authenticateSession(deps: DeveloperRouteDependencies, token: { de
   if (companyDeveloper === undefined) assertInstallMethodStillActive(deps, token.amr, session.startedAt, checkInstallEnabled);
   const developer = companyDeveloper ?? await getSignIn<Pick<DeveloperRecord, "displayName" | "provider" | "subject" | "slackUserId" | "email" | "revoked" | "sessionsEndedAt">>(deps, `DEVELOPER#${token.developerId}`);
   if (developer === undefined || developer.revoked) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
-  if (endedByAdmin(session.startedAt, developer.sessionsEndedAt)) {
+  if (endedByAdmin(sessionEndBasis(session), developer.sessionsEndedAt)) {
     // E9: D16's per-request check ends the session at once; the token endpoint revokes it at its next refresh.
     throw agentXError("AUTH_REQUIRED", "a Rovara admin ended your sign-in; run agentx login <url> again");
   }
@@ -1317,7 +1317,7 @@ async function verifyClientSessionAndCompany(
   const companyDeveloper = companyless ? undefined : await companyOidcSession(deps, session, companyId);
   if (companyDeveloper === undefined && (deps.developer.methods[amr] !== true || startedBeforeMethodOn(session.startedAt, deps.developer.since?.[amr]))) throw refused();
   const developer = companyDeveloper ?? await getSignIn<Pick<DeveloperRecord, "sessionsEndedAt">>(deps, `DEVELOPER#${session.developerId}`);
-  if (endedByAdmin(session.startedAt, developer?.sessionsEndedAt)) throw refused();
+  if (endedByAdmin(sessionEndBasis(session), developer?.sessionsEndedAt)) throw refused();
   return buildAuthenticatedClientToken(client, session, claims, amr, companyId, companyless);
 }
 
@@ -2639,6 +2639,16 @@ function slackAfterSignIn(deps: DeveloperRouteDependencies, caller: DeveloperCal
   };
 }
 
+/** AUTH-SESSIONS: after a sign-in method was added or removed, the Slack message to the person it concerns (the caller's company: a person is only ever changed by themselves or an admin of their company). None where Slack linking is not wired. */
+function signInChangeAnnouncer(deps: DeveloperRouteDependencies, caller: DeveloperCaller): ((alert: SignInAlertRef) => Promise<unknown>) | undefined {
+  const ctx = slackPersonLinkContext(deps);
+  if (ctx === undefined) return undefined;
+  return async (alert) => {
+    const company = await companyOrNone(deps, caller.developerId);
+    if (company !== undefined) await announceSignInChange(ctx, company, alert);
+  };
+}
+
 /** Slack account linking: the person's own routes and the admin's (slack-person-link-routes.ts). The pending-code routes answer their refusals as data; everything else is unknown without the wiring and the company layer. */
 async function slackPersonLinkRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const pending = isPendingPath(url.pathname);
@@ -3218,7 +3228,8 @@ function routeAuthenticatedDeveloperRequest(deps: DeveloperRouteDependencies, ca
   const addressesResponse = routeAddressesRequest(deps, caller, request, url);
   if (addressesResponse !== undefined) return addressesResponse;
   if (request.method === "PUT" && url.pathname === "/v1/dev/me/name") return setMyName(deps, caller, request);
-  if (/^\/v1\/dev\/(?:me\/sign-ins(?:\/link|\/link\/finish|\/[^/]+)?|company\/members\/[^/]+\/sign-ins(?:\/[^/]+)?)$/.test(url.pathname)) return routeSignInLinks(deps.developer.signInLinks, caller, request, url, slackAfterSignIn(deps, caller)); // DEC 254w: connected sign-ins (sign-in-link-routes.ts).
+  if (/^\/v1\/dev\/(?:me\/sign-ins(?:\/link|\/link\/finish|\/[^/]+)?|company\/members\/[^/]+\/sign-ins(?:\/[^/]+)?)$/.test(url.pathname)) return routeSignInLinks(deps.developer.signInLinks, caller, request, url, slackAfterSignIn(deps, caller), signInChangeAnnouncer(deps, caller)); // DEC 254w: connected sign-ins (sign-in-link-routes.ts).
+  if (PERSON_SECURITY_PATH.test(url.pathname)) return routePersonSecurity(deps.developer.personSecurity, caller, request, url); // AUTH-SESSIONS: sessions and sign-in alerts (person-security-routes.ts).
   const lessonsResponse = routeDeveloperLessonsRequest(deps, caller, request, url);
   if (lessonsResponse !== undefined) return lessonsResponse;
   if (url.pathname === "/v1/dev/tasks" || url.pathname.startsWith("/v1/dev/tasks/")) return routeDeveloperTasksRequest(deps, caller, request, url);

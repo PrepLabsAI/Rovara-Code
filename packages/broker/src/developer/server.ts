@@ -61,7 +61,7 @@ import {
   type SlackUserByEmailRequest,
   type SlackUserByEmailResponse,
   type SignInLinkStartRequest, type SignInLinkFinishRequest, type SignInLinksListRequest, type SignInUnlinkRequest,
-  type SignInLinkStartResponse, type SignInLinkFinishResponse, type SignInLinksListResponse, type SignInUnlinkResponse,
+  type SignInLinkStartResponse, type SignInLinkFinishResponse, type SignInLinksListResponse, type SignInUnlinkResponse, type PersonSecurityRequest, type PersonSecurityAnswer,
 } from "@agentx/contracts";
 import { adaptHttpApiEvent, ownerKeyForSubject, type HttpApiV2Event } from "../aws/lambda.js";
 import { SESSION_MAX_AGE_SECONDS } from "../aws/web-session.js";
@@ -69,9 +69,11 @@ import { mergeSurvivor } from "../aws/install-company.js";
 import { ProviderNotConfiguredError, ProviderUnavailableError, slackWorkspaceHint, type ProviderIdentity, type ProviderResult, type SignInProvider } from "./providers.js";
 import type { SlackDirectory } from "./slack-directory.js";
 import { createSignInLinks } from "./sign-in-links.js";
+import { createPersonSecurity } from "./person-security.js";
+import { deviceHintOf } from "./device-hint.js";
 import { companyMayMint as mayMint, mintSession } from "./session-mint.js";
 import { sessionLogId } from "./session-log-id.js";
-import { endedByAdmin, refreshableBy, startedBeforeMethodOn, type AuthRequestRecord, type CodeGrant, type DeveloperRecord, type DeveloperSignInStore, type SessionRecord } from "./store.js";
+import { endedByAdmin, sessionEndBasis, refreshableBy, startedBeforeMethodOn, type AuthRequestRecord, type CodeGrant, type DeveloperRecord, type DeveloperSignInStore, type SessionRecord } from "./store.js";
 import { issueAccessToken, pkceChallengeMatches, type TokenSigner, type PublicSigningJwk, type SigningKeyPurpose } from "./tokens.js";
 import type { CompanySignInStore } from "./company-membership.js";
 import type { CompanyInviteStore } from "./company-invites.js";
@@ -169,6 +171,10 @@ const methodSince = (config: DeveloperIdentityConfig, method: DeveloperSignInMet
 function authPage(environment: string, statusCode: number, title: string, paragraphs: string[], links: AuthPageLink[] = []): HttpResult {
   return { statusCode, headers: { ...HTML_HEADERS }, body: renderAuthPage(environment, title, paragraphs, links) };
 }
+
+/** AUTH-SESSIONS: the sign-in request with the device name the completing browser sent (none: unchanged), and the field a grant or a session carries it in. */
+const withDevice = (request: AuthRequestRecord, device: string | undefined): AuthRequestRecord => (device === undefined ? request : { ...request, device });
+const deviceField = (request: Pick<AuthRequestRecord, "device">): { device?: string } => (request.device === undefined ? {} : { device: request.device });
 
 const jsonResult = (statusCode: number, body: unknown): HttpResult => ({ statusCode, headers: { ...JSON_HEADERS }, body: JSON.stringify(body) });
 /** Public, cacheable documents (discovery, keys): no pragma, which belongs only beside no-store. */
@@ -376,13 +382,25 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       issuer: config.issuer, subject: session.developerId, amr: session.amr, env: config.env, sessionId: session.sessionId, now: deps.now(),
       ...(client === undefined ? {} : { client: { clientId: client.clientId, audience: client.audience, scopes: (session.scopes ?? []).filter((scope) => client.scopes?.includes(scope as ClientScope) === true) } }),
     });
+  const sessionMethodLive = (session: SessionRecord) => enabledMethods(deps).includes(session.amr) && !startedBeforeMethodOn(session.startedAt, methodSince(config, session.amr));
   // DEC 254w: connecting a second sign-in method to the signed-in person (sign-in-links.ts).
   const signInLinks = createSignInLinks({
     store, company: () => deps.company, provider, methodEnabled: (method) => enabledMethods(deps).includes(method),
-    methodLive: (session) => enabledMethods(deps).includes(session.amr) && !startedBeforeMethodOn(session.startedAt, methodSince(config, session.amr)),
+    methodLive: sessionMethodLive,
     registeredClient: (clientId) => registeredClient(clientId), installSlackCompany: () => slackCompany(),
     slackTeamCompany: async (teamId) => deps.slackTeamCompany === undefined ? undefined : deps.slackTeamCompany(teamId), endpoint, now: deps.now, log: deps.log,
   });
+  // AUTH-SESSIONS: the person's own sessions and sign-in alerts (person-security.ts).
+  const personSecurity = createPersonSecurity({
+    store, methodLive: sessionMethodLive, now: deps.now, log: deps.log,
+    unlinkMethod: ({ developerId, sessionId, method }) => signInLinks.unlink({ kind: "sign-in-unlink", developerId, sessionId, personDeveloperId: developerId, method }, { quiet: true }),
+  });
+  /** The invokes that act for a signed-in person on their own account: connected sign-ins (DEC 254w) and their sessions and alerts. */
+  const accountOps: Record<string, (event: unknown) => Promise<SignInLinkStartResponse | SignInLinkFinishResponse | SignInLinksListResponse | SignInUnlinkResponse | PersonSecurityAnswer>> = {
+    "sign-in-link-start": signInLinks.start, "sign-in-link-finish": signInLinks.finish, "sign-in-links-list": signInLinks.list, "sign-in-unlink": (event) => signInLinks.unlink(event),
+    "person-sessions-list": personSecurity.listSessions, "person-session-revoke": personSecurity.revokeSession, "person-sessions-revoke-others": personSecurity.revokeOthers,
+    "person-sessions-end-all": personSecurity.endAll, "sign-in-alerts-list": personSecurity.listAlerts, "sign-in-alert-resolve": personSecurity.resolveAlert,
+  };
 
   /** The registered client a request names, or undefined for an unknown ID (an unreadable row reads as none). */
   const registeredClient = async (clientId: string): Promise<SignInClientRecord | undefined> =>
@@ -678,8 +696,10 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     const pending = state === "" ? undefined : await store.getAuthRequest(state);
     if (pending === undefined || pending.method !== method) return expired();
     // Single use: the state (and with it the nonce) is consumed before anything else happens.
-    const request = await store.consumeAuthRequest(state, method);
-    if (request === undefined) return page(400, "This sign-in link was already used", ["Start signing in again."]);
+    const consumed = await store.consumeAuthRequest(state, method);
+    if (consumed === undefined) return page(400, "This sign-in link was already used", ["Start signing in again."]);
+    // AUTH-SESSIONS: the browser that completes the sign-in names the device its session will be listed under (a coarse name, never the raw user agent).
+    const request = withDevice(consumed, deviceHintOf(headers["user-agent"]));
     if (request.browserReturnTo !== undefined) {
       const verifier = (headers.cookie ?? "").split(";").map(part => part.trim()).find(part => part.startsWith(`${REVIEW_PKCE_COOKIE}=`))?.slice(REVIEW_PKCE_COOKIE.length + 1);
       if (!REVIEW_RETURN_TO.test(request.browserReturnTo) || verifier === undefined || !pkceChallengeMatches(verifier, request.codeChallenge)) {
@@ -888,6 +908,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       const { session } = await store.createBrowserSession({ developerId, amr: method, ...(merged && signedInId !== developerId ? { signedInId } : {}),
         ...(slackUserId === undefined ? {} : { slackUserId }),
         reviewExpiresAt: endsAt, endsAt,
+        ...deviceField(request),
         ...(companyId === undefined ? {} : { companyId }),
         ...(installMethod ? { installMethod: true as const } : {}),
       });
@@ -899,6 +920,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       developerId, amr: method, ...(merged && signedInId !== developerId ? { signedInId } : {}), ...(slackUserId === undefined ? {} : { slackUserId }), codeChallenge: request.codeChallenge, redirectUri: request.clientRedirectUri,
       ...(request.clientId === undefined ? {} : { clientId: request.clientId }),
       ...(request.scopes === undefined ? {} : { scopes: request.scopes }),
+      ...deviceField(request),
       ...(companyId === undefined ? {} : { companyId }),
       ...(installMethod ? { installMethod: true as const } : {}),
       ...(joinedByInvite ? { joinedByInvite: true as const } : {}),
@@ -1023,7 +1045,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       await revoke(session.sessionId, "sign_in_unlinked");
       return ended;
     }
-    if (endedByAdmin(session.startedAt, developer.sessionsEndedAt)) {
+    if (endedByAdmin(sessionEndBasis(session), developer.sessionsEndedAt)) {
       await revoke(session.sessionId, "ended_by_admin");
       return oauthError(400, "invalid_grant", "a Rovara administrator ended your sign-in; sign in again");
     }
@@ -1176,20 +1198,19 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     event: HttpApiV2Event | ChannelMembersRequest | TaskPersonProofRequest | TaskChannelPeopleRequest | TaskPeopleDisplayReadRequest | ChannelInfoRequest | SlackUserByEmailRequest | SlackAuthCheckRequest | EndDeveloperSessionsRequest | ChannelByNameRequest
       | PutSignInClientRequest | RemoveSignInClientRequest | ListSignInClientsRequest | SetDisplayNameRequest
       | CompanyOperatorRequest | CompanyImportEventInput | SlackInstallInvoke
-      | SignInLinkStartRequest | SignInLinkFinishRequest | SignInLinksListRequest | SignInUnlinkRequest,
+      | SignInLinkStartRequest | SignInLinkFinishRequest | SignInLinksListRequest | SignInUnlinkRequest | PersonSecurityRequest,
   ): Promise<HttpResult | ChannelMembersResult | TaskPersonProofResponse | TaskChannelPeopleResponse | TaskPeopleDisplayReadResponse | ChannelInfoResponse | SlackUserByEmailResponse | SlackAuthCheckResponse | EndDeveloperSessionsResponse | ChannelByNameResponse | SignInClientsResponse | SetDisplayNameResponse
     | CompanyOperatorResponse | CompanyImportReplyValue
-    | SignInLinkStartResponse | SignInLinkFinishResponse | SignInLinksListResponse | SignInUnlinkResponse | Record<string, unknown>> => {
+    | SignInLinkStartResponse | SignInLinkFinishResponse | SignInLinksListResponse | SignInUnlinkResponse | PersonSecurityAnswer | Record<string, unknown>> => {
     if (deps.company !== undefined && (event === null || typeof event !== "object" || Array.isArray(event))) return { ok: false, error: "invalid_request" };
     if ("kind" in event) {
       if (event.kind === "slack-install") return deps.slackInstall === undefined ? { ok: false, error: "not_set_up" } : deps.slackInstall(event);
       if (deps.companyImport !== undefined && (event.kind === "company-import" || event.kind === "company-import-undo")) return companyImportOperator({ store: deps.companyImport, log: deps.log }, event);
       if (deps.company !== undefined && typeof event.kind === "string" && event.kind.startsWith("company-")) return companyOperator({ store: deps.company, ...(deps.companyInvites === undefined ? {} : { invites: deps.companyInvites }), ...(deps.installCompany === undefined ? {} : { installCompany: deps.installCompany }), join: deps.companyJoin, clients: store, now: deps.now, log: deps.log }, event);
       // DEC 254w: connected sign-ins. Each checks the caller's own live session in this table.
-      if (event.kind === "sign-in-link-start") return signInLinks.start(event);
-      if (event.kind === "sign-in-link-finish") return signInLinks.finish(event);
-      if (event.kind === "sign-in-links-list") return signInLinks.list(event);
-      if (event.kind === "sign-in-unlink") return signInLinks.unlink(event);
+      // AUTH-SESSIONS: also the person's sessions and sign-in alerts. Each checks the caller's own live session in this table.
+      const accountOp = Object.hasOwn(accountOps, event.kind) ? accountOps[event.kind] : undefined;
+      if (accountOp !== undefined) return accountOp(event);
       // Spec 063 (FR-001): the registry of sign-in clients, changed only by the broker's applied admin changes.
       if (event.kind === "put-sign-in-client") {
         const parsed = PutSignInClientRequestSchema.safeParse(event);
