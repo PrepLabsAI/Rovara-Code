@@ -3,7 +3,8 @@
 import { describe, expect, it } from "vitest";
 import type { PlanDocument } from "../../packages/contracts/src/index.js";
 import { buildProofTable } from "../../packages/broker/src/core/proof/proof-table.js";
-import { documentsNamedBy } from "../../packages/broker/src/core/proof/content-only.js";
+import { builtinFileCheckCommand } from "../../packages/contracts/src/index.js";
+import { commandReadsDocument, documentsNamedBy } from "../../packages/broker/src/core/proof/content-only.js";
 
 const cwd = "repo/app";
 const LINE = "Release notes retest 1209";
@@ -101,6 +102,62 @@ describe("review of #2011: quotes, bare names, a part's own document", () => {
     expect(rowOf(planOf(parts, [{ id: "proposed-1", file: "README.md", proves: ["1"] }]), "1.1").result).toBe("passed");
     expect(rowOf(planOf(parts, [{ id: "proposed-1", file: "README.md", proves: ["1.1"] }]), "1.1").result).toBe("passed");
     expect(rowOf(planOf(parts, [{ id: "proposed-1", file: "CHANGELOG.md", proves: ["1"] }]), "1.1").result).toBe("proven");
+  });
+});
+
+describe("review of #2011: a folder or recursive reader never carries the proof", () => {
+  const named = `README.md ends with the line "${LINE}".`;
+  const planWith = (commands: Array<{ executable: string; args: string[] }>): PlanDocument => ({
+    ...planOf(claim(named), []),
+    checks: {
+      expectOnBase: Object.fromEntries(commands.map((_, index) => [`proposed-${String(index + 1)}`, "fail"])),
+      proposed: commands.map((command, index) => ({ id: `proposed-${String(index + 1)}`, label: "reads", command: { ...command, cwd, timeoutSeconds: 600 } })),
+      proves: Object.fromEntries(commands.map((_, index) => [`proposed-${String(index + 1)}`, ["1"]])),
+    },
+  });
+
+  it("grep -r over '.' or a folder, or a glob matching two changed documents, passes but proves nothing", () => {
+    for (const command of [
+      { executable: "grep", args: ["-rqF", LINE, "."] }, { executable: "rg", args: ["-qF", LINE, "docs/"] }, { executable: "rg", args: ["-qF", LINE] },
+      { executable: "git", args: ["grep", "-q", "-F", LINE, "HEAD", "--", "."] }, { executable: "git", args: ["grep", "-q", "-F", LINE, "HEAD", "--", "*.md"] },
+    ]) expect(rowOf(planWith([command])).result, command.args.join(" ")).toBe("passed");
+  });
+
+  it("#2009's beta readers still prove it: the built-in end-of-file check, and git grep at HEAD on README.md", () => {
+    const builtin = builtinFileCheckCommand({ kind: "file-ends-with", cwd, path: "README.md", text: LINE });
+    expect(rowOf(planWith([{ executable: builtin.executable, args: [...builtin.args] }]))).toMatchObject({ result: "proven", basis: "file_content" });
+    expect(rowOf(planWith([{ executable: "git", args: ["grep", "-q", "-F", LINE, "HEAD", "--", "README.md"] }]))).toMatchObject({ result: "proven", basis: "file_content" });
+    expect(rowOf(planWith([{ executable: "git", args: ["grep", "-q", "-F", LINE, "HEAD", "--", "README.*"] }])).result).toBe("proven");
+  });
+
+  it("a folder reader beside the README reader neither adds nor takes", () => {
+    expect(rowOf(planWith([{ executable: "grep", args: ["-qF", LINE, "README.md"] }, { executable: "grep", args: ["-rqF", LINE, "."] }])).result).toBe("proven");
+  });
+});
+
+describe("commandReadsDocument", () => {
+  const changed = ["README.md", "CHANGELOG.md", "docs/guide.md"];
+  const reads = (executable: string, args: string[], documents = ["README.md"]) => commandReadsDocument({ executable, args }, documents, changed);
+  it("counts an explicit file path or a glob that matches that changed document only", () => {
+    expect(reads("grep", ["-qF", "x", "README.md"])).toBe(true);
+    expect(reads("grep", ["-qF", "x", "./README.md"])).toBe(true);
+    expect(reads("grep", ["-q", "-e", "x", "--", "README.md"])).toBe(true);
+    expect(reads("/usr/bin/grep", ["-qF", "x", "repo/app/README.md"])).toBe(true);
+    expect(reads("git", ["grep", "-q", "-F", "x", "HEAD", "--", "README.md"])).toBe(true);
+    expect(reads("git", ["grep", "-q", "-F", "x", "HEAD", "--", "READ*"])).toBe(true);
+    expect(reads("sed", ["-n", "$p", "docs/guide.md"], ["docs/guide.md"])).toBe(true);
+    expect(reads("test", ["-f", "README.md"])).toBe(true);
+    expect(reads("tail", ["-n", "1", "README.md"])).toBe(true);
+  });
+  it("never counts a folder, '.', a glob over several changed documents, the searched-for text or a pathspec with magic", () => {
+    expect(reads("grep", ["-rqF", "x", "."])).toBe(false);
+    expect(reads("grep", ["-rqF", "x", "docs"], ["docs/guide.md"])).toBe(false);
+    expect(reads("rg", ["-qF", "x", "docs/"], ["docs/guide.md"])).toBe(false);
+    expect(reads("git", ["grep", "-q", "x", "HEAD", "--", "*.md"])).toBe(false);
+    expect(reads("grep", ["-qF", "README.md", "CHANGELOG.md"])).toBe(false);
+    expect(reads("git", ["grep", "-q", "README.md", "HEAD"])).toBe(false);
+    expect(reads("grep", ["-qF", "--", "README.md", "CHANGELOG.md"])).toBe(false);
+    expect(reads("git", ["diff", "--quiet", "BASE", "HEAD", "--", ".", ":(exclude)README.md"])).toBe(false);
   });
 });
 

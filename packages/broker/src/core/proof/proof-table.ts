@@ -11,7 +11,7 @@ import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerAr
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
 import { testProofPullRequestLines } from "../../developer/test-proof-lines.js";
-import { commandNamesDocument, documentsNamedBy } from "./content-only.js";
+import { commandNamesDocument, commandReadsDocument, documentsNamedBy } from "./content-only.js";
 import { agentReplyStatuses, type AgentRepliesStatus } from "./agent-replies.js";
 import { inertLine } from "./inert-text.js";
 
@@ -387,8 +387,9 @@ function baseRulesOf(plan: PlanDocument, baseRuns: ProofTableInput["checkBaseRun
   };
 }
 
-/** A check that only reads files and names one of the changed documents (none when the documents are unknown). */
-const readsChangedDocument = (command: Parameters<typeof isStaticReaderCommand>[0], documents: readonly string[]): boolean => documents.length > 0 && isStaticReaderCommand(command) && commandNamesDocument(command, documents);
+/** A check that only reads files and names one of the changed documents, or a folder holding one, or reads one through a glob (none when the documents are unknown). */
+const readsChangedDocument = (command: Parameters<typeof isStaticReaderCommand>[0], documents: readonly string[]): boolean =>
+  documents.length > 0 && isStaticReaderCommand(command) && (commandNamesDocument(command, documents) || commandReadsDocument(command, documents, documents));
 
 /**
  * Why the passing checks of a requirement that is "checked, not proven" do not prove it (owner 2026-12-08), from the check's command and the requirement's words, never from model text: a check that always passes; a reader that also passes without the change; a check that runs code
@@ -561,7 +562,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const namedDocumentsOf = (claim: PlanClaim, ancestors: readonly string[]): string[] => documentsNamedBy([claim.text, ...[...ancestors].reverse().map((id) => textOfClaim.get(id) ?? "")], input.changedDocuments ?? []);
   const readersOf = (claim: PlanClaim, ancestors: readonly string[]): ReadonlySet<string> => {
     const named = namedDocumentsOf(claim, ancestors);
-    return new Set(readingProofs.filter((check) => readers.has(check.id) && commandNamesDocument(check.command, named)).map((check) => check.id));
+    // By name only: a check over a folder (`grep -r ... .`, `rg ... docs/`) may pass beside the proof, never carry it.
+    return new Set(readingProofs.filter((check) => readers.has(check.id) && commandReadsDocument(check.command, named, input.changedDocuments ?? [])).map((check) => check.id));
   };
   const contentOnly = input.docsOnly === true;
   const staticChecks = new Set(proposed.filter((check) => isStaticReaderCommand(check.command)).map((check) => check.id));

@@ -86,6 +86,57 @@ export function commandNamesDocument(command: { executable: string; args: readon
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
+/** Programs whose first operand is the text searched for, not a file (unless `-e`/`-f` gives it). */
+const SEARCHERS: ReadonlySet<string> = new Set(["grep", "egrep", "fgrep", "rg", "ag"]);
+/** Options whose value is the next argument: a pattern (`-e`, `-f`, `--regexp`, `--file`, a short cluster ending in `e` or `f`) or a count or a glob filter. */
+const PATTERN_OPTION = /^(?:-[A-Za-z]*[ef]|--regexp|--file)$/u;
+const VALUE_OPTION = /^(?:-[mABCdDgt]|--(?:max-count|after-context|before-context|context|glob|iglob|type))$/u;
+
+/**
+ * A command's operands (its words that are not options), with the searched-for text and a git subcommand left out. After `--` every word is an operand; a git command after `--` names only paths. Only a search
+ * (`SEARCHERS`, `git grep`) has its option values read (`-e`, `-f`, `-m`...): another program's `-f` (`test -f README.md`) takes no value.
+ */
+function operandsOf(program: string, args: readonly string[]): string[] {
+  const search = SEARCHERS.has(program) || (program === "git" && args.find((arg) => !arg.startsWith("-")) === "grep");
+  const operands: string[] = [];
+  let explicitPattern = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--") return program === "git" ? args.slice(index + 1) : searchedFiles(program, [...operands, ...args.slice(index + 1)], explicitPattern);
+    if (search && PATTERN_OPTION.test(arg)) { explicitPattern = true; index += 1; } else if (search && VALUE_OPTION.test(arg)) index += 1;
+    else if (!arg.startsWith("-")) operands.push(arg);
+  }
+  return searchedFiles(program, operands, explicitPattern);
+}
+/** The operands that are files: a git command loses its subcommand (and `git grep` its pattern), a search program its pattern. */
+function searchedFiles(program: string, operands: readonly string[], explicitPattern: boolean): string[] {
+  const rest = program === "git" ? operands.slice(1) : operands;
+  const searches = SEARCHERS.has(program) || (program === "git" && operands[0] === "grep");
+  return searches && !explicitPattern ? rest.slice(1) : [...rest];
+}
+
+/** A shell-style glob (`*`, `?`) as a pattern for a whole path; `*` also crosses folders (as in a git pathspec), so it reads wider, never narrower. */
+const globRegExp = (glob: string): RegExp => new RegExp(`^${glob.split("").map((char) => (char === "*" ? ".*" : char === "?" ? "." : escapeRegExp(char))).join("")}$`, "u");
+/** Whether a path argument reaches `document`: the same path, the path under the check's folder, or a glob that matches it (or its path under the check's folder). */
+const argReaches = (arg: string, document: string): boolean => {
+  if (!/[*?]/u.test(arg)) return arg === document || document.endsWith(`/${arg}`) || arg.endsWith(`/${document}`);
+  const pattern = globRegExp(arg);
+  return document.split("/").some((_, at, parts) => pattern.test(parts.slice(at).join("/")));
+};
+
+/**
+ * Whether a check reads one of `documents` BY NAME, so that it can carry a reading proof of a requirement about them: a built-in file check by its file; any other command by an operand that is the document's path (or its path
+ * under the check's folder), or a glob that, of all the `changed` documents, matches that one only. A folder (`.`, `docs/`) or a recursive search reads many files: it may pass beside the proof but never carries it. Unlike
+ * `commandNamesDocument`, the text a search looks for is never taken as a path, nor is a git pathspec with magic (`:(exclude)README.md`).
+ */
+export function commandReadsDocument(command: { executable: string; args: readonly string[] }, documents: readonly string[], changed: readonly string[]): boolean {
+  const builtin = builtinFileCheckOf(command);
+  const program = command.executable.split("/").at(-1) ?? "";
+  const files = (builtin === undefined ? operandsOf(program, command.args) : [builtin.path]).map(normalPath).filter((arg) => arg.length > 0 && arg !== "." && !arg.startsWith(":"));
+  const all = changed.map(normalPath);
+  return documents.map(normalPath).some((document) => files.some((arg) => argReaches(arg, document) && (!/[*?]/u.test(arg) || all.filter((other) => argReaches(arg, other)).length === 1)));
+}
+
 /** The name a requirement may call a changed document by as a bare word ("the README gains a line"): its stem, as #2007 reads an instruction file (`docStemOf`), and only when no other changed document has the same stem. */
 function bareNamesOf(documents: readonly string[]): Map<string, string> {
   const stems = documents.map((document) => docStemOf(document));
