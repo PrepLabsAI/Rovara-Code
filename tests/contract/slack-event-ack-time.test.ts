@@ -146,6 +146,12 @@ describe("the whole Slack Lambda: the entry, then its copy", () => {
     expect(logged(log).join("\n")).not.toContain("channel_not_bound");
   });
 
+  it("answers a typed mention in an unbound channel through the Lambda's own wiring: the copy claims the event from the table before it posts", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    expect((await (await lambda(NOW, async () => undefined))(handedOff(delivered()) as never)).statusCode).toBe(200);
+    expect(logged(log).join("\n")).toContain("event.channel_not_bound_answered");
+  });
+
   it("never reads an ack time from a request that comes from outside: a request with a requestContext that carries an ackedAt is checked against now", async () => {
     const forged = { ...delivered(), source: "agentx.slack-ack", kind: "event", event: delivered(), ackedAt: NOW };
     expect(forged.requestContext).toBeDefined();

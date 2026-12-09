@@ -394,6 +394,8 @@ export function createSlackIngressHandler(dependencies: SlackIngressDependencies
 export function createSlackAdapterFront(deps: {
   secrets: () => Promise<Pick<SlackSecrets, "signingSecret">>;
   getBinding?: SlackIngressDependencies["getBinding"];
+  /** Claims an event for its one answer (the not-connected notice), so Slack's retry and the duplicate ack copy post once. Absent: that notice is not posted. */
+  claimEvent?: SlackIngressDependencies["claimEvent"];
   isRovaraThread: (thread: SlackThread) => Promise<boolean>;
   /** Hands the message on; it reaches the channel API after this request is answered. Throws when it cannot. */
   handOff: (message: InboundMessage) => Promise<void>;
@@ -445,7 +447,7 @@ export function createSlackAdapterFront(deps: {
     }
     // #1650: every workspace goes through its company; with no Slack company wiring nothing is handed on.
     if (deps.workspaces === undefined) return ignore(log, "workspace_not_connected");
-    const refused = await adapterCompanyRefusal({ ...deps, workspaces: deps.workspaces }, mention, log);
+    const refused = await adapterCompanyRefusal({ ...deps, workspaces: deps.workspaces }, mention, log, now);
     if (refused !== undefined) return refused;
     try {
       await deps.handOff(inboundOfSlackMention(mention, now()));
@@ -1342,14 +1344,32 @@ async function answerOutsiderMention(deps: SlackCompanyDependencies & { workspac
 /** The workspace a handed-off item is in: its conversation's, else the actor's own. */
 const conversationTeamOf = (message: InboundMessage | ChannelAction): string => (message.conversation === undefined ? message.actor.tenant : message.conversation.tenant);
 
+/**
+ * DEC 254zzz80: a person's typed @mention in a channel bound to no project is answered once in its thread (the event is claimed first, so Slack's retry and the duplicate ack copy post
+ * once), through the verified request's workspace. A plain message, an app-posted mention, or a front without a claim or a post gets undefined: the caller ignores it.
+ */
+async function answerUnboundMention(deps: { claimEvent?: SlackIngressDependencies["claimEvent"]; postMessage?: SlackIngressDependencies["postMessage"] }, workspace: { teamId: string; companyId: string; token: string },
+  mention: SlackMention, log: SlackIngressLog, now: () => number): Promise<HttpResponse | undefined> {
+  const { claimEvent, postMessage } = deps;
+  if (mention.kind !== "mention" || mention.appPosted || claimEvent === undefined || postMessage === undefined) return undefined;
+  if (!await claimEvent(mention.eventId, Math.floor(now() / 1_000) + EVENT_RETENTION_SECONDS)) return ignore(log, "duplicate_event", { eventId: mention.eventId });
+  log("event.channel_not_bound_answered", { eventId: mention.eventId });
+  // The event is claimed and answered; a failed post must not make Slack retry it.
+  await slackRequestWorkspace.run(workspace, () => postMessage({ channel: mention.thread.channelId, threadTs: mention.thread.threadTs, text: SLACK_CHANNEL_NOT_BOUND_NOTICE }))
+    .catch((error: unknown) => log("channel_not_bound.notice_failed", { errorName: errorName(error) }));
+  return respond(200, { ok: true });
+}
+
 /** The adapter front's company checks (the team's company and token, the channel's binding, the person's link): an answer when the mention goes no further, else undefined. */
-async function adapterCompanyRefusal(deps: SlackCompanyDependencies & { workspaces: SlackWorkspaceAccess; getBinding?: SlackIngressDependencies["getBinding"]; postEphemeral?: SlackIngressDependencies["postEphemeral"] },
-  mention: SlackMention, log: SlackIngressLog): Promise<HttpResponse | undefined> {
+async function adapterCompanyRefusal(deps: SlackCompanyDependencies & { workspaces: SlackWorkspaceAccess; getBinding?: SlackIngressDependencies["getBinding"]; postEphemeral?: SlackIngressDependencies["postEphemeral"];
+  claimEvent?: SlackIngressDependencies["claimEvent"]; postMessage?: SlackIngressDependencies["postMessage"] },
+  mention: SlackMention, log: SlackIngressLog, now: () => number): Promise<HttpResponse | undefined> {
   const checked = await companyChecks(deps.workspaces, mention.thread.teamId, log);
   if ("ignored" in checked) return checked.ignored;
   try {
     const binding = await deps.getBinding?.(mention.thread.teamId, mention.thread.channelId);
-    if (binding === undefined || !await slackBindingInCompany(deps, mention.thread.teamId, binding)) return ignore(log, "channel_not_bound");
+    if (binding === undefined) return await answerUnboundMention(deps, checked.workspace, mention, log, now) ?? ignore(log, "channel_not_bound");
+    if (!await slackBindingInCompany(deps, mention.thread.teamId, binding)) return ignore(log, "channel_not_bound");
     if (binding.paused === true) return ignore(log, "channel_paused");
     if (binding.shared === true && mention.userTeamId === undefined) return ignore(log, SHARED_SPEAKER_UNKNOWN);
     const person = answeredOrThrow(await slackCompanyIdentity(deps, mention.thread.teamId, mention.userId, mention.userTeamId));
@@ -1778,6 +1798,7 @@ export function createAwsSlackAdapterFront(company: SlackCompanyDependencies = {
   const threads = rovaraThreads(DynamoDBDocumentClient.from(new DynamoDBClient(clientConfiguration)), requiredEnvironment("SLACK_THREADS_TABLE_NAME"));
   const functionName = requiredEnvironment("AWS_LAMBDA_FUNCTION_NAME");
   const secrets = cachedSlackSecrets(process.env);
+  const routerDependencies = company.workspaces === undefined ? undefined : awsSlackRouterDependencies(slackDirectTransport(secrets, company), company);
   return createSlackAdapterFront({
     ...company,
     ...brokerWorkspaceRemoved(company.onWorkspaceRemoved),
@@ -1786,7 +1807,7 @@ export function createAwsSlackAdapterFront(company: SlackCompanyDependencies = {
     postEphemeral: async (input) => chatPostEphemeral(await slackCompanyToken(company), input),
     postMessage: async (input) => { await postSlackMessage(await slackCompanyToken(company), input); },
     secrets,
-    ...(company.workspaces === undefined ? {} : { getBinding: awsSlackRouterDependencies(slackDirectTransport(secrets, company), company).getBinding }),
+    ...(routerDependencies === undefined ? {} : { getBinding: routerDependencies.getBinding, claimEvent: routerDependencies.claimEvent }),
     isRovaraThread: (thread) => threads.has(thread.channelId, thread.threadTs),
     async handOff(message) {
       const payload: HandedOffSlackMessage = { source: "agentx.slack-adapter", kind: "forward", message };
