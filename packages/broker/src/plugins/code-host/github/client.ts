@@ -489,7 +489,7 @@ export class GitHubAppCredentialProvider {
       const response = await instrumented(input, init);
       if (response.status === 401) this.forgetReadToken(init?.headers);
       return response;
-    }) as typeof fetch);
+    }));
     this.now = options.now ?? Date.now;
   }
 

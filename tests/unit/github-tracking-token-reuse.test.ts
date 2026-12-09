@@ -31,7 +31,7 @@ function world(options: { bound?: () => Promise<void>; tokenAnswers?: number[] }
     fetchImplementation: (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
       if (/^\/repos\/[^/]+\/[^/]+\/installation$/u.test(url.pathname)) { calls.installation += 1; return json(200, { id: 1, account: { login: "acme" } }); }
-      if (url.pathname.endsWith("/access_tokens")) { calls.mint += 1; minted.push((JSON.parse(String(init?.body)) as { permissions: Record<string, string> }).permissions); const status = answers.shift() ?? 201; return status === 201 ? json(201, { token: `token-${String(calls.mint)}`, expires_at: "2026-12-09T11:00:00Z" }) : json(status, { message: "x" }); }
+      if (url.pathname.endsWith("/access_tokens")) { calls.mint += 1; minted.push((JSON.parse(init?.body as string) as { permissions: Record<string, string> }).permissions); const status = answers.shift() ?? 201; return status === 201 ? json(201, { token: `token-${String(calls.mint)}`, expires_at: "2026-12-09T11:00:00Z" }) : json(status, { message: "x" }); }
       calls.other += 1;
       if (url.pathname === "/repos/acme/svc/pulls/1") return json(200, pull);
       if (url.pathname === "/repos/acme/svc/pulls/1/reviews") return json(200, []);
