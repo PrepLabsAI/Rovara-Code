@@ -32,6 +32,7 @@ import { isGithubLinkPath, routeGithubLink, type GithubLinkWiring } from "./gith
 import { isLinearAccountLinkPath, routeLinearAccountLink, type LinearLinkWiring } from "./linear-account-link-routes.js";
 import { isPendingPath, isSlackPersonLinkPath, routeSlackPersonLink } from "./slack-person-link-routes.js";
 import { isCompanyJoinPath, routeCompanyJoin, type CompanyJoinWiring } from "./company-join-routes.js";
+import { isIdentityLinkPath, routeIdentityLinks } from "./identity-link-routes.js";
 import { afterSlackSignIn, confirmForOldPage, type SlackPersonLinkWiring } from "./slack-person-link.js";
 import { isPeopleConfirmAppPath, peopleConfirmToken, routePeopleConfirmApp } from "./people-confirm-app-routes.js";
 import { SLACK_LINK_APP_PATH } from "./slack-company-wiring.js";
@@ -2686,6 +2687,25 @@ async function companyJoinRoute(deps: DeveloperRouteDependencies, request: Adapt
   return routeCompanyJoin({ documentClient: deps.documentClient, signInTableName: deps.developer.signInTableName, now: deps.now, ...wiring }, caller, request, url);
 }
 
+/** AUTH-IDENTITY #21: the link offer from a company-less session (identity-link-routes.ts). Authenticated here as a company-less caller may be (the one session with no company yet); DeveloperIdentity checks the session and every rule. */
+async function identityLinkRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+  const route = devRouteOf(request.method, url.pathname);
+  if (route === undefined) throw routeNotServed("not found");
+  if (deps.companies === undefined) throw routeNotServed();
+  const caller = await authenticateCaller(deps, request.headers.authorization, route, { companyless: true });
+  return routeIdentityLinks(deps.developer.signInLinks, caller, request, url, identityLinkAnnouncer(deps));
+}
+
+/** AUTH-SESSIONS: after an identity link, the Slack message to the person the link was added to (the alert's person, in their company: the caller was company-less). None where Slack linking is not wired. */
+function identityLinkAnnouncer(deps: DeveloperRouteDependencies): ((alert: SignInAlertRef) => Promise<unknown>) | undefined {
+  const ctx = slackPersonLinkContext(deps);
+  if (ctx === undefined) return undefined;
+  return async (alert) => {
+    const company = await companyOrNone(deps, alert.personId);
+    if (company !== undefined) await announceSignInChange(ctx, company, alert);
+  };
+}
+
 /** Guided onboarding PR 4: the Add to Slack routes. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function slackInstallRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.slackInstall;
@@ -3021,9 +3041,10 @@ function routeCompanyOwnPath(deps: DeveloperRouteDependencies, request: AdaptedH
   return undefined;
 }
 
-/** The routes about a person's own standing in a company: their Slack links, and joining a company (the next to each other so the router keeps one branch for both). */
+/** The routes about a person's own standing in a company: their Slack links, joining a company, and (AUTH-IDENTITY #21) the identity link offer (the next to each other so the router keeps one branch for all). */
 function routePersonLinkPath(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
   if (isSlackPersonLinkPath(url.pathname)) return slackPersonLinkRoute(deps, request, url);
+  if (isIdentityLinkPath(url.pathname)) return identityLinkRoute(deps, request, url);
   return isCompanyJoinPath(url.pathname) ? companyJoinRoute(deps, request, url) : undefined;
 }
 

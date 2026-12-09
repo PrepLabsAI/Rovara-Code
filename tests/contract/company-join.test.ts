@@ -509,6 +509,27 @@ describe("deciding", () => {
     expect(w.db.get(membershipKey(NEW).pk, "COMPANY")?.["companyId"]).toBe(B);
   });
 
+  it("does not approve a person whose sign-in was linked into another person (or turned off) while they waited, at the store and inside the transaction", async () => {
+    const w = await asked();
+    const record = w.db.get(`DEVELOPER#${NEW}`, "META")!;
+    w.db.set({ ...record, mergedInto: SECOND });
+    w.as(ROOT, { companyless: false });
+    expect((await w.call("POST", decidePath(NEW, "approve"), {})).status).not.toBe(200);
+    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT })).toMatchObject({ ok: false });
+    expect(w.db.get(membershipKey(NEW).pk, "COMPANY")).toBeUndefined();
+    // The link lands between the store's read and the commit: the transaction's own check refuses it.
+    w.db.set({ ...record });
+    const send = w.db.send.bind(w.db);
+    let linked = false;
+    w.db.send = async (command: { constructor: { name: string } }) => {
+      if (!linked && command.constructor.name === "TransactWriteCommand") { linked = true; w.db.set({ ...record, mergedInto: SECOND }); }
+      return send(command as never);
+    };
+    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT })).toMatchObject({ ok: false });
+    expect(w.db.get(membershipKey(NEW).pk, "COMPANY")).toBeUndefined();
+    expect(eventsOf(w.db, "company.join_approved")).toEqual([]);
+  });
+
   it("lets one of two decisions at the same time win, and the other change nothing", async () => {
     const w = await asked();
     const [one, two] = await Promise.all([

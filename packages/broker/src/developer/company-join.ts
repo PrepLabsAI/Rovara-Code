@@ -204,7 +204,9 @@ export class CompanyJoinStore {
   /** The one way this module makes a member: a plain member (never another role), the person's own row and its company mirror, only if the person has no membership at all. */
   private plainMemberWrites(personId: string, companyId: string, at: string, via: "request" | "auto_join"): Write[] {
     const member = { entityType: "COMPANY_MEMBERSHIP" as const, personId, companyId, role: "member" as const, joinedAt: at, joinedVia: via };
-    return [{ Put: { TableName: this.input.tableName, Item: { ...membershipKey(personId), ...member }, ConditionExpression: "attribute_not_exists(pk)" } }, this.input.company.memberMirror(member)];
+    return [{ Put: { TableName: this.input.tableName, Item: { ...membershipKey(personId), ...member }, ConditionExpression: "attribute_not_exists(pk)" } }, this.input.company.memberMirror(member),
+      // AUTH-IDENTITY #21: the person's own sign-in record is still a live person of its own. A request made before the identity was linked into another person (identity-link-offer.ts) never makes it a member.
+      { ConditionCheck: { TableName: this.input.tableName, Key: { pk: `DEVELOPER#${personId}`, sk: "META" }, ConditionExpression: "attribute_exists(pk) AND revoked = :false AND attribute_not_exists(mergedInto)", ExpressionAttributeValues: { ":false": false } } }];
   }
   /** The writes of one decision: the request's new state (only if it is still the pending, unexpired one read), the actor's live membership, a plain member on approval (never otherwise), and the audit event. */
   private async decisionWrites(row: JoinRequestRow, ctx: { createdBy: string; approve: boolean; now: number; at: string }): Promise<{ refusal: JoinReply } | { writes: Write[] }> {
@@ -216,6 +218,8 @@ export class CompanyJoinStore {
     if (approve) {
       const blocker = await this.membershipBlocker(personId);
       if (blocker !== undefined) return { refusal: refuse(blocker) };
+      // A person whose sign-in was since linked into another person, or turned off, is nobody to approve (the transaction checks it again).
+      if (await this.person(personId) === undefined) return { refusal: refuse("not_found") };
       writes.push(...this.plainMemberWrites(personId, companyId, at, "request"));
     }
     writes.push(this.input.company.eventStep({ action: approve ? "company.join_approved" : "company.join_declined", company: companyId, at, actor: createdBy, people: [personId], ...(approve ? { changes: [...change("role", "member")] } : {}) }));
