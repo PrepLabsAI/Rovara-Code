@@ -18,6 +18,8 @@ export const VALUE_KEYS: readonly string[] = [
   "CoreModelGatewayHost", "agentxReleasePipeline", "agentxReleaseBranch",
   // The address stack (infra/lib/api-address.ts) is opted into by naming its domain; it declares no role (a topic policy and an alarm only), so the census has nothing to cover in it.
   "agentxApiAddress",
+  // The sign-in page's wording for the environment (infra/lib/signin-env-label.ts): one Lambda variable, no resource and no role, legacy deployment only.
+  "agentxSigninEnvLabel",
   // The model gateway's app mode (#1478): -c rovaraModelGateway=<env> makes only the gateway's two stacks, never an environment's, and the rest set
   // up those stacks. Every role there carries Cloud's boundary, which the RequireCloudBoundary aspect enforces at synth (infra/lib/model-gateway-boundary.ts).
   "rovaraModelGateway", "rovaraModelGatewayProductAi", "rovaraModelGatewayRovaraAi", "rovaraModelGatewayRovaraAiExempt", "rovaraModelGatewayRovaraAiDisabled",
