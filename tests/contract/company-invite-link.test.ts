@@ -6,14 +6,15 @@ import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { inviteLinkKey } from "../../packages/broker/src/developer/company-membership.js";
 import { emailIndexKey } from "../../packages/broker/src/developer/store.js";
-import { authorizeQuery, httpEvent } from "../support/developer-fakes.js";
-import { B, person, sharedSignInWorld, X, type SharedSignInWorld } from "../support/company-shared-signin-world.js";
+import { authorizeQuery, httpEvent, TEAM } from "../support/developer-fakes.js";
+import { B, person, sharedSignInWorld, WEB, X, type SharedSignInWorld } from "../support/company-shared-signin-world.js";
 
 const OTHER = "T0OTHER9";
 const slackId = (subject: string) => ownerKeyForSubject(SLACK_OIDC_ISSUER, subject);
 const slackUsers = [
   { userId: "U0INVITE1", teamId: OTHER, name: "Invited", email: "invited@other.test" },
   { userId: "U0INVITE2", teamId: OTHER, name: "Second", email: "second@other.test" },
+  { userId: "U0MERGED1", name: "Merged", email: "merged@example.test" },
 ];
 const PATH = "/v1/dev/company/preapprovals";
 const NOT_INVITED = "not invited";
@@ -79,6 +80,74 @@ describe("invite link secret (DEC 254h)", () => {
     expect(JSON.stringify(w.logs)).not.toContain("carol@example.test");
     const matching = await w.signIn("carol", { company: X, invite: invite.secret });
     expect((await w.access(matching.access)).body).toMatchObject({ companyId: X, companyRole: "member", joinedByInvite: true });
+  });
+
+  it("AUTH-P1 item 18: a wrong first try never spends or changes the invite: another wrong identity is refused again, and only the invited email joins afterwards", async () => {
+    const { w, owner } = await ready();
+    const invite = await mint(w, owner, "carol@example.test");
+    const state = () => [linkRow(w, X, invite.secret), w.db.get(companyScoped(X, "PREAPPROVAL"), emailIndexKey("carol@example.test").pk)];
+    const before = JSON.stringify(state());
+    // The same browser tries "another way" three times with people who are not the invited email: each is refused, nothing is written, the invite stays exactly as it was.
+    for (const subject of ["dana", "erin", "noemail", "dana"]) {
+      expect((await w.signIn(subject, { company: X, invite: invite.secret })).refused, subject).toMatch(/^This (?:invite is for another email|sign-in has no verified email)/u);
+      expect(memberOf(w, person(subject))).toBeUndefined();
+      expect(JSON.stringify(state())).toBe(before);
+    }
+    expect(linkRow(w, X, invite.secret)).toMatchObject({ status: "live" });
+    // The invited email joins on the next try, as that person, and the invite is then spent for good.
+    const carol = await w.signIn("carol", { company: X, invite: invite.secret });
+    expect((await w.access(carol.access)).body).toMatchObject({ developerId: person("carol"), companyId: X, joinedByInvite: true });
+    expect(linkRow(w, X, invite.secret)).toMatchObject({ status: "used", usedBy: person("carol") });
+    // Replay: the spent invite admits nobody, not the person who used it signing in elsewhere, and not a wrong identity.
+    for (const subject of ["dana", "frank"]) {
+      expect((await w.signIn(subject, { company: X, invite: invite.secret })).refused, subject).toBe(NOT_INVITED);
+      expect(memberOf(w, person(subject))).toBeUndefined();
+    }
+    expect(linkRow(w, X, invite.secret)).toMatchObject({ status: "used", usedBy: person("carol") });
+  });
+
+  it("AUTH-P1 item 18: a person who already belongs to another company cannot use an invite, and nothing is spent", async () => {
+    const { w, owner } = await ready();
+    const bob = await w.signIn("bob", { company: B });
+    expect((await w.access(bob.access)).body).toMatchObject({ companyId: B, companyRole: "admin" });
+    const invite = await mint(w, owner, "bob@example.test");
+    expect((await w.signIn("bob", { company: X, invite: invite.secret })).refused).toBe(NOT_INVITED);
+    expect(memberOf(w, person("bob"))).toMatchObject({ companyId: B });
+    expect(linkRow(w, X, invite.secret)).toMatchObject({ status: "live" });
+    expect(w.db.get(companyScoped(X, "PREAPPROVAL"), emailIndexKey("bob@example.test").pk)).toMatchObject({ status: "live" });
+  });
+
+  describe("AUTH-P1 flow: the refusal redirect to the client", () => {
+    const refusal = async (w: SharedSignInWorld, subject: string, invite: string, slackTeam?: string) =>
+      w.providerSignIn(slackTeam === undefined ? "oidc" : "slack", subject, { ...(slackTeam === undefined ? {} : { teamId: slackTeam }), query: { client_id: "web-app", redirect_uri: WEB, company: X, invite, state: "client-state" } });
+
+    it("a mismatch names the verified email that signed in (signed_in_email) and nothing else new", async () => {
+      const { w, owner } = await ready();
+      const invite = await mint(w, owner, "carol@example.test");
+      const back = await refusal(w, "dana", invite.secret);
+      expect(`${back.origin}${back.pathname}`).toBe(WEB);
+      expect([...back.searchParams.keys()].sort()).toEqual(["error", "error_description", "invite_error", "signed_in_email", "state"]);
+      expect(Object.fromEntries(back.searchParams)).toEqual({ error: "access_denied", error_description: "This invite is for another email", invite_error: "mismatch", signed_in_email: "dana@example.test", state: "client-state" });
+      // Slack from the install's workspace: its own verified email. A Slack sign-in from another workspace has no verified email, so no param.
+      const slack = await refusal(w, "U0MERGED1", invite.secret, TEAM);
+      expect(Object.fromEntries(slack.searchParams)).toMatchObject({ invite_error: "mismatch", signed_in_email: "merged@example.test" });
+      const foreign = await refusal(w, "U0INVITE2", invite.secret, OTHER);
+      expect(Object.fromEntries(foreign.searchParams)).toMatchObject({ invite_error: "unverified" });
+      expect(foreign.searchParams.has("signed_in_email")).toBe(false);
+      // Logs and audit lines never carry it.
+      expect(JSON.stringify(w.logs)).not.toContain("dana@example.test");
+      expect(JSON.stringify(w.logs)).not.toContain("merged@example.test");
+      expect(JSON.stringify([...w.db.items.values()].filter((row) => String(row["pk"]).startsWith("EVENT") || String(row["entityType"]).includes("LOG")))).not.toContain("dana@example.test");
+    });
+
+    it("no verified email: no param (unverified), and an invalid invite carries none either", async () => {
+      const { w, owner } = await ready();
+      const invite = await mint(w, owner, "carol@example.test");
+      const missing = await refusal(w, "noemail", invite.secret);
+      expect(Object.fromEntries(missing.searchParams)).toEqual({ error: "access_denied", error_description: "This sign-in has no verified email. Sign in with the invited email.", invite_error: "unverified", state: "client-state" });
+      const unknown = await refusal(w, "dana", `${COMPANY_INVITE_LINK_PREFIX}${"A".repeat(32)}`);
+      expect(Object.fromEntries(unknown.searchParams)).toEqual({ error: "access_denied", error_description: NOT_INVITED, state: "client-state" });
+    });
   });
 
   it("two companies: a secret for X never admits into B, even with company=B, and B's never into X", async () => {

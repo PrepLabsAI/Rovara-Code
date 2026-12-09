@@ -115,6 +115,8 @@ they can use now:
 - By developer ID, for a confidential service only: HTTP Basic with the client ID and secret, and the body
   `{ "developerId": "…" }`. This form always answers `administrator: false`.
 
+With the person's own token the answer may also carry three optional facts about how this session signed in (Code API 1.42), for a "Signed in as ... with ..." line: `signInMethod` (`slack`, `github` or `oidc`), `signInEmail` (the verified email stored on the identity that signed in; never another person's) and `slackTeamName` (a Slack sign-in's workspace name). Each is left out when unknown; none is ever sent on the developer-ID form.
+
 Rovara reads the person's sign-in and grants on every call. An ended sign-in, a revoked developer or a removed client
 answers 401. If Slack can't be reached, `notices` contains `slack_unavailable` and projects that come only from a
 channel are left out.
