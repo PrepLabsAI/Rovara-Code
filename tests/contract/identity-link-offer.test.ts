@@ -86,6 +86,19 @@ describe("the offer", () => {
     expect((await w.start(alone.access, "github")).status).not.toBe(200);
   });
 
+  it("a match to a person with no company is no offer (nothing to link into), and says nothing more than no match does", async () => {
+    const w = identityLinkWorld();
+    await w.setup();
+    // P signs in with GitHub and makes no company: their verified email is indexed, but they belong nowhere.
+    const lone = await w.githubSignIn("octo-link");
+    expect(lone.access).toBeDefined();
+    w.tick(1_000);
+    const alone = await w.slackAlone();
+    expect(await w.status(alone.access)).toEqual({ status: 200, body: { state: "none" } });
+    expect(await w.start(alone.access, "github")).toEqual(REFUSED);
+    expect(w.linkRows()).toEqual([]);
+  });
+
   it("two different people with the same verified email is no offer (never a guess)", async () => {
     const w = identityLinkWorld();
     const { alone } = await slackFirst(w);
@@ -338,6 +351,26 @@ describe("decline and the guards at finish", () => {
     w.db.set({ ...w.db.get(membershipKey(P).pk, membershipKey(P).sk)!, ...key, personId: SLACK() });
     expect(await w.finish(alone.access, location!)).toEqual(REFUSED);
     expect(record(w, SLACK())).not.toHaveProperty("mergedInto");
+  });
+
+  it("a membership for the empty identity that lands after the finish's reads (a join approved at that moment) fails the finish's own transaction: nothing is merged", async () => {
+    const w = identityLinkWorld();
+    const { alone } = await slackFirst(w);
+    const { location } = await w.prove(alone.access);
+    const send = w.db.send.bind(w.db);
+    let joined = false;
+    w.db.send = (async (command: { constructor: { name: string }; input: { TransactItems?: unknown[] } }) => {
+      if (!joined && command.constructor.name === "TransactWriteCommand" && JSON.stringify(command.input.TransactItems ?? []).includes("company.signin_linked")) {
+        joined = true;
+        w.db.set({ ...w.db.get(membershipKey(P).pk, membershipKey(P).sk)!, ...membershipKey(SLACK()), personId: SLACK() });
+      }
+      return send(command as never);
+    }) as typeof w.db.send;
+    expect(await w.finish(alone.access, location!)).toEqual(REFUSED);
+    expect(joined).toBe(true);
+    expect(record(w, SLACK())).not.toHaveProperty("mergedInto");
+    expect(w.db.find((row) => row.entityType === "SIGNIN_LINK_ROW")).toEqual([]);
+    expect(eventsOf(w.db, "company.signin_linked")).toEqual([]);
   });
 
   it("P's company switches to its own sign-in between the proof and the finish: refused", async () => {
