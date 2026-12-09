@@ -184,6 +184,16 @@ describe("what reaches Slack is made safe", () => {
     expect(text).not.toContain(" · ");
   });
 
+  it("a not-found answer for a question with two parts names each part on its own line, under one line that calls none of them 'this'", () => {
+    const text = answerSlackText(answer({ outcome: "not_found", text: "", sources: [], wikiPages: [], honesty: ANSWER_WORDS.notThereParts, unconfirmed: ["Test command: none in pyproject.toml, README.md", "Database (checked: pyproject.toml, README.md)"], action: undefined }));
+    expect(text).toBe(`${ANSWER_WORDS.notThereParts}\n_Could not confirm:_\n• Test command: none in pyproject.toml, README.md\n• Database (checked: pyproject.toml, README.md)`);
+  });
+
+  it("one part answered and one not: the answer, then the missing part as a single could-not-confirm line", () => {
+    const text = answerSlackText(answer({ outcome: "partly", text: "Tests are configured for pytest. [1]", sources: [], wikiPages: [], honesty: ANSWER_WORDS.partly, unconfirmed: ["Database (checked: config.py)"], action: undefined }));
+    expect(text).toBe(`Tests are configured for pytest. [1]\n_${ANSWER_WORDS.partly}_\n_Could not confirm: Database (checked: config.py)_`);
+  });
+
   it("a not-found answer is its honesty line alone: no sources, no italics", () => {
     const text = answerSlackText(answer({ outcome: "not_found", text: "", sources: [], wikiPages: [], honesty: ANSWER_WORDS.notFound, action: undefined }));
     expect(text).toBe(ANSWER_WORDS.notFound);
