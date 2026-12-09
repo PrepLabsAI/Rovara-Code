@@ -363,6 +363,7 @@ const DECIDE_REFUSALS: Readonly<Record<string, () => ReturnType<typeof agentXErr
   own_request: () => agentXError("FORBIDDEN", JOIN_WORDS.ownRequest),
   already_decided: () => agentXError("CHANGE_STALE", JOIN_WORDS.alreadyDecided),
   expired: () => agentXError("CHANGE_STALE", JOIN_WORDS.expired),
+  requester_gone: () => agentXError("CHANGE_STALE", JOIN_WORDS.requesterGone),
   not_found: () => agentXError("NOT_FOUND", JOIN_WORDS.notFoundRequest),
   already_member: () => agentXError("CHANGE_STALE", JOIN_WORDS.alreadyDecided),
   membership_ended: () => agentXError("CHANGE_STALE", JOIN_WORDS.alreadyDecided),

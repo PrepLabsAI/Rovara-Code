@@ -138,6 +138,7 @@ export const JOIN_WORDS = {
   invalid: "The request wasn't in the shape Rovara expects.",
   ownRequest: "You can't approve or decline your own request.",
   alreadyDecided: "Someone already answered this request.",
+  requesterGone: "This person's Rovara sign-in is no longer active, so they can't be added. The request has been closed.",
   expired: "This request has expired. Ask the person to ask again.",
   noLongerInSlack: "This person is no longer a full member of your Slack workspace, so they can't be added this way. Invite them by email instead.",
   slackUnreachable: "Rovara couldn't check this person's Slack membership just now. Nothing was changed. Try again in a moment.",
