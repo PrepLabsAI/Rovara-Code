@@ -38,7 +38,9 @@ export const CORE_JOBS: readonly CoreJob[] = [
   { name: "merge-tracking", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("merge-tracking") },
   // Every minute: a pass over sessions whose task did not change is a list read and a batch read of the task records (`core/sessions/sweep.ts`), so the minute is what a changed session waits for (its requirements, design or plan card in the thread).
   { name: "session-sweep", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: service("session-sweep") },
-  { name: "notify-deliver", trigger: { kind: "schedule", rate: "rate(5 minutes)" }, run: service("notify-deliver") },
+  // Its own exit margin (10 s of the 30 s function): the default margin left a pass of 10 s, below the floors of the work that runs in this pass after the notices (the task-end reconcile's 12 s, the "waiting on you"
+  // reconcile's `DECISIONS_RECONCILE_MIN_MS`), so neither ever started on the deployed function (tests/contract/core-job-budget-floors.test.ts holds the numbers).
+  { name: "notify-deliver", trigger: { kind: "schedule", rate: "rate(5 minutes)" }, exitMarginMs: 10_000, run: service("notify-deliver") },
   // A hold whose caller died is closed by the admission adapter's own sweep, on a schedule.
   { name: "admission-hold-sweep", trigger: { kind: "schedule", rate: "rate(15 minutes)" }, run: service("admission-hold-sweep") },
   // With automations off, the runs already started are stopped at a safe point (optional service). Does nothing while they are on.
