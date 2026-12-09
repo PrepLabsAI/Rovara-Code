@@ -558,6 +558,43 @@ describe("deciding", () => {
     expect(await w.join.decide({ companyId: A, personId: NEW, decision: "decline", createdBy: ROOT })).toMatchObject({ ok: true, outcome: "declined" });
   });
 
+  it("closes a gone person's request only in one write with the actor still an owner or admin and the sign-in still gone", async () => {
+    // Each case: the sign-in is linked away at the read, then something changes just before the closing write lands. The request stays pending and no event is written.
+    const cases: Array<[string, (w: Awaited<ReturnType<typeof asked>>, record: Record<string, unknown>) => void]> = [
+      ["the actor lost the admin role", (w) => { w.db.set({ ...w.db.get(membershipKey(ROOT).pk, membershipKey(ROOT).sk)!, role: "member" }); }],
+      ["the actor's membership was ended", (w) => { w.db.set({ ...w.db.get(membershipKey(ROOT).pk, membershipKey(ROOT).sk)!, revokedAt: "2026-01-01T00:00:00.000Z" }); }],
+      ["the sign-in came back", (w, record) => { w.db.set({ ...record }); }],
+    ];
+    for (const [name, change] of cases) {
+      const w = await asked();
+      const record = w.db.get(`DEVELOPER#${NEW}`, "META")!;
+      w.db.set({ ...record, mergedInto: SECOND });
+      w.as(ROOT, { companyless: false });
+      const send = w.db.send.bind(w.db);
+      let changed = false;
+      w.db.send = async (command: { constructor: { name: string } }) => {
+        if (!changed && command.constructor.name === "TransactWriteCommand") { changed = true; change(w, record); }
+        return send(command as never);
+      };
+      const reply = await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT });
+      expect(reply, name).toMatchObject({ ok: false });
+      expect(reply, name).not.toMatchObject({ error: "requester_gone" });
+      expect(w.db.get(joinRequestKey(A, NEW).pk, joinRequestKey(A, NEW).sk), name).toMatchObject({ status: "pending" });
+      expect(w.db.get(joinRequestByPersonKey(NEW, A).pk, joinRequestByPersonKey(NEW, A).sk), name).toMatchObject({ status: "pending" });
+      expect(eventsOf(w.db, "company.join_cancelled"), name).toEqual([]);
+      expect(w.db.get(membershipKey(NEW).pk, "COMPANY"), name).toBeUndefined();
+    }
+  });
+
+  it("a member, or an admin of another company, cannot close someone's request by approving it", async () => {
+    const w = await asked();
+    w.db.set({ ...w.db.get(`DEVELOPER#${NEW}`, "META")!, mergedInto: SECOND });
+    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: MEM })).toMatchObject({ ok: false, error: "forbidden" });
+    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: BOSS })).toMatchObject({ ok: false, error: "forbidden" });
+    expect(w.db.get(joinRequestKey(A, NEW).pk, joinRequestKey(A, NEW).sk)).toMatchObject({ status: "pending" });
+    expect(eventsOf(w.db, "company.join_cancelled")).toEqual([]);
+  });
+
   it("lets one of two decisions at the same time win, and the other change nothing", async () => {
     const w = await asked();
     const [one, two] = await Promise.all([

@@ -219,7 +219,7 @@ export class CompanyJoinStore {
       const blocker = await this.membershipBlocker(personId);
       if (blocker !== undefined) return { refusal: refuse(blocker) };
       // A person whose sign-in was since linked into another person, deleted or turned off is nobody to approve (the transaction checks it again). The request is closed too, so it does not wait for a person who is gone.
-      if (await this.person(personId) === undefined) return { refusal: await this.closeGone(row, now, at) };
+      if (await this.person(personId) === undefined) return { refusal: await this.closeGone(row, { createdBy, now, at }) };
       writes.push(...this.plainMemberWrites(personId, companyId, at, "request"));
     }
     writes.push(this.input.company.eventStep({ action: approve ? "company.join_approved" : "company.join_declined", company: companyId, at, actor: createdBy, people: [personId], ...(approve ? { changes: [...change("role", "member")] } : {}) }));
@@ -227,13 +227,17 @@ export class CompanyJoinStore {
   }
   /**
    * Closes a pending request whose requester's sign-in is no longer live (deleted, linked into another person, or turned off): marked cancelled by the system (no `decidedBy`), with a system audit event,
-   * and the refusal for the caller. Only the exact pending request read here is changed; a lost race (someone answered it first) closes nothing and reads as already answered.
+   * and the refusal for the caller. Only the exact pending request read here is changed, and only in one transaction with the actor's live owner or admin membership and the requester's sign-in still gone
+   * (no record, turned off, or linked into another person: the opposite of the approval's own check). A lost race (someone answered first, the actor lost the role, the sign-in came back) closes nothing.
    */
-  private async closeGone(row: JoinRequestRow, now: number, at: string): Promise<JoinReply> {
+  private async closeGone(row: JoinRequestRow, ctx: { createdBy: string; now: number; at: string }): Promise<JoinReply> {
+    const { createdBy, now, at } = ctx;
     const next: JoinRequestRow = { ...row, status: "cancelled", decidedAt: at, askAgainAt: now, expiresAt: now + KEEP_AFTER_SECONDS };
     try {
       await this.commit([
         ...this.requestWrites(next, { expression: "#status = :pending AND requestedAt = :requested", names: { "#status": "status" }, values: { ":pending": "pending", ":requested": row.requestedAt } }),
+        this.input.company.liveMemberCheck(row.companyId, createdBy, false),
+        { ConditionCheck: { TableName: this.input.tableName, Key: { pk: `DEVELOPER#${row.personId}`, sk: "META" }, ConditionExpression: "attribute_not_exists(pk) OR NOT revoked = :false OR attribute_exists(mergedInto)", ExpressionAttributeValues: { ":false": false } } },
         this.input.company.eventStep({ action: "company.join_cancelled", company: row.companyId, at, people: [row.personId] }),
       ]);
     } catch (error) { if (failedCondition(error)) return refuse("already_decided"); throw error; }
@@ -321,10 +325,10 @@ export class CompanyJoinStore {
    * Commits one decision. A lost condition is an answer someone else gave, except when the requester's sign-in went between the read and the commit: then the request is closed as `closeGone` does.
    * Undefined: committed.
    */
-  private async commitDecision(writes: Write[], row: JoinRequestRow, approve: boolean): Promise<JoinReply | undefined> {
+  private async commitDecision(writes: Write[], row: JoinRequestRow, ctx: { approve: boolean; createdBy: string }): Promise<JoinReply | undefined> {
     try { await this.commit(writes); return undefined; } catch (error) {
       if (!failedCondition(error)) throw error;
-      return approve && await this.person(row.personId) === undefined ? this.closeGone(row, this.seconds(), this.iso()) : refuse("already_decided");
+      return ctx.approve && await this.person(row.personId) === undefined ? this.closeGone(row, { createdBy: ctx.createdBy, now: this.seconds(), at: this.iso() }) : refuse("already_decided");
     }
   }
 
@@ -349,7 +353,7 @@ export class CompanyJoinStore {
       if (approve && !await this.companyOpen(companyId)) return refuse("closed");
       const built = await this.decisionWrites(row.data, { createdBy, approve, now, at });
       if ("refusal" in built) return built.refusal;
-      const lost = await this.commitDecision(built.writes, row.data, approve);
+      const lost = await this.commitDecision(built.writes, row.data, { approve, createdBy });
       if (lost !== undefined) return lost;
       return { ok: true, outcome: approve ? "approved" : "declined", companyId };
     } catch { return refuse("unavailable"); }

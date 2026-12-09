@@ -233,6 +233,8 @@ export function createPersonSecurity(options: PersonSecurityOptions) {
         start = answer.LastEvaluatedKey;
         if (start === undefined) break;
       }
+      // Rows past the cap are not read (an open alert among them is missed until spent rows expire): logged, so a person this happens to can be found.
+      if (start !== undefined) options.log({ event: "signin.alert_list_capped", developerId, rows: ALERT_PAGE_ROWS * ALERT_PAGES_MAX });
       alerts.sort((a, b) => b.at.localeCompare(a.at));
       return { ok: true, alerts: alerts.slice(0, ALERTS_SHOWN_MAX), csrf: csrfOf(sessionId) };
     },

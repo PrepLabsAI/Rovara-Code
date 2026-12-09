@@ -412,6 +412,16 @@ describe("alerts: a sign-in method added or removed", () => {
     for (let n = 0; n < 500; n += 1) row(id("a", n), { usedAt: "2026-01-02T00:00:00.000Z" });
     row(id("b", 0), {});
     expect((await w.api("GET", "/v1/dev/me/sign-in-alerts", web)).body.alerts).toEqual([]);
+    // The cap is logged (the person, never the session or an alert), and costs at most ten reads.
+    const logged: Array<Record<string, unknown>> = [];
+    const send = w.deps.store.table().documentClient.send.bind(w.deps.store.table().documentClient);
+    let queries = 0;
+    const store = Object.create(w.deps.store) as typeof w.deps.store;
+    store.table = () => ({ ...w.deps.store.table(), documentClient: { send: async (command: { constructor: { name: string } }) => { if (command.constructor.name === "QueryCommand") queries += 1; return send(command); } } });
+    const security = createPersonSecurity({ store, methodLive: () => true, now: w.now, log: (entry) => { logged.push(entry); }, unlinkMethod: async () => ({ ok: true }) });
+    expect(await security.listAlerts({ kind: "sign-in-alerts-list", developerId: personId, sessionId: decodeJwt(web).sid as string })).toMatchObject({ ok: true, alerts: [] });
+    expect(queries).toBe(10);
+    expect(logged).toEqual([{ event: "signin.alert_list_capped", developerId: personId, rows: 500 }]);
     w.db.delete(personSecurityKey(personId), `ALERT#${id("a", 0)}`);
     expect(((await w.api("GET", "/v1/dev/me/sign-in-alerts", web)).body.alerts as unknown[])).toHaveLength(1);
   });
