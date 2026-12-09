@@ -1449,6 +1449,66 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     expect(stats.maxInFlight).toBeLessThanOrEqual(DECISION_ROW_CONCURRENCY);
   });
 
+  it("a co-owner who loses access between the index write and the listing gets no plan card, though the rows are judged together: removed from People, moved project, revoked grant, failed live proof", async () => {
+    const t = await hexSetup({ people: true });
+    const kept: string[] = [];
+    for (let n = 0; n < 3; n += 1) { const taskId = await t.waitingTask(PA); await t.seedPeople(taskId, [[PA, "owner"], [PB, "owner"]]); kept.push(taskId); }
+    const removed = await t.waitingTask(PA);
+    await t.seedPeople(removed, [[PA, "owner"], [PB, "owner"]]);
+    const moved = await t.waitingTask(PA);
+    await t.seedPeople(moved, [[PA, "owner"], [PB, "owner"]]);
+    const rowsOfPB = async () => (await listWaitingRows(t.world.store, ORG, PB)).rows.map((row) => row.taskId).sort();
+    const cardsOfPB = async () => (await t.deps.sources.list(cardCaller(PB))).filter((item) => item.kind === "approve_plan").map((item) => item.taskId).sort();
+    // The index rows were written while PB owned all five.
+    expect(await rowsOfPB()).toEqual([...kept, removed, moved].sort());
+    expect(await cardsOfPB()).toEqual([...kept, removed, moved].sort());
+    // Then, with PB's rows left behind: PB is taken off one task's People list, and another task moves to a project PB holds no grant on.
+    await t.seedPeople(removed, [[PA, "owner"]], 4);
+    const meta = (await t.world.store.get(taskKey(moved)))!;
+    await t.world.store.put({ item: { ...meta, project: "ledger" } });
+    expect(await cardsOfPB()).toEqual(kept.slice().sort());
+    expect(await rowsOfPB()).toEqual(kept.slice().sort());
+    // The task's own person still sees the one that stayed in their project.
+    expect((await t.deps.sources.list(cardCaller(PA))).map((item) => item.taskId)).toContain(removed);
+    // A live proof that no longer holds hides every card of the person at once.
+    t.proof.set(PB, { eligible: false, channelMember: true });
+    expect(await cardsOfPB()).toEqual([]);
+    t.proof.set(PB, { eligible: true, channelMember: true });
+    expect(await cardsOfPB()).toEqual([]);
+    // (The rows went with the cards above; a grant revoked after fresh rows are written hides them too.)
+    for (const taskId of kept) await t.seedPeople(taskId, [[PA, "owner"], [PB, "owner"]], 5);
+    expect(await cardsOfPB()).toEqual(kept.slice().sort());
+    t.grants.delete(`${PB}|payments`);
+    expect(await cardsOfPB()).toEqual([]);
+    expect(await rowsOfPB()).toEqual([]);
+  });
+
+  it("the listing's own grant check holds on its own, and a grant read that fails fails the listing, even when the owner rule (asked beside it) says yes", async () => {
+    const t = await setup();
+    const own = [await t.waitingTask("dev-a"), await t.waitingTask("dev-a")];
+    // An owner rule that never reads the grant: the task's own person is its owner. Only the listing's own grant check can then refuse.
+    const access = t.runtime.flow.deps.access;
+    // A wrapper that changes the rule drops `forRequest` (deps.ts).
+    const rule = { ...access };
+    delete rule.forRequest;
+    t.runtime.flow.deps.access = { ...rule, ownerActing: async (principal, task) => (principal.personId === task.developerId ? { actorId: task.ownerKey } : undefined) };
+    try {
+      expect((await listed(t)).sort()).toEqual(own.slice().sort());
+      // A revoked grant: no card, though the owner rule still says yes.
+      t.grants.delete("dev-a|payments");
+      expect(await listed(t)).toEqual([]);
+      // A grant read that fails is no "yes": the listing fails (never a card drawn on a failed read). Only the listing's own grant read fails; any later read (the card's filing line) would answer.
+      t.grants.set("dev-a|payments", "developer");
+      for (const taskId of own) await t.indexTask(t.runtime.flow.deps, taskId);
+      vi.mocked(t.people.projectGrantRole).mockRejectedValueOnce(new Error("grant table down"));
+      await expect(t.deps.sources.list(cardCaller("dev-a", ORG))).rejects.toBeDefined();
+      expect((await listed(t)).sort()).toEqual(own.slice().sort());
+    } finally {
+      vi.mocked(t.people.projectGrantRole).mockReset();
+      t.runtime.flow.deps.access = access;
+    }
+  });
+
   it("answers from the live records of each listing: a membership that ends between two listings shows nothing in the second", async () => {
     const { t } = await speedWorld();
     await t.waitingTask("dev-a");
