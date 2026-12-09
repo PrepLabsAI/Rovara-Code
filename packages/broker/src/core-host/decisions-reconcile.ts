@@ -128,8 +128,11 @@ export function createDecisionsReconcileService(options: DecisionsReconcileOptio
   };
 }
 
-/** The reconcile starts only with at least this much of the pass left (a person's scan is a few hundred reads). */
-export const DECISIONS_RECONCILE_MIN_MS = 15_000;
+/**
+ * The reconcile starts only with at least this much of the pass left (a person's scan is a few hundred reads): the most it takes (`DECISIONS_RECONCILE_MAX_MS`), so a pass that starts it has the room the scan assumes.
+ * The deployed `notify-deliver` pass is 20 s (30 s function, 10 s exit margin), after the notices and the task-end reconcile: it was 15 s here, and was never reached when the pass was 10 s.
+ */
+export const DECISIONS_RECONCILE_MIN_MS = 8_000;
 /**
  * The most of a pass the reconcile takes. A scheduled run gives each company's job what is LEFT of the run's budget (`handleScheduledJob`), so a reconcile that took all of it would leave nothing for the notices of the companies
  * after this one in the run. Listings read the old way until the backfill has ended (`waitingIndexBackfilled`), so a slower backfill is never a missing card.

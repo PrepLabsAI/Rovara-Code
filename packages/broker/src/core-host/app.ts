@@ -66,6 +66,14 @@ export interface CoreHostApp {
 /** What a scheduled run leaves of its function's time for the run's own end (logging, the answer): its budget is the time left less this. */
 export const JOB_EXIT_MARGIN_MS = 20_000;
 
+/**
+ * The budget a scheduled run gives a job: the configured budget, never more than the function's own time left (`remainingMs`) less the job's exit margin. One function, so the deployed numbers can be tested
+ * (a wrapper of a job's pass that needs a floor of time, such as the "waiting on you" reconcile, never starts if this is below the floor on the deployed function's timeout).
+ */
+export function scheduledJobBudgetMs(job: { exitMarginMs?: number | undefined }, configuredMs: number, remainingMs: number | undefined): number {
+  return Math.max(0, remainingMs === undefined ? configuredMs : Math.min(configuredMs, remainingMs - (job.exitMarginMs ?? JOB_EXIT_MARGIN_MS)));
+}
+
 /** What a change-triggered refresh leaves of its function's time for its own end (the answer to the stream reader): its budget is the time left less this. */
 export const STREAM_EXIT_MARGIN_MS = 5_000;
 
@@ -135,7 +143,7 @@ export function createCoreHostApp(options: CoreHostAppOptions): CoreHostApp {
       const job = jobs.find((entry) => entry.name === event.job);
       if (job === undefined) return { skipped: "unknown_job" };
       const configured = options.jobBudgetMs ?? 50_000;
-      const budgetMs = Math.max(0, run?.remainingMs === undefined ? configured : Math.min(configured, run.remainingMs - (job.exitMarginMs ?? JOB_EXIT_MARGIN_MS)));
+      const budgetMs = scheduledJobBudgetMs(job, configured, run?.remainingMs);
       // Each company's job is given what is left of the run's budget when its turn comes.
       const companies = await runPerCompany(await companiesFor(), async (companyId, leftMs) => {
         const asked = nowMs();
