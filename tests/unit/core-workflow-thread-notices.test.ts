@@ -215,6 +215,17 @@ describe("one post per step, however many revisions it took (DUPPOST-1209)", () 
     await w.putTask(second, spent(4)); await w.refresh();
     expect(w.events).toHaveLength(3);
   });
+  it("a retry of planning after the run stopped is said again, though the same document version's budget is spent", async () => {
+    const w = await setup();
+    await w.putTask(w.at("PLAN", "RUNNING", 4)); await w.refresh();
+    await w.putTask(w.at("PLAN", "RUNNING", 6), spent(4)); await w.refresh();
+    expect(w.events).toHaveLength(1);
+    // The planner stopped (7) and the owner chose Retry planning (8): the same version, the budget still spent, but a new run.
+    await w.putTask({ ...w.at("PLAN", "BLOCKED", 7), blockReason: "the planner stopped" }, spent(4)); await w.refresh();
+    await w.putTask(w.at("PLAN", "RUNNING", 8), spent(4)); await w.refresh();
+    expect(w.events).toHaveLength(3);
+    expect(texts(w.events)[2]).toContain("Working on the coding plan");
+  });
   it("a record from before the run's revision was kept still keys by the revisions spent", async () => {
     const w = await setup();
     await w.putTask(w.at("PLAN", "RUNNING", 4)); await w.refresh();

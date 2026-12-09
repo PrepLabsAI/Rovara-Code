@@ -51,15 +51,21 @@ export function planRevisionsUsed(state: unknown, artifactType: PlanSelfCheckArt
   return parsed.success && parsed.data.artifactType === artifactType && parsed.data.version === version ? parsed.data.used : 0;
 }
 
+/** The revisions one planning run takes after its own: the automatic revision asked for, and the planner starting again. */
+const PLAN_RUN_REVISIONS_MAX = 2;
+
 /**
  * How many revisions the planning step at `revision` is past the run its thread notice is keyed by: the automatic revision of the document version being written is the same planning run, however many revisions it took
- * to commit and to start (two: the revision asked for, then its start). Falls back to the revisions spent for a record without `runRevision`. Zero when no automatic revision is spent on this version.
+ * to commit and to start (two: the revision asked for, then its start). Falls back to the revisions spent for a record without `runRevision`. Zero when no automatic revision is spent on this version, or the step is a later run (a retry).
  */
 export function planRunRevisionsPast(state: unknown, artifactType: PlanSelfCheckArtifactType, version: number, revision: number): number {
   const parsed = PlanSelfCheckStateSchema.safeParse(state);
   if (!parsed.success || parsed.data.artifactType !== artifactType || parsed.data.version !== version || parsed.data.used === 0) return 0;
   const { runRevision, used } = parsed.data;
-  return runRevision !== undefined && runRevision < revision ? revision - runRevision : used;
+  if (runRevision === undefined) return used;
+  // Only the revisions of the run itself (the one asked for, then its start) are the same run: a later revision of the same document version (Retry planning after the run stopped) is a new run, keyed by its own revision and said again.
+  const past = revision - runRevision;
+  return past >= 1 && past <= PLAN_RUN_REVISIONS_MAX ? past : 0;
 }
 
 export const PLAN_SELF_CHECK_NOTE_CODES = ["checks-not-tried", "grounding-not-checked", "grounding-undecided", "check-dropped", "checks-kept", "checks-cut"] as const;
