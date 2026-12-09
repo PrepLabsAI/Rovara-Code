@@ -80,6 +80,8 @@ import type { SelectedCompanyIssuer } from "./company-issuer.js";
 import { companyOperator, type CompanyOperatorRequest, type CompanyOperatorResponse } from "./company-operator.js";
 import { companyImportOperator, type CompanyImportEventInput, type CompanyImportReplyValue, type CompanyImportStore } from "./company-import.js";
 import { environmentLabel } from "./environment-label.js";
+import { cancelDetail, type AuthorizeHints, methodPageHref, providerHints, wantsAccountChooser } from "./authorize-hints.js";
+import { renderAuthPage, shownMethodName, signInButtonLabel, type AuthPageLink } from "./auth-page.js";
 
 /** `since` (epoch seconds, FR-045): when the method was last turned on. A session started before it
  * was ended by the disable in between, so it never comes back when the method is on again. */
@@ -159,15 +161,9 @@ export function enabledMethods(deps: Pick<DeveloperIdentityDependencies, "config
 const methodSince = (config: DeveloperIdentityConfig, method: DeveloperSignInMethod): number | undefined =>
   method === "slack" ? config.slack.since : method === "github" ? config.github?.since : config.oidc?.since;
 
-const ENTITIES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
-const escape = (text: string) => text.replace(/[&<>"']/g, (c) => ENTITIES[c] ?? c);
-
-function page(statusCode: number, title: string, paragraphs: string[], links: Array<{ href: string; label: string }> = []): HttpResult {
-  const body = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title>`
-    + `<style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5}a.method{display:block;margin:.75rem 0;padding:.75rem 1rem;border:1px solid #888;border-radius:.5rem;text-decoration:none;color:inherit}</style></head>`
-    + `<body><main><h1>${escape(title)}</h1>${paragraphs.map((p) => `<p>${escape(p)}</p>`).join("")}`
-    + `${links.map((link) => `<a class="method" href="${escape(link.href)}">${escape(link.label)}</a>`).join("")}</main></body></html>`;
-  return { statusCode, headers: { ...HTML_HEADERS }, body };
+/** The auth server's own page (auth-page.ts): `environment` is the sign-in environment label the pill shows. */
+function authPage(environment: string, statusCode: number, title: string, paragraphs: string[], links: AuthPageLink[] = []): HttpResult {
+  return { statusCode, headers: { ...HTML_HEADERS }, body: renderAuthPage(environment, title, paragraphs, links) };
 }
 
 const jsonResult = (statusCode: number, body: unknown): HttpResult => ({ statusCode, headers: { ...JSON_HEADERS }, body: JSON.stringify(body) });
@@ -244,7 +240,6 @@ function secretMatches(secret: string, secretHash: string): boolean {
   return kept.length === given.length && timingSafeEqual(given, kept);
 }
 
-const expired = () => page(400, "This sign-in link has expired", ["Start signing in again."]);
 /** One answer for every code failure (unknown, used, expired, wrong verifier, wrong redirect URI). */
 const INVALID_CODE = ["invalid_grant", "the sign-in code is invalid, used or expired; start signing in again"] as const;
 const SIGN_IN_ENDED = ["invalid_grant", "your Rovara sign-in has ended; start signing in again"] as const;
@@ -268,7 +263,9 @@ function refreshRefused(log: (entry: Record<string, unknown>) => void, session: 
 export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependencies) {
   const { config, store } = deps;
   const endpoint = (path: string) => `${config.issuer}${path}`;
-  const methodLabel = (method: DeveloperSignInMethod) => (method === "slack" ? "Slack" : method === "github" ? "GitHub" : config.oidc?.displayName ?? "company sign-in");
+  const page = (statusCode: number, title: string, paragraphs: string[], links: AuthPageLink[] = []): HttpResult => authPage(environmentLabel(config), statusCode, title, paragraphs, links);
+  const expired = () => page(400, "This sign-in link has expired", ["Start signing in again."]);
+  const methodLabel = (method: DeveloperSignInMethod) => (method === "slack" ? "Slack" : method === "github" ? "GitHub" : shownMethodName(config.oidc?.displayName ?? "company sign-in"));
   const signInMethod = async (method: DeveloperSignInMethod, request: AuthRequestRecord): Promise<CompanySignInMethod> => {
     if (request.inviteHash !== undefined) return "invite";
     if (method === "slack" || method === "github") return method;
@@ -422,6 +419,8 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     // L4-SIGNIN: the Slack workspace the browser remembers. A convenience only: it is read as a plain workspace id or dropped, goes to Slack alone as `team`,
     // and never reaches the callback, which reads the workspace from Slack's verified ID token.
     const workspaceHint = slackWorkspaceHint(query.get("slack_team"));
+    // #27: "use another sign-in method" asks GitHub's account chooser (`prompt=select_account`, GitHub's own parameter). Only that one value counts; GitHub alone uses it.
+    const accountChooser = wantsAccountChooser(query.get("prompt"));
     const requestId = query.get("request");
     if (requestId !== null) {
       const method = query.get("method");
@@ -443,7 +442,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       const request = await store.chooseMethod(requestId, method);
       if (request === undefined) return expired();
       try {
-        return await toProvider(request.id, request.nonce, method, request.clientRedirectUri, request.clientState, request.companyId, workspaceHint);
+        return await toProvider(request.id, request.nonce, method, request.clientRedirectUri, request.clientState, request.companyId, { workspaceHint, accountChooser });
       } catch (error) {
         return serverError(error, "/v1/auth/authorize", request.clientRedirectUri, request.clientState);
       }
@@ -513,14 +512,14 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       if (methods.length === 1) {
         const method = methods[0]!;
         if (await store.chooseMethod(request.id, method) === undefined) return expired();
-        return await toProvider(request.id, request.nonce, method, redirectUri, clientState, request.companyId, workspaceHint);
+        return await toProvider(request.id, request.nonce, method, redirectUri, clientState, request.companyId, { workspaceHint, accountChooser });
       }
     } catch (error) {
       return serverError(error, "/v1/auth/authorize", redirectUri, clientState);
     }
     return page(200, "Sign in to Rovara", [`Environment: ${environmentLabel(config)}`], methods.map((method) => ({
-      href: `${endpoint("/authorize")}?request=${encodeURIComponent(request.id)}&method=${method}${method === "slack" && workspaceHint !== undefined ? `&slack_team=${workspaceHint}` : ""}`,
-      label: `Sign in with ${methodLabel(method)}`,
+      href: methodPageHref(endpoint("/authorize"), request.id, method, { workspaceHint, accountChooser }),
+      label: signInButtonLabel(methodLabel(method)),
     })));
   }
 
@@ -550,7 +549,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     }
     return { ...page(200, "Sign in to Rovara", [`Environment: ${environmentLabel(config)}`], methods.map(method => ({
       href: `${endpoint("/authorize")}?request=${encodeURIComponent(auth.id)}&method=${method}`,
-      label: `Sign in with ${methodLabel(method)}`,
+      label: signInButtonLabel(methodLabel(method)),
     }))), cookies: [cookie] };
   }
 
@@ -618,11 +617,11 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     return toClient(clientRedirect, { error: "server_error", error_description: "Rovara could not finish signing you in; start signing in again", state: clientState });
   }
 
-  async function toProvider(requestId: string, nonce: string, method: DeveloperSignInMethod, clientRedirect: string, clientState: string, companyId?: string, workspaceHint?: string): Promise<HttpResult> {
+  async function toProvider(requestId: string, nonce: string, method: DeveloperSignInMethod, clientRedirect: string, clientState: string, companyId?: string, hints: AuthorizeHints = {}): Promise<HttpResult> {
     try {
       return redirect(await (await providerFor(method, companyId)).authorizeUrl({
         state: requestId, nonce, redirectUri: endpoint(`/callback/${method}`),
-        ...(method === "slack" && workspaceHint !== undefined ? { workspaceHint } : {}),
+        ...providerHints(method, hints),
       }));
     } catch (error) {
       if (deps.company !== undefined && companyId !== undefined) {
@@ -684,7 +683,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       }
     }
     try {
-      return await completeSignIn(method, request, query.get("code"));
+      return await completeSignIn(method, request, query.get("code"), query.get("error"));
     } catch (error) {
       // The state is spent, so tell the CLI now rather than leave it waiting for its timeout.
       if (deps.company !== undefined && request.companyId !== undefined) {
@@ -699,11 +698,11 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     }
   }
 
-  async function completeSignIn(method: DeveloperSignInMethod, request: AuthRequestRecord, code: string | null): Promise<HttpResult> {
+  async function completeSignIn(method: DeveloperSignInMethod, request: AuthRequestRecord, code: string | null, providerError: string | null): Promise<HttpResult> {
     const outcome: SignInOutcome = { cause: "sign_in_failed" };
     let response: HttpResult;
     try {
-      response = await runSignIn(method, request, code, outcome);
+      response = await runSignIn(method, request, code, outcome, providerError);
     } finally {
       // Auditing is outside runSignIn's error handling: a failed audit is logged and
       // propagated once, never retried as a second outcome or allowed to grant access.
@@ -720,11 +719,12 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     }
   }
 
-  async function runSignIn(method: DeveloperSignInMethod, request: AuthRequestRecord, code: string | null, outcome: SignInOutcome): Promise<HttpResult> {
+  async function runSignIn(method: DeveloperSignInMethod, request: AuthRequestRecord, code: string | null, outcome: SignInOutcome, providerError: string | null = null): Promise<HttpResult> {
     const client = (params: Record<string, string>) => toClient(request.clientRedirectUri, { ...params, state: request.clientState });
     if (request.browserReturnTo !== undefined && !REVIEW_RETURN_TO.test(request.browserReturnTo)) return page(400, "Invalid review link", ["Open the review from Slack and sign in again."]);
     if (code === null) return request.browserReturnTo === undefined
-      ? client({ error: "access_denied", error_description: `the sign-in was cancelled at ${methodLabel(method)}; start signing in again` })
+      // Cloud shows "You cancelled sign-in" only for `error_detail=cancelled`, which is sent only when the provider itself said the person denied (`error=access_denied`).
+      ? client({ error: "access_denied", error_description: `the sign-in was cancelled at ${methodLabel(method)}; start signing in again`, ...cancelDetail(providerError) })
       : browserRefused(`the sign-in was cancelled at ${methodLabel(method)}`);
     let result: ProviderResult;
     // Whether the install's own provider completed this sign-in (DEC 254b (a): the shared method), as opposed to a company's own issuer.
@@ -1102,7 +1102,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       revocationEndpoint: endpoint("/revoke"),
       clientId: AGENTX_CLI_CLIENT_ID,
       methods: {
-        slack: methods.includes("slack"), oidc: methods.includes("oidc") && config.oidc !== undefined ? { displayName: config.oidc.displayName } : null,
+        slack: methods.includes("slack"), oidc: methods.includes("oidc") && config.oidc !== undefined ? { displayName: shownMethodName(config.oidc.displayName) } : null,
         // L4-SIGNIN: a sign-in page shows "Sign in with GitHub" only when this lists it (DEC 254h: only with Code's company layer).
         ...(methods.includes("github") ? { github: { displayName: "GitHub" } } : {}),
       },
