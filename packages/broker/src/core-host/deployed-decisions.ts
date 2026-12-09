@@ -95,6 +95,19 @@ function planCostOf(estimate: { lowUsd?: unknown; updatedAfterPlanning?: unknown
 /** What the plan leaves out of the request, for its card; nothing when it covers every ask. */
 const notInPlanOf = (loaded: Awaited<ReturnType<typeof loadWorkflowDocument>>): { notInPlan?: string[] } => (loaded?.format === "structured" && (loaded.plan.notInPlan?.length ?? 0) > 0 ? { notInPlan: loaded.plan.notInPlan! } : {});
 
+/** A promise's outcome, never a rejection: a read started early and used (or dropped) later. */
+const settled = <T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> => Promise.allSettled([promise]).then(([outcome]) => outcome);
+
+/** What one listing counts for its timing line: the rows whose task could draw no card and was left out without a proof (`skipped`), and the rows that paid the grant and owner proofs (`proved`). */
+interface ListTally { skipped: number; proved: number }
+
+/** A card's reads that wait on no proof (see `readAhead`), already started. */
+interface CardAhead {
+  loaded: Promise<Awaited<ReturnType<typeof loadWorkflowDocument>>>;
+  revealMoney: Promise<boolean>;
+  problems?: Promise<{ planProblems?: number }>;
+}
+
 /** The most bytes of a plan's self-check record read for its card. */
 const PLAN_SELF_CHECK_READ_BYTES = 70_000;
 /**
@@ -412,17 +425,29 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     return (await liveGrant(people, personId, task.project)) === undefined ? undefined : task;
   };
   /** The card for one task, or undefined when it waits on nothing the person can see. A structured document that does not read back is not offered (the decision would refuse it too). */
-  const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }, live: DeployedPeople = people, flow: TaskFlowDeps = deps, /** The caller's ownership of this task was just proved (the listing's own check): the plan card's filing line does not prove it again. */ ownerProved = false): Promise<DecisionItem | undefined> => {
+  /**
+   * The reads a card needs that do not depend on the person's proofs: the document, whether this viewer sees the money, and (a plan's) what the checks left standing. Only this task's own stored documents are read (the laptop's
+   * rule): a pointer elsewhere is a document that does not read. A listing starts them beside the owner and grant proofs (`judge`), so a card is not a chain of proofs and then reads; what is read for a person who then fails
+   * a proof is dropped with the row, never shown. None of them rejects.
+   */
+  const readAhead = (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }, flow: TaskFlowDeps): CardAhead | undefined => {
     const waiting = waitingDocument(task);
     if (waiting === undefined) return undefined;
     const { workflow, artifact, type } = waiting;
-    // Only this task's own stored documents are read (the laptop's rule): a pointer elsewhere is a document that does not read.
     const ownPrefix = `private/${task.ownerKey}/${task.workspaceId}/`;
+    return {
+      loaded: artifact.objectKey.startsWith(ownPrefix) ? loadWorkflowDocument(textReaderOf(blobs), artifact, {}).catch(() => undefined) : Promise.resolve(undefined),
+      revealMoney: moneyShownTo(flow, task, viewer).catch(() => false),
+      ...(type === "plan" ? { problems: planProblemsOf(blobs, artifact, workflow).catch(() => ({})) } : {}),
+    };
+  };
+  const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }, live: DeployedPeople = people, flow: TaskFlowDeps = deps, /** The caller's ownership of this task was just proved (the listing's own check): the plan card's filing line does not prove it again. */ ownerProved = false, /** The card's own reads, already started by the listing. */ started?: CardAhead): Promise<DecisionItem | undefined> => {
+    const waiting = waitingDocument(task);
+    if (waiting === undefined) return undefined;
+    const { workflow, artifact, type } = waiting;
     // The document and whether this viewer sees the money are independent reads: they run together (a card was a chain of them, one after another).
-    const [loaded, revealMoney] = await Promise.all([
-      artifact.objectKey.startsWith(ownPrefix) ? loadWorkflowDocument(textReaderOf(blobs), artifact, {}).catch(() => undefined) : Promise.resolve(undefined),
-      moneyShownTo(flow, task, viewer),
-    ]);
+    const ahead = started ?? readAhead(task, viewer, flow)!;
+    const [loaded, revealMoney] = await Promise.all([ahead.loaded, ahead.revealMoney]);
     if (artifact.format === "structured" && loaded?.format !== "structured") return undefined;
     const facts = planFactsOf(loaded, workflow);
     const base = {
@@ -439,7 +464,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const [mayFile, grant, problems] = await Promise.all([
         ownerProved ? Promise.resolve(true) : flow.access.canAct(viewer.principal, task).catch(() => false),
         liveGrant(live, viewer.principal.personId, task.project).catch(orIfNotMembershipFailure(undefined)),
-        planProblemsOf(blobs, artifact, workflow),
+        ahead.problems ?? planProblemsOf(blobs, artifact, workflow),
       ]);
       const manager = roleMay(viewer.role, "task.feature.move") || grantMay(undefined, "task.feature.move", { name: task.project, role: grant });
       const planFeature = await readPlanFeature({ store: deps.store, companyId, now: nowMs }, task, { mayFile, manager, admin: roleMay(viewer.role, "company.report") });
@@ -488,23 +513,32 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
      * list any more (gone, another company's, not waiting or blocked, or the person is no owner of it or lacks the grant): the index row that nominated it is then removed. A task that is still blocked or waiting
      * and has no card to draw is NOT stale (a blocked task is still observed).
      */
-    const judge = async (taskId: string, listing = false): Promise<{ item?: DecisionItem | undefined; stale: boolean }> => {
+    const judge = async (taskId: string, listing = false, tally?: ListTally): Promise<{ item?: DecisionItem | undefined; stale: boolean }> => {
       const task = await readTask(deps, taskId);
       // A task that is neither blocked nor waiting on a document answers nothing for anyone, so it never pays the grant and owner checks (a People list's live proof of each person is several reads).
       if (task === undefined || task.companyId !== companyId || !mayDrawCard(task)) return { stale: true };
       // A LISTING does not pay those checks for a task that can draw no card at all (blocked, and not at its limit, so no "Keep going?"; waiting on no document): its answer is "no card" whoever the person is. What the full
       // judgement adds for such a task is the known-failing observation and the removal of a row the person no longer owns: both belong to the reconcile (which judges in full, off the request path), so a person with
       // many stopped tasks does not wait for a chain of live proofs per task on every listing. A closed task is stale as before (it needs no proof to say so).
-      if (listing && !waitsForKeepGoing(task) && waitingDocument(task) === undefined) return { stale: task.closedAt !== undefined };
-      // Not the task's owner or a People co-owner (the plan's rule): no card (D4: nobody else answers "Keep going?", an admin included).
-      // The grant and the owner check do not depend on each other: both are asked together, and either failing to hold is the same answer (the row is stale). The membership and grant they share are one read for the whole listing.
-      const [hasGrant, owns] = await Promise.all([granted(task.project), isOwner(caller.principal, task, asked)]);
-      if (!hasGrant || !owns) return { stale: true };
-      if (task.workflow !== undefined) await observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
-      if (waitsForKeepGoing(task)) return { item: await keepGoingCardItem(deps, task, async () => moneyShownTo(asked, task, viewer)), stale: false };
-      // A closed task (closing leaves a blocked workflow as it was) waits on no one: nothing to nominate, and the reconcile never counts it as a missing row.
-      if (waitingDocument(task) === undefined) return { stale: task.closedAt !== undefined };
-      return { item: await itemOf(task, viewer, live, asked, true), stale: false };
+      if (listing && !waitsForKeepGoing(task) && waitingDocument(task) === undefined) { if (tally !== undefined) tally.skipped += 1; return { stale: task.closedAt !== undefined }; }
+      if (tally !== undefined) tally.proved += 1;
+      // A LISTING starts the card's own reads (its document, whether the viewer sees the money, a plan's open checks) beside the proofs, so the card does not wait for the proofs and then read: the chain is the proofs OR the reads,
+      // not both. They are read only for a task that waits on a document (never a stopped one) and are dropped with the row when a proof fails: a card is shown only after both proofs held.
+      const started = listing && !waitsForKeepGoing(task) ? readAhead(task, viewer, asked) : undefined;
+      try {
+        // Not the task's owner or a People co-owner (the plan's rule): no card (D4: nobody else answers "Keep going?", an admin included).
+        // The grant and the owner check do not depend on each other: both are asked together, and either failing to hold is the same answer (the row is stale). The membership and grant they share are one read for the whole listing.
+        const [hasGrant, owns] = await Promise.all([granted(task.project), isOwner(caller.principal, task, asked)]);
+        if (!hasGrant || !owns) return { stale: true };
+        if (task.workflow !== undefined) await observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
+        if (waitsForKeepGoing(task)) return { item: await keepGoingCardItem(deps, task, async () => moneyShownTo(asked, task, viewer)), stale: false };
+        // A closed task (closing leaves a blocked workflow as it was) waits on no one: nothing to nominate, and the reconcile never counts it as a missing row.
+        if (waitingDocument(task) === undefined) return { stale: task.closedAt !== undefined };
+        return { item: await itemOf(task, viewer, live, asked, true, started), stale: false };
+      } finally {
+        // Whatever ended the judgement, the reads started for it have ended too: nothing keeps running after the listing answers.
+        if (started !== undefined) await Promise.all([started.loaded, started.revealMoney, started.problems]);
+      }
     };
     return { personId, live, viewer, judge };
   };
@@ -552,8 +586,15 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
 
   const sources: DecisionSources<DeployedDecisionCaller> = {
     async list(caller, wantedLater, only) {
-      const person = await forPerson(caller);
-      if (person === undefined) return [];
+      const started = performance.now();
+      const tally: ListTally = { skipped: 0, proved: 0 };
+      const oneTask = only !== undefined && TASK_ID.test(only.subjectId) ? only.subjectId : undefined;
+      // The person's waiting rows are their own partition's (the caller's id, never a claim): they are read beside the live proof that the person is a member now, not after it. They are used only when that proof holds, and
+      // settled either way (a failure is the one the sequential read would have raised, at the same place; nothing keeps reading after the answer).
+      const ownPersonId = personOfCaller(companyId, caller);
+      const rowsAhead = oneTask === undefined && ownPersonId !== undefined ? settled(Promise.all([waitingIndexBackfilled(deps.store, companyId), listWaitingRows(deps.store, companyId, ownPersonId)])) : undefined;
+      const person = await forPerson(caller).catch(async (error: unknown) => { await rowsAhead; throw error; });
+      if (person === undefined) { await rowsAhead; return []; }
       const { personId, live, viewer, judge } = person;
       const items: DecisionItem[] = [];
       const seen = new Set<string>();
@@ -562,7 +603,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       let drawn = 0;
       const drawCards = (taskIds: readonly string[], most?: number): Promise<void> => readRowsInOrder(
         taskIds, { alone: () => most === undefined && drawn === 0, room: () => Number.POSITIVE_INFINITY, ...(most === undefined ? {} : { most }) }, async (taskId) => {
-          const judged = await judge(taskId, true);
+          const judged = await judge(taskId, true, tally);
           if (judged.stale) staleTasks.add(taskId);
           return judged.item;
         },
@@ -573,7 +614,6 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         },
       );
       // A press on one task's card reads that task alone (the task's own card, judged like any other): no list, no setup asks, no known failures. The route looks in the whole list when this finds nothing.
-      const oneTask = only !== undefined && TASK_ID.test(only.subjectId) ? only.subjectId : undefined;
       // What Get ready still needs from a person (a token, a secret, a version, a choice): the company's owners and admins, and each project's administrator, are shown the asks of their projects. It reads nothing the
       // cards read, so it runs beside them.
       const setupAsks: Promise<DecisionItem[]> = oneTask !== undefined ? Promise.resolve([]) : setupAskItems({
@@ -587,14 +627,17 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         if (oneTask !== undefined) { await drawCards(unseen([oneTask])); return; }
         // Until the reconcile's first complete cycle (the backfill) has ended, a task that was already waiting when the index shipped may have no row: the listing reads the person's tasks the old way (slower, never missing a
         // card), so nobody sees an empty "waiting on you" while their cards exist. The marker never goes back, so this is one read a listing once the backfill is done.
-        if (!(await waitingIndexBackfilled(deps.store, companyId))) {
+        const ahead = await rowsAhead;
+        if (ahead === undefined || ahead.status === "rejected") throw ahead === undefined ? new Error("the waiting rows were not read") : ahead.reason;
+        const [backfilled, found] = ahead.value;
+        if (!backfilled) {
           for await (const ids of scanTaskIds(caller)) await drawCards(unseen(ids));
           log({ event: "decisions.index_not_backfilled", companyId });
           return;
         }
         // The person's "waiting on you" rows nominate the tasks (written in the transaction that made each task wait); each is judged live like any card, so the index never decides what a person sees. A stale row costs this one read
         // and is removed. No page of the person's tasks is read here: a person with years of old tasks reads only the ones that wait.
-        const { rows, cut } = await listWaitingRows(deps.store, companyId, personId);
+        const { rows, cut } = found;
         // The rows are already the person's own few waiting tasks, so they are judged together, not in groups of eight after a lone first one (a group is a whole chain of reads).
         await drawCards(unseen(rows.map((row) => row.taskId)), DECISION_ROW_CONCURRENCY);
         for (const row of rows) {
@@ -612,6 +655,8 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const [, asks] = await Promise.all([cards(), setupAsks]);
       items.push(...asks);
       items.push(...await failing);
+      // One line per listing for the measuring: how many rows were judged, how many a task that can draw no card left out without a proof, how many paid the proofs, how many cards, and how long. Counts only.
+      if (oneTask === undefined) log({ event: "decisions.list_timing", rows: drawn, skipped: tally.skipped, proved: tally.proved, cards: items.length, ms: Math.round(performance.now() - started) });
       return items;
     },
     async locks() { return {}; },
