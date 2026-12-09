@@ -208,10 +208,13 @@ describe("the knowledge routes at the developer router", () => {
     expect(all.filter((row) => row === modelChangeRow)).toEqual([modelChangeRow]);
     // Model system slice 6 (rule D): the one "Test this model" row is additive, full access only; removing exactly it gives back the pins below.
     const testModelRow = "POST /v1/dev/company/test-model full";
+    // Join policy and requests (auth redesign 1209, item 23): the eight join rows (the web app's own) are additive, full access only; removing exactly those rows gives back the pins below.
+    const joinRows = ["GET /v1/dev/join/found full", "GET /v1/dev/join/requests full", "POST /v1/dev/join full", "DELETE /v1/dev/join/requests/{companyId} full", "GET /v1/dev/company/join full", "PUT /v1/dev/company/join/policy full", "POST /v1/dev/company/join/requests/{personId}/approve full", "POST /v1/dev/company/join/requests/{personId}/decline full"];
+    expect(all.filter((row) => joinRows.includes(row))).toEqual(joinRows);
     expect(all.filter((row) => row === testModelRow)).toEqual([testModelRow]);
-    const withPreview = all.filter((row) => row !== testModelRow && row !== modelChangeRow && !modelPolicyRows.includes(row) && !slackLinkRows.includes(row) && !personSecurityRows.includes(row) && !added.includes(row) && !environmentRows.includes(row) && !secretRows.includes(row) && !addressRows.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
+    const withPreview = all.filter((row) => row !== testModelRow && row !== modelChangeRow && !modelPolicyRows.includes(row) && !slackLinkRows.includes(row) && !personSecurityRows.includes(row) && !joinRows.includes(row) && !added.includes(row) && !environmentRows.includes(row) && !secretRows.includes(row) && !addressRows.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
     const others = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(others).toHaveLength(DEV_ROUTES.length - 63);
+    expect(others).toHaveLength(DEV_ROUTES.length - 71);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(all.filter((row) => movedIntake.includes(row))).toEqual([]);

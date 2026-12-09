@@ -355,6 +355,16 @@ export const ROUTES: readonly Route[] = [
   // Code API 1.31, the People confirmation in the web app (aws/people-confirm-app-routes.ts): `{token}` is `<taskId>.<requestId>`; the page is the app's, `/app/people/confirm/{token}`. GET answers { status: "pending" | "complete", effect?, expiresAt? }, POST { status: "COMMITTED" | "PENDING" }; a refusal is an error as the old page's: 404 NOT_FOUND, 409 IDEMPOTENCY_CONFLICT, 503 RUNTIME_UNAVAILABLE.
   { method: "GET", path: "/v1/dev/me/people-confirm/{token}", requires: "full", webAppOnly: true },
   { method: "POST", path: "/v1/dev/me/people-confirm/{token}", requires: "full", webAppOnly: true },
+  // Join policy and request to join (auth and onboarding redesign 1209, item 23; aws/company-join-routes.ts, shapes in company-join.ts): a person with no company sees the companies their own Slack sign-in lets them ask, asks (or joins, where the company turned auto-join on),
+  // sees and cancels their requests; a company owner or admin reads and changes "who can join" and approves or declines a request (always as a plain member). The web app only; no row carries a schema, so no version bump.
+  { method: "GET", path: "/v1/dev/join/found", requires: "full", webAppOnly: true },
+  { method: "GET", path: "/v1/dev/join/requests", requires: "full", webAppOnly: true },
+  { method: "POST", path: "/v1/dev/join", requires: "full", webAppOnly: true },
+  { method: "DELETE", path: "/v1/dev/join/requests/{companyId}", requires: "full", webAppOnly: true },
+  { method: "GET", path: "/v1/dev/company/join", requires: "full", webAppOnly: true },
+  { method: "PUT", path: "/v1/dev/company/join/policy", requires: "full", webAppOnly: true },
+  { method: "POST", path: "/v1/dev/company/join/requests/{personId}/approve", requires: "full", webAppOnly: true },
+  { method: "POST", path: "/v1/dev/company/join/requests/{personId}/decline", requires: "full", webAppOnly: true },
   // Guided onboarding PR 14 (DEC 254n item 1): the company's own engine model (read: any member; change: live owner/admin, checked against the gateway's live list for the company).
   { method: "GET", path: "/v1/dev/company/engine-model", requires: "full" },
   { method: "PUT", path: "/v1/dev/company/engine-model", requires: "full" },
