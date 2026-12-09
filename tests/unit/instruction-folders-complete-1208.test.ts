@@ -145,7 +145,7 @@ describe("gap 3: a bare mention of a changed document, with no extension", () =>
   it("a bare mention adds the document itself, never the word, and the word is not read as a path", async () => {
     const asked: string[] = [];
     const host = hostOf({ files: { "CLAUDE.md": "See the README.\n" } });
-    const result = await read({ ...host, fileAtRevision: async (...args: Parameters<CodeHost["fileAtRevision"]>) => { asked.push(args[1]); return host.fileAtRevision(...args); } } as CodeHost);
+    const result = await read({ ...host, fileAtRevision: async (...args: Parameters<CodeHost["fileAtRevision"]>) => { asked.push(args[1]); return host.fileAtRevision(...args); } });
     expect(imported(result.head, "README.md")).toBe(true);
     expect([...(result.head.instructionImports ?? [])].filter((key) => key.includes("word:"))).toEqual([]);
     expect(asked.filter((path) => path.includes("word:"))).toEqual([]);

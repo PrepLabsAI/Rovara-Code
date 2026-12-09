@@ -143,9 +143,12 @@ it("retains completed immutable probes after allowance exhaustion so a large hea
   const w = await world();
   w.codeHost.fileAtRevision = async () => undefined;
   w.codeHost.pathKind = async () => "none";
+  // The same empty root at both heads, so the cold count is the count the second head needs.
+  w.codeHost.directoryEntries = async () => ({ entries: [], complete: true });
   const target = { host: w.codeHost, repositoryId: "app", repositoryUrl: "https://github.com/acme/app", number: 1, headSha: w.world.prs[0]!.head };
   let cold = 0;
   await readHeadFacts([{ ...target, headSha: "f".repeat(40) }], files, { orgId: ORG }, () => { cold++; });
+  expect(cold).toBeGreaterThan(30);
   let used = 0;
   await expect(readHeadFacts([target], files, { orgId: ORG }, () => { if (++used > 30) throw new Error("allowance spent"); })).rejects.toThrow("allowance spent");
   let resumed = 0;
