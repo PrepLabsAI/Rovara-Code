@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { IDENTITY_LINK_TEXT } from "@agentx/contracts";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { RELEASE_LOG_PK, applyIdentityRelease, planIdentityRelease, type ReleaseReader, type ReleaseRefusal } from "../../packages/broker/src/developer/identity-release.js";
+import { main as releaseMain } from "../../scripts/identity-release.js";
 import { identityLinkWorld, sid, type IdentityLinkWorld } from "../support/identity-link-world.js";
 
 const Y = "org_yyyyyyyyyyyyyyyyyyyy";
@@ -143,5 +144,33 @@ describe("releasing an unused identity", () => {
       expect(plan.ok).toBe(false);
     }
     expect(w.db.find((row) => row.pk === RELEASE_LOG_PK)).toEqual([]);
+  });
+
+  it("the command never applies without --cloud-checked (Cloud's records are not visible to it), and the log row says the operator checked", async () => {
+    const w = identityLinkWorld();
+    await mistake(w);
+    // The operator's client over the same rows: reads answer from the table, the State table has no task, and the one transaction is applied.
+    const sent: string[] = [];
+    const client = { send: async (command: { constructor: { name: string }; input: Record<string, unknown> }) => {
+      const name = command.constructor.name;
+      sent.push(name);
+      const values = (command.input.ExpressionAttributeValues ?? {}) as Record<string, unknown>;
+      if (name === "GetCommand") { const key = command.input.Key as { pk: string; sk: string }; return { Item: w.db.get(key.pk, key.sk) }; }
+      if (name === "QueryCommand") return { Items: w.db.find((row) => row.pk === values[":pk"]) };
+      if (name === "ScanCommand") return { Items: command.input.TableName === "s" ? [] : w.db.find((row) => String(row.pk).startsWith(String(values[":prefix"]))) };
+      if (name === "TransactWriteCommand") return w.db.send(command as never);
+      throw new Error(`unexpected ${name}`);
+    } };
+    const args = ["--profile", "p", "--region", "r", "--signin-table", "signin", "--state-table", "s", "--identity", B(), "--operator", "ops", "--reason", "mistake"];
+    const lines: string[] = [];
+    expect(await releaseMain(args, (line) => lines.push(line), () => client)).toBe(0);
+    expect(lines.join("\n")).toContain("--cloud-checked");
+    expect(await releaseMain([...args, "--apply"], (line) => lines.push(line), () => client)).toBe(2);
+    expect(sent).not.toContain("TransactWriteCommand");
+    expect(w.db.get(`ORG#${Y}#COMPANY`, "META")).toBeDefined();
+    expect(w.db.find((row) => row.pk === RELEASE_LOG_PK)).toEqual([]);
+    expect(await releaseMain([...args, "--apply", "--cloud-checked"], (line) => lines.push(line), () => client)).toBe(0);
+    expect(w.db.get(`ORG#${Y}#COMPANY`, "META")).toBeUndefined();
+    expect(w.db.find((row) => row.pk === RELEASE_LOG_PK)).toEqual([expect.objectContaining({ operator: "ops", cloudChecked: true })]);
   });
 });

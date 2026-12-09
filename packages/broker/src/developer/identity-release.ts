@@ -35,7 +35,9 @@ export interface ReleaseReader {
   countTasks(input: { personId: string; companyId?: string }, limit: number): Promise<number>;
 }
 
-export interface ReleaseInput { identityId: string; operator: string; reason: string; at: string }
+export interface ReleaseInput { identityId: string; operator: string; reason: string; at: string;
+  /** The operator said they checked Cloud's own records for the company (this tool cannot see them); the log row keeps it. */
+  cloudChecked?: true }
 export type ReleasePlan =
   | { ok: false; reasons: ReleaseRefusal[] }
   | { ok: true; identityId: string; companyId?: string; companyName?: string; role?: string; writes: (tableName: string) => Write[]; summary: string[] };
@@ -115,7 +117,7 @@ function releaseWrites(tableName: string, input: ReleaseInput, company: { compan
       ExpressionAttributeValues: { ":at": input.at, ":false": false, ":true": true } } },
     { Put: { TableName: tableName, ConditionExpression: "attribute_not_exists(pk)",
       Item: { pk: RELEASE_LOG_PK, sk: `${input.at}#${randomUUID()}`, entityType: "IDENTITY_RELEASE_LOG", at: input.at, operator: input.operator, reason: input.reason, identityId: input.identityId,
-        companyId: company.companyId, companyName: company.companyName, companyCreatedAt: company.createdAt, role: company.role } } },
+        companyId: company.companyId, companyName: company.companyName, companyCreatedAt: company.createdAt, role: company.role, cloudChecked: input.cloudChecked === true } } },
   ];
 }
 

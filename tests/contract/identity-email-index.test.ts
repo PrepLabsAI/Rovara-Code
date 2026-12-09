@@ -24,10 +24,23 @@ describe("the index's hash and what the backfill takes from a record", () => {
     for (const bad of [undefined, 5, "", "no-at", "a b@c.d", `${"x".repeat(70)}@example.test`]) expect(verifiedEmailHash(bad)).toBeUndefined();
   });
 
+  it("hashes printable ASCII only: no other character can fold one address onto another, and no Unicode form is a hint", () => {
+    // The Kelvin sign lowercases to "k": "\u212Aim@example.test" must never hash like "kim@example.test".
+    expect("\u212Aim@example.test".toLowerCase()).toBe("kim@example.test");
+    for (const folded of ["\u212Aim@example.test", "kim@\u212Axample.test", "\u0130o@example.test", "jos\u00e9@example.test", "jose\u0301@example.test", "octo@exa\u200bmple.test", "\uFF4Fcto@example.test"]) {
+      expect(verifiedEmailHash(folded), folded).toBeUndefined();
+    }
+    expect(verifiedEmailHash("kim@example.test")).toMatch(/^[a-f0-9]{64}$/);
+  });
+
   it("indexes a verified GitHub, Slack or install-OIDC email; skips every other record, with a counted reason", () => {
     const id = "1".repeat(64);
     expect(backfillEntry(record(id), undefined)).toEqual({ identityId: id, method: "github", hash: verifiedEmailHash("octo@example.test") });
-    expect(backfillEntry(record(id, { provider: "slack" }), undefined)).toMatchObject({ method: "slack" });
+    expect(backfillEntry(record(id, { provider: "slack", subject: "U0LINKME1" }), undefined)).toMatchObject({ method: "slack" });
+    // Another Slack workspace's member (`<team>:<user>`) or a Slack record with no subject: never indexed, even from an older record that kept an email.
+    expect(backfillEntry(record(id, { provider: "slack", subject: "T0OTHER9:U0AWAY001" }), undefined)).toBe("foreign_issuer");
+    expect(backfillEntry(record(id, { provider: "slack" }), undefined)).toBe("foreign_issuer");
+    expect(backfillEntry(record(id, { email: "\u212Aim@example.test" }), undefined)).toBe("bad_email");
     expect(backfillEntry(record(id, { provider: "oidc", issuer: "https://idp.example.test" }), "https://idp.example.test")).toMatchObject({ method: "oidc" });
     expect(backfillEntry(record(id, { provider: "oidc", issuer: "https://company.example.test" }), "https://idp.example.test")).toBe("foreign_issuer");
     expect(backfillEntry(record(id, { provider: "oidc" }), undefined)).toBe("foreign_issuer");

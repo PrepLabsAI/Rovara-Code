@@ -1,10 +1,11 @@
 // AUTH-IDENTITY #28: the support command that releases an unused identity (a company made from the wrong sign-in method). See packages/broker/src/developer/identity-release.ts for exactly what it checks and removes.
 //
-//   npx tsx scripts/identity-release.ts --profile <p> --region <r> --signin-table <t> --state-table <t> --identity <64-hex id> --operator <name> --reason "<why>" [--apply]
+//   npx tsx scripts/identity-release.ts --profile <p> --region <r> --signin-table <t> --state-table <t> --identity <64-hex id> --operator <name> --reason "<why>" [--apply --cloud-checked]
 //
 // Dry run by default: it prints the plan, or EVERY reason it refuses (one reason refuses the whole release), and writes nothing. `--apply` removes the company, the membership and its mirror, ends the person's
 // sessions and writes one IDENTITY_RELEASE_LOG row, in one transaction. It prints ids and names of rows only, never an email. Cloud's own
-// records for the company are not read or changed here: check them first.
+// records for the company (its web tasks, billing, settings) are NOT visible here: `--apply` is refused unless the operator also passes `--cloud-checked`, saying they looked in Cloud and found
+// nothing of the company's there. The log row records that they said so.
 import { pathToFileURL } from "node:url";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { fromIni } from "@aws-sdk/credential-provider-ini";
@@ -47,7 +48,7 @@ function flags(argv: readonly string[]): Record<string, string | true> {
     const flag = argv[index]!;
     if (!flag.startsWith("--")) throw new Error(`unexpected argument ${flag}`);
     const next = argv[index + 1];
-    if (flag === "--apply") out[flag] = true;
+    if (flag === "--apply" || flag === "--cloud-checked") out[flag] = true;
     else if (next === undefined || next.startsWith("--")) throw new Error(`${flag} needs a value`);
     else { out[flag] = next; index += 1; }
   }
@@ -65,6 +66,7 @@ export async function main(argv: readonly string[], out: (line: string) => void 
     const client = makeClient(values["--profile"] as string, values["--region"] as string);
     const plan = await planIdentityRelease(dynamoReleaseReader(client, values["--signin-table"] as string, values["--state-table"] as string), {
       identityId: values["--identity"] as string, operator: values["--operator"] as string, reason: values["--reason"] as string, at: new Date(now()).toISOString(),
+      ...(values["--cloud-checked"] === true ? { cloudChecked: true as const } : {}),
     });
     if (!plan.ok) {
       out("refused, nothing changed:");
@@ -72,7 +74,8 @@ export async function main(argv: readonly string[], out: (line: string) => void 
       return 2;
     }
     for (const line of plan.summary) out(`${values["--apply"] === true ? "do" : "would"}: ${line}`);
-    if (values["--apply"] !== true) { out("dry run: nothing written (add --apply to release)"); return 0; }
+    if (values["--apply"] !== true) { out("dry run: nothing written (check the company has nothing in Cloud, then add --apply --cloud-checked to release)"); return 0; }
+    if (values["--cloud-checked"] !== true) { out("refused, nothing changed: Cloud's records for this company are not visible here; check Cloud, then add --cloud-checked"); return 2; }
     await applyIdentityRelease(client, values["--signin-table"] as string, plan);
     out("released; one IDENTITY_RELEASE_LOG row written");
     return 0;

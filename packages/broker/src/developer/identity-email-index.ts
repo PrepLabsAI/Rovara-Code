@@ -20,9 +20,15 @@ export type VerifiedEmailMethod = (typeof VERIFIED_EMAIL_METHODS)[number];
 const HEX64 = /^[a-f0-9]{64}$/;
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
 
-/** The index's hash of an email: the same normalisation the company email index uses (trimmed, lowercased). Undefined for anything that is not an address. */
+/** Printable ASCII only: lowercasing other characters can fold a different address onto this one (the Kelvin sign "K" lowercases to "k"), and one address can arrive in two Unicode forms. */
+const ASCII_EMAIL = /^[\x21-\x7e]+$/;
+
+/**
+ * The index's hash of an email: the same normalisation the company email index uses (trimmed, lowercased), for a printable-ASCII address only. Undefined for anything that is not one: an address with
+ * other characters is never a hint (no offer), so no two different addresses can ever hash alike.
+ */
 export function verifiedEmailHash(email: unknown): string | undefined {
-  if (typeof email !== "string") return undefined;
+  if (typeof email !== "string" || !ASCII_EMAIL.test(email.trim())) return undefined;
   const normal = email.trim().toLowerCase();
   return normal.length <= 320 && EMAIL.test(normal) ? createHash("sha256").update(normal, "utf8").digest("hex") : undefined;
 }
@@ -113,6 +119,8 @@ export function backfillEntry(item: Item, installOidcIssuer: string | undefined)
   const method = item.provider;
   if (!isVerifiedEmailMethod(method)) return "method_not_indexed";
   if (method === "oidc" && (installOidcIssuer === undefined || item.issuer !== installOidcIssuer)) return "foreign_issuer";
+  // Another Slack workspace's member (subject `<team>:<user>`, DEC 254e): its admins control the address, so it is never indexed (as the live sign-in never does).
+  if (method === "slack" && (typeof item.subject !== "string" || item.subject.includes(":"))) return "foreign_issuer";
   if (item.revoked !== false) return "revoked";
   return { identityId, method, hash };
 }
