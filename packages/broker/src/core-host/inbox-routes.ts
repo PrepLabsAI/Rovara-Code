@@ -11,6 +11,7 @@ import { verifyUnsubscribeToken } from "../core/notify/unsubscribe-token.js";
 import { listProjectNotices, type ProjectNoticeDeps } from "../core/notify/project-notices.js";
 import { createSessionAccess, requestMembers, type SessionMembers } from "../core/sessions/access.js";
 import { isListReadBudget } from "../core/ordered-reads.js";
+import { requestReads } from "../core/request-reads.js";
 import { sessionOpenPath } from "../core/decisions/open-path.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import type { TaskCaller } from "../core/task-flow/deps.js";
@@ -45,6 +46,8 @@ function idsBodyOf(text: string | undefined, allowed: readonly string[]): { requ
 }
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
+type RequestReadsStore = ReturnType<typeof requestReads>["store"];
+
 export interface InboxRoutesDeps {
   store: Pick<DocumentStore, "get" | "put" | "query" | "update" | "delete" | "getMany">;
   companyId: OrgId;
@@ -53,6 +56,8 @@ export interface InboxRoutesDeps {
   /** The key that verifies the signed link of an attention email (the hosted core with the attention email switch on). Absent: the unsubscribe route is not served. */
   unsubscribeKey?: Buffer;
   now?: () => number;
+  /** One structured line per inbox listing (`inbox.list_timing`: counts and milliseconds only). Absent: no line. */
+  log?: ((entry: Record<string, unknown>) => void) | undefined;
   /** L4-U5b: the live reads the project notices are checked against (does the person still administer the project, is its setup still broken). Absent: no project notice is ever shown. */
   projectNotices?: Pick<ProjectNoticeDeps, "administers" | "setupRead"> | undefined;
 }
@@ -68,10 +73,12 @@ function hideRoute(ctx: { deps: InboxRoutesDeps; now: () => number; access: Inbo
 export function createInboxRoutes(deps: InboxRoutesDeps): (request: BrokerRequest, caller: TaskCaller) => Promise<BrokerResponse | undefined> {
   const now = deps.now ?? (() => Date.now());
   // A person with no access to a session reads as nothing; the read budget running out says nothing about the person, so it goes up and the page ends before the row.
-  const accessOf = (caller: TaskCaller) => {
+  // `store` is the request's own (the listing reads its records through the request's map); `existsOnly`: the caller needs only whether the person may read the session, and whether they own it.
+  const accessOf = (caller: TaskCaller, store: InboxRoutesDeps["store"] | RequestReadsStore = deps.store, existsOnly = false) => {
     // The rows of one request are checked together, so the person's company role and project grants are read once for the request (`requestMembers`), never kept past it; each row still has its own access check.
-    const access = createSessionAccess({ store: deps.store, members: requestMembers(deps.members) });
-    return async (session: AgentSessionRecord): Promise<{ owner: boolean } | undefined> => { try { const found = await access.of(caller.principal, session, { readOnlyPath: true }); return { owner: found.owner }; } catch (error) { if (isListReadBudget(error)) throw error; return undefined; } };
+    const access = createSessionAccess({ store, members: requestMembers(deps.members) });
+    const options = existsOnly ? { readOnlyPath: true as const, existsOnly: true as const } : { readOnlyPath: true as const };
+    return async (session: AgentSessionRecord): Promise<{ owner: boolean } | undefined> => { try { const found = await access.of(caller.principal, session, options); return { owner: found.owner }; } catch (error) { if (isListReadBudget(error)) throw error; return undefined; } };
   };
   return async (request, caller) => {
     const url = new URL(request.path, "http://core");
@@ -110,10 +117,13 @@ export function createInboxRoutes(deps: InboxRoutesDeps): (request: BrokerReques
     if (view !== "hidden" && view !== "inbox") throw agentXError("CONFIG_INVALID", INBOX_BAD_REQUEST);
     if (cursor !== undefined && cursor.length > CURSOR_MAX) throw agentXError("CONFIG_INVALID", INBOX_BAD_REQUEST);
     const limit = limitText === null ? undefined : /^[0-9]{1,3}$/u.test(limitText) ? Number(limitText) : Number.NaN;
+    // The listing's records are read together through the request's own map (the sessions, their tasks and People lists: a few calls for a hundred rows), and each row's access check asks only whether the person may read it.
+    const reads = requestReads(deps.store);
     const page = await listInbox({
-      store: deps.store, now,
+      store: reads.store, now,
       link: (sessionId) => `${deps.origin()}${sessionOpenPath(sessionId)}`,
-      access: accessOf(caller),
+      access: accessOf(caller, reads.store, true),
+      prime: (keys) => reads.prime(keys), calls: () => reads.calls(), ...(deps.log === undefined ? {} : { log: deps.log }),
     }, who, { limit, cursor, view });
     return json(200, page);
   };

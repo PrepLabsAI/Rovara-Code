@@ -2,7 +2,7 @@
 // are read once for the request, and the first page still checks every row (count included). None of this changes who may see a row: each row keeps its own company, session, owner and grant checks, a row of
 // another company is never listed however the batch runs, the order is the order of one-by-one reads, and a read budget that runs out ends the page before the row with a cursor, never a row left out.
 import { describe, expect, it } from "vitest";
-import { agentSessionKey, type OrgId, type Principal } from "@agentx/contracts";
+import { agentSessionKey, type JsonValue, type OrgId, type Principal } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
@@ -10,7 +10,8 @@ import { requestMembers, type SessionCompanyRole, type SessionMembers, type Sess
 import { inboxRow } from "../../packages/broker/src/core/notify/index.js";
 import { createInboxRoutes } from "../../packages/broker/src/core-host/inbox-routes.js";
 import { CompanyReadItemLimit } from "../../packages/broker/src/aws/company-check.js";
-import { ROW_READ_CONCURRENCY } from "../../packages/broker/src/core/ordered-reads.js";
+import { INBOX_ROW_CONCURRENCY, listInbox } from "../../packages/broker/src/core/notify/inbox.js";
+import { requestReads } from "../../packages/broker/src/core/request-reads.js";
 
 const ORG = TEST_COMPANY as OrgId;
 const OTHER_ORG = "org_inboxspeed0000000001" as OrgId;
@@ -25,15 +26,19 @@ const taskIdOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12
 type Key = { pk: string; sk: string };
 
 /** The store, counted: every read, how many were in flight at once (each read yields once, so reads started together overlap), and a hook that can slow or fail one read. */
-function counted(inner: MemoryDocumentStore, hook: (op: "get" | "query", key: Key) => Promise<void> | void = () => undefined) {
-  const stats = { reads: 0, inFlight: 0, maxInFlight: 0 };
+function counted(inner: MemoryDocumentStore, hook: (op: "get" | "query", key: Key) => Promise<void> | void = () => undefined, batch = true) {
+  const stats = { reads: 0, inFlight: 0, maxInFlight: 0, calls: 0, shareQueries: 0, getMany: 0 };
   const around = async <T>(op: "get" | "query", key: Key, run: () => Promise<T>): Promise<T> => {
-    stats.reads += 1; stats.inFlight += 1; stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight);
+    stats.reads += 1; stats.calls += 1; stats.inFlight += 1; stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight);
     try { await new Promise((resolve) => setImmediate(resolve)); await hook(op, key); return await run(); } finally { stats.inFlight -= 1; }
   };
   const store = Object.create(inner) as MemoryDocumentStore;
   store.get = ((key: Key) => around("get", key, () => inner.get(key)));
-  store.query = ((request: { pk: string; sk?: unknown }) => around("query", { pk: request.pk, sk: "" }, () => inner.query(request as never)));
+  store.query = ((request: Parameters<MemoryDocumentStore["query"]>[0]) => { if ((request.sk as { prefix?: string } | undefined)?.prefix === "SHARE#") stats.shareQueries += 1; return around("query", { pk: request.pk, sk: "" }, () => inner.query(request)); });
+  // A `getMany` is one call however many keys it holds (the real store sends one batch per hundred keys); the records it reads are read on the inner store, so they are not counted again as single gets.
+  // `batch: false` is a store whose batch read is down: the request primes nothing and every row reads its own records (the path before the batch read).
+  // A batch read is budgeted and slowed like the reads in it (the hook sees each key as a `get`), so a read that runs out of budget fails the batch as it would on the real store.
+  store.getMany = (async (keys: readonly Key[]) => { stats.calls += 1; stats.getMany += 1; if (!batch) throw new Error("batch read down"); for (const key of keys) await hook("get", key); return inner.getMany(keys); });
   return { store: store, stats };
 }
 
@@ -61,7 +66,7 @@ async function addSession(store: MemoryDocumentStore, n: number, orgId: OrgId = 
 }
 
 /** Dana's inbox: `count` rows (row n is n minutes old, so row 1 is newest), each for a session of the owner that Dana reads through her project grant. */
-async function world(count: number, options: { hook?: Parameters<typeof counted>[1]; projectOf?: (n: number) => string } = {}) {
+async function world(count: number, options: { hook?: Parameters<typeof counted>[1]; projectOf?: (n: number) => string; log?: (entry: Record<string, unknown>) => void; batch?: boolean } = {}) {
   const base = new MemoryDocumentStore();
   const sessions: Array<{ sessionId: string; taskId: string }> = [];
   for (let n = 1; n <= count; n += 1) {
@@ -72,8 +77,8 @@ async function world(count: number, options: { hook?: Parameters<typeof counted>
   const m = countedMembers();
   m.roles.set(`${ORG}|${DANA_ID}`, "member");
   m.grants.set(`${ORG}|${DANA_ID}|web`, "contributor");
-  const reads = counted(base, options.hook);
-  const routes = createInboxRoutes({ store: reads.store, companyId: ORG, origin: () => "https://app.example", members: m.members, now: () => NOW });
+  const reads = counted(base, options.hook, options.batch);
+  const routes = createInboxRoutes({ store: reads.store, companyId: ORG, origin: () => "https://app.example", members: m.members, now: () => NOW, ...(options.log === undefined ? {} : { log: options.log }) });
   const list = async (query = "") => {
     const answer = await routes({ method: "GET", path: `/v1/app/inbox${query}`, headers: {}, body: "" }, { principal: DANA });
     return JSON.parse(answer!.body) as { items: Array<{ sessionId: string; read: boolean }>; unread?: number; nextCursor?: string };
@@ -82,24 +87,24 @@ async function world(count: number, options: { hook?: Parameters<typeof counted>
 }
 
 describe("the inbox read of a person with many rows", () => {
-  it("reads far less than one role and one grant per row, and checks the rows together (read count, 40 rows, limit 1 as Cloud asks)", async () => {
-    const w = await world(40);
+  it("reads far less than one role and one grant per row, and checks the rows together (read count, 40 rows, limit 1 as Cloud asks), also when the batch read is down", async () => {
+    const w = await world(40, { batch: false });
     const page = await w.list("?limit=1");
     expect(page.items).toHaveLength(1);
     expect(page.unread).toBe(40);
     // The company role and the project grant are read once for the request, not once per row (before: 40 and 40).
     expect(w.m.calls.companyRole).toBe(1);
     expect(w.m.calls.projectGrant).toBe(1);
-    // The store reads per row are unchanged (the session, the task, its People list, its shares: 4 per row) plus the inbox query.
-    expect(w.reads.stats.reads).toBeLessThanOrEqual(40 * 4 + 1);
+    // With no batch read each row reads its own records (the session, the task, its People list: three per row, and no shares for a person who already holds a level) plus the inbox query and the batches that failed.
+    expect(w.reads.stats.reads).toBeLessThanOrEqual(40 * 3 + 6);
     expect(w.reads.stats.maxInFlight).toBeGreaterThan(1);
-    expect(w.reads.stats.maxInFlight).toBeLessThanOrEqual(ROW_READ_CONCURRENCY);
+    expect(w.reads.stats.maxInFlight).toBeLessThanOrEqual(INBOX_ROW_CONCURRENCY);
   });
 
-  it("keeps the same answer as one-by-one reads: the order, the unread count, the cursor and the next page, however long each row takes to check", async () => {
+  it.each([true, false])("keeps the same answer as one-by-one reads: the order, the unread count, the cursor and the next page, however long each row takes to check (batch read %s)", async (batch) => {
     // The newest rows are checked slowest, so a page that kept the order of whichever finished first would list the oldest first.
     const turns = new Map<string, number>();
-    const w = await world(30, { hook: async (op, key) => { if (op !== "get") return; for (const [sessionId, count] of turns) if (key.pk.includes(sessionId)) for (let turn = 0; turn < count; turn += 1) await new Promise((resolve) => setImmediate(resolve)); } });
+    const w = await world(30, { batch, hook: async (op, key) => { if (op !== "get") return; for (const [sessionId, count] of turns) if (key.pk.includes(sessionId)) for (let turn = 0; turn < count; turn += 1) await new Promise((resolve) => setImmediate(resolve)); } });
     w.sessions.forEach((one, position) => turns.set(one.sessionId, (30 - position) * 2));
     const first = await w.list("?limit=7");
     expect(first.items.map((item) => item.sessionId)).toEqual(w.sessions.slice(0, 7).map((one) => one.sessionId));
@@ -108,11 +113,11 @@ describe("the inbox read of a person with many rows", () => {
     expect(second.items.map((item) => item.sessionId)).toEqual(w.sessions.slice(7, 14).map((one) => one.sessionId));
     expect(second.unread).toBeUndefined();
     expect((await w.list("?limit=7")).items.map((item) => item.sessionId)).toEqual(first.items.map((item) => item.sessionId));
-    expect(w.reads.stats.maxInFlight).toBeGreaterThan(1);
+    if (!batch) expect(w.reads.stats.maxInFlight).toBeGreaterThan(1);
   });
 
-  it("never lists a row of another company or a session that is not the person's, whatever the batch around it (cross-company row in the middle of a concurrent batch)", async () => {
-    const w = await world(20);
+  it.each([true, false])("never lists a row of another company or a session that is not the person's, whatever the batch around it (cross-company row in the middle of a concurrent batch; batch read %s)", async (batch) => {
+    const w = await world(20, { batch });
     // Row 10's session record names another company; row 11 is an inbox row written for another company; row 12's session is gone.
     const middle = w.sessions[9]!;
     const record = await w.base.get(agentSessionKey(ORG, middle.sessionId, "META"));
@@ -125,7 +130,7 @@ describe("the inbox read of a person with many rows", () => {
     expect(listed).not.toContain(middle.sessionId);
     expect(page.unread).toBe(18);
     // The batch really did run together (otherwise this proves nothing about concurrency).
-    expect(w.reads.stats.maxInFlight).toBeGreaterThan(1);
+    if (!batch) expect(w.reads.stats.maxInFlight).toBeGreaterThan(1);
   });
 
   it("never shares a role or a grant between two people or two companies, and does not keep a read that failed", async () => {
@@ -155,7 +160,7 @@ describe("the inbox read of a person with many rows", () => {
   it("keeps every row's own project grant check when the grant reads are shared: a project the person has no grant on is never listed, even in the middle of a batch and after a grant read that said yes for another project", async () => {
     // Rows 4, 5, 13 and 14 sit in a project Dana has no grant on (and does not own: the owner of those sessions is someone else), among rows of the project she holds.
     const hidden = new Set([4, 5, 13, 14]);
-    const w = await world(20, { projectOf: (n) => (hidden.has(n) ? "secret" : "web") });
+    const w = await world(20, { batch: false, projectOf: (n) => (hidden.has(n) ? "secret" : "web") });
     const page = await w.list("?limit=50");
     expect(page.items.map((item) => item.sessionId)).toEqual(w.sessions.filter((_, index) => !hidden.has(index + 1)).map((one) => one.sessionId));
     expect(page.unread).toBe(16);
@@ -209,8 +214,140 @@ describe("the inbox read of a person with many rows", () => {
     const w = await world(20, { hook: (op, key) => { if (op === "get" && failing && key.sk === "META" && key.pk.startsWith("DEVTASK#")) { asked += 1; throw new CompanyReadItemLimit(); } } });
     const answer = await createInboxRoutes({ store: w.reads.store, companyId: ORG, origin: () => "https://app.example", members: w.m.members, now: () => NOW })({ method: "GET", path: "/v1/app/inbox", headers: {}, body: "" }, { principal: DANA }).catch((error: unknown) => error);
     expect(answer).toBeInstanceOf(CompanyReadItemLimit);
-    // Only the first row was being read: the rows after it had not started.
-    expect(asked).toBe(1);
+    // The batch read of the tasks stopped at its first key (the budget), then only the first row was being read alone: the rows after it had not started.
+    expect(asked).toBe(2);
     failing = false;
+  });
+});
+
+// The batched read of a listing (`core/request-reads.ts`): the sessions, their tasks and People lists of the rows are asked for together, and each row's access check asks only whether the person may read it. Neither
+// changes who sees a row, a count or a title: every row keeps its own checks, on records read now (never kept past the request), and the checks that are skipped can only skip what cannot change the answer.
+describe("the inbox read of a person with many rows: a few batched reads, the same access", () => {
+  const shareKey = (sessionId: string, name: string) => agentSessionKey(ORG, sessionId, `SHARE#${name}`);
+  const share = (sessionId: string, name: string, principal: JsonValue, level = "view") => ({ ...shareKey(sessionId, name), entityType: "AGENT_SESSION_SHARE", orgId: ORG, sessionId, principal, level });
+  /** The task's own record (the access check reads it for the People list; the sessions of this file have none until a test needs one). */
+  const withTask = (base: MemoryDocumentStore, taskId: string) => base.put({ item: { pk: `DEVTASK#${taskId}`, sk: "META", orgId: ORG, taskId, developerId: OWNER.personId } });
+  const people = (taskId: string, entries: Array<[string, "owner" | "commenter" | "viewer" | "denied"]>) => ({ pk: `DEVTASK#${taskId}`, sk: "PEOPLE", schemaVersion: 1, revision: 1, people: entries.map(([developerId, role]) => ({ developerId, name: developerId, role })) });
+
+  it("a hundred rows at limit 1 are a handful of store calls, with no share read and every unread row counted (before: about 4 reads per row)", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const w = await world(100, { log: (entry) => lines.push(entry) });
+    const page = await w.list("?limit=1");
+    expect(page.items).toHaveLength(1);
+    expect(page.unread).toBe(100);
+    // The rows' own query, the hide rows, and the batches of sessions, tasks and People lists (a hundred keys a batch): not one read per row.
+    expect(w.reads.stats.calls).toBeLessThanOrEqual(10);
+    expect(w.reads.stats.getMany).toBeGreaterThanOrEqual(2);
+    // Dana holds the project, so no session's shares are read for her.
+    expect(w.reads.stats.shareQueries).toBe(0);
+    // One timing line: counts and milliseconds, no id, title or name.
+    expect(lines).toHaveLength(1);
+    expect(Object.keys(lines[0]!).sort()).toEqual(["calls", "event", "first", "ms", "proved", "rows_checked"]);
+    expect(lines[0]).toMatchObject({ event: "inbox.list_timing", rows_checked: 100, proved: 100, first: true, calls: w.reads.stats.calls });
+    expect(JSON.stringify(lines)).not.toMatch(/ses_|Task |dana/u);
+  });
+
+  it("a later page primes its own page and a margin, not the hundred rows of the first page", async () => {
+    const w = await world(100);
+    const first = await w.list("?limit=5");
+    const before = w.reads.stats.calls;
+    const second = await w.list(`?limit=5&cursor=${first.nextCursor!}`);
+    expect(second.items.map((item) => item.sessionId)).toEqual(w.sessions.slice(5, 10).map((one) => one.sessionId));
+    // Few calls, and a row past the page and its margin is not asked for at all (rows 36 and on).
+    expect(w.reads.stats.calls - before).toBeLessThanOrEqual(10);
+    const asked = new Set<string>();
+    const real = w.base.getMany.bind(w.base);
+    w.base.getMany = (keys) => { for (const key of keys) asked.add(key.pk); return real(keys); };
+    await w.list(`?limit=5&cursor=${first.nextCursor!}`);
+    expect(asked.has(`ORG#${ORG}#SESSION#${w.sessions[9]!.sessionId}`) || [...asked].some((pk) => pk.includes(w.sessions[9]!.sessionId))).toBe(true);
+    expect([...asked].some((pk) => pk.includes(w.sessions[60]!.sessionId))).toBe(false);
+  });
+
+  it("never shows, counts or titles a row the person cannot read: a person taken off a share, denied by People, or whose task moved out of their grant (rows, count and cards, with the batched read)", async () => {
+    // Dana holds only "web". Row 1 is web (listed). Rows 2 and 3 are in "locked", read through a share to her and a share to the whole company. Row 4 is a locked share to her that People denies. Row 5 is locked with no share.
+    // Row 6 is web but People denies her. Row 7 is web and will move to "locked".
+    const w = await world(7, { projectOf: (n) => ([1, 6, 7].includes(n) ? "web" : "locked") });
+    const [s1, s2, s3, s4, s5, s6, s7] = [1, 2, 3, 4, 5, 6, 7].map((n) => w.sessions[n - 1]!) as [typeof w.sessions[0], typeof w.sessions[0], typeof w.sessions[0], typeof w.sessions[0], typeof w.sessions[0], typeof w.sessions[0], typeof w.sessions[0]];
+    await w.base.put({ item: share(s2.sessionId, "dana", { kind: "member", developerId: DANA_ID }) });
+    await w.base.put({ item: share(s3.sessionId, "company", { kind: "org" }) });
+    await w.base.put({ item: share(s4.sessionId, "dana", { kind: "member", developerId: DANA_ID }) });
+    for (const one of [s4, s6]) { await withTask(w.base, one.taskId); await w.base.put({ item: people(one.taskId, [["dana", "denied"]]) }); }
+    const ids = (page: { items: Array<{ sessionId: string }> }) => page.items.map((item) => item.sessionId);
+    const open = await w.list("?limit=50");
+    expect(ids(open)).toEqual([s1, s2, s3, s7].map((one) => one.sessionId));
+    expect(open.unread).toBe(4);
+    // The share of the person is taken away (and the one of the company): their rows read as nothing, and the count follows.
+    await w.base.delete({ key: shareKey(s2.sessionId, "dana") });
+    await w.base.delete({ key: shareKey(s3.sessionId, "company") });
+    // The task of row 7 moves to a project she has no grant on.
+    const meta = await w.base.get(agentSessionKey(ORG, s7.sessionId, "META"));
+    await w.base.put({ item: { ...meta!, project: "locked" } });
+    const after = await w.list("?limit=50");
+    expect(ids(after)).toEqual([s1.sessionId]);
+    expect(after.unread).toBe(1);
+    expect(JSON.stringify(after)).not.toContain(s5.sessionId);
+    // The same, one page at a time.
+    const paged = await w.list("?limit=1");
+    expect(ids(paged)).toEqual([s1.sessionId]);
+    expect(paged.unread).toBe(1);
+    expect(paged.nextCursor).toBeUndefined();
+  });
+
+  it("a share still opens a session to a person who holds no grant (the shares are read when the person holds nothing else), and a People denial beats a share without a read of it", async () => {
+    const w = await world(3, { projectOf: () => "locked" });
+    const [a, b, c] = [0, 1, 2].map((n) => w.sessions[n]!) as [typeof w.sessions[0], typeof w.sessions[0], typeof w.sessions[0]];
+    await w.base.put({ item: share(a.sessionId, "dana", { kind: "member", developerId: DANA_ID }) });
+    await w.base.put({ item: share(b.sessionId, "dana", { kind: "member", developerId: DANA_ID }) });
+    await withTask(w.base, b.taskId);
+    await w.base.put({ item: people(b.taskId, [["dana", "denied"]]) });
+    const page = await w.list("?limit=50");
+    expect(page.items.map((item) => item.sessionId)).toEqual([a.sessionId]);
+    expect(page.unread).toBe(1);
+    expect(JSON.stringify(page)).not.toContain(c.sessionId);
+    // Rows a and c hold no level without their shares, so their shares were read; row b is denied, so its share needs no read.
+    expect(w.reads.stats.shareQueries).toBe(2);
+  });
+
+  it("a share opens a session to a person a People list gives nothing (their entry is none, not a denial), so a share is read for them too", async () => {
+    const w = await world(2, { projectOf: () => "locked" });
+    const [a, b] = [0, 1].map((n) => w.sessions[n]!) as [typeof w.sessions[0], typeof w.sessions[0]];
+    // Both tasks have a People list that does not name Dana (she is unlisted: no entry, no denial); the first is shared with her.
+    for (const one of [a, b]) { await withTask(w.base, one.taskId); await w.base.put({ item: people(one.taskId, [["erin", "owner"]]) }); }
+    await w.base.put({ item: share(a.sessionId, "dana", { kind: "member", developerId: DANA_ID }) });
+    const page = await w.list("?limit=50");
+    expect(page.items.map((item) => item.sessionId)).toEqual([a.sessionId]);
+    expect(page.unread).toBe(1);
+    expect(w.reads.stats.shareQueries).toBe(2);
+  });
+
+  it("answers from the request's own reads only: a person removed between two requests sees nothing of the first request's records", async () => {
+    const w = await world(5);
+    expect((await w.list("?limit=50")).items).toHaveLength(5);
+    await withTask(w.base, w.sessions[0]!.taskId);
+    await w.base.put({ item: people(w.sessions[0]!.taskId, [["dana", "denied"]]) });
+    const second = await w.list("?limit=50");
+    expect(second.items.map((item) => item.sessionId)).toEqual(w.sessions.slice(1).map((one) => one.sessionId));
+    expect(second.unread).toBe(4);
+  });
+
+  it("proves a session once per listing, snoozed rows included (two kinds of one task, and a snoozed row, are never proved twice)", async () => {
+    const base = new MemoryDocumentStore();
+    const made = await addSession(base, 1);
+    const other = await addSession(base, 2);
+    await base.put({ item: inboxRow({ orgId: ORG, developerId: DANA_ID, sessionId: made.sessionId, kind: "needs_you", at: new Date(NOW - 60_000).toISOString(), nowMs: NOW }) });
+    await base.put({ item: inboxRow({ orgId: ORG, developerId: DANA_ID, sessionId: made.sessionId, kind: "failed", at: new Date(NOW - 120_000).toISOString(), nowMs: NOW }) });
+    await base.put({ item: inboxRow({ orgId: ORG, developerId: DANA_ID, sessionId: other.sessionId, kind: "needs_you", at: new Date(NOW - 180_000).toISOString(), nowMs: NOW }) });
+    const m = countedMembers();
+    m.roles.set(`${ORG}|${DANA_ID}`, "member");
+    m.grants.set(`${ORG}|${DANA_ID}|web`, "contributor");
+    const proofs: string[] = [];
+    const reads = requestReads(base);
+    const lines: Array<Record<string, unknown>> = [];
+    const deps = { store: reads.store, now: () => NOW, link: (id: string) => id, prime: (keys: Parameters<typeof reads.prime>[0]) => reads.prime(keys), calls: () => reads.calls(), log: (entry: Record<string, unknown>) => lines.push(entry), access: async (session: { sessionId: string }) => { proofs.push(session.sessionId); return { owner: false }; } };
+    const page = await listInbox(deps, { companyId: ORG, developerId: DANA_ID }, { limit: 5 });
+    // The second kind of the first task no longer matches its summary (it waits on the person), so it is not an item; the task was still proved once.
+    expect(page.items.map((item) => item.sessionId)).toEqual([made.sessionId, other.sessionId]);
+    expect(proofs.sort()).toEqual([made.sessionId, other.sessionId].sort());
+    expect(lines[0]).toMatchObject({ rows_checked: 3, proved: 2 });
   });
 });

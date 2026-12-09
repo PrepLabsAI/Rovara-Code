@@ -1444,6 +1444,73 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     expect(widest).toBeGreaterThanOrEqual(21);
     // The listing removed nothing: a stopped task's row stays for the reconcile to judge in full.
     expect((await listWaitingRows(t.world.store, ORG, PA)).rows).toHaveLength(21);
+    // One timing line for the listing: counts and milliseconds, no id, title or name. Fifteen rows were left out without a proof, six paid the proofs and drew a card.
+    const lines = (t.log.mock.calls as Array<[Record<string, unknown>]>).map((call) => call[0]).filter((entry) => entry["event"] === "decisions.list_timing");
+    expect(lines).toHaveLength(1);
+    expect(Object.keys(lines[0]!).sort()).toEqual(["cards", "event", "ms", "proved", "rows", "skipped"]);
+    expect(lines[0]).toMatchObject({ event: "decisions.list_timing", rows: 21, skipped: 15, proved: 6, cards: 6 });
+    expect(typeof lines[0]!["ms"]).toBe("number");
+    expect(JSON.stringify(lines)).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-|PA|payments/u);
+  });
+
+  /** A person's plan card, listed with the grant read held back until a document read has started (and the membership read until the person's rows were asked for): what each read waited for. */
+  async function chainWorld() {
+    const t = await hexSetup({ people: true });
+    const plan = await t.waitingTask(PA);
+    await t.seedPeople(plan, [[PA, "owner"]]);
+    const seen = { documentBeforeGrant: undefined as boolean | undefined, rowsBeforeMembership: undefined as boolean | undefined, documentReads: 0, rowReads: 0, grantAsked: false, membershipAsked: false };
+    const storage = t.registry.require("object-storage");
+    const realGet = storage.get.bind(storage);
+    vi.spyOn(storage, "get").mockImplementation(async (...args: Parameters<typeof realGet>) => { if (String(args[0]).startsWith("private/")) seen.documentReads += 1; return realGet(...args); });
+    const realQuery = t.world.store.query.bind(t.world.store);
+    vi.spyOn(t.world.store, "query").mockImplementation(async (request) => { if (request.pk.includes("WAITING_ON_YOU")) seen.rowReads += 1; return realQuery(request); });
+    const patient = async (done: () => boolean): Promise<boolean> => { for (let turn = 0; turn < 200 && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve)); return done(); };
+    const grant = vi.mocked(t.people.projectGrantRole).getMockImplementation()!;
+    vi.mocked(t.people.projectGrantRole).mockImplementation(async (...args: Parameters<typeof grant>) => { if (!seen.grantAsked) { seen.grantAsked = true; seen.documentBeforeGrant = await patient(() => seen.documentReads > 0); } return grant(...args); });
+    const membership = vi.mocked(t.people.membershipOf).getMockImplementation()!;
+    vi.mocked(t.people.membershipOf).mockImplementation(async (...args: Parameters<typeof membership>) => { if (!seen.membershipAsked) { seen.membershipAsked = true; seen.rowsBeforeMembership = await patient(() => seen.rowReads > 0); } return membership(...args); });
+    return { t, plan, seen };
+  }
+
+  it("starts a plan card's document read beside the owner and grant proofs, and the person's rows beside the membership proof, not one after another (the chain: membership, rows, task, proofs, document)", async () => {
+    const { t, plan, seen } = await chainWorld();
+    const items = await t.deps.sources.list(cardCaller(PA));
+    expect(items.map((item) => (item as { taskId?: string }).taskId)).toEqual([plan]);
+    // When the grant was asked for, the document was already being read; when the membership was asked for, the rows already were.
+    expect(seen.documentBeforeGrant).toBe(true);
+    expect(seen.rowsBeforeMembership).toBe(true);
+  });
+
+  it("never shows a card whose proofs fail, though its document was already read; nothing keeps reading after the listing answers, and a person who is no member reads nothing and shows nothing", async () => {
+    const { t, plan, seen } = await chainWorld();
+    // PB has a row for the plan (a stale one: they are a viewer of it, not an owner) and PX is a member of another company.
+    const workflow = (await t.world.store.get(taskKey(plan)))!["workflow"] as unknown as WorkflowSnapshot;
+    await t.world.store.put({ item: waitingRowPut({ companyId: ORG, personId: PB, taskId: plan, revision: workflow.revision, kind: "document", at: "2026-11-15T10:00:00.000Z", nowMs: Date.parse("2026-11-15T10:00:00.000Z") }).item });
+    await t.seedPeople(plan, [[PA, "owner"], [PB, "viewer"]]);
+    t.check.mockClear();
+    const shown = await t.deps.sources.list(cardCaller(PB));
+    expect(shown).toEqual([]);
+    expect((await view(t.deps, PB)).total).toBe(0);
+    // The document was read for the row (the reads start beside the proofs), and none of them is still running or started afterwards.
+    expect(seen.documentReads).toBeGreaterThan(0);
+    const reads = seen.documentReads;
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(seen.documentReads).toBe(reads);
+    // A person of another company, and a person who is no member at all, are shown nothing; whatever was read for them is dropped.
+    expect(await t.deps.sources.list(cardCaller(PX, ORG))).toEqual([]);
+    expect(await t.deps.sources.list(cardCaller("nobody-here"))).toEqual([]);
+    // The owner still has the card.
+    expect((await view(t.deps, PA)).cards.map((card) => card.id)).toEqual([cardOf(plan)]);
+  });
+
+  it("fails the listing of a member when their rows cannot be read, as before (never an empty list), and reads nothing more", async () => {
+    const t = await hexSetup({ people: true });
+    await t.seedPeople(await t.waitingTask(PA), [[PA, "owner"]]);
+    const realQuery = t.world.store.query.bind(t.world.store);
+    vi.spyOn(t.world.store, "query").mockImplementation(async (request) => { if (request.pk.includes("WAITING_ON_YOU")) throw new CompanyReadItemLimit(); return realQuery(request); });
+    await expect(t.deps.sources.list(cardCaller(PA))).rejects.toBeInstanceOf(CompanyReadItemLimit);
+    // A non-member's list is empty, not an error, even when the rows read failed beside the proof.
+    expect(await t.deps.sources.list(cardCaller("nobody-here"))).toEqual([]);
   });
 
   /** A task of `personId`, stopped by something no limit explains (blocked, no "Keep going?", no document): it can draw no card for anyone. */

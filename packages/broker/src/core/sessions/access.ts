@@ -96,6 +96,11 @@ export interface SessionAccess {
 export interface SessionAccessOptions {
   /** The follower re-check's path: no role is looked up elsewhere. */
   readOnlyPath?: true;
+  /**
+   * For a caller that needs only WHETHER the person has a level and whether they OWN the session (a list that shows or hides a row): the session's shares are not read for a person who already holds a level (a share only
+   * raises a level, it never takes one away) or whom a People entry denies (a denial overrides every share). The `level` and `mayAsk` the answer carries are then lower bounds, so never use them for an action.
+   */
+  existsOnly?: true;
 }
 
 export interface RequireOptions extends SessionAccessOptions {
@@ -254,6 +259,15 @@ function peopleEntryOf(people: ReturnType<typeof peopleOfItem>, person: SessionP
   return grantRole !== undefined && WEB_PEOPLE_GRANTS.has(grantRole) ? found.role : "unlisted";
 }
 
+/**
+ * The shares of the session that can change the answer. A share only raises a level, so a caller that asks only whether a level exists (`existsOnly`) needs none for a person who already holds one, or whom the People list
+ * denies (a denial overrides every share). Every other caller, and a person with no level yet, reads them all.
+ */
+async function sharesToRead(deps: SessionAccessDependencies, session: AgentSessionRecord, options: SessionAccessOptions, level: "none" | SessionLevel, entry: ReturnType<typeof peopleEntryOf>): Promise<Awaited<ReturnType<typeof readSessionShares>>> {
+  const matter = options.existsOnly !== true || (level === "none" && entry !== "denied" && entry !== "unreadable");
+  return matter ? readSessionShares(deps.store, session.orgId, session.sessionId) : [];
+}
+
 async function compute(deps: SessionAccessDependencies, person: SessionPerson, companyRole: SessionCompanyRole, session: AgentSessionRecord, options: SessionAccessOptions): Promise<Computed> {
   const readOnly = options.readOnlyPath === true;
   const isAdmin = isAdminRole(companyRole);
@@ -311,7 +325,7 @@ async function compute(deps: SessionAccessDependencies, person: SessionPerson, c
     if (grantRole === "maintainer") level = best(level, "edit");
   }
 
-  for (const share of await readSessionShares(deps.store, session.orgId, session.sessionId)) {
+  for (const share of await sharesToRead(deps, session, options, level, entry)) {
     const principal = share.principal;
     const applies = principal.kind === "org"
       || (principal.kind === "member" && principal.developerId === person.developerId)

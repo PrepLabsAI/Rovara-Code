@@ -4,9 +4,12 @@
 // still exists and is a task, it still stands in the state the row was written for, and the person may still READ it (`access`, the session level read live). A person who lost access, a task that moved on, or a
 // session that went reads as nothing: no title, no count, no hint that a row exists. What is shown is what a message would hold: the task's title, its status sentence (fixed words) and its link. No task
 // content beyond that. The read marks only the caller's own rows (the key is built from the caller's company and person, never from the request).
-import { SessionIdSchema, agentXError, change, hideEmailAddresses, sessionTaskStatus, taskStatusText, when, type AgentSessionRecord, type DocumentStore, type StoredDocument } from "@agentx/contracts";
+import { SessionIdSchema, agentSessionKey, agentXError, change, hideEmailAddresses, sessionTaskStatus, taskStatusText, when, type AgentSessionRecord, type DocumentKey, type DocumentStore, type StoredDocument } from "@agentx/contracts";
 import { SessionStore } from "../sessions/store.js";
+import { peopleListKey } from "../task-flow/decision-index.js";
+import { taskKey } from "../task-flow/keys.js";
 import { isListReadBudget, readRowsInOrder } from "../ordered-reads.js";
+import { rememberUnlessFailed } from "../request-memo.js";
 import { attentionKindOf, oneLine } from "./attention.js";
 import { inboxIdOf, inboxKey, inboxPartition, isInboxKind, parseInboxId, type InboxKind } from "./inbox-rows.js";
 import { hiddenView, hideOptionsOf, holdingHides, readHides, type HideOptions, type InboxHide } from "./inbox-hide.js";
@@ -19,6 +22,10 @@ export const INBOX_READ_IDS_MAX = 50;
 export const INBOX_ROWS_MAX = 1000;
 /** The most rows checked against their sessions in one request. */
 export const INBOX_CHECK_MAX = 100;
+/** How many rows one request checks at the same time (the row reads of a request that primed nothing, and the first-page count): more than `ROW_READ_CONCURRENCY`, still capped. */
+export const INBOX_ROW_CONCURRENCY = 16;
+/** A later page primes the reads of its page and this many more rows (rows of a page that fail their checks are replaced from these); a row past them is still checked, with its own reads. */
+export const INBOX_PRIME_MARGIN = 25;
 const TITLE_MAX = 100;
 const ROWS_PAGE = 100;
 
@@ -56,6 +63,15 @@ export interface InboxDeps {
   /** The address of a session's page. */
   link: (sessionId: string) => string;
   now: () => number;
+  /**
+   * Reads the records the rows' checks will ask for (the sessions, their tasks and People lists) together, ahead of the checks (`core/request-reads.ts`). Best effort and never a check: a record that is not primed is read by
+   * the row's own check as before. `access` and `store` must read through the same request map for it to help.
+   */
+  prime?: ((keys: readonly DocumentKey[]) => Promise<void>) | undefined;
+  /** The calls made to the store so far in this request (for the timing line). */
+  calls?: (() => number) | undefined;
+  /** One structured line per listing (`inbox.list_timing`): counts and milliseconds only, never an id, a title or a name. */
+  log?: ((entry: Record<string, unknown>) => void) | undefined;
 }
 /** The caller: their company is the live membership's, their id the verified person's. */
 export interface InboxPerson { companyId: string; developerId: string }
@@ -105,12 +121,22 @@ async function rowsOf(deps: InboxDeps, who: InboxPerson): Promise<Row[]> {
 /** A read that fails reads as nothing (fail closed), except the read budget running out: that says nothing about the row, so it goes up and the page ends before the row (never a row quietly left out). */
 const asNothing = (error: unknown): undefined => { if (isListReadBudget(error)) throw error; return undefined; };
 
-/** The item for a row if it still holds against its session now; otherwise undefined (shown as nothing). */
-async function checked(deps: InboxDeps, sessions: SessionStore, who: InboxPerson, row: Row): Promise<InboxItem | undefined> {
-  const session = await sessions.get(who.companyId, row.sessionId).catch(asNothing);
+/** What one session proves for the person now: the session if it is a task of the caller's company and the person may read it, with their access. One per session in a listing (`proofsOf`). */
+type Proof = { session: AgentSessionRecord; access: { owner: boolean } } | undefined;
+type Proofs = Map<string, Promise<Proof>>;
+
+async function proveSession(deps: InboxDeps, sessions: SessionStore, who: InboxPerson, sessionId: string): Promise<Proof> {
+  const session = await sessions.get(who.companyId, sessionId).catch(asNothing);
   if (session === undefined || session.orgId !== who.companyId || session.subject.kind !== "task") return undefined;
   const access = await deps.access(session).catch(asNothing);
-  if (access === undefined) return undefined;
+  return access === undefined ? undefined : { session, access };
+}
+
+/** The item for a row if it still holds against its session now; otherwise undefined (shown as nothing). A listing passes its `proofs`, so a session several rows name (two kinds of one task) is read and proved once. */
+async function checked(deps: InboxDeps, sessions: SessionStore, who: InboxPerson, row: Row, proofs?: Proofs): Promise<InboxItem | undefined> {
+  const proof = await (proofs === undefined ? proveSession(deps, sessions, who, row.sessionId) : rememberUnlessFailed(proofs, row.sessionId, () => proveSession(deps, sessions, who, row.sessionId)));
+  if (proof === undefined) return undefined;
+  const { session, access } = proof;
   const kind = attentionKindOf(session.summary);
   if (kind !== row.kind || (session.endedAt !== undefined && kind !== "done" && kind !== "failed")) return undefined;
   return {
@@ -134,12 +160,41 @@ function rowsFor(all: readonly Row[], holding: ReadonlyMap<string, InboxHide>, v
 
 /**
  * How many of the person's SNOOZED rows are still unread and still hold against their session now. A snooze only hides the row for a while, it never reads it: the unread count keeps it (opening the item or
- * "mark all as read" are the only things that clear it). A dismiss is the person saying they are done with it, so it stays out of the count. At most `INBOX_CHECK_MAX` rows are checked, like the page itself.
+ * "mark all as read" are the only things that clear it). A dismiss is the person saying they are done with it, so it stays out of the count. At most `INBOX_CHECK_MAX` rows are checked, like the page itself, and a row is
+ * proved only against its own session and access like any other (a snoozed row the person can no longer read is not counted). The rows are not on the page (the page leaves out what was hidden), so none is proved twice.
  */
-async function snoozedUnreadCount(deps: InboxDeps, sessions: SessionStore, who: InboxPerson, rows: readonly Row[], holding: ReadonlyMap<string, InboxHide>): Promise<number> {
-  const snoozed = rows.filter((row) => !row.read && holding.get(`${row.sessionId}#${row.kind}`)?.mode === "snooze").slice(0, INBOX_CHECK_MAX);
-  const checkedRows = await Promise.all(snoozed.map((row) => checked(deps, sessions, who, row).catch(() => undefined)));
-  return checkedRows.filter((item) => item !== undefined).length;
+async function snoozedUnreadCount(deps: InboxDeps, sessions: SessionStore, who: InboxPerson, snoozed: readonly Row[], proofs: Proofs): Promise<number> {
+  let count = 0;
+  await readRowsInOrder(
+    snoozed,
+    { alone: () => false, room: () => Number.POSITIVE_INFINITY, most: INBOX_ROW_CONCURRENCY },
+    (row) => checked(deps, sessions, who, row, proofs).catch(() => undefined),
+    (_row, outcome) => { if (outcome.status === "fulfilled" && outcome.value !== undefined) count += 1; },
+  );
+  return count;
+}
+
+/** Waits for both (neither is left running); a failure of the page's own reads is the one that answers, and a failure of the count counts as none (each row's own failure already reads as nothing). */
+async function settledWith(page: Promise<void>, count: Promise<number>): Promise<number> {
+  const [pageDone, countDone] = await Promise.allSettled([page, count]);
+  if (pageDone.status === "rejected") throw pageDone.reason;
+  return countDone.status === "fulfilled" ? countDone.value : 0;
+}
+
+/** The unread snoozed rows to count (the first page of the inbox view only): the newest `INBOX_CHECK_MAX` of them. */
+const snoozedUnreadRows = (rows: readonly Row[], holding: ReadonlyMap<string, InboxHide>, wanted: boolean): Row[] => !wanted ? [] : rows.filter((row) => !row.read && holding.get(`${row.sessionId}#${row.kind}`)?.mode === "snooze").slice(0, INBOX_CHECK_MAX);
+
+/** The records the checks of these rows will read, asked together: each row's session, then each task session's task and People list (what the access check reads besides the shares). A record that is absent or unreadable here is simply read again by its row. */
+async function primeRows(deps: InboxDeps, sessions: SessionStore, who: InboxPerson, rows: readonly Row[]): Promise<void> {
+  if (deps.prime === undefined || rows.length === 0) return;
+  const ids = [...new Set(rows.map((row) => row.sessionId))];
+  await deps.prime(ids.map((sessionId) => agentSessionKey(who.companyId, sessionId, "META")));
+  const taskIds = new Set<string>();
+  for (const sessionId of ids) {
+    const session = await sessions.get(who.companyId, sessionId).catch(() => undefined);
+    if (session !== undefined && session.orgId === who.companyId && session.subject.kind === "task") taskIds.add(session.subject.taskId);
+  }
+  await deps.prime([...taskIds].flatMap((taskId) => [taskKey(taskId), peopleListKey(taskId)]));
 }
 
 /** The item with what the person hid told on it (the hidden list). */
@@ -167,13 +222,21 @@ export async function listInbox(deps: InboxDeps, who: InboxPerson, input: { limi
   let examined = 0;
   let last: Row | undefined;
   let cut: unknown;
+  const proofs: Proofs = new Map();
+  const started = performance.now();
   // The first page keeps checking up to the budget, so the unread count covers the newest rows; later pages stop as soon as one more than the page is found. Rows are checked a few at a time (the first one alone) and
   // applied in index order, so the page holds the same rows, in the same order, as when they were checked one after another; every row is still checked against its own session and access.
   const rest = all.slice(index, index + INBOX_CHECK_MAX);
-  await readRowsInOrder(
+  // The snoozed rows the count adds: not on the page, so checked once, beside the page's own rows.
+  const snoozed = snoozedUnreadRows(rows, holding, first && view === "inbox");
+  const toPrime = first ? [...rest, ...snoozed] : rest.slice(0, limit + INBOX_PRIME_MARGIN);
+  // The records the checks read (a session, its task, its People list) are asked for together first, not row by row: a page and its count of a hundred rows is a few calls, not a few hundred. The page's rows, and
+  // for a later page only its own page and a margin of rows (rows that fail their checks are replaced from the margin).
+  await primeRows(deps, sessions, who, toPrime);
+  const pageRows = readRowsInOrder(
     rest,
-    { alone: () => examined === 0, room: () => (first ? INBOX_CHECK_MAX : limit + 1 - found.length) },
-    (row) => checked(deps, sessions, who, row),
+    { alone: () => examined === 0, room: () => (first ? INBOX_CHECK_MAX : limit + 1 - found.length), most: INBOX_ROW_CONCURRENCY },
+    (row) => checked(deps, sessions, who, row, proofs),
     (row, outcome) => {
       if (outcome.status === "rejected") {
         // The read budget running out ends the page before this row, as long as the page has something to show (its cursor stays at the last row fully checked); a page with nothing yet, or any other failure, fails.
@@ -187,16 +250,23 @@ export async function listInbox(deps: InboxDeps, who: InboxPerson, input: { limi
       return !first && found.length > limit;
     },
   );
+  // The snoozed rows are counted beside the page, not after it. Both are settled before the answer (nothing keeps reading once it is given); a failure of the page's own reads is the one that answers.
+  const snoozedUnread = await settledWith(pageRows, snoozedUnreadCount(deps, sessions, who, snoozed, proofs));
   const page = found.slice(0, limit);
   const more = found.length > limit;
-  const snoozedUnread = first && view === "inbox" ? await snoozedUnreadCount(deps, sessions, who, rows, holding) : 0;
   // A page with nothing to show never carries a cursor, so a person who can read none of their rows (lost access) sees exactly what a person with no rows sees.
   const cursorRow = more ? page[page.length - 1]!.row : (index < all.length || cut !== undefined) && found.length > 0 ? last : undefined;
+  logTiming(deps, { rows_checked: examined + snoozed.length, proved: proofs.size, first, ms: performance.now() - started });
   return {
     items: page.map((entry) => entry.item),
     ...(cursorRow === undefined ? {} : { nextCursor: encodeCursor(cursorRow) }),
     ...(first && view === "inbox" ? { unread: found.filter((entry) => !entry.item.read).length + snoozedUnread } : {}),
   };
+}
+
+/** The one timing line of a listing: counts and milliseconds, no id, title or name. A fault of the log never reaches the answer. */
+function logTiming(deps: InboxDeps, entry: { rows_checked: number; proved: number; first: boolean; ms: number }): void {
+  try { deps.log?.({ event: "inbox.list_timing", ...entry, ms: Math.round(entry.ms), ...(deps.calls === undefined ? {} : { calls: deps.calls() }) }); } catch { /* the log never fails a read */ }
 }
 
 /**
