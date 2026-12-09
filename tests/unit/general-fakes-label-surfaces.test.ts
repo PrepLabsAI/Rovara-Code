@@ -47,7 +47,7 @@ describe("the label wherever a check is said to have passed", () => {
   it("the chat message does not say plain 'All checks passed' when a fake answered one", () => {
     expect(workflowMessage({ taskId: "t", workflow: made })!.text).toContain(GENERAL_FAKE_MADE_NOTE);
     expect(workflowMessage({ taskId: "t", workflow: plain })!.text).not.toContain("Made by Rovara");
-    expect(workflowMessage({ taskId: "t", workflow: plain })!.text).toBe("All 2 checks passed. Starting the code and security reviews.");
+    expect(workflowMessage({ taskId: "t", workflow: plain })!.text).toBe("All 2 checks passed. Code and security reviews are running on the checked code.");
   });
 
   it("the other chat lines that say the checks passed carry it too", () => {

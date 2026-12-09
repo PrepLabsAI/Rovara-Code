@@ -166,3 +166,80 @@ describe("task action buttons on a workflow notice (S1)", () => {
     expect(w.events).toHaveLength(1);
   });
 });
+
+// One post per step per task (DUPPOST-1209): the plan self-check's automatic revision and the review's start each move the workflow on by revisions that say the same words; the thread hears them once.
+describe("one post per step, however many revisions it took (DUPPOST-1209)", () => {
+  const texts = (events: ChannelEvent[]): string[] => events.map((event) => (event.type === "message" ? event.data.text : ""));
+  const setup = async () => {
+    const w = await world();
+    const sessionId = taskSessionId(w.workflow.taskId);
+    const putTask = async (workflow: WorkflowSnapshot, planSelfCheck?: Record<string, unknown>) => w.fake.store.put({ item: JSON.parse(JSON.stringify({ ...taskKey(workflow.taskId), entityType: "DEVELOPER_TASK", taskId: workflow.taskId, companyId: FAKE_COMPANY, orgId: FAKE_COMPANY, sessionId, workflow,
+      ...(planSelfCheck === undefined ? {} : { planSelfCheck }) })) as StoredDocument });
+    const at = (stage: string, state: string, revision: number) => ({ ...w.workflow, stage, state, revision }) as WorkflowSnapshot;
+    return { ...w, putTask, at };
+  };
+  const spent = (runRevision?: number) => ({ artifactType: "plan", version: 1, used: 1, ...(runRevision === undefined ? {} : { runRevision }) });
+
+  it("says 'working on the plan' once when the self-check sends the plan back and the planner starts again (the beta duplicate: revisions 4, 5 and 6)", async () => {
+    const w = await setup();
+    await w.putTask(w.at("PLAN", "RUNNING", 4)); await w.refresh();
+    expect(texts(w.events)).toHaveLength(1);
+    expect(texts(w.events)[0]).toContain("Working on the coding plan");
+    // The revision asked for (5) and its start (6): the same run.
+    await w.putTask(w.at("PLAN", "RUNNING", 5), spent(4)); await w.refresh();
+    await w.putTask(w.at("PLAN", "RUNNING", 6), spent(4)); await w.refresh();
+    expect(w.events).toHaveLength(1);
+  });
+  it("two senders racing on the same step produce one post", async () => {
+    const w = await setup();
+    await w.putTask(w.at("PLAN", "RUNNING", 4)); await w.refresh();
+    await w.putTask(w.at("PLAN", "RUNNING", 6), spent(4));
+    await Promise.allSettled([w.refresh(), w.refresh(), w.refresh()]);
+    await w.refresh();
+    expect(w.events).toHaveLength(1);
+    const racing = await setup();
+    await racing.putTask(racing.at("REVIEW", "RUNNING", 14));
+    await Promise.allSettled([racing.refresh(), racing.refresh()]);
+    await racing.refresh();
+    expect(racing.events).toHaveLength(1);
+  });
+  it("a later real step still posts, and a planning run of a new document version is not the earlier run", async () => {
+    const w = await setup();
+    await w.putTask(w.at("PLAN", "RUNNING", 4)); await w.refresh();
+    await w.putTask(w.at("PLAN", "RUNNING", 6), spent(4)); await w.refresh();
+    await w.putTask(w.at("IMPLEMENT", "RUNNING", 8), spent(4)); await w.refresh();
+    expect(w.events).toHaveLength(2);
+    expect(texts(w.events)[1]).not.toContain("Working on the coding plan");
+    // The owner asks for changes: the next version's planning run (one plan stored, budget of the first version) is said again.
+    const second = { ...w.at("PLAN", "RUNNING", 12), artifacts: [{ type: "plan", id: "a1", version: 1, createdAt: "2026-12-08T22:59:55.741Z", objectKey: "k", sha256: "a".repeat(64), format: "structured" }] } as unknown as WorkflowSnapshot;
+    await w.putTask(second, spent(4)); await w.refresh();
+    expect(w.events).toHaveLength(3);
+  });
+  it("a record from before the run's revision was kept still keys by the revisions spent", async () => {
+    const w = await setup();
+    await w.putTask(w.at("PLAN", "RUNNING", 4)); await w.refresh();
+    await w.putTask(w.at("PLAN", "RUNNING", 5), spent()); await w.refresh();
+    expect(w.events).toHaveLength(1);
+  });
+  it("a post that failed is tried again by the next sender, once", async () => {
+    const w = await setup();
+    await w.putTask(w.at("PLAN", "RUNNING", 4)); w.fails(true);
+    await expect(w.refresh()).rejects.toThrow("offline");
+    w.fails(false);
+    await w.putTask(w.at("PLAN", "RUNNING", 6), spent(4));
+    await w.refresh(); await w.refresh();
+    expect(w.events).toHaveLength(1);
+  });
+  it("says the checks passed and the reviews are running once, not twice two seconds apart (the beta duplicate: revisions 13 and 14)", async () => {
+    const w = await setup();
+    await w.putTask(w.at("REVIEW", "WAITING", 13)); await w.refresh();
+    await w.putTask(w.at("REVIEW", "RUNNING", 14)); await w.refresh();
+    expect(w.events).toHaveLength(1);
+    expect(texts(w.events)[0]).toContain("Code and security reviews are running on the checked code.");
+    expect(texts(w.events)[0]).not.toContain("Starting the code and security reviews");
+    // A review that stopped is a later step with its own post, and the owner's Retry running again is said.
+    await w.putTask({ ...w.at("REVIEW", "BLOCKED", 15), blockReason: "the reviews stopped" }); await w.refresh();
+    await w.putTask(w.at("REVIEW", "RUNNING", 16)); await w.refresh();
+    expect(w.events).toHaveLength(3);
+  });
+});
