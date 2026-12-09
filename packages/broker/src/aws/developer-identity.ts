@@ -272,10 +272,12 @@ export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, worksp
   const directoryForWorkspace = workspaces === undefined ? undefined : createWorkspaceSlackDirectory({ workspaces, fetch, now });
   return createDeveloperIdentityHandler({
     config,
+    // AUTH-SESSIONS: every session this role starts is also written in the person's session index, so the person can list and end their sessions.
     store: new DeveloperSignInStore({
       documentClient,
       tableName,
       now,
+      indexSessions: true,
     }),
     company, companyIssuer: companyIssuerProvider({ store: company, env: config.env, readSecret: readCompanySecret, fetch, jwksFor: companyJwksFor, now }),
       // The State table: the company sign-in audit write.

@@ -18,12 +18,15 @@ import {
   SignInClientIdSchema,
 } from "@agentx/contracts";
 import { pkceChallengeMatches, randomToken, sha256Hex } from "./tokens.js";
+import { personSecurityKey, sessionRefOf } from "./session-ref.js";
 
 /** `clientId` (spec 063): the registered sign-in client this request is for; absent, the AgentX CLI. */
 /** `scopes` (spec 065): what the client asked for at sign-in that its registration allows. */
 export interface AuthRequestRecord { id: string; clientRedirectUri: string; clientState: string; codeChallenge: string; nonce: string; method?: DeveloperSignInMethod; consumedAt?: string; expiresAt: number; browserReturnTo?: string; clientId?: string; scopes?: string[]; companyId?: string;
   /** DEC 254h: the SHA-256 of the invite link secret this sign-in carries (`invite=`, with `company=`). The secret itself is never stored. */
-  inviteHash?: string }
+  inviteHash?: string;
+  /** AUTH-SESSIONS: the coarse device name of the browser that completed this sign-in (device-hint.ts); never the raw user agent. */
+  device?: string }
 export interface DeveloperRecord { developerId: string; provider: DeveloperSignInMethod; issuer: string; subject: string; displayName: string;
   /** True once the person chose their own name (`PUT /v1/dev/me/name`); a sign-in then leaves `displayName` alone. Absent: the provider's name. */
   displayNameChosen?: boolean;
@@ -38,7 +41,9 @@ export interface DeveloperRecord { developerId: string; provider: DeveloperSignI
   firstSignInAt: string; lastSignInAt: string; revoked: boolean; sessionsEndedAt?: string }
 /** Spec 063: `clientId`, the registered client it belongs to (absent: the CLI or a review page); `administrator`, its
  * company sign-in carried the administrator claim (FR-005). */
-export interface SessionRecord { signedInId?: string; sessionId: string; developerId: string; amr: DeveloperSignInMethod; slackUserId?: string; startedAt: string; endsAt: number; reviewExpiresAt?: number; lastRefreshAt?: string; revokedAt?: string; revokedReason?: string; clientId?: string; administrator?: true; scopes?: string[]; companyId?: string; installMethod?: true; joinedByInvite?: true }
+export interface SessionRecord { signedInId?: string; sessionId: string; developerId: string; amr: DeveloperSignInMethod; slackUserId?: string; startedAt: string; endsAt: number; reviewExpiresAt?: number; lastRefreshAt?: string; revokedAt?: string; revokedReason?: string; clientId?: string; administrator?: true; scopes?: string[]; companyId?: string; installMethod?: true; joinedByInvite?: true;
+  /** AUTH-SESSIONS: the device name the sign-in carried (device-hint.ts). */ device?: string;
+  /** AUTH-SESSIONS: set by "sign out everywhere else" on the one session it keeps: the session survives an end of the person's sessions up to and including this time (see `sessionEndBasis`). */ keptAt?: string }
 
 /**
  * What a code carries into its session.
@@ -52,7 +57,7 @@ export interface SessionRecord { signedInId?: string; sessionId: string; develop
  * whole credential and it has no refresh token to give). Spec 063: and only by the client the session was issued to, not across a removal and re-registration.
  */
 export const refreshableBy = (session: SessionRecord, clientId: string | undefined): boolean => session.reviewExpiresAt === undefined && session.clientId === clientId;
-export interface CodeGrant { /** DEC 254w: the identity that signed in when it is not `developerId` (seated as its person); each redeem and refresh walks it again. */ signedInId?: string; developerId: string; amr: DeveloperSignInMethod; slackUserId?: string; clientId?: string; administrator?: true; scopes?: string[]; companyId?: string; installMethod?: true; joinedByInvite?: true }
+export interface CodeGrant { /** DEC 254w: the identity that signed in when it is not `developerId` (seated as its person); each redeem and refresh walks it again. */ signedInId?: string; developerId: string; amr: DeveloperSignInMethod; slackUserId?: string; clientId?: string; administrator?: true; scopes?: string[]; companyId?: string; installMethod?: true; joinedByInvite?: true; device?: string }
 
 
 /** A method's enabled-since cutoff from its environment variable, epoch seconds; "0", empty or unreadable means none. */
@@ -69,6 +74,11 @@ export function startedBeforeMethodOn(startedAt: string, since: number | undefin
   return !Number.isFinite(started) || started < since * 1000;
 }
 /** E9: whether an admin ended this session: it started before the developer's `sessionsEndedAt`. Fails closed on an unreadable time. */
+/**
+ * AUTH-SESSIONS: the time a session counts as started for `endedByAdmin`. Normally its start; the one session "sign out everywhere else" keeps carries `keptAt` (the time of that end), so it
+ * outlives that end and no earlier one, and ends at any later one. Every check of `sessionsEndedAt` passes this, never `startedAt` alone.
+ */
+export const sessionEndBasis = (session: Pick<SessionRecord, "startedAt" | "keptAt">): string => session.keptAt ?? session.startedAt;
 export function endedByAdmin(startedAt: string, sessionsEndedAt: string | undefined): boolean {
   if (sessionsEndedAt === undefined) return false;
   const started = Date.parse(startedAt);
@@ -135,11 +145,21 @@ function grantOfCode(record: CodeRecord): CodeGrant {
     ...(record.companyId === undefined ? {} : { companyId: record.companyId }),
     ...(record.installMethod === true ? { installMethod: true as const } : {}),
     ...(record.joinedByInvite === true ? { joinedByInvite: true as const } : {}),
+    ...(typeof record.device === "string" ? { device: record.device } : {}),
   };
 }
 
 export class DeveloperSignInStore {
-  constructor(private readonly input: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string; now: () => number }) {}
+  /**
+   * `indexSessions` (AUTH-SESSIONS): every session this store starts also writes its row in the person's session index (`PERSON_SECURITY#<person>`), in the same transaction, so the person can list and end
+   * their sessions. Set only by the sign-in Lambda; the canary session's own role has no write on that family, so its store leaves it off (its sessions end with "sign out everywhere", never from a list).
+   */
+  constructor(private readonly input: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string; now: () => number; indexSessions?: true }) {}
+
+  /** The index row of a session: the handle (never the id) is its sort key; the id is the row's value, readable only by the sign-in server. */
+  private sessionIndexPut(session: SessionRecord) {
+    return { Put: { TableName: this.input.tableName, Item: { pk: personSecurityKey(session.developerId), sk: `SESSION#${sessionRefOf(session.sessionId)}`, entityType: "PERSON_SESSION", sessionId: session.sessionId, startedAt: session.startedAt, expiresAt: session.endsAt + 86_400 }, ConditionExpression: "attribute_not_exists(pk)" } };
+  }
 
   private seconds(): number { return Math.floor(this.input.now() / 1000); }
   private iso(): string { return new Date(this.input.now()).toISOString(); } /** DEC 254w: the table and client, for the sign-in link transactions (sign-in-links.ts). */ table(): { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string } { return { documentClient: this.input.documentClient, tableName: this.input.tableName }; }
@@ -459,6 +479,7 @@ export class DeveloperSignInStore {
       TransactItems: [
         { Put: { TableName: this.input.tableName, Item: { pk: `SESSION#${session.sessionId}`, sk: META, entityType: "SESSION", ...session, expiresAt: session.endsAt + 86_400 }, ConditionExpression: "attribute_not_exists(pk)" } },
         { Put: { TableName: this.input.tableName, Item: { pk: `REFRESH#${sha256Hex(refreshToken)}`, sk: META, entityType: "REFRESH_TOKEN", sessionId: session.sessionId, expiresAt: session.endsAt }, ConditionExpression: "attribute_not_exists(pk)" } },
+        ...(this.input.indexSessions === true ? [this.sessionIndexPut(session)] : []),
       ],
     }));
     return { session, refreshToken };
@@ -470,7 +491,9 @@ export class DeveloperSignInStore {
    */
   async createBrowserSession(input: CodeGrant & { reviewExpiresAt: number; endsAt: number }): Promise<{ session: SessionRecord }> {
     const session: SessionRecord = { ...input, sessionId: randomUUID(), startedAt: this.iso() };
-    await this.input.documentClient.send(new PutCommand({ TableName: this.input.tableName, Item: { pk: `SESSION#${session.sessionId}`, sk: META, entityType: "SESSION", ...session, expiresAt: session.endsAt + 86_400 }, ConditionExpression: "attribute_not_exists(pk)" }));
+    const put = { Put: { TableName: this.input.tableName, Item: { pk: `SESSION#${session.sessionId}`, sk: META, entityType: "SESSION", ...session, expiresAt: session.endsAt + 86_400 }, ConditionExpression: "attribute_not_exists(pk)" } };
+    if (this.input.indexSessions === true) await this.input.documentClient.send(new TransactWriteCommand({ TransactItems: [put, this.sessionIndexPut(session)] }));
+    else await this.input.documentClient.send(new PutCommand({ ...put.Put }));
     return { session };
   }
 

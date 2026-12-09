@@ -109,7 +109,7 @@ describe("(b) no passkeys (DEC 254zzz73)", () => {
       [["dynamodb:Query"], { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#SLACK_WORKSPACES"] },
         "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "entityType", "teamId", "companyId", "boundAt", "boundBy"] },
         StringEqualsIfExists: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" }, Null: { "dynamodb:LeadingKeys": "false", "dynamodb:Attributes": "false" } }],
-      [["dynamodb:Query"], { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#MEMBERS", "ORG#org_????????????????????#PREAPPROVAL", "COMPANY_INVITE_CODES", "SIGNIN_LINKS#*"] }, Null: { "dynamodb:LeadingKeys": "false" } }],
+      [["dynamodb:Query"], { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#MEMBERS", "ORG#org_????????????????????#PREAPPROVAL", "COMPANY_INVITE_CODES", "SIGNIN_LINKS#*", "PERSON_SECURITY#*"] }, Null: { "dynamodb:LeadingKeys": "false" } }],
       [["dynamodb:DeleteItem"], { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["SIGNIN_LINKS#*"] }, Null: { "dynamodb:LeadingKeys": "false" } }],
       [["dynamodb:DeleteItem"], { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#COMPANY", "ORG#org_????????????????????#MEMBERS", "COMPANY_MEMBER#*"] }, Null: { "dynamodb:LeadingKeys": "false" } }],
     ]);

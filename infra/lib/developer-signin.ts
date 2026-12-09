@@ -364,10 +364,10 @@ export class DeveloperSignIn extends Construct {
           actions: ["dynamodb:ConditionCheckItem"], resources: [table.tableArn],
           conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["COMPANY_MEMBER#*", "COMPANY_SELF_SERVE", "DEVELOPER#*", "SESSION#*", "INSTALL_COMPANY"] }, Null: { "dynamodb:LeadingKeys": "false" } },
         }),
-        // (2) Lists: a company's members (and the last-owner check), its pending pre-approvals, the invite codes, and a person's connected sign-ins.
+        // (2) Lists: a company's members (and the last-owner check), its pending pre-approvals, the invite codes, a person's connected sign-ins, and (AUTH-SESSIONS) a person's own session index and sign-in alerts.
         new iam.PolicyStatement({
           actions: ["dynamodb:Query"], resources: [table.tableArn],
-          conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#MEMBERS", "ORG#org_????????????????????#PREAPPROVAL", "COMPANY_INVITE_CODES", "SIGNIN_LINKS#*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
+          conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#MEMBERS", "ORG#org_????????????????????#PREAPPROVAL", "COMPANY_INVITE_CODES", "SIGNIN_LINKS#*", "PERSON_SECURITY#*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
         }),
         // (4) Unlinking a connected sign-in deletes its link row only (sign-in-links.ts); the linked identity's DEVELOPER# record is kept, never deleted.
         new iam.PolicyStatement({

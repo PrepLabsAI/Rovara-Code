@@ -45,9 +45,10 @@ describe("the one route table", () => {
     // IDENTITY-LINKING (design 1207, C2): two app rows for the company's "Recognise people by their work email" switch, GET and PUT /v1/app/org/identity-linking, after the agent-guardrails rows (111 became 113). Only their scope: no schema, no version bump.
     // DECISIONS-INDEX: one app row for one decision card, GET /v1/app/decisions/{kind}/{subject} (the page's read before a press), after the decisions list row (113 became 114). Only its scope: no schema, no version bump.
     // JOIN-REQUESTS (Code API 1.41, auth redesign 1209 item 23): eight developer rows, web app only: the person's found, ask, own requests and cancel, and the company's join policy, policy save, approve and decline (216 became 224).
-    // IDENTITY-LINK (AUTH-IDENTITY #21): four more developer rows, GET /v1/dev/me/identity-link and POST .../start, .../finish and .../decline, full access only (224 became 228). No schema, no version bump.
-      expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([228, 114]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("c3c74db79892b102f7cb36383e2331601922936b872848e9d953bdc5cd4ea00d");
+    // AUTH-SESSIONS: seven developer rows, the person's own sessions and sign-in alerts (web app only in practice, full access in the table), after the members sign-ins rows (224 became 231). Only their scope: no schema, no version bump.
+    // IDENTITY-LINK (AUTH-IDENTITY #21): four more developer rows, GET /v1/dev/me/identity-link and POST .../start, .../finish and .../decline, full access only (231 became 235). No schema, no version bump.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([235, 114]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("54bf4ad99c572eb89ade36b0ed9a0daed74f104d28d1284aa2afe900f61e6a14");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("6fc5cee6960d2387cbce91f508fe693a1553aa8bce52c797e90ceaa161d54f3a");
   });
 

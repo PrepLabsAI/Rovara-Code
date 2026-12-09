@@ -606,6 +606,9 @@ describe("what did not change", () => {
     // AUTH-IDENTITY #21 (rule D): four rows for the identity link offer, full access only, additive; removing exactly them gives back the pins below.
     const identityLinkRows = ["GET /v1/dev/me/identity-link full", "POST /v1/dev/me/identity-link/start full", "POST /v1/dev/me/identity-link/finish full", "POST /v1/dev/me/identity-link/decline full"];
     expect(rows.filter((row) => identityLinkRows.includes(row))).toEqual(identityLinkRows);
+    // AUTH-SESSIONS (rule D): the seven session and sign-in alert rows (a person's own sessions, and the alerts that a sign-in method was added or removed) are additive, full access only; removing exactly them gives back the pins below.
+    const personSecurityRows = ["GET /v1/dev/me/sessions full", "DELETE /v1/dev/me/sessions/{ref} full", "POST /v1/dev/me/sessions/revoke-others full", "POST /v1/dev/me/sessions/revoke-all full", "GET /v1/dev/me/sign-in-alerts full", "POST /v1/dev/me/sign-in-alerts/{id}/not-me full", "POST /v1/dev/me/sign-in-alerts/{id}/dismiss full"];
+    expect(rows.filter((row) => personSecurityRows.includes(row))).toEqual(personSecurityRows);
     // Model system slice 3 (rule D): the company record's read, Preview and Save rows (core host's, forwarded) are additive, full access only; removing exactly those rows gives back the pins below.
     const modelPolicyRows = ["GET /v1/dev/company/model-policy full", "GET /v1/dev/company/model-policy/preview full", "PUT /v1/dev/company/model-policy full"];
     expect(rows.filter((row) => modelPolicyRows.includes(row))).toEqual(modelPolicyRows);
@@ -618,9 +621,9 @@ describe("what did not change", () => {
     const joinRows = ["GET /v1/dev/join/found full", "GET /v1/dev/join/requests full", "POST /v1/dev/join full", "DELETE /v1/dev/join/requests/{companyId} full", "GET /v1/dev/company/join full", "PUT /v1/dev/company/join/policy full", "POST /v1/dev/company/join/requests/{personId}/approve full", "POST /v1/dev/company/join/requests/{personId}/decline full"];
     expect(rows.filter((row) => joinRows.includes(row))).toEqual(joinRows);
     expect(rows.filter((row) => row === testModelRow)).toEqual([testModelRow]);
-    const withPreview = rows.filter((row) => row !== testModelRow && row !== modelChangeRow && !modelPolicyRows.includes(row) && !slackLinkRows.includes(row) && !joinRows.includes(row) && !identityLinkRows.includes(row) && !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && !environmentRows.includes(row) && !secretsRows.includes(row) && !addressRows.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
+    const withPreview = rows.filter((row) => row !== testModelRow && row !== modelChangeRow && !modelPolicyRows.includes(row) && !slackLinkRows.includes(row) && !personSecurityRows.includes(row) && !identityLinkRows.includes(row) && !joinRows.includes(row) && !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && !environmentRows.includes(row) && !secretsRows.includes(row) && !addressRows.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
     const existing = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(existing).toHaveLength(DEV_ROUTES.length - 68);
+    expect(existing).toHaveLength(DEV_ROUTES.length - 75);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(rows.filter((row) => movedIntake.includes(row))).toEqual([]);

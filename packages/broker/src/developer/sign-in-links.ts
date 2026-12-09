@@ -25,17 +25,18 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import { IMPLICIT_COMPANY_ID, OrgIdSchema, SIGN_IN_LINK_SECONDS, SIGN_IN_LINK_TEXT, isLoopbackRedirectUri, SignInLinkFinishRequestSchema, SignInLinkStartRequestSchema, SignInLinksListRequestSchema, SignInUnlinkRequestSchema, type ConnectedSignIn, type DeveloperSignInMethod, type LinkableSignInMethod, type SignInClientRecord, type SignInLinkFinishResponse, type SignInLinkRefusal, type SignInLinkStartResponse, type SignInLinksListResponse, type SignInUnlinkResponse } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, OrgIdSchema, SIGN_IN_LINK_SECONDS, SIGN_IN_LINK_TEXT, isLoopbackRedirectUri, SignInLinkFinishRequestSchema, SignInLinkStartRequestSchema, SignInLinksListRequestSchema, SignInUnlinkRequestSchema, type ConnectedSignIn, type DeveloperSignInMethod, type LinkableSignInMethod, type SignInClientRecord, type SignInAlertRef, type SignInLinkFinishResponse, type SignInLinkRefusal, type SignInLinkStartResponse, type SignInLinksListResponse, type SignInUnlinkResponse } from "@agentx/contracts";
 import { membershipKey } from "../aws/company-check.js";
 import { change } from "../events/company-events.js";
 import { ownerKeyForSubject } from "../aws/lambda.js";
 import { isUnreadableMembershipRow, type CompanySignInStore } from "./company-membership.js";
 import type { SignInProvider } from "./providers.js";
 import { SESSION_BINDING_PATTERN, sameSessionBinding, sessionBindingOf } from "./session-binding.js";
-import { endedByAdmin, type DeveloperRecord, type DeveloperSignInStore, type SessionRecord } from "./store.js";
+import { endedByAdmin, sessionEndBasis, type DeveloperRecord, type DeveloperSignInStore, type SessionRecord } from "./store.js";
 import { pkceChallengeMatches, sha256Hex } from "./tokens.js";
 import { readingMembership, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { roleMay } from "./role-may.js";
+import { signInAlertStep } from "./person-security.js";
 
 type Write = NonNullable<TransactWriteCommandInput["TransactItems"]>[number];
 interface HttpResult { statusCode: number; headers: Record<string, string>; body: string }
@@ -113,6 +114,13 @@ function relinkWrite(tableName: string, linkedId: string, personId: string, comp
       kept.unlinkedCompany === undefined ? "attribute_not_exists(unlinkedCompany)" : "unlinkedCompany = :company"}`,
     ExpressionAttributeValues: { ":person": personId, ":at": at, ":false": false, ":true": true, ":method": identity.method, ":unlinkedAt": kept.unlinkedAt, ":from": kept.unlinkedFrom,
       ...(kept.unlinkedCompany === undefined ? {} : { ":company": companyId }), ...(slackUserId === undefined ? {} : { ":su": slackUserId }), ...(identity.slackTeamId === undefined ? {} : { ":team": identity.slackTeamId }) } } };
+}
+
+/** AUTH-SESSIONS: the alert a removal writes (its transaction item, and what the answer carries); none for a removal that resolves an alert itself (`quiet`). */
+function removalAlert(quiet: boolean, input: Parameters<typeof signInAlertStep>[0]): { steps: Write[]; reply: { alert?: SignInAlertRef } } {
+  if (quiet) return { steps: [], reply: {} };
+  const { step, alert } = signInAlertStep(input);
+  return { steps: [step], reply: { alert } };
 }
 
 /** The sign-in table's row reader the adopt check uses (`read` in createSignInLinks): a consistent GetItem by key. */
@@ -231,7 +239,7 @@ export function createSignInLinks(options: SignInLinkOptions) {
     const session = await store.getSession(sessionId);
     if (session === undefined || session.developerId !== developerId || session.revokedAt !== undefined || !(session.endsAt > seconds())) return signedOut;
     const developer = await store.getDeveloper(developerId);
-    if (developer === undefined || developer.revoked !== false || endedByAdmin(session.startedAt, developer.sessionsEndedAt) || !options.methodLive(session)) return signedOut;
+    if (developer === undefined || developer.revoked !== false || endedByAdmin(sessionEndBasis(session), developer.sessionsEndedAt) || !options.methodLive(session)) return signedOut;
     return { session, developer };
   }
   /** The person's live membership, or undefined when there is none, it was revoked, or it does not read. */
@@ -375,7 +383,10 @@ export function createSignInLinks(options: SignInLinkOptions) {
         return refuse("signin.link_refused", developerId, "other_slack");
       }
       const at = iso();
+      // AUTH-SESSIONS: the alert that a method was added, in this same transaction (person-security.ts).
+      const alerted = signInAlertStep({ tableName, personId: developerId, kind: "added", method: link.method, by: "self", at, nowSeconds: seconds() });
       const writes: Write[] = [
+        alerted.step,
         { Update: { TableName: tableName, Key: { pk: `SIGNIN_LINK#${linkId}`, sk: "META" }, UpdateExpression: "SET finishedAt = :at",
           ConditionExpression: "attribute_not_exists(finishedAt) AND attemptAt = :attempt", ExpressionAttributeValues: { ":at": at, ":attempt": attemptAt } } },
         identityWrite(tableName, claim, linkedId, developerId, member.companyId, identity, at),
@@ -402,7 +413,7 @@ export function createSignInLinks(options: SignInLinkOptions) {
         throw error;
       }
       options.log({ event: "signin.linked", developerId, method: link.method, ...(claim.kind === "relink" ? { relink: true } : {}), ...(claim.kind === "adopt" ? { adopted: true } : {}) });
-      return { ok: true, method: link.method, ...slackAccountOf(identity) };
+      return { ok: true, method: link.method, ...slackAccountOf(identity), alert: alerted.alert };
     },
 
     async list(event: unknown): Promise<SignInLinksListResponse> {
@@ -421,7 +432,8 @@ export function createSignInLinks(options: SignInLinkOptions) {
       return { ok: true, signIns };
     },
 
-    async unlink(event: unknown): Promise<SignInUnlinkResponse> {
+    /** `quiet`: no alert (the alert's own "this wasn't me" removes the method and resolves that alert itself, person-security.ts). */
+    async unlink(event: unknown, mode: { quiet?: true } = {}): Promise<SignInUnlinkResponse> {
       const parsed = SignInUnlinkRequestSchema.safeParse(event);
       if (!parsed.success) return refusal("invalid_request", SIGN_IN_LINK_TEXT.invalid);
       const company = options.company();
@@ -445,9 +457,12 @@ export function createSignInLinks(options: SignInLinkOptions) {
       try { membership = await readingMembership(() => company.membership(personDeveloperId).catch((error: unknown) => { if (isUnreadableMembershipRow(error)) return undefined; throw error; })); } catch (error) { rethrowMembershipReadFailure(error); membership = undefined; }
       if (membership === undefined) return refusal("unavailable", SIGN_IN_LINK_TEXT.unavailable);
       const at = iso();
-      const slack = method === "slack" && person.linkedSlackUserId !== undefined ? person.linkedSlackUserId : undefined;
+      const slack = method === "slack" ? person.linkedSlackUserId : undefined;
+      // AUTH-SESSIONS: the alert that a method was removed, in this same transaction (person-security.ts). It names the person whose method went, never the admin who removed it.
+      const alerted = removalAlert(mode.quiet === true, { tableName, personId: personDeveloperId, kind: "removed", method, by: self ? "self" : "admin", at, nowSeconds: seconds() });
       const clearsSlack = slack !== undefined && person.slackUserId === slack;
       const writes: Write[] = [
+        ...alerted.steps,
         { Delete: { TableName: tableName, Key: { pk: `SIGNIN_LINKS#${personDeveloperId}`, sk: `METHOD#${method}` }, ConditionExpression: "linkedId = :linked", ExpressionAttributeValues: { ":linked": linkedId } } },
         // DEC 254zzz33 (4): the linked identity's record is kept, never deleted (the sign-in role deletes no DEVELOPER# row): it no longer points at the person, and records when and
         // from whom it was unlinked. One an admin turned off stays turned off. Any other signs in again as nobody's person, as a deleted record did: `companyless` (DEC 253z) so the
@@ -474,7 +489,7 @@ export function createSignInLinks(options: SignInLinkOptions) {
         throw error;
       }
       options.log({ event: "signin.unlinked", developerId, personDeveloperId, method, by: self ? "self" : "admin" });
-      return { ok: true };
+      return { ok: true, ...alerted.reply };
     },
   };
 
@@ -549,6 +564,6 @@ export function createSignInLinks(options: SignInLinkOptions) {
     start: (event: unknown) => guarded("start", () => operations.start(event)),
     finish: (event: unknown) => guarded("finish", () => operations.finish(event)),
     list: (event: unknown) => guarded("list", () => operations.list(event)),
-    unlink: (event: unknown) => guarded("unlink", () => operations.unlink(event)),
+    unlink: (event: unknown, quiet?: { quiet: true }) => guarded("unlink", () => operations.unlink(event, quiet)),
   };
 }
