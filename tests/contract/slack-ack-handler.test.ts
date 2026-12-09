@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LAMBDA_BUNDLE_OPTIONS } from "../../scripts/lambda-load-check.js";
 import { CONTROL_PLANE_LAMBDAS } from "../../scripts/test-deploy.js";
 import { createSlackAckHandler, isHandedOffSlackEvent, SLACK_EVENTS_PATH, type HandedOffSlackEvent } from "../../packages/broker/src/aws/slack-ack-handler.js";
+import type { HandedOffSlackPress } from "../../packages/broker/src/aws/slack-ack-presses.js";
 import { createSlackIngressHandler, parseSlackSecrets, validSignature } from "../../packages/broker/src/aws/slack-ingress.js";
 import * as signing from "../../packages/broker/src/aws/slack-signing.js";
 import { signedSlackRequest, slackEventEnvelope, slackMentionEvent } from "../support/slack-deliveries.js";
@@ -37,8 +38,8 @@ describe("the Slack Lambda's entry module graph", () => {
     expect(staticFiles.filter((file) => /^packages\/(contracts|code-api|verifier|aws-adapters)\//.test(file))).toEqual([]);
     expect(staticFiles.filter((file) => file.includes("node_modules/zod") || file.includes("node_modules/yaml"))).toEqual([]);
     expect(staticFiles).not.toContain(INGRESS);
-    // The repo's own files the entry evaluates at init: the entry and the signing module, nothing else.
-    expect(staticFiles.filter((file) => !file.startsWith("node_modules/") && !file.startsWith("node:"))).toEqual([ENTRY, "packages/broker/src/aws/slack-signing.ts"]);
+    // The repo's own files the entry evaluates at init: the entry, the signing module and the list of buttons it may acknowledge, nothing else.
+    expect(staticFiles.filter((file) => !file.startsWith("node_modules/") && !file.startsWith("node:")).sort()).toEqual([ENTRY, "packages/broker/src/aws/slack-ack-presses.ts", "packages/broker/src/aws/slack-signing.ts"]);
     // The whole bundle is about 3000 modules; the ones evaluated at init are the AWS clients and these two files.
     expect(staticFiles.length).toBeLessThan(total / 3);
   });
@@ -81,7 +82,7 @@ function signedRequest(payload: unknown, overrides: { path?: string; secret?: st
 }
 
 function ack(full: (event: never) => Promise<{ statusCode: number; body?: string }> = async () => ({ statusCode: 200, body: "{}" })) {
-  const handOff = vi.fn<(event: HandedOffSlackEvent) => Promise<void>>(async () => undefined);
+  const handOff = vi.fn<(event: HandedOffSlackEvent | HandedOffSlackPress) => Promise<void>>(async () => undefined);
   const loadFull = vi.fn(async () => full);
   const log = vi.fn();
   const handler = createSlackAckHandler({ secrets: async () => ({ signingSecret }), handOff, loadFull, now, log });
@@ -193,6 +194,9 @@ describe("the Slack Lambda's entry taking a handed-off event", () => {
     expect(isHandedOffSlackEvent({ source: "agentx.slack-adapter", kind: "event", event: {} })).toBe(false);
     expect(isHandedOffSlackEvent(null)).toBe(false);
     expect(isHandedOffSlackEvent(signedRequest(mention))).toBe(false);
+    // never an API Gateway request, which always carries a requestContext, whatever other fields it has
+    expect(isHandedOffSlackEvent({ ...handedOff({}), requestContext: {} })).toBe(false);
+    expect(isHandedOffSlackEvent({ ...signedRequest(mention), requestContext: { http: { method: "POST" } }, source: "agentx.slack-ack", kind: "event", event: signedRequest(mention) })).toBe(false);
   });
 
   it("runs the carried request through the whole ingress, which checks its signature again", async () => {

@@ -31,6 +31,7 @@ import {
   SLACK_CHANNEL_COMMANDS_PATH, SLACK_CHANNEL_EVENTS_PATH, createAwsSlackChannelCommandsHandler, createAwsSlackChannelEventsHandler, rovaraThreads, slackChannelForwarderFromEnvironment,
 } from "./slack-adapter.js";
 import { createAwsSlackInteractivityHandler } from "./slack-interactivity.js";
+import { isHandedOffSlackPress, type HandedOffSlackPress } from "./slack-ack-presses.js";
 import { isHandedOffTaskAction, type HandedOffTaskAction } from "./slack-task-actions.js";
 import { chatPostEphemeral, chatPostMessage, chatUpdate, slackWebFetch } from "./slack-web.js";
 import { chatGptCommandReply, chatGptSlackCommand, isHandedOffChatGptFinish, readBrokerAnswer, type BrokerAnswer, type ChatGptSlackCommand, type HandedOffChatGptFinish } from "./slack-chatgpt.js";
@@ -1824,6 +1825,8 @@ function awsBotToken(): () => Promise<string> {
  * The Events API and, since spec 014, Slack's interactivity request URL share this Lambda. Task 19: so does the
  * asynchronous start of a Quick or Full choice, which the interactivity handler hands to this same Lambda.
  */
+const isHandedOffPress = (event: unknown): event is HandedOffTaskAction | HandedOffSlackPress => isHandedOffTaskAction(event) || isHandedOffSlackPress(event);
+
 export function createAwsSlackHandler(company: SlackCompanyDependencies = {}) {
 let awsHandler: ReturnType<typeof createSlackIngressHandler> | undefined;
 let awsInteractivityHandler: ReturnType<typeof createAwsSlackInteractivityHandler> | undefined;
@@ -1834,9 +1837,17 @@ let awsAdapterFront: ReturnType<typeof createSlackAdapterFront> | undefined;
 let awsForward: ((message: InboundMessage | ChannelAction) => Promise<string | undefined>) | undefined;
 let awsRovara: ((handOff: RovaraHandOff) => Promise<void>) | undefined;
 
-return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptFinish | HandedOffSlackMessage | RovaraHandOff | HandedOffTaskAction): Promise<HttpResponse> => {
-  // A task action press handed on after Slack had its answer: the interactivity half takes it with the longer wait.
-  if (isHandedOffTaskAction(event)) { awsInteractivityHandler ??= createAwsSlackInteractivityHandler(company); await awsInteractivityHandler.takeTaskAction(event.press); return respond(200, { ok: true }); }
+async function takeHandedOffPress(event: HandedOffTaskAction | HandedOffSlackPress): Promise<HttpResponse> {
+  awsInteractivityHandler ??= createAwsSlackInteractivityHandler(company);
+  if (isHandedOffSlackPress(event)) return awsInteractivityHandler.takeAckedPress(event.event, { ackedAt: event.ackedAt, takenAt: event.takenAt ?? Date.now() });
+  await awsInteractivityHandler.takeTaskAction(event.press);
+  return respond(200, { ok: true });
+}
+
+return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptFinish | HandedOffSlackMessage | RovaraHandOff | HandedOffTaskAction | HandedOffSlackPress): Promise<HttpResponse> => {
+  // A task action press handed on after Slack had its answer: the interactivity half takes it with the longer wait. Or a task button press the Slack Lambda's entry acknowledged (slack-ack-presses.ts): checked again against the ack time, then run
+  // as an early-handed press is; the entry answers 5xx and 401 by throwing, so Lambda runs it again, then the failure queue.
+  if (isHandedOffPress(event)) return takeHandedOffPress(event);
   // Guided onboarding PR 5: a verified `/rovara` command or press the interactivity front handed on; the broker answers, then the person is answered privately.
   if (isRovaraHandOff(event)) {
     awsRovara ??= awsRovaraHandOffRunner();

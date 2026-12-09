@@ -128,16 +128,28 @@ const SELF_RUNNING_PATTERNS: readonly RegExp[] = [
 ];
 export const isHookPath = (path: string): boolean => SELF_RUNNING_PATTERNS.some((pattern) => pattern.test(normalizedTierPath(path)));
 
+/**
+ * The folders that hold what an AI agent is told, in ONE place: `INSTRUCTION_PATTERNS` below is built from these lists and so is the folder list that the head read opens (`INSTRUCTION_FOLDER_PATHS`), so a folder that
+ * makes a path an instruction cannot be left out of the folders that are read. A folder added here is both. Matched at any depth by the patterns; the head read opens them at the repository root.
+ */
+const INSTRUCTION_DOT_FOLDERS: readonly string[] = [
+  ".cursor", ".claude", ".codex", ".agent", ".agents", ".windsurf", ".continue", ".gemini", ".amazonq", ".kiro", ".roo", ".cline", ".clinerules", ".aider", ".trae", ".junie", ".opencode", ".qwen", ".goose", ".augment", ".zed",
+  ".copilot", ".openhands", ".kilocode", ".warp", ".cody", ".tabnine", ".codeium", ".sourcegraph", ".replit", ".bolt", ".lovable", ".v0", ".rovara",
+];
+const INSTRUCTION_GITHUB_FOLDERS: readonly string[] = [".github/instructions", ".github/prompts", ".github/chatmodes", ".github/agents"];
+/** Skill folders and agent steering: they tell an agent what to do. (Product prompt files are NOT here: they are judged by behaviour, see `isPromptHintPath`.) */
+const INSTRUCTION_PLAIN_FOLDERS: readonly string[] = ["skills", "skill", "steering", "chatmodes", "chatmode"];
+/** Every folder whose files are instructions, as a path from the repository root. */
+export const INSTRUCTION_FOLDER_PATHS: readonly string[] = [...INSTRUCTION_DOT_FOLDERS, ...INSTRUCTION_GITHUB_FOLDERS, ...INSTRUCTION_PLAIN_FOLDERS];
+const folderPattern = (folders: readonly string[]): RegExp => new RegExp(`(^|\\/)(${folders.map((folder) => folder.replaceAll(".", "\\.").replaceAll("/", "\\/")).join("|")})\\/`, "u");
+
 /** Files that tell an AI agent what to do, and the folders that hold prompts, skills and templates: a change to one changes what every later task is told. Any path depth. */
 const INSTRUCTION_PATTERNS: readonly RegExp[] = [
   /(^|\/)(agents?|claude|gemini|warp|skill|copilot-instructions|cursorrules|windsurfrules|clinerules|codex|conventions|llms(-full)?)\.(md|mdx|txt|ya?ml|json)$/u,
   /(^|\/)\.(cursorrules|cursorignore|windsurfrules|clinerules|aiderignore|aider\.conf\.ya?ml|aider\.[\w.-]+|geminiignore|claudeignore|codeiumignore)$/u,
   /(^|\/)\.?(mcp|mcp\.[\w-]+)\.json$/u,
-  /(^|\/)\.(cursor|claude|codex|agents?|windsurf|continue|gemini|amazonq|kiro|roo|cline|clinerules|aider|trae|junie|opencode|qwen|goose|augment|zed|copilot|openhands|kilocode|warp|cody|tabnine|codeium|sourcegraph|replit|bolt|lovable|v0)\//u,
-  /(^|\/)\.github\/(copilot-instructions\.md|instructions\/|prompts\/|chatmodes\/|agents\/)/u,
-  /(^|\/)\.rovara\//u,
-  // Skill folders and agent steering: they tell an agent what to do. (Product prompt files are NOT here: they are judged by behaviour, see `isPromptHintPath`.)
-  /(^|\/)(skills?|steering|chatmodes?)\//u,
+  /(^|\/)\.github\/copilot-instructions\.md/u,
+  folderPattern(INSTRUCTION_FOLDER_PATHS),
 ];
 
 /**
