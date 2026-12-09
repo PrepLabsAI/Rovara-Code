@@ -67,9 +67,12 @@ describe("the gateway's own overrun-busy 429 is sent once more", () => {
     try {
       const controller = new AbortController();
       setTimeout(() => controller.abort(), 30);
+      const started = Date.now();
       const { message, calls } = await call([() => busy(), ok], controller.signal);
       expect(calls()).toBe(1);
       expect(message.stopReason).toBe("aborted");
+      // The stop ends the wait itself (the router's 4 s cap), not after the full wait.
+      expect(Date.now() - started).toBeLessThan(2_000);
     } finally { OVERRUN_BUSY_RETRY.delayMs = 0; }
   });
 
@@ -96,6 +99,11 @@ describe("the gateway's own overrun-busy 429 is sent once more", () => {
     const { message, calls } = await call([() => busy(), released, ok]);
     expect(calls()).toBe(2);
     expect(message.stopReason).toBe("error");
+  });
+
+  it("a busy mark on an answer the gateway also marks charged is NOT sent again", async () => {
+    const { calls } = await call([() => busy({ [OVERRUN_BUSY_HEADER]: "1", "x-rovara-call-charged": "1" }), ok]);
+    expect(calls()).toBe(1);
   });
 
   // Review (REPAIR-1209): the mark is trusted only from Rovara's gateway. A provider reached with the company's own key could send the same header; it is never read there.
