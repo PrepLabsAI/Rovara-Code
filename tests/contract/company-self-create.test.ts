@@ -93,7 +93,7 @@ describe("a sign-in with no company (DEC 253z)", () => {
     expect(w.db.find((row) => row.entityType === "DEVELOPER_EMAIL")).toEqual([]);
     // The access check: who they are, no company, no projects.
     const answer = await w.access(signed.access);
-    expect(answer).toEqual({ status: 200, body: { developerId: id, displayName: "new person", nameChosen: false, administrator: false, projects: [], notices: [] } });
+    expect(answer).toEqual({ status: 200, body: { developerId: id, displayName: "new person", nameChosen: false, administrator: false, projects: [], notices: [], signInMethod: "oidc", signInEmail: "new@example.test" } });
   });
 
   it("only the web app: the CLI, an install-level client without the web app mark, and Slack still refuse a person with no invitation", async () => {
@@ -161,14 +161,133 @@ describe("a sign-in with no company (DEC 253z)", () => {
     expect((await w.access(first)).status).toBe(401);
   });
 
-  it("refresh rechecks: it works while the person has no company, and ends the session once they have one", async () => {
+  it("refresh rechecks: it works while the person has no company, and once they have one the same session continues in it (no second sign-in)", async () => {
     const w = world();
     const signed = await w.signIn("new");
     const rotated = await w.refresh(signed.refresh!);
     expect(rotated.status).toBe(200);
     expect((await w.create(signed.access, { name: "Acme", inviteCode: (await w.code()).code })).status).toBe(200);
-    expect((await w.refresh(rotated.body.refresh_token as string)).status).toBe(400);
-    expect(w.db.find((row) => row.entityType === "SESSION")).toEqual([expect.objectContaining({ revokedReason: "company_changed" })]);
+    // Until it refreshes, the old access token still names no company.
+    expect((await w.access(signed.access)).status).toBe(401);
+    const adopted = await w.refresh(rotated.body.refresh_token as string);
+    expect(adopted.status).toBe(200);
+    expect((await w.access(adopted.body.access_token as string)).body).toMatchObject({ developerId: person("new"), companyId: X, companyRole: "owner", companyName: "Acme" });
+    // The one session row, not a new one: same id, now bound to the company with the shared method mark, not revoked.
+    expect(w.db.find((row) => row.entityType === "SESSION")).toEqual([expect.objectContaining({ companyId: X, installMethod: true })]);
+    expect(w.db.find((row) => row.entityType === "SESSION")[0]).not.toHaveProperty("revokedAt");
+    expect(w.logs.filter((line) => (line as { event?: string }).event === "signin.session_adopted_company")).toHaveLength(1);
+    // And it keeps refreshing as a company session.
+    expect((await w.refresh(adopted.body.refresh_token as string)).status).toBe(200);
+  });
+
+  describe("a session with no company is adopted by the person's own company only when a fresh sign-in would be allowed (AUTH-P1 item 17)", () => {
+    /** Signs in companyless, makes the company, returns the session's refresh token. */
+    const made = async (w: ReturnType<typeof world>, subject = "new") => {
+      const signed = await w.signIn(subject);
+      expect((await w.create(signed.access, { name: "Acme", inviteCode: (await w.code()).code })).status).toBe(200);
+      return signed;
+    };
+    const ended = (w: ReturnType<typeof world>) => expect(w.db.find((row) => row.entityType === "SESSION")).toEqual([expect.objectContaining({ revokedReason: "company_changed" })]);
+
+    it("a revoked membership ends the session", async () => {
+      const w = world();
+      const signed = await made(w);
+      w.db.set({ ...w.db.get(membershipKey(person("new")).pk, "COMPANY")!, revokedAt: new Date(w.now()).toISOString(), revokedBy: "operator" });
+      expect((await w.refresh(signed.refresh!)).status).toBe(400);
+      ended(w);
+    });
+
+    it("a company with its own sign-in ends the session: the shared method is not its way in", async () => {
+      const w = world();
+      const signed = await made(w);
+      w.db.set({ pk: companyScoped(X, "SIGNIN_ISSUER"), sk: "OIDC", entityType: "COMPANY_SIGNIN_ISSUER", issuer: OIDC_ISSUER, clientId: "own", displayName: "Own", requiredValues: [], enabled: true, enabledSince: w.now() / 1000 - 60 });
+      expect((await w.refresh(signed.refresh!)).status).toBe(400);
+      ended(w);
+    });
+
+    it("a client that may not serve the company ends the session", async () => {
+      const w = world();
+      const signed = await made(w);
+      const client = w.db.get("SIGNIN_CLIENTS", "CLIENT#web-app")!;
+      // A client owned by another company (a registration has one owner: install-level or a company).
+      const rest: Record<string, unknown> = { ...client, companyId: Y };
+      delete rest["installLevel"];
+      w.db.set(rest);
+      expect((await w.refresh(signed.refresh!)).status).toBe(400);
+      ended(w);
+    });
+
+    it("the person's own company only: another person's company never reaches this session", async () => {
+      const w = world();
+      const mine = await w.signIn("second");
+      const other = await w.signIn("new");
+      expect((await w.create(other.access, { name: "Acme", inviteCode: (await w.code()).code })).status).toBe(200);
+      // The other person's company changes nothing for the person still without one.
+      expect((await w.refresh(mine.refresh!)).status).toBe(200);
+      const sessionOf = (subject: string) => w.db.find((row) => row.entityType === "SESSION" && row.developerId === person(subject))[0]!;
+      expect(sessionOf("second")).not.toHaveProperty("companyId");
+      // The other person's own session does continue in their company.
+      expect((await w.refresh(other.refresh!)).status).toBe(200);
+      expect(sessionOf("new")).toMatchObject({ companyId: X });
+      expect(sessionOf("second")).not.toHaveProperty("companyId");
+    });
+
+    it("the conditional write refuses a revoked, ended or already-bound session", async () => {
+      const w = world();
+      const signed = await w.signIn("new");
+      const id = w.db.find((row) => row.entityType === "SESSION")[0]!.sessionId as string;
+      await w.deps.store.revokeSession(id, "gone");
+      expect(await w.deps.store.adoptSessionCompany(id, X)).toBe(false);
+      expect((await w.refresh(signed.refresh!)).status).toBe(400);
+      const live = world();
+      await live.signIn("new");
+      const liveId = live.db.find((row) => row.entityType === "SESSION")[0]!.sessionId as string;
+      expect(await live.deps.store.adoptSessionCompany(liveId, X)).toBe(true);
+      expect(await live.deps.store.adoptSessionCompany(liveId, Y)).toBe(false);
+      expect(live.db.find((row) => row.entityType === "SESSION")[0]).toMatchObject({ companyId: X });
+      expect(await live.deps.store.adoptSessionCompany("00000000-0000-4000-8000-000000000000", X)).toBe(false);
+    });
+
+    it("an old refresh token presented again after the adoption still ends the session (reuse is theft)", async () => {
+      const w = world();
+      const signed = await made(w);
+      expect((await w.refresh(signed.refresh!)).status).toBe(200);
+      w.tick(60_000);
+      expect((await w.refresh(signed.refresh!)).status).toBe(400);
+      expect(w.db.find((row) => row.entityType === "SESSION")).toEqual([expect.objectContaining({ revokedReason: "refresh_token_reused" })]);
+    });
+
+    // Review (AUTH-P1 flow): the adoption never outlives an end of the person's sessions, never moves a session out of one company into another, and the write refuses an ended session.
+    it("review: an end of every session (sign out everywhere, a merge into another person) after the company was made still ends the session: adoption never revives it", async () => {
+      const w = world();
+      const signed = await made(w);
+      w.tick(1_000);
+      const key = { pk: `DEVELOPER#${person("new")}`, sk: "META" };
+      w.db.set({ ...w.db.get(key.pk, key.sk)!, sessionsEndedAt: new Date(w.now()).toISOString() });
+      w.tick(1_000);
+      expect((await w.refresh(signed.refresh!)).status).toBe(400);
+      expect(w.db.find((row) => row.entityType === "SESSION")).toEqual([expect.objectContaining({ revokedReason: "ended_by_admin" })]);
+    });
+
+    it("review: a session in one company whose person is moved to another company ends; it is never moved", async () => {
+      const w = world();
+      const signed = await made(w);
+      const adopted = await w.refresh(signed.refresh!);
+      expect(w.db.find((row) => row.entityType === "SESSION")[0]).toMatchObject({ companyId: X });
+      // The person's membership now names another company (an admin moved them): the X session must end, not follow them to Y.
+      w.db.set({ ...w.db.get(membershipKey(person("new")).pk, "COMPANY")!, companyId: Y });
+      expect((await w.refresh(adopted.body.refresh_token as string)).status).toBe(400);
+      expect(w.db.find((row) => row.entityType === "SESSION")).toEqual([expect.objectContaining({ companyId: X, revokedReason: "company_changed" })]);
+    });
+
+    it("review: the conditional write refuses a session past its end", async () => {
+      const w = world();
+      await w.signIn("new");
+      const row = w.db.find((item) => item.entityType === "SESSION")[0]!;
+      w.db.set({ ...row, endsAt: Math.floor(w.now() / 1000) - 1 });
+      expect(await w.deps.store.adoptSessionCompany(row.sessionId as string, X)).toBe(false);
+      expect(w.db.find((item) => item.entityType === "SESSION")[0]).not.toHaveProperty("companyId");
+    });
   });
 });
 

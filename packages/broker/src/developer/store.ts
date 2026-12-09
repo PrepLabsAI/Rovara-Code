@@ -633,6 +633,26 @@ export class DeveloperSignInStore {
     }
   }
 
+  /**
+   * AUTH-P1 (item 17): gives a live session that has no company the company its person has since joined (and the shared sign-in method that company uses). One conditional write: the session
+   * must still exist, not be revoked or past its end, and still have no company. False when any of that no longer holds (the caller ends the session).
+   */
+  async adoptSessionCompany(sessionId: string, companyId: string): Promise<boolean> {
+    try {
+      await this.input.documentClient.send(new UpdateCommand({
+        TableName: this.input.tableName,
+        Key: { pk: `SESSION#${sessionId}`, sk: META },
+        UpdateExpression: "SET companyId = :company, installMethod = :yes",
+        ConditionExpression: "attribute_exists(pk) AND attribute_not_exists(revokedAt) AND attribute_not_exists(companyId) AND endsAt > :now",
+        ExpressionAttributeValues: { ":company": companyId, ":yes": true, ":now": this.seconds() },
+      }));
+      return true;
+    } catch (error) {
+      if (!conditionFailed(error)) throw error;
+      return false;
+    }
+  }
+
   async revokeSession(sessionId: string, reason: string): Promise<void> {
     await this.input.documentClient.send(new UpdateCommand({
       TableName: this.input.tableName,

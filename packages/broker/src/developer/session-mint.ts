@@ -70,3 +70,26 @@ export async function mintSession(store: Pick<DeveloperSignInStore, "createSessi
   onSession?.(session);
   return { session, refreshToken, access: await issue(session) };
 }
+
+/**
+ * AUTH-P1 (item 17): a companyless session whose person has since made (or joined) a company continues in that company at its next refresh, instead of being ended and signing in a second time.
+ * Only when a fresh sign-in by the same method, through the same client, would be allowed into that company right now: the person's own LIVE membership (never anyone else's), a real company
+ * (not the built-in placeholder), the shared method rules of `companyMayMint` (the company has no issuer of its own, so the session carries `installMethod`), and a registered client that may serve
+ * that company. The session row is changed by one conditional write (still live, still without a company); a lost race or any doubt answers undefined and the caller ends the session as before.
+ * A read that FAILS throws the retryable membership-read failure (the session is kept).
+ */
+export async function adoptNewCompany(deps: MintCheckDependencies, store: Pick<DeveloperSignInStore, "adoptSessionCompany">, session: SessionRecord, registered: SignInClientRecord | undefined): Promise<SessionRecord | undefined> {
+  const { company } = deps;
+  if (company === undefined || session.companyId !== undefined || registered === undefined) return undefined;
+  let companyId: string | undefined;
+  try {
+    const member = await company.membership(session.developerId);
+    if (member === undefined || member.revokedAt !== undefined || member.companyId === IMPLICIT_COMPANY_ID || !OrgIdSchema.safeParse(member.companyId).success) return undefined;
+    companyId = member.companyId;
+  } catch (error) {
+    if (isUnreadableMembershipRow(error)) return undefined;
+    throw membershipReadFailed();
+  }
+  if (!await companyMayMint(deps, session.developerId, session.amr, companyId, registered, true)) return undefined;
+  return await store.adoptSessionCompany(session.sessionId, companyId) ? { ...session, companyId, installMethod: true } : undefined;
+}

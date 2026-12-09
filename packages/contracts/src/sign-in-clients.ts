@@ -137,6 +137,18 @@ export const AccessCheckResponseSchema = z.object({
    * workspace id is not a secret and not personal data, and nothing trusts it on the way back: Code reads the workspace from Slack's verified ID token.
    */
   slackTeamId: z.string().regex(/^T[A-Z0-9]{6,15}$/u).optional(),
+  /**
+   * AUTH-P1-FLOW (API 1.42): how THIS session signed in (the session's method), for the "Signed in as ... with ..." strip. Sent only on a check with the person's own token; absent on a check by developer id
+   * and on an older Code. Never a gate.
+   */
+  signInMethod: z.enum(["slack", "github", "oidc"]).optional(),
+  /**
+   * AUTH-P1-FLOW (API 1.42): the verified email stored on the identity that signed in this session (a connected sign-in's own record when the session was signed in through one, never the survivor's or
+   * anyone else's), for the person's own strip. Only on a check with the person's own token; absent when the identity has none or the read failed.
+   */
+  signInEmail: z.string().min(3).max(254).optional(),
+  /** AUTH-P1-FLOW (API 1.42): the name of the Slack workspace of a Slack sign-in (the same record as `slackTeamId`), for the strip. Absent otherwise. */
+  slackTeamName: z.string().min(1).max(100).optional(),
 }).strict().refine((answer) => (answer.companyId === undefined) === (answer.companyRole === undefined) && (answer.companyName === undefined || answer.companyId !== undefined)
   && (answer.joinedByInvite === undefined || answer.companyId !== undefined), "a company comes with its role, and a name or an invite join only with a company");
 export type AccessCheckResponse = z.infer<typeof AccessCheckResponseSchema>;

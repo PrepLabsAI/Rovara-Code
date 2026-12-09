@@ -46,6 +46,10 @@ export async function applyAccessRules(rules: readonly AccessCheckRule[] | undef
     ...(original.joinedByInvite === undefined ? {} : { joinedByInvite: original.joinedByInvite }),
     // L4-SIGNIN: the person's own Slack workspace id, Code's record; a rule can neither set nor clear it.
     ...(original.slackTeamId === undefined ? {} : { slackTeamId: original.slackTeamId }),
+    // AUTH-P1-FLOW: how this session signed in (method, verified email, Slack workspace name), Code's record for the person's strip; a rule can neither set nor clear it.
+    ...(original.signInMethod === undefined ? {} : { signInMethod: original.signInMethod }),
+    ...(original.signInEmail === undefined ? {} : { signInEmail: original.signInEmail }),
+    ...(original.slackTeamName === undefined ? {} : { slackTeamName: original.slackTeamName }),
   });
   for (const rule of rules ?? []) {
     try {
