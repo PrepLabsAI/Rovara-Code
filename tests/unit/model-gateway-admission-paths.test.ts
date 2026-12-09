@@ -12,6 +12,7 @@ import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-inde
 import { answerRateQuote, RATE_QUOTE_AUDIENCE } from "../../packages/model-gateway/src/rate-quote.js";
 import type { RunPrice } from "../../packages/model-gateway/src/model-gateway-token.js";
 import type { AgentAiSource } from "../../packages/model-gateway/src/agent-ai.js";
+import { CUSTOMER_SOURCE_SLOTS } from "../../packages/model-gateway/src/source-stop.js";
 beforeAll(denyNetwork);
 const alias = "claude-haiku-4-5", id = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
 const body = { ...requestBody, model: alias, stream: false };
@@ -68,8 +69,8 @@ for (const durable of [false, true]) {
     expect(h.ok).toBe(true);
     const g = await productWorld(w); w.assumed.mockClear();
     expect((await g.invoke("task_product")).status).toBe(200);
-    expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent", scope.pid))?.inFlight).toBe(h.ok ? h.reservation.id : "");
-    expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "product", scope.pid))?.inFlight).toBeUndefined();
+    expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent", scope.pid))?.slots).toBe(1);
+    expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "product", scope.pid))?.slots ?? 0).toBe(0);
   });
   it(`S1 a product hold owns its project's product slot and settles one external-provider receipt; the same project's agent calls and other projects' product calls are not blocked (${durable})`, async () => {
     const w = agentWorld(durable); let release!: () => void; const barrier = new Promise<void>(resolve => { release = resolve; });
@@ -78,14 +79,17 @@ for (const durable of [false, true]) {
     try {
       await vi.waitFor(() => expect(g.send).toHaveBeenCalledTimes(1));
       expect(reserve.mock.calls[0]![0]).toMatchObject({ customerSource: "bedrock_byo", routeClass: "product", charge: { receipt: { billing: "external_provider", source: { id: "src_bedrock", provider: "bedrock" } } } });
-      expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "product", scope.pid))?.inFlight).toBe((reserve.mock.calls[0]![0] as { charge: { receipt: { callId: string } } }).charge.receipt.callId);
+      expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "product", scope.pid))?.slots).toBe(1);
+      // BYO-SLOTS-1209: the project's product route has CUSTOMER_SOURCE_SLOTS slots; with the other three taken, the next product call is told busy.
+      const others = await Promise.all(Array.from({ length: CUSTOMER_SOURCE_SLOTS - 1 }, (_, i) => w.product.reserve({ scope: { ...scope, tid: `task_slot_${String(i)}` }, caps, estimateMicros: 1, customerSource: "bedrock_byo", routeClass: "product" })));
+      expect(others.every(other => other.ok)).toBe(true);
       expect((await g.invoke("task_product_second")).status).toBe(429);
       expect((await call(w.deps, body, mint({ mdl: [alias] }))).status).toBe(200);
     } finally { release(); }
     expect((await pending).status).toBe(200);
     expect(settled).toHaveBeenCalledTimes(1);
     expect(settled.mock.calls[0]![0].receipt).toMatchObject({ billing: "external_provider", source: { kind: "company_key", id: "src_bedrock", provider: "bedrock" }, amountMicros: { value: 4 }, billableMicros: { value: 0 } });
-    expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "product", scope.pid))?.inFlight).toBeUndefined();
+    expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "product", scope.pid))?.slots).toBe(CUSTOMER_SOURCE_SLOTS - 1);
     expect((await call(w.deps, body, mint({ mdl: [alias] }))).status).toBe(200);
   });
   it(`S2 Bedrock-to-Anthropic review switch takes a new hold and enforces the task cap (${durable})`, async () => {

@@ -7,7 +7,7 @@ import { DynamoMeter, companyPartition } from "../../packages/model-gateway/src/
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 import { caps, scope, now } from "./model-gateway-fixture.js";
-import { openRouterRowParts, sourceStopKey } from "../../packages/model-gateway/src/source-stop.js";
+import { CUSTOMER_SOURCE_SLOTS, openRouterRowParts, sourceStopKey } from "../../packages/model-gateway/src/source-stop.js";
 import { runOperatorClear, runOperatorPromote } from "../../packages/model-gateway/src/source-stop-cli.js";
 beforeAll(denyNetwork);
 
@@ -62,15 +62,31 @@ for (const durable of [false, true]) describe(`per-project stops (${durable ? "D
       expect((await w.reserve(routeClass, API)).ok).toBe(true);
     });
   }
-  it("the in-flight slot is one call at a time per project and class: another project is not told busy", async () => {
-    const w = world(durable), first = await w.reserve("agent", WEB); expect(first.ok).toBe(true);
+  it("the in-flight slots are CUSTOMER_SOURCE_SLOTS calls at a time per project and class: another project is not told busy", async () => {
+    const w = world(durable), held = [];
+    for (let i = 0; i < CUSTOMER_SOURCE_SLOTS; i++) { const h = await w.reserve("agent", WEB); expect(h.ok).toBe(true); held.push(h); }
     expect(await w.reserve("agent", WEB)).toMatchObject(busy);
     const elsewhere = await w.reserve("agent", API); expect(elsewhere.ok).toBe(true);
-    await w.settleFree("agent", first);
+    await w.settleFree("agent", held[0]!);
     const again = await w.reserve("agent", WEB); expect(again.ok).toBe(true);
-    await w.settleFree("agent", again); await w.settleFree("agent", elsewhere);
-    expect(await w.meter("agent").sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent", WEB)).toMatchObject({ stopped: false });
+    for (const h of [...held.slice(1), again, elsewhere]) await w.settleFree("agent", h);
+    expect(await w.meter("agent").sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent", WEB)).toMatchObject({ stopped: false, slots: 0 });
     expect((await w.meter("agent").sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent", WEB))?.inFlight).toBeUndefined();
+  });
+  it("an overrun while other calls are in flight stops the project at once; the others finish and give their slots back, and the operator clear waits for them", async () => {
+    const w = world(durable), over = await w.reserve("agent", WEB), b = await w.reserve("agent", WEB), c = await w.reserve("agent", WEB);
+    if (!over.ok || !b.ok || !c.ok) throw new Error("hold");
+    await w.agent.settleV2({ reservationId: over.reservation.id, receipt: w.bill(over.reservation.id, WEB, 100002) });
+    // The stop is read before the free slot: the project is stopped although one of its four slots is free.
+    expect(await w.reserve("agent", WEB)).toMatchObject(overrun);
+    expect(await w.meter("agent").sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent", WEB)).toMatchObject({ stopped: true, slots: 2 });
+    const clear = () => w.agent.clearSourceStop({ iss: scope.iss, cid: scope.cid, source: "bedrock_byo", routeClass: "agent", pid: WEB, expectedStopId: `${over.reservation.id}:1`, actor, reason: "Invoice reviewed" });
+    expect(await clear()).toBe(false);
+    await w.settleFree("agent", b); expect(await clear()).toBe(false);
+    await w.settleFree("agent", c);
+    expect(await w.meter("agent").sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent", WEB)).toMatchObject({ stopped: true, slots: 0 });
+    expect(await clear()).toBe(true);
+    expect((await w.reserve("agent", WEB)).ok).toBe(true);
   });
   it("the estimated-price marker is one call in flight per project, shared by both routes of that project", async () => {
     const w = world(durable), overrunArg = { deadlineSeconds: now / 1000 + 10, tokenExpiresSeconds: now / 1000 + 900 };
@@ -147,10 +163,10 @@ describe("Dynamo rows: new keys, old rows honoured, holds taken before the chang
     const h = await w.reserve("agent", WEB, { overrun: overrunArg }); if (!h.ok) throw new Error("hold");
     const id = h.reservation.id;
     // Rewrite what the new code wrote into what the old code would have written: class-less slot, class-less marker, hold without the project flag.
-    const hold = w.wire.items(w.a.meter).find(r => r.sk === `HOLD#${id}`)!; const oldHold = Object.fromEntries(Object.entries(hold).filter(([key]) => key !== "perProject"));
+    const hold = w.wire.items(w.a.meter).find(r => r.sk === `HOLD#${id}`)!; const oldHold = Object.fromEntries(Object.entries(hold).filter(([key]) => key !== "perProject" && key !== "slotted"));
     await w.db.put(w.a.meter, oldHold as never);
     await w.db.put(w.a.meter, { pk, sk: "SOURCESTOP#bedrock_byo", source: "bedrock_byo", stopped: false, inFlight: id });
-    await w.db.put(w.a.meter, { pk, sk: "SOURCESTOP#bedrock_byo#agent#web", source: "bedrock_byo", routeClass: "agent", pid: WEB, stopped: false });
+    await w.db.put(w.a.meter, { pk, sk: "SOURCESTOP#bedrock_byo#agent#web", source: "bedrock_byo", routeClass: "agent", pid: WEB, stopped: false, slots: 0 });
     await w.db.delete(w.a.markers, { pk, sk: "INFLIGHT#web" }, e => `${e.name("owner")} = ${e.value(id)}`);
     await w.db.put(w.a.markers, { pk, sk: "INFLIGHT", owner: id, expiresSeconds: now / 1000 + 30, expiresAt: now / 1000 + 30 });
     expect(await w.reserve("agent", API)).toMatchObject(busy);
@@ -162,13 +178,33 @@ describe("Dynamo rows: new keys, old rows honoured, holds taken before the chang
   });
   it("settling a new hold releases its slot and writes its latch in one update on the project row", async () => {
     const w = world(true), h = await w.reserve("product", WEB); if (!h.ok) throw new Error("hold");
-    expect(w.rows()).toEqual([expect.objectContaining({ sk: "SOURCESTOP#bedrock_byo#product#web", inFlight: h.reservation.id, stopped: false, pid: WEB })]);
+    expect(w.rows()).toEqual([expect.objectContaining({ sk: "SOURCESTOP#bedrock_byo#product#web", slots: 1, stopped: false, pid: WEB })]);
     const transact = vi.spyOn(w.db, "transact");
     await w.product.settleV2({ reservationId: h.reservation.id, receipt: w.bill(h.reservation.id, WEB, 100002) });
     const keys = transact.mock.calls.flatMap(([actions]) => actions.filter(a => a.kind === "Update" && String((a as { key: { sk: string } }).key.sk).startsWith("SOURCESTOP#")).map(a => (a as { key: { sk: string } }).key.sk));
     expect(keys).toEqual(["SOURCESTOP#bedrock_byo#product#web"]);
     expect(w.rows()).toEqual([expect.objectContaining({ stopped: true, stopId: `${h.reservation.id}:1` })]);
-    expect(w.rows()[0]!.inFlight).toBeUndefined();
+    expect(w.rows()[0]!.inFlight).toBeUndefined(); expect(w.rows()[0]!.slots).toBe(0);
+  });
+  it("the operator clear of an old company-wide stop waits for a call still in flight on the old company-wide slot", async () => {
+    const w = world(true), input = { iss: scope.iss, cid: scope.cid, source: "bedrock_byo" as const, routeClass: "agent" as const, expectedStopId: "old:1", actor, reason: "Invoice reviewed" };
+    await w.db.put(w.a.meter, { pk, sk: "SOURCESTOP#bedrock_byo#agent", source: "bedrock_byo", routeClass: "agent", stopped: true, stopId: "old:1", stoppedAt: now });
+    await w.db.put(w.a.meter, { pk, sk: "SOURCESTOP#bedrock_byo", source: "bedrock_byo", stopped: false, inFlight: "old-call" });
+    expect(await w.agent.clearSourceStop(input)).toBe(false);
+    await w.db.put(w.a.meter, { pk, sk: "SOURCESTOP#bedrock_byo", source: "bedrock_byo", stopped: false });
+    expect(await w.agent.clearSourceStop(input)).toBe(true);
+  });
+  it("a hold of the gateway from before the counted slots (its id on the project row) blocks the row until it settles, and settling it frees the row", async () => {
+    const w = world(true), h = await w.reserve("agent", WEB); if (!h.ok) throw new Error("hold");
+    const id = h.reservation.id, hold = w.wire.items(w.a.meter).find(r => r.sk === `HOLD#${id}`)!;
+    // What the previous version wrote: the hold without the counted-slot flag, the project row with its one id and no count.
+    await w.db.put(w.a.meter, Object.fromEntries(Object.entries(hold).filter(([key]) => key !== "slotted")) as never);
+    await w.db.put(w.a.meter, { pk, sk: "SOURCESTOP#bedrock_byo#agent#web", source: "bedrock_byo", routeClass: "agent", pid: WEB, stopped: false, inFlight: id });
+    expect(await w.reserve("agent", WEB)).toMatchObject(busy);
+    expect((await w.reserve("agent", API)).ok).toBe(true);
+    await w.agent.settle(h.reservation, 0);
+    expect(w.rows().find(r => r.sk === "SOURCESTOP#bedrock_byo#agent#web")?.inFlight).toBeUndefined();
+    expect((await w.reserve("agent", WEB)).ok).toBe(true);
   });
 });
 
