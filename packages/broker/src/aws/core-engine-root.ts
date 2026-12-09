@@ -633,8 +633,17 @@ export function hostedTaskAccess(inputs: {
     forRequest() {
       const memberships = new Map<string, Promise<{ companyId: OrgId; role: OrgRole } | undefined>>();
       const grants = new Map<string, Promise<boolean>>();
+      // The live proof of one person on one task (the identity checks behind a People owner: the task, the person's rows and their sign-in) is asked several times for the same pair while one listing judges a card (the
+      // owner rule, then who pays for the step), each time several reads. For this listing it is read once per task and person, as the membership and the grant are; a proof that failed is asked again, and a display
+      // admission (which counts its own calls) always asks.
+      const check = inputs.people?.checkTaskPerson;
+      type Proof = Awaited<ReturnType<NonNullable<typeof check>>>;
+      const proofs = new Map<string, Promise<Proof>>();
+      const people = inputs.people === undefined || check === undefined ? inputs.people
+        : { ...inputs.people, checkTaskPerson: ((task, developerId, admission) => admission !== undefined ? check(task, developerId, admission) : rememberUnlessFailed(proofs, JSON.stringify([task.taskId, developerId]), () => check(task, developerId))) as NonNullable<typeof check> };
       return hostedTaskAccess({
         ...inputs,
+        ...(people === undefined ? {} : { people }),
         membershipOf: (personId) => rememberUnlessFailed(memberships, personId, () => inputs.membershipOf(personId)),
         projectGrant: (personId, project, checkedCompany) => rememberUnlessFailed(grants, JSON.stringify([personId, project, checkedCompany]), () => inputs.projectGrant(personId, project, checkedCompany)),
       });

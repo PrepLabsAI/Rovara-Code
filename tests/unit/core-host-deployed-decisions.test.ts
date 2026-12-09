@@ -405,12 +405,16 @@ describe("the deployed decision cards: People co-owners (web task channel C6)", 
     const t = await peopleWorld([[PA, "owner"], [PB, "owner"], [PC, "owner"]]);
     await t.world.store.put({ item: { ...await t.world.store.get(taskKey(t.taskId)), runEstimate: { lowUsd: 4.37, highUsd: 12.71 } } as never });
     const revealed = async (personId: string) => (await listFor(t, personId)).find((item) => item.taskId === t.taskId)?.revealMoney;
-    const payer = vi.spyOn(t.runtime.flow.deps.access, "checkStep");
-    payer.mockResolvedValue({ allowed: false } as never);
+    // A listing asks the payer through its own request's access (`forRequest`, which shares the live proofs across the listing), so the fake stands in there.
+    const access = t.runtime.flow.deps.access;
+    const forRequest = access.forRequest!.bind(access);
+    const payer = vi.fn();
+    const spied = vi.spyOn(access, "forRequest").mockImplementation(() => ({ ...forRequest(), checkStep: payer }));
+    payer.mockResolvedValue({ allowed: false });
     expect([await revealed(PA), await revealed(PB), await revealed(PC)]).toEqual([true, false, false]);
-    payer.mockResolvedValue({ allowed: true, owner: { personId: PB } } as never);
+    payer.mockResolvedValue({ allowed: true, owner: { personId: PB } });
     expect([await revealed(PA), await revealed(PB), await revealed(PC)]).toEqual([true, true, false]);
-    payer.mockRestore();
+    spied.mockRestore();
   });
 
   it("gives a plan's card the whole range of the task's own estimate (and its time), not only the high end, so it reads like the start box", async () => {
@@ -1387,17 +1391,19 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     expect(inFlightAtFirst).toBe(12);
   });
 
-  it("a listing of twenty-one waiting rows (six plans, fifteen stopped tasks) reads a bounded number of records, once each, all together (read count, beta 2026-12-09)", async () => {
+  it("a listing of twenty-one waiting rows (six plans, fifteen stopped tasks with no card) reads a bounded number of records, once each, all together (read count, beta 2026-12-09)", async () => {
     const t = await hexSetup({ people: true });
     for (let n = 0; n < 6; n += 1) await t.seedPeople(await t.waitingTask(PA), [[PA, "owner"], [PB, "viewer"]]);
     for (let n = 0; n < 15; n += 1) {
       const taskId = await t.waitingTask(PA, ORG, { notWaiting: true });
       const row = (await t.world.store.get(taskKey(taskId)))!;
-      const stop = { limit: "keep_going" as const };
+      // Stopped by something no limit explains: the task is blocked, but no card answers it (the beta person had fourteen of these among twenty-one rows, and the listing took 2.5 s for five cards).
+      const stop = { limit: "other" as const };
       const workflow = blockWorkflow(row["workflow"], stopWords(stop), "2026-11-15T10:00:00.000Z", { stop });
       await t.world.store.put({ item: { ...row, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue, taskLimitMicros: 10_000_000 } });
       await t.seedPeople(taskId, [[PA, "owner"], [PB, "viewer"]]);
     }
+    expect((await listWaitingRows(t.world.store, ORG, PA)).rows).toHaveLength(21);
     const reads = new Map<string, number>();
     let inFlight = 0, widest = 0;
     for (const name of ["get", "getMany", "query"] as const) {
@@ -1413,16 +1419,22 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     const puts = vi.spyOn(t.registry.require("object-storage"), "get");
     vi.mocked(t.people.membershipOf).mockClear();
     vi.mocked(t.people.projectGrantRole).mockClear();
+    t.check.mockClear();
     const items = await t.deps.sources.list(cardCaller(PA));
-    expect(items).toHaveLength(21);
+    // Only the six plans draw a card; the fifteen stopped tasks are left to the reconcile.
+    expect(items.filter((item) => item.kind === "approve_plan")).toHaveLength(6);
+    expect(items).toHaveLength(6);
     const count = (prefix: string) => [...reads.entries()].filter(([kind]) => kind.startsWith(prefix)).reduce((sum, [, n]) => sum + n, 0);
     // The person's own rows are one query; no page of their tasks is read.
     expect(count("query ORG")).toBeLessThanOrEqual(2);
     expect(count("query DEVTASK")).toBe(0);
-    // A task's record is read once to judge it and once more by its owner proof (the proof asks the stored task itself): two per row, and the owner proof reads the People list once per row. Nothing grows with the cards' own checks.
-    expect(count("get DEVTASK/META")).toBeLessThanOrEqual(2 * 21);
-    expect(count("get DEVTASK/PEOPLE")).toBeLessThanOrEqual(21 + 6);
-    expect(count("get")).toBeLessThanOrEqual(5 * 21);
+    // A stopped task with no card costs the one read of its record and nothing else: no People list, no live proof of anyone, no second read of the record. A plan costs the record twice (the card's judgement and the
+    // owner rule) and its People list once.
+    expect(count("get DEVTASK/META")).toBeLessThanOrEqual(15 + 2 * 6);
+    expect(count("get DEVTASK/PEOPLE")).toBeLessThanOrEqual(6);
+    expect(count("get")).toBeLessThanOrEqual(15 + 5 * 6 + 4);
+    // Each plan's owner is proved live ONCE for the whole listing (the owner rule and the payer of the step share it), and a stopped task's owner is not proved at all.
+    expect(t.check.mock.calls.length).toBeLessThanOrEqual(6);
     // The person's membership and each project's grant are read once for the whole listing (plus what a card's own filing line asks), not per task.
     expect(vi.mocked(t.people.membershipOf).mock.calls.length).toBeLessThanOrEqual(8);
     expect(vi.mocked(t.people.projectGrantRole).mock.calls.length).toBeLessThanOrEqual(8);
@@ -1430,6 +1442,20 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     expect(puts.mock.calls.length).toBeLessThanOrEqual(2 * 6);
     // All rows were judged at the same time.
     expect(widest).toBeGreaterThanOrEqual(21);
+    // The listing removed nothing: a stopped task's row stays for the reconcile to judge in full.
+    expect((await listWaitingRows(t.world.store, ORG, PA)).rows).toHaveLength(21);
+  });
+
+  it("proves each owner of a plan live once for the whole listing, though the owner rule and the payer of the step both ask (a co-owner is not the starter, so the payer is read)", async () => {
+    const t = await hexSetup({ people: true });
+    const taskId = await t.waitingTask(PA);
+    await t.seedPeople(taskId, [[PA, "owner"], [PB, "owner"]]);
+    t.check.mockClear();
+    const items = await t.deps.sources.list(cardCaller(PB));
+    expect(items.map((item) => item.taskId)).toEqual([taskId]);
+    const proved = t.check.mock.calls.map((call) => String((call as unknown[])[1]));
+    expect(proved.length).toBeGreaterThan(0);
+    expect(new Set(proved).size).toBe(proved.length);
   });
 
   it("never lists a task of another company or of another person that a stale or forged waiting row names among the person's own, in the middle of a batch; the rows are removed", async () => {
