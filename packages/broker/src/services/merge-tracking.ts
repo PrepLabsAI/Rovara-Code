@@ -108,7 +108,7 @@ type Log = (entry: Record<string, unknown>) => void;
 /** What a row's last pass could not finish, kept on its recovery row for whoever looks: the pull request's files were not all read from the code host, or its feedback was not collected. Cleared by a pass that finished. */
 type ReadState = "github_read_incomplete" | "feedback_incomplete";
 /** A due row of the recovery index, as one sweep reads it. */
-interface DueRow { taskId: string; attempts: number; quiet: number; nextAttemptAt: number; lastAttemptAt: number; lastHintAt: number; /** The last pass could not read the pull request's files from the code host: the change's tier is still owed. */ verifyOwed: boolean }
+interface DueRow { taskId: string; attempts: number; quiet: number; nextAttemptAt: number; lastAttemptAt: number; lastHintAt: number; /** Why the last pass failed (`PassFailureClass`), while the row has not been read since: a pass that timed out is given the whole window next. */ lastFailure?: string; /** The last pass could not read the pull request's files from the code host: the change's tier is still owed. */ verifyOwed: boolean }
 interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState }
 /** Fairness: the fewest failed attempts first, then the longest since the last attempt (round robin), then the earliest due. */
 const dueOrder = (left: DueRow, right: DueRow): number => left.attempts - right.attempts || left.lastAttemptAt - right.lastAttemptAt || left.nextAttemptAt - right.nextAttemptAt || (left.taskId < right.taskId ? -1 : left.taskId > right.taskId ? 1 : 0);
@@ -532,7 +532,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   /** A due row as the sweep reads it from the recovery index (fields of the row only; its task's ownership is checked before it is counted). */
   const dueRowOf = (row: Record<string, unknown>): DueRow | undefined => {
     if (row["kind"] !== "tracking" || typeof row["taskId"] !== "string" || typeof row["nextAttemptAt"] !== "number" || row["nextAttemptAt"] > now()) return undefined;
-    return { taskId: row["taskId"], attempts: numberOf(row, "attempts"), quiet: numberOf(row, "quiet"), nextAttemptAt: row["nextAttemptAt"], lastAttemptAt: numberOf(row, "lastAttemptAt"), lastHintAt: numberOf(row, "lastHintAt"), verifyOwed: row["readState"] === "github_read_incomplete" };
+    return { taskId: row["taskId"], attempts: numberOf(row, "attempts"), quiet: numberOf(row, "quiet"), nextAttemptAt: row["nextAttemptAt"], lastAttemptAt: numberOf(row, "lastAttemptAt"), lastHintAt: numberOf(row, "lastHintAt"), ...(typeof row["lastFailure"] === "string" ? { lastFailure: row["lastFailure"] } : {}), verifyOwed: row["readState"] === "github_read_incomplete" };
   };
   /**
    * The due rows of this pass: the owned due rows of the pages read (at most `DUE_CANDIDATES_MAX`), the fewest failed attempts first and, among those, the one tried longest ago (round robin), and of those the first
@@ -600,7 +600,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     if (result.kind === "RETRY") log({ component: "merge_tracking", event: "sweep.pass_failed", taskId: row.taskId, reason: result.reason ?? "unknown", scope: result.scope, attempts: row.attempts + 1, ...(readState === undefined ? {} : { readState }), ...(timing === undefined ? {} : timing) });
     if (result.kind === "RETRY" && result.scope === "github-global") { cooldownUntil = Math.max(cooldownUntil ?? 0, result.retryAt); await remember(cooldownUntil); }
     const fields = settleFields(row, result, changed, at);
-    const ops = (values: Record<string, number | string>): UpdateOp[] => [...Object.entries(values).map(([name, value]) => change.set(name, value)), ...(readState === undefined ? [change.remove("readState")] : [change.set("readState", readState)])];
+    const ops = (values: Record<string, number | string>): UpdateOp[] => [...Object.entries(values).map(([name, value]) => change.set(name, value)), ...(readState === undefined ? [change.remove("readState")] : [change.set("readState", readState)]), ...(result.kind === "RETRY" && result.reason !== undefined ? [change.set("lastFailure", result.reason)] : [change.remove("lastFailure")])];
     // A hint (a wake) that came after the pass chose this row is merged, never overwritten: the write applies only while the row's `lastHintAt` is the one the pass saw.
     const applied = await writeRow(row.taskId, ops(fields), when.and(when.present(), when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt))));
     if (applied !== false) return;
@@ -769,7 +769,9 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     if (left <= 0) return { attempted: 0 };
     const { budget, stop } = createReadBudget(now, { requests: SWEEP_MAX_REQUESTS, ms: left });
     // Only as many rows as the reads window gives their minimum time to (at least one): the rest are due again at the next pass, in the same fairness order.
-    const batch = rows.slice(0, Math.max(1, Math.floor(left / rowMinMs)));
+    // A row whose last pass timed out is the best of those due only when no healthy row is due (the order puts failing rows behind them): it is read alone with the whole window. Shared with a second row it had half of it, and a row that
+    // needs more than half (about thirty requests of 250 ms each on beta 2026-12-09) timed out at its slice's end again and again. Rows that fail at once (no pull request, a refusal) keep the shared window: they cost no time.
+    const batch = rows.slice(0, rows[0]!.lastFailure === "timeout" ? 1 : Math.max(1, Math.floor(left / rowMinMs)));
     if (batch.length < rows.length) scan.complete = false;
     let attempted = 0;
     let reached = 0;

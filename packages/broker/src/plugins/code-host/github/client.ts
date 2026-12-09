@@ -361,6 +361,12 @@ const AGENT_LABEL_PAGES = 10;
 /** The scope of a read made for a signed webhook delivery (or a bare installation lookup): it names no org. */
 const WEBHOOK_SCOPE: GitHubTokenScope = { system: "webhook" };
 
+/** How long a tracking read keeps an installation token it minted for the next phase, row or sweep (GitHub's last an hour). */
+export const TRACKING_TOKEN_REUSE_MS = 10 * 60_000;
+/** A kept tracking token: the mint, when it started, and (once GitHub answered) the token itself. */
+interface TrackingTokenEntry { minted: Promise<string>; at: number; token?: string }
+/** Within the reuse time; a clock that went back never makes a token look younger than it is. */
+const trackingTokenFresh = (entry: TrackingTokenEntry, now: number): boolean => now >= entry.at && now - entry.at < TRACKING_TOKEN_REUSE_MS;
 /** What a tracking pass's reads ask for: the pull request, its reviews, the head's checks and statuses, the base branch and the workflow files, all at read. */
 const STATUS_TOKEN_PERMISSIONS = { contents: "read", pull_requests: "read", checks: "read", statuses: "read" } as const;
 /** TE-E0: the reads of check runs and commit statuses alone. */
@@ -435,7 +441,7 @@ export interface GitHubWebhookDelivery {
 export class GitHubAppCredentialProvider {
   private readonly fetchImplementation: typeof fetch;
   private readonly now: () => number;
-  private readonly installations = new Map<string, Promise<{ id: number; login: string }>>();
+  private installations = new Map<string, Promise<{ id: number; login: string }>>();
   private readonly fileReadLimits = new WeakMap<object, number>();
 
   /** File-details reads opt into the neutral error without changing existing client callers or cached promises. */
@@ -456,8 +462,16 @@ export class GitHubAppCredentialProvider {
   private slug: string | undefined;
   /** The bounded provider of each tracking pass's budget, so one pass's reads share one installation lookup. */
   private readonly passProviders = new WeakMap<GithubMergeReadBudget, GitHubAppCredentialProvider>();
-  /** A tracking pass's provider keeps the installation tokens it minted, per repository and permission set, for the pass: a pass mints each kind once, not once per call. */
-  private tokenCache: Map<string, Promise<string>> | undefined;
+  /** A tracking pass's provider keeps the installation tokens it minted, per repository and permission set: a pass mints each kind once, not once per call (and see `trackingShare`: not once per phase or per sweep either). */
+  private tokenCache: Map<string, TrackingTokenEntry> | undefined;
+  /**
+   * What the bounded providers of this process share: the installation of each owner and the tokens minted for a repository and permission set. Every phase of every row of every sweep builds a bounded provider of its own (its
+   * requests count against its own allowance and stop with its own phase), and each used to look up the installation and mint its tokens again: on beta about 4 lookups and 7 mints per row, 250 to 400 ms each, a fifth of the
+   * eight seconds a row has. Sharing them is safe because the checks are not in them: every `installed()` still checks the org's binding afresh (the installation is only the id GitHub gave), every use of a token comes after that
+   * check, a token is only kept for `TRACKING_TOKEN_REUSE_MS` (GitHub's last an hour), a mint that GitHub refuses with 404 forgets the installation, and a token GitHub answers 401 to (revoked: the App was uninstalled
+   * or suspended) is forgotten at once. The key is the installation id (GitHub's ids are global, one account each), the repository and the permission set: a token is never used for another repository or other permissions.
+   */
+  private readonly trackingShare = { installations: new Map<string, Promise<{ id: number; login: string }>>(), tokens: new Map<string, TrackingTokenEntry>() };
 
   constructor(private readonly options: GitHubAppCredentialProviderOptions) {
     if (typeof options.appId === "string" && !GITHUB_APP_ID.test(options.appId)) throw new Error("GitHub App ID must be numeric");
@@ -809,8 +823,8 @@ export class GitHubAppCredentialProvider {
   }
 
   /**
-   * A provider whose every request counts against `budget` (and stops with it) and whose rate-limit answers become `GithubMergeRateLimitError`. It is a new instance,
-   * so it cannot reuse or populate the singleton provider's caches.
+   * A provider whose every request counts against `budget` (and stops with it) and whose rate-limit answers become `GithubMergeRateLimitError`. It is a new instance: it
+   * cannot reuse or populate the singleton provider's own caches, and shares only `trackingShare` with the other bounded providers of this one.
    */
   private boundedProvider(budget: GithubMergeReadBudget): GitHubAppCredentialProvider {
     const boundedFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -820,14 +834,19 @@ export class GitHubAppCredentialProvider {
       const signals = [budget.signal, init?.signal, AbortSignal.timeout(5_000)]
         .filter((signal): signal is AbortSignal => signal instanceof AbortSignal);
       const response = await this.fetchImplementation(input, { ...init, signal: AbortSignal.any(signals) });
+      // A kept token GitHub no longer takes (revoked when the App is uninstalled or suspended) is forgotten now, not used again until the reuse time ends.
+      if (response.status === 401) this.forgetTrackingToken(init?.headers);
       const retryAt = mergeRateLimitRetryAt(response, this.now());
       if (retryAt !== undefined) throw new GithubMergeRateLimitError(retryAt);
       return response;
     }) as typeof fetch;
-    return new GitHubAppCredentialProvider({ ...this.options, fetchImplementation: markGithubFetchInstrumented(boundedFetch), now: this.now });
+    const bounded = new GitHubAppCredentialProvider({ ...this.options, fetchImplementation: markGithubFetchInstrumented(boundedFetch), now: this.now });
+    bounded.installations = this.trackingShare.installations;
+    bounded.tokenCache = this.trackingShare.tokens;
+    return bounded;
   }
 
-  /** A bounded, stable merge-state read that cannot reuse or populate the singleton provider's caches. */
+  /** A bounded, stable merge-state read that cannot reuse or populate the singleton provider's own caches (it shares `trackingShare`, as every bounded provider does). */
   async getPullRequestMergeObservation(
     repositoryUrl: string,
     number: number,
@@ -920,7 +939,6 @@ export class GitHubAppCredentialProvider {
     let provider = this.passProviders.get(budget);
     if (provider === undefined) {
       provider = this.boundedProvider(budget);
-      provider.tokenCache = new Map();
       this.passProviders.set(budget, provider);
     }
     return provider;
@@ -3066,22 +3084,33 @@ export class GitHubAppCredentialProvider {
     const cache = this.tokenCache;
     if (cache !== undefined && !minting) {
       const key = `${String(installed.installationId)}/${installed.name}/${JSON.stringify(Object.entries(permissions).sort())}`;
-      let minted = cache.get(key);
-      if (minted === undefined) {
-        minted = this.createInstallationToken(installed, permissions, scope, retried, options, true);
-        cache.set(key, minted);
-        // A refused mint is not kept: the next call asks again.
-        minted.catch(() => { if (cache.get(key) === minted) cache.delete(key); });
-      }
+      const kept = cache.get(key), at = this.now();
+      if (kept !== undefined && trackingTokenFresh(kept, at)) return kept.minted;
+      // Tokens past the reuse time are dropped, so none stays in memory after it can no longer be used.
+      for (const [other, entry] of cache) if (!trackingTokenFresh(entry, at)) cache.delete(other);
+      const minted = this.createInstallationToken(installed, permissions, scope, retried, options, true);
+      const entry: TrackingTokenEntry = { minted, at };
+      cache.set(key, entry);
+      // A refused mint is not kept: the next call asks again. A minted one is remembered by value, so a 401 to it can forget it.
+      minted.then((token) => { entry.token = token; }, () => { if (cache.get(key) === entry) cache.delete(key); });
       return minted;
     }
     const response = await this.postInstallationToken(installed.installationId, { repositories: [installed.name], permissions });
     if (response.status === 404 && !retried) {
       this.installations.delete(installed.owner.toLowerCase());
-      return this.createInstallationToken({ owner: installed.owner, name: installed.name }, permissions, scope, true, options, false, expiry);
+      // `minting` goes on: the retry is the mint the cache entry is waiting for, and asking the cache for it would wait for itself.
+      return this.createInstallationToken({ owner: installed.owner, name: installed.name }, permissions, scope, true, options, minting, expiry);
     }
     if (response.status === 422 && "orgId" in scope) throw agentXError("GITHUB_NOT_CONNECTED", githubNotConnectedMessage(`${installed.owner}/${installed.name}`));
     return this.tokenOf(response, { installationId: installed.installationId, repository: `${installed.owner}/${installed.name}`, requested: permissions }, expiry);
+  }
+
+  /** Forgets the shared tracking token a request was sent with (its `authorization` header), when it is one. */
+  private forgetTrackingToken(headers: RequestInit["headers"]): void {
+    if (headers === undefined) return;
+    const authorization = new Headers(headers).get("authorization");
+    if (authorization === null) return;
+    for (const [key, entry] of this.trackingShare.tokens) if (entry.token !== undefined && authorization === `Bearer ${entry.token}`) this.trackingShare.tokens.delete(key);
   }
 
   /** `POST /app/installations/{id}/access_tokens` with the App's JWT; the caller reads the status. */

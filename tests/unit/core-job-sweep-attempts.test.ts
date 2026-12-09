@@ -130,3 +130,26 @@ it("among rows with the same failed attempts, the one tried longest ago is read 
   const read = async (id: string) => (await w.h.store.get(recoveryRowKey(id)))?.["lastAttemptAt"] !== undefined && ((await w.h.store.get(recoveryRowKey(id)))?.["lastAttemptAt"] as number) >= before;
   expect(await Promise.all([never!, ...ids].map(read))).toEqual([true, true, false, false, false]);
 });
+
+it("a row whose last pass TIMED OUT is read alone with the whole window, not with half of it beside another row (beta 2026-12-09: sixteen rows timed out at an 8 s slice, again and again); rows that fail at once keep the shared window", async () => {
+  const w = await host();
+  await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", w.clock.ms + 3_600_000)] });
+  const ids = await dueClones(w, 4, () => ({ attempts: 1, lastAttemptAt: w.clock.ms - 3_600_000, lastFailure: "timeout" }));
+  const lines: Record<string, unknown>[] = [];
+  const { attempted } = await serviceOver(w, (entry) => { lines.push(entry); }).sweep({ budgetMs: 20_000 });
+  expect(attempted).toBe(1);
+  // The pass reads for 17 s: that whole window is the one row's slice.
+  const failed = lines.find((line) => line["event"] === "sweep.pass_failed")!;
+  expect(failed["sliceMs"] as number).toBeGreaterThanOrEqual(16_000);
+  expect(lines.find((line) => line["event"] === "sweep.rows_deferred")).toMatchObject({ deferred: ids.length - 1 });
+  // The row that was read says why it failed now (no linked pull request: a refusal, not a timeout), so it is not given a whole window next time.
+  const [readId] = await Promise.all(ids.map(async (id) => ((await w.h.store.get(recoveryRowKey(id)))?.["lastAttemptAt"] as number) > w.clock.ms - 1_000 ? id : undefined)).then((all) => all.filter((id) => id !== undefined));
+  expect(await w.h.store.get(recoveryRowKey(readId!))).toMatchObject({ lastFailure: "config_invalid", attempts: 2 });
+});
+
+it("rows that failed at once (not a timeout) still share the window, two to a pass", async () => {
+  const w = await host();
+  await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", w.clock.ms + 3_600_000)] });
+  await dueClones(w, 4, () => ({ attempts: 80, lastAttemptAt: w.clock.ms - 3_600_000, lastFailure: "config_invalid" }));
+  expect((await serviceOver(w, () => undefined).sweep({ budgetMs: 20_000 })).attempted).toBe(Math.floor(17_000 / ROW_MIN_MS));
+});
