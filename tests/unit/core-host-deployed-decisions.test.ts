@@ -1499,6 +1499,56 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     expect(await rowsOfPA()).toEqual([]);
   });
 
+  it("a listing removes the row of a closed stopped task at once, with no proof of anyone (closing needs none to say so)", async () => {
+    const t = await hexSetup({ people: true });
+    const stopped = await stoppedTask(t, PA);
+    await t.seedPeople(stopped, [[PA, "owner"]]);
+    const meta = (await t.world.store.get(taskKey(stopped)))!;
+    await t.world.store.put({ item: { ...meta, closedAt: "2026-11-15T10:05:00.000Z" } });
+    expect((await listWaitingRows(t.world.store, ORG, PA)).rows.map((row) => row.taskId)).toEqual([stopped]);
+    t.check.mockClear();
+    expect(await t.deps.sources.list(cardCaller(PA))).toEqual([]);
+    expect(t.check).not.toHaveBeenCalled();
+    expect((await listWaitingRows(t.world.store, ORG, PA)).rows).toEqual([]);
+  });
+
+  it("a listing's shared live proof is per task as well as per person: a person proved on one task is not taken as proved on another", async () => {
+    const t = await hexSetup({ people: true });
+    const proved = await t.waitingTask(PA);
+    await t.seedPeople(proved, [[PA, "owner"], [PB, "owner"]]);
+    const refused = await t.waitingTask(PA);
+    await t.seedPeople(refused, [[PA, "owner"], [PB, "owner"]]);
+    // PB's live proof holds on one task and not on the other (the proof reads the task's own registry and stored person).
+    const eligibleOn = (taskId: string) => taskId !== refused;
+    const fallback = t.check.getMockImplementation()!;
+    t.check.mockImplementation(async (task: unknown, developerId: string) => {
+      const answer = await fallback(task, developerId);
+      return developerId === PB && !eligibleOn((task as { taskId: string }).taskId) ? { ...answer, eligible: false } : answer;
+    });
+    try {
+      expect((await t.deps.sources.list(cardCaller(PB))).map((item) => item.taskId)).toEqual([proved]);
+    } finally {
+      t.check.mockImplementation(fallback);
+    }
+  });
+
+  it("proves a co-owner once for a Keep going card, though the owner rule and the payer of the step (the money line) both ask", async () => {
+    const t = await hexSetup({ people: true });
+    const taskId = await t.waitingTask(PA, ORG, { notWaiting: true });
+    await t.seedPeople(taskId, [[PA, "owner"], [PB, "owner"]]);
+    const row = (await t.world.store.get(taskKey(taskId)))!;
+    const stop = { limit: "keep_going" as const };
+    const workflow = blockWorkflow(row["workflow"], stopWords(stop), "2026-11-15T10:00:00.000Z", { stop });
+    await t.world.store.put({ item: { ...row, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue, taskLimitMicros: 10_000_000 } });
+    await t.indexTask(t.runtime.flow.deps, taskId);
+    t.check.mockClear();
+    const items = await t.deps.sources.list(cardCaller(PB));
+    expect(items.map((item) => [item.taskId, item.kind])).toEqual([[taskId, "approve_spend"]]);
+    const proved = t.check.mock.calls.map((call) => String((call as unknown[])[1]));
+    expect(proved).toContain(PB);
+    expect(new Set(proved).size).toBe(proved.length);
+  });
+
   it("proves each owner of a plan live once for the whole listing, though the owner rule and the payer of the step both ask (a co-owner is not the starter, so the payer is read)", async () => {
     const t = await hexSetup({ people: true });
     const taskId = await t.waitingTask(PA);
