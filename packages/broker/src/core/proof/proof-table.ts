@@ -345,14 +345,18 @@ function partlyReason(childIds: readonly string[], linkedDidNotRun: boolean): st
 type CheckState = "passed" | "failed" | "not_checked";
 
 /**
- * G1204-100/109: in a change with no runtime behaviour, a requirement all of whose evidence is passing file-reading checks (no scenario, no check that runs something, no mock or scripted reply behind one) is proven by them; a parent
- * whose children are all proven is proven too. Anything failing or not run is never proven by reading.
+ * G1204-100/109: in a change with no runtime behaviour, a requirement all of whose evidence is passing file-reading checks (no scenario, no check that runs something, no mock or scripted reply behind one) is proven by them when one of
+ * them is a reader (`readers`: it reads a changed document and is recorded failing on the unchanged code); a parent whose children are all proven is proven too. Anything failing or not run is never proven by reading.
+ * Beta 1208g: for a requirement with no parts, the other checks only read files too (`staticChecks`) but need no base run of their own: a second reader with no record (`git grep ... HEAD`, which the dry run never tries) adds nothing and takes nothing away.
  */
-function evidenceProves(contentOnly: boolean, evidence: readonly ProofEvidence[], checksUsed: readonly string[], readers: ReadonlySet<string>, childResults: ReadonlyArray<{ result: ProofResult }>): boolean {
+function evidenceProves(contentOnly: boolean, evidence: readonly ProofEvidence[], checksUsed: readonly string[], checks: { readers: ReadonlySet<string>; staticChecks: ReadonlySet<string> }, childResults: ReadonlyArray<{ result: ProofResult }>): boolean {
   // A check that fails on the original code (a test proof) proves the requirement, whatever else stands beside it.
   if (evidence.some((item) => item.state === "proven")) return true;
   if (!contentOnly || evidence.some((item) => item.state === "failed" || item.state === "not_checked" || item.notProvenReason !== undefined)) return false;
-  const readsOnly = evidence.length > 0 && evidence.length === checksUsed.length && checksUsed.every((checkId) => readers.has(checkId));
+  // A requirement with parts (children) keeps every check a reader: its children's checks are its evidence too, and one child not proven by reading must not be covered by another child's proof.
+  const alsoReads = (checkId: string): boolean => childResults.length === 0 && checks.staticChecks.has(checkId);
+  const readsOnly = evidence.length > 0 && evidence.length === checksUsed.length && checksUsed.some((checkId) => checks.readers.has(checkId))
+    && checksUsed.every((checkId) => checks.readers.has(checkId) || alsoReads(checkId));
   return readsOnly || (childResults.length > 0 && childResults.every((entry) => entry.result === "proven"));
 }
 
@@ -364,10 +368,10 @@ function textFilesOf(claim: PlanClaim): string[] | undefined {
 }
 
 /** `evidenceProves` for one claim: a text-only requirement (a comment, a docstring, a documentation line) is proven by a passing check that reads a file it names, in any change; anything else keeps the rule of its change. */
-function evidenceProvesText(claim: PlanClaim, input: { contentOnly: boolean; evidence: readonly ProofEvidence[]; checksUsed: readonly string[]; readers: ReadonlySet<string>; proposed: ReadonlyArray<{ id: string; command: Parameters<typeof isStaticReaderCommand>[0] }>; childResults: ReadonlyArray<{ result: ProofResult }> }): boolean {
+function evidenceProvesText(claim: PlanClaim, input: { contentOnly: boolean; evidence: readonly ProofEvidence[]; checksUsed: readonly string[]; readers: ReadonlySet<string>; staticChecks: ReadonlySet<string>; proposed: ReadonlyArray<{ id: string; command: Parameters<typeof isStaticReaderCommand>[0] }>; childResults: ReadonlyArray<{ result: ProofResult }> }): boolean {
   const files = textFilesOf(claim);
   const readers = files === undefined ? input.readers : new Set([...input.readers, ...input.proposed.filter((check) => readsOneOf(check.command, files)).map((check) => check.id)]);
-  return evidenceProves(input.contentOnly || files !== undefined, input.evidence, input.checksUsed, readers, input.childResults);
+  return evidenceProves(input.contentOnly || files !== undefined, input.evidence, input.checksUsed, { readers, staticChecks: input.staticChecks }, input.childResults);
 }
 
 /**
@@ -593,7 +597,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     }
     const has = (state: ProofEvidenceState) => evidence.some((item) => item.state === state);
     // A requirement about the text of a file (a comment, a docstring, a documentation line), whatever file: a passing check that reads that file proves it, like a document's text. Behaviour keeps the strict rule.
-    const provenOnEvidence = evidenceProvesText(claim, { contentOnly, evidence, checksUsed, readers, proposed: readingProofs, childResults });
+    const provenOnEvidence = evidenceProvesText(claim, { contentOnly, evidence, checksUsed, readers, staticChecks, proposed: readingProofs, childResults });
     // A failure is never hidden by a proof beside it.
     const base: ProofResult = has("failed") || childResults.some((entry) => entry.result === "failed") ? "failed"
       : provenOnEvidence || suiteProves ? "proven"
