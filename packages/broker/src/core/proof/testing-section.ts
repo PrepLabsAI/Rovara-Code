@@ -133,6 +133,8 @@ function rowResult(row: TestingRow): string {
 
 /** The command, cut at a word boundary to `max` (never in the middle of a word), as a code span's text. */
 const commandCell = (command: string, max: number): string => cell(inertCodeLine(atWordBoundary(command, max), max));
+/** The same for a code span in a list line, not a table cell: a `|` is kept as written (only a table needs it changed); a backquote still cannot end the span. */
+const commandSpan = (command: string, max: number): string => inertCodeLine(atWordBoundary(command, max), max).replaceAll("`", "'");
 
 /**
  * The table of checks: the check's name, what it does in plain words, and the result. A command Rovara wrote itself (a built-in file check) is said as what it does, never as its shell script; any other command is
@@ -149,7 +151,7 @@ function checkTable(rows: readonly TestingRow[], labelMax: number, commandMax: n
 function exactCommandLines(rows: readonly TestingRow[], level: number): string[] {
   const worded = rows.filter((row) => row.what !== undefined);
   if (level >= 3 || worded.length === 0) return [];
-  return ["", "<details>", "<summary>Exact commands</summary>", "", ...worded.map((row) => `- ${cell(inertLine(row.label, 80))}: \`${commandCell(row.command, TESTING_COMMAND_MAX)}\``), "", "</details>"];
+  return ["", "<details>", "<summary>Exact commands</summary>", "", ...worded.map((row) => `- ${cell(inertLine(row.label, 80))}: \`${commandSpan(row.command, TESTING_COMMAND_MAX)}\``), "", "</details>"];
 }
 
 /**
