@@ -31,6 +31,8 @@ import { digestSlotDay, holdOf } from "./schedule.js"; import { projectNoticeRow
 import { tenantIsCompanys, type ChannelCompanyOf } from "../channel/company.js";
 import { repairToldExpiryOf, repairToldKey, setupBrokenSubjectId, setupBrokenSubjectOf } from "../setup-agent/broken-notice.js";
 import { setupAdminNoticeWords } from "../setup-agent/recheck-rows.js";
+import { STALE_WAIT_CLOSE_AFTER_DAYS } from "../stale-wait/timings.js";
+import { staleWaitNoteOf, staleWaitStatus, type StaleWaitNote } from "./stale-wait-words.js";
 
 type Log = (entry: Record<string, unknown>) => void;
 
@@ -166,10 +168,11 @@ async function writeQueuedRows(
   kind: AttentionKind,
   people: readonly string[],
   nowMs: number,
+  staleWait?: StaleWaitNote,
 ): Promise<void> {
   for (const developerId of people) {
     if (deps.pending !== false) await deps.store.put({
-      item: { ...pendingKey(change.orgId, developerId, change.sessionId, kind), entityType: "NOTIFY_PENDING", orgId: change.orgId, developerId, sessionId: change.sessionId, kind, at: change.at, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
+      item: { ...pendingKey(change.orgId, developerId, change.sessionId, kind), entityType: "NOTIFY_PENDING", orgId: change.orgId, developerId, sessionId: change.sessionId, kind, at: change.at, ...(staleWait === undefined ? {} : { staleWait }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
     });
     if (kind !== "upkeep_paused" && kind !== "setup_broken") await putInboxRow(deps.store, deps.log, { orgId: change.orgId, developerId, sessionId: change.sessionId, kind, at: change.at, nowMs }, INDEX_EXPIRY_ATTRIBUTE);
   }
@@ -191,6 +194,34 @@ export async function queueAttention(deps: { store: Pick<DocumentStore, "put" | 
     return people.length;
   } catch (error) {
     (deps.log ?? ((entry) => console.log(JSON.stringify({ component: "broker", ...entry }))))({ event: "attention.queue_failed", sessionId: change.sessionId, error: error instanceof Error ? error.name : "unknown" });
+    return 0;
+  }
+}
+
+/**
+ * A task that has waited on a person for days (core/stale-wait): the reminder, the notice that it closes tomorrow, or the last reminder of a task that was not closed. It rides the same queue as every other "needs you": one pending
+ * row and one inbox row per person, in the state the session stands in now, so it is batched, held for quiet hours, tried again and told through the same chats (the thread the task started in included) and email. The row names the
+ * note (`staleWait`), and delivery puts its words on the status line. Only a session that stands in a state somebody is asked to act on gets one: any other answers 0. Never throws. Answers how many people were queued.
+ */
+export async function queueStaleWaitNotice(
+  deps: { store: Pick<DocumentStore, "put" | "query">; now?: () => Date; log?: Log; realtime?: Pick<RealtimePublisher, "publish"> | undefined; peopleOf?: PeopleOf; pending?: boolean },
+  input: { session: AgentSessionRecord; note: StaleWaitNote },
+): Promise<number> {
+  const { session } = input;
+  try {
+    if (session.subject.kind !== "task" || session.endedAt !== undefined) return 0;
+    const kind = attentionKindOf(session.summary);
+    if (kind === undefined || kind === "done") return 0;
+    const nowMs = (deps.now ?? (() => new Date()))().getTime();
+    const at = new Date(nowMs).toISOString();
+    const changed: SessionChange = { orgId: session.orgId, sessionId: session.sessionId, at, session, summary: session.summary, previous: session.summary, summaryRevision: 0, statusChanged: false, stepChanged: false, ended: false };
+    const onTask = await readTaskPeople(deps, changed);
+    const people = await attentionRecipients(deps.store, session, session.summary, kind, onTask);
+    await writeQueuedRows(deps, changed, kind, people, nowMs, input.note);
+    await publishAttentionChanged(deps.realtime, session.orgId, people, session.sessionId, kind);
+    return people.length;
+  } catch (error) {
+    (deps.log ?? ((entry) => console.log(JSON.stringify({ component: "broker", ...entry }))))({ event: "attention.stale_wait_queue_failed", sessionId: session.sessionId, error: error instanceof Error ? error.name : "unknown" });
     return 0;
   }
 }
@@ -419,7 +450,7 @@ export function batchEventId(orgId: string, developerId: string, target: string,
 /** The email route's key among a person's targets (a chat target's key always has a `:`). */
 export const EMAIL_TARGET = "email";
 
-interface PendingRow { key: { pk: string; sk: string }; orgId: OrgId; developerId: string; sessionId: string; kind: PendingKind; at: string; done: Set<string>; /** `stopped_by_admin` only: the admin's name as the stop wrote it. */ stoppedBy?: string }
+interface PendingRow { key: { pk: string; sk: string }; orgId: OrgId; developerId: string; sessionId: string; kind: PendingKind; at: string; done: Set<string>; /** `stopped_by_admin` only: the admin's name as the stop wrote it. */ stoppedBy?: string; /** A reminder of a task that waits on a person for days (`queueStaleWaitNotice`): its words go on the status line. */ staleWait?: StaleWaitNote }
 
 function pendingRowOf(item: StoredDocument, nowSeconds: number): PendingRow | undefined {
   const { orgId, developerId, sessionId, kind, at, sk } = item;
@@ -435,7 +466,8 @@ function pendingRowOf(item: StoredDocument, nowSeconds: number): PendingRow | un
   // The email is sent at most once: a row claimed for an email (the hosted product's `emailClaimed`, written before the send) or marked sent counts as sent.
   if (item["emailSent"] === true || typeof item["emailClaimed"] === "number") done.add(EMAIL_TARGET);
   const stoppedBy = item["stoppedBy"];
-  return { key: { pk: PENDING_PK, sk }, orgId: orgId, developerId, sessionId, kind: kind as PendingKind, at, done, ...(kind === STOPPED_BY_ADMIN && typeof stoppedBy === "string" ? { stoppedBy } : {}) };
+  const staleWait = staleWaitNoteOf(item["staleWait"]);
+  return { key: { pk: PENDING_PK, sk }, orgId: orgId, developerId, sessionId, kind: kind as PendingKind, at, done, ...(kind === STOPPED_BY_ADMIN && typeof stoppedBy === "string" ? { stoppedBy } : {}), ...(staleWait === undefined ? {} : { staleWait }) };
 }
 
 /** One person's marker: when it last sent anything, per target how many tries failed in a row and when it may try again, and the local day whose digest was last sent. */
@@ -757,11 +789,13 @@ async function resolveTaskRow(
   if (access === undefined || kind !== row.kind || (session.endedAt !== undefined && kind !== "done" && kind !== "failed")) return { state: "stale" };
   // The summary can lag the task: read the task itself right before it is told, and drop a row whose state it has moved past (a plan approved while the "needs you" waited).
   if (deps.taskMoved !== undefined && await deps.taskMoved(session, kind).catch(() => false)) return { state: "stale" };
-  if (await isAlreadyCarded(deps, kind, session)) carded.add(row.sessionId);
+  // A reminder of a long wait is a new message: it is never held back because the thread already has the plan's card.
+  if (row.staleWait === undefined && await isAlreadyCarded(deps, kind, session)) carded.add(row.sessionId);
   allowedSessions.set(row.sessionId, session);
   const link = deps.link?.(session);
   const title = oneLine(access.owner ? session.title : hideEmailAddresses(session.title), TITLE_MAX) || "A task";
-  return { state: "current", line: { title, status: oneLine(taskStatusText(sessionTaskStatus(session.summary)), 200), link, kind } };
+  const base = oneLine(taskStatusText(sessionTaskStatus(session.summary)), 200);
+  return { state: "current", line: { title, status: row.staleWait === undefined ? base : oneLine(staleWaitStatus(row.staleWait, base, STALE_WAIT_CLOSE_AFTER_DAYS), 300), link, kind } };
 }
 
 async function resolvePendingRow(

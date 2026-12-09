@@ -8,6 +8,7 @@ import { routeNotServed, errorBody,
 } from "@agentx/contracts";
 import { AGENT_SESSION_CONTRACT_VERSION, OWNER_LEFT_PROJECT_WORDS, OWNER_UNREADABLE_WORDS, chargedToWords } from "@agentx/contracts";
 import { closeHasDigest } from "../../core/task-flow/close-acceptance.js";
+import { wantsPullRequestsListed } from "../../core/task-flow/close-pull-requests.js";
 import { parseBody } from "../../core/task-flow/owner-round.js";
 import type { ControlResult } from "../../core/sessions/control.js";
 import { noSuchSession, createSessionAccess, requireLevelOf, type SessionAccess, type SessionMembers } from "../../core/sessions/access.js";
@@ -299,8 +300,9 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
   async function previewClose(session: AgentSessionRecord, you: SessionAccess, caller: TaskCaller, path: string): Promise<BrokerResponse> {
     requireLevelOf(you, "edit", "close it");
     if (session.subject.kind !== "task") throw noSuchSession();
-    const action = parseBody(TaskCloseActionSchema, new URL(path, "http://local").searchParams.get("action"));
-    return json(200, await flow.previewClose(caller, session.subject.taskId, action));
+    const query = new URL(path, "http://local").searchParams;
+    const action = parseBody(TaskCloseActionSchema, query.get("action"));
+    return json(200, await flow.previewClose(caller, session.subject.taskId, action, { pullRequests: wantsPullRequestsListed(query) }));
   }
 
   async function answerClose(session: AgentSessionRecord, caller: TaskCaller, body: Record<string, unknown>): Promise<BrokerResponse> {
@@ -337,12 +339,17 @@ async function taskReadAnswer(flow: TaskFlow, orgId: OrgId, session: AgentSessio
   return json(200, await timed(timer, "activity", () => readSessionActivity({ store: flow.deps.store, companyId: orgId }, { workspaceId: task.workspaceId, ended: session.endedAt !== undefined, after: query.get("after"), limit: query.get("limit") })));
 }
 
+/** What a close request may carry. DEC 304: the old session request still takes only requestId (and, now, `closePullRequests`, which is no unpublished-work consent). Boolean forwarding accompanies displayed consent. */
+function assertCloseFields(body: Record<string, unknown>): void {
+  if (!closeHasDigest(body) && Object.keys(body).some((name) => name !== "requestId" && name !== "closePullRequests")) throw agentXError("CONFIG_INVALID", "a close needs a request ID and takes nothing else (there is no unpublished work to discard on this install)");
+  if (typeof body["requestId"] !== "string" || Object.keys(body).some((name) => !["requestId", "expectedPreviewDigest", "discard_unpublished", "discardUnpublished", "closePullRequests"].includes(name))) throw agentXError("CONFIG_INVALID", "a close needs a request ID and valid close fields");
+  if (body["closePullRequests"] !== undefined && typeof body["closePullRequests"] !== "boolean") throw agentXError("CONFIG_INVALID", "close pull requests must be a boolean");
+}
+
 /** The bridge's existing camel-case flag is the same intent, never a replacement digest. */
-function closeInput(body: Record<string, unknown>): { requestId: string; expectedPreviewDigest?: unknown; discard_unpublished?: boolean } {
-  // DEC 304: the old session request still takes only requestId. Boolean forwarding accompanies displayed consent.
-  if (!closeHasDigest(body) && Object.keys(body).some((name) => name !== "requestId")) throw agentXError("CONFIG_INVALID", "a close needs a request ID and takes nothing else (there is no unpublished work to discard on this install)");
-  if (typeof body["requestId"] !== "string" || Object.keys(body).some((name) => !["requestId", "expectedPreviewDigest", "discard_unpublished", "discardUnpublished"].includes(name))) throw agentXError("CONFIG_INVALID", "a close needs a request ID and valid close fields");
+function closeInput(body: Record<string, unknown>): { requestId: string; expectedPreviewDigest?: unknown; discard_unpublished?: boolean; closePullRequests?: boolean } {
+  assertCloseFields(body);
   const snake = body["discard_unpublished"], camel = body["discardUnpublished"];
   if ((snake !== undefined && typeof snake !== "boolean") || (camel !== undefined && typeof camel !== "boolean") || (snake !== undefined && camel !== undefined && snake !== camel)) throw agentXError("CONFIG_INVALID", "discard unpublished must be one boolean");
-  return { requestId: body["requestId"], ...(Object.hasOwn(body, "expectedPreviewDigest") ? { expectedPreviewDigest: body["expectedPreviewDigest"] } : {}), ...(snake === undefined && camel === undefined ? {} : { discard_unpublished: (snake ?? camel) as boolean }) };
+  return { requestId: body["requestId"] as string, ...(Object.hasOwn(body, "expectedPreviewDigest") ? { expectedPreviewDigest: body["expectedPreviewDigest"] } : {}), ...(snake === undefined && camel === undefined ? {} : { discard_unpublished: (snake ?? camel) as boolean }), ...(body["closePullRequests"] === true ? { closePullRequests: true } : {}) };
 }

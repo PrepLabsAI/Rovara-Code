@@ -4650,6 +4650,39 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
       },
       "Type": "AWS::Scheduler::Schedule",
     },
+    "CoreEngineJobsJobStaleWaitsEAC373DA": {
+      "Properties": {
+        "Description": "Core engine job stale-waits",
+        "FlexibleTimeWindow": {
+          "Mode": "OFF",
+        },
+        "GroupName": {
+          "Ref": "CoreEngineJobsScheduleGroupABAD63AF",
+        },
+        "ScheduleExpression": "rate(15 minutes)",
+        "State": "ENABLED",
+        "Target": {
+          "Arn": {
+            "Fn::GetAtt": [
+              "BrokerE1355FD6",
+              "Arn",
+            ],
+          },
+          "Input": "{"source":"agentx.core-job","job":"stale-waits"}",
+          "RetryPolicy": {
+            "MaximumEventAgeInSeconds": 120,
+            "MaximumRetryAttempts": 1,
+          },
+          "RoleArn": {
+            "Fn::GetAtt": [
+              "CoreEngineJobsInvokeRole08FF5F47",
+              "Arn",
+            ],
+          },
+        },
+      },
+      "Type": "AWS::Scheduler::Schedule",
+    },
     "CoreEngineJobsJobUpkeepNight99A21E36": {
       "Properties": {
         "Description": "Core engine job upkeep-night",

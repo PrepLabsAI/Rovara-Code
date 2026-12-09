@@ -271,6 +271,8 @@ describe("the health route's grants (A13)", () => {
       // row the transitions never reached (a task that stopped waiting without the index) expires 400 days after it was last written, and the reconcile job writes it again while the wait is real. Not a durable
       // record: it holds a task id, a revision and a kind, and the live judgement decides every card.
       "packages/broker/src/core/decisions/waiting-index.ts",
+      // QUEUE-STALE-WAITS: the stale-wait sweep's scan place (STALE_WAIT_SCAN, three days) is a cursor that is rebuilt from the start when it is gone, not a durable record.
+      "packages/broker/src/core/stale-wait/sweep.ts",
     ]);
     const found = execFileSync("grep", ["-rl", "indexExpiresAt\\|INDEX_EXPIRY_ATTRIBUTE", "packages", "infra/lib", "--include=*.ts", "--exclude-dir=dist", "--exclude-dir=node_modules"], { encoding: "utf8" }).trim().split("\n").filter((file) => file !== "");
     expect(found.filter((file) => !allowed.has(file))).toEqual([]);

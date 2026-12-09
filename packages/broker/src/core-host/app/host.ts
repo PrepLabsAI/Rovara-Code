@@ -25,8 +25,8 @@ export function createSessionControlHost(deps: TaskFlowDeps, options: { expected
       return cancelTask(deps, taskId);
     },
 
-    async closeTask(taskId, _requestId, principal) {
-      await closeTask(deps, { principal, client: "app" }, taskId);
+    async closeTask(taskId, _requestId, principal, options) {
+      await closeTask(deps, { principal, client: "app" }, taskId, options?.closePullRequests === true ? { closePullRequests: true } : undefined);
     },
 
     async planCloseTask(taskId, input, principal, sessionId) {

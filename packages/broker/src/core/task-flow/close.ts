@@ -20,10 +20,16 @@ import { iso, log } from "./support.js";
 import { flushBeforeClose } from "./money-stop.js";
 import { closeSlotItems } from "../machine-queue/queue.js";
 import { announceTaskEnd } from "./task-end.js";
+import { closeRovaraPullRequestsWhen } from "./close-pull-requests.js";
 import { DocumentStoreError } from "@agentx/contracts";
 
 const CLOSE_ATTEMPTS = 3;
 type ChangeOp = ReturnType<typeof change.set>;
+
+/** What a close may also do. `closePullRequests`: after the task closes, close the open pull requests Rovara itself opened for it (close-pull-requests.ts). Off unless asked. */
+export interface CloseOptions { closePullRequests?: boolean }
+/** Whether a close request asks for the task's pull requests to be closed too (exactly `true`; anything else is off). */
+export const wantsPullRequestsClosed = (input: unknown): boolean => typeof input === "object" && input !== null && (input as { closePullRequests?: unknown }).closePullRequests === true;
 
 /** Who closes the task, for the audit record. */
 export type CloseActor = { type: "person" | "system"; id: string };
@@ -102,14 +108,14 @@ export async function closeTask(deps: TaskFlowDeps, caller: TaskCaller, taskId: 
     if (task === undefined) throw agentXError("TASK_NOT_FOUND", "no such task");
     return taskViewOf(deps, task);
   }
-  return closeLoadedTask(deps, await loadOwnedTask(deps, caller, taskId), caller.principal.personId);
+  return closeLoadedTask(deps, await loadOwnedTask(deps, caller, taskId), caller.principal.personId, "person", { closePullRequests: wantsPullRequestsClosed(input) });
 }
 
 /**
  * Closes a task the flow itself is finished with (a setup run that ended: its workspace, its machine and its slot are given back). `actorId` is who the audit names; the task's own person is
  * the one the start named. It does the same as `closeTask`, with no caller to check: the flow has just read the task's own record.
  */
-export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, actorId: string, actorType: CloseActor["type"] = "person"): Promise<TaskView> {
+export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, actorId: string, actorType: CloseActor["type"] = "person", options: CloseOptions = {}): Promise<TaskView> {
   assertLegacyClose(loaded);
   const taskId = loaded.taskId;
   let task = loaded;
@@ -134,6 +140,8 @@ export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, ac
   }
   if (task.closedAt === undefined) throw agentXError("WORKSPACE_BUSY", "Rovara could not close the task just now; try again");
   await syncTaskIndex(deps, task.workspaceId);
+  // The pull requests go after the task is closed, and a failure there never undoes the close (it is logged by the step itself).
+  await closeRovaraPullRequestsWhen(deps, task, options.closePullRequests);
   return taskViewOf(deps, task);
 }
 

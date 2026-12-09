@@ -27,7 +27,7 @@ export interface SessionControlHost {
   /** The task's own cancel, idempotent by `requestId`. */
   cancelTask(taskId: string, requestId: string): Promise<{ nothingRunning: boolean; message?: string } | void>;
   /** Closes the task (the task flow's own close, as the person who asked), idempotent by `requestId`. */
-  closeTask?(taskId: string, requestId: string, principal: Principal): Promise<void>;
+  closeTask?(taskId: string, requestId: string, principal: Principal, options?: { closePullRequests?: boolean }): Promise<void>;
   /** Pure accepted-close plan, including the session receipt/event/audit. Control commits it before resume. */
   planCloseTask?(taskId: string, input: CloseIntent, principal: Principal, sessionId: SessionId): Promise<SessionClosePlan>;
   /** The task's own workflow retry, at the task's revision now; idempotent by `requestId`. Throws when the workflow is not blocked. */
@@ -254,7 +254,7 @@ export function createSessionControl(deps: ControlDependencies) {
     },
 
     /** Guarded close commits the host plan with its session receipt before resume. Without a digest, the existing close behavior is preserved. */
-    async close(actor: ControlActor, orgId: OrgId, sessionId: SessionId, input: { requestId: string; expectedPreviewDigest?: unknown; discard_unpublished?: boolean }): Promise<ControlResult> {
+    async close(actor: ControlActor, orgId: OrgId, sessionId: SessionId, input: { requestId: string; expectedPreviewDigest?: unknown; discard_unpublished?: boolean; closePullRequests?: boolean }): Promise<ControlResult> {
       if (!REQUEST_ID.test(input.requestId)) return refuse("invalid", "The request ID is not valid.");
       const principal = await principalOf(actor);
       if (principal === undefined) return refuse("not_found", "There is no such session.");
@@ -267,7 +267,7 @@ export function createSessionControl(deps: ControlDependencies) {
       if (prior !== undefined) return prior.action === "close" ? { status: "done", session, repeated: true } : refuse("request_id_reused", "That request ID was already used for something else.");
       if (isEnded(session)) return refuse("ended", SESSION_ENDED_MESSAGE);
       if (session.subject.kind !== "task" || deps.host?.closeTask === undefined) return refuse("unavailable", NOT_AVAILABLE);
-      await deps.host.closeTask(session.subject.taskId, input.requestId, principal);
+      await deps.host.closeTask(session.subject.taskId, input.requestId, principal, input.closePullRequests === true ? { closePullRequests: true } : undefined);
       const request: ControlRequest = { action: "close", by: developerIdOf(principal), at: now().toISOString() };
       const event: SessionEvent = { eventId: sessionEventId("status", `closed-${input.requestId}`), at: request.at, type: "status", actor: actorOf(principal), text: `${nameOf(principal)} closed this.` };
       const repeated = await commit(session, input.requestId, request, [], event, { action: "session.closed", person: principal });

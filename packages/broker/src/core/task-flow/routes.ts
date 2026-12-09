@@ -5,6 +5,7 @@ import { routeNotServed, errorBody, AgentXError, TaskCloseActionSchema, agentXEr
 import type { TaskCaller } from "./deps.js";
 import type { TaskFlow } from "./flow.js";
 import { parseBody } from "./owner-round.js";
+import { wantsPullRequestsListed } from "./close-pull-requests.js";
 import { involvedListOptions, listInvolvedTasks, wantsInvolved } from "./involved.js";
 
 export interface TaskRouteRequest {
@@ -62,8 +63,9 @@ export async function handleTaskRoute(flow: TaskFlow, request: TaskRouteRequest)
 async function taskRoute(flow: TaskFlow, request: TaskRouteRequest, path: string): Promise<TaskRouteResponse> {
     const match = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})(\/close)?$/.exec(path);
     if (match !== null && request.method === "GET" && match[2] === "/close") {
-      const action = parseBody(TaskCloseActionSchema, new URLSearchParams(request.path.split("?")[1] ?? "").get("action"));
-      return { status: 200, body: await flow.previewClose(request.caller, match[1]!, action) };
+      const query = new URLSearchParams(request.path.split("?")[1] ?? "");
+      const action = parseBody(TaskCloseActionSchema, query.get("action"));
+      return { status: 200, body: await flow.previewClose(request.caller, match[1]!, action, { pullRequests: wantsPullRequestsListed(query) }) };
     }
     if (match !== null && request.method === "GET" && match[2] === undefined) return { status: 200, body: { task: await flow.get(request.caller, match[1]!) } };
     if (match !== null && request.method === "POST" && match[2] === "/close") return { status: 200, body: { task: await flow.close(request.caller, match[1]!, jsonBody(request.body)) } };

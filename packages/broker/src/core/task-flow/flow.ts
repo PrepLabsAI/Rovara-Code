@@ -36,7 +36,7 @@ export const TASK_FLOW_INDEXES: readonly IndexDefinition[] = [
 
 export interface TaskFlow {
   readonly deps: TaskFlowDeps;
-  previewClose(caller: TaskCaller, taskId: string, action: TaskCloseAction): ReturnType<typeof previewTaskClose>;
+  previewClose(caller: TaskCaller, taskId: string, action: TaskCloseAction, options?: { pullRequests?: boolean }): ReturnType<typeof previewTaskClose>;
   start(caller: TaskStartCaller, request: unknown): ReturnType<typeof startTask>;
   get(caller: TaskCaller, taskId: string): ReturnType<typeof getTask>;
   list(caller: TaskCaller, options?: { limit?: number; cursor?: string }): ReturnType<typeof listTasks>;
@@ -75,7 +75,7 @@ export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
   if (deps.lighterFlow === true && deps.tierReviewCall === undefined) throw new Error("the lighter flow needs the reviewer call (tierReviewCall): a small change never skips its planning steps without a review");
   return {
     deps,
-    previewClose: (caller, taskId, action) => previewTaskClose(deps, caller, taskId, action),
+    previewClose: (caller, taskId, action, options) => previewTaskClose(deps, caller, taskId, action, options),
     start: (caller, request) => startTask(deps, caller, request),
     get: (caller, taskId) => getTask(deps, caller, taskId),
     list: (caller, options) => listTasks(deps, caller, options),
