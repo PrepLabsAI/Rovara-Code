@@ -1446,6 +1446,59 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     expect((await listWaitingRows(t.world.store, ORG, PA)).rows).toHaveLength(21);
   });
 
+  /** A task of `personId`, stopped by something no limit explains (blocked, no "Keep going?", no document): it can draw no card for anyone. */
+  const stoppedTask = async (t: Awaited<ReturnType<typeof hexSetup>>, personId: string): Promise<string> => {
+    const taskId = await t.waitingTask(personId, ORG, { notWaiting: true });
+    const row = (await t.world.store.get(taskKey(taskId)))!;
+    const stop = { limit: "other" as const };
+    const workflow = blockWorkflow(row["workflow"], stopWords(stop), "2026-11-15T10:00:00.000Z", { stop });
+    await t.world.store.put({ item: { ...row, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue, taskLimitMicros: 10_000_000 } });
+    return taskId;
+  };
+
+  it("a stopped task with no card, of a person who lost access to it, leaks nothing into the listing or the view (no card, count, tab or digest); the listing keeps its row and the reconcile removes it", async () => {
+    const t = await hexSetup({ people: true });
+    const plan = await t.waitingTask(PA);
+    await t.seedPeople(plan, [[PA, "owner"], [PB, "owner"]]);
+    const removed = await stoppedTask(t, PA);
+    await t.seedPeople(removed, [[PA, "owner"], [PB, "owner"]]);
+    const moved = await stoppedTask(t, PA);
+    await t.seedPeople(moved, [[PA, "owner"], [PB, "owner"]]);
+    const rowsOf = async (personId: string) => (await listWaitingRows(t.world.store, ORG, personId)).rows.map((row) => row.taskId).sort();
+    expect(await rowsOf(PB)).toEqual([plan, removed, moved].sort());
+    // PB is taken off one task's People list; the other moves to a project PB holds no grant on. PB's rows stay behind.
+    await t.seedPeople(removed, [[PA, "owner"]], 4);
+    const meta = (await t.world.store.get(taskKey(moved)))!;
+    await t.world.store.put({ item: { ...meta, project: "ledger" } });
+    t.check.mockClear();
+    const shown = await view(t.deps, PB);
+    expect(shown.total).toBe(1);
+    expect(shown.cards.map((card) => card.id)).toEqual([cardOf(plan)]);
+    const text = JSON.stringify(shown);
+    for (const taskId of [removed, moved]) expect(text).not.toContain(taskId);
+    expect(Object.keys(shown.digests)).toEqual([cardOf(plan)]);
+    expect(Object.keys(shown.tabs)).toEqual([]);
+    // Nobody was proved for the two stopped tasks: the only proofs asked are the plan's.
+    expect(t.check.mock.calls.every((call) => (call as unknown[])[0] !== undefined && ((call as unknown[])[0] as { taskId: string }).taskId === plan)).toBe(true);
+    // The listing left both rows to the reconcile, which judges them in full and removes them.
+    expect(await rowsOf(PB)).toEqual([plan, removed, moved].sort());
+    await t.deps.reconcilePerson(cardCaller(PB));
+    expect(await rowsOf(PB)).toEqual([plan]);
+  });
+
+  it("the reconcile removes the row of a stopped task with no card from its own starter's index once the starter lost the grant on its project (the task is among the starter's own scanned tasks)", async () => {
+    const t = await hexSetup({ people: true });
+    const stopped = await stoppedTask(t, PA);
+    await t.seedPeople(stopped, [[PA, "owner"]]);
+    const rowsOfPA = async () => (await listWaitingRows(t.world.store, ORG, PA)).rows.map((row) => row.taskId);
+    expect(await rowsOfPA()).toEqual([stopped]);
+    t.grants.delete(`${PA}|payments`);
+    expect(await t.deps.sources.list(cardCaller(PA))).toEqual([]);
+    expect(await rowsOfPA()).toEqual([stopped]);
+    await t.deps.reconcilePerson(cardCaller(PA));
+    expect(await rowsOfPA()).toEqual([]);
+  });
+
   it("proves each owner of a plan live once for the whole listing, though the owner rule and the payer of the step both ask (a co-owner is not the starter, so the payer is read)", async () => {
     const t = await hexSetup({ people: true });
     const taskId = await t.waitingTask(PA);

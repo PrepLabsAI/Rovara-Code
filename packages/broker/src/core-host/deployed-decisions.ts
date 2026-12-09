@@ -656,10 +656,16 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     const fresh = ids.filter((id) => !seen.has(id));
     for (const id of fresh) seen.add(id);
     counts.scanned += fresh.length;
+    // The person's rows for these tasks, read BEFORE judging: a task judged stale has its row removed only if it is still the row read here (a row a transition or a People change wrote after the judgement stays). A listing
+    // leaves the row of a task that can draw no card to this judgement, so a scanned task's stale row is removed here, not only an unscanned one's (`confirmUnscannedRows`).
+    const before = fresh.length === 0 ? [] : await deps.store.getMany(fresh.map((taskId) => waitingRowKey({ companyId, personId: person.personId, taskId })));
     const judged: Array<{ taskId: string; item: DecisionItem | undefined }> = [];
-    for (const taskId of fresh) {
+    for (const [index, taskId] of fresh.entries()) {
       const result = await person.judge(taskId);
-      if (!result.stale) judged.push({ taskId, item: result.item });
+      if (!result.stale) { judged.push({ taskId, item: result.item }); continue; }
+      const stored = before[index];
+      const row = stored === undefined ? undefined : waitingRowOf(stored, companyId, person.personId);
+      if (row !== undefined) await dropWaitingRow(deps.store, row).catch(() => false);
     }
     counts.nominated += judged.length;
     counts.cards += judged.filter((entry) => entry.item !== undefined).length;
