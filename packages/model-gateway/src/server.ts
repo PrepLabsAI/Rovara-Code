@@ -74,7 +74,7 @@ const REFUSAL_CODE = /^[a-z0-9_]{1,64}$/u;
 /** A refusal code as it is logged: a fixed lower-case word, or "other" for anything else (a code never carries provider text). */
 export const logCode = (code: string): string => REFUSAL_CODE.test(code) ? code : "other";
 const PAYER = /^[a-z0-9_]{1,32}$/u;
-export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "strict_tools_retried"; route: "agent"; payer?: string; upstreamStatus: number; retriedStatus?: number } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
+export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string; cause?: "price_estimated" | "input_unbounded" | "prompt_cache" } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "strict_tools_retried"; route: "agent"; payer?: string; upstreamStatus: number; retriedStatus?: number } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
   catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed" | "retiredAt" | "loaded">>;
@@ -304,6 +304,11 @@ export const CONTROL_BODY_BYTES = 16 * 1024;
 export const FAILURE_BODY_BYTES = 64 * 1024;
 export const OVERRUN_BUSY_MESSAGE = "Another call for this company may exceed its reserved cost right now; try again in a moment.";
 export const OVERRUN_BUSY_RETRY_SECONDS = 2;
+/**
+ * BUSY-RETRY-1209: the mark on the gateway's OWN overrun-busy 429 (one overrun-capable call in flight per company). The call was refused before any hold, key or provider byte: nothing was reserved, sent or charged, so the runtime may send the same
+ * request once more a moment later (model-runtime OVERRUN_BUSY_HEADER; a test pins the two names equal). A provider's 429 never carries it. A fixed value, never any text.
+ */
+export const OVERRUN_BUSY_HEADER = "x-rovara-overrun-busy";
 export const ENDED_TASK_POLL_MS = 1000;
 const JSON_HEADERS = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const PREFIX: Record<MeterItem, string> = { task: "Budget has been exceeded! Key=task", person: "ExceededBudget: User=person", project: "Budget has been exceeded! Project=project", company: "Budget has been exceeded! Team=company", upkeep: "Budget has been exceeded! Upkeep=project" };
@@ -936,7 +941,7 @@ const taskHold = (route: GatewayRoute): { holdTask?: true } => route.product ? {
 interface ReserveAnswer { status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; limit?: string; after?: AfterSpend; figures?: TaskFigures | undefined; cap?: MeterItem; reason?: RefusedLogReason; overrunBusy?: true }
 async function answerReserveRefusal(reserved: Extract<ReserveResult, { ok: false }>, ctx: { route: GatewayRoute; fit: Fit; estimate: number; scope: MeterScope; caps: Caps; upkeep: boolean; signal: AbortSignal; wait: <T>(operation: Promise<T>) => Promise<T> }): Promise<ReserveAnswer> {
   if (reserved.reason === "busy") {
-    return reserved.overrunInFlight === true ? { status: 429, code: "busy", message: OVERRUN_BUSY_MESSAGE, headers: { "retry-after": String(OVERRUN_BUSY_RETRY_SECONDS) }, overrunBusy: true } : { status: 503, code: "unavailable", message: "model access unavailable", reason: "meter_busy" };
+    return reserved.overrunInFlight === true ? { status: 429, code: "busy", message: OVERRUN_BUSY_MESSAGE, headers: { "retry-after": String(OVERRUN_BUSY_RETRY_SECONDS), [OVERRUN_BUSY_HEADER]: "1" }, overrunBusy: true } : { status: 503, code: "unavailable", message: "model access unavailable", reason: "meter_busy" };
   }
   if (reserved.held) return { status: 429, code: "budget_held", message: "budget is held by another call", headers: { "retry-after": "2" } };
   // The routes word a permanent refusal from the amount the call had to FIT (its hold, or one micro for a spend-first call: never "this call costs too much" for a limit that was passed by spend).
@@ -1294,7 +1299,9 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       const answer = await answerReserveRefusal(reserved, { route, fit, estimate, scope, caps, upkeep, signal: controller.signal, wait });
       if (answer.overrunBusy === true) {
         try { deps.metrics.overrunBusy(claims.iss, claims.cid); } catch { /* A metrics outage never changes admission or settlement. */ }
-        log({ event: "overrun_busy", company: claims.cid });
+        // BUSY-1209: which of the three overrun-capable reasons the refused call had (a fixed word), so a busy answer can be traced to its cause. The admission rule itself is unchanged. A call that is not overrun-capable
+        // (refused because a call on the company's own source holds that source's one slot) has no cause.
+        log({ event: "overrun_busy", company: claims.cid, ...(!overrunCapable ? {} : { cause: price.estimated ? "price_estimated" : !guarded.inputBounded ? "input_unbounded" : "prompt_cache" }) });
       }
       if (answer.reason !== undefined) refusedReason = answer.reason;
       refusedCap = answer.cap;
