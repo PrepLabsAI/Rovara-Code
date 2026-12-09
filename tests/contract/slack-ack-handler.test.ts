@@ -194,6 +194,9 @@ describe("the Slack Lambda's entry taking a handed-off event", () => {
     expect(isHandedOffSlackEvent({ source: "agentx.slack-adapter", kind: "event", event: {} })).toBe(false);
     expect(isHandedOffSlackEvent(null)).toBe(false);
     expect(isHandedOffSlackEvent(signedRequest(mention))).toBe(false);
+    // never an API Gateway request, which always carries a requestContext, whatever other fields it has
+    expect(isHandedOffSlackEvent({ ...handedOff({}), requestContext: {} })).toBe(false);
+    expect(isHandedOffSlackEvent({ ...signedRequest(mention), requestContext: { http: { method: "POST" } }, source: "agentx.slack-ack", kind: "event", event: signedRequest(mention) })).toBe(false);
   });
 
   it("runs the carried request through the whole ingress, which checks its signature again", async () => {

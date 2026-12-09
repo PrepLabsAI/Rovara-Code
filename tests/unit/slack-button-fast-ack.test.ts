@@ -114,7 +114,7 @@ describe("a press of Approve, from Slack's request to the thread", () => {
     const cases: Array<[string, unknown, number]> = [
       ["an ack time in the future", { ackedAt: NOW + 10_000 }, NOW],
       ["an ack time more than five minutes from the signed time", { ackedAt: NOW + 301_000 }, NOW + 302_000],
-      ["an ack time Lambda could not have kept", { ackedAt: NOW }, NOW + 6 * 3_600_000 + 1_000],
+      ["an ack time older than the press's response URL lives", { ackedAt: NOW }, NOW + 30 * 60_000 + 1_000],
       ["a body changed after Slack signed it", { ackedAt: NOW, event: { ...request, body: request.body.replace("plan.approve", "plan.reject") } }, NOW + 1_000],
     ];
     for (const [, overrides, at] of cases) {

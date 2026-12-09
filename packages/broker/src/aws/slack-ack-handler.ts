@@ -30,9 +30,11 @@ const PRESS_BODY_LIMIT = 262_144;
 /** A signed Slack event the entry handed to an asynchronous invoke of this Lambda, after Slack had its answer. The request is carried as API Gateway sent it, so the check is made again. */
 export interface HandedOffSlackEvent { source: "agentx.slack-ack"; kind: "event"; event: HttpApiV2Event }
 
+/** Recognised only without a `requestContext`, which API Gateway always adds: a request from outside is never taken for a hand-off (as `isHandedOffSlackPress`). */
 export function isHandedOffSlackEvent(event: unknown): event is HandedOffSlackEvent {
-  const value = event as Partial<HandedOffSlackEvent> | null;
-  return typeof value === "object" && value !== null && value.source === "agentx.slack-ack" && value.kind === "event" && typeof value.event === "object" && value.event !== null;
+  const value = event as (Partial<HandedOffSlackEvent> & { requestContext?: unknown }) | null;
+  return typeof value === "object" && value !== null && value.source === "agentx.slack-ack" && value.kind === "event" && value.requestContext === undefined
+    && typeof value.event === "object" && value.event !== null;
 }
 
 interface AckResponse { statusCode: number; headers?: Record<string, string>; body?: string }

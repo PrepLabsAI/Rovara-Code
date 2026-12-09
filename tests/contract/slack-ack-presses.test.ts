@@ -63,16 +63,18 @@ describe("the signature check made against the time the entry acknowledged the r
   const sign = (timestamp: number, text = body, secret = signingSecret) => `v0=${createHmac("sha256", secret).update(`v0:${String(timestamp)}:${text}`).digest("hex")}`;
   const at = (ackedAt: unknown, nowMs: number, timestamp = NOW_SECONDS, text = body, signed = sign(timestamp)) => validSignatureAtAck(signingSecret, String(timestamp), signed, text, ackedAt, nowMs);
 
-  it("accepts a request the entry took in Slack's window, however late the copy runs (up to what Lambda keeps an asynchronous event)", () => {
+  it("accepts a request the entry took in Slack's window, however late the copy runs (up to how long Slack keeps the press's response URL, thirty minutes)", () => {
     expect(at(NOW + 1_000, NOW + 1_000)).toBe(true);
     // the plain check refuses it by then: more than five minutes after Slack signed it
     expect(validSignature(signingSecret, String(NOW_SECONDS), sign(NOW_SECONDS), body, NOW + 20 * 60_000)).toBe(false);
     expect(at(NOW + 1_000, NOW + 20 * 60_000)).toBe(true);
-    expect(at(NOW + 1_000, NOW + 1_000 + 6 * 3_600_000)).toBe(true);
+    expect(at(NOW + 1_000, NOW + 1_000 + 30 * 60_000)).toBe(true);
   });
 
-  it("refuses a request older than Lambda keeps an event", () => {
-    expect(at(NOW + 1_000, NOW + 1_000 + 6 * 3_600_000 + 1)).toBe(false);
+  it("refuses a hand-off older than Slack keeps the response URL (thirty minutes), well inside what Lambda keeps an event", () => {
+    expect(at(NOW + 1_000, NOW + 1_000 + 30 * 60_000 + 1)).toBe(false);
+    expect(at(NOW + 1_000, NOW + 1_000 + 3_600_000)).toBe(false);
+    expect(at(NOW + 1_000, NOW + 1_000 + 6 * 3_600_000)).toBe(false);
   });
 
   it("refuses an ack time that is not within five minutes of the signed timestamp, before or after it: a request cannot be accepted outside the window Slack signed it for", () => {
