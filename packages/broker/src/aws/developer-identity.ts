@@ -104,6 +104,8 @@ export function developerIdentityConfigFromEnvironment(env: NodeJS.ProcessEnv): 
   const config: DeveloperIdentityLambdaConfig = {
     ...githubFrom(env),
     env: required(env, "AGENTX_ENV"),
+    // Only the page's wording: AGENTX_ENV stays the token claim and the secret path. Absent or empty: the page says AGENTX_ENV.
+    ...((label) => (label === "" ? {} : { envLabel: label }))(env.DEVELOPER_SIGNIN_ENV_LABEL ?? ""),
     issuer: required(env, "DEVELOPER_TOKEN_ISSUER"),
     slack: { enabled: env.DEVELOPER_SIGNIN_SLACK === "enabled", ...(teamId === "" ? {} : { teamId }), ...sinceFrom(env.DEVELOPER_SIGNIN_SLACK_SINCE) },
     // Spec 025 E16: absent means the pop-up is allowed; only named environments set it.

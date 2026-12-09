@@ -51,6 +51,9 @@ export const SLACK_ORCHESTRATOR_REPOSITORY = "agentx-slack-orchestrator";
 // #1277: the firewall setting the live foundation was deployed with (infra/lib/agent-dns-firewall.ts; tests/contract/release-dns-firewall.test.ts keeps the names in step). Not
 // imported from infra: this script loads before the build.
 const DNS_FIREWALL_CONTEXT_KEY = "agentxDnsFirewall";
+// What the sign-in page calls the environment (infra/lib/signin-env-label.ts SIGNIN_ENV_LABEL_CONTEXT_KEY; tests/contract/signin-environment-label.test.ts keeps the names in step). The legacy
+// deployment is "production" to the API in every account, so the beta release names itself here; production's release passes nothing.
+export const SIGNIN_ENV_LABEL_CONTEXT_KEY = "agentxSigninEnvLabel";
 const EGRESS_ALLOW_DOMAINS_CONTEXT_KEY = "agentxEgressAllowDomains";
 const DNS_FIREWALL_MODE_OUTPUT = "DnsFirewallMode";
 const EGRESS_ALLOW_DOMAINS_OUTPUT = "EgressAllowDomains";
@@ -555,7 +558,7 @@ export async function releaseProduction(
   // field an older worker image does not know about fails the task. Publishing the image first
   // means every worker booted after this point is the tolerant side of the window; a worker
   // already running keeps its image until the idle reaper stops it.
-  deployControlPlane(runner, options, foundation, firewallContext, publicApiUrl);
+  deployControlPlane(runner, options, foundation, firewallContext, publicApiUrl, identity.Account);
   const slackOrchestratorImage = await releaseSlackOrchestrator(runner, options, identity.Account, revision, foundation, firewallContext, publicApiUrl);
 
   const manifest: ProductionReleaseManifest = {
@@ -746,7 +749,12 @@ function assertFoundationHasNoPendingChanges(runner: Runner, options: ReleaseOpt
   }
 }
 
-function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation: StackDescription, firewallContext: readonly string[], publicApiUrl: string | undefined): void {
+/** The page label of the account this release runs in: "beta" in the beta account the release already knows (by account, as the canary lock does, never by profile name), nothing anywhere else. */
+export function signInEnvLabelContext(account: string, betaAccount: string | undefined): readonly string[] {
+  return betaAccount !== undefined && account === betaAccount ? ["-c", `${SIGNIN_ENV_LABEL_CONTEXT_KEY}=beta`] : [];
+}
+
+function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation: StackDescription, firewallContext: readonly string[], publicApiUrl: string | undefined, accountId: string): void {
   runner.run("npx", [
     "cdk",
     "deploy",
@@ -761,6 +769,7 @@ function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation:
     "-c",
     `agentxRegion=${options.region}`,
     ...firewallContext,
+    ...signInEnvLabelContext(accountId, betaAccountFromEnvironment(process.env)),
     ...profileArgs(options.profile),
     ...optionalControlPlaneParameters(),
     ...publicApiUrlArguments(publicApiUrl),
