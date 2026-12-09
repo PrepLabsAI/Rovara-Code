@@ -81,6 +81,16 @@ it("ADDENDUM-3 parallel overrun calls admit one, count each retryable busy and a
   } finally { release(); await running; }
   expect((await call({ ...f.deps, transport: async () => ({ status: 200, body: answer() }) })).status).toBe(200);
 });
+// Review (BUSY-1209): a call that is NOT overrun-capable (priced, bounded, no prompt cache) can still get the busy answer: a call on the company's own source holds that source's one slot. Its log has no cause, never a wrong one.
+it("ADDENDUM-3 a busy answer to a priced call logs no cause, and nothing was sent", async () => {
+  const meter = new InMemoryMeter(() => now);
+  meter.reserve = async () => ({ ok: false, reason: "busy", overrunInFlight: true });
+  const f = setup({ meter });
+  const busy = await call({ ...f.deps, metrics: { overrunBusy: () => undefined } });
+  expect(busy.status).toBe(429); expect(busy.headers["x-rovara-overrun-busy"]).toBe("1");
+  expect(f.calls).toHaveLength(0);
+  expect(f.logs.filter((x) => (x as { event: string }).event === "overrun_busy")).toEqual([{ event: "overrun_busy", company: claims.cid }]);
+});
 it("ADDENDUM-3 two overrun-capable reservations leave the company at most one call over", async () => {
   const meter = new InMemoryMeter(() => now);
   const args = { scope, caps: { ...caps, companyMonth: 100 }, estimateMicros: 40, overrun: overrun() };

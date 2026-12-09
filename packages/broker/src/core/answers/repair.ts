@@ -4,8 +4,10 @@
 //  - The model is told, in Code's fixed words, which rule each removed sentence failed. The removed sentences are shown to the MODEL only (framed as data, its own words); they are never shown to a person.
 //  - The reply goes through `checkAnswer` again, exactly as the first one did. `citation-check.ts` is untouched: the rule is the same, the model gets one chance to meet it.
 //  - It is one more model turn inside the answer's own turn, token, cost and time budget (`hasQuestionRoom`), and it never runs twice.
+import { stripHiddenCharacters } from "@agentx/contracts";
+import { neutralizeFrameTags } from "../../context-sources/present.js";
 import { frameUntrusted } from "./frame.js";
-import { partsOf, shortLine } from "./parts.js";
+import { coversParts, partsOf, shortLine } from "./parts.js";
 import { parseTurn, type FinalAnswer } from "./protocol.js";
 import { REPAIRABLE_DROPS, type AnswerCheck, type DropDetail } from "./verify.js";
 
@@ -31,7 +33,8 @@ export function repairRequest(final: FinalAnswer, checked: AnswerCheck): { call:
   const rules = checked.droppedWhy.map((why, at) => `${String(at + 1)}. ${RULE_WORDS[why]}`).join("\n");
   const removed = frameUntrusted({ from: "your own final answer", item: "removed-sentences", text: checked.droppedSentences.map((sentence, at) => `${String(at + 1)}. ${shortLine(sentence, SENTENCE_SHOWN)}`).join("\n"), maxBytes: 3_000 });
   return {
-    call: `(your final answer) ${earlier}`,
+    // Its quotes were copied from repository files (untrusted): hidden characters go and frame-like tags are defused, as for any framed source, so a quote cannot close or forge a frame.
+    call: `(your final answer) ${neutralizeFrameTags(stripHiddenCharacters(earlier).text)}`,
     result: [
       "Code checked your final answer and removed these sentences. They are not shown to anyone. The rule each one failed:",
       rules,
@@ -41,10 +44,16 @@ export function repairRequest(final: FinalAnswer, checked: AnswerCheck): { call:
   };
 }
 
-/** Whether the corrected answer is better than the first: fewer parts with no kept sentence, or the same and more sentences kept. Never worse. */
+/**
+ * Whether the corrected answer is better than the first: it keeps every part the first named and answers every part the first answered (coversParts), and then has fewer parts with no kept sentence, or the same and more
+ * sentences kept. A reply that drops a part, answers one part by losing another, or leaves the parts unknown is never better.
+ */
 export function repairIsBetter(first: { final: FinalAnswer; checked: AnswerCheck }, again: { final: FinalAnswer; checked: AnswerCheck }): boolean {
-  const left = (view: { final: FinalAnswer; checked: AnswerCheck }): number => partsOf(view.final, view.checked).unanswered.length;
-  return left(again) < left(first) || (left(again) === left(first) && again.checked.kept.length > first.checked.kept.length);
+  const before = partsOf(first.final, first.checked), after = partsOf(again.final, again.checked);
+  // The first named no parts (so, to be repaired at all, it kept nothing): any kept sentence is better.
+  if (before.parts.length === 0) return again.checked.kept.length > first.checked.kept.length;
+  if (!coversParts(before, after)) return false;
+  return after.unanswered.length < before.unanswered.length || (after.unanswered.length === before.unanswered.length && again.checked.kept.length > first.checked.kept.length);
 }
 
 export type Answered = { final: FinalAnswer; checked: AnswerCheck };

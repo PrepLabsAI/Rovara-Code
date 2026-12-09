@@ -36,7 +36,8 @@ export async function createCompanyGatewayRuntime(input: {
     if (url.search === "?beta=true") url.search = "";
     const response = await send(url.toString(), init);
     if (response.ok && busyOnly) { refusal = undefined; busyOnly = false; }
-    if (!response.ok && refusal === undefined) {
+    // A refusal after the busy one (the retried call) replaces it: the gateway's real answer (paused, no room) is the one the turn reports.
+    if (!response.ok && (refusal === undefined || busyOnly)) {
       busyOnly = response.status === 429 && response.headers.get(OVERRUN_BUSY_HEADER) === "1";
       // The gateway's pause (no connected account, no room): its fixed header on a 403 or 422. Anything else that failed is "unavailable".
       refusal = isRovaraAiPaused(response.status, (await response.clone().text().catch(() => "")).slice(0, 65_536)) ? "installPaused" : (response.status === 403 || response.status === 422) && response.headers.get(GATEWAY_PAUSE_HEADER) !== null

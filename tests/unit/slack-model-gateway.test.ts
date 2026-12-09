@@ -364,6 +364,21 @@ describe("the gate's classifier and the message router use the same company runt
     } finally { OVERRUN_BUSY_RETRY.delayMs = was; }
   });
 
+  // Review (REPAIR-1209): the retried call's own refusal is the one the turn reports, never the busy one before it.
+  it("busy, then the gateway's pause on the retry: the turn says the pause's words, not `unavailable`", async () => {
+    const was = OVERRUN_BUSY_RETRY.delayMs; OVERRUN_BUSY_RETRY.delayMs = 0;
+    try {
+      let calls = 0;
+      const w = world({ gateway: () => { calls += 1; return calls === 1 ? busy() : paused(422, "monthly_limit"); } });
+      const models = await w.resolve(TEAM_A);
+      if (models.kind !== "gateway") throw new Error("gateway expected");
+      const model = models.models.runtime.getModel(models.models.model.provider, models.models.model.modelId)!;
+      await models.models.runtime.completeSimple(model, ask);
+      expect(calls).toBe(2);
+      expect(turnRefusalWords(models)).toBe(SLACK_MODEL_WORDS.paused);
+    } finally { OVERRUN_BUSY_RETRY.delayMs = was; }
+  });
+
   it("a provider's own 429 (no busy mark) is not sent again and stays `unavailable`", async () => {
     const w = world({ gateway: () => new Response(JSON.stringify({ error: { type: "rate_limit_error", message: "x" } }), { status: 429, headers: { "content-type": "application/json", "retry-after": "2" } }) });
     const result = await routerOf(w, TEAM_A)("what is open?");

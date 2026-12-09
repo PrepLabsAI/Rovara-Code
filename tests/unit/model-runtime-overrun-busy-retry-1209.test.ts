@@ -97,4 +97,15 @@ describe("the gateway's own overrun-busy 429 is sent once more", () => {
     expect(calls()).toBe(2);
     expect(message.stopReason).toBe("error");
   });
+
+  // Review (REPAIR-1209): the mark is trusted only from Rovara's gateway. A provider reached with the company's own key could send the same header; it is never read there.
+  it("on the company's own key (no gateway) a 429 with the busy mark is NOT sent again", async () => {
+    let calls = 0;
+    const transport = vi.fn(async () => { calls += 1; return calls === 1 ? busy() : ok(); }) as unknown as typeof fetch;
+    const runtime = await createConfiguredModelRuntime({ provider: "anthropic", modelId: MODEL }, { fetch: transport, onUsage: () => undefined,
+      environment: { AGENTX_ANTHROPIC_SECRET_ARN: "arn:aws:secretsmanager:us-east-1:123456789012:secret:agentx/test/anthropic-AbCdEf" }, readSecret: async () => `not-a-real-key-${"0".repeat(40)}` });
+    const message = await runtime.completeSimple(runtime.getModel("anthropic", MODEL)!, context);
+    expect(calls).toBe(1);
+    expect(message.stopReason).toBe("error");
+  });
 });
