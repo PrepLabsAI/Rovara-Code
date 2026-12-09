@@ -91,3 +91,92 @@ describe("tracking reads share the installation and its tokens across phases, ro
     expect(refused.calls.mint).toBe(3);
   });
 });
+
+/** Two companies, two GitHub accounts (`acme` on installation 1, `globex` on installation 2), one process: who may use which installation is the binding table alone. */
+function twoCompanies() {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const clock = { ms: Date.parse("2026-12-09T10:00:00Z") };
+  const installationOf: Record<string, number> = { acme: 1, globex: 2 };
+  const bindings = new Map<number, string>([[1, COMPANY_A], [2, COMPANY_B]]);
+  const minted: string[] = [];
+  /** Every read that is not a lookup or a mint: the repository it read and the token it carried. */
+  const reads: Array<{ owner: string; authorization: string }> = [];
+  const refuse = { next401: false };
+  const provider = new GitHubAppCredentialProvider({
+    credentialRef: "github", appId: "5002502", getPrivateKey: async () => pem, now: () => clock.ms,
+    requireInstallationBound: async (orgId, installationId) => { if (bindings.get(installationId) !== orgId) throw agentXError("GITHUB_NOT_CONNECTED", "not connected"); },
+    fetchImplementation: (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const lookup = /^\/repos\/([^/]+)\/[^/]+\/installation$/u.exec(url.pathname);
+      if (lookup) { const id = installationOf[lookup[1]!]!; return json(200, { id, account: { login: lookup[1] } }); }
+      const mint = /^\/app\/installations\/(\d+)\/access_tokens$/u.exec(url.pathname);
+      if (mint) { const token = `token-${mint[1]!}-${String(minted.length + 1)}`; minted.push(token); return json(201, { token, expires_at: "2026-12-09T11:00:00Z" }); }
+      const owner = /^\/repos\/([^/]+)\//u.exec(url.pathname)?.[1] ?? "graphql";
+      reads.push({ owner, authorization: new Headers(init?.headers).get("authorization") ?? "" });
+      if (refuse.next401) { refuse.next401 = false; return json(401, { message: "Bad credentials" }); }
+      const repo = `https://github.com/${owner}/svc`;
+      if (url.pathname === `/repos/${owner}/svc/pulls/1`) return json(200, { ...pull, html_url: `${repo}/pull/1`, head: { ...pull.head, repo: { full_name: `${owner}/svc` } } });
+      if (url.pathname === `/repos/${owner}/svc/pulls/1/reviews`) return json(200, []);
+      if (url.pathname === "/graphql") return json(200, rollup);
+      if (url.pathname.startsWith(`/repos/${owner}/svc/compare/`)) return json(200, { behind_by: 0 });
+      if (url.pathname === `/repos/${owner}/svc/branches/develop`) return json(200, { name: "develop", protected: false });
+      if (url.pathname === `/repos/${owner}/svc/rules/branches/develop`) return json(200, []);
+      return json(404, { message: "Not Found" });
+    }),
+  });
+  const read = (company: string, owner: string) => provider.getPullRequestStatus(`https://github.com/${owner}/svc`, 1, { orgId: company }, phase().budget);
+  return { provider, clock, bindings, minted, reads, refuse, read };
+}
+const COMPANY_A = "org_aaaaaaaaaaaaaaaaaaaa";
+const COMPANY_B = "org_bbbbbbbbbbbbbbbbbbbb";
+
+describe("the shared tokens never cross companies", () => {
+  it("a company cannot get or use another company's kept token, and each installation's reads carry that installation's own token", async () => {
+    const w = twoCompanies();
+    await w.read(COMPANY_A, "acme");
+    const mints = w.minted.length, reads = w.reads.length;
+    // Company B asks for company A's repository while A's token is kept: refused by the binding, before any mint or read.
+    await expect(w.read(COMPANY_B, "acme")).rejects.toMatchObject({ code: "GITHUB_NOT_CONNECTED" });
+    expect(w.minted.length).toBe(mints);
+    expect(w.reads.length).toBe(reads);
+    // Company B's own repository gets a token of its own installation, never the one kept for installation 1.
+    await w.read(COMPANY_B, "globex");
+    expect(w.minted.some((token) => token.startsWith("token-2-"))).toBe(true);
+    for (const read of w.reads) {
+      if (read.owner === "acme") expect(read.authorization).toMatch(/^Bearer token-1-/u);
+      if (read.owner === "globex") expect(read.authorization).toMatch(/^Bearer token-2-/u);
+    }
+  });
+
+  it("an installation moved to another company within the reuse time stops the first company at once", async () => {
+    const w = twoCompanies();
+    await w.read(COMPANY_A, "acme");
+    w.bindings.set(1, COMPANY_B);
+    const reads = w.reads.length;
+    await expect(w.read(COMPANY_A, "acme")).rejects.toMatchObject({ code: "GITHUB_NOT_CONNECTED" });
+    expect(w.reads.length).toBe(reads);
+    // The new owner passes its own check; the kept token is the installation's (it names no company), so it may be reused.
+    await expect(w.read(COMPANY_B, "acme")).resolves.toMatchObject({ number: 1 });
+  });
+
+  it("a kept token GitHub answers 401 to (revoked: uninstalled or suspended) is forgotten, and the next read mints again", async () => {
+    const w = twoCompanies();
+    await w.read(COMPANY_A, "acme");
+    const mints = w.minted.length;
+    w.refuse.next401 = true;
+    await expect(w.read(COMPANY_A, "acme")).rejects.toBeDefined();
+    expect(w.minted.length).toBe(mints);
+    await w.read(COMPANY_A, "acme");
+    expect(w.minted.length).toBe(mints + 1);
+  });
+
+  it("a token is never reused past the reuse time, even when the clock goes back", async () => {
+    const w = twoCompanies();
+    await w.read(COMPANY_A, "acme");
+    const mints = w.minted.length;
+    w.clock.ms -= 60_000;
+    await w.read(COMPANY_A, "acme");
+    expect(w.minted.length).toBe(mints + 1);
+  });
+});
