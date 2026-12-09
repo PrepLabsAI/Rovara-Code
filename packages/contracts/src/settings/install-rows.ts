@@ -860,8 +860,8 @@ export const INSTALL_ROWS = [
   // behaviour at their defaults (512 MB, no SDK tracing), so production changes only when its own operator sets them. Only the tracing flag reaches the broker (packed `bt`); the memory is the function's own size.
   installRow({
     part: "control-plane", parameter: "BrokerMemoryMb",
-    type: { kind: "choice", values: ["512", "1024", "1536", "2048"] }, default: "512",
-    words: "The broker function's memory in MB (512, 1024, 1536 or 2048; the default, 512, is today's size). Lambda gives CPU in proportion to memory, so more memory makes each request faster and costs more per second",
+    type: { kind: "choice", values: ["512", "1024", "1536", "1769", "2048"] }, default: "512",
+    words: "The broker function's memory in MB (512, 1024, 1536, 1769 or 2048; the default, 512, is today's size). Lambda gives CPU in proportion to memory, so more memory makes each request faster and costs more per second",
     class: "operator", declaredIn: "both", kept: 49,
     carriedBy: ["operator-kept"],
   }),
