@@ -5,14 +5,14 @@ import { createHash, randomUUID } from "node:crypto";
 import type { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import {
-  PLAN_NEEDS_ADMIN_WORDS, DecisionCardSchema, agentXError, blockWorkflow, canonicalPlanJson, spendUnreadableWords, stopWords, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, submitWorkflowArtifact,
-  type AdapterRegistry, type ApprovalProof, type ApprovalRequest, type Approvers, type JsonValue, type OrgId, type OrgRole, type Principal, type ProjectDefinition, type WorkflowSnapshot,
+  INDEX_EXPIRY_ATTRIBUTE, PLAN_NEEDS_ADMIN_WORDS, DecisionCardSchema, agentXError, blockWorkflow, canonicalPlanJson, spendUnreadableWords, stopWords, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, submitWorkflowArtifact, change,
+  type AdapterRegistry, type TransactItem, type ApprovalProof, type ApprovalRequest, type Approvers, type JsonValue, type OrgId, type OrgRole, type Principal, type ProjectDefinition, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { coreAdapter } from "../../packages/broker/src/core-host/registry.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type DeployedDecisionCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import {
-  DECISION_SOURCE_TASKS_MAX, INVOLVED_TASKS_MAX, deployedDecisionCards, deployedDevWiringParts, deployedSessionMembers, approvalDecisionProofs,
+  INVOLVED_TASKS_MAX, deployedDecisionCards, deployedDevWiringParts, deployedSessionMembers, approvalDecisionProofs,
   type DecisionAct, type DecisionProofIssuer, type DeployedPeople,
 } from "../../packages/broker/src/core-host/deployed-decisions.js";
 import type { CoreRuntime } from "../../packages/broker/src/core-host/core-runtime.js";
@@ -24,9 +24,14 @@ import { decisionCardPath, projectDecisionCards } from "../../packages/broker/sr
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
 import { taskIndexKey, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { CompanyReadItemLimit } from "../../packages/broker/src/aws/company-check.js";
 import { environmentRepoRowKey, setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
-import { deleteInvolvedRow, writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
+import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
+import { decisionIndexItems } from "../../packages/broker/src/core/task-flow/decision-index.js";
+import { commitWorkflow, blockTaskWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
+import { DECISIONS_RECONCILE_MAX_MS, createDecisionsReconcileService, reconcileCursorKey, withDecisionsReconcile } from "../../packages/broker/src/core-host/decisions-reconcile.js";
+import { WAITING_ROWS_MAX, dropWaitingRow, listWaitingRows, waitingRowKey, waitingRowPut } from "../../packages/broker/src/core/decisions/waiting-index.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
 import type { TaskPeopleDependencies } from "../../packages/broker/src/developer/task-people.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -82,7 +87,7 @@ async function registerProject(world: FakeWorld, companyId: string): Promise<voi
 }
 
 /** The world, with lane L2a's real approvers point (the deployed identity over the company's memberships, the proof key) unless `permissive`. */
-async function setup(options: { permissive?: boolean; people?: boolean; involved?: (caller: DeployedDecisionCaller) => Promise<readonly string[]> } = {}) {
+async function setup(options: { permissive?: boolean; people?: boolean; involved?: (caller: DeployedDecisionCaller) => Promise<readonly string[]>; /** Default true: the index's backfill has ended (false: as at deploy, before it). */ backfilled?: boolean } = {}) {
   const world = createFakeWorld({ without: ["approvers", "identity"] });
   const { memberships, grants, people } = records();
   const identity = createHostedIdentity({ membershipOf: people.membershipOf, displayNameOf: async (personId) => personId });
@@ -116,6 +121,8 @@ async function setup(options: { permissive?: boolean; people?: boolean; involved
   }));
   await registerProject(world, ORG);
   await registerProject(world, OTHER);
+  // The reconcile's first complete cycle (the backfill) has ended in both companies: listings read the index (`waitingIndexBackfilled`).
+  if (options.backfilled !== false) for (const companyId of [ORG, OTHER]) await world.store.put({ item: { ...reconcileCursorKey(companyId), entityType: "WAITING_RECONCILE_CURSOR", companyId, cycles: 1, backfilledAt: "2026-11-15T09:00:00.000Z" } });
   const app: CoreHostApp = createCoreHostApp({
     modules: world.modules, context: () => world.context(), nowMs: () => world.clock.now,
     runtime: (_registry, companyId) => ({
@@ -150,15 +157,25 @@ async function setup(options: { permissive?: boolean; people?: boolean; involved
       artifact: { id: "plan-v1", type: "plan", version: 1, sha256: createHash("sha256").update(text).digest("hex"), producer: "agentx-planner", objectKey, createdAt: "2026-11-15T10:00:00.000Z", format: plan.structured === undefined ? "markdown" : "structured" },
     });
     await world.store.put({ item: { ...stored, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue, ...(plan.closed === true ? { closedAt: "2026-11-15T10:01:00.000Z" } : {}) } });
+    // The change that made the task wait wrote its owners' "waiting on you" rows in its own transaction; this test seam writes the task directly, so it writes them the same way (the real helper).
+    await keepIndex(flow.deps, task.taskId);
     return task.taskId;
+  };
+  /** The index rows the real writer would have put for the task's workflow as it is stored now (its own person and the owners its People list names). */
+  const keepIndex = async (flowDeps: Parameters<typeof decisionIndexItems>[0], taskId: string) => {
+    const row = (await world.store.get(taskKey(taskId)))!;
+    const items = await decisionIndexItems(flowDeps, { task: { taskId, developerId: row["developerId"] as string }, after: row["workflow"] as unknown as WorkflowSnapshot });
+    if (items.length > 0) await world.store.transact(items);
   };
   const stored = async (taskId: string) => (await world.store.get(taskKey(taskId)))!["workflow"] as unknown as WorkflowSnapshot;
   /** The task's PEOPLE list, as the broker keeps it (an explicit role per person; the proof table says who is eligible and present). */
   const seedPeople = async (taskId: string, entries: Array<[string, "owner" | "commenter" | "viewer" | "denied"]>, revision = 3, orphaned = false) => {
     for (const [developerId] of entries) if (!proof.has(developerId)) proof.set(developerId, { eligible: true, channelMember: true });
     await world.store.put({ item: { pk: `DEVTASK#${taskId}`, sk: "PEOPLE", schemaVersion: 1, revision, orphaned, people: entries.map(([developerId, role]) => ({ developerId, slackUserId: `U0${developerId.slice(0, 8).toUpperCase()}`, name: `Person ${developerId.slice(0, 4)}`, role })) } });
+    const row = (await world.store.get(taskKey(taskId)))!;
+    await keepIndex((row["companyId"] === OTHER ? otherRuntime : runtime).flow.deps, taskId);
   };
-  return { world, app, registry, runtime, otherRuntime, deps, otherDeps, point, memberships, grants, people, log, waitingTask, stored, proof, check, seedPeople, accessFor };
+  return { world, app, registry, runtime, otherRuntime, deps, otherDeps, point, memberships, grants, people, log, waitingTask, stored, proof, check, seedPeople, accessFor, indexTask: keepIndex };
 }
 
 /** The caller the card routes pass: the signed-in person, with no sign-in time and no step-up (DEC 254zzz73). */
@@ -266,15 +283,19 @@ describe("the deployed decision cards: what is listed", () => {
     expect((await view(t.deps, "dev-a")).cards).toEqual([]);
   });
 
-  it("reads at most DECISION_SOURCE_TASKS_MAX index rows per listing, and says so when it cut", async () => {
+  it("reads at most WAITING_ROWS_MAX waiting rows per listing, and says so when it cut", async () => {
     const t = await setup();
-    const query = vi.fn(async () => ({ items: Array.from({ length: 100 }, () => ({ taskId: randomUUID(), orgId: ORG })), cursor: "more" }));
-    const get = vi.fn(async () => undefined);
-    const runtime = { companyId: ORG, flow: { deps: { ...t.runtime.flow.deps, companyId: ORG, store: { ...t.runtime.flow.deps.store, query, get } } } } as unknown as CoreRuntime;
-    const deps = deployedDecisionCards({ runtime, registry: t.registry, people: t.people, proofs: t.point.proofs, log: t.log });
-    expect(await deps.sources.list(cardCaller("dev-a", ORG))).toEqual([]);
-    expect(get).toHaveBeenCalledTimes(DECISION_SOURCE_TASKS_MAX);
-    expect(t.log).toHaveBeenCalledWith(expect.objectContaining({ event: "core_engine.decision_cards_cut", read: DECISION_SOURCE_TASKS_MAX }));
+    const taskId = await t.waitingTask("dev-a");
+    // More rows than a listing reads: forged ones for tasks that do not exist (each is stale and costs one read), around the real one.
+    const extra = Array.from({ length: WAITING_ROWS_MAX + 20 }, () => randomUUID());
+    for (const id of extra) await t.world.store.put({ item: waitingRowPut({ companyId: ORG, personId: "dev-a", taskId: id, revision: 1, kind: "document", at: "2026-11-15T10:00:00.000Z", nowMs: t.world.clock.now }).item });
+    const reads = { tasks: 0 };
+    const realGet = t.world.store.get.bind(t.world.store);
+    vi.spyOn(t.world.store, "get").mockImplementation(async (key) => { if (key.sk === "META") reads.tasks += 1; return realGet(key); });
+    await t.deps.sources.list(cardCaller("dev-a", ORG));
+    expect(reads.tasks).toBeLessThanOrEqual(WAITING_ROWS_MAX + 2);
+    expect(t.log).toHaveBeenCalledWith(expect.objectContaining({ event: "core_engine.decision_cards_cut", read: WAITING_ROWS_MAX }));
+    expect(taskId).toBeDefined();
   });
 });
 
@@ -520,22 +541,26 @@ describe("the deployed decision cards: People co-owners (web task channel C6)", 
     expect(t.point.proofs.issue).not.toHaveBeenCalled();
   });
 
-  it("reads the involved ids defensively: a throw, a malformed or foreign id, a repeat and an over-long list never widen or break the listing", async () => {
+  it("reads the involved ids defensively in the reconcile: a throw, a malformed or foreign id, a repeat and an over-long list never widen or break the scan, and never reach a listing", async () => {
     const own = randomUUID();
     const t = await hexSetup({ people: true, involved: async () => { throw new Error("involved down zzq"); } });
     const mine = await t.waitingTask(PA);
     expect((await t.deps.sources.list(cardCaller(PA, ORG))).map((entry) => entry.taskId)).toEqual([mine]);
+    await expect(t.deps.reconcilePerson(cardCaller(PA, ORG))).resolves.toMatchObject({ missing: 0 });
     const foreignTask = await t.waitingTask(PX, OTHER);
     const ids = ["not-a-task-id", "", 7 as never, foreignTask, own, mine, mine, ...Array.from({ length: 300 }, () => randomUUID())];
     const wide = deployedDecisionCards({ runtime: t.runtime, registry: t.registry, people: t.people, proofs: t.point.proofs, log: t.log, involvedTaskIds: async () => ids });
     expect((await wide.sources.list(cardCaller(PA, ORG))).map((entry) => entry.taskId)).toEqual([mine]);
+    await expect(wide.reconcilePerson(cardCaller(PA, ORG))).resolves.toMatchObject({ missing: 0, repaired: 0 });
+    expect(await t.world.store.get(waitingRowKey({ companyId: ORG, personId: PA, taskId: foreignTask }))).toBeUndefined();
     const store = t.runtime.flow.deps.store;
     const reads = vi.fn(store.get.bind(store));
     const counting = new Proxy(store, { get: (target, property): unknown => { const value: unknown = Reflect.get(target, property); return property === "get" ? reads : typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value; } });
     const counted = { companyId: ORG, flow: { deps: { ...t.runtime.flow.deps, store: counting } } } as unknown as CoreRuntime;
     const bounded = deployedDecisionCards({ runtime: counted, registry: t.registry, people: t.people, proofs: t.point.proofs, log: t.log, involvedTaskIds: async () => ids });
-    await bounded.sources.list(cardCaller(PA, ORG));
-    expect(reads.mock.calls.length).toBeLessThanOrEqual(1 + INVOLVED_TASKS_MAX + 5);
+    await bounded.reconcilePerson(cardCaller(PA, ORG));
+    // The involved ids are cut to INVOLVED_TASKS_MAX, each one read once (and only a task that is the person's reads more).
+    expect(reads.mock.calls.length).toBeLessThanOrEqual(2 * (1 + INVOLVED_TASKS_MAX) + 20);
   });
   it("Keep going on a task paused at its limit: a People co-owner approves it like the task's owner (never past the company's maximum); a commenter, a viewer and a company admin who is not on the list neither approve nor close", async () => {
     const involved: string[] = [];
@@ -549,6 +574,7 @@ describe("the deployed decision cards: People co-owners (web task channel C6)", 
     const stop = { limit: "keep_going" as const };
     const workflow = blockWorkflow(row["workflow"], stopWords(stop), "2026-11-15T10:00:00.000Z", { stop });
     await t.world.store.put({ item: { ...row, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue, taskLimitMicros: 10_000_000 } });
+    await t.indexTask(t.runtime.flow.deps, t.taskId);
     const drawn = async (personId: string) => (await listFor(personId)).find((entry) => entry.taskId === t.taskId && entry.kind === "approve_spend");
     // The owner and the co-owner are shown the card; the commenter, the viewer and the admin who is not on the list are not.
     const item = (await drawn(PA))!;
@@ -670,23 +696,35 @@ describe("the deployed decision cards fed by the involved rows (the host's own w
     const wired = (runtime: CoreRuntime) => deployedDevWiringParts({ runtime, registry: t.registry, people: t.people, decisionProofs: t.point.proofs }).decisions!;
     const list = async (personId: string, companyId: string = ORG) => (await wired(companyId === ORG ? t.runtime : t.otherRuntime).sources.list(cardCaller(personId, companyId))).map((item) => item.taskId);
     const row = (personId: string, companyId: string = ORG) => ({ companyId, personId, taskId, createdAt });
-    return { ...t, taskId, list, row, createdAt };
+    return { ...t, taskId, list, row, createdAt, wired };
   }
 
-  it("lists a co-owner's card once their involved row exists, and not before", async () => {
+  it("lists a co-owner's card from the waiting row the transition wrote for them, and not without one; the reconcile finds it through their involved row", async () => {
     const t = await involvedWorld();
-    expect(await t.list(PB)).toEqual([]);
-    await writeInvolvedRow({ store: t.world.store }, t.row(PB));
+    // The People list names PB an owner, so the change that made the task wait wrote PB's row as well as PA's.
     expect(await t.list(PB)).toEqual([t.taskId]);
+    expect(await t.list(PA)).toEqual([t.taskId]);
+    // A person who is no owner (a commenter) has no row and no card.
+    expect(await t.list(PC)).toEqual([]);
+    // Without PB's row (a row lost, or a task that waited before the index) the listing shows nothing: it nominates from the index only.
+    await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: PB, taskId: t.taskId }) });
+    expect(await t.list(PB)).toEqual([]);
+    // The reconcile's own scan finds the card (their involved row) and writes the row back.
+    await writeInvolvedRow({ store: t.world.store }, t.row(PB));
+    const counts = await (t.wired(t.runtime) as Deps).reconcilePerson(cardCaller(PB));
+    expect(counts).toMatchObject({ missing: 1, missingCards: 1, repaired: 1 });
+    expect(await t.list(PB)).toEqual([t.taskId]);
+  });
+
+  it("stops listing it when the co-owner is removed or demoted: the stale row costs one read, is removed, and is not listed", async () => {
+    const t = await involvedWorld();
+    expect(await t.list(PB)).toEqual([t.taskId]);
+    await t.seedPeople(t.taskId, [[PA, "owner"], [PB, "commenter"]], 4);
+    expect(await t.list(PB)).toEqual([]);
+    expect(await t.world.store.get(waitingRowKey({ companyId: ORG, personId: PB, taskId: t.taskId }))).toBeUndefined();
     expect(await t.list(PA)).toEqual([t.taskId]);
   });
 
-  it("stops listing it when the row is deleted (a removed or demoted co-owner)", async () => {
-    const t = await involvedWorld();
-    await writeInvolvedRow({ store: t.world.store }, t.row(PB));
-    await deleteInvolvedRow({ store: t.world.store }, t.row(PB));
-    expect(await t.list(PB)).toEqual([]);
-  });
 });
 
 it.each(["tracker", "chosen", "none"] as const)("real approve_plan confirms only a suggestion (%s)", async (kind) => {
@@ -1058,6 +1096,7 @@ describe("the card Keep going? (owner decision 2026-12-06)", () => {
     const stop = { limit: options.stop ?? "keep_going" as const };
     const workflow = blockWorkflow(row["workflow"], stopWords(stop), NOW_ISO, { stop });
     await t.world.store.put({ item: { ...row, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue, taskLimitMicros: options.limitMicros ?? 10_000_000, ...(options.addedMicros === undefined ? {} : { keepGoingAddedMicros: options.addedMicros }) } });
+    await t.indexTask(t.runtime.flow.deps, taskId);
     const keepGoing = async (personId = "dev-a") => (await t.deps.sources.list(cardCaller(personId))).find((entry) => entry.taskId === taskId && entry.kind === "approve_spend" && "keepGoing" in entry && entry.keepGoing !== undefined);
     return { ...t, taskId, keepGoing };
   }
@@ -1285,7 +1324,7 @@ describe("the deployed decision cards: a listing of many tasks", () => {
       const workflow = { ...(meta["workflow"] as Record<string, unknown>), taskId, ownerId: ownerKey } as unknown as JsonValue;
       await t.world.store.put({ item: { ...meta, ...taskKey(taskId), taskId, createdAt, ownerKey, workflow, ...(isWaiting ? {} : { closedAt: createdAt }) } });
       await t.world.store.put({ item: { ...row, ...taskIndexKey(personId, createdAt, taskId), taskId, createdAt } });
-      if (isWaiting) waiting.unshift(taskId);
+      if (isWaiting) { waiting.unshift(taskId); await t.indexTask(t.runtime.flow.deps, taskId); }
     }
     return waiting;
   }
@@ -1323,16 +1362,15 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     expect(t.check).not.toHaveBeenCalled();
   });
 
-  it("keeps the order the tasks are listed in, however long each one takes to read", async () => {
-    // The tasks listed first read slowest, so a listing that kept the order of whichever finished first would put them last.
+  it("keeps the order the rows are stored in (by task id), however long each one takes to read", async () => {
+    // The first rows read slowest, so a listing that kept the order of whichever finished first would put them last.
     const delay = new Map<string, number>();
     const { t, stats } = await speedWorld(async (taskId, nth) => { if (nth === 1) for (let turn = 0; turn < (delay.get(taskId) ?? 0); turn += 1) await new Promise((resolve) => setImmediate(resolve)); });
-    await crowd(t, "dev-a", 20, 1);
-    const indexed = (await t.world.store.query({ pk: taskIndexKey("dev-a", "", "").pk, limit: 100, descending: true })).items.map((row) => row["taskId"] as string);
-    expect(indexed).toHaveLength(20);
-    indexed.forEach((taskId, position) => delay.set(taskId, (20 - position) * 2));
+    const ids = (await crowd(t, "dev-a", 20, 1)).slice().sort();
+    expect(ids).toHaveLength(20);
+    ids.forEach((taskId, position) => delay.set(taskId, (20 - position) * 2));
     const first = await listed(t);
-    expect(first).toEqual(indexed);
+    expect(first).toEqual(ids);
     expect(await listed(t)).toEqual(first);
     expect(stats.maxInFlight).toBeGreaterThan(1);
     expect(stats.maxInFlight).toBeLessThanOrEqual(8);
@@ -1348,24 +1386,19 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     expect(inFlightAtFirst).toBe(1);
   });
 
-  it("never lists a task of another company or of another person that is indexed among the person's own, in the middle of a batch", async () => {
+  it("never lists a task of another company or of another person that a stale or forged waiting row names among the person's own, in the middle of a batch; the rows are removed", async () => {
     const { t, stats } = await speedWorld();
     const own = await crowd(t, "dev-a", 24, 1);
     const foreign = await t.waitingTask("dev-x", OTHER);
     const colleague = await t.waitingTask("dev-b");
-    // dev-a's own index row, copied for those two tasks (a stale or forged index row), so they sit in the middle of dev-a's batch.
-    const personIndex = taskIndexKey("dev-a", "", "").pk;
-    const rows = (await t.world.store.query({ pk: personIndex, limit: 100 })).items;
-    expect(rows).toHaveLength(24);
-    const middle = rows[12]!;
-    for (const [n, taskId] of [foreign, colleague].entries()) {
-      const sk = `${String(middle["sk"]).slice(0, String(middle["sk"]).lastIndexOf("#"))}${"0".repeat(n + 1)}#${taskId}`;
-      await t.world.store.put({ item: { ...middle, sk, taskId, orgId: ORG, companyId: ORG } });
-    }
+    // dev-a's own waiting rows, written for those two tasks (a stale or forged row), so they sit among dev-a's rows.
+    for (const taskId of [foreign, colleague]) await t.world.store.put({ item: waitingRowPut({ companyId: ORG, personId: "dev-a", taskId, revision: 1, kind: "document", at: "2026-11-15T10:00:00.000Z", nowMs: t.world.clock.now }).item });
+    expect((await listWaitingRows(t.world.store, ORG, "dev-a")).rows).toHaveLength(26);
     const taskIds = await listed(t);
     expect(taskIds).not.toContain(foreign);
     expect(taskIds).not.toContain(colleague);
     expect(taskIds.slice().sort()).toEqual(own.slice().sort());
+    expect((await listWaitingRows(t.world.store, ORG, "dev-a")).rows.map((row) => row.taskId).sort()).toEqual(own.slice().sort());
     expect(stats.maxInFlight).toBeGreaterThan(1);
     expect(stats.maxInFlight).toBeLessThanOrEqual(8);
   });
@@ -1389,5 +1422,474 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     await expect(t.deps.sources.list(cardCaller("dev-a", ORG))).rejects.toBeInstanceOf(CompanyReadItemLimit);
     failing = undefined;
     expect(await listed(t)).toHaveLength(10);
+  });
+});
+
+// ---- The "waiting on you" index (core/decisions/waiting-index.ts): written with each change of a task's wait, read by the listing, repaired by the reconcile ----
+describe("the 'waiting on you' index", () => {
+  const rowOf = (t: Awaited<ReturnType<typeof setup>>, personId: string, taskId: string, companyId: OrgId = ORG) => t.world.store.get(waitingRowKey({ companyId, personId, taskId }));
+  const rowsOf = async (t: Awaited<ReturnType<typeof setup>>, personId: string, companyId: OrgId = ORG) => (await listWaitingRows(t.world.store, companyId, personId)).rows;
+  /** The workflow `next` of a task, as the stage machine commits it (the plan it submits is the one the test's own task already stored). */
+  async function submitPlan(t: Awaited<ReturnType<typeof setup>>, taskId: string, version: number) {
+    const task = (await readTask(t.runtime.flow.deps, taskId))!;
+    const text = `# Plan v${version}\n\nChange src/health.ts to answer 200.\n`;
+    const objectKey = `private/${task.ownerKey}/${(await t.world.store.get(taskKey(taskId)))!["workspaceId"] as string}/plan-v${version}.md`;
+    await t.registry.require("object-storage").put(objectKey, new TextEncoder().encode(text), { contentType: "text/markdown", metadata: {}, retention: "evidence-std" }, { overwrite: true });
+    const next = submitWorkflowArtifact(task.workflow!, {
+      expectedRevision: task.workflow!.revision, now: "2026-11-15T11:00:00.000Z",
+      artifact: { id: `plan-v${version}`, type: "plan", version, sha256: createHash("sha256").update(text).digest("hex"), producer: "agentx-planner", objectKey, createdAt: "2026-11-15T11:00:00.000Z", format: "markdown" },
+    });
+    return { task, next };
+  }
+
+  it("a change that opens a decision writes the row in the same transaction; a transaction that fails writes neither", async () => {
+    const t = await setup();
+    const taskId = await t.waitingTask("dev-a", ORG, { notWaiting: true });
+    expect(await rowsOf(t, "dev-a")).toEqual([]);
+    const { task, next } = await submitPlan(t, taskId, 1);
+    const real = t.world.store.transact.bind(t.world.store);
+    const failing = vi.spyOn(t.world.store, "transact").mockRejectedValueOnce(new Error("transaction failed"));
+    await expect(commitWorkflow(t.runtime.flow.deps, task, next)).rejects.toThrow("transaction failed");
+    failing.mockRestore();
+    // Neither the new workflow nor the row.
+    expect((await t.stored(taskId)).revision).toBe(task.workflow!.revision);
+    expect(await rowOf(t, "dev-a", taskId)).toBeUndefined();
+    void real;
+    expect(await commitWorkflow(t.runtime.flow.deps, task, next)).toBe(true);
+    expect(await rowOf(t, "dev-a", taskId)).toMatchObject({ taskId, personId: "dev-a", companyId: ORG, revision: next.revision, kind: "document" });
+    // The listing draws the card from the row.
+    expect((await view(t.deps, "dev-a")).cards.map((card) => card.id)).toEqual([cardOf(taskId)]);
+  });
+
+  it("the decision that closes it (an approval) removes the row in the same transaction; a transaction that fails changes neither", async () => {
+    const t = await setup();
+    const taskId = await t.waitingTask("dev-a");
+    expect(await rowOf(t, "dev-a", taskId)).toBeDefined();
+    const shownDigest = (await view(t.deps, "dev-a")).digests[cardOf(taskId)]!;
+    const who = cardCaller("dev-a");
+    await call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/evidence-opened`, { requestId: randomUUID(), shownDigest });
+    const before = await t.stored(taskId);
+    const failing = vi.spyOn(t.world.store, "transact").mockRejectedValue(new Error("transaction failed"));
+    await expect(call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/approve`, { requestId: randomUUID(), shownDigest })).rejects.toBeDefined();
+    failing.mockRestore();
+    expect(await t.stored(taskId)).toEqual(before);
+    expect(await rowOf(t, "dev-a", taskId)).toBeDefined();
+    expect((await call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/approve`, { requestId: randomUUID(), shownDigest }))?.statusCode).toBe(200);
+    expect((await t.stored(taskId)).decisions.at(-1)?.decision).toBe("APPROVE");
+    expect(await rowOf(t, "dev-a", taskId)).toBeUndefined();
+  });
+
+  it("requesting changes ends the wait and a new plan (a re-plan) replaces the row at its new revision: the old decision is superseded, never two rows", async () => {
+    const t = await setup();
+    const taskId = await t.waitingTask("dev-a");
+    const first = await rowOf(t, "dev-a", taskId);
+    const oldDigest = (await view(t.deps, "dev-a")).digests[cardOf(taskId)]!;
+    const who = cardCaller("dev-a");
+    expect((await call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/request-changes`, { requestId: randomUUID(), shownDigest: oldDigest, reason: "Use the shared client." }))?.statusCode).toBe(200);
+    expect(await rowOf(t, "dev-a", taskId)).toBeUndefined();
+    // The planner submits the next plan: the same person and task get one row again, at the new revision.
+    // (The planner's step starts first: the PLAN stage runs, which waits on no one.)
+    const afterChanges = (await readTask(t.runtime.flow.deps, taskId))!;
+    const running = { ...afterChanges.workflow!, state: "RUNNING" as const, revision: afterChanges.workflow!.revision + 1 };
+    expect(await commitWorkflow(t.runtime.flow.deps, afterChanges, running)).toBe(true);
+    expect(await rowOf(t, "dev-a", taskId)).toBeUndefined();
+    const { task, next } = await submitPlan(t, taskId, 2);
+    expect(await commitWorkflow(t.runtime.flow.deps, task, next)).toBe(true);
+    const rows = await rowsOf(t, "dev-a");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.revision).toBe(next.revision);
+    expect(rows[0]!.revision).toBeGreaterThan(first!['revision'] as number);
+    // One card, with a new digest; an approval bound to the old plan is refused.
+    const now = await view(t.deps, "dev-a");
+    expect(now.cards.map((card) => card.id)).toEqual([cardOf(taskId)]);
+    expect(now.digests[cardOf(taskId)]).not.toBe(oldDigest);
+    await expect(call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/approve`, { requestId: randomUUID(), shownDigest: oldDigest })).rejects.toMatchObject({ code: "CHANGE_STALE" });
+  });
+
+  it("a block opens a 'blocked' row in the transition's transaction; closing the task removes it in the close's own transaction", async () => {
+    const t = await setup();
+    // A step that cannot go on is blocked: the person's "blocked" row is written with the block.
+    const taskId = await t.waitingTask("dev-a", ORG, { notWaiting: true });
+    expect(await rowOf(t, "dev-a", taskId)).toBeUndefined();
+    await blockTaskWorkflow(t.runtime.flow.deps, taskId, (await t.stored(taskId)).revision, "The check failed.");
+    expect(await rowOf(t, "dev-a", taskId)).toMatchObject({ kind: "blocked" });
+    const principal = principalOf("dev-a");
+    const failing = vi.spyOn(t.world.store, "transact").mockRejectedValue(new Error("transaction failed"));
+    await expect(t.runtime.flow.close({ principal, client: "test", origin: "app" }, taskId)).rejects.toBeDefined();
+    failing.mockRestore();
+    expect(await rowOf(t, "dev-a", taskId)).toBeDefined();
+    expect((await t.world.store.get(taskKey(taskId)))!["closedAt"]).toBeUndefined();
+    await t.runtime.flow.close({ principal, client: "test", origin: "app" }, taskId);
+    expect((await t.world.store.get(taskKey(taskId)))!["closedAt"]).toBeDefined();
+    expect(await rowOf(t, "dev-a", taskId)).toBeUndefined();
+  });
+
+  it("co-owners get rows too: every owner the People list names, not the commenter or the viewer; the decision that ends the wait removes every owner's row", async () => {
+    const t = await hexSetup({ people: true });
+    const taskId = await t.waitingTask(PA, ORG, { notWaiting: true });
+    await t.seedPeople(taskId, [[PA, "owner"], [PB, "owner"], [PC, "commenter"], [PD, "viewer"]]);
+    const { task, next } = await submitPlan(t, taskId, 1);
+    expect(await commitWorkflow(t.runtime.flow.deps, task, next)).toBe(true);
+    expect((await rowsOf(t, PA)).map((row) => row.taskId)).toEqual([taskId]);
+    expect((await rowsOf(t, PB)).map((row) => row.taskId)).toEqual([taskId]);
+    expect(await rowsOf(t, PC)).toEqual([]);
+    expect(await rowsOf(t, PD)).toEqual([]);
+    // The decision that ends the wait removes every owner's row.
+    const shownDigest = (await view(t.deps, PB)).digests[cardOf(taskId)]!;
+    const who = cardCaller(PB);
+    await call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/evidence-opened`, { requestId: randomUUID(), shownDigest });
+    expect((await call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/approve`, { requestId: randomUUID(), shownDigest }))?.statusCode).toBe(200);
+    expect(await rowsOf(t, PA)).toEqual([]);
+    expect(await rowsOf(t, PB)).toEqual([]);
+  });
+
+  it("a People change that lands between the owners' read and the commit: the commit is tried once more with the owners read again, and the new co-owner gets their row; a task that moved on is never retried", async () => {
+    const t = await hexSetup({ people: true });
+    const taskId = await t.waitingTask(PA, ORG, { notWaiting: true });
+    await t.seedPeople(taskId, [[PA, "owner"]]);
+    t.proof.set(PB, { eligible: true, channelMember: true });
+    const peopleWith = (revision: number) => ({ pk: `DEVTASK#${taskId}`, sk: "PEOPLE", schemaVersion: 1, revision, orphaned: false, people: [PA, PB].map((developerId) => ({ developerId, slackUserId: `U0${developerId.slice(0, 8).toUpperCase()}`, name: `Person ${developerId.slice(0, 4)}`, role: "owner" })) });
+    const real = t.world.store.transact.bind(t.world.store);
+    // The People change commits after the transition read the owners (PA alone) and before its commit.
+    // Counts the transition's own commits (those that write the task's workflow), not the writes that follow a commit.
+    const writesTask = (items: readonly TransactItem[], id: string) => items.some((item) => item.kind === "update" && item.key.pk === taskKey(id).pk && item.key.sk === taskKey(id).sk && item.ops.some((op) => (op.path as readonly unknown[])[0] === "workflow"));
+    let calls = 0;
+    const spy = vi.spyOn(t.world.store, "transact").mockImplementation(async (items) => { if (writesTask(items, taskId)) { calls += 1; if (calls === 1) await t.world.store.put({ item: peopleWith(4) }); } return await real(items); });
+    const { task, next } = await submitPlan(t, taskId, 1);
+    expect(await commitWorkflow(t.runtime.flow.deps, task, next)).toBe(true);
+    expect(calls).toBe(2);
+    spy.mockRestore();
+    expect((await t.stored(taskId)).revision).toBe(next.revision);
+    expect(await rowOf(t, PA, taskId)).toMatchObject({ revision: next.revision });
+    expect(await rowOf(t, PB, taskId)).toMatchObject({ revision: next.revision });
+    expect((await view(t.deps, PB)).cards.map((card) => card.id)).toEqual([cardOf(taskId)]);
+    // The same race while another writer moved the task on: the commit is refused and NOT tried again (its writer reads the task again).
+    const other = await t.waitingTask(PA, ORG, { notWaiting: true });
+    await t.seedPeople(other, [[PA, "owner"]]);
+    const moved = await submitPlan(t, other, 1);
+    calls = 0;
+    const racing = vi.spyOn(t.world.store, "transact").mockImplementation(async (items) => {
+      if (!writesTask(items, other)) return await real(items);
+      calls += 1;
+      if (calls === 1) {
+        await t.world.store.put({ item: { ...peopleWith(4), pk: `DEVTASK#${other}` } });
+        await t.world.store.update({ key: taskKey(other), ops: [change.set(["workflow", "revision"], moved.task.workflow!.revision + 7)] });
+      }
+      return await real(items);
+    });
+    expect(await commitWorkflow(t.runtime.flow.deps, moved.task, moved.next)).toBe(false);
+    expect(calls).toBe(1);
+    racing.mockRestore();
+  });
+
+  it("the listing judges the NEWEST waiting rows when a person has more than it reads: a crowd of older rows never cuts the latest cards", async () => {
+    const t = await setup();
+    // Older rows (their task ids sort FIRST, so a listing in key order would read only them) and three real tasks that started waiting after them.
+    const old = Array.from({ length: WAITING_ROWS_MAX + 100 }, (_, n) => `${String(n).padStart(8, "0")}-0000-4000-8000-000000000000`);
+    for (const id of old) await t.world.store.put({ item: waitingRowPut({ companyId: ORG, personId: "dev-a", taskId: id, revision: 1, kind: "document", at: "2026-01-01T00:00:00.000Z", nowMs: t.world.clock.now }).item });
+    const newest = [await t.waitingTask("dev-a"), await t.waitingTask("dev-a"), await t.waitingTask("dev-a")];
+    const listedRows = await listWaitingRows(t.world.store, ORG, "dev-a");
+    expect(listedRows.cut).toBe(true);
+    expect(listedRows.rows).toHaveLength(WAITING_ROWS_MAX);
+    expect(listedRows.rows.slice(0, 3).map((row) => row.taskId).sort()).toEqual(newest.slice().sort());
+    expect((await view(t.deps, "dev-a")).cards.map((card) => card.id).sort()).toEqual(newest.map(cardOf).sort());
+    expect(t.log).toHaveBeenCalledWith(expect.objectContaining({ event: "core_engine.decision_cards_cut" }));
+  });
+
+  it("the reconcile renews the expiry of a row it confirms (scanned or not), so a task that waits longer than the retention keeps its row; its write time and place stay", async () => {
+    const t = await hexSetup({ people: true });
+    const taskId = await t.waitingTask(PA, ORG, { notWaiting: true });
+    await t.seedPeople(taskId, [[PA, "owner"], [PB, "owner"]]);
+    const { task, next } = await submitPlan(t, taskId, 1);
+    expect(await commitWorkflow(t.runtime.flow.deps, task, next)).toBe(true);
+    const day = 86_400_000;
+    // Both rows written 390 days ago: ten days of the 400 left.
+    for (const person of [PA, PB]) {
+      const row = (await rowOf(t, person, taskId))!;
+      await t.world.store.put({ item: { ...row, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor((t.world.clock.now - 390 * day) / 1000) + 400 * 86_400 } });
+    }
+    const before = (await rowOf(t, PB, taskId))!;
+    // PA's scan reaches the task (their own); PB's does not (no involved rows here): the row is confirmed from the index itself.
+    for (const person of [PA, PB]) expect(await t.deps.reconcilePerson(cardCaller(person))).toMatchObject({ renewed: 1, missing: 0 });
+    for (const person of [PA, PB]) expect((await rowOf(t, person, taskId))![INDEX_EXPIRY_ATTRIBUTE]).toBeGreaterThanOrEqual(Math.floor(t.world.clock.now / 1000) + 399 * 86_400);
+    expect((await rowOf(t, PB, taskId))!["at"]).toBe(before["at"]);
+    // A row with most of its time left is not written again.
+    expect(await t.deps.reconcilePerson(cardCaller(PA))).toMatchObject({ renewed: 0 });
+  });
+
+  it("two companies never share a row: the partition names the company, a row of one company is never read for the other, and the same task id in both is kept apart", async () => {
+    const t = await setup();
+    const own = await t.waitingTask("dev-a");
+    const other = await t.waitingTask("dev-x", OTHER);
+    expect((await rowsOf(t, "dev-a")).map((row) => row.taskId)).toEqual([own]);
+    expect((await rowsOf(t, "dev-x", OTHER)).map((row) => row.taskId)).toEqual([other]);
+    // The same person asked about the other company, and the other company's person asked here: nothing.
+    expect(await rowsOf(t, "dev-a", OTHER)).toEqual([]);
+    expect(await rowsOf(t, "dev-x")).toEqual([]);
+    expect(waitingRowKey({ companyId: ORG, personId: "dev-a", taskId: own }).pk).not.toBe(waitingRowKey({ companyId: OTHER, personId: "dev-a", taskId: own }).pk);
+    // A row of the other company forged under this company's person is not this company's row (the row names its company) and is never read.
+    await t.world.store.put({ item: { ...waitingRowPut({ companyId: ORG, personId: "dev-a", taskId: other, revision: 1, kind: "document", at: "2026-11-15T10:00:00.000Z", nowMs: t.world.clock.now }).item, companyId: OTHER } });
+    expect((await rowsOf(t, "dev-a")).map((row) => row.taskId)).toEqual([own]);
+    expect((await view(t.deps, "dev-a")).cards.map((card) => card.id)).toEqual([cardOf(own)]);
+    expect((await view(t.otherDeps, "dev-x", OTHER)).cards.map((card) => card.id)).toEqual([cardOf(other)]);
+    // A person's erase takes only that company's rows.
+    const { eraseWaitingRows } = await import("../../packages/broker/src/core/decisions/waiting-index.js");
+    await t.world.store.put({ item: waitingRowPut({ companyId: OTHER, personId: "dev-a", taskId: other, revision: 1, kind: "document", at: "2026-11-15T10:00:00.000Z", nowMs: t.world.clock.now }).item });
+    expect(await eraseWaitingRows(t.world.store, ORG, "dev-a")).toBeGreaterThan(0);
+    expect(await rowsOf(t, "dev-a")).toEqual([]);
+    expect((await rowsOf(t, "dev-a", OTHER)).map((row) => row.taskId)).toEqual([other]);
+  });
+
+  it("a stale row is cleaned: a closed or decided task, a person who lost the grant or the ownership: the listing draws no card, removes the row, and a newer row is never removed by an older read", async () => {
+    const t = await setup();
+    const closed = await t.waitingTask("dev-a");
+    const moved = await t.waitingTask("dev-a");
+    // The tasks stop waiting by writes that did not keep the index (a stale row is what a lost race or an old writer would leave).
+    await t.world.store.update({ key: taskKey(closed), ops: [change.set("closedAt", "2026-11-15T10:05:00.000Z")] });
+    const task = (await t.world.store.get(taskKey(moved)))!;
+    await t.world.store.put({ item: { ...task, workflow: JSON.parse(JSON.stringify(createWorkflowSnapshot({ taskId: moved, ownerId: task["ownerKey"] as string, now: "2026-11-15T09:59:00.000Z" }))) as JsonValue } });
+    expect((await rowsOf(t, "dev-a")).map((row) => row.taskId).sort()).toEqual([closed, moved].sort());
+    expect(await view(t.deps, "dev-a")).toMatchObject({ cards: [] });
+    expect(await rowsOf(t, "dev-a")).toEqual([]);
+    expect(t.log).toHaveBeenCalledWith(expect.objectContaining({ event: "decisions.index_stale_dropped", removed: true }));
+    // A removal that read an older row never removes a newer one.
+    const live = await t.waitingTask("dev-a");
+    const [row] = await rowsOf(t, "dev-a");
+    await t.world.store.put({ item: waitingRowPut({ companyId: ORG, personId: "dev-a", taskId: live, revision: row!.revision + 5, kind: "document", at: "2026-11-15T10:00:00.000Z", nowMs: t.world.clock.now }).item });
+    expect(await dropWaitingRow(t.world.store, row!)).toBe(false);
+    expect((await rowsOf(t, "dev-a"))[0]!.revision).toBe(row!.revision + 5);
+    // Nor one written again AT THE SAME revision after the read (a person made an owner again, the reconcile's repair): the write's own time is held too.
+    const [current] = await rowsOf(t, "dev-a");
+    await t.world.store.put({ item: waitingRowPut({ companyId: ORG, personId: "dev-a", taskId: live, revision: current!.revision, kind: "document", at: "2026-11-15T10:30:00.000Z", nowMs: t.world.clock.now }).item });
+    expect(await dropWaitingRow(t.world.store, current!)).toBe(false);
+    expect((await rowsOf(t, "dev-a"))[0]).toMatchObject({ revision: current!.revision, at: "2026-11-15T10:30:00.000Z" });
+    // A person who lost the project grant is listed nothing and the row goes.
+    t.grants.delete("dev-a|payments");
+    expect(await view(t.deps, "dev-a")).toMatchObject({ cards: [] });
+    expect(await rowsOf(t, "dev-a")).toEqual([]);
+  });
+
+  describe("the reconcile job", () => {
+    async function reconcileWorld(options: { backfilled?: boolean } = {}) {
+      const t = await setup(options);
+      const metric = vi.fn();
+      const logs: Array<Record<string, unknown>> = [];
+      const service = createDecisionsReconcileService({
+        companyId: ORG, store: t.world.store, now: () => t.world.clock.now, log: (entry) => { logs.push(entry); }, metric,
+        members: async () => [...t.memberships.entries()].filter(([, member]) => member.companyId === ORG).map(([personId]) => personId),
+        principalOf: async (personId) => principalOf(personId),
+        reconcilePerson: (caller) => t.deps.reconcilePerson(caller),
+      });
+      return { t, metric, logs, service };
+    }
+
+    it("finds a deliberately removed row, repairs it, and logs the miss with counts only (never a name or an id)", async () => {
+      const { t, metric, logs, service } = await reconcileWorld();
+      const kept = await t.waitingTask("dev-a");
+      const lost = await t.waitingTask("dev-a");
+      const theirs = await t.waitingTask("dev-b");
+      // The first full cycle finds the index complete.
+      expect(await service.pass({ budgetMs: 60_000 })).toMatchObject({ cycleComplete: true, missing: 0, nominated: 3, repaired: 0 });
+      expect(logs.some((entry) => entry["event"] === "decisions.index_miss")).toBe(false);
+      await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: "dev-a", taskId: lost }) });
+      expect((await view(t.deps, "dev-a")).cards.map((card) => card.id)).toEqual([cardOf(kept)]);
+      const report = await service.pass({ budgetMs: 60_000 });
+      expect(report).toMatchObject({ missing: 1, missingCards: 1, repaired: 1 });
+      const miss = logs.find((entry) => entry["event"] === "decisions.index_miss")!;
+      expect(miss).toMatchObject({ companyId: ORG, missing: 1, missingCards: 1, repaired: 1 });
+      // Counts only: no task id, person id or title anywhere in the log line.
+      expect(JSON.stringify(miss)).not.toMatch(new RegExp(`${lost}|${kept}|${theirs}|dev-a|dev-b|health`));
+      expect(metric).toHaveBeenCalledWith("DecisionsIndexMiss", 1);
+      // The row is back and the card is listed again.
+      expect((await view(t.deps, "dev-a")).cards.map((card) => card.id).sort()).toEqual([cardOf(kept), cardOf(lost)].sort());
+      expect((await view(t.deps, "dev-b")).cards.map((card) => card.id)).toEqual([cardOf(theirs)]);
+    });
+
+    it("the first cycle is the backfill: tasks that waited before the index existed are written without raising the miss alarm, a person at a time across passes if the budget ends", async () => {
+      const { t, metric, logs, service } = await reconcileWorld({ backfilled: false });
+      const a = await t.waitingTask("dev-a");
+      const b = await t.waitingTask("dev-b");
+      // As if they had waited since before the index: no rows.
+      for (const [person, taskId] of [["dev-a", a], ["dev-b", b]] as const) await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: person, taskId }) });
+      // At deploy, before the backfill: the listing reads the person's tasks the old way, so the cards are there (never an empty "waiting on you" while they exist).
+      expect((await view(t.deps, "dev-a")).cards.map((card) => card.id)).toEqual([cardOf(a)]);
+      expect(t.log).toHaveBeenCalledWith(expect.objectContaining({ event: "decisions.index_not_backfilled" }));
+      const report = await service.pass({ budgetMs: 60_000 });
+      expect(report).toMatchObject({ backfilling: true, cycleComplete: true, missing: 2, repaired: 2 });
+      expect(logs.some((entry) => entry["event"] === "decisions.index_backfill")).toBe(true);
+      expect(logs.some((entry) => entry["event"] === "decisions.index_miss")).toBe(false);
+      expect(metric).toHaveBeenCalledWith("DecisionsIndexBackfilled", 2);
+      expect(metric).not.toHaveBeenCalledWith("DecisionsIndexMiss", expect.anything());
+      expect((await view(t.deps, "dev-a")).cards.map((card) => card.id)).toEqual([cardOf(a)]);
+      const cursor = await t.world.store.get(reconcileCursorKey(ORG));
+      expect(cursor?.["cycles"]).toBe(1);
+      expect(typeof cursor?.["backfilledAt"]).toBe("string");
+      // After the backfill the listing reads the index: a row removed now is a card left out (until the reconcile repairs it), and the old scan is not read.
+      t.log.mockClear();
+      await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: "dev-a", taskId: a }) });
+      expect(await view(t.deps, "dev-a")).toMatchObject({ cards: [] });
+      expect(t.log).not.toHaveBeenCalledWith(expect.objectContaining({ event: "decisions.index_not_backfilled" }));
+      // A budget that is already spent reconciles no one, and keeps its place.
+      const spent = await service.pass({ budgetMs: 0 });
+      expect(spent).toMatchObject({ persons: 0 });
+    });
+
+    it("a backfill cycle in which a person could not be reconciled is not the backfill: listings keep reading the old way, and the next cycle tries everyone again", async () => {
+      const t = await setup({ backfilled: false });
+      const logs: Array<Record<string, unknown>> = [];
+      let failing = true;
+      const service = createDecisionsReconcileService({
+        companyId: ORG, store: t.world.store, now: () => t.world.clock.now, log: (entry) => { logs.push(entry); },
+        members: async () => ["dev-a", "dev-b"], principalOf: async (personId) => principalOf(personId),
+        reconcilePerson: async (caller) => { if (failing && caller.principal.personId === "dev-a") throw new Error("boom"); return await t.deps.reconcilePerson(caller); },
+      });
+      const a = await t.waitingTask("dev-a");
+      await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: "dev-a", taskId: a }) });
+      expect(await service.pass({ budgetMs: 60_000 })).toMatchObject({ cycleComplete: true, failed: 1, backfilling: true });
+      expect((await t.world.store.get(reconcileCursorKey(ORG)))?.["backfilledAt"]).toBeUndefined();
+      // dev-a's row was never written, and the listing still shows the card.
+      expect((await view(t.deps, "dev-a")).cards.map((card) => card.id)).toEqual([cardOf(a)]);
+      // A failure in one pass of a cycle that spans several passes holds the backfill too.
+      let clock = 0;
+      const slow = createDecisionsReconcileService({
+        companyId: ORG, store: t.world.store, now: () => clock, log: () => undefined,
+        members: async () => ["dev-a", "dev-b"], principalOf: async (personId) => principalOf(personId),
+        reconcilePerson: async (caller) => { clock += 40_000; if (failing && caller.principal.personId === "dev-a") throw new Error("boom"); return await t.deps.reconcilePerson(caller); },
+      });
+      expect(await slow.pass({ budgetMs: 50_000 })).toMatchObject({ persons: 1, failed: 1, cycleComplete: false });
+      expect(await slow.pass({ budgetMs: 50_000 })).toMatchObject({ persons: 1, failed: 0, cycleComplete: true });
+      expect((await t.world.store.get(reconcileCursorKey(ORG)))?.["backfilledAt"]).toBeUndefined();
+      // The person can be read again: the next complete cycle is the backfill.
+      failing = false;
+      expect(await service.pass({ budgetMs: 60_000 })).toMatchObject({ cycleComplete: true, failed: 0, repaired: 1 });
+      expect(typeof (await t.world.store.get(reconcileCursorKey(ORG)))?.["backfilledAt"]).toBe("string");
+      expect((await view(t.deps, "dev-a")).cards.map((card) => card.id)).toEqual([cardOf(a)]);
+      expect(logs.filter((entry) => entry["event"] === "decisions.reconcile_person_failed")).toHaveLength(1);
+    });
+
+    it("a task closed while blocked waits on no one: the reconcile never counts it as a missing row, cycle after cycle", async () => {
+      const { t, metric, service } = await reconcileWorld();
+      const taskId = await t.waitingTask("dev-a", ORG, { notWaiting: true });
+      await blockTaskWorkflow(t.runtime.flow.deps, taskId, (await t.stored(taskId)).revision, "The check failed.");
+      await t.runtime.flow.close({ principal: principalOf("dev-a"), client: "test", origin: "app" }, taskId);
+      expect((await t.stored(taskId)).state).toBe("BLOCKED");
+      for (let cycle = 0; cycle < 2; cycle += 1) expect(await service.pass({ budgetMs: 60_000 })).toMatchObject({ cycleComplete: true, nominated: 0, missing: 0 });
+      expect(metric).not.toHaveBeenCalled();
+    });
+
+    it("never reads or repairs another company's rows, and a person who is no longer a member is skipped", async () => {
+      const { t, service } = await reconcileWorld();
+      const other = await t.waitingTask("dev-x", OTHER);
+      await t.world.store.delete({ key: waitingRowKey({ companyId: OTHER, personId: "dev-x", taskId: other }) });
+      const left = await t.waitingTask("dev-b");
+      await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: "dev-b", taskId: left }) });
+      t.memberships.delete("dev-b");
+      const report = await service.pass({ budgetMs: 60_000 });
+      // The other company's person is not this company's member, and a member who left is skipped: neither's row is written.
+      expect(report).toMatchObject({ missing: 0, repaired: 0 });
+      expect(await rowOf(t, "dev-x", other, OTHER)).toBeUndefined();
+      expect(await rowOf(t, "dev-b", left)).toBeUndefined();
+    });
+  });
+
+  describe("the reconcile rides the notify-deliver pass (no schedule of its own)", () => {
+    it("runs after the notices with what is left of the pass, skips when too little is left, and a failure never fails the notices", async () => {
+      const order: string[] = [];
+      const notices = { pass: async (options: { budgetMs: number }) => { order.push(`notices:${String(options.budgetMs)}`); return { delivered: 1 }; } };
+      let clock = 0;
+      const logs: Array<Record<string, unknown>> = [];
+      const reconcile = { pass: vi.fn(async (options: { budgetMs: number }) => { order.push(`reconcile:${String(options.budgetMs)}`); return { persons: 1 }; }) };
+      const wrap = (service: typeof reconcile) => withDecisionsReconcile({ "notify-deliver": { pass: async (options) => { clock += 5_000; return await notices.pass(options); } } }, { reconcile: service, companyId: ORG, now: () => clock, log: (entry) => { logs.push(entry); } })["notify-deliver"]!;
+      expect(await wrap(reconcile).pass({ budgetMs: 60_000 })).toEqual({ delivered: 1, decisionsReconcile: { persons: 1 } });
+      // At most DECISIONS_RECONCILE_MAX_MS: the run's later companies are given what this one leaves, so the reconcile never takes the rest of the run.
+      expect(order).toEqual(["notices:60000", `reconcile:${String(DECISIONS_RECONCILE_MAX_MS)}`]);
+      reconcile.pass.mockClear();
+      expect(await wrap(reconcile).pass({ budgetMs: 10_000 })).toEqual({ delivered: 1 });
+      expect(reconcile.pass).not.toHaveBeenCalled();
+      const broken = { pass: async () => { throw new Error("boom"); } };
+      expect(await wrap(broken as never).pass({ budgetMs: 60_000 })).toEqual({ delivered: 1 });
+      expect(logs).toEqual([{ event: "decisions.reconcile_failed", companyId: ORG, error: "Error" }]);
+      // No reconcile wired: the services are returned as they were.
+      const same = { "notify-deliver": notices };
+      expect(withDecisionsReconcile(same, { reconcile: undefined, companyId: ORG, now: () => 0, log: () => undefined })).toBe(same);
+    });
+  });
+
+  describe("reads of the decisions list are bounded", () => {
+    /** Counts every call to the store, whatever the call. */
+    function counting(t: Awaited<ReturnType<typeof setup>>) {
+      const calls = { n: 0 };
+      for (const method of ["get", "getMany", "query", "queryIndex", "put", "update", "delete", "transact"] as const) {
+        const store = t.world.store as unknown as Record<string, (...args: unknown[]) => unknown>;
+        const real = store[method]!.bind(t.world.store);
+        vi.spyOn(store, method).mockImplementation((...args: unknown[]) => { calls.n += 1; return real(...args); });
+      }
+      return calls;
+    }
+
+    it("a person with 500+ old tasks and 3 waiting: the GET reads in the tens; the old scan (now the reconcile's) read hundreds", async () => {
+      const t = await setup({ people: true });
+      const crowdIds: string[] = [];
+      const base = await t.waitingTask("dev-a");
+      crowdIds.push(base);
+      const meta = (await t.world.store.get(taskKey(base)))!;
+      const indexRow = (await t.world.store.query({ pk: taskIndexKey("dev-a", "", "").pk, limit: 100 })).items.find((entry) => entry["taskId"] === base)!;
+      const waiting = [base];
+      for (let n = 1; n <= 520; n += 1) {
+        const taskId = randomUUID();
+        const createdAt = new Date(Date.parse(meta["createdAt"] as string) + n * 1000).toISOString();
+        const isWaiting = n % 200 === 0;
+        const ownerKey = taskOwnerKey("dev-a", taskId);
+        const workflow = { ...(meta["workflow"] as Record<string, unknown>), taskId, ownerId: ownerKey } as unknown as JsonValue;
+        await t.world.store.put({ item: { ...meta, ...taskKey(taskId), taskId, createdAt, ownerKey, workflow, ...(isWaiting ? {} : { closedAt: createdAt }) } });
+        await t.world.store.put({ item: { ...indexRow, ...taskIndexKey("dev-a", createdAt, taskId), taskId, createdAt } });
+        if (isWaiting) { waiting.push(taskId); await t.indexTask(t.runtime.flow.deps, taskId); }
+      }
+      expect(waiting).toHaveLength(3);
+      const calls = counting(t);
+      const listed = await view(t.deps, "dev-a");
+      expect(listed.cards.map((card) => card.id).sort()).toEqual(waiting.map(cardOf).sort());
+      const after = calls.n;
+      expect(after).toBeLessThanOrEqual(90);
+      // Before this change the same listing walked the person's task index (500 tasks) and judged each; that scan is the reconcile's now, and costs what the request used to.
+      calls.n = 0;
+      await t.deps.reconcilePerson(cardCaller("dev-a"));
+      const before = calls.n;
+      expect(before).toBeGreaterThan(5 * after);
+      expect(before).toBeGreaterThan(500);
+      console.info(`decisions list store calls: before (full scan) ${before}, after (index) ${after}`);
+    });
+
+    it("the one-card read (GET /v1/app/decisions/{kind}/{subject}, or ?task=) returns only that card, nothing for a foreign or unknown task, nothing for a decided card, in a few reads", async () => {
+      const t = await setup();
+      const own = await t.waitingTask("dev-a");
+      const second = await t.waitingTask("dev-a");
+      const foreign = await t.waitingTask("dev-x", OTHER);
+      const who = cardCaller("dev-a");
+      const getOne = (path: string, query = "") => routeDecisionCards(t.deps, who, { method: "GET", pathname: path, searchParams: new URLSearchParams(query), body: {} });
+      const calls = counting(t);
+      const one = DecisionCardsViewSchema.parse((await getOne(decisionCardPath(cardOf(own))))?.body);
+      expect(one.cards.map((card) => card.id)).toEqual([cardOf(own)]);
+      expect(one.digests[cardOf(own)]).toBe((await view(t.deps, "dev-a")).digests[cardOf(own)]);
+      calls.n = 0;
+      await getOne(decisionCardPath(cardOf(second)));
+      expect(calls.n).toBeLessThanOrEqual(40);
+      // By ?task=
+      const byTask = DecisionCardsViewSchema.parse((await getOne("/v1/app/decisions", `task=${second}`))?.body);
+      expect(byTask.cards.map((card) => card.id)).toEqual([cardOf(second)]);
+      // Another company's task, a task of another person, a task that does not exist, a kind the server does not know: nothing.
+      await expect(getOne(decisionCardPath(cardOf(foreign)))).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(getOne(decisionCardPath(`approve_plan:${randomUUID()}`))).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(getOne("/v1/app/decisions/nonsense_kind/abc")).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(DecisionCardsViewSchema.parse((await getOne("/v1/app/decisions", `task=${foreign}`))?.body).cards).toEqual([]);
+      expect(DecisionCardsViewSchema.parse((await routeDecisionCards(t.deps, cardCaller("dev-b"), { method: "GET", pathname: "/v1/app/decisions", searchParams: new URLSearchParams(`task=${own}`), body: {} }))?.body).cards).toEqual([]);
+      await expect(routeDecisionCards(t.deps, cardCaller("dev-b"), { method: "GET", pathname: decisionCardPath(cardOf(own)), searchParams: new URLSearchParams(), body: {} })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      // A decided card reads as gone.
+      expect((await approve(t.deps, own, who))?.statusCode).toBe(200);
+      await expect(getOne(decisionCardPath(cardOf(own)))).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(DecisionCardsViewSchema.parse((await getOne("/v1/app/decisions", `task=${own}`))?.body).cards).toEqual([]);
+      // The other card is still there.
+      expect(DecisionCardsViewSchema.parse((await getOne(decisionCardPath(cardOf(second))))?.body).cards).toHaveLength(1);
+    });
   });
 });

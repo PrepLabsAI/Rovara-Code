@@ -43,9 +43,10 @@ describe("the one route table", () => {
     // TEST-MODEL (model system slice 6): one developer row, POST /v1/dev/company/test-model, full access only, after the engine-model rows (214 became 215). Only its scope: no schema, no version bump.
     // MODEL-CHANGE (model system slice 4): one developer row, POST /v1/dev/tasks/{taskId}/model-change (a person's change of the models for one task), task-act scope, after the cancel row (215 became 216). Only its scope: no schema, no version bump.
     // IDENTITY-LINKING (design 1207, C2): two app rows for the company's "Recognise people by their work email" switch, GET and PUT /v1/app/org/identity-linking, after the agent-guardrails rows (111 became 113). Only their scope: no schema, no version bump.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([216, 113]);
+    // DECISIONS-INDEX: one app row for one decision card, GET /v1/app/decisions/{kind}/{subject} (the page's read before a press), after the decisions list row (113 became 114). Only its scope: no schema, no version bump.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([216, 114]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("3cf4afc189f27cc9869987bb5e104995c401bc6f87a90332962b86131dbf9403");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("218d82695e862cd2c862706098e13063e83e8191768531ba7de5792a07491c2d");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("6fc5cee6960d2387cbce91f508fe693a1553aa8bce52c797e90ceaa161d54f3a");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {

@@ -267,6 +267,10 @@ describe("the health route's grants (A13)", () => {
       // SLACK-LINK: the install-wide row that names the company a pending Slack link code was issued in (CHANNEL_LINK_CODE_HOME#<code hash>, written by aws/slack-person.ts next to the code, expiring with the code's ten minutes), so the
       // app can say "that Slack workspace is another company's" instead of "expired". Not a durable record: it holds the company id and the expiry only, and a miss leaves the plain answer.
       "packages/broker/src/aws/slack-person.ts",
+      // WAITING-INDEX: a person's "waiting on you" pointer to one task (ORG#<company>#WAITING_ON_YOU#<person> / TASK#<id>), written in the transaction that makes the task wait on a decision and deleted in the one that ends it; a
+      // row the transitions never reached (a task that stopped waiting without the index) expires 400 days after it was last written, and the reconcile job writes it again while the wait is real. Not a durable
+      // record: it holds a task id, a revision and a kind, and the live judgement decides every card.
+      "packages/broker/src/core/decisions/waiting-index.ts",
     ]);
     const found = execFileSync("grep", ["-rl", "indexExpiresAt\\|INDEX_EXPIRY_ATTRIBUTE", "packages", "infra/lib", "--include=*.ts", "--exclude-dir=dist", "--exclude-dir=node_modules"], { encoding: "utf8" }).trim().split("\n").filter((file) => file !== "");
     expect(found.filter((file) => !allowed.has(file))).toEqual([]);

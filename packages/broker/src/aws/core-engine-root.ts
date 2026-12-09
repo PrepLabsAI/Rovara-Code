@@ -96,7 +96,9 @@ import { hostedStandingInstructions } from "../core-host/standing-instructions.j
 import { lifecycleAccess, manageBasisOf } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
 import { sessionAutoSave, sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
-import { deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
+import { deployedDecisionCards, deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
+import { createDecisionsReconcileService, indexMetricEntry, withDecisionsReconcile } from "../core-host/decisions-reconcile.js";
+import { involvedTaskIds } from "../core/task-flow/involved.js";
 import { decideFromChat } from "../core-host/chat-decision.js";
 import { createEvalPlanSources } from "../core/eval-plan/eval-plan-source.js";
 import { createEvalStandInDescriptorSource } from "../core/eval-plan/eval-stand-in-descriptor.js";
@@ -990,6 +992,35 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const setupBroken = (input: { project: string; recheckKey: string }): Promise<unknown> => queueSetupBroken({ store, now: () => now(), recipients, realtime: registry.get("realtime", registry.names("realtime")[0] ?? ""), log: (entry) => log({ event: "core_engine.setup_broken", ...entry }) }, { orgId: companyId, project: input.project, recheckKey: input.recheckKey });
     return { gate, administers, pauses, setupBroken };
   };
+  // The "waiting on you" index's reconcile and backfill (core-host/decisions-reconcile.ts): the old full scan of each member's tasks, a few people a pass, off the request path. It needs the sign-in table's member list; without it nothing
+  // can be reconciled and the job is skipped (`service_not_wired`). The cards are built when the first pass runs, so building a company's runtime never reads the approvers point.
+  const decisionsReconcileFor = (registry: AdapterRegistry, companyId: OrgId, flow: TaskFlow) => {
+    if (inputs.signInTableName === undefined || inputs.signInTableName === "") return undefined;
+    const memberStore = new CompanySignInStore({ documentClient: inputs.documentClient, tableName: inputs.signInTableName, now: () => now().getTime() });
+    let cards: ReturnType<typeof deployedDecisionCards> | undefined;
+    const cardsOf = () => cards ??= deployedDecisionCards({
+      runtime: { companyId, flow }, registry, people: { membershipOf, projectGrantRole }, proofs: approvalDecisionProofs(approvalProofKeyOf(inputs.callbackSigningKey), () => now().getTime()),
+      involvedTaskIds: (caller) => involvedTaskIds(flow.deps, caller.principal), log,
+    });
+    return createDecisionsReconcileService({
+      companyId, store: flow.deps.store, now: () => now().getTime(), log,
+      // The company's live members: the install's member list, bounded (20 pages of 100); a list that cannot be read throws and the pass is tried again.
+      members: async () => {
+        const found: string[] = [];
+        let cursor: string | undefined;
+        for (let page = 0; page < 20; page += 1) {
+          const answer = await memberStore.listMembers(companyId, cursor, 100);
+          for (const member of answer.members) if (member.revokedAt === undefined) found.push(member.personId);
+          if (!answer.more) return found;
+          cursor = answer.cursor;
+        }
+        return found;
+      },
+      principalOf: async (personId) => await registry.require("identity").getPrincipal(companyId, personId),
+      reconcilePerson: (caller) => cardsOf().reconcilePerson(caller),
+      metric: (name, count) => { if (count > 0) log(indexMetricEntry(name, count, env["AGENTX_METRICS_NAMESPACE"] || "AgentX")); },
+    });
+  };
   // L4-SR1: the gateway's cap read for one company (an injected reader wins; else the environment's, only where the gateway's origin and the task-token signer exist). One reader per company: it never reads another's.
   const upkeepCapFor = (companyId: OrgId): UpkeepCapReader | undefined => inputs.upkeepCap !== undefined ? inputs.upkeepCap(companyId) : upkeepCapReaderFromEnvironment(env, taskTokens, companyId);
   const lessonsByCompany = new Map<string, CoreLessons>();
@@ -1307,8 +1338,10 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         // R1 + L1 6.2: the milestone sweep (and, with Linear, the one-time flip of the seeded status default) runs from the always-wired `notify-deliver` pass, not from lessons' (`aws/milestone-home.ts`).
         const withSweep = withTaskEndReconcile(withMilestoneSweep(provided, { milestones, companyId, linear: inputs.linearIntake !== undefined, store: registry.require("storage"), now: () => now().getTime(), audit: registry.require("audit-sink"), log }),
           { flow, companyId, now: () => now().getTime(), log });
+        // The "waiting on you" index's reconcile and backfill (core-host/decisions-reconcile.ts), run after the notices in the same pass, with what is left of it.
+        const withReconcile = withDecisionsReconcile(withSweep, { reconcile: decisionsReconcileFor(registry, companyId, flow), companyId, now: () => now().getTime(), log });
         return {
-          ...withSweep, ...(lessons === undefined ? {} : { lessons: lessons.service }),
+          ...withReconcile, ...(lessons === undefined ? {} : { lessons: lessons.service }),
           // L6a: the project setting is off by default; the service is bound to this runtime's company.
           "after-merge": afterMerge,
           // L4-P2: where the ceiling covers the company: the night, and the sweep that settles an unattended run's reservation and stops one that outlived its minutes.

@@ -43,7 +43,7 @@ import {
   CompanyMember, MEMBER_CHANGED, MEMBER_LAST_OWNER, MEMBER_ONLY_OWNER, MEMBER_REVOKED, MEMBER_SUCCESSOR_INVALID, memberCursorPerson, type CompanyMemberReply,
 } from "../developer/company-member-contract.js";
 import {
-  HANDOVER_TOO_BIG, HandOverRaced, HandOverTooBig, dropNonAdminGrants, dropStartedRemoval, finishHandOver, finishReceipt, pendingHandOver, pendingHandOvers, planHandOver, readRemoval, sameRemoval, startRemoval,
+  HandOverRaced, HandOverTooBig, handOverTooBigMessage, dropNonAdminGrants, dropStartedRemoval, finishHandOver, finishReceipt, pendingHandOver, pendingHandOvers, planHandOver, readRemoval, sameRemoval, startRemoval,
   type HandOverContext, type MemberRemovalRecord,
 } from "./company-member-handover.js";
 import { readingMembership, rethrowMembershipReadFailure } from "../core/membership-read.js";
@@ -321,7 +321,7 @@ async function removeWithHandOver(ctx: CompanyMemberRouteContext, caller: Develo
     if (record === undefined) {
       // Too much to hand over in one transaction is refused BEFORE anyone is removed.
       try { await planHandOver(handOver, { companyId, ...asked, removalId: request.removalId, commit: false }); }
-      catch (error) { throw error instanceof HandOverTooBig ? agentXError("CONFIG_INVALID", HANDOVER_TOO_BIG, { reason: "too_much_work" }) : agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
+      catch (error) { throw error instanceof HandOverTooBig ? agentXError("CONFIG_INVALID", error.message, { reason: "too_much_work" }) : agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
       try { record = await startRemoval(handOver, { companyId, removalId: request.removalId, ...asked }); } catch { throw agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
       // Two first attempts with one request id: the one that lost reads the winner's record.
       if (!sameRemoval(record, asked)) throw agentXError("IDEMPOTENCY_CONFLICT", REQUEST_REUSED);
@@ -355,7 +355,7 @@ async function removeWithHandOver(ctx: CompanyMemberRouteContext, caller: Develo
         if (now?.state === "DONE" && now.moved !== undefined && sameRemoval(now, asked)) return done(now, now.moved);
         continue;
       }
-      if (error instanceof HandOverTooBig) throw agentXError("CONFIG_INVALID", HANDOVER_TOO_BIG, { reason: "too_much_work" });
+      if (error instanceof HandOverTooBig) throw agentXError("CONFIG_INVALID", error.message, { reason: "too_much_work" });
       break;
     }
   }
@@ -426,7 +426,7 @@ async function finishStuckHandOver(ctx: CompanyMemberRouteContext, me: z.infer<t
         if (still?.removalId !== record.removalId) throw agentXError("NOT_FOUND", NO_PENDING_HANDOVER, { reason: "no_pending_handover" });
         continue;
       }
-      if (error instanceof HandOverTooBig) throw agentXError("CONFIG_INVALID", HANDOVER_TOO_BIG, { reason: "too_much_work" });
+      if (error instanceof HandOverTooBig) throw agentXError("CONFIG_INVALID", error.message, { reason: "too_much_work" });
       break;
     }
   }
@@ -532,7 +532,7 @@ async function removalPreview(ctx: CompanyMemberRouteContext, me: z.infer<typeof
   const projectGrants = [...new Set(used.filter((name) => inCompany.has(name) && !ownedProjects.includes(name)))].sort();
   let handOver: Awaited<ReturnType<typeof planHandOver>>;
   try { handOver = await planHandOver(handOverContext(ctx), { companyId, leaverId: personId, successorId, by: me.personId, removalId: "00000000-0000-4000-8000-000000000000", commit: false }); }
-  catch (error) { throw error instanceof HandOverTooBig ? agentXError("CONFIG_INVALID", TOO_MUCH_WORK, { reason: "too_much_work" }) : agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
+  catch (error) { throw error instanceof HandOverTooBig ? agentXError("CONFIG_INVALID", handOverTooBigMessage(TOO_MUCH_WORK, error.waiting), { reason: "too_much_work" }) : agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
   const [name, successorName] = await Promise.all([personName(ctx, personId), personName(ctx, successorId)]);
   return {
     personId, role: target.role, ...(name === undefined ? {} : { name }), openTasks, awaitingTheirDecision, ownedProjects, projectGrants,

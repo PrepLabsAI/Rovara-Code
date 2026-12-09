@@ -224,6 +224,8 @@ export interface MergeTrackingDependencies {
   log?(event: string, fields: Record<string, unknown>): void;
   /** The write of the task's next workflow snapshot, guarded by the revision read. The task-flow lane owns the record, so it can say how it is written; the default is `workflowUpdateItem`. */
   workflowWrite?(taskId: string, next: WorkflowSnapshot, expectedRevision: number): TransactItem;
+  /** The "waiting on you" rows of a workflow change this pass makes (a pull request closed outside Rovara blocks the task), for the same transaction: the change and the rows are committed together. Absent: none (a host with no decision index). */
+  decisionItems?(task: { taskId: string }, before: WorkflowSnapshot, after: WorkflowSnapshot): Promise<TransactItem[]>;
   /** Slice A4: the work events of a workflow change this pass makes (a fix started, the pull request closed), for the same transaction. Absent: none. Never throws into the pass (the service gives `flowWorkEventItems`, which never throws). */
   workEvents?(task: { taskId: string; orgId: OrgId; project: string }, before: WorkflowSnapshot, after: WorkflowSnapshot, room: number): TransactItem[];
   /** Turns a decider's dispatch request into the row the task-flow core runs (default: its `dispatchRowItem`). */
@@ -811,6 +813,11 @@ async function tellHumanEdit(deps: MergeTrackingDependencies, input: { task: Tra
   }
 }
 
+/** The "waiting on you" rows of the workflow change a pass makes (none when it makes none, or the host has no decision index). */
+async function decisionItemsOf(deps: MergeTrackingDependencies, task: { taskId: string; workflow: WorkflowSnapshot }, next: WorkflowSnapshot | undefined): Promise<TransactItem[]> {
+  return next === undefined || deps.decisionItems === undefined ? [] : await deps.decisionItems(task, task.workflow, next);
+}
+
 async function trackOne(
   deps: MergeTrackingDependencies,
   task: TrackedTask & { workflow: WorkflowSnapshot; orgId: OrgId },
@@ -1128,6 +1135,8 @@ async function trackOne(
         at: stamp, text: merged.headByRovara ? PUSH_WAS_MINE_MESSAGE : SOMEONE_ELSE_PUSHED_MESSAGE,
       }));
     }
+    // The task's "waiting on you" rows follow its workflow: the same commit.
+    items.push(...await decisionItemsOf(deps, task, action?.workflow));
     // Slice A4: the work events of the workflow change, appended LAST so the room they are given is what is really left in the transaction (an event is never the reason a pass is refused).
     if (action !== undefined) { try { items.push(...(deps.workEvents?.(task, task.workflow, action.workflow, 100 - items.length) ?? [])); } catch { /* an event is never the reason a pass fails */ } }
     // A write that lost a race (the version, the workflow's revision) is a failed condition, not a fault: read again and try again.

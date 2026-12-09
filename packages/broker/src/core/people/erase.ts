@@ -6,7 +6,7 @@
 //      does not happen: a sink that stages nothing still writes the receipt, a transaction that fails writes nothing.
 //   2. The person's chat links in this company (both rows of each link; the actor row only while it still names this person), their notification settings and their last-sent row, and their GitHub account link
 //      (L4-GH: both rows; the account row only while it still names this person).
-//   2b. The person's involved-task pointers in this company (`ORG#<company>#INVOLVED#<person>`, every row: ids and timestamps only).
+//   2b. The person's involved-task pointers in this company (`ORG#<company>#INVOLVED#<person>`, every row: ids and timestamps only) and their "waiting on you" pointers (`ORG#<company>#WAITING_ON_YOU#<person>`: task ids and revisions only).
 //   3. The learning data (`eraseLearning`, REQUIRED: a wiring that forgets it fails, it never reads as "nothing to erase").
 //   3b. The project wiki (`eraseWiki`, REQUIRED the same way; lead 4 W2, wiki review fix 7): the person's notes and saved answer records go, their "Mark wrong" reasons are removed.
 //   4. The evidence of the person's tasks in this company: the person's task index (`DEVELOPER#<person>` / `TASK#...`, the tasks they started) -> each task's record -> its owner key and workspace ->
@@ -35,6 +35,7 @@ import { unlinkGithubAccount } from "./github-links.js";
 import { unlinkPersonEverywhere } from "./account-links.js";
 import { notifySentKey } from "../notify/attention.js"; import { eraseInboxRows } from "../notify/inbox-rows.js"; import { eraseHideRows } from "../notify/inbox-hide.js";
 import { eraseInvolvedRows } from "../task-flow/involved.js";
+import { eraseWaitingRows } from "../decisions/waiting-index.js";
 
 /** A person id as a key part: letters, digits, `_`, `.` and `-`, never `#`, `|`, a space or a newline. */
 const PERSON_ID = /^[A-Za-z0-9_.-]{1,100}$/u;
@@ -176,6 +177,8 @@ export async function erasePerson(deps: PersonEraseDeps, input: PersonEraseInput
     await deps.store.delete({ key: notifySentKey(companyId, personId) }); await eraseInboxRows(deps.store, companyId, personId); await eraseHideRows(deps.store, companyId, personId);
     // Their "tasks I'm involved in" pointers in this company (`ORG#<company>#INVOLVED#<person>`), across every task.
     await eraseInvolvedRows(deps.store, companyId, personId);
+    // Their "waiting on you" pointers (`ORG#<company>#WAITING_ON_YOU#<person>`): task ids and revisions only.
+    await eraseWaitingRows(deps.store, companyId, personId);
     await unlinkGithubAccount(deps.store, companyId, personId);
     // R1 + L1: their outside-account links (Linear), every provider.
     await unlinkPersonEverywhere(deps.store, companyId, personId);

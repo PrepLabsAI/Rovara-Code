@@ -11,6 +11,7 @@ import { releaseItems } from "./limits.js";
 import { cancelQueuedTask } from "./task-queue.js";
 import { leaveLineItems } from "./task-queue-read.js";
 import { chargeMarkerKey, taskIndexKey, taskKey } from "./keys.js";
+import { decisionIndexCloseItems } from "./decision-index.js";
 import { loadOwnedTask, readTask, taskViewOf, type TaskView } from "./reads.js";
 import { isTerminalStatus, readOperation, syncTaskIndex } from "./results.js";
 import type { OperationRecord, TaskRecord, WorkspaceRecord } from "./records.js";
@@ -55,6 +56,8 @@ export async function closeParts(deps: TaskFlowDeps, task: TaskRecord, now: stri
     ...await closeSlotItems(deps, task.workspaceId, workspace?.activeOperationId),
     { kind: "update", key: location.taskPointerKey(), ops: [change.set("cancelledAt", now), change.remove("pendingPrompt"), change.remove("pendingWorkflowMode")] },
     ...stageAudit(deps, { eventId: `task.closed:${task.taskId}`, actor, action: "task.closed", subject: { type: "task", id: task.taskId }, details: { project: task.project } }),
+    // A closed task waits on no one: every owner's "waiting on you" row goes with the close.
+    ...await decisionIndexCloseItems(deps, task),
   ];
   if (workspace !== undefined) {
     items.push({

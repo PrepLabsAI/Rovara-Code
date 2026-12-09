@@ -55,6 +55,7 @@ import { closeAfterMerge } from "../core/task-flow/close.js";
 import { recordedHeadOf } from "../core/build-step/head-check.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import { flowWorkEventItems } from "../core/work-events/flow-events.js";
+import { decisionIndexItemsOfTask } from "../core/task-flow/decision-index.js";
 
 /** The first wait after a pass, and the wait the quiet rows grow to. */
 export const TRACKING_POLL_MS = TRACKING_GATE_SECONDS * 1_000;
@@ -327,6 +328,7 @@ async function commitMergeObservation(
   const next = observeWorkflowPullRequest(workflow, { repositoryId: pullRequest.repositoryId, number: pullRequest.number, candidateDigest: pullRequest.candidateDigest, state, source: "CODE_HOST", observedAt: at }, at);
   const items: TransactItem[] = [
     workflowUpdateItem(taskId, next, workflow.revision, workflow),
+    ...await decisionIndexItemsOfTask(flow, { taskId, before: workflow, after: next }),
     ...await mergedMilestoneItems({ milestones, bindings: { read: (orgId, sessionId) => sessionBindingsOf(store, orgId, sessionId) } }, task, workflow, next, at),
     // L4-SC (DEC 254z c): a merged plan's setup change leaves ONE "Update setup" offer, in the merge's own transaction. Never blocks the merge: a plan that cannot be read adds nothing.
     ...await mergedStateItems({ store, timeline, audit: flow.audit, log: (event, fields) => log({ component: "merge_tracking", event, ...fields }) }, task, workflow, next, at,
@@ -441,6 +443,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // A small change that grew to risky stays a draft until a person keeps it and the risky reviews pass.
     readyHold: (task, current) => scopeHoldOf(flow, task, current),
     ...(options.repositoryEdges === undefined ? {} : { repositoryEdges: options.repositoryEdges }),
+    // A change this pass makes to the workflow keeps the task's "waiting on you" rows in the same transaction.
+    decisionItems: (task, before, after) => decisionIndexItemsOfTask(flow, { taskId: task.taskId, before, after }),
     // Slice A4: a change this pass makes to the workflow writes its work events in the same transaction, when the flow writes them (the same switch as the flow's own).
     ...(flow.workEvents === true ? { workEvents: (task: { taskId: string; orgId: OrgId; project: string }, before: WorkflowSnapshot, after: WorkflowSnapshot, room: number) => flowWorkEventItems({ enabled: true, orgId: task.orgId, project: task.project, before, after, room }) } : {}),
     // L4-PRP: the verdict of a pull request, the words of its description: for the Check (when the host asks for one) and for the "ready for review" line.
@@ -477,7 +481,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
           kind: "stuck", orgId: companyId, taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }), at, text: state === "MERGED" ? MERGED_OUTSIDE : CLOSED_OUTSIDE,
           pullRequests: [{ repository: pullRequest.repositoryId, number: pullRequest.number, url: pullRequest.url }],
         }, outside.revision, { definitionVersion: workflow.definitionVersion });
-        const recorded = await store.transact([workflowUpdateItem(taskId, outside, workflow.revision, workflow), ...stuck]);
+        const recorded = await store.transact([workflowUpdateItem(taskId, outside, workflow.revision, workflow), ...await decisionIndexItemsOfTask(flow, { taskId, before: workflow, after: outside }), ...stuck]);
         if (recorded.applied) await milestones.deliver(taskId).catch(() => undefined);
         return recorded.applied ? { kind: "TERMINAL", release: "confirmed" } : { kind: "OBSERVED" };
       }

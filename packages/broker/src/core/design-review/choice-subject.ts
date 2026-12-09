@@ -14,6 +14,7 @@ import { riskTierOf } from "../decisions/risk-tier.js";
 import { workflowTaskKey } from "../decisions/workflow-subject.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workflowWriteOps } from "../task-flow/flow-guard.js";
+import { decisionIndexItemsOfRecord } from "../task-flow/decision-index.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
 import { nextLowerTier } from "./estimate.js";
 import { isHighRiskCodes } from "./risk.js";
@@ -64,7 +65,7 @@ export function designChoiceDigest(workflow: WorkflowSnapshot): string | undefin
 }
 
 export interface DesignChoiceSubjectOptions {
-  flow: Pick<TaskFlowDeps, "store" | "companyId" | "now" | "workEvents">;
+  flow: Pick<TaskFlowDeps, "store" | "companyId" | "now" | "workEvents" | "log">;
   reader: ProjectPlaybookReader;
 }
 
@@ -101,8 +102,8 @@ export function createDesignChoiceSubject(options: DesignChoiceSubjectOptions): 
       };
     },
 
-    apply(loaded, attempt: DecisionAttempt, approvers, at): AppliedDecision {
-      const { workflow, allowSkip } = loaded.state as { workflow: WorkflowSnapshot; allowSkip: boolean };
+    async apply(loaded, attempt: DecisionAttempt, approvers, at): Promise<AppliedDecision> {
+      const { task, workflow, allowSkip } = loaded.state as { task: { developerId?: unknown }; workflow: WorkflowSnapshot; allowSkip: boolean };
       if (attempt.outcome !== "approve") throw new SubjectRefusal("invalid_outcome", "A cost choice is made or left; there is nothing to reject.");
       const wanted = (attempt.details as { choice?: unknown } | undefined)?.choice;
       const offered = designChoicesOf(workflow, { allowSkip }).find((entry) => entry.choice === wanted);
@@ -135,7 +136,9 @@ export function createDesignChoiceSubject(options: DesignChoiceSubjectOptions): 
             : skipDesignReview(workflow, { expectedRevision, by, now: at });
         const row = next.stage === "PLAN_CRITIQUE" && next.state === "READY" ? designRowItem(deps, taskId, next.revision, "CRITIQUE", at, undefined, presser)
           : offered.choice === "skip" && next.stage === "PLAN" && next.state === "READY" ? dispatchRowItem(deps, taskId, next.revision, "PLAN", at, at, undefined, undefined, undefined, presser) : undefined;
-        return { ops: [...workflowWriteOps(workflow, next).ops, change.set("updatedAt", at)], extra: [decisionRow, ...(row === undefined ? [] : [row]), ...designWaitArmItems(deps, taskId, next, Date.parse(at)), ...flowWorkEventItems({ enabled: options.flow.workEvents, orgId: options.flow.companyId, project: loaded.request.projectName ?? "", before: workflow, after: next, room: 40 })], result: { choice: offered.choice, workflow: next } };
+        // The "waiting on you" rows follow the workflow this choice writes (a choice is a workflow change like any other).
+        const waiting = await decisionIndexItemsOfRecord(options.flow, task, taskId, workflow, next);
+        return { ops: [...workflowWriteOps(workflow, next).ops, change.set("updatedAt", at)], extra: [decisionRow, ...(row === undefined ? [] : [row]), ...waiting, ...designWaitArmItems(deps, taskId, next, Date.parse(at)), ...flowWorkEventItems({ enabled: options.flow.workEvents, orgId: options.flow.companyId, project: loaded.request.projectName ?? "", before: workflow, after: next, room: 40 })], result: { choice: offered.choice, workflow: next } };
       } catch (error) {
         if (error instanceof WorkflowTransitionError) throw new SubjectRefusal("invalid_outcome", error.message);
         throw error;

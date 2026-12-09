@@ -3,6 +3,7 @@ import { toDocument } from "./records.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { stageAudit } from "./admission.js";
 import { chargeMarkerKey, taskIndexKey, taskKey } from "./keys.js";
+import { decisionIndexCloseItems } from "./decision-index.js";
 import { releaseItems } from "./limits.js";
 import { leaveLineItems } from "./task-queue-read.js";
 import { readTask } from "./reads.js";
@@ -59,6 +60,8 @@ export async function finalizeAcceptedClose(deps: TaskFlowDeps, op: AcceptedClos
     // A resumed run still waiting for an open-task place leaves the person's line with the close, as in `closeParts`.
     ...leaveLineItems(deps.companyId, task),
     ...stageAudit(deps, { eventId: `task.closed:${task.taskId}`, actor: { type: "person", id: a.actorId }, action: "task.closed", subject: { type: "task", id: task.taskId }, details: { project: task.project } }),
+    // A closed task waits on no one: every owner's "waiting on you" row goes with the close.
+    ...await decisionIndexCloseItems(deps, task),
   ];
   const run = a.original.run === undefined ? undefined : await readOperation(deps, op.workspaceId, a.original.run.id);
   if (run !== undefined) {

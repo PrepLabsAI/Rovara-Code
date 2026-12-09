@@ -67,7 +67,7 @@ import { planningEndedOps } from "./task-limit.js";
 import { startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import { DEFAULT_PROMPTS, iso, log } from "./support.js";
-import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js";
+import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js"; import { decisionIndexSteps, decisionIndexStepsOfStep, notWrittenBy, peopleFenceMoved } from "./decision-index.js";
 import { UNDERSTAND_SKIPS, afterUnderstand, restoredForPlanning, smallPlanRoute, toFull } from "./stage-selection.js";
 import { isExplicitPath } from "../../rovara-code/explicit-path.js";
 import type { StepOutcome } from "./outcome.js";
@@ -251,6 +251,7 @@ function stepTransactionItems(
   commentItems: readonly TransactItem[],
   permittedItems: readonly TransactItem[] | undefined,
   now: string,
+  waitingItems: readonly TransactItem[],
 ): TransactItem[] {
   const items: TransactItem[] = combinedChecks([
     stepTaskUpdateItem(deps, input, now),
@@ -259,6 +260,8 @@ function stepTransactionItems(
     ...commentItems,
     ...(permittedItems ?? []),
     ...(input.extra ?? []),
+    // The "waiting on you" rows of the step's own transition: the step that takes the task out of a wait takes the rows out with it.
+    ...waitingItems,
   ]);
   // The work events of the step's own transition (slice A4): extra items of the same transaction, left out when off or when they do not fit.
   if (input.workflow !== undefined) items.push(...flowWorkEventItems({ enabled: deps.workEvents, orgId: deps.companyId, project: input.task.project, before: input.workflow.current, after: input.workflow.next, room: TRANSACTION_ITEMS_MAX - items.length }));
@@ -305,9 +308,13 @@ export async function acceptStep(deps: TaskFlowDeps, input: StepInput): Promise<
     // The step runs for, and is charged to, the task's CURRENT owner when the host's check names one (a task handed over or taken over); else its starter, as before.
     requester: { personId: permitted.owner?.personId ?? task.developerId, provider: task.provider },
   });
-  const items = stepTransactionItems(deps, input, built, comments.items, permitted.items, now);
-  const applied = await deps.store.transact(items);
-  if (applied.applied) {
+  // The "waiting on you" steps are read again once if the commit was refused while the People list moved under their fence (an owner added or removed meanwhile), and only while the task has not moved on.
+  const commit = async (): Promise<{ applied: boolean; fenceMoved: boolean }> => {
+    const waiting = await decisionIndexStepsOfStep(deps, task, input.workflow);
+    const result = await deps.store.transact(stepTransactionItems(deps, input, built, comments.items, permitted.items, now, waiting.items));
+    return { applied: result.applied, fenceMoved: !result.applied && await peopleFenceMoved(deps, waiting) };
+  };
+  if (await withFenceRetry(deps, task.taskId, input.workflow?.current.revision, commit)) {
     // Handed to its queue now; a relay from a timer does it too if this one is lost, so a failure here never fails the step.
     await deps.outbox.relay({ companyId: deps.companyId, ids: [built.operation.id] }).catch((error: unknown) => log(deps, { event: "task_flow.relay_failed", error: error instanceof Error ? error.name : "unknown" }));
     return { result: "STARTED", operation: built.operation };
@@ -367,24 +374,49 @@ export async function acceptStepWithNotes(deps: TaskFlowDeps, input: StepInput):
   }
 }
 
+/**
+ * Runs a commit, and runs it ONCE more when it was refused while the People list moved under the "waiting on you" rows' fence (an owner added or removed between the read and the commit), only while the task is still open at
+ * the same workflow revision: a task that moved on is never retried (its writer reads it again). `commit` reads the owners afresh each time.
+ */
+async function withFenceRetry(deps: TaskFlowDeps, taskId: string, revision: number | undefined, commit: () => Promise<{ applied: boolean; fenceMoved: boolean }>): Promise<boolean> {
+  const first = await commit();
+  if (first.applied || !first.fenceMoved || !(await workflowStill(deps, taskId, revision))) return first.applied;
+  return (await commit()).applied;
+}
+
+/** Whether the task is still open at this workflow revision (nothing else wrote it): a commit refused then failed on something other than the task moving on. */
+async function workflowStill(deps: TaskFlowDeps, taskId: string, revision: number | undefined): Promise<boolean> {
+  if (revision === undefined) return false;
+  const fresh = await readTask(deps, taskId);
+  return fresh !== undefined && fresh.closedAt === undefined && fresh.closeOperationId === undefined && fresh.workflow?.revision === revision;
+}
+
 /** Applies one workflow transition with no operation (a result recorded, a block), fenced on the revision it was computed from. False when the task moved on. */
 export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next: WorkflowSnapshot, extra: readonly TransactItem[] = [], taskOps: readonly ChangeOp[] = [], taskCondition?: Condition): Promise<boolean> {
   const current = task.workflow;
   if (current === undefined) return false;
   const write = workflowWriteOps(current, next, { ownsFlow: true });
-  const items: TransactItem[] = combinedChecks([
-    {
-      kind: "update", key: taskKey(task.taskId), ops: [...write.ops, ...taskOps, change.set("updatedAt", iso(deps))],
-      condition: when.and(when.notExists("closedAt"), when.notExists("closeOperationId"), ...(taskCondition === undefined ? [] : [taskCondition]), when.eq(["workflow", "revision"], current.revision), ...write.guard),
-    },
-    ...extra,
-  ]);
-  // The work events of this transition (slice A4): extra items of the same transaction, left out when off or when they do not fit.
-  items.push(...flowWorkEventItems({ enabled: deps.workEvents, orgId: deps.companyId, project: task.project, before: current, after: next, room: TRANSACTION_ITEMS_MAX - items.length }));
-  const result = await deps.store.transact(items);
+  const commit = async (): Promise<{ applied: boolean; fenceMoved: boolean }> => {
+    // The "waiting on you" rows of this transition (a plan to approve, a block, an answer): in the same transaction, so the wait and its rows cannot come apart. A writer whose own steps already remove a row (a close in the
+    // same commit: `closeParts`) keeps its step: two steps on one key would refuse the whole transaction.
+    const waiting = await decisionIndexSteps(deps, { task, before: current, after: next });
+    const items: TransactItem[] = combinedChecks([
+      {
+        kind: "update", key: taskKey(task.taskId), ops: [...write.ops, ...taskOps, change.set("updatedAt", iso(deps))],
+        condition: when.and(when.notExists("closedAt"), when.notExists("closeOperationId"), ...(taskCondition === undefined ? [] : [taskCondition]), when.eq(["workflow", "revision"], current.revision), ...write.guard),
+      },
+      ...extra,
+      ...notWrittenBy(extra, waiting.items),
+    ]);
+    // The work events of this transition (slice A4): extra items of the same transaction, left out when off or when they do not fit.
+    items.push(...flowWorkEventItems({ enabled: deps.workEvents, orgId: deps.companyId, project: task.project, before: current, after: next, room: TRANSACTION_ITEMS_MAX - items.length }));
+    const result = await deps.store.transact(items);
+    return { applied: result.applied, fenceMoved: !result.applied && await peopleFenceMoved(deps, waiting) };
+  };
+  const applied = await withFenceRetry(deps, task.taskId, current.revision, commit);
   // The write that ends the work (answered, plan rejected, closed) gives the task's open-task place back right then.
-  if (result.applied) { await freeAfterWorkflowWrite(deps, task.taskId, task, { workflow: next }); await parkAfterWrite(deps, task.taskId, task, { workflow: next }); }
-  return result.applied;
+  if (applied) { await freeAfterWorkflowWrite(deps, task.taskId, task, { workflow: next }); await parkAfterWrite(deps, task.taskId, task, { workflow: next }); }
+  return applied;
 }
 
 /** The workflow, blocked with a reason the owner reads. A task that moved on is left alone. */

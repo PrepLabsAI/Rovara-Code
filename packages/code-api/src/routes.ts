@@ -408,6 +408,8 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/app/sessions/{sessionId}/close", requires: "tasks:read" },
   // Decision cards: the list and every act on a card (the performer checks the person's live authority).
   { method: "GET", path: "/v1/app/decisions", requires: "decisions:decide" },
+  // One card (the page's read before a press): the same judgement as the list, for that card alone; a card that is not the caller's, not there or decided is NOT_FOUND.
+  { method: "GET", path: "/v1/app/decisions/{kind}/{subject}", requires: "decisions:decide" },
   { method: "POST", path: "/v1/app/decisions/{kind}/{subject}/approve", requires: "decisions:decide" },
   { method: "POST", path: "/v1/app/decisions/{kind}/{subject}/reject", requires: "decisions:decide" },
   { method: "POST", path: "/v1/app/decisions/{kind}/{subject}/request-changes", requires: "decisions:decide" },

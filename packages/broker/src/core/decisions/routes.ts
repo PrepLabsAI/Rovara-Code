@@ -101,7 +101,7 @@ export interface DecisionRouteDependencies<C extends DecisionCaller = DecisionCa
 
 export interface DecisionRequest { method: string; pathname: string; searchParams: URLSearchParams; body: unknown }
 
-const PATH = /^\/v1\/app\/decisions(?:\/([a-z_]+\/[A-Za-z0-9_-]{1,150})\/(approve|reject|evidence-opened|request-changes))?$/u;
+const PATH = /^\/v1\/app\/decisions(?:\/([a-z_]+\/[A-Za-z0-9_-]{1,150})(?:\/(approve|reject|evidence-opened|request-changes))?)?$/u;
 const ISSUE = (error: { issues: ReadonlyArray<{ path: PropertyKey[]; code?: string; message: string }> }): never => {
   const issue = error.issues[0];
   // Field names only: the values are the caller's. An unknown key's message would name the caller's own key, so it gets fixed words.
@@ -214,26 +214,39 @@ function knownCardId(raw: string): string | undefined {
   return parsed.success && (DECISION_KINDS as readonly string[]).includes(parsed.data.slice(0, parsed.data.indexOf(":"))) ? parsed.data : undefined;
 }
 
+/**
+ * `GET /v1/app/decisions` (every card the caller may decide now) and its one-card forms (`GET /v1/app/decisions/{kind}/{subject}`, `GET /v1/app/decisions?task=<id>`).
+ */
+async function listCards<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C, request: DecisionRequest, rawId: string | undefined): Promise<StatusReply> {
+  // One card (`GET /v1/app/decisions/{kind}/{subject}`, or `?task=<id>`): the page's read before a press, to fence the press against stale authority. The source judges that one task alone, exactly as it judges it
+  // in the list (live owner rule, grant, company), so it costs the reads of one card, not of every card the person has. A card that is not the caller's, not there, or decided answers NOT_FOUND (by path) or an empty list (by `?task=`).
+  const named = rawId === undefined ? undefined : knownCardId(rawId.replace("/", ":"));
+  if (rawId !== undefined && named === undefined) throw agentXError("NOT_FOUND", DECISION_GONE_MESSAGE);
+  const task = request.searchParams.get("task");
+  const subjectId = named !== undefined ? named.slice(named.indexOf(":") + 1) : task ?? undefined;
+  const projection = await project(deps, caller, subjectId === undefined ? alsoOf(request) : undefined, subjectId === undefined ? undefined : { subjectId });
+  const wanted = subjectId === undefined ? projection.cards : projection.cards.filter((card) => (named === undefined || card.id === named) && card.status === "pending" && projection.subjects[card.id]?.item.subjectId === subjectId);
+  if (named !== undefined && wanted.length === 0) throw agentXError("NOT_FOUND", DECISION_GONE_MESSAGE);
+  const cards = wanted.slice(0, DECISION_CARDS_MAX);
+  const view: DecisionCardsView = { cards, total: wanted.length, tabs: {}, details: {}, digests: {}, dropped: subjectId === undefined ? projection.dropped : 0, unconfirmed: subjectId === undefined ? projection.unconfirmed.slice(0, DECISION_CARDS_MAX) : [] };
+  for (const card of cards) {
+    const tabs = projection.tabs[card.id];
+    if (tabs !== undefined) view.tabs[card.id] = tabs;
+    const choices = projection.choices[card.id];
+    if (choices !== undefined) (view.choices ??= {})[card.id] = choices;
+    view.details[card.id] = projection.details[card.id] ?? [];
+    view.digests[card.id] = projection.digests[card.id]!;
+  }
+  return new StatusReply(200, view);
+}
+
 /** Handles the card routes; undefined for any other path (the caller goes on to its own routes). */
 export async function routeDecisionCards<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C, request: DecisionRequest): Promise<StatusReply | undefined> {
   const match = PATH.exec(request.pathname);
   if (match === null) return undefined;
   const [, rawId, action] = match;
-  if (rawId === undefined || action === undefined) {
-    if (request.method !== "GET") return undefined;
-    const projection = await project(deps, caller, alsoOf(request));
-    const cards = projection.cards.slice(0, DECISION_CARDS_MAX);
-    const view: DecisionCardsView = { cards, total: projection.cards.length, tabs: {}, details: {}, digests: {}, dropped: projection.dropped, unconfirmed: projection.unconfirmed.slice(0, DECISION_CARDS_MAX) };
-    for (const card of cards) {
-      const tabs = projection.tabs[card.id];
-      if (tabs !== undefined) view.tabs[card.id] = tabs;
-      const choices = projection.choices[card.id];
-      if (choices !== undefined) (view.choices ??= {})[card.id] = choices;
-      view.details[card.id] = projection.details[card.id] ?? [];
-      view.digests[card.id] = projection.digests[card.id]!;
-    }
-    return new StatusReply(200, view);
-  }
+  if (action === undefined) return request.method === "GET" ? await listCards(deps, caller, request, rawId) : undefined;
+  if (rawId === undefined) return undefined;
   if (request.method !== "POST") return undefined;
   const cardId = knownCardId(rawId.replace("/", ":"));
   if (cardId === undefined) throw agentXError("NOT_FOUND", DECISION_GONE_MESSAGE);

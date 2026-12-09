@@ -8,6 +8,7 @@ import { isCoreFeedbackTask } from "./ownership.js";
 import { findLinkedChangeRequest } from "../proof/revert/linked-change-requests.js";
 import { changeRequestRef, type RepositoryResolver } from "../merge/host-port.js";
 import { workflowUpdateItem } from "../merge/store.js";
+import { decisionIndexItems } from "../task-flow/decision-index.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -149,7 +150,7 @@ async function rememberThreads(deps: PrFeedbackCollectionDeps, task: TaskRecord,
   const next = WorkflowSnapshotSchema.parse({ ...wf, revision: wf.revision + 1, feedbackThreadObservations: observations, updatedAt: new Date(deps.now()).toISOString() });
   const update = workflowUpdateItem(task.taskId, next, wf.revision, wf);
   update.condition = when.and(update.condition!, when.eq("companyId", task.companyId));
-  return (await deps.flow.store.transact([update])).applied ? "collected" : "retry";
+  return (await deps.flow.store.transact([update, ...await decisionIndexItems(deps.flow, { task, before: wf, after: next })])).applied ? "collected" : "retry";
 }
 
 async function noNewFeedback(deps: PrFeedbackCollectionDeps, task: TaskRecord, bundles: WorkflowFeedbackBundle[], reopened: boolean): Promise<boolean> {
@@ -178,7 +179,7 @@ export async function collectPrFeedback(deps: PrFeedbackCollectionDeps, task: Ta
     const next = collectWorkflowFeedbackBundles(workflow, { bundleRefs: refs, threadObservations: observations }, now);
     const update = workflowUpdateItem(task.taskId, next, workflow.revision, workflow);
     update.condition = when.and(update.condition!, when.eq("companyId", task.companyId));
-    const committed = await deps.flow.store.transact([update, dispatchRowItem(deps.flow, task.taskId, next.revision, "REVIEW", now)]);
+    const committed = await deps.flow.store.transact([update, dispatchRowItem(deps.flow, task.taskId, next.revision, "REVIEW", now), ...await decisionIndexItems(deps.flow, { task, before: workflow, after: next })]);
     return committed.applied ? "collected" : "retry";
   } catch (error) { return collectionFailure(error); }
 }
