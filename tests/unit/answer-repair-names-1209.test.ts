@@ -71,6 +71,15 @@ describe("the repair message names the missing code names", () => {
     expect(text).not.toContain('"DB_PATH"');
   });
 
+  it("a name inside a longer identifier is not spelled (whole-token rule, as the check applies it)", async () => {
+    const quote = "    return sqlite3.connect(DB_PATH)";
+    const sentence = { part: "Database", text: "It opens `DB` through `sqlite3`.", cites: [{ repo: "web", path: "src/db.py", line: 6, quote }] };
+    const final = finalOf([sentence]);
+    const checked = await checkAnswer({ final, heads, read });
+    expect(checked.droppedWhy).toEqual(["code_name_not_in_quote"]);
+    expect(checked.droppedNames).toEqual([["DB"]]);
+  });
+
   it("a removal for another rule lists no names", async () => {
     const short = { part: "Database", text: "It uses `sqlite3`.", cites: [{ repo: "web", path: "src/db.py", line: 2, quote: "import sqlite3" }] };
     const final = finalOf([short]);
