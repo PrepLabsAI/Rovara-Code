@@ -277,7 +277,7 @@ it("reuses only parsed existence facts when a host has no path-kind port", async
   const w = await world();
   // The fake inherits the optional method: shadow it to exercise the fallback.
   Object.defineProperty(w.codeHost, "pathKind", { value: undefined });
-  w.codeHost.fileAtRevision = async (_repo, path) => path === ".cursor" ? "x".repeat(2_000_000) : undefined;
+  w.codeHost.fileAtRevision = async (_repo, path) => path === "mkdocs.yml" ? "x".repeat(2_000_000) : undefined;
   const writes = vi.spyOn(HeadFactMemo.prototype, "set");
   const target = { host: w.codeHost, repositoryId: "app", repositoryUrl: "https://github.com/acme/app", number: 1, headSha: "a".repeat(40) };
   const head = await readHeadFacts([target], files, { orgId: ORG });
