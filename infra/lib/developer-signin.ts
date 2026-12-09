@@ -11,6 +11,7 @@ import { publicApiHostSetting, publicApiIssuer } from "./public-api-url.js";
 import { packagedFunction } from "./control-plane.js";
 import type { CompanySignInGrants } from "./company-signin.js";
 import { canaryParametersWhere, canarySessionWhere, tokenSigners, type CanarySessionParameters } from "./canary-session.js";
+import { signInEnvLabelVariables } from "./signin-env-label.js";
 
 const SIGN_IN_ROUTE_KEY = "ANY /v1/auth/{proxy+}";
 const DEV_ROUTE_KEY = "ANY /v1/dev/{proxy+}";
@@ -88,6 +89,11 @@ function adminChangeAudit(turnRecords: dynamodb.Table): iam.PolicyStatement {
 export interface DeveloperSignInProps {
   naming: AgentXNaming;
   env: string;
+  /**
+   * What the sign-in page calls the environment, when it is not `env` (the legacy deployment's `env` is "production" even in the beta account). Wording only: `env` is still the token claim
+   * and the secret path. Absent: no variable, so the template is the one it was.
+   */
+  envLabel?: string | undefined;
   api: apigwv2.CfnApi;
   brokerIntegration: apigwv2.CfnIntegration;
   broker: lambdaNodejs.NodejsFunction;
@@ -182,6 +188,7 @@ export class DeveloperSignIn extends Construct {
     const oidcSecretName = `agentx/${props.env}/developer-oidc`;
     const fn = this.function = packagedFunction(this, "Function", "packages/broker/src/aws/developer-identity.ts", {
       AGENTX_ENV: props.env,
+      ...signInEnvLabelVariables(props.envLabel),
       DEVELOPER_TOKEN_ISSUER: issuer,
       DEVELOPER_SIGNIN_TABLE_NAME: table.tableName,
       STATE_TABLE_NAME: props.stateTable.tableName,
