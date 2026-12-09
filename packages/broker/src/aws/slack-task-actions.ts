@@ -84,25 +84,37 @@ export function isHandedOffTaskAction(event: unknown): event is HandedOffTaskAct
  * the first look did (`runHandedOffTaskAction`: linked in the workspace's company, told how to link when not), and the core judges the press again. A press that opens a form, an older card's Stop button, a malformed press and
  * a hand-over that failed all stay with the first look. Answers true when the press was handed on (Slack is then answered with an empty 200).
  */
-export function earlyTaskHandOff(input: { handOff: (action: SlackBlockAction) => Promise<void>; log: NonNullable<TaskActionPressDeps["log"]> }): (rawBody: string, parse: (payload: Record<string, unknown>) => { actions: SlackBlockAction[] } | { reason: string }) => Promise<boolean> {
+export function earlyTaskHandOff(input: { handOff: (action: SlackBlockAction) => Promise<void>; log: NonNullable<TaskActionPressDeps["log"]> }): (rawBody: string, parse: EarlyParse) => Promise<boolean> {
   return async (rawBody, parse) => {
-    let payload: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(new URLSearchParams(rawBody).get("payload") ?? "");
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) || (parsed as Record<string, unknown>).type !== "block_actions") return false;
-      payload = parsed as Record<string, unknown>;
-    } catch { return false; }
-    const parsed = parse(payload);
-    if ("reason" in parsed || parsed.actions.length !== 1) return false;
-    const action = parsed.actions[0]!;
-    const pressed = taskActionOfButtonId(action.actionId) === undefined ? undefined : pressedOf(action);
-    if (pressed === undefined || pressed.dialog) return false;
-    // A press from another workspace is answered by the first look, in its own words.
-    if (action.userTeamId !== action.thread.teamId || (action.workspaceTeamId !== "" && action.workspaceTeamId !== action.thread.teamId)) return false;
+    const action = earlyPressOf(rawBody, parse);
+    if (action === undefined) return false;
     try { await input.handOff(action); } catch (error) { input.log("task_action.hand_off_failed", { errorName: errorName(error), early: true }); return false; }
     input.log("interaction.handed_off", { actionId: action.actionId.slice(0, 64), early: true });
     return true;
   };
+}
+
+type EarlyParse = (payload: Record<string, unknown>) => { actions: SlackBlockAction[] } | { reason: string };
+
+/**
+ * The one press an interactivity body holds when it is a press `earlyTaskHandOff` takes: one task button of the registry that opens no form, from the thread's own workspace; undefined for anything else. Shared by the first look's
+ * hand-over and by the copy of an acknowledged press (slack-ack-presses.ts), which runs the same press with the same checks.
+ */
+export function earlyPressOf(rawBody: string, parse: EarlyParse): SlackBlockAction | undefined {
+  let payload: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(new URLSearchParams(rawBody).get("payload") ?? "");
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) || (parsed as Record<string, unknown>).type !== "block_actions") return undefined;
+    payload = parsed as Record<string, unknown>;
+  } catch { return undefined; }
+  const parsed = parse(payload);
+  if ("reason" in parsed || parsed.actions.length !== 1) return undefined;
+  const action = parsed.actions[0]!;
+  const pressed = taskActionOfButtonId(action.actionId) === undefined ? undefined : pressedOf(action);
+  if (pressed === undefined || pressed.dialog) return undefined;
+  // A press from another workspace is answered by the first look, in its own words.
+  if (action.userTeamId !== action.thread.teamId || (action.workspaceTeamId !== "" && action.workspaceTeamId !== action.thread.teamId)) return undefined;
+  return action;
 }
 
 /**
@@ -221,15 +233,18 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
    * it at most once), else they are told Rovara is still confirming (and the task's own thread update says it once it is known). Undefined: the person was told.
    */
   async function askPress(action: SlackBlockAction, press: TaskActionInput, handedOff: boolean): Promise<{ answer: Awaited<ReturnType<TaskActionAsk>>; afterUnknown: boolean } | undefined> {
-    const startedAt = now();
+    // The deadline is the Lambda's: it counts from this invocation's own start (`takenAt`, set for a press the entry acknowledged, whose copy loaded the ingress and looked the person up first), never from `requestStartedAt` (the ack, earlier
+    // by however long the asynchronous invoke waited, which the Lambda's ten seconds did not count). A press handed on by the first look has no `takenAt` and counts from here, as before.
+    const startedAt = action.takenAt ?? now();
+    const left = (): number => HANDED_OFF_DEADLINE_MS - TELL_RESERVE_MS - (now() - startedAt);
     try {
-      return { answer: await deps.ask(press, handedOff ? HANDED_OFF_ASK_MS : INLINE_ASK_MS), afterUnknown: false };
+      return { answer: await deps.ask(press, handedOff ? Math.min(HANDED_OFF_ASK_MS, Math.max(MIN_SECOND_LOOK_MS, left())) : INLINE_ASK_MS), afterUnknown: false };
     } catch (error) {
       log("task_action.outcome_unknown", { errorName: errorName(error), handedOff });
-      const left = HANDED_OFF_DEADLINE_MS - TELL_RESERVE_MS - (now() - startedAt);
+      const timeLeft = left();
       // A core that was waited out is busy, not gone, and asking again at once only adds to it; a call that failed outright is asked once more, when there is time.
-      if (!handedOff || waitedOut(error) || left < MIN_SECOND_LOOK_MS) { await tell(action.responseUrl, TASK_ACTION_UNCONFIRMED_WORDS); return undefined; }
-      try { return { answer: await deps.ask(press, left), afterUnknown: true }; } catch (again) {
+      if (!handedOff || waitedOut(error) || timeLeft < MIN_SECOND_LOOK_MS) { await tell(action.responseUrl, TASK_ACTION_UNCONFIRMED_WORDS); return undefined; }
+      try { return { answer: await deps.ask(press, timeLeft), afterUnknown: true }; } catch (again) {
         log("task_action.outcome_unknown", { errorName: errorName(again), handedOff, second: true });
         await tell(action.responseUrl, TASK_ACTION_UNCONFIRMED_WORDS);
         return undefined;

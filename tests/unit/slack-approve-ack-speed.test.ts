@@ -140,3 +140,66 @@ describe("the thread says who approved", () => {
     expect(failing.updated).toHaveLength(1);
   });
 });
+
+describe("the asynchronous half's deadline counts from its own start, not from the ack (COLDSTART-1208, buttons)", () => {
+  const press = {
+    actionId: "rovara_task:plan.approve", value: JSON.stringify({ t: TASK, r: 4, d: DIGEST }), userId: "U0OWNER0001", userTeamId: TEAM, workspaceTeamId: TEAM, enterpriseId: "", userEnterpriseId: "", requestStartedAt: NOW,
+    thread: { teamId: TEAM, channelId: CHANNEL, threadTs: THREAD_TS }, messageTs: "1695500001.000002", messageText: "The plan is ready.", responseUrl: "https://hooks.slack.com/x", triggerId: "T1", actionTs: "1695500002.000003",
+  };
+  /** A core that fails outright (not a timeout) on every ask, so each ask's wait and the second look can be read; the clock is the test's. */
+  function handlerWith(clock: { now: number }, answer: "fail" | "succeed" = "fail") {
+    const waits: number[] = [];
+    const told: string[] = [];
+    const deps: TaskActionPressDeps = {
+      now: () => clock.now, isCoreTask: async () => true, openView: async () => "V0", updateView: async () => undefined, update: async () => undefined,
+      respondEphemeral: async (_url, text) => { told.push(text); },
+      ask: vi.fn(async (_press, timeoutMs: number) => { waits.push(timeoutMs); if (answer === "fail") throw new Error("the broker did not take the press"); return { mode: "perform" as const, result: { status: "started" as const } }; }),
+    };
+    return { handler: taskActionPressHandler(deps), waits, told };
+  }
+
+  it("a copy that started when the ack was made keeps the whole budget: 6 s for the first ask, and a second look with what is left of 8.8 s less the 1.5 s to tell", async () => {
+    const clock = { now: NOW };
+    const w = handlerWith(clock);
+    await w.handler.handleHandedOff({ ...press, takenAt: NOW });
+    expect(w.waits).toEqual([6_000, 7_300]);
+    expect(w.told).toHaveLength(1);
+  });
+
+  it("an ack that was minutes ago costs the copy nothing: the asynchronous wait was not the Lambda's time, so the second look is still made", async () => {
+    const clock = { now: NOW + 20 * 60_000 };
+    const w = handlerWith(clock);
+    await w.handler.handleHandedOff({ ...press, takenAt: NOW + 20 * 60_000 });
+    expect(w.waits).toEqual([6_000, 7_300]);
+  });
+
+  it("what the copy spent before the ask (loading the ingress, looking the person up) is taken from both asks, so the presser is told inside the deadline", async () => {
+    const clock = { now: NOW + 5_000 };
+    const w = handlerWith(clock);
+    await w.handler.handleHandedOff({ ...press, takenAt: NOW }); // 5 s into the copy: 8.8 - 1.5 - 5 = 2.3 s left
+    expect(w.waits).toEqual([2_300, 2_300]);
+    expect(w.told).toHaveLength(1);
+  });
+
+  it("with less than the least a second look is worth left, the first ask still gets that least, there is no second look, and the presser is told Rovara is still confirming", async () => {
+    const clock = { now: NOW + 6_900 };
+    const w = handlerWith(clock);
+    await w.handler.handleHandedOff({ ...press, takenAt: NOW }); // 8.8 - 1.5 - 6.9 = 0.4 s left
+    expect(w.waits).toEqual([800]);
+    expect(w.told).toHaveLength(1);
+  });
+
+  it("a press handed on by the first look has no start of the copy's and counts from its own ask, as it always did", async () => {
+    const clock = { now: NOW + 600_000 };
+    const w = handlerWith(clock);
+    await w.handler.handleHandedOff(press);
+    expect(w.waits).toEqual([6_000, 7_300]);
+  });
+
+  it("a core that answers is asked once, with the first wait", async () => {
+    const clock = { now: NOW };
+    const w = handlerWith(clock, "succeed");
+    await w.handler.handleHandedOff({ ...press, takenAt: NOW });
+    expect(w.waits).toEqual([6_000]);
+  });
+});
