@@ -250,6 +250,16 @@ describe("the reused read tokens (reads outside a phase budget) never cross comp
     expect(w.reads.slice(reads).map((read) => read.authorization)).toEqual([expect.stringMatching(/^Bearer token-3-/u)]);
   });
 
+  it("a token kept for one repository is never used for another repository of the same installation", async () => {
+    const w = twoCompanies();
+    await pr(w, COMPANY_A, "acme");
+    expect(w.minted).toHaveLength(1);
+    const reads = w.reads.length;
+    await w.provider.getPullRequest("https://github.com/acme/web", 1, { orgId: COMPANY_A }).catch(() => undefined);
+    expect(w.minted).toHaveLength(2);
+    expect(w.reads.slice(reads).map((read) => read.authorization)).toEqual([`Bearer ${w.minted[1]!}`]);
+  });
+
   it("a kept read token GitHub answers 401 to is forgotten, and the next read mints again", async () => {
     const w = twoCompanies();
     await pr(w, COMPANY_A, "acme");
