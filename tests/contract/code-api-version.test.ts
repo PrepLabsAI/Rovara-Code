@@ -84,6 +84,9 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.40": "8a98c83a3188c2f3311152f9e6c0fbfd4906799e54a393c925eca3fc416b29c5",
   // 1.41 (JOIN-REQUESTS, auth redesign 1209 item 23): eight web-app-only rows, no schema. A person with no company: `GET /v1/dev/join/found` (the companies their own Slack sign-in lets them ask), `POST /v1/dev/join` ({ companyId }: asks, or joins where the company turned auto-join on, always as a plain member), `GET /v1/dev/join/requests` and `DELETE /v1/dev/join/requests/{companyId}`. A company owner or admin: `GET /v1/dev/company/join`, `PUT /v1/dev/company/join/policy`, `POST /v1/dev/company/join/requests/{personId}/approve` and `.../decline`. Code first: an older client never calls them.
   "1.41": "7718673cd159273ed9d6f9b4dc9145b15124e2193d58f9dc369eea1ee167d5a3",
+  // 1.42 (AUTH-P1-FLOW, auth redesign 1209 items 17 and 20): no route row changes (the digest is 1.41's). `POST /v1/dev/access` gains three optional answer fields for the person's own token (`signInMethod`, `signInEmail`,
+  // `slackTeamName`: the identity strip), and the invite refusal's redirect to the client gains `signed_in_email` on `invite_error=mismatch`. The token endpoint's refresh grant moves a session with no company into the company its person made or joined.
+  "1.42": "7718673cd159273ed9d6f9b4dc9145b15124e2193d58f9dc369eea1ee167d5a3",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));
