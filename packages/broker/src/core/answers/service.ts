@@ -23,6 +23,7 @@ import { ANSWER_SYSTEM_RULES, badReplyHint, parseTurn, type FinalAnswer, type Pa
 import { AnswerModelRefused, type AnswerAccess, type AnswerCodeSource, type AnswerModel, type AnswerModelSession } from "./ports.js";
 import { codeWasUnreadable, repositoryOverviewWithin } from "./overview.js";
 import { partsOf, unconfirmedWords } from "./parts.js";
+import { repairedAnswer } from "./repair.js";
 import { createAnswerRate } from "./rate.js";
 import { createAnswerThreads, type ThreadTurn } from "./thread.js";
 import { TOOL_WORDS, createToolbox } from "./tools.js";
@@ -297,6 +298,16 @@ export function createAnswerService(deps: AnswerServiceDeps) {
     let spentCents: number | undefined;
     let tokens = 0;
     let response: AnswerResponse;
+    /** What one model turn used, counted against this attempt and the question's own budget. */
+    function account(reply: { text: string; tokens?: { input: number; output: number } | undefined; costCents?: number | undefined }, transcript: string): void {
+      const usedTokens = reply.tokens === undefined ? Math.ceil(Buffer.byteLength(transcript + reply.text, "utf8") / 4) : reply.tokens.input + reply.tokens.output;
+      tokens += usedTokens;
+      budget.tokens += usedTokens;
+      if (reply.costCents !== undefined) {
+        spentCents = (spentCents ?? 0) + reply.costCents;
+        budget.cents = (budget.cents ?? 0) + reply.costCents;
+      }
+    }
     async function settleSession(): Promise<void> {
       if (session === undefined) return;
       const finished = session;
@@ -372,13 +383,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
           ranOut = true;
           break;
         }
-        const usedTokens = reply.tokens === undefined ? Math.ceil(Buffer.byteLength(transcript + reply.text, "utf8") / 4) : reply.tokens.input + reply.tokens.output;
-        tokens += usedTokens;
-        budget.tokens += usedTokens;
-        if (reply.costCents !== undefined) {
-          spentCents = (spentCents ?? 0) + reply.costCents;
-          budget.cents = (budget.cents ?? 0) + reply.costCents;
-        }
+        account(reply, transcript);
         const parsedTurn = parseTurn(reply.text);
         if (parsedTurn.kind === "final") { final = parsedTurn.final; break; }
         if (parsedTurn.kind === "bad") {
@@ -397,7 +402,22 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       }
 
       // The check: every place again, at the bound commit.
-      const checked = final === undefined ? undefined : await checkAnswer({ final, heads, task: taskContext === undefined ? undefined : { taskId: taskId!, shown: taskContext.shown }, read: (...args) => diagnosedRead("citation_read_unavailable", () => code.read(...args)) });
+      const check = (answer: FinalAnswer) => checkAnswer({ final: answer, heads, task: taskContext === undefined ? undefined : { taskId: taskId!, shown: taskContext.shown }, read: (...args) => diagnosedRead("citation_read_unavailable", () => code.read(...args)) });
+      const firstChecked = final === undefined ? undefined : await check(final);
+      // REPAIR-1209: the one repair turn (repair.ts). `firstDropped` is what the first check removed, kept for the log as fixed words only.
+      const firstDropped = firstChecked?.droppedWhy ?? [];
+      const repaired = final === undefined || firstChecked === undefined ? undefined : await repairedAnswer({ first: { final, checked: firstChecked }, check,
+        canAsk: () => session !== undefined && hasQuestionRoom(budget, ceilingCents, deps.now()),
+        ask: async (exchange) => {
+          budget.turns += 1;
+          const transcript = transcriptOf({ question: request.question, context: request.context, taskFrame, briefing, overview: overview.text, thread, exchanges: [...exchanges, exchange], exhausted: true });
+          const reply = await session!.complete({ system: ANSWER_SYSTEM_RULES, transcript, maxOutputTokens: ANSWER_LIMITS.outputTokens, signal, remainingCents: ceilingCents - questionCentsUsed(budget) });
+          account(reply, transcript);
+          return reply.text;
+        } });
+      const repair = repaired?.repair ?? "none";
+      const checked = repaired?.answered.checked ?? firstChecked;
+      if (repaired !== undefined) final = repaired.answered.final;
       const written = checked?.written ?? 0;
       const keptCount = checked?.kept.length ?? 0;
       // The parts of the question the model named: with them, "not found" is said only when no part has a kept sentence, and a part with none is named below (BETA-ANSWERS-1208).
@@ -439,7 +459,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       } catch {
         log({ event: "answer.not_recorded", cause: "answer_store_unavailable" });
       }
-      log({ event: "answer.done", outcome, turns: exchanges.length + 1, lookups: toolbox.used, badReplies: bad, notConfirmed: unconfirmed.length, written, kept: keptCount, dropped: checked?.dropped.length ?? 0, complete: checked?.complete ?? false, flagged, cents: budget.cents, tokens: budget.tokens, recorded,
+      log({ event: "answer.done", outcome, turns: exchanges.length + 1, lookups: toolbox.used, badReplies: bad, notConfirmed: unconfirmed.length, written, kept: keptCount, dropped: checked?.dropped.length ?? 0, droppedReasons: firstDropped, repair, complete: checked?.complete ?? false, flagged, cents: budget.cents, tokens: budget.tokens, recorded,
         // A gap for the wiki (J5 reads answer records): code carried the answer and the wiki showed nothing.
         gap: checked?.sources.some((source) => "repo" in source) === true && !toolbox.wikiShown });
       response = AnswerResponseSchema.parse({

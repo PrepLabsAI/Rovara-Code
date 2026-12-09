@@ -336,7 +336,7 @@ a button, or reply `quick`, `full` or `answer` in the thread (with or without me
 loose answers such as `Quick please`, `let's do full` or `just answer` count; `answer` works only on
 a suggestion card, not on the `workflow:` question). A teammate's answer is ignored. The card waits
 for a day. The Slack service logs one `route.classified` line per request (kind, outcome `ok` /
-`invalid` / `timeout` / `unavailable`, latency, choice ID) and the Slack ingress logs one
+`invalid` / `timeout` / `unavailable`, latency, choice ID, and as fixed words the AI provider's end `provider` (`refused` / `busy`) or the admin `fix` (`source` / `model` / `role`) when there was one) and the Slack ingress logs one
 `route.choice` line per choice (`suggestion_accepted`, `switched_path`, `picked_path` or
 `just_answer`), never the message text or the model's reason.
 
