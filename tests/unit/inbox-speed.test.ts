@@ -66,12 +66,15 @@ async function addSession(store: MemoryDocumentStore, n: number, orgId: OrgId = 
 }
 
 /** Dana's inbox: `count` rows (row n is n minutes old, so row 1 is newest), each for a session of the owner that Dana reads through her project grant. */
-async function world(count: number, options: { hook?: Parameters<typeof counted>[1]; projectOf?: (n: number) => string; log?: (entry: Record<string, unknown>) => void; batch?: boolean } = {}) {
+/** `tasks`: also write each session's task record ("task"), and a People list naming only the owner ("people"), as a hosted company has them. */
+async function world(count: number, options: { hook?: Parameters<typeof counted>[1]; projectOf?: (n: number) => string; log?: (entry: Record<string, unknown>) => void; batch?: boolean; tasks?: "task" | "people" } = {}) {
   const base = new MemoryDocumentStore();
   const sessions: Array<{ sessionId: string; taskId: string }> = [];
   for (let n = 1; n <= count; n += 1) {
     const made = await addSession(base, n, ORG, options.projectOf?.(n) ?? "web");
     sessions.push(made);
+    if (options.tasks !== undefined) await base.put({ item: { pk: `DEVTASK#${made.taskId}`, sk: "META", orgId: ORG, taskId: made.taskId, developerId: OWNER.personId } });
+    if (options.tasks === "people") await base.put({ item: { pk: `DEVTASK#${made.taskId}`, sk: "PEOPLE", schemaVersion: 1, revision: 1, people: [{ developerId: OWNER.personId, name: "owner", role: "owner" }] } });
     await base.put({ item: inboxRow({ orgId: ORG, developerId: DANA_ID, sessionId: made.sessionId, kind: "needs_you", at: new Date(NOW - n * 60_000).toISOString(), nowMs: NOW }) });
   }
   const m = countedMembers();
@@ -231,7 +234,7 @@ describe("the inbox read of a person with many rows: a few batched reads, the sa
 
   it("a hundred rows at limit 1 are a handful of store calls, with no share read and every unread row counted (before: about 4 reads per row)", async () => {
     const lines: Array<Record<string, unknown>> = [];
-    const w = await world(100, { log: (entry) => lines.push(entry) });
+    const w = await world(100, { log: (entry) => lines.push(entry), tasks: "people" });
     const page = await w.list("?limit=1");
     expect(page.items).toHaveLength(1);
     expect(page.unread).toBe(100);
@@ -247,8 +250,18 @@ describe("the inbox read of a person with many rows: a few batched reads, the sa
     expect(JSON.stringify(lines)).not.toMatch(/ses_|Task |dana/u);
   });
 
+  it("a record the batch read answers as absent is asked again alone (the batch leaves out what it cannot represent), so a task with no People list costs one more read, never a wrong answer", async () => {
+    const w = await world(100, { tasks: "task" });
+    const page = await w.list("?limit=1");
+    expect(page.unread).toBe(100);
+    // The batches as above, plus one single read for each of the hundred People lists the batch found absent.
+    expect(w.reads.stats.calls).toBeLessThanOrEqual(10 + 100);
+    expect(w.reads.stats.calls).toBeGreaterThanOrEqual(100);
+    expect(w.reads.stats.shareQueries).toBe(0);
+  });
+
   it("a later page primes its own page and a margin, not the hundred rows of the first page", async () => {
-    const w = await world(100);
+    const w = await world(100, { tasks: "people" });
     const first = await w.list("?limit=5");
     const before = w.reads.stats.calls;
     const second = await w.list(`?limit=5&cursor=${first.nextCursor!}`);
@@ -349,5 +362,54 @@ describe("the inbox read of a person with many rows: a few batched reads, the sa
     expect(page.items.map((item) => item.sessionId)).toEqual([made.sessionId, other.sessionId]);
     expect(proofs.sort()).toEqual([made.sessionId, other.sessionId].sort());
     expect(lines[0]).toMatchObject({ rows_checked: 3, proved: 2 });
+  });
+  // The batch read of the real store LEAVES OUT a record it cannot represent (a set or bytes written outside the port: it comes back as absent), where a single read of it throws. An absent People list denies
+  // nobody, so a People list dropped by the batch and taken as absent would WIDEN access. It must fail closed: the row reads as nothing, as it does when a single read of the list throws.
+  it("never reads a People list (or task) the batch read dropped as absent: a denied person whose list the batch leaves out still sees nothing, the count included", async () => {
+    const w = await world(3);
+    const [a, b, c] = [0, 1, 2].map((n) => w.sessions[n]!) as [typeof w.sessions[0], typeof w.sessions[0], typeof w.sessions[0]];
+    // Row a: People denies Dana, and the list does not read (the batch drops it; a single read throws). Row b: the TASK does not read (a take-over the batch would hide). Row c: a plain readable row.
+    for (const one of [a, b]) await withTask(w.base, one.taskId);
+    await w.base.put({ item: people(a.taskId, [["dana", "denied"]]) });
+    const unreadable = new Set([`DEVTASK#${a.taskId}|PEOPLE`, `DEVTASK#${b.taskId}|META`]);
+    const realGet = w.base.get.bind(w.base);
+    const realMany = w.base.getMany.bind(w.base);
+    w.base.get = async (key) => { if (unreadable.has(`${key.pk}|${key.sk}`)) throw new Error("unrepresentable value"); return realGet(key); };
+    w.base.getMany = async (keys) => (await realMany(keys)).map((document, index) => (unreadable.has(`${keys[index]!.pk}|${keys[index]!.sk}`) ? undefined : document));
+    const page = await w.list("?limit=50");
+    expect(page.items.map((item) => item.sessionId)).toEqual([c.sessionId]);
+    expect(page.unread).toBe(1);
+    expect(JSON.stringify(page)).not.toContain(a.sessionId);
+    expect(JSON.stringify(page)).not.toContain(b.sessionId);
+    // The same at limit 1 (Cloud's badge): one row, count 1.
+    const badge = await w.list("?limit=1");
+    expect(badge.unread).toBe(1);
+  });
+
+  it("the request's map keeps an absent answer of a batch read only when a single read agrees, and never keeps a key whose single read failed", async () => {
+    const inner = new MemoryDocumentStore();
+    const present = { pk: "DEVTASK#t1", sk: "META" };
+    const gone = { pk: "DEVTASK#t1", sk: "PEOPLE" };
+    const bad = { pk: "DEVTASK#t2", sk: "PEOPLE" };
+    await inner.put({ item: { ...present, orgId: ORG } });
+    await inner.put({ item: { ...bad, people: [] } });
+    let singles = 0;
+    const isBad = (key: Key) => key.pk === bad.pk && key.sk === bad.sk;
+    const store = {
+      get: async (key: Key) => { singles += 1; if (isBad(key)) throw new Error("unrepresentable value"); return inner.get(key); },
+      getMany: async (keys: readonly Key[]) => (await inner.getMany(keys)).map((document, index) => (isBad(keys[index]!) ? undefined : document)),
+      query: inner.query.bind(inner), put: inner.put.bind(inner), update: inner.update.bind(inner),
+    };
+    const reads = requestReads(store);
+    await reads.prime([present, gone, bad]);
+    // The batch said absent for two keys: each was asked alone (the present one was not).
+    expect(singles).toBe(2);
+    singles = 0;
+    expect(await reads.store.get(present)).toMatchObject(present);
+    expect(await reads.store.get(gone)).toBeUndefined();
+    expect(singles).toBe(0);
+    // The dropped, unreadable record is not answered from the map as absent: the read goes to the store and throws.
+    await expect(reads.store.get(bad)).rejects.toThrow("unrepresentable value");
+    expect(singles).toBe(1);
   });
 });

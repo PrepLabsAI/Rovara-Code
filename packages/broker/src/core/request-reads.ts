@@ -45,7 +45,15 @@ export function requestReads(real: ReadStore): RequestReads {
         let found: (StoredDocument | undefined)[];
         try { found = await real.getMany(chunk); } catch { return; }
         if (found.length !== chunk.length) return;
-        chunk.forEach((key, index) => { known.set(idOf(key), found[index]); });
+        // A batch read LEAVES OUT a record the store cannot represent (it comes back as absent), where a single read of it throws. An absent answer of the batch is therefore never kept: each such key is asked
+        // again alone, and kept only when that single read also says absent. A single read that fails leaves the key unprimed, so the check's own read asks again and fails as it always did. An unreadable
+        // People list, task or session is never read as absent (an absent People list denies nobody: reading one that way would widen access).
+        const absent: DocumentKey[] = [];
+        chunk.forEach((key, index) => { const document = found[index]; if (document === undefined) absent.push(key); else known.set(idOf(key), document); });
+        await Promise.all(absent.map(async (key) => {
+          calls += 1;
+          try { known.set(idOf(key), await real.get(key)); } catch { /* left unprimed: the check's own read fails closed */ }
+        }));
       }));
     },
     calls: () => calls,
