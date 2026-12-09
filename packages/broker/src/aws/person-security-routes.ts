@@ -43,6 +43,7 @@ function refused(answer: PersonSecurityRefusal): never {
   switch (answer.error) {
     case "signed_out": throw agentXError("AUTH_REQUIRED", PERSON_SECURITY_TEXT.signedOut);
     case "not_found": throw agentXError("NOT_FOUND", PERSON_SECURITY_TEXT.notFound);
+    case "forbidden": throw agentXError("FORBIDDEN", PERSON_SECURITY_TEXT.otherSignIn);
     case "not_set_up": throw agentXError("NOT_FOUND", NOT_SET_UP);
     case "invalid_request": throw agentXError("CONFIG_INVALID", PERSON_SECURITY_TEXT.invalid);
     default: throw agentXError("RUNTIME_UNAVAILABLE", PERSON_SECURITY_TEXT.unavailable);
@@ -55,44 +56,51 @@ function okOrRefused<T extends { ok: true }>(answer: T | PersonSecurityRefusal):
   return rest;
 }
 
-export async function routePersonSecurity(forward: PersonSecurityForward | undefined, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
-  const match = PERSON_SECURITY_PATH.exec(url.pathname);
-  if (match === null) throw routeNotServed();
+type Who = { developerId: string; sessionId: string };
+
+/** Who may call these routes, and the CSRF check of every write: before the body is read or anything is forwarded. */
+function admitted(forward: PersonSecurityForward | undefined, caller: DeveloperCaller, request: AdaptedHttpRequest): { forward: PersonSecurityForward; who: Who } {
   // A session that is not a sign-in session (a registered service's own token has none) is never a person managing their own sign-ins.
   if (caller.sessionId === "") throw agentXError("AUTH_REQUIRED", PERSON_SECURITY_TEXT.signedOut);
   if (caller.webApp !== true) throw agentXError("FORBIDDEN", PERSON_SECURITY_TEXT.webOnly);
   if (forward === undefined) throw agentXError("NOT_FOUND", NOT_SET_UP);
-  const { developerId, sessionId } = caller;
-  const who = { developerId, sessionId };
-  const [, ref, alertId, alertAction] = match;
-  const isSessions = url.pathname.startsWith("/v1/dev/me/sessions");
-  const writing = request.method !== "GET";
-  if (writing) {
-    // CSRF: every write names the session's own CSRF value. Checked before the body is read or anything is forwarded.
-    if (!sameCsrf(sessionId, request.headers[PERSON_CSRF_HEADER])) throw agentXError("FORBIDDEN", PERSON_SECURITY_TEXT.csrf);
+  if (request.method !== "GET") {
+    // CSRF: every write names the session's own CSRF value.
+    if (!sameCsrf(caller.sessionId, request.headers[PERSON_CSRF_HEADER])) throw agentXError("FORBIDDEN", PERSON_SECURITY_TEXT.csrf);
     if (!NoBody.safeParse(body(request)).success) throw agentXError("CONFIG_INVALID", PERSON_SECURITY_TEXT.invalid);
   }
-  if (isSessions) {
-    if (request.method === "GET" && ref === undefined) return okOrRefused(await forward({ kind: "person-sessions-list", ...who }) as Extract<PersonSecurityAnswer, { sessions: unknown }>);
-    if (request.method === "DELETE" && ref !== undefined && url.pathname !== REVOKE_OTHERS_PATH && url.pathname !== REVOKE_ALL_PATH) {
-      const handle = SessionRefSchema.safeParse(ref);
-      // A handle that is not one names no session of anyone: the same answer as a session that is not the caller's.
-      if (!handle.success) throw agentXError("NOT_FOUND", PERSON_SECURITY_TEXT.notFound);
-      const ended = okOrRefused(await forward({ kind: "person-session-revoke", ...who, ref: handle.data }) as Extract<PersonSecurityAnswer, { current: boolean }>);
-      return { revoked: true as const, current: ended.current };
-    }
-    if (request.method === "POST" && url.pathname === REVOKE_OTHERS_PATH) { okOrRefused(await forward({ kind: "person-sessions-revoke-others", ...who })); return { revoked: true as const }; }
-    if (request.method === "POST" && url.pathname === REVOKE_ALL_PATH) { okOrRefused(await forward({ kind: "person-sessions-end-all", ...who })); return { revoked: true as const }; }
-    throw routeNotServed();
-  }
-  if (request.method === "GET" && alertId === undefined) return okOrRefused(await forward({ kind: "sign-in-alerts-list", ...who }) as Extract<PersonSecurityAnswer, { alerts: unknown }>);
-  if (request.method === "POST" && alertId !== undefined && (alertAction === "not-me" || alertAction === "dismiss")) {
-    const id = SignInAlertIdSchema.safeParse(alertId);
-    if (!id.success) throw agentXError("NOT_FOUND", PERSON_SECURITY_TEXT.notFound);
-    const answer = okOrRefused(await forward({ kind: "sign-in-alert-resolve", ...who, alertId: id.data, action: alertAction === "not-me" ? "not_me" : "dismiss" }) as Extract<PersonSecurityAnswer, { signedOut: boolean }>);
-    return alertAction === "dismiss" ? { dismissed: true as const } : answer;
-  }
-  throw routeNotServed();
+  return { forward, who: { developerId: caller.developerId, sessionId: caller.sessionId } };
+}
+
+async function routeSessions(forward: PersonSecurityForward, who: Who, method: string, path: string, ref: string | undefined): Promise<unknown> {
+  if (method === "GET" && ref === undefined) return okOrRefused(await forward({ kind: "person-sessions-list", ...who }) as Extract<PersonSecurityAnswer, { sessions: unknown }>);
+  if (method === "POST" && path === REVOKE_OTHERS_PATH) { okOrRefused(await forward({ kind: "person-sessions-revoke-others", ...who })); return { revoked: true as const }; }
+  if (method === "POST" && path === REVOKE_ALL_PATH) { okOrRefused(await forward({ kind: "person-sessions-end-all", ...who })); return { revoked: true as const }; }
+  if (method !== "DELETE" || ref === undefined || path === REVOKE_OTHERS_PATH || path === REVOKE_ALL_PATH) throw routeNotServed();
+  const handle = SessionRefSchema.safeParse(ref);
+  // A handle that is not one names no session of anyone: the same answer as a session that is not the caller's.
+  if (!handle.success) throw agentXError("NOT_FOUND", PERSON_SECURITY_TEXT.notFound);
+  const ended = okOrRefused(await forward({ kind: "person-session-revoke", ...who, ref: handle.data }) as Extract<PersonSecurityAnswer, { current: boolean }>);
+  return { revoked: true as const, current: ended.current };
+}
+
+async function routeAlerts(forward: PersonSecurityForward, who: Who, method: string, alertId: string | undefined, alertAction: string | undefined): Promise<unknown> {
+  if (method === "GET" && alertId === undefined) return okOrRefused(await forward({ kind: "sign-in-alerts-list", ...who }) as Extract<PersonSecurityAnswer, { alerts: unknown }>);
+  if (method !== "POST" || alertId === undefined || (alertAction !== "not-me" && alertAction !== "dismiss")) throw routeNotServed();
+  const id = SignInAlertIdSchema.safeParse(alertId);
+  if (!id.success) throw agentXError("NOT_FOUND", PERSON_SECURITY_TEXT.notFound);
+  const dismiss = alertAction === "dismiss";
+  const answer = okOrRefused(await forward({ kind: "sign-in-alert-resolve", ...who, alertId: id.data, action: dismiss ? "dismiss" : "not_me" }) as Extract<PersonSecurityAnswer, { signedOut: boolean }>);
+  return dismiss ? { dismissed: true as const } : answer;
+}
+
+export async function routePersonSecurity(forward: PersonSecurityForward | undefined, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+  const match = PERSON_SECURITY_PATH.exec(url.pathname);
+  if (match === null) throw routeNotServed();
+  const admit = admitted(forward, caller, request);
+  const [, ref, alertId, alertAction] = match;
+  if (url.pathname.startsWith("/v1/dev/me/sessions")) return routeSessions(admit.forward, admit.who, request.method, url.pathname, ref);
+  return routeAlerts(admit.forward, admit.who, request.method, alertId, alertAction);
 }
 
 /** The forward through the sign-in Lambda (as the other DeveloperIdentity requests): a fault or a reply that does not read is `unavailable`. */

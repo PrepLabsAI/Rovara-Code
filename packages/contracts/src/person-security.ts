@@ -71,8 +71,11 @@ export type SignInAlertResolveRequest = z.infer<typeof SignInAlertResolveRequest
 /** Every request above, and every answer. */
 export type PersonSecurityRequest = PersonSessionsListRequest | PersonSessionRevokeRequest | PersonSessionsRevokeOthersRequest | PersonSessionsEndAllRequest | SignInAlertsListRequest | SignInAlertResolveRequest;
 
-/** `signed_out`: the caller's session is not live. `not_found`: no such session or alert of THIS person (another person's, an expired or spent one: the same answer). */
-export type PersonSecurityRefusal = { ok: false; error: "signed_out" | "not_found" | "not_set_up" | "invalid_request" | "unavailable"; message: string };
+/**
+ * `signed_out`: the caller's session is not live. `not_found`: no such session or alert of THIS person (another person's, an expired or spent one: the same answer).
+ * `forbidden`: "That was me" on an added method, from a session signed in WITH that method (whoever added it could otherwise hide the alert): the person confirms from another sign-in.
+ */
+export type PersonSecurityRefusal = { ok: false; error: "signed_out" | "not_found" | "forbidden" | "not_set_up" | "invalid_request" | "unavailable"; message: string };
 export type PersonSessionsListResponse = { ok: true; sessions: PersonSessionView[]; csrf: string } | PersonSecurityRefusal;
 export type PersonSessionRevokeResponse = { ok: true; current: boolean } | PersonSecurityRefusal;
 export type PersonSessionsRevokeOthersResponse = { ok: true } | PersonSecurityRefusal;
@@ -91,4 +94,5 @@ export const PERSON_SECURITY_TEXT = {
   unavailable: "Rovara could not finish this just now. Try again in a moment.",
   csrf: "That request could not be checked. Reload the page and try again.",
   webOnly: "Your sessions are managed in the Rovara web app.",
+  otherSignIn: "Confirm this from a sign-in that does not use the new method.",
 } as const;

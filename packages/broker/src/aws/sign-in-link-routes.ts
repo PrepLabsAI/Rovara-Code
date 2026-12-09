@@ -72,10 +72,18 @@ async function withSlackLink(finished: { slack?: { userId: string; teamId?: stri
 export type SignInChangeAnnounce = (alert: SignInAlertRef) => Promise<unknown>;
 
 /** Tells the person about a method change that wrote an alert; a fault in telling never undoes the change. */
-async function tell(announce: SignInChangeAnnounce | undefined, alert: unknown): Promise<void> {
-  const told = SignInAlertRefSchema.safeParse(alert);
+async function tell(announce: SignInChangeAnnounce | undefined, answer: { alert?: unknown }): Promise<void> {
+  const told = SignInAlertRefSchema.safeParse(answer.alert);
   if (announce === undefined || !told.success) return;
   try { await announce(told.data); } catch { /* best effort: the alert is written and shows in the web app */ }
+}
+
+/** The person a route names (the caller when it names none). A malformed id reads as a person the caller may not see. */
+function personOf(rawPerson: string | undefined, developerId: string): string {
+  if (rawPerson === undefined) return developerId;
+  const person = PersonId.safeParse(rawPerson);
+  if (!person.success) throw agentXError("NOT_FOUND", SIGN_IN_LINK_TEXT.notFound);
+  return person.data;
 }
 
 export async function routeSignInLinks(forward: SignInLinkForward | undefined, caller: { developerId: string; sessionId: string }, request: AdaptedHttpRequest, url: URL, afterSlack?: SlackAfterSignIn, announce?: SignInChangeAnnounce): Promise<unknown> {
@@ -87,13 +95,7 @@ export async function routeSignInLinks(forward: SignInLinkForward | undefined, c
   const { developerId, sessionId } = caller;
   const rawPerson = match[1];
   const tail = match[2];
-  let personDeveloperId = developerId;
-  if (rawPerson !== undefined) {
-    const person = PersonId.safeParse(rawPerson);
-    // A malformed id reads as a person the caller may not see.
-    if (!person.success) throw agentXError("NOT_FOUND", SIGN_IN_LINK_TEXT.notFound);
-    personDeveloperId = person.data;
-  }
+  const personDeveloperId = personOf(rawPerson, developerId);
   const parsedBody = body(request);
   if (tail === undefined && request.method === "GET") {
     return okOrRefused(await forward({ kind: "sign-in-links-list", developerId, sessionId, personDeveloperId }) as SignInLinksListResponse);
@@ -108,7 +110,7 @@ export async function routeSignInLinks(forward: SignInLinkForward | undefined, c
     if (!finish.success) throw agentXError("CONFIG_INVALID", SIGN_IN_LINK_TEXT.invalid);
     // The alert goes no further than the broker: the answer is the method (and Slack's state), as before.
     const { alert, ...finished } = okOrRefused(await forward({ kind: "sign-in-link-finish", developerId, sessionId, ...finish.data }) as SignInLinkFinishResponse);
-    await tell(announce, alert);
+    await tell(announce, { alert });
     return withSlackLink(finished, afterSlack);
   }
   if (tail !== undefined && tail !== "link" && tail !== "link/finish" && request.method === "DELETE") {
@@ -116,7 +118,7 @@ export async function routeSignInLinks(forward: SignInLinkForward | undefined, c
     if (!method.success) throw agentXError("NOT_FOUND", SIGN_IN_LINK_TEXT.notFound);
     if (!NoBody.safeParse(parsedBody).success) throw agentXError("CONFIG_INVALID", SIGN_IN_LINK_TEXT.invalid);
     const unlinked = okOrRefused(await forward({ kind: "sign-in-unlink", developerId, sessionId, personDeveloperId, method: method.data }));
-    await tell(announce, "alert" in unlinked ? unlinked.alert : undefined);
+    await tell(announce, unlinked);
     return { removed: true };
   }
   throw routeNotServed();

@@ -291,6 +291,31 @@ describe("end all but this one, and sign out everywhere", () => {
     await w.handler({ kind: "end-developer-sessions", developerId: decodeJwt(web).sub as string, at: new Date(w.now()).toISOString() } as never);
     expect((await w.sessions(web)).status).toBe(401);
   });
+  it.each([["no earlier end", false], ["an earlier end already in place", true]])("an end that lands between the live check and the write is not undone (%s): the kept session stays ended", async (_name, earlier) => {
+    const w = world();
+    const web = await w.owner();
+    const developerId = decodeJwt(web).sub as string;
+    const sessionId = decodeJwt(web).sid as string;
+    w.tick(1_000);
+    if (earlier) {
+      expect((await w.api("POST", "/v1/dev/me/sessions/revoke-others", web, {}, "own")).status).toBe(200);
+      w.tick(1_000);
+    }
+    const keptBefore = w.db.get(`SESSION#${sessionId}`, "META")?.keptAt;
+    // The store answers the live check, then an admin's end lands before the transaction is sent.
+    const store = Object.create(w.deps.store) as typeof w.deps.store;
+    store.getDeveloper = async (id: string) => {
+      const seen = await w.deps.store.getDeveloper(id);
+      w.tick(10);
+      await w.handler({ kind: "end-developer-sessions", developerId, at: new Date(w.now()).toISOString() } as never);
+      w.tick(10);
+      return seen;
+    };
+    const security = createPersonSecurity({ store, methodLive: () => true, now: w.now, log: () => undefined, unlinkMethod: async () => ({ ok: true }) });
+    expect(await security.revokeOthers({ kind: "person-sessions-revoke-others", developerId, sessionId })).toMatchObject({ ok: false, error: "unavailable" });
+    expect(w.db.get(`SESSION#${sessionId}`, "META")?.keptAt).toBe(keptBefore);
+    expect((await w.sessions(web)).status).toBe(401);
+  });
 });
 
 describe("CSRF: every write carries the session's own value", () => {
@@ -487,6 +512,47 @@ describe("\"This wasn't me\": single use, and only for the person the alert name
     expect((await w.api("POST", `/v1/dev/me/sign-in-alerts/${id}/dismiss`, web, {}, "own")).status).toBe(404);
     expect((await w.api("POST", `/v1/dev/me/sign-in-alerts/${id}/not-me`, web, {}, "own")).status).toBe(404);
     expect(w.db.find((row) => row.entityType === "SIGNIN_LINK_ROW")).toHaveLength(1);
+  });
+
+  it("\"That was me\" on an added method is refused from a session signed in with that method (whoever added it cannot hide the alert); another sign-in of the person may", async () => {
+    const w = world();
+    const web = await w.owner();
+    expect((await w.linkSlack(web)).status).toBe(200);
+    const alert = w.first(w.alertRows());
+    const id = alert.id as string;
+    w.tick(1_000);
+    // Signed in with the method just added: it is the person's session, but it cannot say "that was me".
+    const viaNew = (await w.signIn(SLACK_USER, { slackTeam: TEAM })).access!;
+    expect(decodeJwt(viaNew).sub).toBe(decodeJwt(web).sub);
+    expect(((await w.api("GET", "/v1/dev/me/sign-in-alerts", viaNew)).body.alerts as Array<{ id: string }>).map((row) => row.id)).toEqual([id]);
+    const refused = await w.api("POST", `/v1/dev/me/sign-in-alerts/${id}/dismiss`, viaNew, {}, "own");
+    expect(refused).toEqual({ status: 403, body: { error: { code: "FORBIDDEN", message: "Confirm this from a sign-in that does not use the new method." } } });
+    expect(w.db.get(alert.pk as string, alert.sk as string)).not.toHaveProperty("usedAt");
+    // The person's other sign-in may.
+    expect(await w.api("POST", `/v1/dev/me/sign-in-alerts/${id}/dismiss`, web, {}, "own")).toEqual({ status: 200, body: { dismissed: true } });
+  });
+
+  it("two uses at the same moment: exactly one spends the alert", async () => {
+    const w = world();
+    const web = await w.owner();
+    expect((await w.linkSlack(web)).status).toBe(200);
+    const id = w.first(w.alertRows()).id as string;
+    const security = createPersonSecurity({ store: w.deps.store, methodLive: () => true, now: w.now, log: () => undefined, unlinkMethod: async () => ({ ok: true }) });
+    const request = { kind: "sign-in-alert-resolve", developerId: decodeJwt(web).sub, sessionId: decodeJwt(web).sid, alertId: id, action: "dismiss" };
+    const answers = await Promise.all([security.resolveAlert(request), security.resolveAlert(request)]);
+    expect(answers.filter((answer) => answer.ok)).toHaveLength(1);
+    expect(answers.filter((answer) => !answer.ok)).toEqual([expect.objectContaining({ error: "not_found" })]);
+  });
+
+  it("\"This wasn't me\" still works from a session signed in with the added method", async () => {
+    const w = world();
+    const web = await w.owner();
+    expect((await w.linkSlack(web)).status).toBe(200);
+    const id = w.first(w.alertRows()).id as string;
+    w.tick(1_000);
+    const viaNew = (await w.signIn(SLACK_USER, { slackTeam: TEAM })).access!;
+    expect(await w.api("POST", `/v1/dev/me/sign-in-alerts/${id}/not-me`, viaNew, {}, "own")).toEqual({ status: 200, body: { removed: "slack", signedOut: true } });
+    expect((await w.sessions(web)).status).toBe(401);
   });
 
   it("for a removal (nothing to put back) it signs the person out everywhere and spends the alert", async () => {

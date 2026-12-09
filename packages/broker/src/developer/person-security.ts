@@ -175,11 +175,14 @@ export function createPersonSecurity(options: PersonSecurityOptions) {
       const live = await liveSession(developerId, sessionId);
       if ("ok" in live) return live;
       const at = iso();
+      // The end the caller's session was judged live against: a later one (an admin's end, an unlink) landing between that read and this write must fail the write, or `keptAt` would bring the ended session back.
+      const seen = live.developer.sessionsEndedAt;
       try {
         // One transaction: every session that started before `at` ends, and the caller's own is kept past this end (and no later one). Conditioned on the caller's session still being live.
         await documentClient.send(new TransactWriteCommand({ TransactItems: [
           { Update: { TableName: tableName, Key: { pk: `DEVELOPER#${developerId}`, sk: "META" }, UpdateExpression: "SET sessionsEndedAt = :at",
-            ConditionExpression: "attribute_exists(pk) AND revoked = :false AND (attribute_not_exists(sessionsEndedAt) OR sessionsEndedAt < :at)", ExpressionAttributeValues: { ":at": at, ":false": false } } },
+            ConditionExpression: `attribute_exists(pk) AND revoked = :false AND ${seen === undefined ? "attribute_not_exists(sessionsEndedAt)" : "sessionsEndedAt = :seen AND sessionsEndedAt < :at"}`,
+            ExpressionAttributeValues: { ":at": at, ":false": false, ...(seen === undefined ? {} : { ":seen": seen }) } } },
           { Update: { TableName: tableName, Key: { pk: `SESSION#${sessionId}`, sk: "META" }, UpdateExpression: "SET keptAt = :at",
             ConditionExpression: "developerId = :dev AND attribute_not_exists(revokedAt) AND endsAt > :now", ExpressionAttributeValues: { ":at": at, ":dev": developerId, ":now": seconds() } } },
         ] }));
@@ -233,6 +236,7 @@ export function createPersonSecurity(options: PersonSecurityOptions) {
       // The alert is read under THIS person's key: another person's alert is no row here, and one that names a different person (a row written under the wrong key) is refused too.
       const alert = openAlertOf(await read(key), developerId);
       if (alert === undefined || alert.id !== alertId) return NOT_FOUND();
+      if (dismissFromNewMethod(action, alert, live.session)) return refusal("forbidden", PERSON_SECURITY_TEXT.otherSignIn);
       // Single use: spent first, conditioned on being unspent, unexpired and this person's. A second use (or a concurrent one) finds it spent.
       try {
         await documentClient.send(new UpdateCommand({ TableName: tableName, Key: key, UpdateExpression: "SET usedAt = :at, resolution = :action",
@@ -242,24 +246,39 @@ export function createPersonSecurity(options: PersonSecurityOptions) {
         throw error;
       }
       if (action === "dismiss") return { ok: true, signedOut: false };
-      let removed: LinkableSignInMethod | undefined;
-      if (alert.kind === "added") {
-        const undone = await options.unlinkMethod({ developerId, sessionId, method: alert.method });
-        if (undone.ok) removed = alert.method;
-        // Already removed: nothing to put back, and the sessions still end below. Any other answer means the method is still connected, so the alert is open again and the person tries again
-        // (never "signed out" with the method left in place).
-        else if (undone.error !== "not_found") { await unspend(key); return undone.error === "signed_out" ? SIGNED_OUT() : refusal("unavailable", PERSON_SECURITY_TEXT.unavailable); }
-      }
+      const undone = alert.kind === "added" ? await undoAdded({ developerId, sessionId, method: alert.method }, key) : { removed: undefined };
+      if ("ok" in undone) return undone;
+      const { removed } = undone;
       await endEverySession(developerId);
       options.log({ event: "signin.alert_not_me", developerId, kind: alert.kind, method: alert.method, removed: removed !== undefined });
       return { ok: true, ...(removed === undefined ? {} : { removed }), signedOut: true };
     },
   };
 
+  /**
+   * "That was me" on an added method is never taken from a session signed in WITH that method: whoever added it (with a stolen session) could sign in with it and hide the alert before the
+   * person sees it. "This wasn't me" stays open to every session of the person: it only removes the method and signs everyone out.
+   */
+  function dismissFromNewMethod(action: "not_me" | "dismiss", alert: { kind: SignInAlertKind; method: LinkableSignInMethod }, session: SessionRecord): boolean {
+    return action === "dismiss" && alert.kind === "added" && session.amr === alert.method;
+  }
+
   /** Ends every session of the person: the end in force for the sessions of every age, and a revoke for each listed one. */
   async function endEverySession(developerId: string): Promise<void> {
     await store.endSessions(developerId, iso());
     await revokeIndexed(developerId, undefined, "signed_out_everywhere");
+  }
+
+  /**
+   * Removes the method an alert says was added. Already removed: nothing to put back (`removed` is undefined) and the sessions still end. Any other answer means the method is still connected,
+   * so the alert is open again and the person tries again (never "signed out" with the method left in place).
+   */
+  async function undoAdded(input: { developerId: string; sessionId: string; method: LinkableSignInMethod }, key: { pk: string; sk: string }): Promise<{ removed: LinkableSignInMethod | undefined } | PersonSecurityRefusal> {
+    const undone = await options.unlinkMethod(input);
+    if (undone.ok) return { removed: input.method };
+    if (undone.error === "not_found") return { removed: undefined };
+    await unspend(key);
+    return undone.error === "signed_out" ? SIGNED_OUT() : refusal("unavailable", PERSON_SECURITY_TEXT.unavailable);
   }
 
   /** A claimed alert whose work could not be done is open again (best effort: the alert also expires). */
