@@ -54,8 +54,12 @@ export interface DocumentMilestones extends CodeMilestones {
    * Handlers are told in the order registered. Returns the function that removes it again (tests use it).
    */
   register(handler: CodeMilestoneHandler): () => void;
-  /** The sweep: up to 25 milestones that are due, oldest first, from the due-time index. Each task's milestones are delivered as after a commit. */
-  deliverDue(): Promise<{ attempted: number }>;
+  /**
+   * The sweep: up to 25 milestones that are due, oldest first, from the due-time index. Each task's milestones are delivered as after a commit.
+   * `startWithinMs` bounds when a task's delivery may START (measured from the call): a task not started stays due, as it was, for the next sweep. A delivery that started is never cut (it can take one send's time), so the caller
+   * leaves room for that after the bound. Absent: every task read is delivered (the laptop's tick, the other hosts' passes).
+   */
+  deliverDue(options?: { startWithinMs?: number | undefined }): Promise<{ attempted: number }>;
 }
 
 /** Whether a milestone of this kind is written for a task of this definition version: before the pull request only for 1.1.0, so version 1 records stay as they were. */
@@ -191,7 +195,7 @@ export function createDocumentMilestones(options: DocumentMilestonesOptions): Do
         if (at >= 0) handlers.splice(at, 1);
       };
     },
-    async deliverDue() {
+    async deliverDue(sweep = {}) {
       // ":" sorts after the "#" that follows each due time, so `${due(now)}:` includes every row due at or before now.
       // The partition is every company's: with a company set, rows of other companies at the head (a company with no sweeper of its own, a backlog after an outage) are read past, a bounded number of pages, so they
       // never hide this company's due rows. Without a company (the laptop) it is the one page as before.
@@ -204,14 +208,19 @@ export function createDocumentMilestones(options: DocumentMilestonesOptions): Do
         if (cursor === undefined) break;
       }
       const tasks = new Set(own.map((row) => row["taskId"]).filter((id): id is string => typeof id === "string"));
+      const began = now();
+      const started = new Set<string>();
       for (const taskId of tasks) {
+        // Out of the time to start in: this task and the rest stay due (oldest first, so the next sweep begins with them).
+        if (sweep.startWithinMs !== undefined && now() - began >= sweep.startWithinMs) break;
+        started.add(taskId);
         try {
           await deliver(taskId);
         } catch (error) {
           log("code_milestone.sweep_failed", { taskId, error: error instanceof Error ? error.name : "unknown" });
         }
       }
-      return { attempted: own.length };
+      return { attempted: sweep.startWithinMs === undefined ? own.length : own.filter((row) => started.has(String(row["taskId"]))).length };
     },
   };
 }

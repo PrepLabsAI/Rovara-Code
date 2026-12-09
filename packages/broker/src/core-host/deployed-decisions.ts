@@ -238,9 +238,33 @@ const APPROVAL_KIND_OF: Readonly<Partial<Record<string, "plan" | "requirements" 
 /** What one person's reconcile found: how many tasks it judged, how many should be nominated, how many of those draw a card, how many had no row (and how many of those a card), and how many rows it wrote. Counts only. */
 export interface ReconcileCounts { scanned: number; nominated: number; cards: number; missing: number; missingCards: number; repaired: number; /** Rows confirmed and given a new expiry. */ renewed: number }
 
+/** Where one person's reconcile scan stopped, to carry on from there in the next pass: which part, and the place in it (counts only; no task, title or name). */
+export type PersonScanResume = {
+  /** `tasks`: the person's own task index, newest first; `involved`: the tasks they were added to; `confirm`: their waiting rows the scan did not reach. */
+  phase: "tasks" | "involved" | "confirm";
+  /** `tasks`: the task index's cursor for the next page. `confirm`: the last row's task id (the rows are taken in task id order). */
+  cursor?: string;
+  /** `tasks`: the rows read and the index reads made so far (the scan's own bounds, kept whole across passes). */
+  read: number;
+  calls: number;
+};
+/** How a person's reconcile is bounded: it asks `hasRoom` after each chunk of work (a page of tasks, or a few rows) and, with none, returns where it stopped (`resume`) after saving it (`checkpoint`). */
+export interface PersonScanOptions {
+  resume?: PersonScanResume | undefined;
+  hasRoom?: (() => boolean) | undefined;
+  /** Called with where the scan stands after each chunk, before the next: the job saves it, so a pass that ends (or is cut) inside a person's scan carries on from there. */
+  checkpoint?: ((resume: PersonScanResume) => Promise<void>) | undefined;
+}
+/** One person's reconcile: the counts, and `resume` when the scan stopped for want of room (it is not finished). */
+export type ReconcileResult = ReconcileCounts & { resume?: PersonScanResume | undefined };
+
 /** Most task index rows the reconcile's scan reads for one person (five pages of a hundred, as the laptop's pending list). A listing no longer reads them: it reads the person's "waiting on you" rows. */
 export const DECISION_SOURCE_TASKS_MAX = 500;
 const DECISION_SOURCE_PAGE = 100;
+/** The reconcile's pages are smaller (the most it does between two looks at the clock): the same 500 rows, twenty pages. */
+export const DECISION_RECONCILE_PAGE = 25;
+/** The waiting rows the reconcile judges between two looks at the clock. */
+export const DECISION_RECONCILE_CONFIRM_CHUNK = 25;
 
 /** The caller the card routes pass, checked again here: of this company, the session id of the person the sign-in vouched for. Undefined: not a caller we act for. */
 function personOfCaller(companyId: OrgId, caller: DeployedDecisionCaller): string | undefined {
@@ -339,7 +363,7 @@ export const INVOLVED_TASKS_MAX = 100;
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 /** The card routes' dependencies for one company on the deployed core. */
-export function deployedDecisionCards(options: DeployedDecisionCardsOptions): DecisionRouteDependencies<DeployedDecisionCaller> & { decideWorkflow: NonNullable<CoreDevWiring["workflowDecision"]>; reconcilePerson: (caller: DeployedDecisionCaller) => Promise<ReconcileCounts | undefined> } {
+export function deployedDecisionCards(options: DeployedDecisionCardsOptions): DecisionRouteDependencies<DeployedDecisionCaller> & { decideWorkflow: NonNullable<CoreDevWiring["workflowDecision"]>; reconcilePerson: (caller: DeployedDecisionCaller, scan?: PersonScanOptions) => Promise<ReconcileResult | undefined> } {
   const { runtime, registry, people, proofs } = options;
   const companyId = runtime.companyId;
   const deps = runtime.flow.deps;
@@ -458,25 +482,39 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     return { personId, live, viewer, judge };
   };
 
-  /** The tasks the old listing read for a person: their own index newest first (five pages of a hundred) and the tasks they were added to. The reconcile's scan, no longer any request's. */
-  const scanTaskIds = async function* (caller: DeployedDecisionCaller): AsyncGenerator<string[]> {
-    let cursor: string | undefined;
-    let read = 0;
-    let calls = 0;
-    do {
-      calls += 1;
-      const page = await listTasks(deps, { principal: caller.principal }, { limit: Math.min(DECISION_SOURCE_PAGE, DECISION_SOURCE_TASKS_MAX - read), ...(cursor === undefined ? {} : { cursor }) });
-      read += page.tasks.length;
-      yield page.tasks.map((row) => row.taskId);
-      cursor = page.cursor;
-    // Bounded by rows AND by index reads: pages of another company's rows (read and dropped by listTasks) never walk the whole index.
-    } while (cursor !== undefined && read < DECISION_SOURCE_TASKS_MAX && calls < DECISION_SOURCE_TASKS_MAX / DECISION_SOURCE_PAGE);
-    // The tasks the person was added to (the involved rows): ids only, each judged like the rest.
-    if (options.involvedTaskIds !== undefined) {
-      let involved: readonly string[];
-      try { involved = await options.involvedTaskIds(caller); } catch { involved = []; }
-      yield (Array.isArray(involved) ? involved : []).filter((id): id is string => typeof id === "string" && TASK_ID.test(id)).slice(0, INVOLVED_TASKS_MAX);
+  /**
+   * The tasks the old listing read for a person: their own index newest first (five pages of a hundred) and the tasks they were added to. The reconcile's scan, no longer any request's. Each chunk comes with `next`, where a
+   * scan that stopped after it carries on (`from`): the page's cursor and the scan's own counts, so a scan that takes more than one pass still reads no more than the bounds say. The last chunk's `next` is the confirm phase.
+   */
+  const scanPages = async function* (caller: DeployedDecisionCaller, from?: PersonScanResume, pageSize: number = DECISION_SOURCE_PAGE): AsyncGenerator<{ ids: string[]; next: PersonScanResume }> {
+    if (from === undefined || from.phase === "tasks") {
+      let cursor: string | undefined = from?.cursor;
+      let read = from?.read ?? 0;
+      let calls = from?.calls ?? 0;
+      for (;;) {
+        calls += 1;
+        const page = await listTasks(deps, { principal: caller.principal }, { limit: Math.min(pageSize, DECISION_SOURCE_TASKS_MAX - read), ...(cursor === undefined ? {} : { cursor }) });
+        read += page.tasks.length;
+        cursor = page.cursor;
+        // Bounded by rows AND by index reads: pages of another company's rows (read and dropped by listTasks) never walk the whole index.
+        const more = cursor !== undefined && read < DECISION_SOURCE_TASKS_MAX && calls < DECISION_SOURCE_TASKS_MAX / pageSize;
+        yield { ids: page.tasks.map((row) => row.taskId), next: more ? { phase: "tasks", ...(cursor === undefined ? {} : { cursor }), read, calls } : { phase: "involved", read: 0, calls: 0 } };
+        if (!more) break;
+      }
     }
+    // The tasks the person was added to (the involved rows): ids only, each judged like the rest.
+    if (from === undefined || from.phase === "tasks" || from.phase === "involved") {
+      let involved: readonly string[] = [];
+      if (options.involvedTaskIds !== undefined) {
+        try { involved = await options.involvedTaskIds(caller); } catch { involved = []; }
+      }
+      yield { ids: (Array.isArray(involved) ? involved : []).filter((id): id is string => typeof id === "string" && TASK_ID.test(id)).slice(0, INVOLVED_TASKS_MAX), next: { phase: "confirm", read: 0, calls: 0 } };
+    }
+  };
+
+  /** The listing's scan (the old way, until the backfill has ended): the ids a person's tasks and involvements give, page by page. */
+  const scanTaskIds = async function* (caller: DeployedDecisionCaller): AsyncGenerator<string[]> {
+    for await (const chunk of scanPages(caller)) yield chunk.ids;
   };
 
   const sources: DecisionSources<DeployedDecisionCaller> = {
@@ -546,40 +584,62 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
    * One person's reconcile (the reconcile run in the notify-deliver pass): the old full scan of their tasks, off the request path, judged exactly as a listing judges (`judge`), against the index. A task that should be nominated
    * and has no row is a MISS: the row is written (never over a newer one) and the counts are returned for the job to log. Counts only: no id, no title, no name. Undefined: the person is not a member now.
    */
-  const reconcilePerson = async (caller: DeployedDecisionCaller): Promise<ReconcileCounts | undefined> => {
+  const reconcilePerson = async (caller: DeployedDecisionCaller, scan: PersonScanOptions = {}): Promise<ReconcileResult | undefined> => {
     const person = await forPerson(caller);
     if (person === undefined) return undefined;
     const counts: ReconcileCounts = { scanned: 0, nominated: 0, cards: 0, missing: 0, missingCards: 0, repaired: 0, renewed: 0 };
     const seen = new Set<string>();
-    for await (const ids of scanTaskIds(caller)) {
-      const fresh = ids.filter((id) => !seen.has(id));
-      for (const id of fresh) seen.add(id);
-      counts.scanned += fresh.length;
-      const judged: Array<{ taskId: string; item: DecisionItem | undefined }> = [];
-      for (const taskId of fresh) {
-        const result = await person.judge(taskId);
-        if (!result.stale) judged.push({ taskId, item: result.item });
+    // With a bound (`hasRoom`) the scan is paged small and stops between chunks, saving where it stands: a person whose scan is longer than one pass still advances, a chunk at a time. At least one chunk is done per call, so it always does.
+    const bounded = scan.hasRoom !== undefined;
+    const stopHere = async (next: PersonScanResume): Promise<boolean> => {
+      if (!bounded) return false;
+      await scan.checkpoint?.(next);
+      return !scan.hasRoom!();
+    };
+    const from = scan.resume;
+    if (from?.phase !== "confirm") {
+      for await (const { ids, next } of scanPages(caller, from, bounded ? DECISION_RECONCILE_PAGE : DECISION_SOURCE_PAGE)) {
+        const fresh = ids.filter((id) => !seen.has(id));
+        for (const id of fresh) seen.add(id);
+        counts.scanned += fresh.length;
+        const judged: Array<{ taskId: string; item: DecisionItem | undefined }> = [];
+        for (const taskId of fresh) {
+          const result = await person.judge(taskId);
+          if (!result.stale) judged.push({ taskId, item: result.item });
+        }
+        counts.nominated += judged.length;
+        counts.cards += judged.filter((entry) => entry.item !== undefined).length;
+        await repairMissingRows(person.personId, judged, counts);
+        if (await stopHere(next)) return { ...counts, resume: next };
       }
-      counts.nominated += judged.length;
-      counts.cards += judged.filter((entry) => entry.item !== undefined).length;
-      await repairMissingRows(person.personId, judged, counts);
     }
-    await confirmUnscannedRows(person, seen, counts);
-    return counts;
+    // The rows of the scan's last chunk(s) are what is known as scanned here; the confirm judges every other row once more (a resumed scan re-judges the rows of its earlier chunks: the same live judgement, only more reads).
+    let after = from?.phase === "confirm" ? from.cursor : undefined;
+    for (;;) {
+      const chunk = await confirmUnscannedRows(person, seen, counts, after);
+      if (chunk.done) return counts;
+      after = chunk.after;
+      const next: PersonScanResume = { phase: "confirm", ...(after === undefined ? {} : { cursor: after }), read: 0, calls: 0 };
+      if (await stopHere(next)) return { ...counts, resume: next };
+    }
   };
 
   /**
    * The person's rows whose task the scan did not reach (a task older than the scan's newest 500, or one they were made an owner of long ago): each is judged like any card; a row that still nominates is kept and its expiry
-   * renewed, a stale one is removed. So a task that waits for a very long time keeps its row whatever its age.
+   * renewed, a stale one is removed. So a task that waits for a very long time keeps its row whatever its age. The rows are taken in task id order, `DECISION_RECONCILE_CONFIRM_CHUNK` at a time, from after `after`: `done` says
+   * there were no more, `after` is where the next chunk starts.
    */
-  const confirmUnscannedRows = async (person: NonNullable<Awaited<ReturnType<typeof forPerson>>>, seen: ReadonlySet<string>, counts: ReconcileCounts): Promise<void> => {
+  const confirmUnscannedRows = async (person: NonNullable<Awaited<ReturnType<typeof forPerson>>>, seen: ReadonlySet<string>, counts: ReconcileCounts, after: string | undefined): Promise<{ done: boolean; after?: string }> => {
     const { rows } = await listWaitingRows(deps.store, companyId, person.personId, WAITING_ROWS_SCAN_MAX);
-    for (const row of rows) {
+    const todo = rows.filter((row) => after === undefined || row.taskId > after).sort((left, right) => (left.taskId < right.taskId ? -1 : left.taskId > right.taskId ? 1 : 0));
+    const chunk = todo.slice(0, DECISION_RECONCILE_CONFIRM_CHUNK);
+    for (const row of chunk) {
       if (seen.has(row.taskId)) continue;
       const judged = await person.judge(row.taskId);
       if (judged.stale) await dropWaitingRow(deps.store, row).catch(() => false);
       else if (await renewWaitingRow(deps.store, row, nowMs()).catch(() => false)) counts.renewed += 1;
     }
+    return todo.length <= chunk.length ? { done: true } : { done: false, after: chunk.at(-1)!.taskId };
   };
 
   /** The tasks judged to wait on the person that have no row: counted as misses, and each row written (never over a newer one). */

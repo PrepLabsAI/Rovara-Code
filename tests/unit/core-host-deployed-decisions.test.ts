@@ -1792,6 +1792,125 @@ describe("the 'waiting on you' index", () => {
     });
   });
 
+  describe("a person's scan is resumable (the first person of a pass cannot stall the backfill)", () => {
+    /** A company where dev-a has `count` waiting tasks (rows removed: as if they waited before the index), against a clock where each chunk of a scan takes `chunkMs`. */
+    async function slowWorld(count: number, chunkMs: number) {
+      const t = await setup({ backfilled: false });
+      const base = await t.waitingTask("dev-a");
+      const taskIds: string[] = [base];
+      // The workspace queue allows a few waiting starts, so the rest are copies of the first (each its own task, waiting on dev-a, a second apart).
+      const meta = (await t.world.store.get(taskKey(base)))!;
+      const indexRow = (await t.world.store.query({ pk: taskIndexKey("dev-a", "", "").pk, limit: 100 })).items.find((entry) => entry["taskId"] === base)!;
+      for (let n = 1; n < count; n += 1) {
+        const taskId = randomUUID();
+        const createdAt = new Date(Date.parse(meta["createdAt"] as string) + n * 1000).toISOString();
+        const ownerKey = taskOwnerKey("dev-a", taskId);
+        const workflow = { ...(meta["workflow"] as Record<string, unknown>), taskId, ownerId: ownerKey } as unknown as JsonValue;
+        await t.world.store.put({ item: { ...meta, ...taskKey(taskId), taskId, createdAt, ownerKey, workflow } });
+        await t.world.store.put({ item: { ...indexRow, ...taskIndexKey("dev-a", createdAt, taskId), taskId, createdAt } });
+        taskIds.push(taskId);
+      }
+      for (const taskId of taskIds) await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: "dev-a", taskId }) });
+      const bTask = await t.waitingTask("dev-b");
+      await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: "dev-b", taskId: bTask }) });
+      let clock = t.world.clock.now;
+      const chunks: Array<{ at: number; saved: Record<string, unknown> | undefined }> = [];
+      const service = createDecisionsReconcileService({
+        companyId: ORG, store: t.world.store, now: () => clock, log: () => undefined,
+        members: async () => ["dev-a", "dev-b"], principalOf: async (personId) => principalOf(personId),
+        reconcilePerson: async (caller, scan) => await t.deps.reconcilePerson(caller, scan === undefined ? undefined : {
+          ...scan,
+          checkpoint: async (place) => {
+            // One chunk of the scan has been done: it took `chunkMs`.
+            clock += chunkMs;
+            await scan.checkpoint?.(place);
+            chunks.push({ at: clock, saved: (await t.world.store.get(reconcileCursorKey(ORG)))?.["scan"] as Record<string, unknown> | undefined });
+          },
+        }),
+      });
+      return { t, service, taskIds, bTask, chunks, clock: () => clock };
+    }
+
+    it("a person whose scan is longer than a whole pass advances a chunk at a time, saves its place after each chunk, and the backfill completes (no stall at the first person)", async () => {
+      // 55 tasks are three pages of 25; each chunk takes 5 s; the pass is the reconcile's 8 s. In one pass: two chunks (the second leaves no room for a third).
+      const { t, service, taskIds, bTask, chunks, clock } = await slowWorld(55, 5_000);
+      const reports: Array<Record<string, unknown>> = [];
+      const passMs: number[] = [];
+      for (let pass = 0; pass < 12; pass += 1) {
+        const began = clock();
+        const report = await service.pass({ budgetMs: DECISIONS_RECONCILE_MAX_MS });
+        passMs.push(clock() - began);
+        reports.push(report as Record<string, unknown>);
+        if (report["cycleComplete"] === true) break;
+      }
+      // The first pass stopped inside dev-a: partial, not advanced past them, and its place saved after EACH chunk (a pass cut dead mid-way still leaves it).
+      expect(reports[0]).toMatchObject({ partial: true, cycleComplete: false, persons: 1 });
+      expect(chunks[0]!.saved).toMatchObject({ personId: "dev-a", phase: "tasks", read: 25, calls: 1 });
+      expect(chunks[1]!.saved).toMatchObject({ personId: "dev-a", phase: "tasks", read: 50, calls: 2 });
+      // Every pass did at most its budget plus the one chunk that started inside it: bounded, whatever the person's scan.
+      for (const spent of passMs) expect(spent).toBeLessThanOrEqual(DECISIONS_RECONCILE_MAX_MS + 5_000);
+      // It did finish, in a few passes, and everyone was reconciled: every row of dev-a and dev-b is back, and the backfill ended.
+      expect(reports.at(-1)).toMatchObject({ cycleComplete: true, partial: false, backfilling: true });
+      expect(reports.length).toBeGreaterThan(2);
+      expect(reports.length).toBeLessThan(12);
+      const cursor = await t.world.store.get(reconcileCursorKey(ORG));
+      expect(typeof cursor?.["backfilledAt"]).toBe("string");
+      expect(cursor?.["scan"]).toBeUndefined();
+      for (const taskId of taskIds) expect(await rowOf(t, "dev-a", taskId)).toBeDefined();
+      expect(await rowOf(t, "dev-b", bTask)).toBeDefined();
+      // Nothing was scanned twice over the passes: the tasks are counted once (a restart from the first page every pass would never finish, and count more).
+      expect(reports.reduce((sum, report) => sum + (report["repaired"] as number), 0)).toBe(56);
+    });
+
+    it("carries on from the saved place in a cold instance (a new service over the same store), not from the first page", async () => {
+      const { t, taskIds, service } = await slowWorld(55, 5_000);
+      await service.pass({ budgetMs: DECISIONS_RECONCILE_MAX_MS });
+      const saved = (await t.world.store.get(reconcileCursorKey(ORG)))?.["scan"] as { personId: string; phase: string; read: number } | undefined;
+      expect(saved).toMatchObject({ personId: "dev-a", phase: "tasks", read: 50 });
+      const scans: Array<unknown> = [];
+      const cold = createDecisionsReconcileService({
+        companyId: ORG, store: t.world.store, now: () => t.world.clock.now, log: () => undefined,
+        members: async () => ["dev-a", "dev-b"], principalOf: async (personId) => principalOf(personId),
+        reconcilePerson: async (caller, scan) => { scans.push(scan?.resume); return await t.deps.reconcilePerson(caller, scan); },
+      });
+      await cold.pass({ budgetMs: 60_000 });
+      expect(scans[0]).toMatchObject({ personId: "dev-a", phase: "tasks", read: 50, calls: 2 });
+      // dev-b starts fresh (nothing to resume), and the cycle ended.
+      expect(scans[1]).toBeUndefined();
+      expect(await rowOf(t, "dev-a", taskIds[54]!)).toBeDefined();
+      expect((await t.world.store.get(reconcileCursorKey(ORG)))?.["scan"]).toBeUndefined();
+    });
+
+    it("a saved place of a person who is not next in line (or not a member now) is dropped and never carried onto someone else; an unreadable one is ignored; a pass that does nothing keeps its place", async () => {
+      const t = await setup({ backfilled: false });
+      const a = await t.waitingTask("dev-a");
+      await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: "dev-a", taskId: a }) });
+      const resumes: Array<unknown> = [];
+      const service = createDecisionsReconcileService({
+        companyId: ORG, store: t.world.store, now: () => t.world.clock.now, log: () => undefined,
+        members: async () => ["dev-a", "dev-b"], principalOf: async (personId) => principalOf(personId),
+        reconcilePerson: async (caller, scan) => { resumes.push(scan?.resume); return await t.deps.reconcilePerson(caller, scan); },
+      });
+      const put = (row: Record<string, unknown>) => t.world.store.put({ item: { ...reconcileCursorKey(ORG), entityType: "WAITING_RECONCILE_CURSOR", companyId: ORG, cycles: 0, ...row } });
+      // A place that belongs to someone who is no longer a member: dev-a is reconciled from the start.
+      await put({ scan: { personId: "dev-zz", phase: "tasks", cursor: "x", read: 50, calls: 2 } });
+      await service.pass({ budgetMs: 60_000 });
+      expect(resumes[0]).toBeUndefined();
+      expect((await t.world.store.get(reconcileCursorKey(ORG)))?.["scan"]).toBeUndefined();
+      // Unreadable shapes are ignored, never trusted.
+      for (const bad of [{ personId: "dev-a", phase: "nope", read: 1, calls: 1 }, { personId: "dev-a", phase: "tasks", read: -1, calls: 1 }, { personId: "dev-a", phase: "tasks", read: 1, calls: 1, cursor: 5 }, "x", 7]) {
+        resumes.length = 0;
+        await put({ scan: bad });
+        await service.pass({ budgetMs: 60_000 });
+        expect(resumes[0]).toBeUndefined();
+      }
+      // A pass that does nothing (a spent budget) keeps the place it was given, never starting the cycle over.
+      await put({ after: "dev-a", scan: { personId: "dev-b", phase: "involved", read: 0, calls: 0 } });
+      expect(await service.pass({ budgetMs: 0 })).toMatchObject({ persons: 0 });
+      expect(await t.world.store.get(reconcileCursorKey(ORG))).toMatchObject({ after: "dev-a" });
+    });
+  });
+
   describe("the reconcile rides the notify-deliver pass (no schedule of its own)", () => {
     it("runs after the notices with what is left of the pass, skips when too little is left, and a failure never fails the notices", async () => {
       const order: string[] = [];

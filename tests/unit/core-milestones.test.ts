@@ -183,3 +183,32 @@ it("review4: pending cleanup survives later exceptions without refunding another
   expect((await stored())[0]?.["deliveredAt"]).toBeDefined();
   expect((await stored())[0]?.["dispatchDuePk"]).toBeUndefined();
 });
+
+describe("the sweep's start bound (startWithinMs)", () => {
+  const taskIds = ["1b579b4b-eaa7-4bf2-87bc-6da86b97c9e1", "2b579b4b-eaa7-4bf2-87bc-6da86b97c9e2", "3b579b4b-eaa7-4bf2-87bc-6da86b97c9e3", "4b579b4b-eaa7-4bf2-87bc-6da86b97c9e4"];
+
+  it("starts no task after its time, leaves the rest due for the next sweep, and an unbounded sweep still delivers them all", async () => {
+    const told: string[] = [];
+    // Each delivery takes 3 s.
+    handler("slow", async (heard) => { told.push(heard.taskId); clock += 3_000; });
+    for (const id of taskIds) await commit(codeMilestoneItems(milestone({ taskId: id }), 1));
+    clock += 10 * 60_000;
+    // Starts at 0 s and 3 s; at 6 s the 5 s to start in is over: two tasks, never a third, and the answer counts only what it started.
+    expect(await hook.deliverDue({ startWithinMs: 5_000 })).toEqual({ attempted: 2 });
+    expect(told).toHaveLength(2);
+    // The ones not started are as they were (due, not told, no attempt used).
+    const left = taskIds.filter((id) => !told.includes(id));
+    expect(left).toHaveLength(2);
+    for (const id of left) {
+      const rows = await queryAll(store, { pk: `DEVTASK#${id}`, sk: { op: "beginsWith", prefix: "CODE_MILESTONE#" } });
+      expect(rows[0]?.["deliveredAt"]).toBeUndefined();
+      expect(rows[0]?.["dispatchDuePk"]).toBe(CODE_MILESTONE_DUE_PK);
+    }
+    // No time to start in: nothing is started.
+    expect(await hook.deliverDue({ startWithinMs: 0 })).toEqual({ attempted: 0 });
+    expect(told).toHaveLength(2);
+    // Unbounded (every other caller): the rest, as before.
+    expect(await hook.deliverDue()).toEqual({ attempted: 2 });
+    expect(told.slice().sort()).toEqual(taskIds.slice().sort());
+  });
+});

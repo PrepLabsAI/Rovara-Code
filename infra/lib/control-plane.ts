@@ -665,6 +665,20 @@ export class ControlPlaneStack extends Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     }).addAlarmAction(notifyOperator);
+    // The "waiting on you" index's reconcile (packages/broker/src/core-host/decisions-reconcile.ts, run in the notify-deliver pass) writes a task's missing row and counts it. After a company's first complete cycle (the backfill)
+    // a missing row means some writer of a task's wait did not keep the index, so a person's card was hidden until the reconcile repaired it: counted in DecisionsIndexMiss, and ANY one pages (one miss is a one-off
+    // datapoint, since the row is repaired where it is found; a threshold above 1 or a 2-of-3 rule could never see a single missed writer). The backfill itself (tasks that were already waiting when the index shipped,
+    // found in each company's first cycle) counts in DecisionsIndexBackfilled instead, which no alarm reads, so the first deploy to a company with existing waits does not page. The broker emits both as dimensionless
+    // embedded metrics in `naming.metricsNamespace`, as the connector alarms' are.
+    new cloudwatch.Alarm(this, "DecisionsIndexMissAlarm", {
+      alarmName: naming.alarmName("DecisionsIndexMiss"),
+      alarmDescription: "A task that waits on a person had no row in the waiting-on-you index after the index's first complete reconcile cycle: a writer of a task's wait did not keep the index (the reconcile wrote the row). Search the broker logs for decisions.index_miss (counts only), then find which transition left the task waiting without writing its row.",
+      metric: agentxSum("DecisionsIndexMiss", Duration.minutes(5)),
+      threshold: 1,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    }).addAlarmAction(notifyOperator);
     new cloudwatch.Alarm(this, "EmptyResponsesAlarm", {
       alarmName: naming.alarmName("EmptyResponses"),
       alarmDescription: "More than three orchestrator turns in an hour ended without text. Export recent turns with agentx admin turns export.",

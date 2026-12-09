@@ -8,13 +8,17 @@
 //
 // A pass is bounded: a person's scan is the old listing's (up to 500 tasks and the tasks they were added to), so a pass does a few people only (`PERSONS_PER_PASS`), and stops before the budget could end inside one person.
 // The first cycle takes as many people as the budget allows, so a company with few members is backfilled by its first pass.
+// A person's scan is itself resumable: it runs in chunks (a page of 25 tasks, or 25 rows), and after each chunk the place in it (`scan` in the cursor row: the person, the part, the page cursor) is saved. A scan that does not
+// finish in the pass's time carries on from there in the next pass, so a person with a slow scan (more than a whole pass) still advances, a chunk at a time, and never stalls the backfill (or the cycle) at them.
 import { type DocumentStore, type OrgId, type Principal } from "@agentx/contracts";
 import { developerIdOf } from "../core/sessions/create.js";
 import { reconcileCursorKey } from "../core/decisions/waiting-index.js";
 import type { CoreService, CoreServiceName } from "./core-runtime.js";
 import type { DeployedDecisionCaller } from "./dev-routes.js";
-import type { ReconcileCounts } from "./deployed-decisions.js";
+import type { PersonScanOptions, PersonScanResume, ReconcileCounts, ReconcileResult } from "./deployed-decisions.js";
 
+/** A person's scan goes on into another chunk only with at least this much of the pass left: a chunk (25 tasks judged, or 25 rows) takes a second or two. */
+export const SCAN_CHUNK_ALLOWANCE_MS = 2_000;
 /** The people a normal pass reconciles (each is a scan of up to 500 tasks). The first cycle is bound by the pass's budget alone. */
 export const PERSONS_PER_PASS = 10;
 /** The metric a miss after the backfill adds to, and the one the backfill's own finds add to. */
@@ -31,7 +35,8 @@ export interface DecisionsReconcileOptions {
   members(): Promise<readonly string[]>;
   /** The person as the company's identity knows them (undefined: not a member now). */
   principalOf(personId: string): Promise<Principal | undefined>;
-  reconcilePerson(caller: DeployedDecisionCaller): Promise<ReconcileCounts | undefined>;
+  /** One person's reconcile, bounded by `scan` (it stops between chunks when there is no room, and says where: `resume`). */
+  reconcilePerson(caller: DeployedDecisionCaller, scan?: PersonScanOptions): Promise<ReconcileResult | undefined>;
   log(entry: Record<string, unknown>): void;
   /** Counts a metric (the broker's embedded-metric line). Absent: only the log. */
   metric?: ((name: string, count: number) => void) | undefined;
@@ -39,15 +44,27 @@ export interface DecisionsReconcileOptions {
   perPass?: number | undefined;
 }
 
-/** `failed`: how many people of the current cycle could not be reconciled (a backfill is complete only when nobody of its cycle failed). */
-interface Cursor { after?: string; cycles: number; backfilledAt?: string; failed?: number }
+/** The person whose scan is part done, and where it stopped (`PersonScanResume`). Counts and a page cursor only. */
+type InProgress = PersonScanResume & { personId: string };
+
+/** `failed`: how many people of the current cycle could not be reconciled (a backfill is complete only when nobody of its cycle failed). `scan`: the person after `after` whose scan stopped part way. */
+interface Cursor { after?: string; cycles: number; backfilledAt?: string; failed?: number; scan?: InProgress }
+
+const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+function scanOf(value: unknown): InProgress | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const { personId, phase, cursor, read, calls } = value as Record<string, unknown>;
+  if (typeof personId !== "string" || (phase !== "tasks" && phase !== "involved" && phase !== "confirm") || !count(read) || !count(calls) || (cursor !== undefined && typeof cursor !== "string")) return undefined;
+  return { personId, phase, ...(typeof cursor === "string" ? { cursor } : {}), read, calls };
+}
 
 async function readCursor(store: Pick<DocumentStore, "get">, companyId: string): Promise<Cursor> {
   const row = await store.get(reconcileCursorKey(companyId));
-  const after = row?.["after"], cycles = row?.["cycles"], backfilledAt = row?.["backfilledAt"], failed = row?.["failed"];
+  const after = row?.["after"], cycles = row?.["cycles"], backfilledAt = row?.["backfilledAt"], failed = row?.["failed"], scan = scanOf(row?.["scan"]);
   return {
     ...(typeof after === "string" ? { after } : {}), cycles: typeof cycles === "number" && Number.isSafeInteger(cycles) ? cycles : 0, ...(typeof backfilledAt === "string" ? { backfilledAt } : {}),
-    ...(typeof failed === "number" && Number.isSafeInteger(failed) && failed > 0 ? { failed } : {}),
+    ...(typeof failed === "number" && Number.isSafeInteger(failed) && failed > 0 ? { failed } : {}), ...(scan === undefined ? {} : { scan }),
   };
 }
 
@@ -64,17 +81,19 @@ export function indexMetricEntry(name: string, count: number, namespace: string)
 
 const noCounts = (): ReconcileCounts => ({ scanned: 0, nominated: 0, cards: 0, missing: 0, missingCards: 0, repaired: 0, renewed: 0 });
 
-/** One person's reconcile, counted into `totals`. False: it failed (logged, never a name or an id). */
-async function reconcileOne(options: DecisionsReconcileOptions, personId: string, totals: ReconcileCounts): Promise<boolean> {
+/**
+ * One person's reconcile (or the next chunk of it, `scan.resume`), counted into `totals`. `ok` false: it failed (logged, never a name or an id). `resume`: it stopped for want of room, part done, and says where.
+ */
+async function reconcileOne(options: DecisionsReconcileOptions, personId: string, totals: ReconcileCounts, scan: PersonScanOptions): Promise<{ ok: boolean; resume?: PersonScanResume | undefined }> {
   try {
     const principal = await options.principalOf(personId);
-    if (principal === undefined) return true;
-    const counts = await options.reconcilePerson({ orgId: options.companyId, developerId: developerIdOf(principal), principal });
-    if (counts !== undefined) for (const key of Object.keys(totals) as Array<keyof ReconcileCounts>) totals[key] += counts[key];
-    return true;
+    if (principal === undefined) return { ok: true };
+    const result = await options.reconcilePerson({ orgId: options.companyId, developerId: developerIdOf(principal), principal }, scan);
+    if (result !== undefined) for (const key of Object.keys(totals) as Array<keyof ReconcileCounts>) totals[key] += result[key];
+    return { ok: true, resume: result?.resume };
   } catch (error) {
     options.log({ event: "decisions.reconcile_person_failed", companyId: options.companyId, error: error instanceof Error ? error.name : "unknown" });
-    return false;
+    return { ok: false };
   }
 }
 
@@ -82,12 +101,14 @@ async function reconcileOne(options: DecisionsReconcileOptions, personId: string
  * Where the next pass starts. A cycle is complete when a pass reached the last member. The first complete cycle in which every person was reconciled is the backfill: until it ends, listings read the old way
  * (`waitingIndexBackfilled`), so a person whose scan failed is never left without the rows of tasks that were waiting before the index (the next cycle tries everyone again).
  */
-function nextCursor(cursor: Cursor, pass: { finished: boolean; last: string | undefined; failed: number; nowIso: string }): Cursor {
+function nextCursor(cursor: Cursor, pass: { finished: boolean; last: string | undefined; failed: number; nowIso: string; scan?: InProgress | undefined }): Cursor {
   const cycleFailed = (cursor.failed ?? 0) + pass.failed;
   const backfilledAt = cursor.backfilledAt ?? (pass.finished && cycleFailed === 0 ? pass.nowIso : undefined);
   const kept = backfilledAt === undefined ? {} : { backfilledAt };
   if (pass.finished) return { cycles: cursor.cycles + 1, ...kept };
-  return { ...(pass.last === undefined ? {} : { after: pass.last }), cycles: cursor.cycles, ...kept, ...(cycleFailed === 0 ? {} : { failed: cycleFailed }) };
+  // The place is the last person reconciled, or, when this pass reconciled no one to the end, where it was (a pass that did nothing keeps its place).
+  const after = pass.last ?? cursor.after;
+  return { ...(after === undefined ? {} : { after }), cycles: cursor.cycles, ...kept, ...(cycleFailed === 0 ? {} : { failed: cycleFailed }), ...(pass.scan === undefined ? {} : { scan: pass.scan }) };
 }
 
 /** The pass's missing rows, counts only: during the backfill they are the tasks that waited before the index (no alarm); after it, a writer that did not keep the index (the miss metric). */
@@ -109,19 +130,28 @@ export function createDecisionsReconcileService(options: DecisionsReconcileOptio
       const everyone = [...new Set(await options.members())].sort();
       const todo = everyone.filter((personId) => cursor.after === undefined || personId > cursor.after);
       const totals = noCounts();
-      let reached = 0, failed = 0, last: string | undefined;
+      let reached = 0, failed = 0, last: string | undefined, partial: InProgress | undefined;
       for (const personId of todo) {
-        // Stop before a person's scan could outlast the pass: the mean of what this pass has spent on each, with room.
+        // Stop before a person's scan could outlast the pass: the mean of what this pass has spent on each, with room. (The first person's scan is bounded by its own chunks, below.)
         const spent = options.now() - startedAt;
         if (reached >= cap || (reached > 0 && options.now() + (spent / reached) * 1.5 > deadline) || options.now() >= deadline) break;
-        last = personId;
         reached += 1;
-        if (!(await reconcileOne(options, personId, totals))) failed += 1;
+        // The person whose scan was part done carries on from there (a person who is not the next in line any more starts again).
+        const resume = cursor.scan?.personId === personId ? cursor.scan : undefined;
+        const outcome = await reconcileOne(options, personId, totals, {
+          ...(resume === undefined ? {} : { resume }),
+          hasRoom: () => options.now() + SCAN_CHUNK_ALLOWANCE_MS <= deadline,
+          // Saved after each chunk, so a pass that is cut inside this person still leaves their place.
+          checkpoint: async (place) => { await writeCursor(options.store, companyId, nextCursor(cursor, { finished: false, last, failed, nowIso: "", scan: { personId, ...place } }), options.now()); },
+        });
+        if (outcome.resume !== undefined) { partial = { personId, ...outcome.resume }; break; }
+        last = personId;
+        if (!outcome.ok) failed += 1;
       }
-      const finished = last === undefined ? todo.length === 0 : last === todo.at(-1);
-      await writeCursor(options.store, companyId, nextCursor(cursor, { finished, last, failed, nowIso: new Date(options.now()).toISOString() }), options.now());
+      const finished = partial === undefined && (last === undefined ? todo.length === 0 : last === todo.at(-1));
+      await writeCursor(options.store, companyId, nextCursor(cursor, { finished, last, failed, nowIso: new Date(options.now()).toISOString(), scan: partial }), options.now());
       reportMisses(options, totals, backfilling, reached);
-      const report = { persons: reached, failed, cycleComplete: finished, backfilling, ...totals };
+      const report = { persons: reached, failed, cycleComplete: finished, partial: partial !== undefined, backfilling, ...totals };
       options.log({ event: "decisions.reconcile_pass", companyId, ...report });
       return report;
     },
