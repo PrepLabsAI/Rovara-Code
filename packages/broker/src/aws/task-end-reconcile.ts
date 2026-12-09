@@ -8,10 +8,15 @@ import { reconcileTaskEnds } from "../core/task-flow/task-end.js";
 
 /** The reconcile starts only with at least this much of the pass left (one send takes a few seconds at most, in parallel). */
 export const TASK_END_RECONCILE_MIN_MS = 12_000;
+/**
+ * The most of a pass the reconcile waits for the gateway, in all (one try is cut at 3 s; the sender's three tries and their waits take over 10 s). The milestone sweep starts only when 15 s of the deployed 20 s pass
+ * are left (`milestoneSweepStartMs`), so a reconcile that took 10 s every pass while the gateway is down would starve the sweep for good. A send cut here is due again later, as for any "pending".
+ */
+export const TASK_END_RECONCILE_MAX_MS = 3_000;
 
 export function withTaskEndReconcile(
   services: Partial<Record<CoreServiceName, CoreService>>,
-  input: { flow: Pick<TaskFlow, "deps">; companyId: OrgId; now: () => number; log: (entry: Record<string, unknown>) => void },
+  input: { flow: Pick<TaskFlow, "deps">; companyId: OrgId; now: () => number; log: (entry: Record<string, unknown>) => void; /** Default `TASK_END_RECONCILE_MAX_MS`. */ maxMs?: number | undefined },
 ): Partial<Record<CoreServiceName, CoreService>> {
   const notices = services["notify-deliver"];
   if (input.flow.deps.taskEnded === undefined) return services;
@@ -22,7 +27,7 @@ export function withTaskEndReconcile(
         const started = input.now();
         let report: { attempted: number; delivered: number } = { attempted: 0, delivered: 0 };
         if (options.budgetMs >= TASK_END_RECONCILE_MIN_MS) {
-          report = await reconcileTaskEnds(input.flow.deps).catch((error: unknown) => {
+          report = await reconcileTaskEnds(input.flow.deps, { withinMs: input.maxMs ?? TASK_END_RECONCILE_MAX_MS }).catch((error: unknown) => {
             input.log({ component: "task_end", companyId: input.companyId, event: "reconcile_failed", error: error instanceof Error ? error.name : "unknown" });
             return report;
           });
