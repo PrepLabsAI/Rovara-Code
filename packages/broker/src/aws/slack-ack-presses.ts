@@ -53,3 +53,16 @@ export function isHandedOffSlackPress(event: unknown): event is HandedOffSlackPr
   return typeof value === "object" && value !== null && value.source === "agentx.slack-ack" && value.kind === "interaction" && value.requestContext === undefined
     && typeof value.event === "object" && value.event !== null && typeof value.ackedAt === "number" && Number.isFinite(value.ackedAt);
 }
+
+/**
+ * A signed Slack event the entry acknowledged and handed to an asynchronous invoke of the same Lambda. The request is carried as API Gateway sent it, so its signature is checked again, against `ackedAt` (epoch ms, when the
+ * entry took it and checked the signature, `validSignatureAtAck` in slack-signing.ts) and not against now: a copy that ran after Slack's five minutes is not lost, and Slack will not send the event again once the entry answered 200.
+ */
+export interface HandedOffSlackEvent { source: "agentx.slack-ack"; kind: "event"; event: HttpApiV2Event; ackedAt: number }
+
+/** Recognised only without a `requestContext`, which API Gateway always adds, and only with an ack time: a request from outside is never taken for a hand-off, so its own fields never choose the time its signature is checked at. */
+export function isHandedOffSlackEvent(event: unknown): event is HandedOffSlackEvent {
+  const value = event as (Partial<HandedOffSlackEvent> & { requestContext?: unknown }) | null;
+  return typeof value === "object" && value !== null && value.source === "agentx.slack-ack" && value.kind === "event" && value.requestContext === undefined
+    && typeof value.event === "object" && value.event !== null && typeof value.ackedAt === "number" && Number.isFinite(value.ackedAt);
+}

@@ -32,7 +32,7 @@ describe("the entry's asynchronous hand-off to this same Lambda", () => {
     expect(lambdaSend).toHaveBeenCalledTimes(1);
     const input = lambdaSend.mock.calls[0]![0].input;
     expect(input).toMatchObject({ FunctionName: "slack-ingress-fn", InvocationType: "Event" });
-    expect(JSON.parse((input.Payload as Buffer).toString("utf8"))).toEqual({ source: "agentx.slack-ack", kind: "event", event });
+    expect(JSON.parse((input.Payload as Buffer).toString("utf8"))).toEqual({ source: "agentx.slack-ack", kind: "event", event, ackedAt: expect.any(Number) as number });
   });
 
   it("throws when Lambda answers anything but 202 for an event, so API Gateway answers 5xx and Slack retries it", async () => {
