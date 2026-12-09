@@ -265,6 +265,19 @@ export function fileTypeOf(path: string): FileType {
   return "unknown";
 }
 
+/** Words a text (an instruction file, a requirement) may use with no document in mind (the stem of a changed `docs/index.md` or `main.md` is not taken as naming it). */
+const COMMON_DOC_STEMS: ReadonlySet<string> = new Set(["index", "main", "home", "docs", "doc", "page", "pages", "text", "data", "test", "tests", "list", "file", "files", "info", "help", "about", "notes", "overview", "intro"]);
+
+/**
+ * The name a document is called in plain words: its file name up to the first dot, lower case ("README.md" and "readme.zh-CN.md" are "readme"). Only a changed document counts, and a stem under four letters or one of
+ * `COMMON_DOC_STEMS` is too likely to be an ordinary word, so it gives undefined.
+ */
+export function docStemOf(path: string): string | undefined {
+  if (fileTypeOf(path) !== "prose") return undefined;
+  const stem = (normalizedTierPath(path).split("/").at(-1) ?? "").split(".")[0] ?? "";
+  return stem.length < 4 || COMMON_DOC_STEMS.has(stem) ? undefined : stem;
+}
+
 // ---- the docs route
 
 /**

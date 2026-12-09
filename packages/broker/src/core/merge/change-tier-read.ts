@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { ChangeRequestFile, CodeHost, HostScope, PageBudget, WorkflowSnapshot } from "@agentx/contracts";
 import { changedFilesFromHostFiles, plainChangedPath } from "../proof/changed-files.js";
 import { TIER_ENTRY_KINDS, TIER_REASON_CODES, canonicalPatchText, documentFactsOf, factKey, tierFromDiff, type DiffInput, type DocumentFacts, type HeadFacts, type TierEntryKind, type TierFile, type TierFileEntry, type TierReason } from "../decisions/change-tier.js";
-import { DOCS_SITE_PROBES, INSTRUCTION_FOLDER_PATHS, fileTypeOf, normalizedTierPath } from "../decisions/sensitive-list.js";
+import { DOCS_SITE_PROBES, INSTRUCTION_FOLDER_PATHS, docStemOf, fileTypeOf, normalizedTierPath } from "../decisions/sensitive-list.js";
 import { changeRequestRef, readChangeRequestFiles } from "./host-port.js";
 import { HeadFactMemo } from "./head-fact-memo.js";
 
@@ -113,19 +113,6 @@ export function globsOf(instructionPath: string, text: string): string[] {
 
 /** A changed document named by a word in a read's list of named paths: kept after this mark (`docWordsOf`). */
 const WORD_MARK = "\u0000word:";
-/** Words an instruction file may use with no document in mind (the stem of a changed `docs/index.md` or `main.md` is not taken as naming it). */
-const COMMON_DOC_STEMS: ReadonlySet<string> = new Set(["index", "main", "home", "docs", "doc", "page", "pages", "text", "data", "test", "tests", "list", "file", "files", "info", "help", "about", "notes", "overview", "intro"]);
-
-/**
- * The name a document is called in plain words: its file name up to the first dot, lower case ("README.md" and "readme.zh-CN.md" are "readme"). Only a changed document counts, and a stem under four letters or one of
- * `COMMON_DOC_STEMS` is too likely to be an ordinary word, so it gives undefined.
- */
-function docStemOf(path: string): string | undefined {
-  if (fileTypeOf(path) !== "prose") return undefined;
-  const stem = (normalizedTierPath(path).split("/").at(-1) ?? "").split(".")[0] ?? "";
-  return stem.length < 4 || COMMON_DOC_STEMS.has(stem) ? undefined : stem;
-}
-
 /**
  * Which of the changed documents' stems an instruction file's text names as a bare word ("see the README", "update the readme"), as the whole word and in any case: `readme` in "README.md" and "the Readme", not in
  * "readmes" or "my_readme". The words are kept after `WORD_MARK`. A word that is only a document's stem names it, so an instruction that says "changelog" while `CHANGELOG.md` changed is read as naming the file: the cost

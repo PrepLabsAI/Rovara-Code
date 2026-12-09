@@ -106,7 +106,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
 
   it("a parent whose children are all proven is proven, and keeps no 'partly tested'", () => {
     const plan = planOf({
-      claims: [{ id: "1", text: "README documents running checks", children: [{ id: "1.1", text: "The heading is added" }, { id: "1.2", text: "The command is documented" }] }],
+      claims: [{ id: "1", text: "README.md documents running checks", children: [{ id: "1.1", text: "The heading is added" }, { id: "1.2", text: "The command is documented" }] }],
       checks: { proposed: FULL_CHECKS.slice(0, 2), proves: { f1: ["1.1"], f2: ["1.2"] } },
     });
     const table = buildProofTable({ plan, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "f1", status: "PASS" }, { checkId: "f2", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });

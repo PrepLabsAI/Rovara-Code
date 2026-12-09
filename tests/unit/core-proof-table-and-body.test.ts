@@ -145,12 +145,16 @@ describe("buildProofTable", () => {
 
   it("a documentation-only task's claim proved by a text check is proven, not 'static only' (the plan self-check's docs rule, asked the same way)", () => {
     const reader = { id: "grep", label: "Grep for the flag", command: { cwd: "repo/payments", executable: "grep", args: ["-q", "retry", "src/charge.ts"], timeoutSeconds: 30 } };
-    const input = { plan: plan({ checks: { proposed: [reader, check("unit", "Unit tests")], proves: { grep: ["2"], unit: ["1.1"] }, expectOnBase: { grep: "fail" } } }), checkBaseRuns: { grep: "failed" as const }, checkResults: passing("grep", "unit"), scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest };
+    // The requirement names the document (a reader proves only a requirement about a changed document it names).
+    const claims = plan().claims.map((claim) => (claim.id === "2" ? { ...claim, text: "src/charge.ts never charges a payment twice." } : claim));
+    const input = { plan: plan({ claims, checks: { proposed: [reader, check("unit", "Unit tests")], proves: { grep: ["2"], unit: ["1.1"] }, expectOnBase: { grep: "fail" } } }), checkBaseRuns: { grep: "failed" as const }, checkResults: passing("grep", "unit"), scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest };
     // G1204-100/109: not "static only". A check reading src/charge.ts proves nothing about a change's documents: "passed", never proven, with no list of changed documents or with one it does not read.
     expect(rowOf(buildProofTable({ ...input, docsOnly: true }), "2").result).toBe("passed");
     expect(rowOf(buildProofTable({ ...input, docsOnly: true, changedDocuments: ["README.md"] }), "2").result).toBe("passed");
     // Reading the changed document is the proof itself.
     expect(rowOf(buildProofTable({ ...input, docsOnly: true, changedDocuments: ["src/charge.ts"] }), "2")).toMatchObject({ result: "proven", basis: "file_content" });
+    // ... but only a requirement that names that document: one that names no file is not proven by reading it.
+    expect(rowOf(buildProofTable({ ...input, plan: plan({ checks: input.plan.checks! }), docsOnly: true, changedDocuments: ["src/charge.ts"] }), "2").result).toBe("passed");
     // Without the documents-only fact the strict rule stands.
     expect(rowOf(buildProofTable(input), "2").result).toBe("not_tested");
   });
