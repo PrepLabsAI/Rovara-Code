@@ -4,7 +4,7 @@
 //   - `closed`: the task ended without a merge (a merge has its own `merged` milestone).
 // Each is written only for a task whose session follows a ticket (a `tracker_item` binding), so no other task gains an item. The milestone names no session, so nothing is added to the session's
 // timeline. Every function here is best effort and never throws: the work it follows stands without it.
-import type { DocumentStore, OrgId } from "@agentx/contracts";
+import { QUEUED_PLAIN_WORDS, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { taskKey } from "../task-flow/keys.js";
 import type { CodeMilestones } from "../merge/seams.js";
 import { sessionBindingsOf } from "../sessions/bindings.js";
@@ -45,17 +45,19 @@ async function writeMoment(table: MomentTable, input: { kind: "started" | "plan_
 }
 
 /** Intake started a task from a ticket. */
-export async function noteTicketTaskStarted(table: MomentTable, input: { orgId: OrgId; taskId: string; sessionId?: string | undefined; /** The task waits in its person's queue: the ticket hears that, not that work started. */ queued?: boolean | undefined }): Promise<void> {
+export async function noteTicketTaskStarted(table: MomentTable, input: { orgId: OrgId; taskId: string; sessionId?: string | undefined; /** The task waits in its person's queue: the ticket hears that, not that work started. */ queued?: boolean | undefined; /** The sentence that says where it waits and why (`queuedWords`); absent: the plain queued sentence. */ queuedWords?: string | undefined }): Promise<void> {
   try {
     if (!await followsTicket(table, input.orgId, input.sessionId)) return;
-    await writeMoment(table, { kind: "started", orgId: input.orgId, taskId: input.taskId, n: 1, text: input.queued === true ? TICKET_QUEUED_WORDS : "Rovara started work from the ticket." });
+    await writeMoment(table, { kind: "started", orgId: input.orgId, taskId: input.taskId, n: 1, text: input.queued === true ? (input.queuedWords !== undefined && isTicketQueuedWords(input.queuedWords) ? input.queuedWords : TICKET_QUEUED_WORDS) : "Rovara started work from the ticket." });
   } catch (error) {
     log(table, "ticket_update.started_not_noted", { taskId: input.taskId, error: errorName(error) });
   }
 }
 
-/** The words a ticket hears of a task that waits in its person's queue (the update handler writes these exact sentences for a `started` milestone that carries one; any other text is the ordinary started line). */
-export const TICKET_QUEUED_WORDS = "Queued: starts when one of your tasks finishes.";
+/** The words a ticket hears of a task that waits in its person's queue and was not told why: the plain queued sentence (`QUEUED_PLAIN_WORDS`). A task whose answer said why is told that sentence instead ("Queued (2nd in line). ...", `queuedWords`). */
+export const TICKET_QUEUED_WORDS = QUEUED_PLAIN_WORDS;
+/** Whether a `started` milestone's text is a queued sentence: the plain one, or "Queued (2nd in line). ..." (the update handler writes these exact sentences, cleaned; any other text is the ordinary started line). */
+export const isTicketQueuedWords = (text: string | undefined): boolean => text === TICKET_QUEUED_WORDS || (text !== undefined && /^Queued \(\d+(?:st|nd|rd|th) in line\)\. /u.test(text));
 export const TICKET_QUEUE_STOPPED_PREFIX = "Didn't start";
 /** The closing words of a "didn't start" post: that nothing was spent (not an amount, so safe for everyone), and where the rest is (the amounts are on the task's page, for the people who may see them). */
 export const QUEUE_STOPPED_OPEN_TASK = "Nothing was spent. Open the task to see details.";

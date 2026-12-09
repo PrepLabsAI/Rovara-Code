@@ -54,7 +54,7 @@ describe("the Code API package's status words equal Code's own, and are the one 
     expect(contractsStatusText).toBe(taskStatusText);
     expect(contractsStatusNext).toBe(taskStatusNext);
     expect(ContractsStatusReader).toBe(TaskStatusReaderSchema);
-    for (const state of TASK_STATUS_STATES) expect(taskStatusText({ state }), state).toBe(state === "needs_you" ? "Needs you: a person needs to decide what happens next" : state === "failed" ? "Failed: it stopped with an error" : state === "queued" ? "Queued: starts when one of your tasks finishes" : TASK_STATUS_WORDS[state]);
+    for (const state of TASK_STATUS_STATES) expect(taskStatusText({ state }), state).toBe(state === "needs_you" ? "Needs you: a person needs to decide what happens next" : state === "failed" ? "Failed: it stopped with an error" : state === "queued" ? "Queued: starts when a place frees up" : TASK_STATUS_WORDS[state]);
     expect(taskStatusText({ state: "needs_you", reason: "The plan is waiting." })).toBe("Needs you: the plan is waiting");
     expect(taskStatusText({ state: "from_a_newer_server" })).toBe("Status unavailable");
     expect(taskStatusNext({ next: "mine", nextOthers: "theirs" }, true)).toBe("mine");

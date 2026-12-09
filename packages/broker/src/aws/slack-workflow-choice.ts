@@ -2,8 +2,11 @@
 // loose `quick` / `full` reply from the requester); `chat:` reaches the chat agent. Shared by the Events API
 // ingress and the interactivity handler.
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import {
+  QUEUED_PLAIN_WORDS,
+  QUEUE_REASONS,
   REQUEST_SUGGESTIONS,
   isUncheckedSuggestion,
   SlackMessageTimestampSchema,
@@ -149,23 +152,69 @@ function firstStep(path: WorkflowPath): string {
  * Task 15/19: the Quick or Full question once `userId` answered it (by button or by reply): the question kept, its
  * buttons gone, and who chose which path beneath it, with the first step.
  */
-export function workflowChoiceAnsweredMessage(userId: string, path: WorkflowChoice, suggestion?: RequestSuggestion, cardText?: string, queued = false): { text: string; blocks: Array<Record<string, unknown>> } {
+export function workflowChoiceAnsweredMessage(userId: string, path: WorkflowChoice, suggestion?: RequestSuggestion, cardText?: string, queued: SlackQueued = false): { text: string; blocks: Array<Record<string, unknown>> } {
   const chosen = path === "ANSWER" ? `<@${userId}> asked for an answer. I'll reply here.` : workflowChosenNotice(userId, path, queued);
-  return { text: chosen, blocks: answeredWorkflowCard(cardText ?? (suggestion === undefined ? QUESTION_TEXT : suggestionCardText(suggestion)), chosen) };
+  const holders = path !== "ANSWER" && typeof queued === "object" ? queuedHolderBlocks(queued) : [];
+  return { text: chosen, blocks: [...answeredWorkflowCard(cardText ?? (suggestion === undefined ? QUESTION_TEXT : suggestionCardText(suggestion)), chosen), ...holders] };
 }
 
-/** The one-line confirmation that a task started on `path`. */
-/** What a thread hears when its task was made but every one of the person's open-task places is taken: it waits in line and starts by itself. */
-export const WORKFLOW_QUEUED_NOTICE = "Queued: starts when one of your tasks finishes.";
+/** What a thread hears when its task was made but its place is not free yet and the answer did not say why: it waits in line and starts by itself. When the answer says why, the thread hears that (`SlackQueuedNotice`, the broker's own `queuedWords`). */
+export const WORKFLOW_QUEUED_NOTICE = QUEUED_PLAIN_WORDS;
 
-export function workflowStartedNotice(path: WorkflowPath, queued = false): string {
-  if (queued) return WORKFLOW_QUEUED_NOTICE;
+/** The most holders one queued message lists (those that wait on a person). */
+export const SLACK_QUEUED_HOLDERS_MAX = 5;
+
+/**
+ * A task that waits, as the broker's start answer tells it to the thread: its place in line, the sentence (`queuedWords`: the cause and what to do), the cause, and the tasks that hold the person's places, each with the link to its page
+ * when the install has an address for the web app. Fixed words from the broker, never anything a person typed except a task's own title (which is made inert before it is said).
+ */
+export const SlackQueuedNoticeSchema = z.object({
+  position: z.number().int().positive(),
+  words: z.string().min(1).max(200),
+  reason: z.enum(QUEUE_REASONS),
+  holders: z.array(z.object({ taskId: z.string().min(1).max(100), title: z.string().max(320), needsPerson: z.boolean(), url: z.string().url().max(2048).optional() }).strict()).max(20),
+}).strict();
+export type SlackQueuedNotice = z.infer<typeof SlackQueuedNoticeSchema>;
+/** A queued start as a thread is told it: just that it waits (an answer with no detail), or with the cause and the holders. */
+export type SlackQueued = boolean | SlackQueuedNotice;
+
+const queuedWordsOf = (queued: true | SlackQueuedNotice): string => (queued === true ? WORKFLOW_QUEUED_NOTICE : queued.words);
+
+/** A task's title as one line of Slack text that can start no mention, link or markup. */
+const inertTitle = (title: string): string => {
+  const flat = title.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim();
+  return Array.from(flat).slice(0, 100).join("").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replace(/[*_~`]/gu, "");
+};
+
+/**
+ * The lines under a queued sentence that name the tasks waiting on the person: up to `SLACK_QUEUED_HOLDERS_MAX`, each with an "Open" link to its page (a plain link: opening a task is the only move offered here; closing one is
+ * the task page's own action, not repeated in Slack). Nothing when no holder waits on the person.
+ */
+export function queuedHolderBlocks(notice: SlackQueuedNotice): Array<Record<string, unknown>> {
+  const waiting = notice.holders.filter((holder) => holder.needsPerson);
+  if (waiting.length === 0) return [];
+  const lines = waiting.slice(0, SLACK_QUEUED_HOLDERS_MAX).map((holder) => `\u2022 ${inertTitle(holder.title)}${holder.url === undefined ? "" : `  <${holder.url}|Open>`}`);
+  const more = waiting.length - SLACK_QUEUED_HOLDERS_MAX;
+  return [{ type: "section", text: { type: "mrkdwn", text: `Waiting on you:\n${lines.join("\n")}${more > 0 ? `\nand ${String(more)} more` : ""}` } }];
+}
+
+/** What a thread is told once its task was made: that it started on `path` with its first step, or that it waits in line (with the cause and what to do when the answer said so). `blocks` when the message also lists the tasks that wait on the person. */
+export function workflowStartedMessage(path: WorkflowPath, queued: SlackQueued = false): { text: string; blocks?: Array<Record<string, unknown>> } {
+  if (queued === false) return { text: workflowStartedNotice(path) };
+  const text = queuedWordsOf(queued === true ? true : queued);
+  const holders = typeof queued === "object" ? queuedHolderBlocks(queued) : [];
+  return holders.length === 0 ? { text } : { text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }, ...holders] };
+}
+
+/** The one-line confirmation that a task started on `path`, or the words of one that waits. */
+export function workflowStartedNotice(path: WorkflowPath, queued: SlackQueued = false): string {
+  if (queued !== false) return queuedWordsOf(queued);
   return `Started on ${path === "FULL" ? "Full" : "Quick"}. ${firstStep(path)}`;
 }
 
 /** What replaces the Quick or Full question once `userId` chose: their choice and the first step, in one line. */
-export function workflowChosenNotice(userId: string, path: WorkflowPath, queued = false): string {
-  return `<@${userId}> chose ${path === "FULL" ? "Full" : "Quick"}. ${queued ? WORKFLOW_QUEUED_NOTICE : firstStep(path)}`;
+export function workflowChosenNotice(userId: string, path: WorkflowPath, queued: SlackQueued = false): string {
+  return `<@${userId}> chose ${path === "FULL" ? "Full" : "Quick"}. ${queued !== false ? queuedWordsOf(queued) : firstStep(path)}`;
 }
 
 /** Why a task could not start, in plain words; anything unexpected carries `reference` (the Slack event ID) for an admin. */
@@ -224,7 +273,7 @@ export function slackWorkflowStartRequestId(requestId: string): string {
  * Start a Slack workflow through the broker's `start-workflow` event, with `invoke` delivering the event and
  * returning the broker's answer. A refusal throws SlackWorkflowStartError with the broker's error code.
  */
-export async function startWorkflowThroughBroker(invoke: (event: Record<string, unknown>) => Promise<BrokerReply>, input: SlackWorkflowStartInput): Promise<{ queued: boolean }> {
+export async function startWorkflowThroughBroker(invoke: (event: Record<string, unknown>) => Promise<BrokerReply>, input: SlackWorkflowStartInput): Promise<{ queued: boolean; queue?: SlackQueuedNotice }> {
   const reply = await invoke({ source: "agentx.slack-ingress", action: "start-workflow", ...input, requestId: slackWorkflowStartRequestId(input.requestId) });
   if (reply.statusCode !== 200 && reply.statusCode !== 201) {
     let code = "UNKNOWN";
@@ -236,7 +285,12 @@ export async function startWorkflowThroughBroker(invoke: (event: Record<string, 
     throw new SlackWorkflowStartError(code);
   }
   // The task was made but waits in line: the thread is told so, not that it started.
-  try { return { queued: asRecord(JSON.parse(reply.body ?? "{}")).queued === true }; } catch { return { queued: false }; }
+  try {
+    const body = asRecord(JSON.parse(reply.body ?? "{}"));
+    // An answer that says why (the broker's `queue`) is told in its words; an answer that does not (an older broker) is told in the plain queued sentence.
+    const queue = SlackQueuedNoticeSchema.safeParse(body.queue);
+    return { queued: body.queued === true, ...(body.queued === true && queue.success ? { queue: queue.data } : {}) };
+  } catch { return { queued: false }; }
 }
 
 /**
@@ -428,7 +482,7 @@ export async function offerWorkflowChoice(
 /** What finishing a chosen request needs: the store, the broker start, and (optionally) the question's edit. */
 export interface ChosenWorkflowDependencies {
   store: WorkflowChoiceStore;
-  startWorkflow(input: SlackWorkflowStartInput): Promise<{ queued: boolean } | void>;
+  startWorkflow(input: SlackWorkflowStartInput): Promise<{ queued: boolean; queue?: SlackQueuedNotice } | void>;
   /** Replaces the Quick or Full question once its request started (chat.update); best effort. */
   updateQuestion?(input: { channel: string; ts: string; text: string; blocks: Array<Record<string, unknown>> }): Promise<void>;
 }
@@ -449,10 +503,13 @@ export async function finishChosenWorkflow(
   deps: ChosenWorkflowDependencies,
   input: { thread: SlackThread; userId: string; workflowPath: WorkflowPath },
   chosen: ChosenRequest,
-): Promise<{ queued: boolean }> {
-  let queued: boolean;
+): Promise<{ queued: boolean; queue?: SlackQueuedNotice }> {
+  let queued: SlackQueued;
+  let queue: SlackQueuedNotice | undefined;
   try {
-    queued = (await deps.startWorkflow({ thread: input.thread, userId: input.userId, instructions: chosen.instructions, workflowPath: input.workflowPath, requestId: chosen.requestId }))?.queued === true;
+    const started = await deps.startWorkflow({ thread: input.thread, userId: input.userId, instructions: chosen.instructions, workflowPath: input.workflowPath, requestId: chosen.requestId });
+    queue = started?.queued === true ? started.queue : undefined;
+    queued = started?.queued === true ? (queue ?? true) : false;
   } catch (error) {
     const terminal = error instanceof SlackWorkflowStartError && TERMINAL_START_REFUSALS.has(error.code);
     try {
@@ -478,22 +535,36 @@ export async function finishChosenWorkflow(
       logChoice("workflow.choice_question_update_failed", error);
     }
   }
-  return { queued };
+  return { queued: queued !== false, ...(queue === undefined ? {} : { queue }) };
 }
+
+/** What a typed answer's start came to when the task waits in line and the broker said why: the outcome and the notice the thread is told. */
+export interface QueuedChoice { outcome: "queued"; queue: SlackQueuedNotice }
+/** The outcome of an answer that chose a path: the plain outcome, or `QueuedChoice` when the task waits and the answer carried the cause and the holders. */
+export type WorkflowChoiceResult = WorkflowChoiceOutcome | QueuedChoice;
+export const choiceOutcomeOf = (result: WorkflowChoiceResult): WorkflowChoiceOutcome => (typeof result === "string" ? result : result.outcome);
+/** What the start notice is told of an answer: not waiting, waiting, or waiting with the cause and the holders. */
+export const choiceQueuedOf = (result: WorkflowChoiceResult): SlackQueued => (typeof result === "string" ? result === "queued" : result.queue);
 
 /**
  * The requester's Quick or Full choice: starts the saved request on that path and forgets it (see
- * `finishChosenWorkflow`). Used where the start may run before the answer (a typed reply).
+ * `finishChosenWorkflow`). Used where the start may run before the answer (a typed reply). `startChosenWorkflowTold` answers with the notice too.
  */
-export async function startChosenWorkflow(
+export async function startChosenWorkflowTold(
   deps: ChosenWorkflowDependencies,
   input: { thread: SlackThread; userId: string; workflowPath: WorkflowPath; choiceId?: string; messageTs?: string },
-): Promise<WorkflowChoiceOutcome> {
+): Promise<WorkflowChoiceResult> {
   const chosen = await deps.store.choose(input);
   if (typeof chosen === "string") return chosen;
   // A button press names the question's message itself, in case it was never recorded with the request.
-  const { queued } = await finishChosenWorkflow(deps, input, { ...chosen, ...(chosen.messageTs === undefined && input.messageTs !== undefined ? { messageTs: input.messageTs } : {}) });
+  const { queued, queue } = await finishChosenWorkflow(deps, input, { ...chosen, ...(chosen.messageTs === undefined && input.messageTs !== undefined ? { messageTs: input.messageTs } : {}) });
+  if (queue !== undefined) return { outcome: "queued", queue };
   return queued ? "queued" : "started";
+}
+
+/** The same, as the plain outcome. */
+export async function startChosenWorkflow(deps: ChosenWorkflowDependencies, input: Parameters<typeof startChosenWorkflowTold>[1]): Promise<WorkflowChoiceOutcome> {
+  return choiceOutcomeOf(await startChosenWorkflowTold(deps, input));
 }
 
 /**

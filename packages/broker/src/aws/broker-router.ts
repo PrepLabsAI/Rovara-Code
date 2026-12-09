@@ -41,6 +41,7 @@ import { createSlackWorkspaceBindings, isSlackWorkspaceOperatorEvent, SlackWorks
 import { isSlackWorkspaceRemovedEvent, SlackWorkspaceRemovedEventSchema } from "./slack-workspace-removal.js";
 
 import { channelAdapterDependencies, channelLinkRouteDependencies, json, parseBody } from "./broker-primitives.js";
+import type { SlackQueuedNotice } from "./slack-workflow-choice.js";
 import { isSlackDirectMessageEvent, isSlackIntakeRecordEvent, isSlackStopTaskEvent, isSlackTaskAuthorizationEvent, isSlackTaskPeopleChangeEvent, isSlackTaskPeopleConfirmEvent, isSlackTaskPeopleReadEvent, isSlackTaskPeopleTakeOwnershipEvent, isSlackThreadNoteEvent, isSlackWorkflowCloseEvent, isSlackWorkflowDecisionEvent, isSlackWorkflowFeedbackFindingsDecisionEvent, isSlackWorkflowFeedbackNoteEvent, isSlackWorkflowFeedbackReviewRetryEvent, isSlackWorkflowKeepPullRequestsEvent, isSlackWorkflowPublishRetryEvent, isSlackWorkflowResolveFindingsEvent, isSlackWorkflowRetryEvent, isSlackWorkflowReviewRetryEvent, isSlackWorkflowSendBackEvent, isSlackWorkflowStartEvent, type SlackDirectMessageEvent, type SlackIntakeRecordEvent, type SlackStopTaskEvent, type SlackTaskAuthorizationEvent, type SlackThreadNoteEvent, type SlackWorkflowStartEvent, type SlackThread } from "./slack-broker-events.js";
 import { RETIRED_SCHEDULE_ANSWER, isRetiredScheduleEvent } from "./retired-schedules.js";
 import { SLACK_RETIRED_BUTTON_CODE, SLACK_RETIRED_BUTTON_WORDS } from "./slack-retired-buttons.js";
@@ -65,7 +66,7 @@ export interface SlackIngressHooks {
   replyNotSavedAnswer: (error: unknown, event: { taskId: string; eventId: string }) => BrokerHttpResponse;
   stopSlackThreadTask: (dependencies: AwsBrokerDependencies, event: SlackStopTaskEvent) => Promise<unknown>;
   authorizeSlackTaskAction: (dependencies: AwsBrokerDependencies, tasks: DeveloperTaskActions, event: SlackTaskAuthorizationEvent) => Promise<unknown>;
-  startSlackWorkflow: (dependencies: AwsBrokerDependencies, event: SlackWorkflowStartEvent) => Promise<{ task: { taskId: string }; queued?: true }>;
+  startSlackWorkflow: (dependencies: AwsBrokerDependencies, event: SlackWorkflowStartEvent) => Promise<{ task: { taskId: string }; queued?: true; queue?: SlackQueuedNotice }>;
   recordSlackIntake: (dependencies: AwsBrokerDependencies, event: SlackIntakeRecordEvent) => Promise<unknown>;
   dispatchSlackCorePress: (slackView: AwsBrokerDependencies, event: unknown) => Promise<BrokerHttpResponse | undefined>;
   companySlackCaller: (dependencies: AwsBrokerDependencies, thread: SlackThread, userId: string) => Promise<DeveloperCaller>;
@@ -264,7 +265,7 @@ async function dispatchSlackDirectActions(
     return runSlackIngressAction(async () => { throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE); }, hooks.unexpectedErrorAnswer);
   }
   if (isSlackWorkflowStartEvent(event)) {
-    return runSlackIngressAction(async () => { const started = await hooks.startSlackWorkflow(slackView, event); return { taskId: started.task.taskId, ...(started.queued === true ? { queued: true } : {}) }; }, hooks.unexpectedErrorAnswer);
+    return runSlackIngressAction(async () => { const started = await hooks.startSlackWorkflow(slackView, event); return { taskId: started.task.taskId, ...(started.queued === true ? { queued: true } : {}), ...(started.queue === undefined ? {} : { queue: started.queue }) }; }, hooks.unexpectedErrorAnswer);
   }
   return undefined;
 }

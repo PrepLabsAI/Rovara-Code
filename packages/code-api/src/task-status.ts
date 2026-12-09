@@ -41,7 +41,7 @@ export const TaskStatusReaderSchema = z.object({
 }).passthrough();
 export type TaskStatusReading = z.infer<typeof TaskStatusReaderSchema>;
 
-const DEFAULT_REASON: Partial<Record<TaskStatusState, string>> = { needs_you: "a person needs to decide what happens next", failed: "it stopped with an error", queued: "starts when one of your tasks finishes" };
+const DEFAULT_REASON: Partial<Record<TaskStatusState, string>> = { needs_you: "a person needs to decide what happens next", failed: "it stopped with an error", queued: "starts when a place frees up" };
 const lowerFirst = (value: string): string => (/^[A-Z][a-z]/u.test(value) ? value[0]!.toLowerCase() + value.slice(1) : value);
 const noStop = (value: string): string => value.replace(/[.\s]+$/u, "");
 

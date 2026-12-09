@@ -1,9 +1,10 @@
 // The person's queue, as it is read (`task-queue.ts` writes it): where a queued task stands in line, and whose line a place belongs to. Kept apart so the task view can read it without the start.
-import { companyScoped, type DocumentKey, type JsonValue, type StoredDocument, type TransactItem } from "@agentx/contracts";
+import { companyScoped, queuedWords, type DocumentKey, type JsonValue, type QueuedWhy, type StoredDocument, type TransactItem } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import type { WorkspaceCharge } from "./keys.js";
 import type { TaskRecord } from "./records.js";
-import { placeHoldersOf, type PlaceHolder } from "./place-holders.js";
+import { PLACE_HOLDERS_MAX, placeHoldersOf, type PlaceHolder } from "./place-holders.js";
+import { limitsOf } from "./support.js";
 
 /** The most tasks one person has waiting. A start beyond it is refused with `QUEUE_FULL_WORDS`. */
 export const QUEUE_PER_PERSON_MAX = 5;
@@ -86,8 +87,8 @@ export const ordinal = (n: number): string => {
   const lastTwo = n % 100;
   return `${String(n)}${ORDINAL_SUFFIX[lastTwo >= 11 && lastTwo <= 13 ? 0 : (n % 10 < 4 ? n % 10 : 0)]!}`;
 };
-/** What a task that waits for an open-task place says, in plain words (the sentence a client shows as sent). */
-export const waitingWords = (position: number): string => `Waiting for a free run slot (${ordinal(position)} in line). Starts automatically.`;
+/** What a task that waits for an open-task place says, in plain words (the sentence a client shows as sent): "Queued (2nd in line). Starts as soon as a place frees up." when the cause is not known, else the cause's own sentence (`queuedWords`). */
+export const waitingWords = (position: number, why: QueuedWhy = { reason: "waiting" }): string => queuedWords(position, why);
 
 /** The most titles "ahead of" a task one read carries (the nearest ones: the contract holds twenty, and a line can hold more entries than that). */
 const AHEAD_TITLES_MAX = 20;
@@ -95,11 +96,43 @@ const AHEAD_TITLES_MAX = 20;
 /** The result a start gives for a task that waits (the same shape a started task has, with where it stands in line). */
 export interface QueuedPlace {
   position: number;
-  /** The plain status: "Waiting for a free run slot (2nd in line). Starts automatically." */
+  /** The plain status, for the person whose line it is: "Queued (2nd in line). Your 20 open tasks are all waiting on you. Approve, merge or close one and this starts." */
   words: string;
+  /** Why it waits (see `QueuedWhy`): all the person's places wait on them, some of their tasks are running, the company is full, or not known. */
+  why: QueuedWhy;
   aheadOf: string[];
   /** The tasks that hold the person's open-task places now (id, title, and whether the task waits on a person), so a client can say what the task waits for and offer to open or close one. Absent when none can be read. */
   holding?: PlaceHolder[];
+}
+
+/** A queued task's block on a list row (`DeveloperTaskListQueueSchema`): where it stands, why, the sentence, and who holds the person's places (at most `PLACE_HOLDERS_MAX`, those that wait on a person first). */
+export interface QueueBlock { position: number; reason: QueuedWhy["reason"]; words: string; holders: PlaceHolder[] }
+
+/** The block of a task that waits for a place (a start that waits, or a resumed run that waits for one), or undefined when it does not wait. It never needs the task's status: a row listed without its standing carries it too. */
+export async function queueBlockOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "limits">>, task: Parameters<typeof queuePlaceOf>[1]): Promise<QueueBlock | undefined> {
+  const place = await queuePlaceOf(deps, task);
+  return place === undefined ? undefined : { position: place.position, reason: place.why.reason, words: place.words, holders: (place.holding ?? []).slice(0, PLACE_HOLDERS_MAX) };
+}
+
+/** The counter's count (none is zero). */
+const countOf = async (deps: Pick<TaskFlowDeps, "store">, key: DocumentKey): Promise<number> => {
+  const item = await deps.store.get(key);
+  return typeof item?.["count"] === "number" ? item["count"] : 0;
+};
+
+/**
+ * Why a task waits, from what holds the person's places now. The company's own limit is the cause only when the person has room and the company has none; a person at their limit waits on their own tasks (all of them waiting on
+ * the person, or some running). Without the limits (a caller that has only the store) the cause is read from the holders alone, and nothing is said of the company. No holders and no full counter: not known (`waiting`).
+ */
+export async function queuedWhyOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "limits">>, charge: WorkspaceCharge | undefined, holders: readonly PlaceHolder[]): Promise<QueuedWhy> {
+  if (charge !== undefined && deps.limits !== undefined) {
+    const limits = await limitsOf({ limits: deps.limits });
+    const [member, company] = await Promise.all([countOf(deps, charge.member), countOf(deps, charge.organization)]);
+    if (member < limits.member && company >= limits.organization) return { reason: "company_full", companyLimit: limits.organization };
+  }
+  if (holders.length === 0) return { reason: "waiting" };
+  const needYou = holders.filter((holder) => holder.needsPerson).length;
+  return needYou === holders.length ? { reason: "all_need_you", open: holders.length } : { reason: "some_running", running: holders.length - needYou, needYou };
 }
 
 /** The person's queue, oldest first. */
@@ -109,13 +142,14 @@ export async function listQueue(deps: Pick<TaskFlowDeps, "store" | "companyId">,
 }
 
 /** Where a queued task stands in its person's line (1 is next) and the titles of the tasks ahead of it. Absent when it is not waiting. */
-export async function queuePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "taskId" | "developerId" | "queued" | "closedAt"> & Partial<Pick<TaskRecord, "charge" | "placeWaiting">>): Promise<QueuedPlace | undefined> {
+export async function queuePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "limits">>, task: Pick<TaskRecord, "taskId" | "developerId" | "queued" | "closedAt"> & Partial<Pick<TaskRecord, "charge" | "placeWaiting">>): Promise<QueuedPlace | undefined> {
   if ((task.queued === undefined && task.placeWaiting === undefined) || task.closedAt !== undefined) return undefined;
   const line = await listQueue(deps, task.developerId);
   const at = line.findIndex((entry) => entry.taskId === task.taskId);
   if (at < 0) return undefined;
   const holding = task.charge === undefined ? [] : await placeHoldersOf(deps, task.charge).catch(() => []);
-  return { position: at + 1, words: waitingWords(at + 1), aheadOf: line.slice(Math.max(0, at - AHEAD_TITLES_MAX), at).map((entry) => entry.title), ...(holding.length === 0 ? {} : { holding }) };
+  const why = await queuedWhyOf(deps, task.charge, holding);
+  return { position: at + 1, words: waitingWords(at + 1, why), why, aheadOf: line.slice(Math.max(0, at - AHEAD_TITLES_MAX), at).map((entry) => entry.title), ...(holding.length === 0 ? {} : { holding }) };
 }
 
 

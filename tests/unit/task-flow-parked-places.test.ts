@@ -168,7 +168,7 @@ describe("a task that has to wait names the tasks that hold the places", () => {
     const blobs = {} as never;
     // Only the person whose line it is reads the titles and ids.
     expect((await developerTaskView(record, view, blobs, undefined, undefined, false, readsOwnQueue(record, h.owner.principal)))["queue"]).toMatchObject({ holding: [{ title: "stuck task" }, { title: "running task" }] });
-    expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 1, words: "Waiting for a free run slot (1st in line). Starts automatically.", aheadOf: [] });
+    expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 1, reason: "some_running", words: "Queued (1st in line). Waiting for one of the task owner's running tasks to finish.", aheadOf: [] });
   });
 });
 

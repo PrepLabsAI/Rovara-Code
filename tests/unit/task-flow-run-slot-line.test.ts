@@ -49,7 +49,7 @@ async function lineOf(waiters: number, holders = 1, extra: { organization?: numb
 describe("the words and the place", () => {
   it("counts places the way a person says them", () => {
     expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111].map(ordinal)).toEqual(["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st", "111th"]);
-    expect(waitingWords(2)).toBe("Waiting for a free run slot (2nd in line). Starts automatically.");
+    expect(waitingWords(2)).toBe("Queued (2nd in line). Starts as soon as a place frees up.");
   });
 });
 
@@ -60,9 +60,9 @@ describe("a start over the limit", () => {
     await start(h, "holds the place");
     const second = await start(h, "second");
     const third = await start(h, "third");
-    expect(second.queued).toMatchObject({ position: 1, words: "Waiting for a free run slot (1st in line). Starts automatically." });
-    expect(third.queued).toMatchObject({ position: 2, words: "Waiting for a free run slot (2nd in line). Starts automatically.", aheadOf: ["second"] });
-    expect(await queueOf(h, third.task.taskId)).toMatchObject({ position: 2, words: "Waiting for a free run slot (2nd in line). Starts automatically." });
+    expect(second.queued).toMatchObject({ position: 1, words: "Queued (1st in line). Starts when your running task finishes." });
+    expect(third.queued).toMatchObject({ position: 2, words: "Queued (2nd in line). Starts when your running task finishes.", aheadOf: ["second"] });
+    expect(await queueOf(h, third.task.taskId)).toMatchObject({ position: 2, words: "Queued (2nd in line). Starts when your running task finishes." });
   });
 
   it("waits in line when the whole install is full too, instead of being refused", async () => {
@@ -92,8 +92,8 @@ describe("a resume over the limit", () => {
       expect(await hasPlace(h, taskId)).toBe(false);
       expect(await hasMachine(h, taskId)).toBe(false);
     }
-    expect(await queueOf(h, parked[0]!)).toMatchObject({ position: 1, words: "Waiting for a free run slot (1st in line). Starts automatically." });
-    expect(await queueOf(h, parked[1]!)).toMatchObject({ position: 2, words: "Waiting for a free run slot (2nd in line). Starts automatically.", aheadOf: ["will resume 0"] });
+    expect(await queueOf(h, parked[0]!)).toMatchObject({ position: 1, words: "Queued (1st in line). Starts when your running task finishes." });
+    expect(await queueOf(h, parked[1]!)).toMatchObject({ position: 2, words: "Queued (2nd in line). Starts when your running task finishes.", aheadOf: ["will resume 0"] });
     // The holder is untouched and the count never stands above the limit.
     expect(await hasPlace(h, holding[0]!)).toBe(true);
     expect(await counter(h)).toBe(1);
@@ -140,7 +140,7 @@ describe("a resume over the limit", () => {
     await setWorkflow(h, a.task.taskId, running);
     h.clock.advance(1);
     await h.flow.dispatchOnce({ maxMessages: 1 });
-    expect(await queueOf(h, a.task.taskId)).toMatchObject({ position: 6, words: "Waiting for a free run slot (6th in line). Starts automatically." });
+    expect(await queueOf(h, a.task.taskId)).toMatchObject({ position: 6, words: "Queued (6th in line). Starts when your running task finishes." });
     // A start still counts only the starts: the sixth is refused whatever resumes wait.
     await expect(start(h, "one too many")).rejects.toThrow(QUEUE_FULL_WORDS);
   });
