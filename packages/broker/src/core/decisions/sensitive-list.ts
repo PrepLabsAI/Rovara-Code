@@ -128,16 +128,28 @@ const SELF_RUNNING_PATTERNS: readonly RegExp[] = [
 ];
 export const isHookPath = (path: string): boolean => SELF_RUNNING_PATTERNS.some((pattern) => pattern.test(normalizedTierPath(path)));
 
+/**
+ * The folders that hold what an AI agent is told, in ONE place: `INSTRUCTION_PATTERNS` below is built from these lists and so is the folder list that the head read opens (`INSTRUCTION_FOLDER_PATHS`), so a folder that
+ * makes a path an instruction cannot be left out of the folders that are read. A folder added here is both. Matched at any depth by the patterns; the head read opens them at the repository root.
+ */
+const INSTRUCTION_DOT_FOLDERS: readonly string[] = [
+  ".cursor", ".claude", ".codex", ".agent", ".agents", ".windsurf", ".continue", ".gemini", ".amazonq", ".kiro", ".roo", ".cline", ".clinerules", ".aider", ".trae", ".junie", ".opencode", ".qwen", ".goose", ".augment", ".zed",
+  ".copilot", ".openhands", ".kilocode", ".warp", ".cody", ".tabnine", ".codeium", ".sourcegraph", ".replit", ".bolt", ".lovable", ".v0", ".rovara",
+];
+const INSTRUCTION_GITHUB_FOLDERS: readonly string[] = [".github/instructions", ".github/prompts", ".github/chatmodes", ".github/agents"];
+/** Skill folders and agent steering: they tell an agent what to do. (Product prompt files are NOT here: they are judged by behaviour, see `isPromptHintPath`.) */
+const INSTRUCTION_PLAIN_FOLDERS: readonly string[] = ["skills", "skill", "steering", "chatmodes", "chatmode"];
+/** Every folder whose files are instructions, as a path from the repository root. */
+export const INSTRUCTION_FOLDER_PATHS: readonly string[] = [...INSTRUCTION_DOT_FOLDERS, ...INSTRUCTION_GITHUB_FOLDERS, ...INSTRUCTION_PLAIN_FOLDERS];
+const folderPattern = (folders: readonly string[]): RegExp => new RegExp(`(^|\\/)(${folders.map((folder) => folder.replaceAll(".", "\\.").replaceAll("/", "\\/")).join("|")})\\/`, "u");
+
 /** Files that tell an AI agent what to do, and the folders that hold prompts, skills and templates: a change to one changes what every later task is told. Any path depth. */
 const INSTRUCTION_PATTERNS: readonly RegExp[] = [
   /(^|\/)(agents?|claude|gemini|warp|skill|copilot-instructions|cursorrules|windsurfrules|clinerules|codex|conventions|llms(-full)?)\.(md|mdx|txt|ya?ml|json)$/u,
   /(^|\/)\.(cursorrules|cursorignore|windsurfrules|clinerules|aiderignore|aider\.conf\.ya?ml|aider\.[\w.-]+|geminiignore|claudeignore|codeiumignore)$/u,
   /(^|\/)\.?(mcp|mcp\.[\w-]+)\.json$/u,
-  /(^|\/)\.(cursor|claude|codex|agents?|windsurf|continue|gemini|amazonq|kiro|roo|cline|clinerules|aider|trae|junie|opencode|qwen|goose|augment|zed|copilot|openhands|kilocode|warp|cody|tabnine|codeium|sourcegraph|replit|bolt|lovable|v0)\//u,
-  /(^|\/)\.github\/(copilot-instructions\.md|instructions\/|prompts\/|chatmodes\/|agents\/)/u,
-  /(^|\/)\.rovara\//u,
-  // Skill folders and agent steering: they tell an agent what to do. (Product prompt files are NOT here: they are judged by behaviour, see `isPromptHintPath`.)
-  /(^|\/)(skills?|steering|chatmodes?)\//u,
+  /(^|\/)\.github\/copilot-instructions\.md/u,
+  folderPattern(INSTRUCTION_FOLDER_PATHS),
 ];
 
 /**
@@ -251,6 +263,19 @@ export function fileTypeOf(path: string): FileType {
   if (CODE_EXTENSIONS.has(extension)) return "code";
   if (CONFIG_EXTENSIONS.has(extension)) return "config";
   return "unknown";
+}
+
+/** Words a text (an instruction file, a requirement) may use with no document in mind (the stem of a changed `docs/index.md` or `main.md` is not taken as naming it). */
+const COMMON_DOC_STEMS: ReadonlySet<string> = new Set(["index", "main", "home", "docs", "doc", "page", "pages", "text", "data", "test", "tests", "list", "file", "files", "info", "help", "about", "notes", "overview", "intro"]);
+
+/**
+ * The name a document is called in plain words: its file name up to the first dot, lower case ("README.md" and "readme.zh-CN.md" are "readme"). Only a changed document counts, and a stem under four letters or one of
+ * `COMMON_DOC_STEMS` is too likely to be an ordinary word, so it gives undefined.
+ */
+export function docStemOf(path: string): string | undefined {
+  if (fileTypeOf(path) !== "prose") return undefined;
+  const stem = (normalizedTierPath(path).split("/").at(-1) ?? "").split(".")[0] ?? "";
+  return stem.length < 4 || COMMON_DOC_STEMS.has(stem) ? undefined : stem;
 }
 
 // ---- the docs route

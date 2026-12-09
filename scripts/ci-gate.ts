@@ -1,7 +1,8 @@
 // CI's gate. The `plan` job (scripts/ci-plan.ts) decides what a run needs; `quick`, `build`, the test shards, the Linux runtime check, the `ci-mode (full)` check and the
 // release check run as separate jobs; the job called `local` waits for all of them and is the one check a pull request needs. GitHub counts a skipped job as a pass, so a plain `needs` would let
 // a pull request go green with a job missing. This reads the plan's answers and holds each job to them: a job the plan skipped by design must have been skipped (it counts as
-// a pass), a job the plan required must have succeeded, and a full run must have run everything. Node runs this file directly, so it imports only Node's own modules.
+// a pass), a job the plan required must have succeeded, and a full run must have run everything. The tests run once, in the merge queue: a pull request's ordinary plan has no tests
+// (`build` and `test` skipped by design), but a merge-queue run must run them, unless it is Markdown-only or a reuse of a pull request run that ran them. Node runs this file directly, so it imports only Node's own modules.
 
 export interface GateVerdict { ok: boolean; reason: string }
 
@@ -31,6 +32,19 @@ function reuseResults(plan: PlanOutputs, event: string | undefined): Expected {
   return { expected: Object.fromEntries(GATED_JOBS.map((job) => [job, "skipped" as const])) };
 }
 
+/** The merge queue is the one run of the tests on the code that lands: a queue plan with no tests (and not Markdown-only, and not the reuse handled before this) would let a change merge untested. */
+function queueUntested(plan: PlanOutputs, event: string | undefined): string | undefined {
+  return event === "merge_group" && plan.tests === "none" && plan.docs_only !== "true" ? "the plan runs no tests in a merge-queue run that is neither Markdown-only nor a reuse" : undefined;
+}
+
+/** How the log names a passing run. */
+function runKind(plan: PlanOutputs): string {
+  if (plan.mode === "full") return "FULL run";
+  if (plan.mode === "reuse") return `reuse of ${plan.reuse_run ?? "?"}'s pass (byte-identical code)`;
+  if (plan.docs_only === "true") return "Markdown-only change";
+  return plan.tests === "none" ? "fast checks only (the tests run in the merge queue)" : "affected run";
+}
+
 /** What each job's result must be, from the plan: "success" when the plan needs the job, "skipped" when it skipped the job by design. Or a reason the plan itself is not trusted. */
 export function expectedResults(plan: PlanOutputs, event?: string): Expected {
   const { mode, docs_only: docsOnly, tests, lint, linux, release, worker_image: workerImage } = plan;
@@ -50,6 +64,8 @@ export function expectedResults(plan: PlanOutputs, event?: string): Expected {
   // The whole suite is eight shards: a plan that says so but lists fewer would run only part of it.
   if (tests === "all" && plan.shards !== FULL_SHARD_LIST) return { problem: `the plan runs the whole suite but its shard list is ${JSON.stringify(plan.shards)}, not ${FULL_SHARD_LIST}` };
   if (docsOnly === "true" && (mode !== "affected" || tests !== "none")) return { problem: "the plan says Markdown-only but still runs tests" };
+  const untested = queueUntested(plan, event);
+  if (untested !== undefined) return { problem: untested };
   // `quick` and `typecheck` run together: both skip only a Markdown-only change.
   const checks = docsOnly === "true" ? "skipped" : "success";
   return {
@@ -83,7 +99,7 @@ export function gateVerdict(input: { plan: PlanOutputs; results: Readonly<Record
   }
   const ran = GATED_JOBS.filter((job) => decided.expected[job] === "success");
   const skipped = GATED_JOBS.filter((job) => decided.expected[job] === "skipped");
-  const mode = plan.mode === "full" ? "FULL run" : plan.mode === "reuse" ? `reuse of ${plan.reuse_run ?? "?"}'s pass (byte-identical code)` : plan.docs_only === "true" ? "Markdown-only change" : "affected run";
+  const mode = runKind(plan);
   return { ok: true, reason: `${mode}; ${ran.length} jobs succeeded${skipped.length > 0 ? `, ${skipped.length} skipped by design (${skipped.join(", ")})` : ""}` };
 }
 

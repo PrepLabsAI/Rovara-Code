@@ -33,6 +33,7 @@ import {
 import type { Construct } from "constructs";
 import { CORE_DISPATCHER_TIMEOUT_SECONDS, CORE_BROKER_TIMEOUT_SECONDS, E2E_ARTIFACT_RETENTION_DAYS, EVIDENCE_RETENTION_DAYS, E2E_ARTIFACT_RETENTION_TAG_KEY, E2E_ARTIFACT_RETENTION_TAG_VALUE, HEALTH_ALARM_SUFFIXES, INDEX_EXPIRY_ATTRIBUTE, OUTBOX_PENDING_INDEX, WORKER_SETTING_PARAMETERS, WORKFLOW_DISPATCH_DUE_INDEX, WORKSPACE_PROJECT_INDEX, WORKSPACE_SESSION_STATE_INDEX, TEST_SERVICES_SETTING_VARIABLE, TEST_SERVICE_IMAGES_SETTING_VARIABLE, EGRESS_ADDRESSES_PARAMETER_PATTERN, EGRESS_ADDRESSES_VARIABLE, NAT_EGRESS_ADDRESSES_OUTPUT, WORKER_SANDBOX_EGRESS_DEFAULT, WORKER_SANDBOX_EGRESS_SETTING_VARIABLE, WORKER_SANDBOX_EGRESS_VALUES, modelGatewayCaCertParameterName, modelGatewayWorkerEntryParameterName } from "@agentx/contracts";
 import { API_ACCESS_LOG_FORMAT } from "./api-access-log.js";
+import { addApiAlarms, apiThrottleOf, type ApiThrottle } from "./api-throttle.js";
 import { inApiAddressStack } from "./api-address.js";
 import { EgressAlarms } from "./egress-alarms.js";
 import { type AgentXNaming, legacyNaming } from "./naming.js";
@@ -79,6 +80,12 @@ export interface ControlPlaneStackProps extends StackProps {
   naming?: AgentXNaming;
   /** INFRA-BETA-1130: the legacy install's recorded open phase (open-phase-resolver.ts) puts the workers behind the egress gateway whatever the WorkerSandboxEgress parameter holds. Absent: the parameter decides, as before. */
   workerSandboxEgress?: "gateway";
+  /** The throttle of the user-facing API routes, per route (api-throttle.ts). Absent: DEFAULT_API_THROTTLE, 50 requests a second with bursts of 200, in every environment. */
+  apiThrottle?: ApiThrottle;
+  /** What the sign-in page calls the environment (signin-env-label.ts); app.ts sets it from the release's context in the legacy deployment only. Absent: the page says the environment's own name. */
+  signInEnvLabel?: string;
+  /** API calls in 5 minutes above which ApiVolumeHigh alarms (api-throttle.ts). Absent: DEFAULT_API_VOLUME_ALARM_THRESHOLD, 1500, in every environment. */
+  apiVolumeAlarmThreshold?: number;
 }
 
 /**
@@ -775,7 +782,7 @@ export class ControlPlaneStack extends Stack {
     const slackIngress = packagedFunction(
       this,
       "SlackIngress",
-      "packages/broker/src/aws/slack-ingress.ts",
+      "packages/broker/src/aws/slack-ack-handler.ts",
       {
         STATE_TABLE_NAME: state.tableName,
         SLACK_THREADS_TABLE_NAME: slackThreads.tableName,
@@ -917,6 +924,8 @@ export class ControlPlaneStack extends Stack {
       autoDeploy: true,
       accessLogSettings: { destinationArn: accessLogGroup.logGroupArn, format: API_ACCESS_LOG_FORMAT },
     });
+    // The share of the API's calls the gateway throttled, and the API's call volume (api-throttle.ts): counted from the access log above, to the operator topic like the alarms around it.
+    addApiAlarms(this, naming, accessLogGroup, notifyOperator, props);
     // Webhook lane W3: the public GitHub webhook route's throttle and its alarm (infra/lib/github-webhook.ts).
     guardGithubWebhookRoute(this, naming, api.ref, defaultStage, githubWebhookRoute, notifyOperator);
     // Linear webhook guard: the Linear route's throttle and its alarm, the same as GitHub's (infra/lib/linear-webhook.ts).
@@ -1034,6 +1043,9 @@ export class ControlPlaneStack extends Stack {
       const developerSignIn = new DeveloperSignIn(this, "DeveloperSignIn", {
         naming, env: naming.env ?? "production", api, stage: defaultStage, brokerIntegration: integration, broker, dispatcher, modelAccess: modelAccess.function, slackSecret, parameters: signInParameters, turnRecords, stateTable: state, alerts: operatorAlerts,
         company: companySignIn,
+        apiThrottle: apiThrottleOf(props),
+        // app.ts gives it only to the legacy deployment (production to the API) and only where the release names one (beta); absent, the template is unchanged.
+        envLabel: props?.signInEnvLabel,
       });
       // The dispatcher's lessons people port (a worker step's source lessons need the project roster): the sign-in table's name and two projected GetItem reads of it, from the real table, both layouts, no switch.
       connectDispatcherLessonsPeople(this, dispatcher, developerSignIn.table);
@@ -1467,8 +1479,10 @@ export function brokerFunctionName(naming: AgentXNaming): string {
 
 /**
  * COLDSTART-1208: the Slack ingress Lambda's memory, which is also its CPU. Slack wants an acknowledgement within 3 s and a cold start measured in beta (Init Duration, 83 cold starts over two days) a median of 2.26 s at 512 MB
- * (0.29 vCPU) before the first request is even read, then 0.94 s more for that request. Init is single-threaded module loading (the contracts' zod schemas are about half of it), so it runs in proportion to the CPU share: 1769 MB is
- * one full vCPU, the most a single thread can use. It is not provisioned concurrency: nothing runs between requests, and the same work in a third of the time bills about the same.
+ * before the first request is even read. 1769 MB (one full vCPU, #1998) did not fix it: init was still 1.7 to 2.2 s, so it is not CPU-bound. It is module evaluation: the whole bundle is 4.3 MB and the contracts' zod schemas
+ * (a single schema pulls in 110+ modules) are about half of it, with no network call at init. The fix is the entry (packages/broker/src/aws/slack-ack-handler.ts): it imports no contracts and answers a signed event from the
+ * AWS clients alone, so init is a quarter of what it was, and the whole ingress loads only for a request that needs it. The memory stays, since that request and the handed-off events run on it.
+ * It is not provisioned concurrency: nothing runs between requests.
  */
 export const SLACK_INGRESS_MEMORY_MB = 1769;
 

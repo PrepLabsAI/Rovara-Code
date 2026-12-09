@@ -20,6 +20,9 @@ const testSources = new Map<string, string>([
 ]);
 const input = (overrides: Partial<PlanInput>): PlanInput => ({ event: "pull_request", labels: [], title: "Sample change", changed: ["packages/other-d/src/x.ts"], testSources, packages, ...overrides });
 
+// The merge queue's run of a pull request merged onto the latest base (merge_group): no labels and no title, so only the changed files decide. This is where the tests run.
+const queued = (overrides: Partial<PlanInput>): PlanInput => input({ event: "merge_group", labels: [], title: "", baseRef: "mainline", ...overrides });
+
 describe("which runs are FULL", () => {
   it("is every run that is not a pull request: a push to code/next and a manual run (the emulator check runs in a push, not in a manual run: DEC 254zn)", () => {
     for (const event of ["push", "workflow_dispatch"]) {
@@ -59,30 +62,31 @@ describe("which runs are FULL", () => {
   });
 });
 
-describe("the affected plan of an ordinary pull request", () => {
+// The tests run once, in the merge queue (owner 2026-12-08): the plan of an ordinary change that reaches tests is the queue's, so these cases are the queue's plan.
+describe("the affected plan of the merge queue's run (where the tests run)", () => {
   it("runs the tests the change can reach, in 2 shards, with lint on the changed files only", () => {
-    const plan = planCi(input({ changed: ["packages/other-d/src/x.ts"] }));
+    const plan = planCi(queued({ changed: ["packages/other-d/src/x.ts"] }));
     expect(plan).toMatchObject({ mode: "affected", tests: "changed", shards: AFFECTED_SHARDS, lint: "changed", linux: false, release: false, docsOnly: false });
   });
 
   it("adds the tests that name the changed file, or a package the change reaches (a package's tests import its built output, not its source)", () => {
-    expect(planCi(input({ changed: ["scripts/sample-tool.ts"] })).extraTests).toEqual(["tests/contract/reads-script.test.ts"]);
+    expect(planCi(queued({ changed: ["scripts/sample-tool.ts"] })).extraTests).toEqual(["tests/contract/reads-script.test.ts"]);
     // core-a is imported by mid-b, which leaf-c imports: a change to core-a reaches the tests of all three
-    expect(planCi(input({ changed: ["packages/core-a/src/x.ts"] })).extraTests).toEqual(["tests/unit/uses-a.test.ts", "tests/unit/uses-c.test.ts"]);
-    expect(planCi(input({ changed: ["packages/leaf-c/src/x.ts"] })).extraTests).toEqual(["tests/unit/uses-c.test.ts"]);
-    expect(planCi(input({ changed: ["packages/other-d/src/x.ts"] })).extraTests).toEqual(["tests/unit/uses-d.test.ts"]);
+    expect(planCi(queued({ changed: ["packages/core-a/src/x.ts"] })).extraTests).toEqual(["tests/unit/uses-a.test.ts", "tests/unit/uses-c.test.ts"]);
+    expect(planCi(queued({ changed: ["packages/leaf-c/src/x.ts"] })).extraTests).toEqual(["tests/unit/uses-c.test.ts"]);
+    expect(planCi(queued({ changed: ["packages/other-d/src/x.ts"] })).extraTests).toEqual(["tests/unit/uses-d.test.ts"]);
   });
 
   it("runs every journey test (tests/journeys/) in an affected run, whatever the change reaches, and never turns the run into the whole suite for it (A1)", () => {
     const sources = new Map([...testSources, ["tests/journeys/sample-b.test.ts", "journey"], ["tests/journeys/harness/sample-helper.ts", "not a test"], ["tests/journeys/sample-a.test.ts", "journey"]]);
-    const plan = planCi(input({ changed: ["packages/other-d/src/x.ts"], testSources: sources }));
+    const plan = planCi(queued({ changed: ["packages/other-d/src/x.ts"], testSources: sources }));
     expect(plan).toMatchObject({ mode: "affected", tests: "changed" });
     expect(plan.extraTests).toEqual(["tests/journeys/sample-a.test.ts", "tests/journeys/sample-b.test.ts", "tests/unit/uses-d.test.ts"]);
     // After the too-many check: more related tests than the limit still means the whole suite (journeys or not), and a run with few related tests is not widened by them.
     const crowded = new Map<string, string>([["tests/journeys/sample-b.test.ts", "journey"]]);
     for (let index = 0; index <= MAX_EXTRA_TESTS; index += 1) crowded.set(`tests/unit/many-${String(index)}.test.ts`, "scripts/sample-tool.ts");
-    expect(planCi(input({ changed: ["scripts/sample-tool.ts"], testSources: crowded }))).toMatchObject({ tests: "all", extraTests: [] });
-    expect(planCi(input({ changed: ["docs/x.md"], testSources: sources }))).toMatchObject({ docsOnly: true, tests: "none", extraTests: [] });
+    expect(planCi(queued({ changed: ["scripts/sample-tool.ts"], testSources: crowded }))).toMatchObject({ tests: "all", extraTests: [] });
+    expect(planCi(queued({ changed: ["docs/x.md"], testSources: sources }))).toMatchObject({ docsOnly: true, tests: "none", extraTests: [] });
   });
 
   it("finds the packages a change reaches through their dependencies, however deep", () => {
@@ -93,51 +97,51 @@ describe("the affected plan of an ordinary pull request", () => {
 
   it("falls back to the whole suite when something every test shares changes", () => {
     for (const shared of ["package.json", "package-lock.json", "vitest.config.ts", "vitest.native-p0.config.ts", "tests/support/sample-helper.ts", "tsconfig.base.json", ".node-version", ".github/workflows/ci.yml", "tests/.timings/vitest-durations.json", "packages/core-a/package.json", "scripts/ci-plan.ts", "eslint.config.js"]) {
-      const plan = planCi(input({ changed: ["packages/other-d/src/x.ts", shared] }));
+      const plan = planCi(queued({ changed: ["packages/other-d/src/x.ts", shared] }));
       expect(plan, shared).toMatchObject({ mode: "affected", tests: "all", shards: FULL_SHARDS, extraTests: [] });
       expect(plan.testsReason, shared).toContain(shared);
     }
   });
 
   it("falls back to the whole suite when no changed file is listed, or too many tests name the change", () => {
-    expect(planCi(input({ changed: [] }))).toMatchObject({ tests: "all", lint: "all", linux: false, release: true });
+    expect(planCi(queued({ changed: [] }))).toMatchObject({ tests: "all", lint: "all", linux: false, release: true });
     const many = new Map<string, string>([...Array.from({ length: MAX_EXTRA_TESTS + 1 }, (_, index) => [`tests/unit/t${index}.test.ts`, 'import "@sample/other-d";'] as const)]);
-    const plan = planCi(input({ testSources: many, changed: ["packages/other-d/src/x.ts"] }));
+    const plan = planCi(queued({ testSources: many, changed: ["packages/other-d/src/x.ts"] }));
     expect(plan).toMatchObject({ tests: "all", shards: FULL_SHARDS });
     expect(plan.testsReason).toMatch(/whole suite/);
   });
 
   it("lints everything when the lint settings, the compiler settings or the toolchain change, nothing when no TypeScript file changed", () => {
     for (const shared of ["eslint.config.js", "scripts/lint-shards.ts", "tsconfig.lint.json", "package.json", "package-lock.json", ".node-version", "packages/core-a/package.json"]) {
-      expect(planCi(input({ changed: [shared] })).lint, shared).toBe("all");
+      expect(planCi(queued({ changed: [shared] })).lint, shared).toBe("all");
     }
-    expect(planCi(input({ changed: ["environments/sample/Dockerfile"] })).lint).toBe("none");
-    expect(planCi(input({ changed: ["docs/sample/guide.md", "packages/other-d/src/x.ts"] })).lint).toBe("changed");
+    expect(planCi(queued({ changed: ["environments/sample/Dockerfile"] })).lint).toBe("none");
+    expect(planCi(queued({ changed: ["docs/sample/guide.md", "packages/other-d/src/x.ts"] })).lint).toBe("changed");
   });
 
   it("never runs the Linux runtime check, whatever the change (#1192: it runs in the production release)", () => {
     for (const changed of ["packages/worker/src/x.ts", "packages/verifier/src/x.ts", "environments/e2e-executor/Dockerfile", "tests/linux/sample.test.ts", "packages/broker/src/x.ts"]) {
-      expect(planCi(input({ changed: [changed] })).linux, changed).toBe(false);
+      expect(planCi(queued({ changed: [changed] })).linux, changed).toBe(false);
     }
   });
 
 
   it("runs the device emulator check, and requires it, only when device code changes: the device executor image, the device code and tests, the CI image list (DEC 254zn quarantine)", () => {
     for (const area of ["environments/device-executor/Dockerfile", "packages/contracts/src/device-evidence.ts", "packages/verifier/src/executor/device-android.ts", "packages/verifier/src/host/device-executor.ts", "tests/linux/device-evidence-emulator.test.ts", "tests/fixtures/device-evidence-app/build.sh", "tests/support/device-kvm.ts", "scripts/ci-images.ts", ".github/ci-images.json"]) {
-      const plan = planCi(input({ changed: [area] }));
+      const plan = planCi(queued({ changed: [area] }));
       expect(plan.device, area).toBe(true);
       expect(plan.deviceRequired, area).toBe(true);
-      expect(planCi(input({ changed: [area, "unrelated.txt"], labels: ["full-ci"] })).deviceRequired, `${area} in a full-ci run`).toBe(true);
+      expect(planCi(queued({ changed: [area, "unrelated.txt"], labels: ["full-ci"] })).deviceRequired, `${area} in a full-ci run`).toBe(true);
     }
     // not device code: the shared files that used to plan the job (the workflow, the plan and gate scripts, the manifests, tsconfig) no longer do
     for (const elsewhere of ["packages/worker/src/x.ts", "packages/verifier/src/x.ts", "packages/verifier/src/executor/browser-evidence.ts", "environments/e2e-executor/Dockerfile", "tests/linux/sample.test.ts", "tests/unit/plain.test.ts", "docs/sample/guide.md",
       "scripts/ci-plan.ts", "scripts/ci-gate.ts", ".github/workflows/ci.yml", "package.json", "package-lock.json", ".node-version", "tsconfig.base.json"]) {
-      const plan = planCi(input({ changed: [elsewhere] }));
+      const plan = planCi(queued({ changed: [elsewhere] }));
       expect(plan.device, elsewhere).toBe(false);
       expect(plan.deviceRequired, elsewhere).toBe(false);
     }
     // an unreadable (empty) changed-file list on a pull request: the job runs, but is never required
-    expect(planCi(input({ changed: [] }))).toMatchObject({ device: true, deviceRequired: false });
+    expect(planCi(queued({ changed: [] }))).toMatchObject({ device: true, deviceRequired: false });
   });
 
   it("runs the device emulator check once, non-blocking, in a push to code/next, a scheduled run and a Batch pull request, and never in a manual run, a label-only full run or a Sync mainline run", () => {
@@ -145,7 +149,7 @@ describe("the affected plan of an ordinary pull request", () => {
       expect(planCi(run), `${run.event} ${run.title}`).toMatchObject({ device: true, deviceRequired: false, mode: "full" });
     }
     // #1185: the scheduled run is the nightly Linux runtime run, not a full suite; it still runs the emulator check, non-blocking.
-    expect(planCi(input({ event: "schedule", changed: [] }))).toMatchObject({ device: true, deviceRequired: false, mode: "affected", linux: false });
+    expect(planCi(queued({ event: "schedule", changed: [] }))).toMatchObject({ device: true, deviceRequired: false, mode: "affected", linux: false });
     for (const run of [input({ event: "workflow_dispatch", changed: [] }), input({ labels: ["full-ci"] }), input({ title: "Sync mainline into code/next" }), input({ title: "Batching the sends" })]) {
       expect(planCi(run), `${run.event} ${run.title}`).toMatchObject({ device: false, deviceRequired: false });
     }
@@ -153,27 +157,71 @@ describe("the affected plan of an ordinary pull request", () => {
 
   it("runs the release check only when release or build files change", () => {
     for (const area of ["scripts/release/build.ts", "scripts/release-common.ts", "infra/lib/sample.ts", "environments/base/Dockerfile", "package.json", "tsconfig.base.json", ".github/workflows/ci.yml"]) {
-      expect(planCi(input({ changed: [area] })).release, area).toBe(true);
+      expect(planCi(queued({ changed: [area] })).release, area).toBe(true);
     }
     for (const elsewhere of ["packages/other-d/src/x.ts", "tests/unit/plain.test.ts", "scripts/sample-tool.ts"]) {
-      expect(planCi(input({ changed: [elsewhere] })).release, elsewhere).toBe(false);
+      expect(planCi(queued({ changed: [elsewhere] })).release, elsewhere).toBe(false);
     }
   });
 
   it("runs nothing but the plan for a Markdown-only change that no test reads, and runs everything else for one a test reads", () => {
-    const docs = planCi(input({ changed: ["docs/sample/guide.md"] }));
+    const docs = planCi(queued({ changed: ["docs/sample/guide.md"] }));
     expect(docs).toMatchObject({ mode: "affected", docsOnly: true, tests: "none", lint: "none", linux: false, device: false, release: false, shards: 1 });
-    const read = planCi(input({ changed: ["docs/sample/read.md"], testSources: new Map([["tests/unit/reads-doc.test.ts", 'readFile("docs/sample/read.md")']]) }));
+    const read = planCi(queued({ changed: ["docs/sample/read.md"], testSources: new Map([["tests/unit/reads-doc.test.ts", 'readFile("docs/sample/read.md")']]) }));
     expect(read.docsOnly).toBe(false);
     expect(read.tests).toBe("changed");
     expect(read.extraTests).toEqual(["tests/unit/reads-doc.test.ts"]);
   });
 });
 
+// The tests run once, in the merge queue (owner 2026-12-08, "turn off the solo CI run"): a pull request's default run is the fast checks only.
+describe("a pull request's ordinary run (the tests run once, in the merge queue)", () => {
+  it("has no test shards, whatever the change reaches: not a source file, a test, a shared file, a workflow edit, or an unreadable (empty) changed-file list", () => {
+    for (const changed of [["packages/other-d/src/x.ts"], ["scripts/sample-tool.ts"], ["packages/core-a/src/x.ts"], ["tests/unit/plain.test.ts"], ["package.json"], ["tests/support/sample-helper.ts"], [".github/workflows/ci.yml"], ["scripts/ci-plan.ts"], ["vitest.config.ts"], []]) {
+      const plan = planCi(input({ changed }));
+      expect(plan, JSON.stringify(changed)).toMatchObject({ mode: "affected", tests: "none", shards: 1, extraTests: [], docsOnly: false });
+      expect(plan.testsReason, JSON.stringify(changed)).toMatch(/merge queue/);
+      // `build` and `test` read `tests != 'none'`: the workflow runs no shard (and builds nothing for them) on this output.
+      expect(planOutputs(plan).tests, JSON.stringify(changed)).toBe("none");
+    }
+  });
+
+  it("keeps the fast checks as before: the whole typecheck, the lint of the changed files, and the release, device and worker-image checks by their areas", () => {
+    expect(planCi(input({ changed: ["packages/other-d/src/x.ts"] }))).toMatchObject({ lint: "changed", release: false, device: false, workerImage: false, linux: false });
+    expect(planCi(input({ changed: ["eslint.config.js"] })).lint).toBe("all");
+    expect(planCi(input({ changed: ["scripts/release/build.ts"] })).release).toBe(true);
+    expect(planCi(input({ changed: ["environments/base/mise.toml"] })).workerImage).toBe(true);
+    expect(planCi(input({ changed: ["environments/device-executor/Dockerfile"] }))).toMatchObject({ device: true, deviceRequired: true });
+  });
+
+  it("still runs a Markdown-only change as nothing but the plan", () => {
+    expect(planCi(input({ changed: ["docs/sample/guide.md"] }))).toMatchObject({ docsOnly: true, tests: "none", lint: "none", release: false });
+  });
+
+  it("gives a FULL run, with all 8 shards, when a person asks: the full-ci label, a Batch title or a Sync mainline title", () => {
+    for (const run of [input({ labels: ["full-ci"] }), input({ title: "Batch 7: things" }), input({ title: "Sync mainline into code/next" })]) {
+      expect(planCi(run), `${run.title} ${run.labels.join(",")}`).toMatchObject({ mode: "full", tests: "all", shards: FULL_SHARDS, release: true, extraTests: [] });
+      expect(planOutputs(planCi(run)).shards).toBe("[1,2,3,4,5,6,7,8]");
+    }
+  });
+
+  it("is where the merge queue differs: the queue's plan for the same files has the test shards", () => {
+    for (const changed of [["packages/other-d/src/x.ts"], ["package.json"], []]) {
+      expect(planCi(input({ changed })).tests, JSON.stringify(changed)).toBe("none");
+      expect(planCi(queued({ changed })).tests, JSON.stringify(changed)).not.toBe("none");
+    }
+    expect(planCi(queued({ changed: ["package.json"] }))).toMatchObject({ tests: "all", shards: FULL_SHARDS });
+  });
+});
+
 describe("the outputs the workflow reads", () => {
   it("are strings, with a shard list that is never empty", () => {
-    expect(planOutputs(planCi(input({ changed: ["packages/other-d/src/x.ts"] })))).toEqual({
+    expect(planOutputs(planCi(queued({ changed: ["packages/other-d/src/x.ts"] })))).toEqual({
       mode: "affected", docs_only: "false", tests: "changed", shards: "[1,2]", lint: "changed", linux: "false", device: "false", device_required: "false", release: "false", worker_image: "false",
+    });
+    // A pull request's ordinary run has no tests (they run once, in the merge queue): the same outputs, with `tests` none, so `build` and `test` are skipped.
+    expect(planOutputs(planCi(input({ changed: ["packages/other-d/src/x.ts"] })))).toEqual({
+      mode: "affected", docs_only: "false", tests: "none", shards: "[1]", lint: "changed", linux: "false", device: "false", device_required: "false", release: "false", worker_image: "false",
     });
     expect(planOutputs(planCi(input({ changed: ["tests/linux/device-evidence-emulator.test.ts"] })))).toMatchObject({ device: "true", device_required: "true" });
     expect(planOutputs(planCi(input({ event: "push", changed: [] }))).shards).toBe("[1,2,3,4,5,6,7,8]");
@@ -221,22 +269,25 @@ describe("when the Linux runtime check runs", () => {
 // #1259: the merge queue tests each pull request merged onto the latest mainline. Its run (merge_group) is judged like a pull request, on the files the group
 // changes against the queue's base; it has no labels and no title, so only the files decide.
 describe("the merge queue's run (merge_group)", () => {
-  const queued = (overrides: Partial<PlanInput>): PlanInput => input({ event: "merge_group", labels: [], title: "", baseRef: "mainline", ...overrides });
   it("is a change event, like a pull request, and not a run that does everything", () => {
     expect(isChangeEvent("merge_group")).toBe(true);
     expect(isChangeEvent("pull_request")).toBe(true);
     for (const event of ["push", "workflow_dispatch", "schedule"]) expect(isChangeEvent(event), event).toBe(false);
     expect(fullReason({ event: "merge_group", labels: [], title: "" })).toBeUndefined();
   });
-  it("plans an affected run from the files the group changes, the same as the pull request would", () => {
+  it("plans an affected run from the files the group changes: the pull request's fast checks, plus the tests the change can reach (the pull request's own plan has no tests)", () => {
     const changed = ["packages/other-d/src/x.ts"];
     const queuedPlan = planCi(queued({ changed }));
-    const { modeReason, ...asQueued } = queuedPlan;
-    const { modeReason: prReason, ...asPull } = planCi(input({ changed }));
-    expect(asQueued).toEqual(asPull);
+    const pullPlan = planCi(input({ changed }));
+    // Everything but the tests is the same as the pull request's: the fast checks run again on the combined code.
+    const testFields = ["modeReason", "tests", "testsReason", "shards", "extraTests"];
+    const fast = (plan: ReturnType<typeof planCi>) => Object.fromEntries(Object.entries(plan).filter(([field]) => !testFields.includes(field)));
+    expect(fast(queuedPlan)).toEqual(fast(pullPlan));
     expect(queuedPlan).toMatchObject({ mode: "affected", tests: "changed", shards: AFFECTED_SHARDS, lint: "changed", linux: false });
-    expect(modeReason).toContain("merge queue");
-    expect(prReason).toBe("a pull request");
+    expect(queuedPlan.extraTests).toEqual(["tests/unit/uses-d.test.ts"]);
+    expect(pullPlan).toMatchObject({ mode: "affected", tests: "none", shards: 1, extraTests: [] });
+    expect(queuedPlan.modeReason).toContain("merge queue");
+    expect(pullPlan.modeReason).toBe("a pull request");
   });
   it("runs the whole suite when a shared file changes or no file is listed, and never the Linux runtime check", () => {
     expect(planCi(queued({ changed: [".github/workflows/sample.yml"] }))).toMatchObject({ mode: "affected", tests: "all", shards: FULL_SHARDS, linux: false });
@@ -368,7 +419,7 @@ describe("file-level runtime reverse-import graph (buildSourceGraphFromFiles, ru
     expect(relatedTests(["packages/mid-b/assets/boot.sh"], packages, testMap, graph)).toEqual(["tests/unit/uses-asset.test.ts"]);
   });
 
-  it("keeps focused edits in the real repository (such as packages/worker/src/run-task.ts) in affected mode under MAX_EXTRA_TESTS", () => {
+  it("keeps focused edits in the real repository (such as packages/worker/src/run-task.ts) in affected mode under MAX_EXTRA_TESTS in the merge queue's plan", () => {
     const realPackages = readPackages(".");
     const changed = ["packages/worker/src/run-task.ts"];
     const graph = buildSourceGraph(".", realPackages, changed);
@@ -376,7 +427,8 @@ describe("file-level runtime reverse-import graph (buildSourceGraphFromFiles, ru
     for (const file of graph.knownFiles) {
       if (file.endsWith(".test.ts")) realTests.set(file, "");
     }
-    const plan = planCi({ event: "pull_request", labels: [], title: "Worker refactor", changed, testSources: realTests, packages: realPackages, sourceGraph: graph });
+    // The merge queue's plan (the tests run once, there): a pull request's own plan has none.
+    const plan = planCi({ event: "merge_group", labels: [], title: "", changed, testSources: realTests, packages: realPackages, sourceGraph: graph });
     expect(plan.tests).toBe("changed");
     expect(plan.shards).toBe(AFFECTED_SHARDS);
     expect(plan.extraTests.length).toBeGreaterThan(0);

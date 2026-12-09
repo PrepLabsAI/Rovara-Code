@@ -68,15 +68,28 @@ it("ADDENDUM-3 parallel overrun calls admit one, count each retryable busy and a
     for (let i = 0; i < 2; i++) {
       const busy = await call(deps, requestBody, mint({ tid: `other_${i}` }));
       expect(busy.status).toBe(429); expect(busy.headers["retry-after"]).toBe("2");
+      // BUSY-RETRY-1209: the gateway's own busy answer carries the mark that lets the runtime send the call once more.
+      expect(busy.headers["x-rovara-overrun-busy"]).toBe("1");
       expect(busy.text()).toBe('{"error":{"type":"busy","message":"Another call for this company may exceed its reserved cost right now; try again in a moment."}}');
     }
     expect(f.logs.filter((x) => (x as { event: string }).event === "overrun_busy")).toEqual([
-      { event: "overrun_busy", company: claims.cid }, { event: "overrun_busy", company: claims.cid },
+      // BUSY-1209: the log says which of the three overrun-capable reasons the refused call had (here: the price row is missing).
+      { event: "overrun_busy", company: claims.cid, cause: "price_estimated" }, { event: "overrun_busy", company: claims.cid, cause: "price_estimated" },
     ]);
     expect(busyCount).toBe(2);
     const priced = setup({ meter: f.meter }); expect((await call(priced.deps)).status).toBe(200);
   } finally { release(); await running; }
   expect((await call({ ...f.deps, transport: async () => ({ status: 200, body: answer() }) })).status).toBe(200);
+});
+// Review (BUSY-1209): a call that is NOT overrun-capable (priced, bounded, no prompt cache) can still get the busy answer: a call on the company's own source holds that source's one slot. Its log has no cause, never a wrong one.
+it("ADDENDUM-3 a busy answer to a priced call logs no cause, and nothing was sent", async () => {
+  const meter = new InMemoryMeter(() => now);
+  meter.reserve = async () => ({ ok: false, reason: "busy", overrunInFlight: true });
+  const f = setup({ meter });
+  const busy = await call({ ...f.deps, metrics: { overrunBusy: () => undefined } });
+  expect(busy.status).toBe(429); expect(busy.headers["x-rovara-overrun-busy"]).toBe("1");
+  expect(f.calls).toHaveLength(0);
+  expect(f.logs.filter((x) => (x as { event: string }).event === "overrun_busy")).toEqual([{ event: "overrun_busy", company: claims.cid }]);
 });
 it("ADDENDUM-3 two overrun-capable reservations leave the company at most one call over", async () => {
   const meter = new InMemoryMeter(() => now);

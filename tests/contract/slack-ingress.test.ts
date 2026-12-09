@@ -1780,3 +1780,85 @@ describe("#1944 review probe: who may act on a routed card by thread reply", () 
     expect(h.ephemerals.map((entry) => [entry.user, entry.text])).toEqual([[mate, workflowChoiceRefusal("not_requester")]]);
   });
 });
+
+describe("the copy of an event the entry acknowledged (slack-ack-handler.ts)", () => {
+  const MINUTE_SECONDS = 60;
+  const ackedAt = nowSeconds * 1_000;
+  /** The copy: the carried request, with the ack time, `afterSeconds` after the entry took it. */
+  async function copy(h: ReturnType<typeof harness>, request: ReturnType<typeof signedEvent>, afterSeconds: number, ack: { ackedAt: number } = { ackedAt }) {
+    h.clock.seconds = nowSeconds + afterSeconds;
+    const response = await h.handler(request, ack);
+    return { status: response.statusCode, body: JSON.parse(response.body) as Record<string, unknown> };
+  }
+  const starting = { shared: { threads: {} }, workflowStart: {}, workflowChoice: {}, workflowSelection: {} };
+  const choiceTs = "1695500000.000100";
+  const typedReply = (eventId: string, text: string) => signedEvent(mention({ eventId, event: { type: "message", ts: "1695500000.000200", thread_ts: choiceTs, text } }));
+
+  it("takes a mention whose copy ran twenty minutes after the ack, though Slack signed it more than five minutes before", async () => {
+    const h = harness();
+    expect((await copy(h, signedEvent(mention()), 20 * MINUTE_SECONDS)).status).toBe(200);
+    expect(h.queue).toHaveLength(1);
+    expect(h.logs.some((entry) => entry.fields.reason === "invalid_signature")).toBe(false);
+  });
+
+  it("takes a typed Quick reply the same way: the choice is made, not lost", async () => {
+    const h = harness({ ...starting, pendingChoice: { [choiceTs]: pratik } });
+    expect((await copy(h, typedReply("EvLateQuick1", "quick"), 20 * MINUTE_SECONDS)).status).toBe(200);
+    expect(h.workflowSelections).toEqual([{ thread: { teamId: team, channelId: channel, threadTs: choiceTs }, userId: pratik, workflowPath: "QUICK" }]);
+  });
+
+  it("takes it exactly thirty minutes after the ack and refuses it a second later, with nothing claimed or queued", async () => {
+    const edge = harness();
+    expect((await copy(edge, signedEvent(mention()), 30 * MINUTE_SECONDS)).status).toBe(200);
+    expect(edge.queue).toHaveLength(1);
+    const late = harness();
+    expect((await copy(late, signedEvent(mention()), 30 * MINUTE_SECONDS + 1)).status).toBe(401);
+    expect(late.queue).toEqual([]);
+    expect(late.claimedEvents()).toEqual([]);
+  });
+
+  it("refuses an ack time in the future (two seconds of difference between hosts is allowed)", async () => {
+    const skewed = harness();
+    expect((await copy(skewed, signedEvent(mention()), 0, { ackedAt: ackedAt + 2_000 })).status).toBe(200);
+    for (const ahead of [2_001, 60_000]) {
+      const h = harness();
+      expect((await copy(h, signedEvent(mention()), 0, { ackedAt: ackedAt + ahead })).status).toBe(401);
+      expect(h.queue).toEqual([]);
+    }
+  });
+
+  it("refuses a changed body and a bad signature, and keeps Slack's five minutes between the signed time and the ack time", async () => {
+    const changed = { ...signedEvent(mention()), body: JSON.stringify(mention({ eventId: "Ev0000000099" })) };
+    for (const request of [changed, signedEvent(mention(), { signature: `v0=${"0".repeat(64)}` }), signedEvent(mention(), { timestamp: nowSeconds - 301 })]) {
+      const h = harness();
+      expect((await copy(h, request, 20 * MINUTE_SECONDS)).status).toBe(401);
+      expect(h.queue).toEqual([]);
+    }
+  });
+
+  it("checks a request that carries no ack time against now, as every request from outside is: twenty minutes late is refused", async () => {
+    const h = harness();
+    h.clock.seconds = nowSeconds + 20 * MINUTE_SECONDS;
+    expect((await send(h.handler, signedEvent(mention()))).status).toBe(401);
+    expect(h.queue).toEqual([]);
+  });
+
+  it("processes an event once when the same signed request is handed on again up to thirty-five minutes after Slack signed it (the claim by event_id)", async () => {
+    const h = harness();
+    expect((await copy(h, signedEvent(mention()), MINUTE_SECONDS)).status).toBe(200);
+    // The latest replay the bounds allow: acked five minutes after the signature (the window), taken thirty minutes after that.
+    const replay = await copy(h, signedEvent(mention()), 35 * MINUTE_SECONDS, { ackedAt: ackedAt + 300_000 });
+    expect(replay.status).toBe(200);
+    expect(h.queue).toHaveLength(1);
+    expect(h.posts).toHaveLength(1);
+    expect(h.logs.filter((entry) => entry.fields.reason === "duplicate_event")).toHaveLength(1);
+    expect(h.claimedEvents()).toEqual(["Ev0000000001"]);
+  });
+
+  it("processes a typed Quick reply once when its copy is run again after twenty minutes", async () => {
+    const h = harness({ ...starting, pendingChoice: { [choiceTs]: pratik } });
+    await copy(h, typedReply("EvLateQuick2", "quick"), 20 * MINUTE_SECONDS);
+    await copy(h, typedReply("EvLateQuick2", "quick"), 25 * MINUTE_SECONDS);
+    expect(h.workflowSelections).toHaveLength(1);
+  });
+});

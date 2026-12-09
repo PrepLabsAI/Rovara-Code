@@ -6,10 +6,12 @@ import { SIGN_IN_CLIENTS_PK } from "@agentx/contracts";
 import type { AgentXNaming } from "./naming.js";
 import { addBrokerName, addBrokerSetting, addDerivedBrokerVariable } from "./broker-names.js";
 import { addRouteSettings } from "./route-settings.js";
+import { userRouteThrottle, type ApiThrottle } from "./api-throttle.js";
 import { publicApiHostSetting, publicApiIssuer } from "./public-api-url.js";
 import { packagedFunction } from "./control-plane.js";
 import type { CompanySignInGrants } from "./company-signin.js";
 import { canaryParametersWhere, canarySessionWhere, tokenSigners, type CanarySessionParameters } from "./canary-session.js";
+import { signInEnvLabelVariables } from "./signin-env-label.js";
 
 const SIGN_IN_ROUTE_KEY = "ANY /v1/auth/{proxy+}";
 const DEV_ROUTE_KEY = "ANY /v1/dev/{proxy+}";
@@ -87,6 +89,11 @@ function adminChangeAudit(turnRecords: dynamodb.Table): iam.PolicyStatement {
 export interface DeveloperSignInProps {
   naming: AgentXNaming;
   env: string;
+  /**
+   * What the sign-in page calls the environment, when it is not `env` (the legacy deployment's `env` is "production" even in the beta account). Wording only: `env` is still the token claim
+   * and the secret path. Absent: no variable, so the template is the one it was.
+   */
+  envLabel?: string | undefined;
   api: apigwv2.CfnApi;
   brokerIntegration: apigwv2.CfnIntegration;
   broker: lambdaNodejs.NodejsFunction;
@@ -100,8 +107,10 @@ export interface DeveloperSignInProps {
   /** The concrete Secret (F5): control-plane.ts passes a secretsmanager.Secret. */
   slackSecret: secretsmanager.Secret;
   parameters: DeveloperSignInParameters;
-  /** The API's default stage, which throttles the public /v1/auth routes. */
+  /** The API's default stage, which throttles the user-facing routes (/v1/auth, /v1/dev, /review, /v1/app). */
   stage: apigwv2.CfnStage;
+  /** Their throttle per route (api-throttle.ts); absent: DEFAULT_API_THROTTLE (50 a second, bursts of 200). */
+  apiThrottle?: ApiThrottle | undefined;
   /** The TurnRecords table (control-plane.ts), so the broker may write AI-tool audit records.
    * The concrete Table (as with slackSecret above): dynamodb.ITable's tableStreamArn is an
    * optional string, but Table's getter returns string | undefined, which this repo's
@@ -179,6 +188,7 @@ export class DeveloperSignIn extends Construct {
     const oidcSecretName = `agentx/${props.env}/developer-oidc`;
     const fn = this.function = packagedFunction(this, "Function", "packages/broker/src/aws/developer-identity.ts", {
       AGENTX_ENV: props.env,
+      ...signInEnvLabelVariables(props.envLabel),
       DEVELOPER_TOKEN_ISSUER: issuer,
       DEVELOPER_SIGNIN_TABLE_NAME: table.tableName,
       STATE_TABLE_NAME: props.stateTable.tableName,
@@ -433,9 +443,9 @@ export class DeveloperSignIn extends Construct {
     const coreAppRoute = tasks !== undefined ? new apigwv2.CfnRoute(this, "AppRoute", {
       apiId: props.api.ref, routeKey: CORE_APP_ROUTE_KEY, target: `integrations/${props.brokerIntegration.ref}`, authorizationType: "NONE",
     }) : undefined;
-    // Public routes are stage-capped: bursts of 50, 20 requests a second on average,
-    // across all callers. A developer signs in a few times a week, so this only bites a flood.
-    const throttle = { ThrottlingBurstLimit: 50, ThrottlingRateLimit: 20 };
+    // The user-facing routes are stage-capped per route, across all callers: by default 50 requests a second on average, bursts of 200 (api-throttle.ts: one open tab's measured calls x the
+    // planned people using the app at once, with headroom; the stack's `apiThrottle` prop, so beta and production can differ). The old 20 / 50 turned a third of a day's beta calls into 429s.
+    const throttle = userRouteThrottle(props.apiThrottle);
     // One owner for the stage's route settings (route-settings.ts): merged with what other constructs set (the public GitHub webhook route's throttle), never replaced.
     addRouteSettings(props.stage, [authRoute, devRoute, feedbackReviewRoute, ...(coreAppRoute === undefined ? [] : [coreAppRoute])],
       { [SIGN_IN_ROUTE_KEY]: throttle, [DEV_ROUTE_KEY]: throttle, [FEEDBACK_REVIEW_ROUTE_KEY]: throttle, ...(coreAppRoute === undefined ? {} : { [CORE_APP_ROUTE_KEY]: throttle }) });

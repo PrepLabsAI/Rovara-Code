@@ -43,9 +43,23 @@ const PORTABLE_STEP_KINDS = new Set(["invoke-contract", "inspect-contract"]);
 const SHELLS = new Set(["sh", "bash", "dash", "zsh"]);
 /** Programs that only read: a check made of them cannot show that code runs. Further rules below for find, git, sed and awk. */
 const PURE_READERS = new Set(["grep", "egrep", "fgrep", "rg", "cat", "test", "[", "wc", "head", "tail", "ls", "stat", "diff", "cmp", "sort", "tr", "cut", "jq"]);
-const FINDERS_THAT_RUN = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf"]);
+const FINDERS_THAT_RUN = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]);
 const GIT_READERS = new Set(["grep", "diff", "show", "ls-files", "cat-file", "log", "status", "rev-parse"]);
-const UNSAFE_AWK = /system\s*\(|getline|print\s*>|printf\s*>|\|\s*"|\|&/u;
+/** The git options before the subcommand that keep it a reader (`-C <dir>` is read apart). Any other (`-c`, `--config-env`, `--exec-path`, `--git-dir`...) can make git run a program (a pager, an fsmonitor, an external diff). */
+const GIT_READER_GLOBALS = new Set(["--no-pager", "-P", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--no-replace-objects"]);
+/** Options of a git reader that run a program or write a file: a pager (`grep -O`), an external diff, a text conversion or filter driver, an output file. */
+const GIT_OPTIONS_THAT_RUN = /^(?:-O|--open-files-in-pager|--ext-diff|--textconv|--filters|--output)/u;
+/** Options of the pure readers that run a program or write a file: `rg --pre`/`--hostname-bin`, `sort --compress-program`/`-o`. */
+const READER_OPTIONS_THAT_RUN: Readonly<Record<string, RegExp>> = { rg: /^--(?:pre|hostname-bin)(?:=|$)/u, sort: /^(?:--compress-program|--output|-[A-Za-z]*o)/u };
+/** awk that runs a command (`system`, any pipe, `getline`), writes (`print ... >`), or loads a program the rule cannot read (`-f`, `@load`, `@include`). */
+const UNSAFE_AWK = /system\s*\(|getline|\bprintf?\b[^;}\n]*>|\||@load|@include/u;
+const AWK_PROGRAM_OPTIONS = /^(?:-[fEil]|--(?:file|exec|include|load))/u;
+/** sed that runs or writes: the `e` command or flag, the `w`/`W` command or flag, or a script from a file (`-f`) the rule cannot read. */
+const UNSAFE_SED = /(?:^|[;{}\s\d$/!])[ewW](?:[\s;}]|$)|\/[gpIiMm\d]*[ew][gpIiMmew\d]*(?:[\s;}]|$)/u;
+/** Environment assignments before a reader that cannot make it run anything else (a locale, a time zone). Any other (`PATH=`, `GIT_EXTERNAL_DIFF=`, `BASH_ENV=`, `LD_PRELOAD=`) can. */
+const SAFE_ASSIGNMENT = /^(?:LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR)=/u;
+/** Where a reader named by path may live: a system folder, never the repository (`./grep` is the repository's own program). */
+const SYSTEM_PROGRAM = /^(?:\/usr|\/usr\/local|\/opt\/homebrew)?\/s?bin\/[^/]+$/u;
 const GREPS = new Set(["grep", "egrep", "fgrep"]);
 /** Commands whose exit code does not say whether the text was found. */
 const EXIT_INSENSITIVE = new Set(["sed", "awk", "gawk", "mawk", "wc", "head", "tail", "cut", "sort", "tr", "jq"]);
@@ -102,18 +116,31 @@ function scanScript(script: string): Word[][] {
   return commands;
 }
 
-interface SimpleCommand { executable: string; args: string[]; negated: boolean; writes: boolean; /** Its input is a file given with `<` (a here-document is not one). */ stdinFile: boolean }
+interface SimpleCommand {
+  executable: string; args: string[]; negated: boolean; writes: boolean; /** Its input is a file given with `<` (a here-document is not one). */ stdinFile: boolean;
+  /** It can run a program other than the one named: an environment assignment other than a locale, a program named by a path outside the system folders, or a git option before the subcommand that is not a reader's. */
+  unsafe?: true;
+}
 
 /** A command's words as a simple command: environment assignments, `!`, braces and redirections taken out. */
-function simpleOf(words: readonly Word[]): SimpleCommand | undefined {
-  let list = [...words];
+/** A command's leading words taken out: `!`, braces, `if`/`then`/`do`, and environment assignments (`unsafe`: one that is not a locale, `SAFE_ASSIGNMENT`). */
+function withoutLeadingWords(words: readonly Word[]): { list: Word[]; negated: boolean; unsafe: boolean } {
+  let at = 0;
   let negated = false;
-  while (list.length > 0) {
-    const first = list[0]!;
-    if (first.plain && first.text === "!") { negated = !negated; list = list.slice(1); }
-    else if (first.plain && (first.text === "{" || first.text === "}" || first.text === "then" || first.text === "do" || first.text === "if" || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(first.text))) list = list.slice(1);
-    else break;
+  let unsafe = false;
+  for (; at < words.length; at += 1) {
+    const first = words[at]!;
+    if (!first.plain) break;
+    if (first.text === "!") negated = !negated;
+    else if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(first.text)) unsafe ||= !SAFE_ASSIGNMENT.test(first.text);
+    else if (!["{", "}", "then", "do", "if"].includes(first.text)) break;
   }
+  return { list: words.slice(at), negated, unsafe };
+}
+
+function simpleOf(words: readonly Word[]): SimpleCommand | undefined {
+  const { list, negated, unsafe: assigns } = withoutLeadingWords(words);
+  let unsafe = assigns;
   let writes = false;
   let stdinFile = false;
   const kept: string[] = [];
@@ -126,20 +153,35 @@ function simpleOf(words: readonly Word[]): SimpleCommand | undefined {
     if (word.plain && /^<[^<]/u.test(word.text)) { stdinFile = true; continue; }
     kept.push(word.text);
   }
-  if (kept.length === 0) return undefined;
+  // A bare assignment (`PATH=.:$PATH;`) changes what the next command runs: it is kept as a command that does nothing, marked unsafe.
+  if (kept.length === 0) return unsafe ? { executable: ":", args: [], negated, writes, stdinFile, unsafe: true } : undefined;
+  unsafe ||= kept[0]!.includes("/") && !SYSTEM_PROGRAM.test(kept[0]!);
   let executable = baseName(kept[0]!);
   let args = kept.slice(1);
   if (executable === "git") {
-    let at = 0;
-    while (at < args.length && args[at]!.startsWith("-")) at += args[at] === "-C" || args[at] === "-c" ? 2 : 1;
-    if (args[at] !== undefined) { executable = `git ${args[at]!}`; args = args.slice(at + 1); }
+    const git = gitSubcommandOf(args);
+    unsafe ||= git.unsafe;
+    if (git.subcommand !== undefined) { executable = `git ${git.subcommand}`; args = args.slice(git.at + 1); }
   }
-  return { executable, args, negated, writes, stdinFile };
+  return { executable, args, negated, writes, stdinFile, ...(unsafe ? { unsafe: true as const } : {}) };
+}
+
+/** git's subcommand after its options (`-C <dir>`, `-c <name=value>` take a value), and whether an option before it is not a reader's (`GIT_READER_GLOBALS`). */
+function gitSubcommandOf(args: readonly string[]): { subcommand?: string; at: number; unsafe: boolean } {
+  let at = 0;
+  let unsafe = false;
+  while (at < args.length && args[at]!.startsWith("-")) {
+    if (args[at] !== "-C" && !GIT_READER_GLOBALS.has(args[at]!)) unsafe = true;
+    at += args[at] === "-C" || args[at] === "-c" ? 2 : 1;
+  }
+  return { ...(args[at] === undefined ? {} : { subcommand: args[at] }), at, unsafe };
 }
 
 /** The simple commands a check runs. A shell's `-c` script (`-c`, `-ec`, `-lc`...) is read too, up to three shells deep. */
 function simpleCommands(command: Pick<WorkflowCheck["command"], "executable" | "args">, depth = 0): SimpleCommand[] {
   const executable = baseName(command.executable);
+  // A shell named by a path outside the system folders (`./sh`) is the repository's own program: what it runs is not read.
+  if (SHELLS.has(executable) && command.executable.includes("/") && !SYSTEM_PROGRAM.test(command.executable)) return [{ executable, args: [...command.args], negated: false, writes: false, stdinFile: false, unsafe: true }];
   if (SHELLS.has(executable)) {
     const flag = command.args.findIndex((arg) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(arg));
     const script = flag < 0 ? undefined : command.args[flag + 1];
@@ -147,7 +189,7 @@ function simpleCommands(command: Pick<WorkflowCheck["command"], "executable" | "
     return scanScript(script).flatMap((words) => {
       const simple = simpleOf(words);
       if (simple === undefined) return [];
-      return SHELLS.has(simple.executable) ? simpleCommands(simple, depth + 1) : [simple];
+      return SHELLS.has(simple.executable) && simple.unsafe !== true ? simpleCommands(simple, depth + 1) : [simple];
     });
   }
   const simple = simpleOf([{ text: command.executable, plain: true }, ...command.args.map((text) => ({ text, plain: false }))]);
@@ -155,13 +197,13 @@ function simpleCommands(command: Pick<WorkflowCheck["command"], "executable" | "
 }
 
 function isStaticSimple(item: SimpleCommand): boolean {
-  if (item.writes) return false;
+  if (item.writes || item.unsafe === true) return false;
   const { executable, args } = item;
-  if (PURE_READERS.has(executable)) return true;
+  if (PURE_READERS.has(executable)) return !args.some((arg) => READER_OPTIONS_THAT_RUN[executable]?.test(arg) === true);
   if (executable === "find") return !args.some((arg) => FINDERS_THAT_RUN.has(arg));
-  if (executable.startsWith("git ")) return GIT_READERS.has(executable.slice(4));
-  if (executable === "sed") return !args.some((arg) => /^-[A-Za-z]*[iI]/u.test(arg) || arg.startsWith("--in-place")) && !args.some((arg) => !arg.startsWith("-") && /(?:^|[;{}\s])[we]\s/u.test(arg));
-  if (executable === "awk" || executable === "gawk" || executable === "mawk") return !args.some((arg) => UNSAFE_AWK.test(arg));
+  if (executable.startsWith("git ")) return GIT_READERS.has(executable.slice(4)) && !args.some((arg) => GIT_OPTIONS_THAT_RUN.test(arg));
+  if (executable === "sed") return !args.some((arg) => /^-[A-Za-z]*[iIf]/u.test(arg) || arg.startsWith("--in-place") || arg.startsWith("--file")) && !args.some((arg) => !arg.startsWith("-") && UNSAFE_SED.test(arg));
+  if (executable === "awk" || executable === "gawk" || executable === "mawk") return !args.some((arg) => UNSAFE_AWK.test(arg) || AWK_PROGRAM_OPTIONS.test(arg));
   return false;
 }
 

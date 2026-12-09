@@ -79,10 +79,14 @@ import type { InstallCompanyStore } from "./install-company.js";
 import type { SelectedCompanyIssuer } from "./company-issuer.js";
 import { companyOperator, type CompanyOperatorRequest, type CompanyOperatorResponse } from "./company-operator.js";
 import { companyImportOperator, type CompanyImportEventInput, type CompanyImportReplyValue, type CompanyImportStore } from "./company-import.js";
+import { environmentLabel } from "./environment-label.js";
 
 /** `since` (epoch seconds, FR-045): when the method was last turned on. A session started before it
  * was ended by the disable in between, so it never comes back when the method is on again. */
-export interface DeveloperIdentityConfig { env: string; issuer: string; slack: { enabled: boolean; teamId?: string; since?: number }; oidc?: { displayName: string; since?: number };
+export interface DeveloperIdentityConfig { env: string;
+  /** What the sign-in page says the environment is, when that is not `env` (the deployment that predates named environments is `production` to the API and the secrets, and beta is deployed as it). Absent: `env`. */
+  envLabel?: string;
+  issuer: string; slack: { enabled: boolean; teamId?: string; since?: number }; oidc?: { displayName: string; since?: number };
   /** DEC 254h: GitHub sign-in is on (offered only with Code's company layer, `company`). */
   github?: { since?: number }; confirmElicitation?: boolean }
 export interface DeveloperIdentityDependencies {
@@ -514,7 +518,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     } catch (error) {
       return serverError(error, "/v1/auth/authorize", redirectUri, clientState);
     }
-    return page(200, "Sign in to Rovara", [`Environment: ${config.env}`], methods.map((method) => ({
+    return page(200, "Sign in to Rovara", [`Environment: ${environmentLabel(config)}`], methods.map((method) => ({
       href: `${endpoint("/authorize")}?request=${encodeURIComponent(request.id)}&method=${method}${method === "slack" && workspaceHint !== undefined ? `&slack_team=${workspaceHint}` : ""}`,
       label: `Sign in with ${methodLabel(method)}`,
     })));
@@ -544,7 +548,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
         return { ...page(503, "Sign-in is unavailable", ["Try opening the review again in a moment."]), cookies: [cookie] };
       }
     }
-    return { ...page(200, "Sign in to Rovara", [`Environment: ${config.env}`], methods.map(method => ({
+    return { ...page(200, "Sign in to Rovara", [`Environment: ${environmentLabel(config)}`], methods.map(method => ({
       href: `${endpoint("/authorize")}?request=${encodeURIComponent(auth.id)}&method=${method}`,
       label: `Sign in with ${methodLabel(method)}`,
     }))), cookies: [cookie] };

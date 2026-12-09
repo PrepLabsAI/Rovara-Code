@@ -63,7 +63,11 @@ directly for that environment name would have produced (FR-012).
    - **CI proof policy**: like the AWS release pipeline (`infra/lib/release-pipeline.ts`), the
      release workflow accepts a passing `local` check run on a commit whose git tree matches the
      tagged commit byte-for-byte, including affected-mode and reuse-mode merge-queue runs (every
-     commit on mainline enters through the merge queue after `local` passes). Because `release.yml`
+     commit on mainline enters through the merge queue after `local` passes). The tests run once,
+     in the merge queue: a pull request's ordinary run runs only the fast checks (typecheck, lint of
+     its changed files), so a pull request head counts as proof only when its check suite shows a
+     passing `test (n/m)` shard (a `full-ci` or "Batch ..." run); the merge-queue commit's own run
+     is the normal proof. Because `release.yml`
      does not run `linux-runtime`, it also accepts a full CI run (`ci-mode (full)` succeeded) whose
      `local` failed solely because `linux-runtime` failed or timed out while `plan`, `quick`,
      `typecheck`, `build`, `release-check`, and all eight `test (1/8)`-`test (8/8)` shards

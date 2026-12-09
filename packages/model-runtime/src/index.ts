@@ -499,6 +499,13 @@ export const CHARGED_FAULT_HEADER = "x-rovara-call-charged";
 /** The model gateway marks a 5xx that left nothing charged (model-gateway/server.ts RELEASED_FAULT_HEADER; a test pins the two names equal). Only a 5xx with this mark is sent again: one without it may come from a load balancer in front of the gateway, or be a call that was sent and charged. */
 export const RELEASED_FAULT_HEADER = "x-rovara-call-released";
 export const GATEWAY_5XX_RETRY: { readonly retriesMax: number; delaysMs: readonly number[] } = { retriesMax: 2, delaysMs: [1_000, 2_000] };
+/**
+ * BUSY-RETRY-1209: the gateway marks its OWN overrun-busy 429 ("one overrun-capable call in flight per company", model-gateway/server.ts OVERRUN_BUSY_HEADER; a test pins the two names equal). That call was refused before any hold, key or provider
+ * byte: nothing was reserved, sent or charged, so the same request is sent once more after `OVERRUN_BUSY_RETRY.delayMs`. A provider's 429 never carries the mark and keeps its own rules (PROVIDER_ERROR_HEADER). The wait is the one the caller's own
+ * deadline (the Slack router's 4 s cap) and stop signal bound.
+ */
+export const OVERRUN_BUSY_HEADER = "x-rovara-overrun-busy";
+export const OVERRUN_BUSY_RETRY: { readonly retriesMax: number; delayMs: number } = { retriesMax: 1, delayMs: 1_000 };
 /** The server faults of the gateway or the provider behind it that are worth another try: Bedrock's 500 comes back as the gateway's 502, an outage as 503 or 504. */
 const TRANSIENT_GATEWAY_STATUSES: readonly number[] = Object.freeze([500, 502, 503, 504]);
 /**
@@ -529,6 +536,21 @@ async function transientGatewayFault(input: { routed: { pinnedToSource?: () => P
   if (input.providerError === "rejected") return false;
   if (input.providerError === "transient" ? !TRANSIENT_PROVIDER_ANSWER_STATUSES.includes(input.status) : !input.released || !TRANSIENT_GATEWAY_STATUSES.includes(input.status)) return false;
   return await input.routed.pinnedToSource?.() === true;
+}
+
+/** Whether an answer is the hosted gateway's own overrun-busy 429 (its fixed mark, on a 429). `trusted`: the call went to Rovara's gateway; a provider or proxy reached with the company's own key is never believed. */
+function isOverrunBusy(response: Response, trusted: boolean): boolean {
+  return trusted && response.status === 429 && response.headers.get(OVERRUN_BUSY_HEADER) === "1";
+}
+
+/** The wait before a send again: the busy answer's own short wait, else the 5xx backoff. */
+function retryWaitMs(overrunBusy: boolean, retried: number): number {
+  return overrunBusy ? OVERRUN_BUSY_RETRY.delayMs : GATEWAY_5XX_RETRY.delaysMs[retried] ?? 0;
+}
+
+/** Whether the overrun-busy answer is sent once more: the answer was the gateway's mark, before any output, uncharged, and the one retry is not yet used. */
+function overrunBusyRetryDue(input: { busy: boolean; retried: number; began: boolean; charged: boolean }): boolean {
+  return input.busy && input.retried < OVERRUN_BUSY_RETRY.retriesMax && !input.began && !input.charged;
 }
 
 /** What the gateway said of a provider's error answer (PROVIDER_ERROR_HEADER): `transient`, `rejected`, or nothing (a word it does not know is nothing). */
@@ -617,6 +639,10 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   let failureReleased = false;
   // What the gateway said of a provider's error answer (PROVIDER_ERROR_HEADER): `transient`, `rejected`, or nothing.
   let failureProviderError: string | undefined;
+  // BUSY-RETRY-1209: the latest answer is the gateway's own overrun-busy 429 (OVERRUN_BUSY_HEADER): refused before any hold, so nothing was charged. Read only on a call to Rovara's gateway (`viaGateway`, no plan): a provider or
+  // proxy reached with the company's own key could send the same header, and is never trusted for it.
+  let failureOverrunBusy = false;
+  const trustsBusyMark = viaGateway === true && !chatgpt;
   // The fetch to the gateway threw an error that proves the connection was never made (connectionNeverMade): nothing was sent, so the call is sent once more.
   let failureNeverSent = false;
   // Set when the proxy answered 422 budget_exceeded. The response is returned to Pi untouched rather than thrown: the
@@ -652,7 +678,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
     let response: Response;
     try { response = await (pinned ?? transport)(input, init); } catch (error) { failureNeverSent = connectionNeverMade(error); throw error; }
     installPaused = await installPauseOf(response, route !== undefined, plan !== undefined);
-    if (!response.ok) { failureStatus = response.status; failureCharged = response.headers.get(CHARGED_FAULT_HEADER) === "1"; failureReleased = response.headers.get(RELEASED_FAULT_HEADER) === "1"; failureProviderError = providerErrorOf(response); }
+    if (!response.ok) { failureStatus = response.status; failureCharged = response.headers.get(CHARGED_FAULT_HEADER) === "1"; failureReleased = response.headers.get(RELEASED_FAULT_HEADER) === "1"; failureProviderError = providerErrorOf(response); failureOverrunBusy = isOverrunBusy(response, trustsBusyMark); }
     // The proxy's body is read for a 422 only (never a stream), classified and dropped.
     if (response.status === 422) ({ scope: exhausted, over: exhaustedOver, figures: exhaustedFigures } = await readBudgetRefusal(response, exhausted, exhaustedOver, exhaustedFigures));
     // A ChatGPT refusal is told apart by its body, which is read here and never kept, logged or shown.
@@ -746,7 +772,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       const sentTranscript = transcriptSentTo(provider, viaGateway, route, model, context);
       const open = async () => {
         // Each send starts with no failure status: a retry that answers must not carry the status of the send before it.
-        failureStatus = undefined; failureCharged = false; failureReleased = false; failureProviderError = undefined; failureNeverSent = false;
+        failureStatus = undefined; failureCharged = false; failureReleased = false; failureProviderError = undefined; failureOverrunBusy = false; failureNeverSent = false;
         // A proxy key is asked for each time too: it is minted for an hour, and a task can run longer.
         if (proxyKey !== undefined) {
           const proxied = await proxyKey(model);
@@ -765,10 +791,12 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       const stopped = () => options?.signal?.aborted === true;
       const { upstream, first, events } = await openWithRetry(open, async (event, retried) => {
         if (event.type !== "error" || stopped()) return false;
+        // BUSY-RETRY-1209: the gateway's own overrun-busy 429 (nothing held, sent or charged) is sent once more after a short wait, on every source: it is refused before the source is read, so no pin is needed.
+        if (overrunBusyRetryDue({ busy: failureOverrunBusy, retried, began: streamBegan, charged: failureCharged })) return true;
         if (retried < GATEWAY_5XX_RETRY.retriesMax && await transientGatewayFault({ routed: route, plan: plan !== undefined, status: failureStatus, began: streamBegan, charged: failureCharged, released: failureReleased, providerError: failureProviderError })) return true;
         return retried === 0 && failureNeverSent && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan);
       }, async (retried) => {
-        await waitUnlessStopped(GATEWAY_5XX_RETRY.delaysMs[retried] ?? 0, options?.signal);
+        await waitUnlessStopped(retryWaitMs(failureOverrunBusy, retried), options?.signal);
         // Stopped during the wait: nothing more is asked for or sent (the catch below ends the call as stopped).
         if (stopped()) throw new Error("the call was stopped");
       });

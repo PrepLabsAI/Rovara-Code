@@ -49,7 +49,7 @@ npm run build
 - Target `mainline`. Do not stack a pull request on another pull request's branch.
 - Describe the problem, the change, and how you tested it. Link the issue or spec.
 - Keep a pull request to one change. Small pull requests are reviewed faster.
-- CI must pass. A maintainer reviews every pull request, and a maintainer merges it.
+- CI must pass. A pull request runs the fast checks (typecheck and lint of the changed files); the tests run once, in the merge queue, on the pull request merged onto the latest base. Add the `full-ci` label to ask for a full test run on the pull request itself. A maintainer reviews every pull request, and a maintainer merges it.
 
 ## Writing style
 

@@ -5,6 +5,9 @@ import { planCi, planOutputs } from "../../scripts/ci-plan.js";
 const FULL: PlanOutputs = { mode: "full", docs_only: "false", tests: "all", shards: "[1,2,3,4,5,6,7,8]", lint: "all", linux: "true", release: "true", worker_image: "true" };
 const AFFECTED: PlanOutputs = { mode: "affected", docs_only: "false", tests: "changed", shards: "[1,2]", lint: "changed", linux: "false", release: "false", worker_image: "false" };
 const AFFECTED_LINUX: PlanOutputs = { ...AFFECTED, linux: "true" };
+// The tests run once, in the merge queue: a pull request's ordinary plan has no tests (build and test skipped by design), the queue's has them.
+const FAST: PlanOutputs = { mode: "affected", docs_only: "false", tests: "none", shards: "[1]", lint: "changed", linux: "false", release: "false", worker_image: "false" };
+const fastRan = { plan: "success", quick: "success", typecheck: "success", build: "skipped", test: "skipped", "linux-runtime": "skipped", "ci-mode": "skipped", "release-check": "skipped", "worker-image": "skipped" };
 const DOCS: PlanOutputs = { mode: "affected", docs_only: "true", tests: "none", shards: "[1]", lint: "none", linux: "false", release: "false", worker_image: "false" };
 
 const fullRan = { plan: "success", quick: "success", typecheck: "success", build: "success", test: "success", "linux-runtime": "success", "ci-mode": "success", "release-check": "success", "worker-image": "success" };
@@ -28,6 +31,27 @@ describe("the gate behind the local check: what each job must have done, from th
   it("passes an affected run when the jobs the plan skipped by design were skipped and the rest succeeded", () => {
     expect(gateVerdict({ plan: AFFECTED, results: affectedRan })).toEqual({ ok: true, reason: "affected run; 4 jobs succeeded, 4 skipped by design (linux-runtime, ci-mode, release-check, worker-image)" });
     expect(gateVerdict({ plan: AFFECTED_LINUX, results: { ...affectedRan, "linux-runtime": "success" } }).ok).toBe(true);
+  });
+
+  it("passes a pull request's ordinary run on the fast checks alone: no test shard and no build for them, and says so", () => {
+    expect(gateVerdict({ plan: FAST, results: fastRan, event: "pull_request" })).toEqual({ ok: true, reason: "fast checks only (the tests run in the merge queue); 2 jobs succeeded, 6 skipped by design (build, test, linux-runtime, ci-mode, release-check, worker-image)" });
+    // The fast checks still have to pass, and a test shard that ran although the plan has none is a disagreement.
+    expect(gateVerdict({ plan: FAST, results: { ...fastRan, quick: "failure" }, event: "pull_request" }).ok).toBe(false);
+    expect(gateVerdict({ plan: FAST, results: { ...fastRan, typecheck: "skipped" }, event: "pull_request" }).reason).toBe("typecheck was skipped, but the plan needs it to succeed");
+    expect(gateVerdict({ plan: FAST, results: { ...fastRan, test: "success" }, event: "pull_request" }).reason).toBe("test was success, but the plan skipped it");
+    expect(gateVerdict({ plan: FAST, results: { ...fastRan, build: "success" }, event: "pull_request" }).reason).toBe("build was success, but the plan skipped it");
+  });
+
+  it("refuses a merge-queue run whose plan has no tests, unless it is Markdown-only: the queue is the one run of the tests, so a plan that skips them there would let a change merge untested", () => {
+    expect(gateVerdict({ plan: FAST, results: fastRan, event: "merge_group" })).toEqual({ ok: false, reason: "the plan runs no tests in a merge-queue run that is neither Markdown-only nor a reuse" });
+    expect(gateVerdict({ plan: DOCS, results: docsRan, event: "merge_group" }).ok).toBe(true);
+    expect(gateVerdict({ plan: AFFECTED, results: affectedRan, event: "merge_group" }).ok).toBe(true);
+    expect(gateVerdict({ plan: FULL, results: fullRan, event: "merge_group" }).ok).toBe(true);
+    // The real planner: the queue's plan for a source change has the shards, so the gate holds `test` to success there.
+    const queued = planOutputs(planCi({ event: "merge_group", labels: [], title: "", changed: ["packages/other-d/src/x.ts"], testSources: new Map(), packages: [] }));
+    expect(queued.tests).not.toBe("none");
+    expect(gateVerdict({ plan: queued, results: { ...affectedRan }, event: "merge_group" }).ok).toBe(true);
+    expect(gateVerdict({ plan: queued, results: { ...affectedRan, test: "skipped" }, event: "merge_group" }).reason).toBe("test was skipped, but the plan needs it to succeed");
   });
 
   it("fails an affected run when a job the plan needed was skipped, missing or failed (the heart of it: skipped by design is a pass, skipped by accident is not)", () => {
@@ -111,15 +135,15 @@ describe("the gate behind the local check: what each job must have done, from th
   it("holds every plan the planner can make to the same jobs the workflow gives them", () => {
     const changes = [["docs/sample/guide.md"], ["packages/other-d/src/x.ts"], ["package.json"], ["packages/worker/src/x.ts"], []];
     for (const changed of changes) {
-      for (const [event, labels] of [["pull_request", []], ["pull_request", ["full-ci"]], ["push", []], ["workflow_dispatch", []]] as const) {
+      for (const [event, labels] of [["pull_request", []], ["pull_request", ["full-ci"]], ["merge_group", []], ["push", []], ["workflow_dispatch", []]] as const) {
         const outputs = planOutputs(planCi({ event, labels, title: "x", changed, testSources: new Map(), packages: [] }));
         const decided = expectedResults(outputs);
         expect(decided, `${event} ${labels.join()} ${changed.join()}`).toHaveProperty("expected");
         // A run where every job does what the plan expects passes.
         const results = { plan: "success", ...Object.fromEntries(Object.entries((decided as { expected: Record<string, string> }).expected)) };
-        expect(gateVerdict({ plan: outputs, results }).ok, `${event} ${labels.join()} ${changed.join()}`).toBe(true);
+        expect(gateVerdict({ plan: outputs, results, event }).ok, `${event} ${labels.join()} ${changed.join()}`).toBe(true);
         // and any push or manual run, or a labelled pull request, is a full run
-        if (event !== "pull_request" || labels.length > 0) expect(outputs.mode).toBe("full");
+        if ((event !== "pull_request" && event !== "merge_group") || labels.length > 0) expect(outputs.mode).toBe("full");
       }
     }
   });

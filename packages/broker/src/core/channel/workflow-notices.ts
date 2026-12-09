@@ -4,7 +4,7 @@
 import { isPlanUnreadableBlockReason, type OrgId, type RichMessage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
 import { workflowMessage, workflowMessageKey, type WorkflowMessageContext } from "../../developer/workflow-messages.js";
 import { AutoFixAskSchema } from "../../developer/autofix-messages.js";
-import { planRevisionsUsed } from "../../developer/plan-self-check.js";
+import { planRunRevisionsPast } from "../../developer/plan-self-check.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { taskKey } from "../task-flow/keys.js";
 import { readTaskThread } from "./threads.js";
@@ -111,5 +111,5 @@ function unreadableContext(context: WorkflowMessageContext, task: TaskRecord): v
 function autoRevisions(task: TaskRecord, workflow: WorkflowSnapshot): number {
   if (workflow.stage !== "PLAN" || workflow.state !== "RUNNING") return 0;
   const type = workflow.path === "FULL" && workflow.reviewPhase === "REQUIREMENTS" ? "requirements" : workflow.path === "FULL" && workflow.reviewPhase === "DESIGN" ? "design" : "plan";
-  return planRevisionsUsed(task.planSelfCheck, type, workflow.artifacts.filter((entry) => entry.type === type).length + 1);
+  return planRunRevisionsPast(task.planSelfCheck, type, workflow.artifacts.filter((entry) => entry.type === type).length + 1, workflow.revision);
 }

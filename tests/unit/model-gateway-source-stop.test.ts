@@ -5,6 +5,7 @@ import { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { DynamoMeter, companyPartition } from "../../packages/model-gateway/src/dynamo-meter.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
+import { CUSTOMER_SOURCE_SLOTS } from "../../packages/model-gateway/src/source-stop.js";
 import { caps, scope } from "./model-gateway-fixture.js";
 beforeAll(denyNetwork);
 const tables = { meter: "meter", ledger: "ledger", markers: "markers" };
@@ -42,8 +43,9 @@ for (const durable of [false, true]) for (const source of ["bedrock_byo", "openr
       expect(w.wire.items(tables.meter).filter(row => String(row.sk).startsWith("SOURCESTOP#"))).toHaveLength(3);
     }
   });
-  it(`one in-flight customer call, including across month/restart; settlement releases only its slot (${durable}, ${source})`, async () => {
+  it(`CUSTOMER_SOURCE_SLOTS in-flight customer calls, including across month/restart; settlement releases only its slot (${durable}, ${source})`, async () => {
     const w = world(durable), first = await w.reserve(source, "task_first"); if (!first.ok) throw new Error("hold");
+    for (let i = 1; i < CUSTOMER_SOURCE_SLOTS; i++) expect((await w.reserve(source, `task_slot_${String(i)}`)).ok).toBe(true);
     expect(await w.reserve(source, "task_second")).toMatchObject({ ok: false, reason: "busy", overrunInFlight: true });
     w.december();
     expect(await w.reserve(source, "task_december")).toMatchObject({ ok: false, reason: "busy", overrunInFlight: true });

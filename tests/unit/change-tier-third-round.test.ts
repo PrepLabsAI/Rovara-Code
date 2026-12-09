@@ -236,7 +236,8 @@ describe("what the host says about the repository decides the docs route", () =>
   };
   const docsOnly = (head: HeadFacts): boolean => { const tier = tierFromDiff({ files: [edit.file], complete: true }, { ...ctx, head }); return tier.level === "small" && tier.kinds.join() === "docs"; };
   it("a repository that builds a documentation site (mkdocs.yml at the head) does not get the docs route", async () => {
-    const head = await facts({ "docs/guide.md": edit.text[1], "mkdocs.yml": "site_name: x\n" });
+    // The host can tell what a path is (a host that cannot never clears a document, see the folders test below).
+    const head = await facts({ "docs/guide.md": edit.text[1], "mkdocs.yml": "site_name: x\n" }, { "mkdocs.yml": "file" });
     expect(head.docsSite).toBe(true);
     expect(docsOnly(head)).toBe(false);
     expect(tierFromDiff({ files: [edit.file], complete: true }, { ...ctx, head }).level).toBe("standard");

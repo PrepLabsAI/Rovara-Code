@@ -18,10 +18,12 @@ import {
   type AnswerAction, type AnswerCitation, type AnswerHistoryResponse, type AnswerOutcome, type AnswerResponse, type DocumentStore, type OrgId, type WikiAnswerRecord, type WikiStore,
 } from "@agentx/contracts";
 import { checkCitations, type CitationRef } from "../citations/citation-check.js";
-import { frameUntrusted, neutralizeSourceMarkers, plainLine, storedWords } from "./frame.js";
+import { frameUntrusted, plainLine, storedWords } from "./frame.js";
 import { ANSWER_SYSTEM_RULES, badReplyHint, parseTurn, type FinalAnswer, type ParsedTurn } from "./protocol.js";
 import { AnswerModelRefused, type AnswerAccess, type AnswerCodeSource, type AnswerModel, type AnswerModelSession } from "./ports.js";
 import { codeWasUnreadable, repositoryOverviewWithin } from "./overview.js";
+import { partsOf, unconfirmedWords } from "./parts.js";
+import { repairLogFields, repairedAnswer } from "./repair.js";
 import { createAnswerRate } from "./rate.js";
 import { createAnswerThreads, type ThreadTurn } from "./thread.js";
 import { TOOL_WORDS, createToolbox } from "./tools.js";
@@ -115,41 +117,25 @@ function givenUpDetail(turn: Extract<ParsedTurn, { kind: "bad" }>, cutOff: boole
 }
 
 /** The one line of a "not found" answer: out of room, the model gave no usable reply, the code could not be read (never "I don't know": the code was not looked at), the code was read and says what was checked (`looked`), or the plain "I don't know". */
-const notFoundWords = (ranOut: boolean, unreadable: boolean, unusable: boolean, looked: boolean): string => (ranOut ? ANSWER_WORDS.ranOut : unusable ? ANSWER_WORDS.couldNotWrite : unreadable ? ANSWER_WORDS.codeUnreadable : looked ? ANSWER_WORDS.notThere : ANSWER_WORDS.notFound);
+const notFoundWords = (ranOut: boolean, unreadable: boolean, unusable: boolean, looked: boolean, manyParts: boolean): string => (ranOut ? ANSWER_WORDS.ranOut : unusable ? ANSWER_WORDS.couldNotWrite : unreadable ? ANSWER_WORDS.codeUnreadable : looked ? (manyParts ? ANSWER_WORDS.notThereParts : ANSWER_WORDS.notThere) : ANSWER_WORDS.notFound);
 
-function honestyWords(outcome: AnswerOutcome, flagged: number, ranOut: boolean, unreadable: boolean, unusable: boolean, looked: boolean): string | undefined {
+function honestyWords(outcome: AnswerOutcome, flagged: number, ranOut: boolean, unreadable: boolean, unusable: boolean, looked: boolean, manyParts: boolean): string | undefined {
   const lines: string[] = [];
   if (flagged > 0) lines.push(ANSWER_WORDS.wikiOutdated);
-  if (outcome === "not_found") lines.push(notFoundWords(ranOut, unreadable, unusable, looked));
+  if (outcome === "not_found") lines.push(notFoundWords(ranOut, unreadable, unusable, looked, manyParts));
   else if (outcome === "partly") lines.push(ANSWER_WORDS.partly);
   return lines.length === 0 ? undefined : lines.join(" ");
 }
 
-/** The longest a "could not confirm" line is (characters): it names a part and what is missing, so it fits one line of a Slack message. */
-export const UNCONFIRMED_LINE_CHARS = 90;
-const MAX_UNCONFIRMED_LINES = 3;
-
-/** One line cut at a word, never in the middle of one, with an ellipsis when something was left off. */
-function shortLine(text: string, max: number): string {
-  const line = plainLine(text, 1_000);
-  const points = Array.from(line);
-  if (points.length <= max) return line;
-  const cut = points.slice(0, max - 1).join("");
-  const at = cut.lastIndexOf(" ");
-  return `${(at > max / 2 ? cut.slice(0, at) : cut).replace(/[\s,;:.-]+$/u, "")}…`;
-}
-
 /**
- * What the answer says it could not confirm, as inert short lines (BETA-ANSWERS-1208). The model's own lines come first; they are cut to one short line each, so a line names the part and does not run on. A "not found" answer keeps
- * them too: when the code was read and the thing is simply not there (no test command is defined), that line is the only place the answer can say what was checked, instead of a bare "I don't know".
- * A sentence the check removed (its place was not found) is a part of the question the model tried to answer and Code could not confirm: when the model did not name every such part itself, the removed sentences' own words
- * are shown here, as what could NOT be confirmed, so the person is told which part is missing instead of being left to notice it. Only a "partly" answer does this; a "not found" one keeps just the model's lines.
+ * One honest outcome. "Not found" is for an answer with nothing kept; with the question's parts named it is never said because most sentences were removed (a part with a kept sentence stands), and a part with no kept sentence
+ * makes the answer "partly", never "answered". Without parts named, an answer with fewer than half its sentences kept is "not found" (never a score).
  */
-function unconfirmedWords(final: FinalAnswer | undefined, checked: { droppedSentences: readonly string[] } | undefined, outcome: AnswerOutcome): string[] {
-  const own = final === undefined ? [] : final.not_confirmed.map((item) => shortLine(item, UNCONFIRMED_LINE_CHARS)).filter((item) => item !== "");
-  const removed = outcome !== "partly" || checked === undefined ? [] : checked.droppedSentences.map((sentence) => shortLine(neutralizeSourceMarkers(sentence), UNCONFIRMED_LINE_CHARS)).filter((item) => item !== "");
-  const lines = own.length >= removed.length ? own : [...own, ...removed.filter((line) => !own.includes(line))];
-  return lines.slice(0, MAX_UNCONFIRMED_LINES);
+function outcomeOf(input: { final: FinalAnswer | undefined; checked: AnswerCheck | undefined; parts: number; unanswered: number }): AnswerOutcome {
+  const { final, checked } = input;
+  if (final === undefined || checked === undefined || checked.kept.length === 0) return "not_found";
+  if (input.parts === 0 && checked.kept.length * 2 < checked.written) return "not_found";
+  return checked.kept.length < checked.written || final.not_confirmed.length > 0 || input.unanswered > 0 || !checked.complete ? "partly" : "answered";
 }
 
 interface Exchange { call: string; result: string }
@@ -164,7 +150,7 @@ function hasQuestionRoom(budget: QuestionBudget, ceiling: number, now: number): 
 }
 
 /** What the model reads this turn: the question, the door's context, the thread so far and each lookup's result, every one of them framed as data. */
-function transcriptOf(input: { question: string; context: string | undefined; taskFrame?: string | undefined; briefing?: string | undefined; overview?: string | undefined; thread: readonly ThreadTurn[]; exchanges: readonly Exchange[]; exhausted: boolean }): string {
+function transcriptOf(input: { question: string; context: string | undefined; taskFrame?: string | undefined; briefing?: string | undefined; overview?: string | undefined; thread: readonly ThreadTurn[]; exchanges: readonly Exchange[]; exhausted: boolean; footer?: string | undefined }): string {
   const parts: string[] = [];
   if (input.taskFrame !== undefined) parts.push(input.taskFrame);
   parts.push(frameUntrusted({ from: "the person who asked", item: "question", text: input.question, maxBytes: 4_096 }));
@@ -185,7 +171,7 @@ function transcriptOf(input: { question: string; context: string | undefined; ta
     shown[index] = { call: "(earlier lookup)", result: "That lookup was omitted to keep the transcript bounded." };
   }
   shown.forEach((exchange, index) => parts.push(`Lookup ${String(index + 1)}: ${exchange.call}\n${exchange.result}`));
-  parts.push(input.exhausted ? TOOL_WORDS.callsUsed : "Reply now with ONE JSON object: a lookup or your final answer.");
+  parts.push(input.footer ?? (input.exhausted ? TOOL_WORDS.callsUsed : "Reply now with ONE JSON object: a lookup or your final answer."));
   return parts.join("\n\n");
 }
 
@@ -312,6 +298,16 @@ export function createAnswerService(deps: AnswerServiceDeps) {
     let spentCents: number | undefined;
     let tokens = 0;
     let response: AnswerResponse;
+    /** What one model turn used, counted against this attempt and the question's own budget. */
+    function account(reply: { text: string; tokens?: { input: number; output: number } | undefined; costCents?: number | undefined }, transcript: string): void {
+      const usedTokens = reply.tokens === undefined ? Math.ceil(Buffer.byteLength(transcript + reply.text, "utf8") / 4) : reply.tokens.input + reply.tokens.output;
+      tokens += usedTokens;
+      budget.tokens += usedTokens;
+      if (reply.costCents !== undefined) {
+        spentCents = (spentCents ?? 0) + reply.costCents;
+        budget.cents = (budget.cents ?? 0) + reply.costCents;
+      }
+    }
     async function settleSession(): Promise<void> {
       if (session === undefined) return;
       const finished = session;
@@ -387,13 +383,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
           ranOut = true;
           break;
         }
-        const usedTokens = reply.tokens === undefined ? Math.ceil(Buffer.byteLength(transcript + reply.text, "utf8") / 4) : reply.tokens.input + reply.tokens.output;
-        tokens += usedTokens;
-        budget.tokens += usedTokens;
-        if (reply.costCents !== undefined) {
-          spentCents = (spentCents ?? 0) + reply.costCents;
-          budget.cents = (budget.cents ?? 0) + reply.costCents;
-        }
+        account(reply, transcript);
         const parsedTurn = parseTurn(reply.text);
         if (parsedTurn.kind === "final") { final = parsedTurn.final; break; }
         if (parsedTurn.kind === "bad") {
@@ -412,12 +402,29 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       }
 
       // The check: every place again, at the bound commit.
-      const checked = final === undefined ? undefined : await checkAnswer({ final, heads, task: taskContext === undefined ? undefined : { taskId: taskId!, shown: taskContext.shown }, read: (...args) => diagnosedRead("citation_read_unavailable", () => code.read(...args)) });
+      const check = (answer: FinalAnswer) => checkAnswer({ final: answer, heads, task: taskContext === undefined ? undefined : { taskId: taskId!, shown: taskContext.shown }, read: (...args) => diagnosedRead("citation_read_unavailable", () => code.read(...args)) });
+      const firstChecked = final === undefined ? undefined : await check(final);
+      // REPAIR-1209: the one repair turn (repair.ts). `firstDropped` is what the first check removed, kept for the log as fixed words only.
+      const firstDropped = firstChecked?.droppedWhy ?? [];
+      const repaired = final === undefined || firstChecked === undefined ? undefined : await repairedAnswer({ first: { final, checked: firstChecked }, check,
+        canAsk: () => session !== undefined && hasQuestionRoom(budget, ceilingCents, deps.now()),
+        // The footer and the exchanges are the repair's own (repair.ts), so the transcript never says "all lookups used" when they were not; its one lookup runs on the normal toolbox, and only while one is left.
+        lookup: toolbox.exhausted ? undefined : async (call) => ({ call: JSON.stringify(call), result: (await toolbox.run(call)).text }),
+        ask: async (extra, footer) => {
+          budget.turns += 1;
+          const transcript = transcriptOf({ question: request.question, context: request.context, taskFrame, briefing, overview: overview.text, thread, exchanges: [...exchanges, ...extra], exhausted: false, footer });
+          const reply = await session!.complete({ system: ANSWER_SYSTEM_RULES, transcript, maxOutputTokens: ANSWER_LIMITS.outputTokens, signal, remainingCents: ceilingCents - questionCentsUsed(budget) });
+          account(reply, transcript);
+          return { text: reply.text, outputTokens: reply.tokens?.output };
+        } });
+      const repair = repaired?.repair ?? "none";
+      const checked = repaired?.answered.checked ?? firstChecked;
+      if (repaired !== undefined) final = repaired.answered.final;
       const written = checked?.written ?? 0;
       const keptCount = checked?.kept.length ?? 0;
-      let outcome: AnswerOutcome;
-      if (checked === undefined || keptCount === 0 || keptCount * 2 < written) outcome = "not_found";
-      else outcome = keptCount < written || final!.not_confirmed.length > 0 || !checked.complete ? "partly" : "answered";
+      // The parts of the question the model named: with them, "not found" is said only when no part has a kept sentence, and a part with none is named below (BETA-ANSWERS-1208).
+      const { parts, unanswered } = partsOf(final, checked);
+      const outcome = outcomeOf({ final, checked, parts: parts.length, unanswered: unanswered.length });
 
       // Someone's access may have ended while the model worked: nothing is returned or stored then.
       if (!(await mayAsk(personId, project))) throw notFound();
@@ -430,9 +437,9 @@ export function createAnswerService(deps: AnswerServiceDeps) {
 
       const { sources, usedSources, text } = checkedWords(outcome, checked);
       const flagged = final !== undefined ? await flagOutdated({ project, answerId, final, droppedPlaces: checked?.droppedPlaces ?? [], seen: toolbox.claimsSeen, heads, code }) : 0;
-      const unconfirmed = unconfirmedWords(final, checked, outcome);
+      const unconfirmed = unconfirmedWords({ final, checked, outcome, opened: toolbox.filesRead });
       // The model finished, wrote nothing it could cite, and said what it checked: the answer says the code was looked at (never the bare "I don't know").
-      const honesty = honestyWords(outcome, flagged, ranOut && final === undefined, codeWasUnreadable({ heads, overview, lookupsAnswered: toolbox.codeAnswered }), unusable, unconfirmed.length > 0);
+      const honesty = honestyWords(outcome, flagged, ranOut && final === undefined, codeWasUnreadable({ heads, overview, lookupsAnswered: toolbox.codeAnswered }), unusable, unconfirmed.length > 0, unanswered.length > 1);
       const wikiPages = [...toolbox.pagesRead.entries()].slice(0, 20).map(([pageId, title]) => ({ pageId, title: plainLine(title, 120) || pageId }));
       const wantsTask = outcome === "partly" || outcome === "not_found" || final?.points_at_change === true;
       const title = plainLine(final?.title ?? request.question, 100) || "Follow up on this question";
@@ -454,7 +461,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       } catch {
         log({ event: "answer.not_recorded", cause: "answer_store_unavailable" });
       }
-      log({ event: "answer.done", outcome, turns: exchanges.length + 1, lookups: toolbox.used, badReplies: bad, notConfirmed: unconfirmed.length, written, kept: keptCount, dropped: checked?.dropped.length ?? 0, complete: checked?.complete ?? false, flagged, cents: budget.cents, tokens: budget.tokens, recorded,
+      log({ event: "answer.done", outcome, turns: exchanges.length + 1, lookups: toolbox.used, badReplies: bad, notConfirmed: unconfirmed.length, written, kept: keptCount, dropped: checked?.dropped.length ?? 0, droppedReasons: firstDropped, repair, ...repairLogFields(repaired), complete: checked?.complete ?? false, flagged, cents: budget.cents, tokens: budget.tokens, recorded,
         // A gap for the wiki (J5 reads answer records): code carried the answer and the wiki showed nothing.
         gap: checked?.sources.some((source) => "repo" in source) === true && !toolbox.wikiShown });
       response = AnswerResponseSchema.parse({

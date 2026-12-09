@@ -185,6 +185,14 @@ describe("the Slack service's routing (Task 21)", () => {
     expect(starts).toEqual([routedChoiceId(bare.eventId)]);
   });
 
+  it("logs the provider's fixed end and the admin fix as fixed words on route.classified (BUSY-1209)", async () => {
+    for (const extra of [{ provider: "busy" as const }, { provider: "refused" as const }, { fix: "model" as const }]) {
+      const { logs, log, offer, notify } = setup();
+      await routeSlackRequest(message, { route: async () => ({ kind: "unclear", outcome: "unavailable", ...extra }), offer, notify, answer: async () => undefined, finish: async () => undefined, log });
+      expect(logs[0]).toEqual({ event: "route.classified", fields: { eventId: message.eventId, choiceId: routedChoiceId(message.eventId), kind: "unclear", outcome: "unavailable", ...extra, latencyMs: expect.any(Number) as number } });
+    }
+  });
+
   it("logs why a reply was not a route as a fixed word, and nothing the model said", async () => {
     const { logs, log, offer, notify } = setup();
     await routeSlackRequest(message, { route: async () => ({ kind: "unclear", outcome: "invalid", invalidReason: "truncated" }), offer, notify, answer: async () => undefined, finish: async () => undefined, log });

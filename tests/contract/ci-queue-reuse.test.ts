@@ -6,7 +6,8 @@ import { gateVerdict } from "../../scripts/ci-gate.js";
 const BASE = "b".repeat(40), MERGE = "a".repeat(40), PR_HEAD = "c".repeat(40), QUEUE = "d".repeat(40), TREE = "1".repeat(40), OTHER_TREE = "2".repeat(40);
 const HEAD_REF = `refs/heads/gh-readonly-queue/mainline/pr-42-${PR_HEAD}`;
 const RUN = "https://github.com/o/r/actions/runs/123";
-const passed = (over: Partial<QueueStatus> = {}): QueueStatus => ({ id: 10, context: QUEUE_STATUS_CONTEXT, state: "success", target_url: RUN, creator: { login: QUEUE_STATUS_CREATOR }, ...over });
+// The mark of a run that RAN THE TESTS: the gate writes `tree <tree> tests <scope>` (.github/workflows/ci.yml); a pull request's ordinary run (fast checks only) writes no mark.
+const passed = (over: Partial<QueueStatus> = {}): QueueStatus => ({ id: 10, context: QUEUE_STATUS_CONTEXT, state: "success", description: `tree ${TREE} tests changed`, target_url: RUN, creator: { login: QUEUE_STATUS_CREATOR }, ...over });
 
 /** A repository where refs/pull/42/merge is MERGE (tree TREE, first parent BASE) and HEAD is the queue's commit (tree TREE, first parent BASE). */
 function gitOf(over: { mergeTree?: string; mergeParent?: string; queueTree?: string; queueParent?: string; fetchFails?: boolean } = {}) {
@@ -53,6 +54,28 @@ describe("the merge queue's reuse of a pull request's pass (findQueueReuse)", ()
     expect((await findQueueReuse(input({ statuses: async () => [passed({ id: 1 }), passed({ id: 2, state: "failure" })] }))).reused).toBe(false);
     expect((await findQueueReuse(input({ statuses: async () => [passed({ id: 5, state: "failure" }), passed({ id: 9 })] }))).reused).toBe(true);
     expect((await findQueueReuse(input({ statuses: async () => [passed({ context: "ci/other" })] }))).reused).toBe(false);
+  });
+
+  // The tests run once, in the merge queue: a pull request's ordinary run runs none, so a pass of it proves nothing about them.
+  it("never reuses a pull request run that ran no tests: a mark with no `tests` (the old kind, or one written for a fast-checks-only run), or one for another tree", async () => {
+    for (const description of [`tree ${TREE}`, `tree ${TREE} tests none`, `tree ${TREE} tests`, `tree ${TREE} tests some`, `tests changed`, `tree ${OTHER_TREE} tests changed`, "", null, `tree ${TREE} tests changed and more`]) {
+      expect((await findQueueReuse(input({ statuses: async () => [passed({ description })] }))).reused, String(description)).toBe(false);
+    }
+    expect((await findQueueReuse(input({ statuses: async () => [passed({ description: `tree ${TREE} tests none` })] }))).reused).toBe(false);
+    // A status with no description at all (the field absent).
+    const undescribed: QueueStatus = { id: 10, context: QUEUE_STATUS_CONTEXT, state: "success", target_url: RUN, creator: { login: QUEUE_STATUS_CREATOR } };
+    expect((await findQueueReuse(input({ statuses: async () => [undescribed] }))).reused).toBe(false);
+    const refused = await findQueueReuse(input({ statuses: async () => [passed({ description: `tree ${TREE}` })] }));
+    expect(refused.reused).toBe(false);
+    expect("reason" in refused ? refused.reason : "").toContain("records no test run");
+    // A full run's mark (the whole suite) and an affected one's both count.
+    expect((await findQueueReuse(input({ statuses: async () => [passed({ description: `tree ${TREE} tests all` })] }))).reused).toBe(true);
+    expect((await findQueueReuse(input({ statuses: async () => [passed({ description: `tree ${TREE} tests changed` })] }))).reused).toBe(true);
+  });
+
+  it("stays with the newest mark when a fast-checks-only rerun adds none: an older full run's success is still the newest and is reused, a newer failure is not", async () => {
+    expect((await findQueueReuse(input({ statuses: async () => [passed({ id: 3, description: `tree ${TREE} tests all` })] }))).reused).toBe(true);
+    expect((await findQueueReuse(input({ statuses: async () => [passed({ id: 3, description: `tree ${TREE} tests all` }), passed({ id: 4, state: "failure", description: `tree ${TREE} tests all` })] }))).reused).toBe(false);
   });
 
   it("never reuses on a mark that names no run of this repository", async () => {

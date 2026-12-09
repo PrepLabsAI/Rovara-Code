@@ -1,12 +1,18 @@
 // CI's plan (DEC 242). One small job runs this first and every other job reads its answers, so a pull request spends runner time only on what its change can
 // affect, while a FULL run (everything, as before) stays available and is the one a merge needs.
 //
+// The tests run ONCE, in the merge queue (owner 2026-12-08, "turn off the solo CI run"): a pull request's ordinary run is the fast checks only, and the queue's run of the pull request
+// merged onto the latest base is where the tests run. The queue is the only run of the tests on the code that lands, so a second run on the pull request's own merge commit bought little
+// (mainline moves, so the queue's commit is rarely the pull request's; REUSE, #1262, seldom helped).
+//
 // FULL mode: a manual run (#1295: code/next has a merge queue, so no push runs CI), a pull request labelled `full-ci`, or one whose title starts with "Batch " or "Sync mainline". It runs every job
 // in full: all test shards, the whole lint (a "Batch " or "Sync mainline" pull request lints only its changed files, as any pull request does; see fullLint) and the release check (the device emulator check only on a push or a "Batch " pull request; see DEVICE_PATTERNS). The `ci-mode (full)` check exists only then.
-// AFFECTED mode (a pull request, the default): the typecheck stays full; the tests are the ones the change can reach (vitest --changed plus the tests that name a
-// changed file or one of the packages it touches), in 2 shards; lint covers the lint shards that hold changed files; the Linux runtime, device emulator and release checks run only
-// when files in their area change (the device emulator check: only device code, DEC 254zn); a Markdown-only change that no test reads runs nothing but the plan. Anything shared (vitest config, package.json, the lockfile,
-// tests/support, the workflow) falls back to the whole test suite, and the lint settings to the whole lint.
+// AFFECTED mode, on a pull request (the default): the FAST checks only. The typecheck stays full; lint covers the changed files; the release, device emulator and worker-image checks run only when files in their area
+// change (the device emulator check: only device code, DEC 254zn); NO test shard runs (tests: none, so `build` and `test` are skipped); a Markdown-only change that no test reads runs nothing but the plan.
+// AFFECTED mode, in the merge queue: the same fast checks, plus the tests the change can reach (vitest --changed plus the tests that name a changed file or one of the packages it touches), in 2 shards. Anything
+// shared (vitest config, package.json, the lockfile, tests/support, the workflow) falls back to the whole test suite, and the lint settings to the whole lint. The gate (scripts/ci-gate.ts) refuses a queue
+// plan that runs no tests unless it is Markdown-only or a reuse.
+// REUSE (#1262): see findQueueReuse below. It stands only on a pull request run that actually ran the tests (a `full-ci` or "Batch " run): the status it reads says so.
 //
 // The Linux runtime check (#1185) is the slowest job (~26 min) and, since #1192 (owner decision 2026-11-19), runs ONLY on request: a manual run with the `linux`
 // input (workflow_dispatch). It does not run on a pull request, a push, a label (`linux-ci`, `full-ci`), the merge queue or the nightly run, whatever the change
@@ -493,7 +499,37 @@ export function fullLint(input: Pick<PlanInput, "event" | "labels" | "changed">)
   return changedLint(input.changed);
 }
 
+/** Why a pull request's ordinary run has no tests: they run once, in the merge queue. */
+export const PR_FAST_REASON = "a pull request runs the fast checks only; the tests run once, in the merge queue";
+
 const changeReason = (event: string): string => (event === "merge_group" ? "the merge queue's run of a pull request on the latest base branch" : "a pull request");
+
+/** Why the merge queue's plan runs the tests it does: `shared` is the first changed file every test shares, `crowd` the number of related tests when too many name the change. */
+function affectedTestsReason(changedCount: number, shared: string | undefined, crowd: number | undefined): string {
+  if (changedCount === 0) return "no changed files were listed, so the whole suite";
+  if (shared !== undefined) return `${shared} is shared by every test, so the whole suite`;
+  return crowd === undefined ? "the tests the change can reach" : `${crowd} tests name the change, so the whole suite`;
+}
+
+/** A pull request's ordinary plan: the fast checks, no tests (`device` is whether the emulator check runs, `deviceRequired` whether the change itself touches device code). */
+function fastChecksPlan(input: PlanInput, device: boolean, deviceRequired: boolean): Plan {
+  const { changed } = input;
+  return {
+    mode: "affected",
+    modeReason: changeReason(input.event),
+    docsOnly: false,
+    tests: "none",
+    testsReason: PR_FAST_REASON,
+    shards: 1,
+    lint: changedLint(changed),
+    linux: linuxRuns(input),
+    device,
+    deviceRequired,
+    release: changed.length === 0 || changed.some((file) => anyMatch(file, RELEASE_PATTERNS)),
+    workerImage: workerImageRuns(changed),
+    extraTests: [],
+  };
+}
 
 export function planCi(input: PlanInput): Plan {
   const deviceRequired = input.changed.some((file) => anyMatch(file, DEVICE_PATTERNS));
@@ -513,17 +549,14 @@ export function planCi(input: PlanInput): Plan {
   if (docs.docsOnly) {
     return { mode: "affected", modeReason: changeReason(input.event), docsOnly: true, tests: "none", testsReason: docs.reason, shards: 1, lint: "none", linux: false, device: false, deviceRequired: false, release: false, workerImage: false, extraTests: [] };
   }
+  // The tests run once, in the merge queue: a pull request's ordinary run is the fast checks only (typecheck, lint of the changed files, and the release, device and worker-image checks
+  // when their area changes). `tests: none` skips `build` and `test`; the queue's run of this change on the latest base runs them (below).
+  if (input.event === "pull_request") return fastChecksPlan(input, deviceRequired || deviceFull || changed.length === 0, deviceRequired);
   const shared = changed.find((file) => anyMatch(file, SHARED_TEST_PATTERNS));
   const extraTests = shared === undefined && changed.length > 0 ? relatedTests(changed, input.packages, input.testSources, input.sourceGraph) : [];
   const tooMany = extraTests.length > MAX_EXTRA_TESTS;
   const tests: Scope = changed.length === 0 || shared !== undefined || tooMany ? "all" : "changed";
-  const testsReason = changed.length === 0
-    ? "no changed files were listed, so the whole suite"
-    : shared !== undefined
-      ? `${shared} is shared by every test, so the whole suite`
-      : tooMany
-        ? `${extraTests.length} tests name the change, so the whole suite`
-        : "the tests the change can reach";
+  const testsReason = affectedTestsReason(changed.length, shared, tooMany ? extraTests.length : undefined);
   const lint = changedLint(changed);
   return {
     mode: "affected",
@@ -571,16 +604,20 @@ export function planOutputs(plan: Plan): Record<string, string> {
 //   - the pull request number parses from merge_group.head_ref (refs/heads/gh-readonly-queue/mainline/pr-<N>-<sha>);
 //   - refs/pull/<N>/merge fetches, and its tree is byte-for-byte the queue commit's tree;
 //   - the merge commit's first parent and the queue commit's first parent are both merge_group.base_sha (the group is this one pull request, on the same base);
-//   - the merge commit's newest `ci/local` status is `success`, was created by github-actions[bot] (never a person's status) and names a run of this repository.
+//   - the merge commit's newest `ci/local` status is `success`, was created by github-actions[bot] (never a person's status) and names a run of this repository;
+//   - that status says the run ran the tests: its description is `tree <the tree> tests <all|changed>` (QUEUE_STATUS_DESCRIPTION). A pull request's ordinary run runs no tests (the queue is
+//     where they run), so the gate marks nothing for it, and a status from before that change (a description with no `tests`) is not reused either. In practice only a `full-ci` or "Batch " run reuses.
 // A reuse runs the plan and the gate only; the gate (scripts/ci-gate.ts) accepts it only in a merge_group run, and names the reused run.
 
 export const QUEUE_STATUS_CONTEXT = "ci/local";
 export const QUEUE_STATUS_CREATOR = "github-actions[bot]";
+/** The description the gate writes on a merge commit whose run ran the tests (.github/workflows/ci.yml, "Mark the tested merge commit"): the tree, and the scope of the tests. */
+export const QUEUE_STATUS_DESCRIPTION = /^tree ([0-9a-f]{40,64}) tests (?:all|changed)$/u;
 const SHA = /^[0-9a-f]{40}$/u;
 // #1295: the queues of mainline and code/next.
 const QUEUE_HEAD_REF = /^refs\/heads\/gh-readonly-queue\/(?:mainline|code\/next)\/pr-([1-9][0-9]{0,8})-[0-9a-f]{40}$/u;
 
-export interface QueueStatus { id?: number; context?: string; state?: string; target_url?: string | null; creator?: { login?: string } | null }
+export interface QueueStatus { id?: number; context?: string; state?: string; description?: string | null; target_url?: string | null; creator?: { login?: string } | null }
 export interface QueueReuseInput {
   repository: string;
   /** merge_group.head_ref. */
@@ -600,6 +637,20 @@ export function queuePullRequest(headRef: string): number | undefined {
   return match === null ? undefined : Number(match[1]);
 }
 
+/**
+ * Why a pull request's newest `ci/local` mark (a status of its merge commit) cannot stand for a passing run of the tests on this tree (undefined when it can): github-actions[bot]'s own, a
+ * success, a description that says the run ran the tests on this tree, and a run of this repository.
+ */
+function markNotOfTests(mark: QueueStatus, tree: string, repository: string): string | undefined {
+  if (mark.creator?.login !== QUEUE_STATUS_CREATOR) return `the newest ${QUEUE_STATUS_CONTEXT} status was not set by ${QUEUE_STATUS_CREATOR}`;
+  if (mark.state !== "success") return `the newest ${QUEUE_STATUS_CONTEXT} status is ${JSON.stringify(mark.state)}, not success`;
+  const described = QUEUE_STATUS_DESCRIPTION.exec(mark.description ?? "");
+  if (described === null) return `the newest ${QUEUE_STATUS_CONTEXT} status records no test run (the pull request's run ran the fast checks only)`;
+  if (described[1] !== tree) return `the newest ${QUEUE_STATUS_CONTEXT} status names another tree`;
+  const runUrl = mark.target_url ?? "";
+  return new RegExp(`^https://github\\.com/${repository.replace(/[.]/gu, "\\.")}/actions/runs/[0-9]+$`, "u").test(runUrl) ? undefined : "the status names no run of this repository";
+}
+
 export async function findQueueReuse(input: QueueReuseInput): Promise<QueueReuse> {
   const no = (reason: string): QueueReuse => ({ reused: false, reason });
   const pullRequest = queuePullRequest(input.headRef);
@@ -617,11 +668,9 @@ export async function findQueueReuse(input: QueueReuseInput): Promise<QueueReuse
   const ours = statuses.filter((status) => status.context === QUEUE_STATUS_CONTEXT).sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
   const latest = ours[0];
   if (latest === undefined) return no(`the merge commit has no ${QUEUE_STATUS_CONTEXT} status`);
-  if (latest.creator?.login !== QUEUE_STATUS_CREATOR) return no(`the newest ${QUEUE_STATUS_CONTEXT} status was not set by ${QUEUE_STATUS_CREATOR}`);
-  if (latest.state !== "success") return no(`the newest ${QUEUE_STATUS_CONTEXT} status is ${JSON.stringify(latest.state)}, not success`);
-  const runUrl = latest.target_url ?? "";
-  if (!new RegExp(`^https://github\\.com/${input.repository.replace(/[.]/gu, "\\.")}/actions/runs/[0-9]+$`, "u").test(runUrl)) return no("the status names no run of this repository");
-  return { reused: true, pullRequest, mergeCommit, runUrl };
+  const unproven = markNotOfTests(latest, mergeTree, input.repository);
+  if (unproven !== undefined) return no(unproven);
+  return { reused: true, pullRequest, mergeCommit, runUrl: latest.target_url ?? "" };
 }
 
 /** The plan of a reuse: only the plan and the gate run. */

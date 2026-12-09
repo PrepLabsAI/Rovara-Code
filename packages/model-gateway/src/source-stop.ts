@@ -20,12 +20,23 @@ export const openRouterRowParts = (routeClass: RouteClass | undefined, pid: stri
 /** The company-wide agent sentinel row of the versions before per-project stops: honoured (fails closed) until an operator clears it. */
 export const legacyAgentRowParts = (sourceId: string): string[] => ["task", "", "openrouter", sourceId];
 /**
- * `SOURCESTOP#<source>#<class>#<pid>` is a project's stop and its one-call-in-flight slot (AI-STORES V3-1). The two shorter keys are the company-wide rows of
+ * BYO-SLOTS-1209 (owner-approved): how many calls on a company's OWN provider account may be in flight at once per company, source, route class and project. It was one. Every call still
+ * takes its own budget hold (the rows' `committed` counts all of them, and a new call is admitted only while every row is under its cap), so the limit bounds only how many calls can still
+ * be unsettled when a call's bill lands over its hold and latches the stop. A project's row counts them in `slots`; the older single `inFlight` id (a call of a gateway from before this
+ * limit) still blocks the row until that call settles.
+ */
+export const CUSTOMER_SOURCE_SLOTS = 4;
+/** True while a project's (or an old company-wide) row has no room for another call: an older gateway's `inFlight` id, or every slot taken. */
+export const sourceSlotsFull = (row: SourceStop | undefined): boolean => row !== undefined && (row.inFlight !== undefined || (row.slots ?? 0) >= CUSTOMER_SOURCE_SLOTS);
+/** True while any call is in flight on the row (the operator clear waits for none). */
+export const sourceSlotsUsed = (row: SourceStop | undefined): boolean => row !== undefined && (row.inFlight !== undefined || (row.slots ?? 0) > 0);
+/**
+ * `SOURCESTOP#<source>#<class>#<pid>` is a project's stop and its in-flight slots (AI-STORES V3-1; BYO-SLOTS-1209 made the one slot a count). The two shorter keys are the company-wide rows of
  * the versions before: they are read (a stop there still stops every project) and cleared or written by the operator CLI only, never by a gateway call.
  */
 export const sourceStopKey = (source: CustomerSource, routeClass?: RouteClass, pid?: string): string => `SOURCESTOP#${source}${routeClass === undefined ? "" : `#${routeClass}`}${pid === undefined ? "" : `#${pid}`}`;
 export interface SourceStop {
-  routeClass?: RouteClass; pid?: string; source: CustomerSource; stopped: boolean; stopId?: string; stoppedAt?: number; callId?: string; costMicros?: number; heldMicros?: number; inFlight?: string; promotedFrom?: string;
+  routeClass?: RouteClass; pid?: string; source: CustomerSource; stopped: boolean; stopId?: string; stoppedAt?: number; callId?: string; costMicros?: number; heldMicros?: number; inFlight?: string; slots?: number; promotedFrom?: string;
   clearedBy?: string; clearedAt?: number; clearReason?: string;
 }
 /** `pid` names a project row; without it the old company-wide row of the class (or `legacy`) is cleared. */
@@ -54,6 +65,6 @@ export function stoppedBy(r: ChargeReceiptV1 | undefined, now: number, routeClas
 export function readSourceStop(value: unknown, source: CustomerSource, routeClass?: RouteClass, pid?: string): SourceStop | undefined {
   if (value === undefined) return undefined;
   const v = record(value);
-  if (v === undefined || v.source !== source || v.routeClass !== routeClass || v.pid !== pid || typeof v.stopped !== "boolean" || (v.inFlight !== undefined && typeof v.inFlight !== "string") || (v.promotedFrom !== undefined && typeof v.promotedFrom !== "string") || (v.stopped && (typeof v.stopId !== "string" || !whole(v.stoppedAt)))) throw new Error("source stop unavailable");
+  if (v === undefined || v.source !== source || v.routeClass !== routeClass || v.pid !== pid || typeof v.stopped !== "boolean" || (v.inFlight !== undefined && typeof v.inFlight !== "string") || (v.slots !== undefined && !whole(v.slots)) || (v.promotedFrom !== undefined && typeof v.promotedFrom !== "string") || (v.stopped && (typeof v.stopId !== "string" || !whole(v.stoppedAt)))) throw new Error("source stop unavailable");
   return v as unknown as SourceStop;
 }
