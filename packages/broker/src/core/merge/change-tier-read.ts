@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { ChangeRequestFile, CodeHost, HostScope, PageBudget, WorkflowSnapshot } from "@agentx/contracts";
 import { changedFilesFromHostFiles, plainChangedPath } from "../proof/changed-files.js";
 import { TIER_ENTRY_KINDS, TIER_REASON_CODES, canonicalPatchText, documentFactsOf, factKey, tierFromDiff, type DiffInput, type DocumentFacts, type HeadFacts, type TierEntryKind, type TierFile, type TierFileEntry, type TierReason } from "../decisions/change-tier.js";
-import { DOCS_SITE_PROBES, fileTypeOf, normalizedTierPath } from "../decisions/sensitive-list.js";
+import { DOCS_SITE_PROBES, INSTRUCTION_FOLDER_PATHS, fileTypeOf, normalizedTierPath } from "../decisions/sensitive-list.js";
 import { changeRequestRef, readChangeRequestFiles } from "./host-port.js";
 import { HeadFactMemo } from "./head-fact-memo.js";
 
@@ -52,10 +52,12 @@ const INSTRUCTION_ROOTS = [
   ".cursor/rules/repo.mdc", ".cursor/rules/main.md", ".cursor/rules/rules.md", ".claude/CLAUDE.md",
 ] as const;
 /**
- * Folders where instruction files live. One that exists is listed (the port's `directoryEntries`) and every file in it is read for the paths it names, like the root instruction files. One the host cannot list whole (no
- * listing or no `pathKind`, a cut listing, a link or a submodule inside, more than `INSTRUCTION_FOLDER_FILES_MAX` files or `INSTRUCTION_FOLDER_DIRS_MAX` folders) may hold files that were not read, and no document is cleared as plain docs.
+ * Folders where instruction files live: the same list that makes a path an instruction (`INSTRUCTION_FOLDER_PATHS`, so the two cannot drift). One that exists at the repository root is listed (the port's `directoryEntries`) and
+ * every file in it is read for the paths it names, like the root instruction files. One the host cannot list whole (no listing, a cut listing, a link or a submodule inside, more than `INSTRUCTION_FOLDER_FILES_MAX` files or
+ * `INSTRUCTION_FOLDER_DIRS_MAX` folders) may hold files that were not read, and no document is cleared as plain docs. A host with no `pathKind` cannot tell whether any of them exists (a file read of a folder says nothing), so
+ * it is treated as if one did: not cleared.
  */
-const INSTRUCTION_FOLDERS = [".cursor", ".claude", ".github/instructions", ".windsurf", ".clinerules", ".continue", ".agents", ".codex", ".openhands", ".kilocode", ".amazonq", ".kiro", ".gemini", ".roo", ".cline", ".trae", ".junie"] as const;
+const INSTRUCTION_FOLDERS = INSTRUCTION_FOLDER_PATHS;
 /** The instruction files an agent reads in the folders of the files it works on. */
 const NESTED_INSTRUCTION_NAMES = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"] as const;
 const INSTRUCTION_READ_MAX_BYTES = 100_000;
@@ -109,6 +111,32 @@ export function globsOf(instructionPath: string, text: string): string[] {
   return [...new Set(pathLike.flatMap((glob) => resolvedNames(instructionPath, glob.includes("/") ? glob : `**/${glob}`)))];
 }
 
+/** A changed document named by a word in a read's list of named paths: kept after this mark (`docWordsOf`). */
+const WORD_MARK = "\u0000word:";
+/** Words an instruction file may use with no document in mind (the stem of a changed `docs/index.md` or `main.md` is not taken as naming it). */
+const COMMON_DOC_STEMS: ReadonlySet<string> = new Set(["index", "main", "home", "docs", "doc", "page", "pages", "text", "data", "test", "tests", "list", "file", "files", "info", "help", "about", "notes", "overview", "intro"]);
+
+/**
+ * The name a document is called in plain words: its file name up to the first dot, lower case ("README.md" and "readme.zh-CN.md" are "readme"). Only a changed document counts, and a stem under four letters or one of
+ * `COMMON_DOC_STEMS` is too likely to be an ordinary word, so it gives undefined.
+ */
+function docStemOf(path: string): string | undefined {
+  if (fileTypeOf(path) !== "prose") return undefined;
+  const stem = (normalizedTierPath(path).split("/").at(-1) ?? "").split(".")[0] ?? "";
+  return stem.length < 4 || COMMON_DOC_STEMS.has(stem) ? undefined : stem;
+}
+
+/**
+ * Which of the changed documents' stems an instruction file's text names as a bare word ("see the README", "update the readme"), as the whole word and in any case: `readme` in "README.md" and "the Readme", not in
+ * "readmes" or "my_readme". The words are kept after `WORD_MARK`. A word that is only a document's stem names it, so an instruction that says "changelog" while `CHANGELOG.md` changed is read as naming the file: the cost
+ * of a wrong guess is a document that is looked at as an instruction, never one that goes unread.
+ */
+export function docWordsOf(text: string, stems: ReadonlySet<string>): string[] {
+  const named = new Set<string>();
+  for (const [word] of text.toLowerCase().matchAll(/[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*/gu)) if (stems.has(word)) named.add(`${WORD_MARK}${word}`);
+  return [...named];
+}
+
 /** A glob as a whole-path pattern: `**` crosses folders, `*` and `?` do not; everything else is literal. */
 function globPattern(glob: string): RegExp {
   const source = glob.split(/(\*\*\/|\*\*|\*|\?)/u).map((part) => part === "**/" ? "(?:.*/)?" : part === "**" ? ".*" : part === "*" ? "[^/]*" : part === "?" ? "[^/]" : part.replace(/[.+^${}()|[\]\\]/gu, "\\$&")).join("");
@@ -118,8 +146,9 @@ function globPattern(glob: string): RegExp {
 /** A read's plain named paths; the changed paths (normalized) its globs match are added to `out` as instruction imports. */
 function namedPathsOf(named: readonly string[], changed: readonly string[], out: Set<string>, repositoryId: string): string[] {
   const patterns = named.filter((entry) => entry.startsWith(GLOB_MARK)).map((entry) => globPattern(entry.slice(GLOB_MARK.length)));
-  for (const path of changed) if (patterns.some((pattern) => pattern.test(path))) out.add(factKey(repositoryId, path));
-  return named.filter((entry) => !entry.startsWith(GLOB_MARK));
+  const words = new Set(named.filter((entry) => entry.startsWith(WORD_MARK)).map((entry) => entry.slice(WORD_MARK.length)));
+  for (const path of changed) if (patterns.some((pattern) => pattern.test(path)) || words.has(docStemOf(path) ?? "")) out.add(factKey(repositoryId, path));
+  return named.filter((entry) => !entry.startsWith(GLOB_MARK) && !entry.startsWith(WORD_MARK));
 }
 
 export interface TierReadInput { diff: DiffInput; head: HeadFacts }
@@ -211,13 +240,36 @@ function plainEntryOf(raw: string): { kind: "dir" | "file"; name: string } | und
   return plainName && (kind === "dir" || kind === "file") ? { kind, name } : undefined;
 }
 
+/**
+ * The instruction folders at the head, from the listing of the repository root (and of `.github` when it is there): one or two reads, not one per folder. A name is matched in any case (`.Claude/` is an instruction path), and
+ * is given as the head spells it. Undefined when a listing cannot be had or was cut: the caller then asks for each folder by name.
+ */
+async function foldersFromListing(target: TierReadTarget & { headSha: string }, scope: HostScope, beforeRequest?: () => void): Promise<string[] | undefined> {
+  if (target.host.directoryEntries === undefined) return undefined;
+  const root = await folderEntries(target, scope, "", beforeRequest);
+  if (root === undefined) return undefined;
+  const named = (entries: readonly string[], parent: string, wanted: (name: string) => boolean): string[] =>
+    entries.map((raw) => raw.slice(raw.indexOf("/") + 1)).filter((name) => wanted(name.toLowerCase())).map((name) => parent === "" ? name : `${parent}/${name}`);
+  const found = named(root, "", (name) => INSTRUCTION_FOLDERS.includes(name));
+  // A `.github` that is a link or a submodule cannot be listed here: each folder is then asked for by name.
+  if (root.some((raw) => !raw.startsWith("dir/") && raw.slice(raw.indexOf("/") + 1).toLowerCase() === ".github")) return undefined;
+  for (const github of named(root, "", (name) => name === ".github")) {
+    const entries = await folderEntries(target, scope, github, beforeRequest);
+    if (entries === undefined) return undefined;
+    found.push(...named(entries, github, (name) => INSTRUCTION_FOLDERS.includes(`.github/${name}`)));
+  }
+  return found;
+}
+
 /** Every file in the instruction folders that exist at the head, and whether each of them could be listed whole. */
 async function instructionFolderFiles(target: TierReadTarget & { headSha: string }, scope: HostScope, exists: (path: string) => Promise<boolean>, beforeRequest?: () => void): Promise<{ files: string[]; whole: boolean }> {
   const files: string[] = [];
   let whole = true;
   const read = { files: 0, folders: 0 };
-  for (const folder of INSTRUCTION_FOLDERS) {
-    if (!(await exists(folder))) continue;
+  if (target.host.pathKind === undefined) return { files, whole: false };
+  const atRoot = await foldersFromListing(target, scope, beforeRequest);
+  for (const folder of atRoot ?? INSTRUCTION_FOLDERS) {
+    if (atRoot === undefined && !(await exists(folder))) continue;
     const listed = await listInstructionFolder(target, scope, folder, read, beforeRequest);
     if (listed === undefined) whole = false;
     else files.push(...listed);
@@ -257,13 +309,6 @@ export async function readHeadFacts(targets: ReadonlyArray<TierReadTarget & { he
           async () => (await target.host.fileAtRevision(ref.repository, path, target.headSha, scope, { maxBytes: 2_000_000 })) !== undefined, beforeRequest, true);
         return got === undefined || got.value;
       };
-      const read = async (path: string): Promise<{ imports: readonly string[] | undefined } | undefined> => {
-        const got = await headFactRead(target, scope, ["imports", path], async () => {
-          const body = await target.host.fileAtRevision(ref.repository, path, target.headSha, scope, { maxBytes: INSTRUCTION_READ_MAX_BYTES });
-          return body === undefined ? undefined : [...importsOf(path, body), ...globsOf(path, body).map((glob) => `${GLOB_MARK}${glob}`)];
-        }, beforeRequest, true);
-        return got === undefined ? undefined : { imports: got.value };
-      };
       // Instruction files: the roots, the ones in the folders of the changed files, then what each of them imports, to a depth of five.
       const names = all.flatMap((file) => [file.path, ...(file.previousPath === undefined ? [] : [file.previousPath])]);
       const folders = [...new Set(names.flatMap((path) => {
@@ -279,6 +324,16 @@ export async function readHeadFacts(targets: ReadonlyArray<TierReadTarget & { he
       // A file the listing showed is there: one that then reads as nothing (a submodule GitHub lists as a file, a link out of the repository) was not read.
       const listedFiles = new Set(inFolders.files);
       const changedNames = [...new Set(names.map((path) => normalizedTierPath(path)))];
+      const stems = new Set(changedNames.flatMap((path) => docStemOf(path) ?? []));
+      // The words of a changed document's name (see `docWordsOf`) are part of what a read answers, so they are part of what it is remembered by.
+      const stemsKey = createHash("sha256").update([...stems].sort().join("\n")).digest("hex");
+      const read = async (path: string): Promise<{ imports: readonly string[] | undefined } | undefined> => {
+        const got = await headFactRead(target, scope, ["imports", path, stemsKey], async () => {
+          const body = await target.host.fileAtRevision(ref.repository, path, target.headSha, scope, { maxBytes: INSTRUCTION_READ_MAX_BYTES });
+          return body === undefined ? undefined : [...importsOf(path, body), ...globsOf(path, body).map((glob) => `${GLOB_MARK}${glob}`), ...docWordsOf(body, stems)];
+        }, beforeRequest, true);
+        return got === undefined ? undefined : { imports: got.value };
+      };
       const seen = new Set<string>();
       let followed = 0;
       while (queue.length > 0) {

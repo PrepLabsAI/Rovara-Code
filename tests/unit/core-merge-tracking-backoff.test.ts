@@ -143,9 +143,12 @@ it("retains completed immutable probes after allowance exhaustion so a large hea
   const w = await world();
   w.codeHost.fileAtRevision = async () => undefined;
   w.codeHost.pathKind = async () => "none";
+  // The same empty root at both heads, so the cold count is the count the second head needs.
+  w.codeHost.directoryEntries = async () => ({ entries: [], complete: true });
   const target = { host: w.codeHost, repositoryId: "app", repositoryUrl: "https://github.com/acme/app", number: 1, headSha: w.world.prs[0]!.head };
   let cold = 0;
   await readHeadFacts([{ ...target, headSha: "f".repeat(40) }], files, { orgId: ORG }, () => { cold++; });
+  expect(cold).toBeGreaterThan(30);
   let used = 0;
   await expect(readHeadFacts([target], files, { orgId: ORG }, () => { if (++used > 30) throw new Error("allowance spent"); })).rejects.toThrow("allowance spent");
   let resumed = 0;
@@ -277,7 +280,7 @@ it("reuses only parsed existence facts when a host has no path-kind port", async
   const w = await world();
   // The fake inherits the optional method: shadow it to exercise the fallback.
   Object.defineProperty(w.codeHost, "pathKind", { value: undefined });
-  w.codeHost.fileAtRevision = async (_repo, path) => path === ".cursor" ? "x".repeat(2_000_000) : undefined;
+  w.codeHost.fileAtRevision = async (_repo, path) => path === "mkdocs.yml" ? "x".repeat(2_000_000) : undefined;
   const writes = vi.spyOn(HeadFactMemo.prototype, "set");
   const target = { host: w.codeHost, repositoryId: "app", repositoryUrl: "https://github.com/acme/app", number: 1, headSha: "a".repeat(40) };
   const head = await readHeadFacts([target], files, { orgId: ORG });
