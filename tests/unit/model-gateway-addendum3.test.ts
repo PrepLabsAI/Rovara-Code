@@ -68,10 +68,13 @@ it("ADDENDUM-3 parallel overrun calls admit one, count each retryable busy and a
     for (let i = 0; i < 2; i++) {
       const busy = await call(deps, requestBody, mint({ tid: `other_${i}` }));
       expect(busy.status).toBe(429); expect(busy.headers["retry-after"]).toBe("2");
+      // BUSY-RETRY-1209: the gateway's own busy answer carries the mark that lets the runtime send the call once more.
+      expect(busy.headers["x-rovara-overrun-busy"]).toBe("1");
       expect(busy.text()).toBe('{"error":{"type":"busy","message":"Another call for this company may exceed its reserved cost right now; try again in a moment."}}');
     }
     expect(f.logs.filter((x) => (x as { event: string }).event === "overrun_busy")).toEqual([
-      { event: "overrun_busy", company: claims.cid }, { event: "overrun_busy", company: claims.cid },
+      // BUSY-1209: the log says which of the three overrun-capable reasons the refused call had (here: the price row is missing).
+      { event: "overrun_busy", company: claims.cid, cause: "price_estimated" }, { event: "overrun_busy", company: claims.cid, cause: "price_estimated" },
     ]);
     expect(busyCount).toBe(2);
     const priced = setup({ meter: f.meter }); expect((await call(priced.deps)).status).toBe(200);

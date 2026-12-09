@@ -7,7 +7,7 @@
 //    model's words. The Slack service says its fixed words for that kind when the turn fails; this module never sends them.
 //  - A token that cannot be had, or a runtime that cannot be made, throws; nothing is sent.
 import { GATEWAY_PAUSE_HEADER, isRovaraAiPaused, modelRefusalFor, type ModelRefusal } from "@agentx/contracts";
-import { ROUTE_PROVIDER, createModelRuntimeWithFallback } from "@agentx/model-runtime";
+import { OVERRUN_BUSY_HEADER, ROUTE_PROVIDER, createModelRuntimeWithFallback } from "@agentx/model-runtime";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 export interface CompanyGatewayRuntime {
@@ -27,13 +27,17 @@ export async function createCompanyGatewayRuntime(input: {
   fetch?: typeof fetch;
 }): Promise<CompanyGatewayRuntime> {
   let refusal: ModelRefusal | undefined;
+  // BUSY-RETRY-1209: set while the only refusal seen is the gateway's own overrun-busy 429 (nothing held or charged; the runtime sends the call once more). An answer after it clears the refusal: the call went through.
+  let busyOnly = false;
   const send = input.fetch ?? fetch;
   const observed: typeof fetch = async (target, init) => {
     // Pi's Anthropic client calls `<base>/v1/messages?beta=true`; the gateway's answers route takes the path with no query (an unknown query is no route), so the one query the client adds is dropped.
     const url = new URL(target instanceof Request ? target.url : target.toString());
     if (url.search === "?beta=true") url.search = "";
     const response = await send(url.toString(), init);
+    if (response.ok && busyOnly) { refusal = undefined; busyOnly = false; }
     if (!response.ok && refusal === undefined) {
+      busyOnly = response.status === 429 && response.headers.get(OVERRUN_BUSY_HEADER) === "1";
       // The gateway's pause (no connected account, no room): its fixed header on a 403 or 422. Anything else that failed is "unavailable".
       refusal = isRovaraAiPaused(response.status, (await response.clone().text().catch(() => "")).slice(0, 65_536)) ? "installPaused" : (response.status === 403 || response.status === 422) && response.headers.get(GATEWAY_PAUSE_HEADER) !== null
         ? modelRefusalFor(response.headers.get(GATEWAY_PAUSE_HEADER) ?? undefined)

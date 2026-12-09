@@ -17,6 +17,7 @@ import { askSlackModelAccessForIdentity, type SlackModelAccessWiring } from "../
 import { classifierForTurn, refusalWords, requestRouterFor, resolveTurnModels, turnRefusalWords, withoutBrokerRequestId } from "../../packages/slack-service/src/slack-company-models.js";
 import { json as brokerJson } from "../../packages/broker/src/aws/broker-primitives.js";
 import { createCompanyGatewayRuntime } from "../../packages/orchestrator/src/gateway-model.js";
+import { OVERRUN_BUSY_HEADER, OVERRUN_BUSY_RETRY } from "@agentx/model-runtime";
 
 const ORG_A = "org_slackmodela000000000" as const;
 const ORG_B = "org_slackmodelb000000000" as const;
@@ -337,6 +338,37 @@ describe("the gate's classifier and the message router use the same company runt
     expect(claimsOf(w.gatewayCalls[0]!.token)).toMatchObject({ cid: ORG_A, stp: ANSWERS_STEP });
     expect(w.gatewayCalls[0]!.body["max_tokens"]).toBe(800);
     expect(install).not.toHaveBeenCalled();
+  });
+
+  // BUSY-RETRY-1209: two Slack mentions at once; the gateway allows one overrun-capable call per company and answers the second with its own busy 429 (nothing held or charged).
+  const busy = () => new Response(JSON.stringify({ error: { type: "busy", message: "Another call for this company may exceed its reserved cost right now; try again in a moment." } }), { status: 429, headers: { "content-type": "application/json", "retry-after": "2", [OVERRUN_BUSY_HEADER]: "1" } });
+  it("two requests at once: the busy one is sent again and routes on the model's answer, with NO unavailable card", async () => {
+    const was = OVERRUN_BUSY_RETRY.delayMs; OVERRUN_BUSY_RETRY.delayMs = 10;
+    try {
+      let inFlight = 0;
+      const w = world({ gateway: () => { inFlight += 1; return inFlight === 2 ? busy() : sse(route("question")); } });
+      const [first, second] = await Promise.all([routerOf(w, TEAM_A)("what is open?"), routerOf(w, TEAM_A)("what is closed?")]);
+      expect(first.outcome).toBe("ok");
+      expect(second).toEqual({ kind: "question", outcome: "ok" });
+      expect(w.gatewayCalls).toHaveLength(3);
+    } finally { OVERRUN_BUSY_RETRY.delayMs = was; }
+  });
+
+  it("a busy answer that never clears is the plain `unavailable` after one retry, never a second one", async () => {
+    const was = OVERRUN_BUSY_RETRY.delayMs; OVERRUN_BUSY_RETRY.delayMs = 10;
+    try {
+      const w = world({ gateway: () => busy() });
+      const result = await routerOf(w, TEAM_A)("what is open?");
+      expect(result.outcome).toBe("unavailable");
+      expect(w.gatewayCalls).toHaveLength(1 + OVERRUN_BUSY_RETRY.retriesMax);
+    } finally { OVERRUN_BUSY_RETRY.delayMs = was; }
+  });
+
+  it("a provider's own 429 (no busy mark) is not sent again and stays `unavailable`", async () => {
+    const w = world({ gateway: () => new Response(JSON.stringify({ error: { type: "rate_limit_error", message: "x" } }), { status: 429, headers: { "content-type": "application/json", "retry-after": "2" } }) });
+    const result = await routerOf(w, TEAM_A)("what is open?");
+    expect(result.outcome).toBe("unavailable");
+    expect(w.gatewayCalls).toHaveLength(1);
   });
 
   it("a company with no AI connected routes `unavailable` (the three-choice card) and the gateway's pause is not echoed", async () => {
