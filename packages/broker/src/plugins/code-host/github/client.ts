@@ -583,7 +583,7 @@ export class GitHubAppCredentialProvider {
     const parsed = parseGitHubRepository(repositoryUrl);
     const expectedFullName = `${parsed.owner}/${parsed.name}`;
     const installed = await this.installed(parsed, scope);
-    const token = await this.createInstallationToken(installed, { contents: "read" }, scope);
+    const token = await this.readTokenFor(installed, scope);
     const response = await this.fetchImplementation(
       `https://api.github.com/repos/${encodeURIComponent(installed.owner)}/${encodeURIComponent(installed.name)}`,
       { headers: githubHeaders(token), signal: AbortSignal.timeout(5_000), redirect: "error" },
@@ -679,10 +679,7 @@ export class GitHubAppCredentialProvider {
 
   async getPullRequest(repositoryUrl: string, number: number, scope: GitHubTokenScope): Promise<GitHubPullRequestDetails> {
     const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
-    const token = await this.createInstallationToken(repository, {
-      contents: "read",
-      pull_requests: "read",
-    }, scope);
+    const token = await this.diffTokenFor(repository, scope);
     return this.getPullRequestWithToken(repository, number, token);
   }
 
@@ -924,7 +921,7 @@ export class GitHubAppCredentialProvider {
     let token: string;
     try {
       const installed = await this.installed(repository, scope);
-      token = await this.createInstallationToken(installed, { contents: "read" }, scope);
+      token = await this.readTokenFor(installed, scope);
     } catch (error) {
       // A repository the App no longer covers (removed from the installation, or the installation no longer bound to this company) has nothing to read, now or on any retry: answered as "not found", never thrown.
       if (isAgentXError(error) && (error.code === "CONFIG_INVALID" || error.code === "GITHUB_NOT_CONNECTED")) return { status: 404, body: undefined };
@@ -1385,7 +1382,7 @@ export class GitHubAppCredentialProvider {
   async readCodeOwners(repositoryUrl: string, branch: string, scope: GitHubTokenScope): Promise<string | undefined> {
     if (branch.length === 0 || branch.length > 255 || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/u.test(branch) || branch.includes("..") || branch.endsWith("/") || branch.endsWith(".lock")) throw agentXError("CONFIG_INVALID", "the branch name is invalid");
     const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
-    const token = await this.createInstallationToken(repository, { contents: "read" }, scope);
+    const token = await this.readTokenFor(repository, scope);
     for (const path of [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"]) {
       const response = await this.fetchImplementation(
         `https://api.github.com/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/contents/${path}?ref=${encodeURIComponent(branch)}`,
@@ -1680,7 +1677,7 @@ export class GitHubAppCredentialProvider {
   /** Reads a bounded PR diff summary for a code-aware, owner-approved feedback proposal. */
   async getPullRequestChangedFiles(repositoryUrl: string, number: number, scope: GitHubTokenScope): Promise<GitHubPullRequestChangedFile[]> {
     const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
-    const token = await this.createInstallationToken(repository, { contents: "read", pull_requests: "read" }, scope);
+    const token = await this.diffTokenFor(repository, scope);
     const response = await this.fetchImplementation(
       `https://api.github.com/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/pulls/${number}/files?per_page=100`,
       { headers: { ...githubHeaders(token), accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(8_000), redirect: "error" },
@@ -1701,7 +1698,7 @@ export class GitHubAppCredentialProvider {
   /** Current authoritative feedback, including thread resolution, read with a repository-scoped token. */
   async getPullRequestFeedback(repositoryUrl: string, number: number, scope: GitHubTokenScope): Promise<GitHubPullRequestFeedback> {
     const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
-    const token = await this.createInstallationToken(repository, { contents: "read", pull_requests: "read", issues: "read" }, scope);
+    const token = await this.readTokenWith(repository, { contents: "read", pull_requests: "read", issues: "read" }, scope);
     const prUrl = pullRequestUrl(repository, number);
     const before = await this.getPullRequestWithToken(repository, number, token);
     if (before.number !== number) throw feedbackReadError("PR scope mismatch");
@@ -1858,7 +1855,7 @@ export class GitHubAppCredentialProvider {
   async getCommitTree(repositoryUrl: string, commitSha: string, scope: GitHubTokenScope): Promise<string> {
     if (!/^[a-f0-9]{40}$/u.test(commitSha)) throw agentXError("CONFIG_INVALID", "commit identity is invalid");
     const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
-    const token = await this.createInstallationToken(repository, { contents: "read" }, scope);
+    const token = await this.readTokenFor(repository, scope);
     return this.getCommitTreeSha(repository, commitSha, token);
   }
 
@@ -2186,11 +2183,22 @@ export class GitHubAppCredentialProvider {
     return token;
   }
 
+  /** Reuse a read-only token for any set of permissions asked for the same repository (the feedback read's); `installed()` checks the live org binding before every call, and nothing is kept past `READ_TOKEN_REUSE_MS`. */
+  private readTokenWith(repository: InstalledRepository, permissions: Record<string, "read">, scope: GitHubTokenScope): Promise<string> {
+    const key = `${repository.installationId}:${repository.owner.toLowerCase()}/${repository.name.toLowerCase()}:${Object.entries(permissions).sort().map(([name, level]) => `${name}=${level}`).join(",")}`;
+    const cached = this.readTokens.get(key);
+    if (cached !== undefined && cached.expiresAt > this.now()) return cached.token;
+    const token = this.createInstallationToken(repository, permissions, scope);
+    this.readTokens.set(key, { token, expiresAt: this.now() + READ_TOKEN_REUSE_MS });
+    void token.catch(() => { if (this.readTokens.get(key)?.token === token) this.readTokens.delete(key); });
+    return token;
+  }
+
   /** The parents of a commit GitHub holds in the installed repository; throws when GitHub does not have that commit. */
   async getCommitParents(repositoryUrl: string, commitSha: string, scope: GitHubTokenScope): Promise<string[]> {
     if (!/^[a-f0-9]{40}$/u.test(commitSha)) throw agentXError("CONFIG_INVALID", "commit identity is invalid");
     const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
-    const token = await this.createInstallationToken(repository, { contents: "read" }, scope);
+    const token = await this.readTokenFor(repository, scope);
     const value = await this.getCommitObject(repository, commitSha, token);
     if (!Array.isArray(value.parents)) throw feedbackReadError("invalid commit parents");
     return value.parents.map((parent) => {
@@ -2380,7 +2388,7 @@ export class GitHubAppCredentialProvider {
   async getBranchHead(repositoryUrl: string, branch: string, scope: GitHubTokenScope): Promise<string> {
     if (!WORKING_BRANCH_PATTERN.test(branch)) throw agentXError("CONFIG_INVALID", "branch name is invalid");
     const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
-    const token = await this.createInstallationToken(repository, { contents: "read" }, scope);
+    const token = await this.readTokenFor(repository, scope);
     const response = await this.fetchImplementation(
       `https://api.github.com/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/git/ref/heads/${branch}`,
       { headers: githubHeaders(token), signal: AbortSignal.timeout(8_000), redirect: "error" },

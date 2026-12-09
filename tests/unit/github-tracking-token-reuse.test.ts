@@ -54,6 +54,30 @@ describe("tracking reads share the installation and its tokens across phases, ro
     expect(w.calls.other).toBeGreaterThan(3);
   });
 
+  it("the reads a tracking row makes outside a phase budget (identity, feedback, changed files, commit parents, code owners, branch head, the pull request) mint one token per permission set for the provider's life, not one per call (beta 2026-12-09: three to four mints a row, every row, every minute)", async () => {
+    const w = world();
+    const scope = { orgId: IMPLICIT_COMPANY_ID };
+    const p = w.provider as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const sha = "a".repeat(40);
+    const reads = [
+      () => p.getRepositoryIdentity!(REPO, scope),
+      () => p.readCodeOwners!(REPO, "develop", scope),
+      () => p.getCommitParents!(REPO, sha, scope),
+      () => p.getBranchHead!(REPO, "develop", scope),
+      () => p.getPullRequest!(REPO, 1, scope),
+      () => p.getPullRequestChangedFiles!(REPO, 1, scope),
+      () => p.getPullRequestFeedback!(REPO, 1, scope),
+    ];
+    for (let round = 0; round < 3; round += 1) for (const read of reads) await read().catch(() => undefined);
+    // Three permission sets: contents; contents and pull requests; contents, pull requests and issues. Each is minted once for twenty-one reads.
+    expect(w.calls.mint).toBe(3);
+    expect(w.calls.installation).toBe(1);
+    // Past the reuse time they are minted again, once.
+    w.clock.ms += 6 * 60_000;
+    for (const read of reads) await read().catch(() => undefined);
+    expect(w.calls.mint).toBe(6);
+  });
+
   it("mints again once the token is older than the reuse time, and keeps the installation", async () => {
     const w = world();
     await w.read();
