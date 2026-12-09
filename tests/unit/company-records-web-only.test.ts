@@ -29,7 +29,10 @@ describe("webAppOnly rows", () => {
     expect(marked.filter((route) => route.id === undefined).map((route) => `${route.method} ${route.path}`).sort()).toEqual([
       "DELETE /v1/dev/company/slack/people/{personId}", "DELETE /v1/dev/me/slack-links/{teamId}/{linkId}", "GET /v1/dev/company/slack/people", "GET /v1/dev/me/people-confirm/{token}",
       "GET /v1/dev/me/slack-links", "GET /v1/dev/me/slack-links/pending/{token}", "POST /v1/dev/me/people-confirm/{token}", "POST /v1/dev/me/slack-links/pending/{token}/confirm",
-    ]);
+      // Code API 1.41: join policy and requests to join (the person's own found, ask, requests and cancel, and an owner or admin's policy, approve and decline).
+      "DELETE /v1/dev/join/requests/{companyId}", "GET /v1/dev/company/join", "GET /v1/dev/join/found", "GET /v1/dev/join/requests", "POST /v1/dev/company/join/requests/{personId}/approve",
+      "POST /v1/dev/company/join/requests/{personId}/decline", "POST /v1/dev/join", "PUT /v1/dev/company/join/policy",
+    ].sort());
   });
 
   it.each(marked.map((route) => [route.id ?? route.path, route] as const))("%s: refused for the CLI token, a scoped client and a full-access client that is not the web app; reached by the web app's client", async (_id, route) => {

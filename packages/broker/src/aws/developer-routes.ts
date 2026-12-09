@@ -31,6 +31,7 @@ import { isGithubConnectPath, routeGithubConnect, type GithubConnectWiring } fro
 import { isGithubLinkPath, routeGithubLink, type GithubLinkWiring } from "./github-account-link-routes.js";
 import { isLinearAccountLinkPath, routeLinearAccountLink, type LinearLinkWiring } from "./linear-account-link-routes.js";
 import { isPendingPath, isSlackPersonLinkPath, routeSlackPersonLink } from "./slack-person-link-routes.js";
+import { isCompanyJoinPath, routeCompanyJoin, type CompanyJoinWiring } from "./company-join-routes.js";
 import { afterSlackSignIn, confirmForOldPage, type SlackPersonLinkWiring } from "./slack-person-link.js";
 import { isPeopleConfirmAppPath, peopleConfirmToken, routePeopleConfirmApp } from "./people-confirm-app-routes.js";
 import { SLACK_LINK_APP_PATH } from "./slack-company-wiring.js";
@@ -171,6 +172,8 @@ export interface DeveloperApiConfiguration {
   linearLink?: LinearLinkWiring;
   /** Slack account linking (slack-person-link-routes.ts): a person links their own Slack account in the web app, and the company's admin lists and removes links. Absent: the pending-link routes answer `not_set_up`, the others are unknown. */
   slackPersonLink?: SlackPersonLinkWiring;
+  /** Join policy and requests to join (company-join-routes.ts). Absent: those routes are unknown. */
+  companyJoin?: CompanyJoinWiring;
   /** The web app's origin (WEB_APP_ORIGIN, a plain https origin). Set: the old browser pages for a Slack link code and a People confirmation answer a 302 to the app's own page; unset: they serve themselves, as before. */
   webAppOrigin?: string;
   /** L2-4: the company's hosted intake (the first team pick seeds the ticket updates); its waiting-ticket routes are the core's (core-host/intake-routes.ts). Set only where a core is wired and Linear is wired. */
@@ -2646,6 +2649,19 @@ async function slackPersonLinkRoute(deps: DeveloperRouteDependencies, request: A
   return routeSlackPersonLink(slackPersonLinkContext(deps), caller, await companyOrNone(deps, caller.developerId), request, url);
 }
 
+/**
+ * Join policy and requests to join (company-join-routes.ts). Unknown, before anyone is authenticated, without the company layer or the wiring. A person with no company is let through to ask; the rows that
+ * change a company's people check the caller's live owner or admin membership themselves.
+ */
+async function companyJoinRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+  const wiring = deps.developer.companyJoin;
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
+  const route = devRouteOf(request.method, url.pathname);
+  if (route === undefined) throw routeNotServed("not found");
+  const caller = await authenticateCaller(deps, request.headers.authorization, route, { companyless: true });
+  return routeCompanyJoin({ documentClient: deps.documentClient, signInTableName: deps.developer.signInTableName, now: deps.now, ...wiring }, caller, request, url);
+}
+
 /** Guided onboarding PR 4: the Add to Slack routes. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function slackInstallRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.slackInstall;
@@ -2981,12 +2997,19 @@ function routeCompanyOwnPath(deps: DeveloperRouteDependencies, request: AdaptedH
   return undefined;
 }
 
+/** The routes about a person's own standing in a company: their Slack links, and joining a company (the next to each other so the router keeps one branch for both). */
+function routePersonLinkPath(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  if (isSlackPersonLinkPath(url.pathname)) return slackPersonLinkRoute(deps, request, url);
+  return isCompanyJoinPath(url.pathname) ? companyJoinRoute(deps, request, url) : undefined;
+}
+
 function routePreAuthDeveloperPath(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
   if (isServerReadRequest(request.method, url.pathname)) return routeServerRead(deps, request, url);
   if (isCompanyMemberPath(url.pathname)) return companyAdminRoute(deps, request, url);
   if (isGithubConnectPath(url.pathname)) return githubConnectRoute(deps, request, url);
   if (isGithubLinkPath(url.pathname)) return githubLinkRoute(deps, request, url);
-  if (isSlackPersonLinkPath(url.pathname)) return slackPersonLinkRoute(deps, request, url);
+  const person = routePersonLinkPath(deps, request, url);
+  if (person !== undefined) return person;
   if (isPeopleConfirmAppPath(url.pathname)) return peopleConfirmAppRoute(deps, request, url);
   if (isSlackProjectBindingPath(url.pathname)) return slackProjectBindingRoute(deps, request, url);
   if (isSlackChannelLinkPath(url.pathname)) return slackChannelLinkRoute(deps, request, url);

@@ -70,7 +70,9 @@ const operatorKinds = ["company-create", "company-preapprove", "company-preappro
   // #1612: the install's own company, made or adopted once, and read.
   "company-install-ensure", "company-install-read",
   // #1613: the company's new name (the broker's company details route, which pins the live owner or admin).
-  "company-rename"];
+  "company-rename",
+  // Auth redesign 1209 item 23: join policy and requests to join (the broker's join routes, which pin the caller's live membership).
+  "company-join-try", "company-join-request", "company-join-auto", "company-join-cancel", "company-join-decide", "company-join-policy-set"];
 const operatorOwners = new Set([
   "packages/broker/src/developer/server.ts", "packages/broker/src/developer/company-operator.ts",
   "packages/broker/src/developer/company-membership.ts", "packages/broker/src/developer/company-issuer.ts",
@@ -90,7 +92,8 @@ it("only the strict member helper constructs member kinds; broker sources never 
     const allowed = source.path === "packages/broker/src/aws/developer-routes.ts" ? ["company-preapprove", "company-preapproval-withdraw", "company-preapproval-resend", "company-invite-create", "company-invite-list", "company-invite-revoke", "company-self-serve-set", "company-self-create"] : source.path === "packages/broker/src/aws/company-member-forwarding.ts" ? ["company-member-revoke", "company-member-role-set", "company-member-list"]
       : source.path === "packages/broker/src/aws/company-details-routes.ts" ? ["company-rename"]
         // #1647: the company's invites, for the route that pins the live owner or admin's company.
-        : source.path === "packages/broker/src/aws/company-preapproval-list.ts" ? ["company-preapprovals-list"] : [];
+        : source.path === "packages/broker/src/aws/company-preapproval-list.ts" ? ["company-preapprovals-list"]
+          : source.path === "packages/broker/src/aws/company-join-routes.ts" ? ["company-join-try", "company-join-request", "company-join-auto", "company-join-cancel", "company-join-decide", "company-join-policy-set"] : [];
     for (const kind of operatorKinds.filter((kind) => !allowed.includes(kind))) {
       expect(source.text, source.path).not.toMatch(new RegExp(`["'\x60]${kind}["'\x60]`));
     }

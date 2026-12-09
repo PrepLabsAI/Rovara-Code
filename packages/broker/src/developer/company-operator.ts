@@ -6,6 +6,8 @@ import { emailIndexKey, type DeveloperSignInStore } from "./store.js";
 import { CompanyMemberRefusal, MemberListInput, type CompanyMemberReply } from "./company-member-contract.js";
 import { CompanyIssuerSettings } from "./company-issuer.js";
 import type { CompanyInviteStore, SelfCreateResult } from "./company-invites.js";
+import { JoinPolicySchema } from "@preplabsai/rovara-code-api";
+import { JoinSignal, type CompanyJoinStore, type JoinReply } from "./company-join.js";
 import { InstallCompanyName, type EnsureInstallCompanyResult, type InstallCompanyStore } from "./install-company.js";
 
 /** A company an operator event may name: never the built-in placeholder (#1650). */
@@ -34,13 +36,23 @@ const request = z.discriminatedUnion("kind", [
   // #1612: the install's own company: made once (or adopted, when an operator already moved the install into a named company) and read. Idempotent.
   z.object({ kind: z.literal("company-install-ensure"), name: InstallCompanyName, ownerEmail: CompanyEmail.optional(), adoptCompanyId: RealCompanyId.optional() }).strict(),
   z.object({ kind: z.literal("company-install-read") }).strict(),
+  // Join policy and requests to join (item 23). The broker pins the person (the caller's own sign-in) and the actor (their live membership); no kind here carries a role, and an approval only ever makes a plain member.
+  // `signal` is the person's own Slack workspace and user, which the sign-in service checks against the person's sign-in record; the broker has checked the workspace is the company's and the person a full member.
+  z.object({ kind: z.literal("company-join-try"), personId: CompanyPersonId }).strict(),
+  z.object({ kind: z.literal("company-join-request"), companyId: RealCompanyId, personId: CompanyPersonId, signal: JoinSignal, defaultPolicy: z.enum(["invite_only", "request"]) }).strict(),
+  z.object({ kind: z.literal("company-join-auto"), companyId: RealCompanyId, personId: CompanyPersonId, signal: JoinSignal }).strict(),
+  z.object({ kind: z.literal("company-join-cancel"), companyId: RealCompanyId, personId: CompanyPersonId }).strict(),
+  // An approval carries the broker's attestation that it checked the person's Slack standing just now; a decline needs none.
+  z.object({ kind: z.literal("company-join-decide"), companyId: RealCompanyId, personId: CompanyPersonId, createdBy: CompanyPersonId, decision: z.enum(["approve", "decline"]), slackCheck: z.literal("full_member").optional() }).strict()
+    .refine((value) => value.decision === "decline" || value.slackCheck === "full_member"),
+  z.object({ kind: z.literal("company-join-policy-set"), companyId: RealCompanyId, createdBy: CompanyPersonId, policy: JoinPolicySchema.optional(), discoverable: z.boolean().optional() }).strict(),
   // #1613: the company's new name, by a live owner or admin the broker pins (`createdBy`); the store checks that person again inside the write. Never the built-in company.
   z.object({ kind: z.literal("company-rename"), companyId: RealCompanyId, name: CompanySelfServeNameSchema, createdBy: CompanyPersonId.optional() }).strict(),
 ]);
 export type CompanyOperatorRequest = z.infer<typeof request>;
-export type CompanyOperatorResponse = { ok: true; companyId?: string; expiresAt?: number; preapprovals?: Awaited<ReturnType<CompanySignInStore["list"]>>["preapprovals"]; more?: boolean }
+export type CompanyOperatorResponse = JoinReply | { ok: true; companyId?: string; expiresAt?: number; preapprovals?: Awaited<ReturnType<CompanySignInStore["list"]>>["preapprovals"]; more?: boolean }
   | CompanyMemberReply | { ok: true; codeId: string } | ({ ok: true } & CompanyInviteList) | SelfCreateResult | ({ ok: true } & EnsureInstallCompanyResult);
-export async function companyOperator(deps: { store: CompanySignInStore; invites?: CompanyInviteStore; installCompany?: InstallCompanyStore; clients?: DeveloperSignInStore; now: () => number; log: (entry: Record<string, unknown>) => void; newCompanyId?: () => string }, event: unknown): Promise<CompanyOperatorResponse> {
+export async function companyOperator(deps: { store: CompanySignInStore; invites?: CompanyInviteStore; join?: CompanyJoinStore | undefined; installCompany?: InstallCompanyStore; clients?: DeveloperSignInStore; now: () => number; log: (entry: Record<string, unknown>) => void; newCompanyId?: () => string }, event: unknown): Promise<CompanyOperatorResponse> {
   const parsed = request.safeParse(event);
   if (!parsed.success) return { ok: false, error: "invalid_request" };
   try {
@@ -69,7 +81,7 @@ export async function companyOperator(deps: { store: CompanySignInStore; invites
         }
       }
     }
-    if (isInstallRequest(input)) return await installCompanyOperator(deps, input);
+    if (isDelegated(input)) return await delegatedOperator(deps, input);
     if (input.kind === "company-signin-client-set") {
       const companyId = await signInClientCompany(deps, input.client);
       if (deps.clients === undefined || companyId === undefined || !await deps.store.companyExists(companyId)) return { ok: false, error: "invalid_request" };
@@ -141,6 +153,15 @@ type InviteRequest = Extract<CompanyOperatorRequest, { kind: "company-invite-cre
 type InstallRequest = Extract<CompanyOperatorRequest, { kind: "company-install-ensure" | "company-install-read" }>;
 const INVITE_KINDS: ReadonlySet<string> = new Set<InviteRequest["kind"]>(["company-invite-create", "company-invite-list", "company-invite-revoke", "company-self-serve-set", "company-self-create"]);
 const INSTALL_KINDS: ReadonlySet<string> = new Set<InstallRequest["kind"]>(["company-install-ensure", "company-install-read"]);
+type JoinKind = "company-join-try" | "company-join-request" | "company-join-auto" | "company-join-cancel" | "company-join-decide" | "company-join-policy-set";
+const JOIN_KINDS: ReadonlySet<string> = new Set<JoinKind>(["company-join-try", "company-join-request", "company-join-auto", "company-join-cancel", "company-join-decide", "company-join-policy-set"]);
+type JoinRequestInput = Extract<CompanyOperatorRequest, { kind: JoinKind }>;
+const isJoinRequest = (input: CompanyOperatorRequest): input is JoinRequestInput => JOIN_KINDS.has(input.kind);
+/** The kinds another operator answers (the install's own company, join policy and requests). */
+const isDelegated = (input: CompanyOperatorRequest): input is JoinRequestInput | InstallRequest => isJoinRequest(input) || isInstallRequest(input);
+function delegatedOperator(deps: Parameters<typeof companyOperator>[0], input: JoinRequestInput | InstallRequest): Promise<CompanyOperatorResponse> {
+  return isJoinRequest(input) ? joinOperator(deps, input) : installCompanyOperator(deps, input);
+}
 const isInviteRequest = (input: CompanyOperatorRequest): input is InviteRequest => INVITE_KINDS.has(input.kind);
 const isInstallRequest = (input: CompanyOperatorRequest): input is InstallRequest => INSTALL_KINDS.has(input.kind);
 
@@ -159,4 +180,21 @@ async function installCompanyOperator(
   // Only the outcome and the opaque id: never the name or the email.
   deps.log({ event: input.kind, companyId: result.companyId, outcome: result.outcome });
   return { ok: true, ...result };
+}
+
+/** Join policy and requests (company-join.ts). Only fixed outcomes and opaque ids are logged: never a name, an email or a Slack id. */
+async function joinOperator(deps: { join?: CompanyJoinStore | undefined; log: (entry: Record<string, unknown>) => void }, input: JoinRequestInput): Promise<CompanyOperatorResponse> {
+  const join = deps.join;
+  if (join === undefined) return { ok: false, error: "unavailable" };
+  let answer: JoinReply;
+  switch (input.kind) {
+    case "company-join-try": answer = await join.tryOnce(input.personId, "found") ? { ok: true } : { ok: false, error: "rate_limited" }; break;
+    case "company-join-request": answer = await join.request({ personId: input.personId, companyId: input.companyId, signal: input.signal, defaultPolicy: input.defaultPolicy }); break;
+    case "company-join-auto": answer = await join.joinAuto({ personId: input.personId, companyId: input.companyId, signal: input.signal }); break;
+    case "company-join-cancel": answer = await join.cancel({ personId: input.personId, companyId: input.companyId }); break;
+    case "company-join-decide": answer = await join.decide({ companyId: input.companyId, personId: input.personId, createdBy: input.createdBy, decision: input.decision }); break;
+    case "company-join-policy-set": answer = await join.setPolicy({ companyId: input.companyId, createdBy: input.createdBy, ...(input.policy === undefined ? {} : { policy: input.policy }), ...(input.discoverable === undefined ? {} : { discoverable: input.discoverable }) }); break;
+  }
+  deps.log(answer.ok ? { event: input.kind, companyId: "companyId" in input ? input.companyId : undefined } : { event: input.kind, refused: answer.error });
+  return answer;
 }

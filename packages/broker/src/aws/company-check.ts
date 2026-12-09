@@ -19,7 +19,8 @@ export const Membership = z.object({
   // DEC 253z: "self-serve" is the first owner of a company they made with an invite code. DEC 254b (b): "import" was copied from the install's old
   // company layout by an operator (company-import.ts). Older rows still read.
   // #1612: "install" joined the install's own company by signing in with the install's own Slack workspace or OIDC.
-  joinedVia: z.enum(["preapproval", "legacy", "self-serve", "import", "install"]).optional(),
+  // Join policy 1209: "request" was approved by a company owner or admin after the person asked; "auto_join" joined at once because the company turned auto-join on. Both are plain members.
+  joinedVia: z.enum(["preapproval", "legacy", "self-serve", "import", "install", "request", "auto_join"]).optional(),
   revokedAt: z.iso.datetime().optional(), revokedBy: z.string().min(1).max(256).optional(),
 });
 export const membershipKey = (personId: string) => ({ pk: `COMPANY_MEMBER#${personId}`, sk: "COMPANY" });
