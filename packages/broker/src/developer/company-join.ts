@@ -316,6 +316,8 @@ export class CompanyJoinStore {
       if (status !== "pending") return refuse(status === "expired" ? "expired" : "already_decided");
       const at = this.iso();
       const approve = decision === "approve";
+      // A company that has since gone, or that turned on a sign-in of its own (SSO), takes no one through this door: the request stays for a decline.
+      if (approve && !await this.companyOpen(companyId)) return refuse("closed");
       const built = await this.decisionWrites(row.data, { createdBy, approve, now, at });
       if ("refusal" in built) return built.refusal;
       const writes = built.writes;

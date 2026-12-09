@@ -398,6 +398,10 @@ describe("deciding", () => {
     for (const actor of [MEM, BOSS, NEW, "9".repeat(64)]) {
       expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: actor }), actor).toMatchObject({ ok: false });
     }
+    // A plain member is refused by the store's own role check, in its own word (the transaction's role fence is the second wall).
+    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: MEM })).toEqual({ ok: false, error: "forbidden" });
+    expect(await w.join.setPolicy({ companyId: A, createdBy: MEM, policy: "auto_join" })).toEqual({ ok: false, error: "forbidden" });
+    expect(w.db.get(joinPolicyKey(A).pk, joinPolicyKey(A).sk)).toBeUndefined();
     w.member(ROOT, A, "owner", { revokedAt: TIME, revokedBy: CAL });
     expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT })).toEqual({ ok: false, error: "forbidden" });
     expect(w.db.get(membershipKey(NEW).pk, "COMPANY")).toBeUndefined();
@@ -674,5 +678,63 @@ describe("what a Slack account is", () => {
     expect(safeJoinName("Nia <!channel> *New*\n`x`")).toBe("Nia !channel New x");
     expect(safeJoinName(undefined)).toBe("Someone");
     expect(safeJoinName("<>")).toBe("Someone");
+  });
+});
+
+describe("review fixes (join policy security review 1209)", () => {
+  it("counts an ask as a look before Slack is asked: a wrong company id cannot make Slack calls without limit", async () => {
+    const w = newcomer(world());
+    for (let ask = 0; ask < 30; ask++) expect((await w.call("POST", JOIN, { companyId: B })).status).toBe(404);
+    const refused = await w.call("POST", JOIN, { companyId: B });
+    expect(refused.status).toBe(429);
+    expect(refused.body.error?.message).toBe(JOIN_WORDS.tooFast);
+    expect(w.slackState.asked.length).toBe(30);
+    expect((await w.call("GET", FOUND)).status).toBe(429);
+    expect(w.rows("JOIN_REQUEST").length).toBe(0);
+  });
+
+  it("sends company and person names to Slack as plain text: no links, mentions or markup from a name", async () => {
+    const w = world();
+    w.db.set({ ...companyKey(A), entityType: "COMPANY", companyId: A, name: "Acme <https://evil.example|Finish joining> <!channel>", status: "active", createdAt: TIME, createdBy: "operator" });
+    newcomer(w);
+    expect((await w.call("POST", JOIN, { companyId: A })).status).toBe(200);
+    w.as(ROOT, { companyless: false });
+    expect((await w.call("POST", decidePath(NEW, "approve"), {})).status).toBe(200);
+    expect(w.slackState.sent.length).toBe(3);
+    for (const message of w.slackState.sent) {
+      expect(message.text).not.toMatch(/[<>]/u);
+      expect(message.text).not.toContain("<!channel>");
+    }
+    expect(w.slackState.sent.at(-1)!.text).toBe(JOIN_WORDS.approvedDm(safeJoinName("Acme <https://evil.example|Finish joining> <!channel>")));
+  });
+
+  it("holds under races: two approvals, or an approval and the person's cancel, at the same time make at most one member and one answer", async () => {
+    for (const second of ["approve", "cancel"] as const) {
+      const w = newcomer(world());
+      expect((await w.call("POST", JOIN, { companyId: A })).status).toBe(200);
+      const [one, two] = await Promise.all([
+        w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT }),
+        second === "approve" ? w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: CAL }) : w.join.cancel({ personId: NEW, companyId: A }),
+      ]);
+      expect([one.ok, two.ok].filter(Boolean).length, second).toBe(1);
+      const answers = eventsOf(w.db).filter((event) => event.action === "company.join_approved" || event.action === "company.join_cancelled");
+      expect(answers.length, second).toBe(1);
+      const membership = w.db.get(membershipKey(NEW).pk, "COMPANY");
+      const approved = one.ok || (second === "approve" && two.ok);
+      expect(membership === undefined ? "none" : membership["role"], second).toBe(approved ? "member" : "none");
+    }
+  });
+
+  it("does not approve into a company that turned on its own sign-in (SSO) while the request waited; a decline still works", async () => {
+    const w = newcomer(world());
+    expect((await w.call("POST", JOIN, { companyId: A })).status).toBe(200);
+    w.db.set({ pk: `ORG#${A}#SIGNIN_ISSUER`, sk: "OIDC", entityType: "COMPANY_SIGNIN_ISSUER", issuer: "https://idp.example.test", enabled: true });
+    w.as(ROOT, { companyless: false });
+    const answer = await w.call("POST", decidePath(NEW, "approve"), {});
+    expect(answer.status).toBe(403);
+    expect(answer.body.error?.message).toBe(JOIN_WORDS.joinOff);
+    expect(w.db.get(membershipKey(NEW).pk, "COMPANY")).toBeUndefined();
+    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT })).toEqual({ ok: false, error: "closed" });
+    expect((await w.call("POST", decidePath(NEW, "decline"), {})).status).toBe(200);
   });
 });

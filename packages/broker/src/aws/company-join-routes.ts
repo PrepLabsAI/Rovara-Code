@@ -32,7 +32,7 @@ import { companyRecordName } from "./company-details-routes.js";
 import type { ChannelMembersInvokeResult, DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
 import type { CompanyJoinSlack } from "./slack-company-join.js";
-import { JoinPolicyRecord, effectiveJoinStatus, isJoinPersonId, joinPolicyKey, readCompanyJoinRequests, slackIdentityOf, type JoinReply, type JoinRequestRow, type JoinSignalValue } from "../developer/company-join.js";
+import { JoinPolicyRecord, effectiveJoinStatus, isJoinPersonId, joinPolicyKey, readCompanyJoinRequests, safeJoinName, slackIdentityOf, type JoinReply, type JoinRequestRow, type JoinSignalValue } from "../developer/company-join.js";
 import { companyIssuerKey } from "../developer/company-issuer.js";
 import { readingMembership } from "../core/membership-read.js";
 import { roleMay } from "../developer/role-may.js";
@@ -257,6 +257,9 @@ function refusalOf(reply: Extract<JoinReply, { ok: false }>): Error { return (RE
 async function join(ctx: CompanyJoinContext, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<JoinOutcome> {
   const body = JoinBodySchema.safeParse(bodyOf(request));
   if (!body.success) throw agentXError("CONFIG_INVALID", JOIN_WORDS.invalid);
+  // The offer below asks Slack with the company's own bot token, so an ask is counted as a look first (the same hourly count as "found"): a wrong company id costs a look too.
+  const tried = await ctx.forward({ kind: "company-join-try", personId: caller.developerId });
+  if (!tried.ok) throw tried.error === "rate_limited" ? agentXError("TOO_MANY_REQUESTS", JOIN_WORDS.tooFast) : unavailable();
   const state = await membershipState(ctx, caller.developerId);
   if (state === "live") throw agentXError("ALREADY_IN_ORG", JOIN_WORDS.alreadyInCompany);
   if (state === "ended") throw agentXError("FORBIDDEN", JOIN_WORDS.endedMembership);
@@ -295,7 +298,8 @@ async function tellAdmins(ctx: CompanyJoinContext, offer: Offer, personName: str
     const admins = (await adminIds(ctx, offer.companyId)).slice(0, 50);
     const users = (await slack.linkedSlackUsers(offer.companyId, offer.signal.teamId, admins)).slice(0, JOIN_NOTIFY_ADMINS_MAX);
     const link = ctx.webAppOrigin === undefined ? undefined : `${ctx.webAppOrigin}/app/people`;
-    const text = JOIN_WORDS.adminDm(personName, offer.companyName, link);
+    // Both names are made plain for Slack: a company name is free text its admins chose, and `<...>` would be a link or a mention in a Slack message.
+    const text = JOIN_WORDS.adminDm(safeJoinName(personName), safeJoinName(offer.companyName), link);
     for (const user of users) await slack.directMessage(offer.companyId, offer.signal.teamId, user, text);
   } catch { try { companyLog(offer.companyId, ctx.log)({ event: "company.join_admin_notice_failed", level: "error" }); } catch { /* a log sink that fails never fails the request */ } }
 }
@@ -362,6 +366,7 @@ const DECIDE_REFUSALS: Readonly<Record<string, () => ReturnType<typeof agentXErr
   not_found: () => agentXError("NOT_FOUND", JOIN_WORDS.notFoundRequest),
   already_member: () => agentXError("CHANGE_STALE", JOIN_WORDS.alreadyDecided),
   membership_ended: () => agentXError("CHANGE_STALE", JOIN_WORDS.alreadyDecided),
+  closed: () => agentXError("FORBIDDEN", JOIN_WORDS.joinOff),
 };
 
 async function decideRequest(ctx: CompanyJoinContext, companyId: string, caller: DeveloperCaller, rawPerson: string, decision: "approve" | "decline", request: AdaptedHttpRequest): Promise<{ decided: "approved" | "declined" }> {
@@ -384,6 +389,7 @@ async function tellPerson(ctx: CompanyJoinContext, companyId: string, row: JoinR
   try {
     const name = await companyRecordName(ctx, companyId);
     if (name === null) return;
-    await slack.directMessage(companyId, row.signal.teamId, row.signal.slackUserId, decision === "approve" ? JOIN_WORDS.approvedDm(name) : JOIN_WORDS.declinedDm(name));
+    const plain = safeJoinName(name);
+    await slack.directMessage(companyId, row.signal.teamId, row.signal.slackUserId, decision === "approve" ? JOIN_WORDS.approvedDm(plain) : JOIN_WORDS.declinedDm(plain));
   } catch { /* a message that cannot be sent changes nothing: the answer is on the person's own screen */ }
 }
