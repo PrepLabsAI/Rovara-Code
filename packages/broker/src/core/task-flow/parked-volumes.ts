@@ -40,19 +40,65 @@ const READ_ONLY_STAGES: ReadonlySet<string> = new Set(["UNDERSTAND", "PLAN", "PL
  * pull request that is not open, a stop at any step that edits.
  */
 export function releaseReasonOf(workflow: Workflow): ReleaseReason | undefined {
+  if (READ_ONLY_STAGES.has(workflow.stage)) return builtNothing(workflow) ? "nothing_to_publish" : undefined;
+  return onePullRequestHoldsAll(workflow) ? "work_published" : undefined;
+}
+
+/** Planning only: no candidate, pull request, check, review, fix or merge of the base was ever recorded. */
+const builtNothing = (workflow: Workflow): boolean => workflow.candidate === undefined && (workflow.pullRequests ?? []).length === 0 && workflow.verification === undefined && (workflow.reviews ?? []).length === 0
+  && workflow.fixSource === undefined && workflow.branchSync === undefined;
+
+/**
+ * Waiting for the merge with nothing being changed, and ONE open pull request holding exactly the reviewed code of a ONE-repository workspace. A re-prepared workspace is a fresh clone of the default branch, and the worker puts a fix back
+ * on the pull request's head only for one pull request in a one-repository workspace (`fixStartHead`, build-step/start.ts; `restoreFixStart`, worker run-task.ts). With more, a CI or feedback fix would be coded on the base and appended
+ * onto the pull request's head, dropping the work already published.
+ */
+function onePullRequestHoldsAll(workflow: Workflow): boolean {
+  if (workflow.stage !== "WAIT_FOR_MERGE" || workflow.state !== "WAITING" || workflow.fixSource !== undefined || workflow.branchSync !== undefined) return false;
   const requests = workflow.pullRequests ?? [];
-  if (READ_ONLY_STAGES.has(workflow.stage)) {
-    const builtNothing = workflow.candidate === undefined && requests.length === 0 && workflow.verification === undefined && (workflow.reviews ?? []).length === 0 && workflow.fixSource === undefined && workflow.branchSync === undefined;
-    return builtNothing ? "nothing_to_publish" : undefined;
-  }
-  if (workflow.stage !== "WAIT_FOR_MERGE" || workflow.state !== "WAITING" || workflow.candidate === undefined || workflow.fixSource !== undefined || workflow.branchSync !== undefined || requests.length === 0) return undefined;
-  const digest = workflow.candidate.digest;
-  return requests.every((pullRequest) => pullRequest.state === "OPEN" && pullRequest.headSha !== undefined && pullRequest.candidateDigest === digest) ? "work_published" : undefined;
+  const candidate = workflow.candidate;
+  if (candidate === undefined || candidate.repositories?.length !== 1 || requests.length !== 1) return false;
+  const only = requests[0]!;
+  return only.state === "OPEN" && only.headSha !== undefined && only.candidateDigest === candidate.digest;
 }
 
 /** A coding, publishing or maintaining run of the workspace: nothing but planning may have run on a workspace released as having nothing to publish. */
 async function builtAnything(deps: TaskFlowDeps, workspaceId: string): Promise<boolean> {
   return (await workspaceOperations(deps, workspaceId)).some((operation) => operation.kind === "publish" || operation.kind === "maintain" || (operation.kind === "task" && operation.workflowMode !== undefined && !["UNDERSTAND", "PLAN", "PLAN_CRITIQUE"].includes(operation.workflowMode) && operation.workflowMode !== "REVIEW" && operation.workflowMode !== "FEEDBACK_REVIEW"));
+}
+
+/** Whether the workspace is still idle, released and at the fence it was claimed at. */
+async function stillClaimed(deps: TaskFlowDeps, claimed: WorkspaceRecord): Promise<boolean> {
+  const now = fromDocument<WorkspaceRecord>((await locateWorkspace(deps, claimed.id))?.workspace);
+  return now !== undefined && now.volumeReleasedAt !== undefined && now.status === "READY" && now.activeOperationId === null && now.fence === claimed.fence;
+}
+
+/** Destroys the claimed workspace's machine and volume, only while it is still claimed. False when it is not, or the destroy failed (logged). */
+async function destroyed(deps: TaskFlowDeps, release: (machineId: string) => Promise<void>, workspace: WorkspaceRecord, machineId: string, taskId: string): Promise<boolean> {
+  if (!(await stillClaimed(deps, workspace))) return false;
+  try {
+    await release(machineId);
+    return true;
+  } catch (error) {
+    log(deps, { event: "task_flow.parked_volume_release_failed", taskId, error: error instanceof Error ? error.name : "unknown" });
+    return false;
+  }
+}
+
+/** The parked task's workflow, its idle workspace and why its volume may go; undefined when it may not (see `releaseParkedVolume`). */
+async function releasableOf(deps: TaskFlowDeps, task: TaskRecord): Promise<{ workflow: Workflow; workspace: WorkspaceRecord; reason: ReleaseReason } | undefined> {
+  const workflow = task.workflow;
+  if (workflow === undefined || task.companyId !== deps.companyId || task.closedAt !== undefined || task.closeOperationId !== undefined || task.queued !== undefined || task.placeParkedAt === undefined || personWaitOf(workflow) === undefined) return undefined;
+  const reason = releaseReasonOf(workflow);
+  if (reason === undefined) return undefined;
+  const workspace = fromDocument<WorkspaceRecord>((await locateWorkspace(deps, task.workspaceId))?.workspace);
+  if (workspace === undefined || workspace.companyId !== deps.companyId || workspace.status !== "READY" || workspace.activeOperationId !== null) return undefined;
+  // Released already: nothing is left to destroy.
+  if (workspace.volumeReleasedAt !== undefined && workspace.machine === undefined) return undefined;
+  // A workspace nothing can prepare again is never released: the step that waits for it would never run.
+  if (await firstPreparationOf(deps, workspace.id) === undefined) return undefined;
+  if (reason === "nothing_to_publish" && await builtAnything(deps, workspace.id)) return undefined;
+  return { workflow, workspace, reason };
 }
 
 /**
@@ -61,17 +107,9 @@ async function builtAnything(deps: TaskFlowDeps, workspaceId: string): Promise<b
  */
 export async function releaseParkedVolume(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean> {
   const release = deps.machines.releaseVolume?.bind(deps.machines);
-  const workflow = task.workflow;
-  if (release === undefined || workflow === undefined || task.companyId !== deps.companyId || task.closedAt !== undefined || task.closeOperationId !== undefined || task.queued !== undefined || task.placeParkedAt === undefined || personWaitOf(workflow) === undefined) return false;
-  const reason = releaseReasonOf(workflow);
-  if (reason === undefined) return false;
-  const workspace = fromDocument<WorkspaceRecord>((await locateWorkspace(deps, task.workspaceId))?.workspace);
-  if (workspace === undefined || workspace.companyId !== deps.companyId || workspace.status !== "READY" || workspace.activeOperationId !== null) return false;
-  // Released already: nothing is left to destroy.
-  if (workspace.volumeReleasedAt !== undefined && workspace.machine === undefined) return false;
-  // A workspace nothing can prepare again is never released: the step that waits for it would never run.
-  if (await firstPreparationOf(deps, workspace.id) === undefined) return false;
-  if (reason === "nothing_to_publish" && await builtAnything(deps, workspace.id)) return false;
+  const found = release === undefined ? undefined : await releasableOf(deps, task);
+  if (release === undefined || found === undefined) return false;
+  const { workflow, workspace, reason } = found;
   const location = await workspaceKeys(deps, workspace.id);
   const at = iso(deps);
   // 1. Claim it: written BEFORE the volume is destroyed, so a step that starts meanwhile prepares the workspace again and never reaches an empty volume. Only while the task is still parked at the revision it was judged at.
@@ -82,16 +120,10 @@ export async function releaseParkedVolume(deps: TaskFlowDeps, task: TaskRecord):
     ]);
     if (!claimed.applied) return false;
   }
-  // 2. Destroy the machine and its volume (idempotent). A fault leaves the claim: the next pass destroys it again.
+  // 2. Destroy the machine and its volume (idempotent). A fault leaves the claim: the next pass destroys it again. Read again first: a preparation started since the claim (a resume) holds the workspace under a newer fence, and the
+  // machine id names the workspace's machine of any generation (the session adapter's id is the workspace's), so destroying it then would take the new machine from under that preparation.
   const machineId = workspace.machine?.machineId;
-  if (machineId !== undefined) {
-    try {
-      await release(machineId);
-    } catch (error) {
-      log(deps, { event: "task_flow.parked_volume_release_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
-      return false;
-    }
-  }
+  if (machineId !== undefined && !(await destroyed(deps, release, workspace, machineId, task.taskId))) return false;
   // 3. Forget the machine and say so on the parked row (so the person's count of held volumes goes down). Fenced on the workspace as it was claimed: a step that started since has its own machine to keep.
   const done = await deps.store.transact([
     { kind: "update", key: location.workspaceKey, ops: [change.remove("machine"), change.remove("machineReservationId"), change.set("updatedAt", at)], condition: when.and(when.exists("volumeReleasedAt"), when.eq("activeOperationId", null), when.eq("fence", workspace.fence), machineId === undefined ? when.notExists("machine") : when.eq(["machine", "machineId"], machineId)) },

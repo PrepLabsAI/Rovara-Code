@@ -23,7 +23,7 @@ async function setWorkflow(h: Harness, taskId: string, patch: Record<string, unk
 }
 const pullRequest = { repositoryId: "demo", number: 1, url: "https://examplehost/example/demo/pull/1", headSha: "a".repeat(40), candidateDigest: DIGEST, required: true, state: "OPEN" };
 /** A pull request open and holding exactly the reviewed code: everything the task made is published. */
-const published = { stage: "WAIT_FOR_MERGE", state: "WAITING", candidate: { digest: DIGEST }, pullRequests: [pullRequest] };
+const published = { stage: "WAIT_FOR_MERGE", state: "WAITING", candidate: { digest: DIGEST, repositories: [{ repositoryId: "demo" }] }, pullRequests: [pullRequest] };
 /** A plan waiting for its owner: nothing was built. */
 const planWaiting = { stage: "PLAN_REVIEW", state: "WAITING" };
 /** Code was built and checked, and a step stopped before any pull request: the work lives only on the volume. */
@@ -75,6 +75,15 @@ describe("which parked work is all published", () => {
     expect(releaseReasonOf(wf({ ...published, fixSource: "feedback" }))).toBeUndefined();
     expect(releaseReasonOf(wf({ ...published, branchSync: { baseCommit: BASE } }))).toBeUndefined();
     expect(releaseReasonOf(wf({ ...published, state: "BLOCKED" }))).toBeUndefined();
+  });
+
+  it("is never a task with more than one repository or pull request: a fix after a re-prepare would start on the base, not the pull request's head", () => {
+    // Two open pull requests, both at exactly the reviewed code: the worker restores a fix's start only for one pull request in a one-repository workspace.
+    expect(releaseReasonOf(wf({ ...published, candidate: { digest: DIGEST, repositories: [{ repositoryId: "demo" }, { repositoryId: "other" }] }, pullRequests: [pullRequest, { ...pullRequest, repositoryId: "other", number: 2 }] }))).toBeUndefined();
+    // One pull request in a two-repository workspace (the other repository unchanged): the same.
+    expect(releaseReasonOf(wf({ ...published, candidate: { digest: DIGEST, repositories: [{ repositoryId: "demo" }, { repositoryId: "other" }] } }))).toBeUndefined();
+    // A candidate that names no repositories cannot be shown to hold one.
+    expect(releaseReasonOf(wf({ ...published, candidate: { digest: DIGEST } }))).toBeUndefined();
   });
 });
 
@@ -198,6 +207,30 @@ describe("a release is made once", () => {
     expect(h.machines.released).toEqual([one.machineId]);
     expect(eventsOf(lines, "task_flow.parked_volume_released")).toHaveLength(1);
     expect((await workspaceOf(h, task.workspaceId)).volumeReleasedAt).toBeDefined();
+  });
+
+  it("a preparation started between the claim and the destroy keeps its machine: nothing is destroyed and the pass says it did not release", async () => {
+    const h = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
+    await h.registerProject();
+    const one = await parked(h, "published", published);
+    const task = (await readTask(h.deps, one.taskId))!;
+    const key = workspaceKey(h.deps.companyId, task.workspaceId);
+    // Right after the claim commits, a resume starts the preparation again: it holds the workspace BUSY under the next fence (re-prepare.ts).
+    const transact = h.deps.store.transact.bind(h.deps.store);
+    let resumed = false;
+    h.deps.store.transact = async (items, ...rest) => {
+      const result = await transact(items, ...rest);
+      const claim = items.some((item) => item.kind === "update" && item.key.sk === key.sk && item.ops.some((op) => op.op === "set" && String(op.path) === "volumeReleasedAt"));
+      if (result.applied && claim && !resumed) {
+        resumed = true;
+        const before = (await workspaceOf(h, task.workspaceId)).fence;
+        await h.store.update({ key, ops: [change.set("status", "BUSY"), change.set("activeOperationId", "re-prepare"), change.set("fence", before + 1)] });
+      }
+      return result;
+    };
+    expect(await releaseParkedVolume(h.deps, task)).toBe(false);
+    expect(resumed, "the claim committed").toBe(true);
+    expect(h.machines.released, "the machine the preparation runs on is not destroyed").toEqual([]);
   });
 
   it("releases nothing for a task that is not parked, closed, or whose workspace is busy", async () => {
