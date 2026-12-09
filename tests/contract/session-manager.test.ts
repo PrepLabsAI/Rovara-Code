@@ -251,6 +251,63 @@ describe("session manager: deletion", () => {
   });
 });
 
+describe("session manager: releasing the compute of a workspace that stays open", () => {
+  it("deletes the instance and volume like a Close, marks the session resumable, and the next ensureSession provisions a new instance and an empty volume in the same zone", async () => {
+    const { sessions, startExecution, workspaceId, session } = setup();
+    await provisionToReady(sessions, workspaceId);
+    expect(await sessions.releaseForResume(workspaceId)).toEqual({ state: "DELETING" });
+    expect(JSON.parse(startExecution.mock.calls.at(-1)![0].input)).toEqual({ workspaceId, instanceId: "i-0123456789abcdef0", volumeId: "vol-0123456789abcdef0" });
+    expect(session()).toMatchObject({ state: "DELETING", resumable: true });
+    // Asked again while it is deleting: the same answer, and a start is told to try again (not that the compute is gone for good).
+    expect(await sessions.releaseForResume(workspaceId)).toEqual({ state: "DELETING" });
+    await expect(sessions.ensureSession({ workspaceId, binding })).rejects.toThrow(/WORKSPACE_BUSY/);
+    await sessions.markDeleted(workspaceId);
+    expect(session()).toMatchObject({ state: "DELETED", resumable: true });
+    expect(await sessions.releaseForResume(workspaceId)).toEqual({ state: "DELETED" });
+    expect(await sessions.ensureSession({ workspaceId, binding })).toMatchObject({ ready: false, state: "PROVISIONING", generation: 2 });
+    expect(session()).toMatchObject({ state: "PROVISIONING", generation: 2, availabilityZone: "us-east-1a" });
+    for (const field of ["volumeId", "instanceId", "privateIp", "resumable"]) expect(session(), field).not.toHaveProperty(field);
+    // The new generation provisions like any: a new volume is recorded and the session becomes READY.
+    await sessions.markVolume(workspaceId, 2, "vol-0fedcba9876543210");
+    await sessions.markInstance(workspaceId, 2, "i-0fedcba9876543210", "10.42.128.11");
+    await sessions.markReady(workspaceId, 2);
+    expect(session()).toMatchObject({ state: "READY", generation: 2, volumeId: "vol-0fedcba9876543210" });
+  });
+
+  it("a Close makes it final: after a release, a Close (during the deletion or after it) leaves nothing resumable, and a start is refused as before", async () => {
+    for (const closeWhile of ["DELETING", "DELETED"] as const) {
+      const { sessions, workspaceId, session } = setup();
+      await provisionToReady(sessions, workspaceId);
+      await sessions.releaseForResume(workspaceId);
+      if (closeWhile === "DELETED") await sessions.markDeleted(workspaceId);
+      expect(await sessions.deleteSession(workspaceId)).toEqual({ state: closeWhile });
+      expect(session(), closeWhile).not.toHaveProperty("resumable");
+      await sessions.markDeleted(workspaceId);
+      await expect(sessions.ensureSession({ workspaceId, binding })).rejects.toThrow(/WORKSPACE_NOT_READY/);
+    }
+  });
+
+  it("is never resumable for a session a Close already deleted, and has nothing to release for one that never provisioned (it stays as it is, ready to provision)", async () => {
+    const closed = setup();
+    await provisionToReady(closed.sessions, closed.workspaceId);
+    await closed.sessions.deleteSession(closed.workspaceId);
+    await closed.sessions.markDeleted(closed.workspaceId);
+    expect(await closed.sessions.releaseForResume(closed.workspaceId)).toEqual({ state: "DELETED" });
+    expect(closed.session()).not.toHaveProperty("resumable");
+    await expect(closed.sessions.ensureSession({ workspaceId: closed.workspaceId, binding })).rejects.toThrow(/WORKSPACE_NOT_READY/);
+    const fresh = setup();
+    expect(await fresh.sessions.releaseForResume(fresh.workspaceId)).toEqual({ state: "DELETED" });
+    expect(await fresh.sessions.get(fresh.workspaceId)).toBeUndefined();
+    await expect(fresh.sessions.ensureSession({ workspaceId: fresh.workspaceId, binding })).resolves.toMatchObject({ state: "PROVISIONING", generation: 1 });
+  });
+
+  it("refuses while compute is starting, like a Close", async () => {
+    const { sessions, workspaceId } = setup();
+    await sessions.ensureSession({ workspaceId, binding });
+    await expect(sessions.releaseForResume(workspaceId)).rejects.toThrow(/WORKSPACE_BUSY/);
+  });
+});
+
 describe("session manager: the failure a parked operation ends with (REDACT-BLOCK-REASON)", () => {
   // Built at run time: no key-shaped literal is in this file.
   const secret = ["ghp_", "Ab12".repeat(9)].join("");

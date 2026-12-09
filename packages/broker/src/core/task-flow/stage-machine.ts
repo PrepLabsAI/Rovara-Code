@@ -65,6 +65,7 @@ import { blockStoppedStep } from "./stopped-step.js";
 import { keepGoingStopOf } from "./keep-going.js";
 import { planningEndedOps } from "./task-limit.js";
 import { startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
+import { rePreparing } from "./re-prepare.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import { DEFAULT_PROMPTS, iso, log } from "./support.js";
 import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js"; import { decisionIndexSteps, decisionIndexStepsOfStep, notWrittenBy, peopleFenceMoved } from "./decision-index.js";
@@ -279,7 +280,8 @@ export async function acceptStep(deps: TaskFlowDeps, input: StepInput): Promise<
   const location = await workspaceKeys(deps, workspace.id);
   const existing = await deps.store.get(location.operationRequestKey(workspace.ownerKey, input.requestId));
   if (existing !== undefined) return { result: "DUPLICATE" };
-  if (workspace.status !== "READY" || workspace.activeOperationId !== null) return { result: "WAITING" };
+  // A workspace whose volume was released while its task waited on a person is prepared again first (`re-prepare.ts`); the step is tried again when that preparation ends.
+  if (workspace.status !== "READY" || workspace.activeOperationId !== null || await rePreparing(deps, task, workspace)) return { result: "WAITING" };
   // START: a step that edits, checks or publishes waits for the install phase of a two-phase preparation. It is started now (the workspace is idle) and the step is tried again when the install ends (`handlePrepareEnded`).
   if (workspace.installPending === true && stepNeedsInstall(operationKind, input.workflowMode)) {
     await startInstallPhase(deps, task, workspace);

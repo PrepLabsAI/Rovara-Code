@@ -27,7 +27,7 @@ import ts from "typescript";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expectLinearScaling } from "./../support/scaling.js";
-const MAX_FILES = 1700, MAX_BYTES = 20 * 1024 * 1024, MAX_MS = 30_000; // Code train 6 holds 1612 sources (room for the next lanes); byte/time bounds and fail-closed scanning stay fixed.
+const MAX_FILES = 1750, MAX_BYTES = 20 * 1024 * 1024, MAX_MS = 30_000; // Code train 6 holds 1612 sources (room for the next lanes); byte/time bounds and fail-closed scanning stay fixed.
 const roots = ["packages/broker/src", "packages/aws-adapters/src"];
 function scan(sources: readonly { path: string; source: string }[], clock = () => performance.now(), began = clock()): Record<string, number> {
   let bytes = 0;
@@ -132,6 +132,32 @@ it("two real dispatch flows capture only the consumer company and no foreign can
     const sent = await (await h.queues.queue("task-dispatch")).enqueue({ body: { v: 1, companyId: other, workspaceId: `canary-${other}`, operationId: `canary-${other}` } });
     expect((await runDispatchOnce(h.deps)).foreign).toBe(1);
     expect(lines).toEqual([{ companyId: own, component: "task-flow", event: "task_flow.dispatch_foreign" }, { companyId: own, component: "task-flow", event: "task_flow.dispatch_delivery", operationId: null, attempt: null, stateAtReceipt: "unread", decision: "defer-foreign", messageId: sent.messageId, receiveCount: 1 }]);
+    expect(JSON.stringify(lines)).not.toContain(other);
+  }
+});
+
+import { change, type JsonValue } from "@agentx/contracts";
+import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
+import { syncParkedPlaces } from "../../packages/broker/src/core/task-flow/parked-places.js";
+import { releaseParkedVolume } from "../../packages/broker/src/core/task-flow/parked-volumes.js";
+it("a parked task and a released volume each log one line with the consumer company, the task and the reason, and no foreign canary", async () => {
+  for (const [own, other] of [[A, B], [B, A]] as const) {
+    const h = createHarness({ understandFirst: true, companyId: own }); const lines: Record<string, unknown>[] = [];
+    h.deps.log = (line) => { lines.push(line); };
+    await h.registerProject();
+    const { task } = await h.flow.start(h.owner, { requestId: crypto.randomUUID(), project: "payments", instructions: "x", workflow: true as const });
+    const machine = await h.machines.start({ machineKey: task.workspaceId, companyId: own });
+    await h.store.update({ key: workspaceKey(own, task.workspaceId), ops: [change.set("status", "READY"), change.set("activeOperationId", null), change.set("machine", { machineId: machine.machineId, machineKey: machine.machineKey })] });
+    const stored = (await readTask(h.deps, task.taskId))!;
+    await h.store.update({ key: taskKey(task.taskId), ops: [change.set("workflow", { ...stored.workflow!, revision: stored.workflow!.revision + 1, stage: "PLAN_REVIEW", state: "WAITING" } as unknown as JsonValue)] });
+    lines.length = 0;
+    await syncParkedPlaces(h.deps, stored.charge);
+    expect(await releaseParkedVolume(h.deps, (await readTask(h.deps, task.taskId))!)).toBe(true);
+    expect(lines).toEqual([
+      { companyId: own, component: "task-flow", event: "task_flow.park", taskId: task.taskId, reason: "plan_review" },
+      { companyId: own, component: "task-flow", event: "task_flow.parked_volume_released", taskId: task.taskId, reason: "nothing_to_publish" },
+    ]);
     expect(JSON.stringify(lines)).not.toContain(other);
   }
 });

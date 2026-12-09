@@ -165,6 +165,11 @@ export interface WorkspaceRecord {
    * is started only once it is gone (`acceptStep` starts the install first). Absent = installed (every workspace made before the two phases reads that way).
    */
   installPending?: true;
+  /**
+   * The workspace's machine and volume were released while its task waited on a person with all its work published (`parked-volumes.ts`). The workspace stays open and idle with no machine; the next step that runs on it prepares it again
+   * first (`re-prepare.ts`), from the project's repositories and the pull request's branch, and the preparation's success removes this. Set before the volume is destroyed, so a step never reaches an empty volume.
+   */
+  volumeReleasedAt?: string;
   /** The sparse by-project index keys (WORKSPACE_PROJECT_INDEX). */
   workspaceProject: string;
   workspaceCreatedAt: string;
@@ -187,6 +192,8 @@ export interface DispatchSpec {
 
 export interface OperationRecord extends Operation {
   closeAcceptance?: CloseAcceptance;
+  /** A preparation made again for a workspace whose volume was released (`re-prepare.ts`): its success removes the workspace's `volumeReleasedAt`. */
+  rePrepare?: true;
   pk: string;
   sk: string;
   entityType: "OPERATION";

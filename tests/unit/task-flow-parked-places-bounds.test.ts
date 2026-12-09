@@ -1,10 +1,10 @@
-// What bounds a person who parks and resumes tasks (G1204-81): at most 25 parked tasks, a place counted once under races, and the machine queue (not the open-task count) deciding how many machines run when parked tasks resume together.
+// What bounds a person who parks and resumes tasks (G1204-81): a task that waits on a person ALWAYS gives its place back (no cap on how many may), what is bounded is the volumes parked tasks keep (task-flow-parked-volumes.test.ts), a place is counted once under races, and the machine queue (not the open-task count) decides how many machines run when parked tasks resume together.
 import { describe, expect, it } from "vitest";
 import { change, type JsonValue } from "@agentx/contracts";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
-import { PARKED_PER_PERSON_MAX, parkedRowKey, syncParkedPlaces } from "../../packages/broker/src/core/task-flow/parked-places.js";
+import { PARKED_VOLUMES_MAX, parkedRowKey, syncParkedPlaces } from "../../packages/broker/src/core/task-flow/parked-places.js";
 import { placeForResume } from "../../packages/broker/src/core/task-flow/resume-line.js";
 import { readOperation } from "../../packages/broker/src/core/task-flow/results.js";
 import { releaseFinishedPlace } from "../../packages/broker/src/core/task-flow/finished-slots.js";
@@ -26,25 +26,46 @@ const runOf = async (h: Harness, taskId: string) => {
 const blocked = { stage: "PLAN", state: "BLOCKED", blockReason: "the plan was not in the expected format" };
 const running = { stage: "IMPLEMENT", state: "RUNNING" };
 
-describe("parked tasks are capped per person", () => {
-  it(`parks at most ${String(PARKED_PER_PERSON_MAX)} tasks; the rest that wait on a person keep their places`, async () => {
-    const total = PARKED_PER_PERSON_MAX + 3;
+describe("every task that waits on a person is parked, however many are parked", () => {
+  it(`parks past ${String(PARKED_VOLUMES_MAX)} tasks too: no waiting task keeps its place, so a new start is never queued behind them`, async () => {
+    const total = PARKED_VOLUMES_MAX + 5;
     const h = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
     await h.registerProject();
     const ids: string[] = [];
     for (let n = 0; n < total; n += 1) ids.push((await start(h, `task ${String(n)}`)).task.taskId);
     for (const id of ids) await setWorkflow(h, id, blocked);
     const charge = (await readTask(h.deps, ids[0]!))!.charge;
-    expect(await syncParkedPlaces(h.deps, charge)).toBe(PARKED_PER_PERSON_MAX);
-    expect(await counter(h)).toBe(total - PARKED_PER_PERSON_MAX);
-    // A second pass parks no more, and a task closed from the parked set frees room for one of the held ones.
+    // Every one of them gives its place back: the old cap left the ones past 25 holding places, silently.
+    expect(await syncParkedPlaces(h.deps, charge)).toBe(total);
+    expect(await counter(h)).toBe(0);
     expect(await syncParkedPlaces(h.deps, charge)).toBe(0);
-    const parkedIds: string[] = [];
-    for (const id of ids) if ((await readTask(h.deps, id))?.placeParkedAt !== undefined) parkedIds.push(id);
-    expect(parkedIds).toHaveLength(PARKED_PER_PERSON_MAX);
-    await h.flow.close(h.owner, parkedIds[0]!);
-    expect(await syncParkedPlaces(h.deps, charge)).toBe(1);
-    expect(await counter(h)).toBe(total - PARKED_PER_PERSON_MAX - 1);
+    for (const id of ids) expect((await readTask(h.deps, id))?.placeParkedAt, id).toBeDefined();
+    // A task closed from the parked set leaves nothing to give back twice.
+    await h.flow.close(h.owner, ids[0]!);
+    expect(await syncParkedPlaces(h.deps, charge)).toBe(0);
+    expect(await counter(h)).toBe(0);
+  });
+
+  it("30 tasks wait on a person with a limit of 20 each: a new start begins at once and the count is exact (the beta case)", async () => {
+    const h = createHarness({ limits: { member: 20, organization: 200 }, understandFirst: true });
+    await h.registerProject();
+    const waiting: string[] = [];
+    for (let n = 0; n < 30; n += 1) {
+      const started = await start(h, `waiting ${String(n)}`);
+      expect(started.queued, `waiting task ${String(n)} starts at once`).toBeUndefined();
+      await setWorkflow(h, started.task.taskId, blocked);
+      await syncParkedPlaces(h.deps, (await readTask(h.deps, started.task.taskId))!.charge);
+      waiting.push(started.task.taskId);
+    }
+    expect(await counter(h)).toBe(0);
+    const fresh = await start(h, "a new task while thirty wait");
+    expect(fresh.queued, "it is not queued behind the waiting tasks").toBeUndefined();
+    expect((await readTask(h.deps, fresh.task.taskId))?.queued).toBeUndefined();
+    expect(await counter(h)).toBe(1);
+    expect(await h.store.get({ pk: MEMBER.pk, sk: `TASK#${fresh.task.taskId}` })).toBeDefined();
+    // The company's counter is the same count: the thirty hold no place in it either.
+    expect((await h.store.get((await readTask(h.deps, fresh.task.taskId))!.charge.organization))?.["count"]).toBe(1);
+    for (const id of waiting) expect((await readTask(h.deps, id))?.closedAt, "they stay open and visible").toBeUndefined();
   });
 });
 

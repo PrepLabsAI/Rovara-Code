@@ -96,6 +96,11 @@ export const WorkspaceSessionSchema = z
     workerFeatures: z.array(z.string().min(1).max(WORKER_FEATURE_MAX_CHARS)).max(WORKER_FEATURES_MAX).optional(),
     /** Consecutive failed health probes of a READY worker, counted by the reconciler (#86). */
     pingFailures: z.number().int().positive().optional(),
+    /**
+     * The instance and volume were released while the workspace STAYS OPEN (`releaseForResume`: a task parked on a person with all its work published). Set while DELETING and kept once DELETED; the next `ensureSession` then provisions
+     * a new instance with a new, empty volume. A Close removes it, so a closed workspace is never provisioned again.
+     */
+    resumable: z.literal(true).optional(),
   })
   .strict()
   .superRefine((session, context) => {

@@ -35,6 +35,8 @@ export interface AcceptInput {
   /** Design review: the binding the broker stored for the round, kept on the operation (the packets and keys are served only for its slots), and the source that serves its model. */
   designReview?: DesignReviewBinding;
   modelSourceId?: string;
+  /** Marks the operation built (a preparation made again for a workspace whose volume was released sets `rePrepare`, `re-prepare.ts`). */
+  marks?: Pick<OperationRecord, "rePrepare">;
   now?: string;
   /** Whether to write the request's idempotency record (a start does not: the start's own record covers it). */
   recordRequest?: boolean;
@@ -96,6 +98,7 @@ export function buildOperation(deps: TaskFlowDeps, input: AcceptInput): { operat
     ...(input.secondReviewPlan === undefined ? {} : { secondReviewPlan: input.secondReviewPlan }),
     ...(input.designReview === undefined ? {} : { designReview: input.designReview }),
     ...(input.modelSourceId === undefined ? {} : { modelSourceId: input.modelSourceId }),
+    ...input.marks,
   };
   const message: DispatchMessage = { v: 1, companyId: deps.companyId, workspaceId: input.workspace.id, operationId: id };
   const first: TransactItem[] = input.firstEvent === undefined ? [] : [{

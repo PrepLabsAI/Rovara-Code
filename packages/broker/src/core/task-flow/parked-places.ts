@@ -11,20 +11,15 @@
 import { change, when, type StoredDocument, type TransactItem } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import { chargeMarkerKey, taskKey, type WorkspaceCharge } from "./keys.js";
-import { chargeRowKey, chargeRows } from "./charge-rows.js";
+import { chargeRowPages } from "./charge-rows.js";
 import { hasRoom, releaseItems } from "./limits.js";
 import { workflowEnded } from "./finished-slots.js";
-import { waitsOnPerson } from "./waits-on-person.js";
+import { PARKED_PREFIX, boundParkedVolumes, parkedRowKey } from "./parked-volumes.js";
+import { personWaitOf, waitsOnPerson } from "./waits-on-person.js";
 import { fromDocument, type TaskRecord } from "./records.js";
 import { iso, log } from "./support.js";
 
-/** The most rows one pass reads of a person's markers, and of their parked rows. */
-const ROWS_READ_MAX = 100;
-/** The most tasks one person may have parked. Beyond it a task that waits on a person keeps its place: the volumes of parked workspaces stay bounded, so freeing a place cannot grow what an account keeps without bound. */
-export const PARKED_PER_PERSON_MAX = 25;
-const PARKED_PREFIX = "PARKED#";
-
-export const parkedRowKey = (charge: WorkspaceCharge, taskId: string) => chargeRowKey(charge, `${PARKED_PREFIX}${taskId}`);
+export { PARKED_VOLUMES_MAX, parkedRowKey } from "./parked-volumes.js";
 
 const taskOf = (document: StoredDocument | undefined): TaskRecord | undefined => fromDocument<TaskRecord>(document);
 const stillOpen = (task: TaskRecord, companyId: string): boolean => task.companyId === companyId && task.closedAt === undefined && task.closeOperationId === undefined && task.queued === undefined;
@@ -43,7 +38,7 @@ async function parkOne(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean> {
     ...releaseItems(task.charge, task.taskId),
     { kind: "put", item: { ...parkedRowKey(task.charge, task.taskId), entityType: "DEVELOPER_LIMIT_TASK", taskId: task.taskId, memberSk: task.charge.member.sk, parkedAt: at }, condition: when.absent() },
   ]);
-  if (result.applied) log(deps, { event: "task_flow.place_parked", taskId: task.taskId });
+  if (result.applied) log(deps, { event: "task_flow.park", taskId: task.taskId, reason: personWaitOf(workflow) });
   return result.applied;
 }
 
@@ -66,35 +61,38 @@ export function retakeItems(task: TaskRecord, at: string, limits?: { member: num
 /** A parked row whose task is closed, gone or finished has nothing to take back: the row goes (the task's own place was given back when it was parked). */
 const dropRow = async (deps: TaskFlowDeps, charge: WorkspaceCharge, taskId: string): Promise<void> => { await deps.store.transact([{ kind: "delete", key: parkedRowKey(charge, taskId) }]); };
 
-const rowsOf = (deps: TaskFlowDeps, charge: WorkspaceCharge, prefix: string): Promise<StoredDocument[]> => chargeRows(deps, charge, prefix, ROWS_READ_MAX);
-
-/** Drops the rows of the person's parked tasks that ended. Answers how many parked rows are still live: a task that resumed and has not taken a place yet is one of them (it takes its place at its next run, or waits for one: `resume-line.ts`). */
-async function liveParked(deps: TaskFlowDeps, charge: WorkspaceCharge): Promise<number> {
-  let parked = 0;
-  for (const row of await rowsOf(deps, charge, PARKED_PREFIX)) {
+/**
+ * Drops the rows of the person's parked tasks that ended (a closed, gone or finished task has nothing to take back: its place went back when it parked). One page of rows a pass, oldest first, so a person with very many parked tasks costs a
+ * bounded number of reads on every start; the bound pass drops the dead rows it meets as well.
+ */
+async function dropDeadParkedRows(deps: TaskFlowDeps, charge: WorkspaceCharge): Promise<void> {
+  const { rows } = await chargeRowPages(deps, charge, PARKED_PREFIX);
+  for (const row of rows.slice(0, DEAD_ROWS_CHECKED_MAX)) {
     const taskId = typeof row["taskId"] === "string" ? row["taskId"] : undefined;
     if (taskId === undefined) continue;
     const task = taskOf(await deps.store.get(taskKey(taskId)));
-    if (task === undefined || !stillOpen(task, deps.companyId) || task.workflow === undefined || workflowEnded(task) || task.charge.member.pk !== charge.member.pk) { await dropRow(deps, charge, taskId); continue; }
-    parked += 1;
+    if (task === undefined || !stillOpen(task, deps.companyId) || task.workflow === undefined || workflowEnded(task) || task.charge.member.pk !== charge.member.pk) await dropRow(deps, charge, taskId);
   }
-  return parked;
 }
+/** The most parked rows one pass looks at for a task that ended. */
+const DEAD_ROWS_CHECKED_MAX = 100;
 
 /**
- * Brings the person's count in step with what their tasks do now: the tasks that wait on a person give their places back (the places of tasks that resume are taken at their next run, `resume-line.ts`). Called before the count is read to decide a start or
- * to start a waiting task. Never throws (a pass that fails leaves the count as it was, which is never more room than there is; the next pass tries again). Answers how many places it gave back.
+ * Brings the person's count in step with what their tasks do now: EVERY task that waits on a person gives its place back, however many are parked (the places of tasks that resume are taken at their next run, `resume-line.ts`). What
+ * is bounded is the workspace volumes parked tasks keep (`parked-volumes.ts`), not the places. Called before the count is read to decide a start or to start a waiting task. Never throws (a pass that fails leaves the count as it was, which is
+ * never more room than there is; the next pass tries again). Answers how many places it gave back.
  */
 export async function syncParkedPlaces(deps: TaskFlowDeps, charge: WorkspaceCharge): Promise<number> {
   try {
-    let parked = await liveParked(deps, charge);
+    await dropDeadParkedRows(deps, charge);
     let freed = 0;
-    for (const marker of await rowsOf(deps, charge, "TASK#")) {
-      if (parked >= PARKED_PER_PERSON_MAX) break;
+    const { rows: markers } = await chargeRowPages(deps, charge, "TASK#");
+    for (const marker of markers) {
       const taskId = typeof marker["taskId"] === "string" ? marker["taskId"] : undefined;
       const task = taskId === undefined ? undefined : taskOf(await deps.store.get(taskKey(taskId)));
-      if (task !== undefined && await parkOne(deps, task)) { freed += 1; parked += 1; }
+      if (task !== undefined && await parkOne(deps, task)) freed += 1;
     }
+    if (freed > 0) await boundParkedVolumes(deps, charge);
     return freed;
   } catch (error) {
     log(deps, { event: "task_flow.place_sync_failed", error: error instanceof Error ? error.name : "unknown" });
@@ -107,15 +105,10 @@ export async function parkAfterWrite(deps: TaskFlowDeps, taskId: string, before:
   if (!waitsOnPerson(after.workflow) || waitsOnPerson(before.workflow)) return;
   try {
     const task = taskOf(await deps.store.get(taskKey(taskId)));
-    if (task === undefined || !(await syncOne(deps, task))) return;
+    if (task === undefined || !(await parkOne(deps, task))) return;
+    await boundParkedVolumes(deps, task.charge);
     await deps.afterPlaceFreed?.(task.charge);
   } catch (error) {
     log(deps, { event: "task_flow.place_park_failed", taskId, error: error instanceof Error ? error.name : "unknown" });
   }
-}
-
-/** Parks one task, first counting how many the person has parked (the ceiling holds here too). */
-async function syncOne(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean> {
-  if ((await rowsOf(deps, task.charge, PARKED_PREFIX)).length >= PARKED_PER_PERSON_MAX) return false;
-  return parkOne(deps, task);
 }
