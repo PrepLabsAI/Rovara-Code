@@ -521,10 +521,10 @@ describe("deciding", () => {
     w.db.set({ ...record });
     const send = w.db.send.bind(w.db);
     let linked = false;
-    w.db.send = (async (command: { constructor: { name: string } }) => {
+    w.db.send = async (command: { constructor: { name: string } }) => {
       if (!linked && command.constructor.name === "TransactWriteCommand") { linked = true; w.db.set({ ...record, mergedInto: SECOND }); }
       return send(command as never);
-    }) as typeof w.db.send;
+    };
     expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT })).toMatchObject({ ok: false });
     expect(w.db.get(membershipKey(NEW).pk, "COMPANY")).toBeUndefined();
     expect(eventsOf(w.db, "company.join_approved")).toEqual([]);

@@ -158,7 +158,7 @@ describe("releasing an unused identity", () => {
       if (name === "GetCommand") { const key = command.input.Key as { pk: string; sk: string }; return { Item: w.db.get(key.pk, key.sk) }; }
       if (name === "QueryCommand") return { Items: w.db.find((row) => row.pk === values[":pk"]) };
       if (name === "ScanCommand") return { Items: command.input.TableName === "s" ? [] : w.db.find((row) => String(row.pk).startsWith(String(values[":prefix"]))) };
-      if (name === "TransactWriteCommand") return w.db.send(command as never);
+      if (name === "TransactWriteCommand") return w.db.send(command);
       throw new Error(`unexpected ${name}`);
     } };
     const args = ["--profile", "p", "--region", "r", "--signin-table", "signin", "--state-table", "s", "--identity", B(), "--operator", "ops", "--reason", "mistake"];

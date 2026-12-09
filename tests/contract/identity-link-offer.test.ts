@@ -359,13 +359,13 @@ describe("decline and the guards at finish", () => {
     const { location } = await w.prove(alone.access);
     const send = w.db.send.bind(w.db);
     let joined = false;
-    w.db.send = (async (command: { constructor: { name: string }; input: { TransactItems?: unknown[] } }) => {
+    w.db.send = async (command: { constructor: { name: string }; input: { TransactItems?: unknown[] } }) => {
       if (!joined && command.constructor.name === "TransactWriteCommand" && JSON.stringify(command.input.TransactItems ?? []).includes("company.signin_linked")) {
         joined = true;
         w.db.set({ ...w.db.get(membershipKey(P).pk, membershipKey(P).sk)!, ...membershipKey(SLACK()), personId: SLACK() });
       }
-      return send(command as never);
-    }) as typeof w.db.send;
+      return send(command);
+    };
     expect(await w.finish(alone.access, location!)).toEqual(REFUSED);
     expect(joined).toBe(true);
     expect(record(w, SLACK())).not.toHaveProperty("mergedInto");
