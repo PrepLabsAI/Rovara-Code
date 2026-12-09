@@ -256,6 +256,38 @@ describe("a sign-in with no company (DEC 253z)", () => {
       expect((await w.refresh(signed.refresh!)).status).toBe(400);
       expect(w.db.find((row) => row.entityType === "SESSION")).toEqual([expect.objectContaining({ revokedReason: "refresh_token_reused" })]);
     });
+
+    // Review (AUTH-P1 flow): the adoption never outlives an end of the person's sessions, never moves a session out of one company into another, and the write refuses an ended session.
+    it("review: an end of every session (sign out everywhere, a merge into another person) after the company was made still ends the session: adoption never revives it", async () => {
+      const w = world();
+      const signed = await made(w);
+      w.tick(1_000);
+      const key = { pk: `DEVELOPER#${person("new")}`, sk: "META" };
+      w.db.set({ ...w.db.get(key.pk, key.sk)!, sessionsEndedAt: new Date(w.now()).toISOString() });
+      w.tick(1_000);
+      expect((await w.refresh(signed.refresh!)).status).toBe(400);
+      expect(w.db.find((row) => row.entityType === "SESSION")).toEqual([expect.objectContaining({ revokedReason: "ended_by_admin" })]);
+    });
+
+    it("review: a session in one company whose person is moved to another company ends; it is never moved", async () => {
+      const w = world();
+      const signed = await made(w);
+      const adopted = await w.refresh(signed.refresh!);
+      expect(w.db.find((row) => row.entityType === "SESSION")[0]).toMatchObject({ companyId: X });
+      // The person's membership now names another company (an admin moved them): the X session must end, not follow them to Y.
+      w.db.set({ ...w.db.get(membershipKey(person("new")).pk, "COMPANY")!, companyId: Y });
+      expect((await w.refresh(adopted.body.refresh_token as string)).status).toBe(400);
+      expect(w.db.find((row) => row.entityType === "SESSION")).toEqual([expect.objectContaining({ companyId: X, revokedReason: "company_changed" })]);
+    });
+
+    it("review: the conditional write refuses a session past its end", async () => {
+      const w = world();
+      await w.signIn("new");
+      const row = w.db.find((item) => item.entityType === "SESSION")[0]!;
+      w.db.set({ ...row, endsAt: Math.floor(w.now() / 1000) - 1 });
+      expect(await w.deps.store.adoptSessionCompany(row.sessionId as string, X)).toBe(false);
+      expect(w.db.find((item) => item.entityType === "SESSION")[0]).not.toHaveProperty("companyId");
+    });
   });
 });
 

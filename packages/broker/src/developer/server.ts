@@ -1015,6 +1015,18 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     return tokens(access, refreshToken);
   }
 
+  /**
+   * The refresh's membership recheck: the session as it is while its company may still be signed into, or (AUTH-P1 item 17) a companyless session moved into the company its person has since
+   * made or joined (session-mint.ts `adoptNewCompany` holds the rule). Anything else ends the session as `company_changed` and answers undefined.
+   */
+  async function sessionInItsCompany(session: SessionRecord, client: SignInClientRecord | undefined): Promise<SessionRecord | undefined> {
+    if (await companyMayMint(session.developerId, session.amr, session.companyId, client, session.installMethod)) return session;
+    const adopted = await adoptNewCompany({ company: deps.company, slackCompany, companyless: companylessMayMint }, store, session, client);
+    if (adopted === undefined) { await revoke(session.sessionId, "company_changed"); return undefined; }
+    deps.log({ event: "signin.session_adopted_company", session: sessionLogId(session.sessionId) });
+    return adopted;
+  }
+
   async function refreshTokenGrant(form: URLSearchParams, methods: DeveloperSignInMethod[], client: SignInClientRecord | undefined): Promise<HttpResult> {
     const lookup = await store.lookupRefresh(form.get("refresh_token") ?? "");
     const ended = oauthError(400, ...SIGN_IN_ENDED);
@@ -1026,13 +1038,9 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     // "active", or "recently_rotated": the same token presented again inside the grace window.
     let { session } = lookup;
     if (!refreshableBy(session, client?.clientId)) return refreshRefused(deps.log, session, ended);
-    if (!await companyMayMint(session.developerId, session.amr, session.companyId, client, session.installMethod)) {
-      // AUTH-P1 (17): a companyless session whose person now has a company continues in it (session-mint.ts holds the rule); anything else ends as before.
-      const adopted = await adoptNewCompany({ company: deps.company, slackCompany, companyless: companylessMayMint }, store, session, client);
-      if (adopted === undefined) { await revoke(session.sessionId, "company_changed"); return ended; }
-      deps.log({ event: "signin.session_adopted_company", session: sessionLogId(session.sessionId) });
-      session = adopted;
-    }
+    const current = await sessionInItsCompany(session, client);
+    if (current === undefined) return ended;
+    session = current;
     let companySince: number | undefined;
     // A shared-method session (checked just above: its company still has no issuer) is held to the install's own methods.
     if (deps.company !== undefined && session.companyId !== undefined && session.amr === "oidc" && session.installMethod !== true) {
