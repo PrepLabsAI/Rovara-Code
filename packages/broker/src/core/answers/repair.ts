@@ -2,6 +2,7 @@
 // Beta: "which database does it use?" named `data/seller_intel.db`, a name no 20-character quote spelled, so the only sentence for that part was removed and the answer said "could not confirm" although the code said SQLite.
 //  - It runs only when EVERY removed sentence failed for `code_name_not_in_quote`, `source_not_found` or a quote under 20 characters (REPAIRABLE_DROPS), and a part has no kept sentence (or, with no parts named, nothing was kept).
 //  - The model is told, in Code's fixed words, which rule each removed sentence failed. The removed sentences are shown to the MODEL only (framed as data, its own words); they are never shown to a person.
+//  - For a name rule it also lists, under each removed sentence, the code names its quotes do not spell (the model's own words, framed as data), and asks first for a rewrite in plain words without them: a name left out needs no quote (beta 2026-12-09: the first repair came back `unchanged`).
 //  - The reply goes through `checkAnswer` again, exactly as the first one did. `citation-check.ts` is untouched: the rule is the same, the model gets one chance to meet it.
 //  - It is one more model turn inside the answer's own turn, token, cost and time budget (`hasQuestionRoom`), and it never runs twice.
 import { stripHiddenCharacters } from "@agentx/contracts";
@@ -22,6 +23,18 @@ const RULE_WORDS: Readonly<Record<DropDetail, string>> = Object.freeze({
 const EARLIER_ANSWER_CHARS = 12_000;
 /** The longest one removed sentence is shown back to the model (characters). */
 const SENTENCE_SHOWN = 200;
+/** How many missing names are listed for one removed sentence, and the longest one shown (characters). */
+const NAMES_SHOWN = 6;
+const NAME_SHOWN = 80;
+
+/**
+ * The code names a removed sentence named that none of its quotes spells, as one line of data for the model. They are the model's own words (found by the check's own scan of its sentence); they still go through the same
+ * cleaning as any framed text: hidden characters out, frame-like tags defused, one line, bounded, each written as a JSON string so it cannot read as an instruction.
+ */
+function missingNamesLine(names: readonly string[] | undefined): string {
+  const shown = (names ?? []).slice(0, NAMES_SHOWN).map((name) => shortLine(neutralizeFrameTags(stripHiddenCharacters(name).text), NAME_SHOWN)).filter((name) => name !== "");
+  return shown.length === 0 ? "" : `\n   names its quotes do not spell: ${shown.map((name) => JSON.stringify(name)).join(", ")}`;
+}
 
 /** What the one follow-up says, as an exchange for the transcript, or undefined when no repair applies. */
 export function repairRequest(final: FinalAnswer, checked: AnswerCheck): { call: string; result: string } | undefined {
@@ -31,7 +44,7 @@ export function repairRequest(final: FinalAnswer, checked: AnswerCheck): { call:
   const earlier = JSON.stringify(final);
   if (earlier.length > EARLIER_ANSWER_CHARS) return undefined;
   const rules = checked.droppedWhy.map((why, at) => `${String(at + 1)}. ${RULE_WORDS[why]}`).join("\n");
-  const removed = frameUntrusted({ from: "your own final answer", item: "removed-sentences", text: checked.droppedSentences.map((sentence, at) => `${String(at + 1)}. ${shortLine(sentence, SENTENCE_SHOWN)}`).join("\n"), maxBytes: 3_000 });
+  const removed = frameUntrusted({ from: "your own final answer", item: "removed-sentences", text: checked.droppedSentences.map((sentence, at) => `${String(at + 1)}. ${shortLine(sentence, SENTENCE_SHOWN)}${missingNamesLine(checked.droppedNames[at])}`).join("\n"), maxBytes: 4_000 });
   return {
     // Its quotes were copied from repository files (untrusted): hidden characters go and frame-like tags are defused, as for any framed source, so a quote cannot close or forge a frame.
     call: `(your final answer) ${neutralizeFrameTags(stripHiddenCharacters(earlier).text)}`,
@@ -39,7 +52,7 @@ export function repairRequest(final: FinalAnswer, checked: AnswerCheck): { call:
       "Code checked your final answer and removed these sentences. They are not shown to anyone. The rule each one failed:",
       rules,
       removed,
-      "Every code name in a sentence must appear exactly in a quote of at least 20 characters. Reply ONCE more with your corrected final answer: one JSON object in the same shape, keeping every sentence that stood. For each removed sentence, either copy a quote of 20 or more characters from the code you already read that spells each name exactly as written there (capital letters included), or leave the name out of the sentence. Do not look anything up: a lookup is not accepted now. If a part still cannot be confirmed, say so in not_confirmed.",
+      "Every code name in a sentence must appear exactly in a quote of at least 20 characters. Reply ONCE more with your corrected final answer: one JSON object in the same shape, keeping every sentence that stood. For each removed sentence, the most reliable fix is to rewrite it in plain words WITHOUT the names listed under it, keeping the quote that shows the fact (for example, \"The repo uses SQLite\", citing the line that says so): a name you leave out needs no quote. The other fix is to quote a line of 20 or more characters from the code you already read that contains each listed name exactly as written there (capital letters included); a name not spelled in your quote is removed again. Do not look anything up: a lookup is not accepted now. If a part still cannot be confirmed, say so in not_confirmed.",
     ].join("\n\n"),
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { SlackWorkflowStartError, WorkflowChoiceWaitingError, answerChosenRequest, answerRequestEventId, createDynamoWorkflowChoiceStore, handOffChosenWorkflow, isHandedOffWorkflowStart, offerWorkflowChoice, runHandedOffWorkflowStart, type HandedOffWorkflowStart, parseWorkflowPathReply, parseWorkflowStartRequest, startChosenWorkflow, workflowChoiceMessage, workflowChoiceRefusal, workflowStartFailureNotice } from "../../packages/broker/src/aws/slack-workflow-choice.js";
-import { PutCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { suggestionCardMessage, workflowChoicePut } from "../../packages/contracts/src/index.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { StrictSlackWeb } from "../support/strict-slack.js";
@@ -79,6 +79,40 @@ describe("the pending Quick or Full choice", () => {
       expect(starts).toHaveLength(1);
       expect(outcomes.filter((outcome) => outcome === "started")).toHaveLength(1);
       expect(outcomes.find((outcome) => outcome !== "started")).toMatch(/^(starting|other_path|none)$/);
+    }
+  });
+
+  it("never takes a second path once one was chosen, even when the first start outlived its hold and the second answer read the request before the first was written", async () => {
+    // The conditional write's `selectedPath` clause, not the hold (`startingUntil`) and not the read before it, keeps this to one start: Quick takes the
+    // request, its start runs past the 30 s hold, and a Full answer that read the request before Quick's write reaches its own write only now.
+    for (const second of ["FULL", "ANSWER"] as const) {
+      const db = new FakeDynamoDb();
+      const now = { ms: 1_758_657_600_000 };
+      const choices = store(db, now);
+      const { choiceId } = await choices.save({ thread, userId: requester, instructions: "Add password reset" });
+      let readDone!: () => void;
+      let resume!: () => void;
+      const read = new Promise<void>((resolve) => { readDone = resolve; });
+      const paused = new Promise<void>((resolve) => { resume = resolve; });
+      let first = true;
+      // The second answer's own client: its first read returns, then it waits before its conditional write.
+      const slow = { send: async (command: unknown) => {
+        const result = await db.send(command as never);
+        if (first && command instanceof GetCommand) { first = false; readDone(); await paused; }
+        return result;
+      } };
+      const late = createDynamoWorkflowChoiceStore({ documentClient: slow, tableName: "threads", now: () => now.ms });
+      const starts: string[] = [];
+      const lateOutcome = second === "ANSWER"
+        ? answerChosenRequest({ store: late, enqueueAnswer: async () => { starts.push("ANSWER"); } }, { thread, userId: requester, choiceId })
+        : startChosenWorkflow({ store: late, startWorkflow: async (input) => { starts.push(String(input.workflowPath)); } }, { thread, userId: requester, workflowPath: second, choiceId });
+      await read;
+      expect(typeof await choices.choose({ thread, userId: requester, workflowPath: "QUICK", choiceId })).toBe("object");
+      now.ms += 31_000;
+      resume();
+      expect(await lateOutcome).toBe("other_path");
+      expect(starts).toEqual([]);
+      expect(await choices.held({ thread, userId: requester, workflowPath: "QUICK", choiceId })).toEqual(expect.objectContaining({ choiceId }));
     }
   });
 

@@ -2,9 +2,10 @@
 // contracts, so this test pins it to the contracts' registry: a new action fails here until it is added to the list or left out on purpose.
 import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { TASK_ACTION_IDS, taskActionButtonId, taskActionOfButtonId } from "@agentx/contracts";
+import * as contracts from "@agentx/contracts";
+import { TASK_ACTION_IDS, WORKFLOW_PATH_ANSWER_ACTION, WORKFLOW_PATH_FULL_ACTION, WORKFLOW_PATH_QUICK_ACTION, taskActionButtonId, taskActionOfButtonId } from "@agentx/contracts";
 import { createSlackAckHandler, SLACK_INTERACTIONS_PATH, type SlackAckDependencies } from "../../packages/broker/src/aws/slack-ack-handler.js";
-import { isHandedOffSlackPress, isNoFormPress, NO_FORM_TASK_BUTTON_IDS, type HandedOffSlackPress } from "../../packages/broker/src/aws/slack-ack-presses.js";
+import { isHandedOffSlackPress, isNoFormPress, NO_FORM_TASK_BUTTON_IDS, WORKFLOW_CHOICE_BUTTON_IDS, type HandedOffSlackPress } from "../../packages/broker/src/aws/slack-ack-presses.js";
 import { validSignature, validSignatureAtAck } from "../../packages/broker/src/aws/slack-signing.js";
 import { pressedOf } from "../../packages/broker/src/aws/slack-task-actions.js";
 import { signedSlackRequest } from "../support/slack-deliveries.js";
@@ -41,8 +42,8 @@ describe("the list of buttons the entry acknowledges", () => {
   it("takes one press of a listed button and nothing else", () => {
     const listed = "rovara_task:plan.approve";
     expect(isNoFormPress(bodyOf(pressPayload(listed, plainValue)))).toBe(true);
-    // another button, an older card's Stop, a Quick or Full choice, and a button of the registry this release does not know
-    for (const other of ["agentx_workflow_stop", "agentx_workflow_path_quick", "rovara_task:plan.unknown", "rovara_link:unlink", "details"]) expect(isNoFormPress(bodyOf(pressPayload(other, plainValue)))).toBe(false);
+    // another button, an older card's Stop, a choice button this release does not know, and a button of the registry this release does not know
+    for (const other of ["agentx_workflow_stop", "agentx_workflow_path_other", "rovara_task:plan.unknown", "rovara_link:unlink", "details"]) expect(isNoFormPress(bodyOf(pressPayload(other, plainValue)))).toBe(false);
     // two presses, none, or a payload that is not a press
     expect(isNoFormPress(bodyOf(pressPayload(listed, plainValue, { actions: [pressPayload(listed, plainValue).actions[0], pressPayload(listed, plainValue).actions[0]] })))).toBe(false);
     expect(isNoFormPress(bodyOf(pressPayload(listed, plainValue, { actions: [] })))).toBe(false);
@@ -55,6 +56,52 @@ describe("the list of buttons the entry acknowledges", () => {
     expect(isNoFormPress(bodyOf({ ...pressPayload(listed, plainValue), actions: [{ action_id: listed, value: 7 }] }))).toBe(false);
     // a body that is not a form with a payload, or whose payload is not JSON
     for (const raw of ["", "payload=", "payload=%7Bnot", "command=%2Frovara&text=help", JSON.stringify(pressPayload(listed, plainValue))]) expect(isNoFormPress(raw)).toBe(false);
+  });
+});
+
+describe("the list of choice buttons the entry acknowledges (Quick, Full, Just answer)", () => {
+  const choiceValue = JSON.stringify({ choiceId: TASK });
+  // The contracts' own constants, and every other export of theirs that is an `agentx_workflow_path_` button id: a fourth button added there fails here until the entry's list says so.
+  const exported = Object.values(contracts as unknown as Record<string, unknown>).filter((value): value is string => typeof value === "string" && value.startsWith("agentx_workflow_path_"));
+
+  it("is exactly the contracts' choice button ids, and every such id the contracts export", () => {
+    expect([...WORKFLOW_CHOICE_BUTTON_IDS].sort()).toEqual([WORKFLOW_PATH_ANSWER_ACTION, WORKFLOW_PATH_FULL_ACTION, WORKFLOW_PATH_QUICK_ACTION].sort());
+    expect([...WORKFLOW_CHOICE_BUTTON_IDS].sort()).toEqual([...new Set(exported)].sort());
+    expect(WORKFLOW_CHOICE_BUTTON_IDS.size).toBe(3);
+  });
+
+  it("takes one press of each, whose value names its choice, and nothing else that looks like one", () => {
+    for (const actionId of WORKFLOW_CHOICE_BUTTON_IDS) {
+      expect(isNoFormPress(bodyOf(pressPayload(actionId, choiceValue)))).toBe(true);
+      for (const value of ["not json", "[1]", "null", "7", "{}", JSON.stringify({ choiceId: 7 })]) expect(isNoFormPress(bodyOf(pressPayload(actionId, value)))).toBe(false);
+      expect(isNoFormPress(bodyOf(pressPayload(actionId, choiceValue, { actions: [] })))).toBe(false);
+      expect(isNoFormPress(bodyOf(pressPayload(actionId, choiceValue, { type: "interactive_message" })))).toBe(false);
+      const twice = pressPayload(actionId, choiceValue).actions[0];
+      expect(isNoFormPress(bodyOf(pressPayload(actionId, choiceValue, { actions: [twice, twice] })))).toBe(false);
+    }
+    // a task button's value is read by its own rule: `n` opens a form, a choice id does not make a task button's value pass
+    expect(isNoFormPress(bodyOf(pressPayload("rovara_task:plan.approve", choiceValue)))).toBe(true);
+    expect(isNoFormPress(bodyOf(pressPayload("agentx_workflow_path_quick_extra", choiceValue)))).toBe(false);
+  });
+
+  it("is acknowledged by the entry with an empty 200 and handed on with the ack time, as a task button is", async () => {
+    for (const actionId of WORKFLOW_CHOICE_BUTTON_IDS) {
+      const full = vi.fn(async () => ({ statusCode: 200, body: "{}" }));
+      const { handler, handedOff, loadFull } = entry(full);
+      const request = pressRequest(pressPayload(actionId, choiceValue));
+      expect(await handler(request)).toEqual({ statusCode: 200, headers: {}, body: "" });
+      expect(handedOff).toEqual([{ source: "agentx.slack-ack", kind: "interaction", event: request, ackedAt: NOW }]);
+      expect(loadFull).not.toHaveBeenCalled();
+    }
+  });
+
+  it("is refused by the entry, nothing handed on, when its signature does not verify", async () => {
+    const full = vi.fn(async () => ({ statusCode: 200, body: "{}" }));
+    const { handler, handedOff } = entry(full);
+    const request = pressRequest(pressPayload("agentx_workflow_path_quick", choiceValue), { secret: "another-signing-secret-of-16" });
+    expect((await handler(request)).statusCode).toBe(401);
+    expect(handedOff).toEqual([]);
+    expect(full).not.toHaveBeenCalled();
   });
 });
 
@@ -178,10 +225,11 @@ describe("the entry answering a press of a task button that opens no form", () =
     expect(log).toHaveBeenCalledWith("press.hand_off_failed", {});
   });
 
-  it("keeps everything else on the whole ingress, unchecked by the entry: a button that opens a form, an older card's Stop, a Quick or Full choice, a form's submission, a command, two presses", async () => {
+  it("keeps everything else on the whole ingress, unchecked by the entry: a button that opens a form, an older card's Stop, a choice button whose value names no choice, a form's submission, a command, two presses", async () => {
     const press = pressPayload("rovara_task:plan.approve", plainValue);
     for (const payload of [
-      pressPayload("rovara_task:plan.approve", formValue), pressPayload("agentx_workflow_stop", JSON.stringify({ taskId: TASK })), pressPayload("agentx_workflow_path_quick", JSON.stringify({ choiceId: TASK })),
+      pressPayload("rovara_task:plan.approve", formValue), pressPayload("agentx_workflow_stop", JSON.stringify({ taskId: TASK })), pressPayload("agentx_workflow_path_quick", "not json"),
+      pressPayload("agentx_workflow_path_full", JSON.stringify({ choiceId: 7 })), pressPayload("agentx_workflow_path_answer", "[1]"),
       { type: "view_submission", view: { callback_id: "rovara_task_form" } }, { ...press, actions: [press.actions[0], press.actions[0]] },
     ]) {
       const full = vi.fn(async () => ({ statusCode: 200, body: "{}" }));
