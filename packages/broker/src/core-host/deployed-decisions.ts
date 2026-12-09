@@ -238,6 +238,12 @@ const APPROVAL_KIND_OF: Readonly<Partial<Record<string, "plan" | "requirements" 
 /** What one person's reconcile found: how many tasks it judged, how many should be nominated, how many of those draw a card, how many had no row (and how many of those a card), and how many rows it wrote. Counts only. */
 export interface ReconcileCounts { scanned: number; nominated: number; cards: number; missing: number; missingCards: number; repaired: number; /** Rows confirmed and given a new expiry. */ renewed: number }
 
+/**
+ * Most waiting tasks one listing judges at the same time. A task's judgement is one short chain of reads (about thirty on the deployed store, a few milliseconds each), so the listing's time is the number of groups times
+ * that chain: at the old eight a person with twenty-one waiting rows paid four chains one after another (beta 2026-12-09: 2.6 to 3.0 s for five cards). One group of this size reads the rows a person normally has together.
+ */
+export const DECISION_ROW_CONCURRENCY = 32;
+
 /** Most task index rows the reconcile's scan reads for one person (five pages of a hundred, as the laptop's pending list). A listing no longer reads them: it reads the person's "waiting on you" rows. */
 export const DECISION_SOURCE_TASKS_MAX = 500;
 const DECISION_SOURCE_PAGE = 100;
@@ -382,17 +388,21 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     return (await liveGrant(people, personId, task.project)) === undefined ? undefined : task;
   };
   /** The card for one task, or undefined when it waits on nothing the person can see. A structured document that does not read back is not offered (the decision would refuse it too). */
-  const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }, live: DeployedPeople = people): Promise<DecisionItem | undefined> => {
+  const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }, live: DeployedPeople = people, flow: TaskFlowDeps = deps, /** The caller's ownership of this task was just proved (the listing's own check): the plan card's filing line does not prove it again. */ ownerProved = false): Promise<DecisionItem | undefined> => {
     const waiting = waitingDocument(task);
     if (waiting === undefined) return undefined;
     const { workflow, artifact, type } = waiting;
     // Only this task's own stored documents are read (the laptop's rule): a pointer elsewhere is a document that does not read.
     const ownPrefix = `private/${task.ownerKey}/${task.workspaceId}/`;
-    const loaded = artifact.objectKey.startsWith(ownPrefix) ? await loadWorkflowDocument(textReaderOf(blobs), artifact, {}).catch(() => undefined) : undefined;
+    // The document and whether this viewer sees the money are independent reads: they run together (a card was a chain of them, one after another).
+    const [loaded, revealMoney] = await Promise.all([
+      artifact.objectKey.startsWith(ownPrefix) ? loadWorkflowDocument(textReaderOf(blobs), artifact, {}).catch(() => undefined) : Promise.resolve(undefined),
+      moneyShownTo(deps, task, viewer),
+    ]);
     if (artifact.format === "structured" && loaded?.format !== "structured") return undefined;
     const facts = planFactsOf(loaded, workflow);
     const base = {
-      revealMoney: await moneyShownTo(deps, task, viewer),
+      revealMoney,
       subjectId: task.taskId, taskId: task.taskId, project: task.project, title: task.title, createdAt: artifact.createdAt, contentVersion: artifact.sha256,
       binding: { revision: workflow.revision, artifactDigest: artifact.sha256 }, openPath: taskOpenPath(task),
     };
@@ -402,14 +412,18 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const estimate = runEstimate?.highUsd;
       // Lead 4 PCF: the feature line. Only the task's own person is ever listed this card (`ownTask`), so a person who sees it may approve it; "Change" also needs the filing rule of
       // `POST /v1/app/tasks/{id}/feature` (the starter, or a manager: an owner, an admin or the project's administrator, read live), and "create" the live company owner or admin.
-      const mayFile = await deps.access.canAct(viewer.principal, task).catch(() => false);
-      const manager = roleMay(viewer.role, "task.feature.move") || grantMay(undefined, "task.feature.move", { name: task.project, role: await liveGrant(live, viewer.principal.personId, task.project).catch(orIfNotMembershipFailure(undefined)) });
+      const [mayFile, grant, problems] = await Promise.all([
+        ownerProved ? Promise.resolve(true) : flow.access.canAct(viewer.principal, task).catch(() => false),
+        liveGrant(live, viewer.principal.personId, task.project).catch(orIfNotMembershipFailure(undefined)),
+        planProblemsOf(blobs, artifact, workflow),
+      ]);
+      const manager = roleMay(viewer.role, "task.feature.move") || grantMay(undefined, "task.feature.move", { name: task.project, role: grant });
       const planFeature = await readPlanFeature({ store: deps.store, companyId, now: nowMs }, task, { mayFile, manager, admin: roleMay(viewer.role, "company.report") });
       // A plan whose up-to figure is above $25 is approved only by a company owner or admin; the card says so, and for anyone else carries no Approve (the decision refuses them in words anyway).
       return {
         ...needsAdminOf(estimate, viewer.role),
         ...(planFeature === undefined ? {} : { planFeature }),
-        ...(await planProblemsOf(blobs, artifact, workflow)),
+        ...problems,
         ...planPointsOfLoaded(workflow, loaded),
         ...base, kind: "approve_plan", path: workflow.path === "FULL" ? "full" : "quick", files: facts.files, changeFiles: planChangeFilesOf(loaded), claims, untestedClaims: facts.untestedClaims,
         // D5: the card's label is the approval gate's (`gradePlanRisk` reads the same texts), so a plan that opens a door is never shown as Medium and then refused as High.
@@ -438,6 +452,13 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     // The owner rule for this listing: the person's membership and project grants are read once for all the tasks asked (`TaskAccess.forRequest`); each task still has its own owner check.
     const asked: TaskFlowDeps = deps.access.forRequest === undefined ? deps : { ...deps, access: deps.access.forRequest() };
     const granted = async (project: string): Promise<boolean> => (await liveGrant(live, personId, project)) !== undefined;
+    // The observation of a blocked task writes the project's one known-failing record under a version check, so two of them at once would refuse each other: a listing makes them one after another (the rest of the judging runs together).
+    let observing: Promise<unknown> = Promise.resolve();
+    const observeBlocked = (input: Parameters<typeof knownFailing.observeBlocked>[0]): Promise<void> => {
+      const run = observing.then(() => knownFailing.observeBlocked(input));
+      observing = run.catch(() => undefined);
+      return run;
+    };
     /**
      * One task's judgement, live: its card if it waits on the person's decision now (this company's, waiting, with the grant, and the person an owner of it, read live). `stale` says the task is nothing to this person's
      * list any more (gone, another company's, not waiting or blocked, or the person is no owner of it or lacks the grant): the index row that nominated it is then removed. A task that is still blocked or waiting
@@ -448,12 +469,14 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       // A task that is neither blocked nor waiting on a document answers nothing for anyone, so it never pays the grant and owner checks (a People list's live proof of each person is several reads).
       if (task === undefined || task.companyId !== companyId || !mayDrawCard(task)) return { stale: true };
       // Not the task's owner or a People co-owner (the plan's rule): no card (D4: nobody else answers "Keep going?", an admin included).
-      if (!(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return { stale: true };
-      if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
+      // The grant and the owner check do not depend on each other: both are asked together, and either failing to hold is the same answer (the row is stale). The membership and grant they share are one read for the whole listing.
+      const [hasGrant, owns] = await Promise.all([granted(task.project), isOwner(caller.principal, task, asked)]);
+      if (!hasGrant || !owns) return { stale: true };
+      if (task.workflow !== undefined) await observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
       if (waitsForKeepGoing(task)) return { item: await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer)), stale: false };
       // A closed task (closing leaves a blocked workflow as it was) waits on no one: nothing to nominate, and the reconcile never counts it as a missing row.
       if (waitingDocument(task) === undefined) return { stale: task.closedAt !== undefined };
-      return { item: await itemOf(task, viewer, live), stale: false };
+      return { item: await itemOf(task, viewer, live, asked, true), stale: false };
     };
     return { personId, live, viewer, judge };
   };
@@ -489,8 +512,8 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const staleTasks = new Set<string>();
       // The cards of some tasks, read a few at a time (the very first one alone) and kept in the order the tasks came: a read that failed (the read budget running out too) fails the listing, never a card quietly left out.
       let drawn = 0;
-      const drawCards = (taskIds: readonly string[]): Promise<void> => readRowsInOrder(
-        taskIds, { alone: () => drawn === 0, room: () => Number.POSITIVE_INFINITY }, async (taskId) => {
+      const drawCards = (taskIds: readonly string[], most?: number): Promise<void> => readRowsInOrder(
+        taskIds, { alone: () => most === undefined && drawn === 0, room: () => Number.POSITIVE_INFINITY, ...(most === undefined ? {} : { most }) }, async (taskId) => {
           const judged = await judge(taskId);
           if (judged.stale) staleTasks.add(taskId);
           return judged.item;
@@ -524,7 +547,8 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         // The person's "waiting on you" rows nominate the tasks (written in the transaction that made each task wait); each is judged live like any card, so the index never decides what a person sees. A stale row costs this one read
         // and is removed. No page of the person's tasks is read here: a person with years of old tasks reads only the ones that wait.
         const { rows, cut } = await listWaitingRows(deps.store, companyId, personId);
-        await drawCards(unseen(rows.map((row) => row.taskId)));
+        // The rows are already the person's own few waiting tasks, so they are judged together, not in groups of eight after a lone first one (a group is a whole chain of reads).
+        await drawCards(unseen(rows.map((row) => row.taskId)), DECISION_ROW_CONCURRENCY);
         for (const row of rows) {
           if (!staleTasks.has(row.taskId)) continue;
           const removed = await dropWaitingRow(deps.store, row).catch(() => false);
@@ -534,9 +558,12 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         if (cut) log({ event: "core_engine.decision_cards_cut", companyId, read: rows.length });
       };
       // If the cards fail the setup asks are not waited for; their own failures are already answered inside (they list none and log).
+      // The known-failing cards (one company query) read nothing the cards read either, so they run beside them too; they are added after the setup asks, as they always were.
+      const failing: Promise<DecisionItem[]> = oneTask === undefined ? knownFailing.items(companyId, caller.principal) : Promise.resolve([]);
+      failing.catch(() => undefined);
       const [, asks] = await Promise.all([cards(), setupAsks]);
       items.push(...asks);
-      if (oneTask === undefined) items.push(...await knownFailing.items(companyId, caller.principal));
+      items.push(...await failing);
       return items;
     },
     async locks() { return {}; },

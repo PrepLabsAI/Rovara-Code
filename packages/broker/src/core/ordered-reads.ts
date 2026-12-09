@@ -17,8 +17,8 @@ export const isListReadBudget = (error: unknown): boolean => isCompanyReadLimit(
  * How many rows the next group reads at the same time: never more than the list can still use (so it ends after the same rows as when they were read one by one). Until a request has fully examined one row it reads
  * one row alone, so the first row has the whole budget to itself and a budget that runs out still leaves something to resume from.
  */
-export function rowGroupSize(input: { alone: boolean; room: number; remaining: number }): number {
-  return Math.max(1, Math.min(input.alone ? 1 : ROW_READ_CONCURRENCY, input.room, input.remaining));
+export function rowGroupSize(input: { alone: boolean; room: number; remaining: number; /** A list whose rows are few and each short (the decision cards) reads more of them at once than `ROW_READ_CONCURRENCY`. */ most?: number }): number {
+  return Math.max(1, Math.min(input.alone ? 1 : (input.most ?? ROW_READ_CONCURRENCY), input.room, input.remaining));
 }
 
 /**
@@ -27,13 +27,13 @@ export function rowGroupSize(input: { alone: boolean; room: number; remaining: n
  */
 export async function readRowsInOrder<Row, Result>(
   rows: readonly Row[],
-  group: { alone: () => boolean; room: () => number },
+  group: { alone: () => boolean; room: () => number; most?: number },
   read: (row: Row) => Promise<Result>,
   apply: (row: Row, outcome: PromiseSettledResult<Result>) => boolean | void,
 ): Promise<void> {
   let next = 0;
   while (next < rows.length) {
-    const rowsNow = rows.slice(next, next + rowGroupSize({ alone: group.alone(), room: group.room(), remaining: rows.length - next }));
+    const rowsNow = rows.slice(next, next + rowGroupSize({ alone: group.alone(), room: group.room(), remaining: rows.length - next, ...(group.most === undefined ? {} : { most: group.most }) }));
     const settled = await Promise.allSettled(rowsNow.map((row) => read(row)));
     for (const [offset, outcome] of settled.entries()) if (apply(rowsNow[offset] as Row, outcome) === true) return;
     next += rowsNow.length;
