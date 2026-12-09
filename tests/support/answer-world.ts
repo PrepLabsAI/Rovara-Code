@@ -97,7 +97,7 @@ export function scriptedModel(replies: readonly Reply[] | ((turn: AnswerModelTur
 
 export const json = (value: unknown): string => JSON.stringify(value);
 export const tool = (call: Record<string, unknown>): string => json({ action: "tool", ...call });
-export const answer = (sentences: Array<{ text: string; cites: Array<Record<string, unknown>> }>, extra: Record<string, unknown> = {}): string => json({ action: "answer", sentences, ...extra });
+export const answer = (sentences: Array<{ text: string; cites: Array<Record<string, unknown>>; part?: string }>, extra: Record<string, unknown> = {}): string => json({ action: "answer", sentences, ...extra });
 export const refundCite = { repo: "web", path: "src/refund.ts", line: 3, quote: "export const MAX_REFUND_DAYS = 30;" };
 export const goodSentence = { text: "Refunds are allowed for 30 days (`MAX_REFUND_DAYS`).", cites: [refundCite] };
 
