@@ -1,0 +1,44 @@
+// Which Slack interactivity requests the Slack Lambda's entry (slack-ack-handler.ts) may acknowledge before loading the whole ingress (COLDSTART-1208, the follow-up of #2005 for buttons): a press of a task button that opens
+// no form. Kept free of imports from ./lambda.js (values), @agentx/contracts and any module that reaches them, as slack-signing.ts is: tests/contract/slack-ack-handler.test.ts measures the entry's module graph.
+// The ids below are the registry's button ids written out by hand (contracts' TASK_ACTION_IDS, `rovara_task:<id>`), because the entry cannot import them; tests/contract/slack-ack-presses.test.ts pins the list to the contracts
+// (`taskActionOfButtonId` with `pressedOf().dialog === false`), so a new action fails CI until it is added here or left out on purpose.
+import type { HttpApiV2Event } from "./lambda.js";
+
+/** The `rovara_task:` button ids of the registry, each of which opens no form unless the press says it does (its value carries `n`, see `isNoFormPress`). */
+export const NO_FORM_TASK_BUTTON_IDS: ReadonlySet<string> = new Set([
+  "plan.approve", "plan.request-changes", "plan.reject", "step.retry", "work.send-back", "findings.resolve",
+  "feedback.fix", "feedback.dismiss", "feedback.answer", "feedback.retry-review", "pull-request.keep",
+  "task.close", "task.stop", "task.merge", "task.continue", "task.review", "pull-request.open", "task.answer",
+  "people.view", "people.add", "people.set-role", "people.take-ownership",
+].map((id) => `rovara_task:${id}`));
+
+/**
+ * True for a form-encoded interactivity body that is one `block_actions` press of a button on the list whose value does not ask for a form. Anything else (a form's submission, a slash command, `/rovara`, several actions, a button
+ * with `n` in its value or one this release does not know, a body that cannot be read) is false and goes to the whole ingress. The whole ingress checks the press again (`earlyPressOf`, slack-task-actions.ts), so a press this lets
+ * through that the strict reading refuses is still taken by the full path, only later.
+ */
+export function isNoFormPress(rawBody: string): boolean {
+  try {
+    const payload: unknown = JSON.parse(new URLSearchParams(rawBody).get("payload") ?? "");
+    if (typeof payload !== "object" || payload === null || (payload as { type?: unknown }).type !== "block_actions") return false;
+    const actions = (payload as { actions?: unknown }).actions;
+    if (!Array.isArray(actions) || actions.length !== 1) return false;
+    const action = actions[0] as { action_id?: unknown; value?: unknown } | null;
+    if (typeof action !== "object" || action === null || typeof action.action_id !== "string" || !NO_FORM_TASK_BUTTON_IDS.has(action.action_id) || typeof action.value !== "string") return false;
+    const value: unknown = JSON.parse(action.value);
+    return typeof value === "object" && value !== null && !Array.isArray(value) && !("n" in value);
+  } catch { return false; }
+}
+
+/**
+ * A signed task button press the entry acknowledged and handed to an asynchronous invoke of the same Lambda. The request is carried as API Gateway sent it, so its signature is checked again; `ackedAt` is when the entry took it
+ * (epoch ms), the time the copy checks the signature against and the press's `requestStartedAt` (`validSignatureAtAck`, slack-signing.ts). `takenAt` is added by the copy's own entry when it starts, so the copy's deadline counts
+ * from its own start and not from the ack (the asynchronous wait does not use up the Lambda's ten seconds).
+ */
+export interface HandedOffSlackPress { source: "agentx.slack-ack"; kind: "interaction"; event: HttpApiV2Event; ackedAt: number; takenAt?: number }
+
+export function isHandedOffSlackPress(event: unknown): event is HandedOffSlackPress {
+  const value = event as (Partial<HandedOffSlackPress> & { requestContext?: unknown }) | null;
+  return typeof value === "object" && value !== null && value.source === "agentx.slack-ack" && value.kind === "interaction" && value.requestContext === undefined
+    && typeof value.event === "object" && value.event !== null && typeof value.ackedAt === "number" && Number.isFinite(value.ackedAt);
+}

@@ -79,7 +79,8 @@ import {
 import { confirmationAction, slackChannelActionClientFromEnvironment, slackChannelForwarderFromEnvironment } from "./slack-adapter.js";
 import { FORM_SLACK_PRESSES, channelActionOfAdminPress, channelActionOfPress, channelActionOfSubmission } from "./slack-press-routing.js";
 import { slackWebFetch } from "./slack-web.js";
-import { awsTaskActionPress, firstSubmission, registryHandlerFor, runHandedOffTaskAction, type HandedOffTaskAction } from "./slack-task-actions.js";
+import { validSignatureAtAck } from "./slack-signing.js";
+import { awsTaskActionPress, earlyPressOf, firstSubmission, registryHandlerFor, runHandedOffTaskAction, type HandedOffTaskAction } from "./slack-task-actions.js";
 import { PROJECT_TASKS_DISABLED_TEXT, WORKFLOW_APPROVAL_OUT_OF_DATE, WORKFLOW_BUTTON_OUT_OF_DATE } from "../developer/workflow-actions.js";
 import { FEEDBACK_REVIEW_RETRY_ACTION, WORKFLOW_ACTION_IDS, answeredWorkflowCard, cleanLine, slackText, workflowModalCopy } from "../developer/workflow-messages.js";
 
@@ -104,8 +105,10 @@ export interface SlackBlockAction {
   enterpriseId: string;
   /** The clicking member's own grid (user.enterprise_id). Empty when Slack sent none. */
   userEnterpriseId: string;
-  /** When this request reached the endpoint (epoch ms), for handlers racing Slack's 3-second trigger window. */
+  /** When this request reached the endpoint (epoch ms), for handlers racing Slack's 3-second trigger window. For a press the Slack Lambda's entry acknowledged, the time of that ack. */
   requestStartedAt: number;
+  /** Only for a press the entry acknowledged and handed on (slack-ack-presses.ts): when the handed-off copy of the entry started (epoch ms), which the asynchronous half's own deadline counts from (`requestStartedAt` is earlier by the asynchronous wait). */
+  takenAt?: number;
   thread: SlackThread;
   /** The message that carries the button. */
   messageTs: string;
@@ -132,7 +135,7 @@ export interface SlackInteractivityDependencies extends SlackCompanyDependencies
   /** Answers the clicking member privately when no handler matches the button (an old button after a rollback). */
   respondEphemeral?: (responseUrl: string, text: string) => Promise<void>;
   /** S1: the task action registry's press handler. It is consulted BEFORE the workflow handlers: every `rovara_task:*` button is its, and so is an older card's Stop button for a task the core owns (the old path refuses a core task). */
-  taskActions?: { claims(action: SlackBlockAction): Promise<boolean>; handle(action: SlackBlockAction): Promise<void> } | undefined; /** The ack first (slack-task-actions.ts `earlyTaskHandOff`): a task button that opens no form is handed on once the signature verified; true when it was (Slack gets an empty 200). */ earlyTaskPress?: ((rawBody: string, parse: (payload: Record<string, unknown>) => { actions: SlackBlockAction[] } | { reason: string }) => Promise<boolean>) | undefined;
+  taskActions?: { claims(action: SlackBlockAction): Promise<boolean>; handle(action: SlackBlockAction): Promise<void> } | undefined; /** The copy of a press the Slack Lambda's entry acknowledged (slack-ack-presses.ts) runs the press at once with this (`runHandedOffTaskAction`) instead of handing it on again. */ takeAckedPress?: ((press: SlackBlockAction) => Promise<void>) | undefined; /** The ack first (slack-task-actions.ts `earlyTaskHandOff`): a task button that opens no form is handed on once the signature verified; true when it was (Slack gets an empty 200). */ earlyTaskPress?: ((rawBody: string, parse: (payload: Record<string, unknown>) => { actions: SlackBlockAction[] } | { reason: string }) => Promise<boolean>) | undefined;
   now?: () => number;
   log?: SlackIngressLog;
   /**
@@ -398,15 +401,18 @@ export function createSlackInteractivityHandler(dependencies: SlackInteractivity
   const now = dependencies.now ?? Date.now;
   const log: SlackIngressLog = dependencies.log ?? (() => undefined);
   const submit = createSlackSubmissionHandler(dependencies);
-  return async (event: HttpApiV2Event): Promise<HttpResponse> => {
-    const requestStartedAt = now();
+  /** Slack's signature, against now; for the copy of an acknowledged press, against the time the entry acknowledged it (slack-signing.ts `validSignatureAtAck`). */
+  const signatureHolds = (secret: string, headers: Record<string, string | undefined>, rawBody: string, ack: { ackedAt: number } | undefined): boolean => ack === undefined
+    ? validSignature(secret, headers["x-slack-request-timestamp"], headers["x-slack-signature"], rawBody, now()) : validSignatureAtAck(secret, headers["x-slack-request-timestamp"], headers["x-slack-signature"], rawBody, ack.ackedAt, now());
+  /** One interactivity request. `ack` is set for the copy of a press the entry acknowledged: its signature is checked against the ack time (`validSignatureAtAck`), the press's clock starts at the ack, and the press runs here rather than being handed on again. */
+  async function run(event: HttpApiV2Event, requestStartedAt: number, ack?: { ackedAt: number; takenAt: number }): Promise<HttpResponse> {
     const rawBody = event.body === undefined ? "" : event.isBase64Encoded ? Buffer.from(event.body, "base64").toString("utf8") : event.body;
     const headers = Object.fromEntries(Object.entries(event.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
     const secrets = await dependencies.secrets();
-    if (!validSignature(secrets.signingSecret, headers["x-slack-request-timestamp"], headers["x-slack-signature"], rawBody, now())) {
+    if (!signatureHolds(secrets.signingSecret, headers, rawBody, ack)) {
       log("interaction.rejected", { reason: "invalid_signature" });
       return respond(401, { error: "invalid Slack signature" });
-    } if (await dependencies.earlyTaskPress?.(rawBody, (value) => parseBlockActions(value, requestStartedAt)) === true) return { statusCode: 200, headers: {}, body: "" };
+    } if (await early(rawBody, requestStartedAt, ack) === true) return { statusCode: 200, headers: {}, body: "" };
     // Guided onboarding PR 5: `/rovara` and its presses decide company and person in the broker themselves, before the company gate below.
     if (dependencies.rovara !== undefined) {
       const answered = await dependencies.rovara(rawBody);
@@ -443,7 +449,15 @@ export function createSlackInteractivityHandler(dependencies: SlackInteractivity
         });
       } catch { return respond(200, { ok: true }); }
     }
-  };
+  }
+  /** The ack first: a task button that opens no form is handed on (`earlyTaskPress`), or, in the copy of an acknowledged press, run at once (`takeAckedPress`). True when taken, so Slack's answer is an empty 200. */
+  async function early(rawBody: string, requestStartedAt: number, ack: { ackedAt: number; takenAt: number } | undefined): Promise<boolean> {
+    if (ack === undefined) return await dependencies.earlyTaskPress?.(rawBody, (value) => parseBlockActions(value, requestStartedAt)) === true;
+    const press = dependencies.takeAckedPress === undefined ? undefined : earlyPressOf(rawBody, (value) => parseBlockActions(value, requestStartedAt));
+    if (press === undefined) return false;
+    await dependencies.takeAckedPress!({ ...press, takenAt: ack.takenAt });
+    return true;
+  }
   async function handle(payload: Record<string, unknown>, requestStartedAt: number): Promise<HttpResponse> {
     if (payload.type === "view_submission") {
       if (dependencies.routeSubmission !== undefined) {
@@ -518,7 +532,8 @@ export function createSlackInteractivityHandler(dependencies: SlackInteractivity
       await dispatch(action);
     }
     return respond(200, { ok: true });
-  };
+  }
+  return Object.assign((event: HttpApiV2Event): Promise<HttpResponse> => run(event, now()), { takeAcked: (event: HttpApiV2Event, ack: { ackedAt: number; takenAt: number }): Promise<HttpResponse> => run(event, ack.ackedAt, ack) });
 }
 
 /** The handler of the older presses: the workflow's for its own buttons, else the first whose id matches. */
@@ -1016,6 +1031,11 @@ export function awsWorkflowSlackHandlers(transport: SlackPressTransport) {
   return { workflow, chosenStart, invokeBroker };
 }
 
+/** What the copy of an acknowledged press runs the press with: the person is looked up and the press taken (`runHandedOffTaskAction`). Nothing where there are no task actions: the full path answers it then. */
+function ackedPressTaker(taskPress: { handler: Parameters<typeof runHandedOffTaskAction>[0]["handler"] } | undefined, company: SlackCompanyDependencies, log: SlackIngressLog): SlackInteractivityDependencies["takeAckedPress"] {
+  return taskPress === undefined ? undefined : (press) => runHandedOffTaskAction({ press, company, handler: taskPress.handler, log });
+}
+
 export function createAwsSlackInteractivityHandler(company: SlackCompanyDependencies = {}) {
   const clientConfiguration = process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION };
   const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient(clientConfiguration), { marshallOptions: { removeUndefinedValues: true } });
@@ -1117,7 +1137,7 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
       chatgptSubmission: (payload: Record<string, unknown>) => chatGptSubmission({ handOff: (event) => handOffToSelf(lambda, event) }, payload),
     }),
     ...(adminChange === undefined ? {} : { adminChange }),
-    ...(workflow === undefined ? {} : { workflow }), taskActions: taskPress?.handler, earlyTaskPress: taskPress?.early,
+    ...(workflow === undefined ? {} : { workflow }), taskActions: taskPress?.handler, earlyTaskPress: taskPress?.early, takeAckedPress: ackedPressTaker(taskPress, company, log),
     coreSubmission: firstSubmission(taskPress?.submission, corePlan, corePlanSubmission),
     // The module's own respondEphemeral, for a button no handler knows.
     respondEphemeral,
@@ -1186,7 +1206,7 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
     // #1650: ChatGPT is connected on the website in a company.
     if (isHandedOffChatGptFinish(event)) return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
     return interactivity(event);
-  }, { takeTaskAction: (press: SlackBlockAction) => runHandedOffTaskAction({ press, company, handler: taskPress?.handler, log }) });
+  }, { takeTaskAction: (press: SlackBlockAction) => runHandedOffTaskAction({ press, company, handler: taskPress?.handler, log }), takeAckedPress: (event: HttpApiV2Event, ack: { ackedAt: number; takenAt: number }) => interactivity.takeAcked(event, ack) });
 }
 
 /** How long a handed-off Quick or Full start waits for the broker, inside the ingress Lambda's 10-second timeout. */

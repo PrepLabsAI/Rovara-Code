@@ -7,6 +7,13 @@ import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-sec
 
 const SIGNATURE_WINDOW_SECONDS = 300;
 const SECRET_CACHE_MILLISECONDS = 5 * 60 * 1_000;
+/**
+ * The oldest hand-off accepted: thirty minutes, how long Slack keeps a press's response URL. A press taken later could not tell the presser anything, so it is not taken (it goes to the failure queue and its alarm instead).
+ * Shorter than Lambda keeps an asynchronous event (its default MaximumEventAge, six hours; control-plane.ts sets none), on purpose.
+ */
+const HANDED_OFF_MAX_AGE_MILLISECONDS = 30 * 60 * 1_000;
+/** The clocks of two Lambda hosts differ by less than this; an ack time further ahead of the second host's clock than this is a forgery or a bug. */
+const ACK_CLOCK_SKEW_MILLISECONDS = 2_000;
 
 export interface SlackSecrets {
   signingSecret: string;
@@ -25,6 +32,32 @@ export function validSignature(
   const expected = Buffer.from(`v0=${createHmac("sha256", signingSecret).update(`v0:${timestamp}:${rawBody}`).digest("hex")}`);
   const provided = Buffer.from(signature);
   return expected.length === provided.length && timingSafeEqual(expected, provided);
+}
+
+/**
+ * The same check for a request the Slack Lambda's entry verified and acknowledged, run again by the handed-off copy of the entry (a task button press, slack-ack-presses.ts), which may run after the five minutes Slack's
+ * signature is good for (the asynchronous invoke waited: a throttled account, a retry). The window check is made against the time the entry recorded when it took the request (`ackedAtMilliseconds`), not against now. The HMAC still
+ * covers Slack's original timestamp and the body, so nothing can be changed; and the recorded time is itself held to the same rules the entry's own check held the request to:
+ *  - it is within five minutes of the signed timestamp (`validSignature`, the same window), so a request can be accepted only with the very window Slack signed it for;
+ *  - it is not in the future (two seconds of clock difference between hosts allowed), and not older than Slack keeps the press's response URL (thirty minutes), so no press is taken that could no longer answer the presser.
+ * Why a forged ack time does not open replay to an outside caller: the ack time is read only from a hand-off event, and an HTTP caller cannot write one. API Gateway builds the event the Lambda receives (the caller supplies the path,
+ * headers and body only), so the hand-off's top-level fields (`source`, `kind`, `ackedAt`) are never the caller's, and a hand-off is recognised only without a `requestContext`, which API Gateway always adds (slack-ack-presses.ts).
+ * Every request that does come from outside is checked with the current time (`validSignature` with now) by the entry and by the whole ingress, never with a time read from the request. Only a principal that may invoke this function
+ * directly (its own execution role through the self-invoke grant, an administrator) can send a hand-off, and with a forged ack time it can replay only a request Slack signed in the last thirty-five minutes (the bounds above) that it already
+ * holds, whose press is judged again by the core and taken once per press key (a Stop keeps Slack's click time and so is a second stop, which is harmless). Before, it could replay one signed in the last five minutes.
+ */
+export function validSignatureAtAck(
+  signingSecret: string,
+  timestamp: string | undefined,
+  signature: string | undefined,
+  rawBody: string,
+  ackedAtMilliseconds: unknown,
+  nowMilliseconds: number,
+): boolean {
+  if (typeof ackedAtMilliseconds !== "number" || !Number.isFinite(ackedAtMilliseconds)) return false;
+  if (ackedAtMilliseconds > nowMilliseconds + ACK_CLOCK_SKEW_MILLISECONDS) return false;
+  if (nowMilliseconds - ackedAtMilliseconds > HANDED_OFF_MAX_AGE_MILLISECONDS) return false;
+  return validSignature(signingSecret, timestamp, signature, rawBody, ackedAtMilliseconds);
 }
 
 export function parseSlackSecrets(secretString: string): SlackSecrets {
