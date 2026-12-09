@@ -1300,7 +1300,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       if (answer.overrunBusy === true) {
         try { deps.metrics.overrunBusy(claims.iss, claims.cid); } catch { /* A metrics outage never changes admission or settlement. */ }
         // BUSY-1209: which of the three overrun-capable reasons the refused call had (a fixed word), so a busy answer can be traced to its cause. The admission rule itself is unchanged. A call that is not overrun-capable
-        // (refused because a call on the company's own source holds that source's one slot) has no cause.
+        // (refused because every one of the company's own source's CUSTOMER_SOURCE_SLOTS slots is held by a call in flight) has no cause.
         log({ event: "overrun_busy", company: claims.cid, ...(!overrunCapable ? {} : { cause: price.estimated ? "price_estimated" : !guarded.inputBounded ? "input_unbounded" : "prompt_cache" }) });
       }
       if (answer.reason !== undefined) refusedReason = answer.reason;

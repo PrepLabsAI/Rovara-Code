@@ -1,4 +1,4 @@
-import { openRouterRowParts, validRouteClass, validCustomerSource, receiptCustomerSource, stoppedBy, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop } from "./source-stop.js";
+import { openRouterRowParts, sourceSlotsFull, sourceSlotsUsed, validRouteClass, validCustomerSource, receiptCustomerSource, stoppedBy, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop } from "./source-stop.js";
 import { validProvisionalContext, historyOutput, neverConfirmedReceipt, provisionalEstimate, USAGE_WAIT_MS, type ProvisionalContext, type ProvisionalEstimate } from "./provisional.js";
 import { chargeValue, chargeReceiptContent, type ApplyChargeResult, type ChargeReceiptV1, type SettleV2 } from "./charge-receipt.js";
 import { checkReceiptScope, estimatedReceipt, readSettlementReceipt, receiptIdentity, receiptRevision } from "./charge-settlement.js";
@@ -39,7 +39,7 @@ export interface CapLimit { item: MeterItem; headroomMicros: number; /** The row
 export type ReserveResult = { ok: true; reservation: Reservation } | { ok: false; reason: "cap" | "overrun"; item: MeterItem; held: boolean; /** W-STOP: the row with the least headroom (a cap refusal). */ limit?: CapLimit } | { ok: false; reason: "busy"; overrunInFlight?: true };
 
 export interface ReserveInput {
-  /** One shared in-flight slot per company/source, with a human-cleared stop per route class. */
+  /** Up to CUSTOMER_SOURCE_SLOTS calls in flight per company/source/route class/project, with a human-cleared stop per route class. */
   customerSource?: CustomerSource;
   routeClass?: RouteClass;
   scope: MeterScope; caps: Caps; estimateMicros: number; appliedMaxOutputTokens?: number;
@@ -202,6 +202,13 @@ export function validReserveParts(input: ReserveInput): boolean {
   if (input.review !== undefined && !(typeof input.review.jti === "string" && /^[0-9a-f-]{36}$/u.test(input.review.jti))) return false;
   return input.run === undefined || (validRunScope(input.scope, input.run.operationId) && (input.charge === undefined || input.charge.receipt.operationId === input.run.operationId));
 }
+/** A source row's count of calls in flight after `by` more (BYO-SLOTS-1209). */
+const slotsAfter = (row: SourceStop | undefined, by: 1 | -1): number => Math.max(0, (row?.slots ?? 0) + by);
+/** The row with one slot given back: an older gateway's `inFlight` id when it is this call's, else one off the count (never below zero). */
+function releasedBy(row: SourceStop, id: string): SourceStop {
+  if (row.inFlight !== id) return { ...row, slots: slotsAfter(row, -1) };
+  const next = { ...row }; delete next.inFlight; return next;
+}
 /** Conditional transaction fake: no await between checking all rows and writing all rows. Conflict hook writes nothing. */
 export class InMemoryMeter implements Meter {
   readonly #sourceStops = new Map<string, SourceStop>();
@@ -213,7 +220,7 @@ export class InMemoryMeter implements Meter {
   async clearSourceStop(input: ClearSourceStop): Promise<boolean> {
     if (!validClear(input)) throw new Error("operator clear refused");
     const key = this.#sourceKey(input.iss, input.cid, input.source, input.routeClass === "legacy" ? undefined : input.routeClass, input.pid), row = this.#stops.get(key);
-    if (row?.stopped !== true || row.stopId !== input.expectedStopId || row.inFlight !== undefined || (input.pid === undefined && this.#stops.get(this.#sourceKey(input.iss, input.cid, input.source))?.inFlight !== undefined)) return false;
+    if (row?.stopped !== true || row.stopId !== input.expectedStopId || sourceSlotsUsed(row) || (input.pid === undefined && sourceSlotsUsed(this.#stops.get(this.#sourceKey(input.iss, input.cid, input.source))))) return false;
     this.#stops.set(key, { ...row, stopped: false, clearedBy: input.actor, clearedAt: this.now(), clearReason: input.reason }); return true;
   }
   async promoteSourceStop(input: PromoteSourceStop): Promise<boolean> {
@@ -257,7 +264,7 @@ export class InMemoryMeter implements Meter {
   #stopRefusal(scope: MeterScope, source: CustomerSource, routeClass: RouteClass | undefined, mine: SourceStop | undefined): ReserveResult | undefined {
     const legacy = this.#stops.get(this.#sourceKey(scope.iss, scope.cid, source)), legacyClass = this.#stops.get(this.#sourceKey(scope.iss, scope.cid, source, routeClass));
     if (legacy?.stopped === true || legacyClass?.stopped === true || mine?.stopped === true) return { ok: false, reason: "overrun", item: "company", held: false };
-    return legacy?.inFlight !== undefined || mine?.inFlight !== undefined ? { ok: false, reason: "busy", overrunInFlight: true } : undefined;
+    return sourceSlotsFull(legacy) || sourceSlotsFull(mine) ? { ok: false, reason: "busy", overrunInFlight: true } : undefined;
   }
   async reserve(input: ReserveInput): Promise<ReserveResult> {
     if (!validReserveShape(input) || !validReserveParts(input)) return { ok: false, reason: "busy" };
@@ -310,7 +317,7 @@ export class InMemoryMeter implements Meter {
       for (const target of items) { const row = this.#row(target, scope); this.#store(target).set(target.key, { ...row, reservedMicros: row.reservedMicros + estimateMicros, committed: row.committed + estimateMicros }); }
       if (expiresSeconds !== undefined) this.#inFlight.set(companyKey, { owner: reservation.id, expiresSeconds });
       if (input.run !== undefined) { const runKey = JSON.stringify([scope.iss, scope.cid, scope.tid, input.run.operationId]); const at = this.#runs.get(runKey); this.#runs.set(runKey, { ids: [...(at?.ids ?? []), reservation.id], first: at?.first ?? this.now() }); }
-      if (customerSource !== undefined && sourceKey !== undefined) this.#stops.set(sourceKey, { source: customerSource, ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }), pid: scope.pid, stopped: false, ...sourceStop, inFlight: reservation.id });
+      if (customerSource !== undefined && sourceKey !== undefined) this.#stops.set(sourceKey, { source: customerSource, ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }), pid: scope.pid, stopped: false, ...sourceStop, slots: slotsAfter(sourceStop, 1) });
       this.#open.set(reservation.id, { ...(input.fit === "spend-first" ? { fit: input.fit } : {}), ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }), ...(customerSource === undefined ? {} : { customerSource }), ...(input.provisional === undefined ? {} : { provisional: structuredClone(input.provisional) }), ...(input.charge === undefined ? {} : { charge: structuredClone(input.charge) }), month, ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }), scope: { ...scope }, estimate: estimateMicros, targets: items, ...(input.line === undefined ? {} : { line: { ...input.line } }) });
       return { ok: true, reservation };
     }
@@ -356,7 +363,7 @@ export class InMemoryMeter implements Meter {
       this.#adjustments.set(`${callKey}:${receipt.revision}`, { receipt: structuredClone(receipt), deltaMicros: actualMicros });
     }
     this.#latch(receipt, open.routeClass, noWriteRoute, open.scope.pid);
-    if (open.customerSource !== undefined) { const key = this.#sourceKey(open.scope.iss, open.scope.cid, open.customerSource, open.routeClass, open.scope.pid), row = this.#stops.get(key); if (row?.inFlight === reservation.id) { const next = { ...row }; delete next.inFlight; this.#stops.set(key, next); } }
+    if (open.customerSource !== undefined) { const key = this.#sourceKey(open.scope.iss, open.scope.cid, open.customerSource, open.routeClass, open.scope.pid), row = this.#stops.get(key); if (row !== undefined) this.#stops.set(key, releasedBy(row, reservation.id)); }
     this.#open.delete(reservation.id);
     const companyKey = JSON.stringify([open.scope.iss, open.scope.cid, open.scope.pid]);
     if (this.#inFlight.get(companyKey)?.owner === reservation.id) this.#inFlight.delete(companyKey);

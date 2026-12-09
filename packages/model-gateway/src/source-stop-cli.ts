@@ -1,4 +1,4 @@
-import { sourceStopKey, validClear, validPromote, type RouteClass, type ClearSourceStop, type CustomerSource, type PromoteSourceStop, type SourceStop } from "./source-stop.js";
+import { sourceSlotsUsed, sourceStopKey, validClear, validPromote, type RouteClass, type ClearSourceStop, type CustomerSource, type PromoteSourceStop, type SourceStop } from "./source-stop.js";
 interface OperatorPorts {
   /** Resolved by STS with the SAME credentials as the meter client. Never supplied as a command-line actor string. */
   identity(): Promise<string>;
@@ -22,7 +22,7 @@ export async function runOperatorClear(input: Pick<ClearSourceStop, "iss" | "cid
   if (!validClear({ ...input, actor, expectedStopId: "preview" })) throw new Error("operator clear refused");
   const routeClass = input.routeClass === "legacy" ? undefined : input.routeClass;
   const stop = await ports.meter.sourceStop(input.iss, input.cid, input.source, routeClass, input.pid);
-  if (stop?.stopped !== true || stop.stopId === undefined || stop.inFlight !== undefined) return false;
+  if (stop?.stopped !== true || stop.stopId === undefined || sourceSlotsUsed(stop)) return false;
   ports.preview({ ...input, ...stop, routeClass: input.routeClass, recordKey: sourceStopKey(input.source, routeClass, input.pid), actor, changes: "Clear only this route class stop; preserve spend, caps and in-flight calls." });
   if (!await ports.confirm(`CLEAR ${input.cid} ${input.source} ${input.routeClass}${input.pid === undefined ? "" : ` ${input.pid}`} ${stop.stopId}`)) return false;
   // CAS on the previewed stop; a new overage or in-flight call requires a fresh preview and confirmation.
