@@ -1,0 +1,96 @@
+// The Slack Lambda's entry (COLDSTART-1208). Slack wants its answer to an event within 3 s, and a cold start of the whole Slack ingress (slack-ingress.ts) took 1.7 to 2.2 s of init alone, about half of it the zod
+// schemas of @agentx/contracts being built, before the first request was read; the memory bump of #1998 did not shorten it. So this module imports no contracts: for a Slack event it checks Slack's signature (the same check,
+// from slack-signing.ts), answers the url_verification challenge, and for any other verified event hands the signed request, untouched, to an asynchronous invoke of this same Lambda and answers 200. The invoked copy loads the
+// whole ingress (slack-ingress.ts, on its first use, not at init) and runs the event exactly as it was run before: it checks the signature again, so nothing is trusted on the hand-off alone. Everything else (Slack's interactivity
+// requests and commands, which answer with their own words or open a form inside Slack's 3 s, the channel API's calls, the other hand-offs) goes to the whole ingress as before.
+//
+// A request the whole ingress could not take answers 5xx; Slack used to retry it, so the handed-off copy throws instead and Lambda runs it again (then the failure queue and its alarm, SlackHandOffFailures). A signed request that
+// passed the check here but not the second time (Lambda ran it more than five minutes after Slack signed it: a queue delay or a late retry, or the signing secret changed in between) is a lost event, not a forgery: Slack's own
+// retries were signed afresh and would have been taken. So it throws too, and after Lambda's retries it reaches the failure queue and its alarm; it is never dropped with only a log line.
+//
+// Keep this file's imports free of ./lambda.js (value imports), @agentx/contracts and slack-ingress.ts: tests/contract/slack-ack-handler.test.ts measures the module graph. slack-ingress.ts is imported with import(), which the
+// bundle evaluates on its first use; test-deploy's load check loads it too (scripts/test-deploy.ts loadsLater).
+import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
+import type { HttpApiV2Event } from "./lambda.js";
+import { cachedSlackSecrets, validSignature, type SlackSecrets } from "./slack-signing.js";
+
+/** Slack's Events API request URL path (infra/lib/control-plane.ts SlackEventsRoute). */
+export const SLACK_EVENTS_PATH = "/v1/slack/events";
+
+/** A signed Slack event the entry handed to an asynchronous invoke of this Lambda, after Slack had its answer. The request is carried as API Gateway sent it, so the check is made again. */
+export interface HandedOffSlackEvent { source: "agentx.slack-ack"; kind: "event"; event: HttpApiV2Event }
+
+export function isHandedOffSlackEvent(event: unknown): event is HandedOffSlackEvent {
+  const value = event as Partial<HandedOffSlackEvent> | null;
+  return typeof value === "object" && value !== null && value.source === "agentx.slack-ack" && value.kind === "event" && typeof value.event === "object" && value.event !== null;
+}
+
+interface AckResponse { statusCode: number; headers?: Record<string, string>; body?: string }
+type FullHandler = (event: never, context?: unknown) => Promise<AckResponse>;
+
+export interface SlackAckDependencies {
+  secrets: () => Promise<Pick<SlackSecrets, "signingSecret">>;
+  /** Hands the signed request to an asynchronous invoke of this Lambda; throws when Lambda did not take it (Slack then retries). */
+  handOff: (event: HandedOffSlackEvent) => Promise<void>;
+  /** The whole Slack ingress, loaded on first use. */
+  loadFull: () => Promise<FullHandler>;
+  now?: () => number;
+  log?: (event: string, fields: Readonly<Record<string, string | number | boolean>>) => void;
+}
+
+const respond = (statusCode: number, body: unknown): AckResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+/** The handed-off copy: the whole ingress runs the carried request. A throw has Lambda run it again, then the failure queue and its alarm. */
+async function takeHandedOff(full: FullHandler, event: HandedOffSlackEvent, context: unknown): Promise<AckResponse> {
+  const response = await full(event.event as never, context);
+  // Slack's own retry of a request answered 5xx is Lambda's retry of this one.
+  if (response.statusCode >= 500) throw new Error(`the Slack event was not taken (${response.statusCode})`);
+  // Verified when Slack sent it, refused now: lost, so it goes to the failure queue and its alarm (see the header).
+  if (response.statusCode === 401) throw new Error("the handed-off Slack event no longer passed the signature check (401)");
+  return response;
+}
+
+export function createSlackAckHandler(dependencies: SlackAckDependencies): (event: unknown, context?: unknown) => Promise<AckResponse> {
+  const now = dependencies.now ?? Date.now;
+  const log = dependencies.log ?? (() => undefined);
+  return async (event, context) => {
+    if (isHandedOffSlackEvent(event)) return takeHandedOff(await dependencies.loadFull(), event, context);
+    const request = event as HttpApiV2Event;
+    if (request.rawPath !== SLACK_EVENTS_PATH) return (await dependencies.loadFull())(event as never, context);
+    const rawBody = request.body === undefined ? "" : request.isBase64Encoded ? Buffer.from(request.body, "base64").toString("utf8") : request.body;
+    const headers = Object.fromEntries(Object.entries(request.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
+    const secrets = await dependencies.secrets();
+    if (!validSignature(secrets.signingSecret, headers["x-slack-request-timestamp"], headers["x-slack-signature"], rawBody, now())) {
+      log("request.rejected", { reason: "invalid_signature" });
+      return respond(401, { error: "invalid Slack signature" });
+    }
+    let payload: unknown;
+    try { payload = JSON.parse(rawBody); } catch { return respond(400, { error: "request body is not JSON" }); }
+    const type = payload !== null && typeof payload === "object" ? (payload as { type?: unknown }).type : undefined;
+    if (type === "url_verification") return respond(200, { challenge: typeof (payload as { challenge?: unknown }).challenge === "string" ? (payload as { challenge: string }).challenge : "" });
+    // Not an event (Slack's rate-limit notice): the whole ingress answers it, as before.
+    if (type !== "event_callback") return (await dependencies.loadFull())(event as never, context);
+    await dependencies.handOff({ source: "agentx.slack-ack", kind: "event", event: request });
+    log("event.acknowledged", { handedOff: true });
+    return respond(200, { ok: true });
+  };
+}
+
+export function createAwsSlackAckHandler(env: Readonly<Record<string, string | undefined>>): ReturnType<typeof createSlackAckHandler> {
+  const lambda = new LambdaClient(env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION });
+  let full: Promise<FullHandler> | undefined;
+  return createSlackAckHandler({
+    secrets: cachedSlackSecrets(env),
+    async handOff(event) {
+      const functionName = env.AWS_LAMBDA_FUNCTION_NAME;
+      if (functionName === undefined) throw new Error("AWS_LAMBDA_FUNCTION_NAME is not set");
+      const response = await lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "Event", Payload: Buffer.from(JSON.stringify(event)) }));
+      if (response.StatusCode !== 202) throw Object.assign(new Error("the Slack event was not handed over"), { name: "HandOffRefused" });
+    },
+    // A load that failed half way is not run again in this process (a bundle's module init runs once): every later request gets the same refusal, as when Lambda's own init fails.
+    loadFull: () => (full ??= import("./slack-ingress.js").then((loaded) => loaded.handler as unknown as FullHandler)),
+    log: (event, fields) => console.log(JSON.stringify({ component: "slack-adapter", event, ...fields })),
+  });
+}
+
+export const handler = createAwsSlackAckHandler(process.env);

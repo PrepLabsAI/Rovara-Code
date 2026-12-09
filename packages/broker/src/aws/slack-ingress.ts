@@ -9,7 +9,7 @@ import { awsRovaraHandOffRunner, isRovaraHandOff, type RovaraHandOff } from "./s
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
 import { THREAD_INPUT_WORDS, alreadyStartedWords, isThreadInputNotice, type ThreadInputNotice } from "./slack-thread-input-words.js";
 import { answerDirectMessage, isOwnSlackMessage, parseDirectMessage, type SlackDirectAnswer, type SlackDirectDependencies, type SlackDirectMessage } from "./slack-direct-front.js";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
   DeleteCommand,
@@ -19,6 +19,7 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { cachedSlackSecrets, parseSlackSecrets, validSignature, type SlackSecrets } from "./slack-signing.js";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import {
@@ -61,10 +62,12 @@ import {
   type WorkflowPath,
 } from "./slack-workflow-choice.js";
 
+// Moved to slack-signing.ts (COLDSTART-1208: the Lambda's entry answers a signed event from it without loading this module); still exported here for existing callers.
+export { parseSlackSecrets, validSignature, type SlackSecrets } from "./slack-signing.js";
+
 // Moved to the shared module with gap 3; still exported here for existing callers.
 export { SlackWorkflowStartError, slackWorkflowStartRequestId, startWorkflowThroughBroker } from "./slack-workflow-choice.js";
 
-const SIGNATURE_WINDOW_SECONDS = 300;
 const EVENT_RETENTION_SECONDS = 14 * 24 * 60 * 60;
 /**
  * How long the one "Already started" notice of a thread and task is remembered, so the words said again after it get nothing more. An hour, like the thread's other notices: the claim is made before the notice is
@@ -72,11 +75,6 @@ const EVENT_RETENTION_SECONDS = 14 * 24 * 60 * 60;
  */
 const STARTED_NOTICE_RETENTION_SECONDS = 60 * 60;
 const SECRET_CACHE_MILLISECONDS = 5 * 60 * 1_000;
-
-export interface SlackSecrets {
-  signingSecret: string;
-  botToken: string;
-}
 
 export type SlackIngressLog = (event: string, fields: Readonly<Record<string, string | number | boolean>>) => void;
 
@@ -824,20 +822,6 @@ async function queueRequest(
   return respond(200, { ok: true });
 }
 
-export function validSignature(
-  signingSecret: string,
-  timestamp: string | undefined,
-  signature: string | undefined,
-  rawBody: string,
-  nowMilliseconds: number,
-): boolean {
-  if (!timestamp || !signature || !/^\d{1,12}$/.test(timestamp)) return false;
-  if (Math.abs(Math.floor(nowMilliseconds / 1_000) - Number(timestamp)) > SIGNATURE_WINDOW_SECONDS) return false;
-  const expected = Buffer.from(`v0=${createHmac("sha256", signingSecret).update(`v0:${timestamp}:${rawBody}`).digest("hex")}`);
-  const provided = Buffer.from(signature);
-  return expected.length === provided.length && timingSafeEqual(expected, provided);
-}
-
 /**
  * Gap 2: a claimed reply in a Slack-started task's own open thread. An @AgentX stop goes to the broker; any other
  * reply with text is saved as input for the task's next step. Expected refusals answer 200, so Slack never
@@ -1430,17 +1414,6 @@ export function slackIngressSettings(environment: Readonly<Record<string, string
   return { acceptAppPosted: appPosted === "accept", turnsPerMinute: Number(turns) };
 }
 
-export function parseSlackSecrets(secretString: string): SlackSecrets {
-  const value = asRecord(JSON.parse(secretString));
-  if (typeof value.signingSecret !== "string" || value.signingSecret.length < 16) {
-    throw new Error("Slack secret must contain a signingSecret");
-  }
-  if (typeof value.botToken !== "string" || !value.botToken.startsWith("xoxb-")) {
-    throw new Error("Slack secret must contain an xoxb- botToken");
-  }
-  return { signingSecret: value.signingSecret, botToken: value.botToken };
-}
-
 /**
  * Task 21: queues a waiting request its requester sent to the chat agent ("Just answer"), counted like any queued
  * request of its thread. It carries no queued-behind count, so the chat agent says when it starts.
@@ -1709,27 +1682,6 @@ export function slackDirectTransport(secrets: () => Promise<SlackSecrets>, compa
   };
 }
 
-/** Slack's bot and signing secrets, reread at most every five minutes. */
-function cachedSlackSecrets(): () => Promise<SlackSecrets> {
-  const clientConfiguration = process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION };
-  const secretsManager = new SecretsManagerClient(clientConfiguration);
-  const secretArn = requiredEnvironment("SLACK_SECRET_ARN");
-  let cached: { secrets: Promise<SlackSecrets>; loadedAt: number } | undefined;
-  return () => {
-    if (!cached || Date.now() - cached.loadedAt > SECRET_CACHE_MILLISECONDS) {
-      const loading = secretsManager.send(new GetSecretValueCommand({ SecretId: secretArn })).then((response) => {
-        if (!response.SecretString) throw new Error("Slack secret is empty");
-        return parseSlackSecrets(response.SecretString);
-      });
-      cached = { secrets: loading, loadedAt: Date.now() };
-      loading.catch(() => {
-        cached = undefined;
-      });
-    }
-    return cached.secrets;
-  };
-}
-
 /** A verified Slack event goes to the broker by a direct invoke (it already lets this Lambda invoke it): an answer 200 from the broker, or a throw (Slack then retries). */
 async function invokeBroker(lambda: Pick<LambdaClient, "send">, functionName: string, payload: object, failure: string): Promise<void> {
   const response = await lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify(payload)) }));
@@ -1792,7 +1744,7 @@ export function brokerChannelShared(lambda?: Pick<LambdaClient, "send">): { chan
 }
 
 export function createAwsSlackIngressHandler(company: SlackCompanyDependencies = {}) {
-  const secrets = cachedSlackSecrets();
+  const secrets = cachedSlackSecrets(process.env);
   return createSlackIngressHandler({ secrets, ...awsSlackRouterDependencies(slackDirectTransport(secrets, company), company), ...brokerWorkspaceRemoved(company.onWorkspaceRemoved), ...brokerChannelShared() });
 }
 
@@ -1812,7 +1764,7 @@ export function createAwsSlackAdapterFront(company: SlackCompanyDependencies = {
   const lambda = new LambdaClient(clientConfiguration);
   const threads = rovaraThreads(DynamoDBDocumentClient.from(new DynamoDBClient(clientConfiguration)), requiredEnvironment("SLACK_THREADS_TABLE_NAME"));
   const functionName = requiredEnvironment("AWS_LAMBDA_FUNCTION_NAME");
-  const secrets = cachedSlackSecrets();
+  const secrets = cachedSlackSecrets(process.env);
   return createSlackAdapterFront({
     ...company,
     ...brokerWorkspaceRemoved(company.onWorkspaceRemoved),

@@ -31,6 +31,7 @@
   "packages/broker/src/aws/runtime-requalify-steps.ts": 2,
   "packages/broker/src/aws/session-reaper.ts": 2,
   "packages/broker/src/aws/session-reconciler.ts": 7,
+  "packages/broker/src/aws/slack-ack-handler.ts": 1,
   "packages/broker/src/aws/slack-adapter.ts": 2,
   "packages/broker/src/aws/slack-channel-presses.ts": 2,
   "packages/broker/src/aws/slack-directory-channel.ts": 1,
