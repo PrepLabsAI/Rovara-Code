@@ -4,8 +4,8 @@
 //  - BrokerSdkTracing: "true" makes the broker wrap its DynamoDB and S3 clients with X-Ray capture (packages/broker/src/aws/sdk-tracing.ts). It is packed to the broker as `bt`; "false" loads nothing.
 import { CfnParameter, Token, type Stack } from "aws-cdk-lib";
 
-/** The sizes the memory parameter allows, in MB. */
-export const BROKER_MEMORY_MB_VALUES = ["512", "1024", "1536", "2048"] as const;
+/** The sizes the memory parameter allows, in MB. 1769 is one full vCPU: list requests are CPU-bound (measured on beta 2026-12-09). */
+export const BROKER_MEMORY_MB_VALUES = ["512", "1024", "1536", "1769", "2048"] as const;
 /** Today's size: what a template without the parameter gave the broker. */
 export const BROKER_MEMORY_MB_DEFAULT = "512";
 
@@ -22,7 +22,7 @@ export function declareBrokerOperatorSettings(stack: Stack): BrokerOperatorSetti
     type: "String",
     default: BROKER_MEMORY_MB_DEFAULT,
     allowedValues: [...BROKER_MEMORY_MB_VALUES],
-    description: "The broker function's memory in MB (512, 1024, 1536 or 2048; the default, 512, is today's size). Lambda gives CPU in proportion to memory, so more memory makes each request faster and costs more per second",
+    description: "The broker function's memory in MB (512, 1024, 1536, 1769 or 2048; the default, 512, is today's size). Lambda gives CPU in proportion to memory, so more memory makes each request faster and costs more per second",
   });
   const sdkTracing = new CfnParameter(stack, "BrokerSdkTracing", {
     type: "String",

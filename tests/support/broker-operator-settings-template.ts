@@ -8,7 +8,7 @@ type Resource = { Type: string; Properties: Record<string, unknown> };
 
 /** The parameters' own definitions, as the template has them (the defaults are today's behaviour). */
 export const BROKER_OPERATOR_PARAMETERS = {
-  BrokerMemoryMb: { Type: "String", Default: "512", AllowedValues: ["512", "1024", "1536", "2048"] },
+  BrokerMemoryMb: { Type: "String", Default: "512", AllowedValues: ["512", "1024", "1536", "1769", "2048"] },
   BrokerSdkTracing: { Type: "String", Default: "false", AllowedValues: ["true", "false"] },
 } as const;
 

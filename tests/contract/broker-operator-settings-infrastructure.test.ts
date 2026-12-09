@@ -1,6 +1,6 @@
 // BROKER-OPERATOR-SETTINGS (owner approval 2026-12-04, beta first): the broker's memory and SDK tracing are operator parameters of the control plane, in both layouts. What must hold:
 //   1. the defaults are today's behaviour: BrokerMemoryMb "512" (a template with the two parameters taken out has the broker's literal 512, so every recorded pin holds), BrokerSdkTracing "false";
-//   2. the parameters flow: MemorySize is the parameter (any of 512, 1024, 1536, 2048, nothing else), and the broker's packed settings carry the tracing parameter as `bt`, on the broker only;
+//   2. the parameters flow: MemorySize is the parameter (any of 512, 1024, 1536, 1769, 2048, nothing else), and the broker's packed settings carry the tracing parameter as `bt`, on the broker only;
 //   3. both are kept on upgrade (OPERATOR_PARAMETERS), and every other function's memory is as it was.
 import { Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
@@ -35,11 +35,11 @@ const brokerOf = (template: Json) => {
 describe.each(layouts)("the broker's operator settings ($layout control plane)", ({ template: synthesise }) => {
   const template = synthesise();
 
-  it("declares BrokerMemoryMb (default 512, four sizes) and BrokerSdkTracing (default false, true or false)", () => {
-    expect(template.Parameters["BrokerMemoryMb"]).toMatchObject({ Type: "String", Default: "512", AllowedValues: ["512", "1024", "1536", "2048"] });
+  it("declares BrokerMemoryMb (default 512, five sizes) and BrokerSdkTracing (default false, true or false)", () => {
+    expect(template.Parameters["BrokerMemoryMb"]).toMatchObject({ Type: "String", Default: "512", AllowedValues: ["512", "1024", "1536", "1769", "2048"] });
     expect(template.Parameters["BrokerSdkTracing"]).toMatchObject({ Type: "String", Default: "false", AllowedValues: ["true", "false"] });
     expect(BROKER_MEMORY_MB_DEFAULT).toBe("512");
-    expect([...BROKER_MEMORY_MB_VALUES]).toEqual(["512", "1024", "1536", "2048"]);
+    expect([...BROKER_MEMORY_MB_VALUES]).toEqual(["512", "1024", "1536", "1769", "2048"]);
   });
 
   it("gives the broker its memory from the parameter and the tracing setting as the packed piece bt, and nothing else changes", () => {
@@ -82,7 +82,7 @@ describe("the broker's operator settings as install rows", () => {
       expect(row.install).toMatchObject({ part: "control-plane", class: "operator", declaredIn: "both", carriedBy: ["operator-kept"] });
       expect(row.install.kept).toBeGreaterThan(0);
     }
-    expect(rows.find((row) => row.install.parameter === "BrokerMemoryMb")).toMatchObject({ default: "512", type: { kind: "choice", values: ["512", "1024", "1536", "2048"] } });
+    expect(rows.find((row) => row.install.parameter === "BrokerMemoryMb")).toMatchObject({ default: "512", type: { kind: "choice", values: ["512", "1024", "1536", "1769", "2048"] } });
     expect(rows.find((row) => row.install.parameter === "BrokerSdkTracing")).toMatchObject({ default: "false", type: { kind: "choice", values: ["true", "false"] }, install: { packed: { key: "brokerSdkTracing", code: "bt", variable: "ROVARA_BROKER_SDK_TRACING" } } });
     expect(BROKER_OPERATOR_PARAMETERS.BrokerMemoryMb.Default).toBe("512");
   });
