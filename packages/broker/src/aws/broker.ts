@@ -2,7 +2,7 @@ import "./broker-environment-init.js"; import { companyMembershipFromDynamo, res
 import { coreKeepPullRequests } from "./slack-core-feedback.js";
 import { INSTALL_COMPANY_KEY } from "../developer/install-company.js";
 import { coreContextWorkerRouteOf } from "./dev-route-scopes.js";
-import { isServerReadRequest } from "./developer-routes.js";
+import { isServerReadRequest, type ChannelMembersInvokeResult } from "./developer-routes.js";
 import { createHostedBrokerCoreServices } from "./core-job-services.js"; import { codeSettingsReader, companyCodeSettingsReader } from "./project-code-settings.js"; import { hostedPolicySource } from "./core-policy-source.js";
 import { planCanonicalProjectIdentity, coreProjectSnapshotFence } from "./project-registration-identity.js";
 import { listSlackWorkspaceScopes } from "./slack-workspace-binding.js";
@@ -10,7 +10,9 @@ import { answeredOrThrow, createSlackPersonResolver, slackBindingCompany, slackC
 import { latestRevisionRowFor } from "./company-layout.js";
 import { slackChannelBindingKeyFor } from "./slack-company-layout.js";
 import { slackCompanyDependenciesFromEnvironment, type SlackCompanyWiring } from "./slack-company-wiring.js";
-import { slackLinkSide } from "./slack-link-slack.js";
+import { slackLinkSide, slackMemberSide } from "./slack-link-slack.js";
+import { companyJoinSlack } from "./slack-company-join.js";
+import { companyJoinThroughLambda, type CompanyJoinWiring } from "./company-join-routes.js";
 import type { SlackPersonLinkWiring } from "./slack-person-link.js";
 import { askSlackAnswerForIdentity } from "./slack-answers.js";
 import { askSlackModelAccessForIdentity } from "./slack-model-access.js";
@@ -7236,6 +7238,8 @@ function developerConfiguration(inviteTaskPerson?: DeveloperApiConfiguration["in
       companyEgress: { addresses: () => process.env[EGRESS_ADDRESSES_VARIABLE] },
       // Slack account linking in the app (slack-person-link-routes.ts): the company's own bot token and link store; the web app's origin (WEB_APP_ORIGIN) for the notices and the old pages' redirects.
       ...(slackCompany === undefined ? {} : { slackPersonLink: slackPersonLinkWiring(slackCompany) }),
+      // Join policy and requests to join (company-join-routes.ts): the sign-in Lambda writes; the company's own Slack decides who is found and who may be approved.
+      companyJoin: companyJoinWiring((payload) => lambdaClient.send(new InvokeCommand({ FunctionName: functionName, Payload: payload }))),
       // DEC 254w: connected sign-ins, through the same sign-in Lambda (it owns the sign-in table).
       signInLinks: signInLinksThroughLambda((payload) => lambdaClient.send(new InvokeCommand({ FunctionName: functionName, Payload: payload }))),
     signInClients: signInClientsThroughLambda((payload) => lambdaClient.send(new InvokeCommand({ FunctionName: functionName, Payload: payload }))),
@@ -7295,6 +7299,17 @@ function slackPersonLinkWiring(wiring: SlackCompanyWiring): SlackPersonLinkWirin
     store: wiring.workspaces.store, workspaces: wiring.workspaces, slack: slackLinkSide({ token: (companyId, teamId) => wiring.workspaces.tokenForCompany(companyId, teamId) }),
     ...(wiring.webAppOrigin === undefined ? {} : { webAppOrigin: wiring.webAppOrigin }), ...(wiring.ownOidcIssuer === undefined ? {} : { ownOidcIssuer: wiring.ownOidcIssuer }),
     ...(wiring.signInTeamId === undefined ? {} : { signInTeamId: wiring.signInTeamId }), log: brokerLogLine,
+  };
+}
+
+/** Join policy and requests to join: the sign-in Lambda's events, and (where Slack is wired) the company's own Slack for who is found, who is a full member and who is told. */
+function companyJoinWiring(invoke: (payload: Uint8Array) => Promise<ChannelMembersInvokeResult>): CompanyJoinWiring {
+  return {
+    forward: companyJoinThroughLambda({ invoke }), log: brokerLogLine,
+    ...(slackCompany === undefined ? {} : { slack: companyJoinSlack({ store: slackCompany.workspaces.store, workspaces: { companyOf: async (teamId) => slackCompany.workspaces.requireCompany(teamId).catch(() => undefined) },
+      member: slackMemberSide({ token: (companyId, teamId) => slackCompany.workspaces.tokenForCompany(companyId, teamId) }),
+      link: slackLinkSide({ token: (companyId, teamId) => slackCompany.workspaces.tokenForCompany(companyId, teamId) }), now: () => Date.now() }) }),
+    ...(slackCompany?.webAppOrigin === undefined ? {} : { webAppOrigin: slackCompany.webAppOrigin }),
   };
 }
 

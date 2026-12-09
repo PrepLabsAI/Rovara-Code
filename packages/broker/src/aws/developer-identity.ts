@@ -21,6 +21,7 @@ import { DeveloperSignInStore, methodSince } from "../developer/store.js";
 import { CompanySignInStore } from "../developer/company-membership.js";
 import { companyIssuerProvider } from "../developer/company-issuer.js";
 import { CompanyInviteStore } from "../developer/company-invites.js";
+import { CompanyJoinStore } from "../developer/company-join.js";
 import { CompanyImportStore } from "../developer/company-import.js";
 import { InstallCompanyStore } from "../developer/install-company.js";
 import { createCompanySignInAuditWriter } from "../developer/company-signin-audit.js";
@@ -281,6 +282,8 @@ export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, worksp
       signInAudit: createCompanySignInAuditWriter({ documentClient, tableName: stateTableName, now }),
       // DEC 254a, 253z: invite codes and self-serve create; the stored self-serve setting decides (#1614: no stack switch).
       companyInvites: new CompanyInviteStore({ documentClient, tableName, now, company, selfServeAllowed: true }),
+      // Join policy and requests to join (item 23).
+      companyJoin: new CompanyJoinStore({ documentClient, tableName, now, company }),
       // #1612: the install's own company, made or adopted once by the operator (init and upgrade).
       installCompany: new InstallCompanyStore({ company, documentClient, tableName, now }),
     // DEC 254b (b): the operator's company import.

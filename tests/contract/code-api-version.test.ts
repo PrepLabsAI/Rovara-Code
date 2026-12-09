@@ -82,6 +82,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.39": "edbcb98049bcd58d45434fe7dba42639d5027a032dd14004b95158ccb0927c49",
   // 1.40 (C-STOP, G1206-281/284/269): the task read's `blocked` member is the one stop record: optional `kind` (plan_format, checks_failed, check_disputed, review_block, paused_at_limit, step_failed, setup, needs_reapproval), `primary` (the action to offer first), `detail` ([{ label, output }]) and `keepGoing` ({ answerer, cardId }); the action id `keep_going` joins the closed list; the decision card for a task paused at its limit carries the optional `keepGoing` ({ limitUsd?, moreUsd, answerer, companyMaxUsd? }). All optional and read tolerantly. Code first.
   "1.40": "8a98c83a3188c2f3311152f9e6c0fbfd4906799e54a393c925eca3fc416b29c5",
+  // 1.41 (JOIN-REQUESTS, auth redesign 1209 item 23): eight web-app-only rows, no schema. A person with no company: `GET /v1/dev/join/found` (the companies their own Slack sign-in lets them ask), `POST /v1/dev/join` ({ companyId }: asks, or joins where the company turned auto-join on, always as a plain member), `GET /v1/dev/join/requests` and `DELETE /v1/dev/join/requests/{companyId}`. A company owner or admin: `GET /v1/dev/company/join`, `PUT /v1/dev/company/join/policy`, `POST /v1/dev/company/join/requests/{personId}/approve` and `.../decline`. Code first: an older client never calls them.
+  "1.41": "7718673cd159273ed9d6f9b4dc9145b15124e2193d58f9dc369eea1ee167d5a3",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

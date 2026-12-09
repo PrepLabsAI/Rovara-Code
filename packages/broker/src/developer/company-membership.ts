@@ -344,7 +344,7 @@ export class CompanySignInStore {
     });
     return { ConditionExpression: conditions.join(" AND "), ExpressionAttributeNames: names, ExpressionAttributeValues: values };
   }
-  private liveMemberCheck(companyId: string, personId: string, owner: boolean | "any"): Write {
+  liveMemberCheck(companyId: string, personId: string, owner: boolean | "any"): Write {
     const roles = owner === "any" ? "(#role = :owner OR #role = :admin OR #role = :member)" : owner ? "#role = :owner" : "(#role = :owner OR #role = :admin)";
     return { ConditionCheck: { TableName: this.input.tableName, Key: membershipKey(personId),
       ConditionExpression: "#entity = :entity AND companyId = :company AND personId = :person AND attribute_not_exists(revokedAt) AND " + roles,
