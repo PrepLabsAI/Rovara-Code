@@ -20,6 +20,7 @@ import { WORKFLOW_CHOICE_WAITING_NOTICE, WorkflowChoiceWaitingError, choiceWords
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { chatPostEphemeral } from "../../packages/broker/src/aws/slack-web.js";
 import { StrictSlackWeb } from "../support/strict-slack.js";
+import { slackRequestWorkspace } from "../../packages/broker/src/aws/slack-person.js";
 import { slackCompanyFake, TEST_COMPANY } from "../support/slack-company-fake.js";
 
 const signingSecret = "8f742231b10e8888abcd99yyyzzz85a5";
@@ -647,6 +648,7 @@ describe("the adapter front in an unbound channel (DEC 254zzz80)", () => {
   function adapterFront(bindingOf: (teamId: string, channelId: string) => Awaited<ReturnType<NonNullable<Parameters<typeof createSlackAdapterFront>[0]["getBinding"]>>>, rovaraThreads: string[] = []) {
     const claimed = new Set<string>();
     const posts: Array<{ channel: string; threadTs: string; text: string }> = [];
+    const workspaces: unknown[] = [];
     const handedOff: unknown[] = [];
     const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
     const handler = createSlackAdapterFront({
@@ -654,13 +656,13 @@ describe("the adapter front in an unbound channel (DEC 254zzz80)", () => {
       secrets: async () => ({ signingSecret }),
       getBinding: async (teamId, channelId) => bindingOf(teamId, channelId),
       claimEvent: async (eventId) => (claimed.has(eventId) ? false : Boolean(claimed.add(eventId))),
-      postMessage: async (input) => { posts.push(input); },
+      postMessage: async (input) => { posts.push(input); workspaces.push(slackRequestWorkspace.getStore()); },
       isRovaraThread: async (thread) => rovaraThreads.includes(thread.threadTs),
       handOff: async (message) => { handedOff.push(message); },
       now: () => nowSeconds * 1_000,
       log: (event, fields) => { logs.push({ event, fields: fields ?? {} }); },
     });
-    return { handler, posts, handedOff, logs };
+    return { handler, posts, workspaces, handedOff, logs };
   }
   const unbound = () => undefined;
   const appPosted = { bot_id: "B0CLAUDE001", app_id: "A0CLAUDE001", bot_profile: { app_id: "A0CLAUDE001" } };
@@ -672,6 +674,47 @@ describe("the adapter front in an unbound channel (DEC 254zzz80)", () => {
     expect(posts).toEqual([{ channel: "C0999999999", threadTs: "1695500000.000001", text: SLACK_CHANNEL_NOT_BOUND_NOTICE }]);
     expect(handedOff).toHaveLength(0);
     expect(logs.some((entry) => entry.event === "event.channel_not_bound_answered")).toBe(true);
+  });
+
+  it("posts through the verified request's own workspace, never one the request is not verified for", async () => {
+    const { handler, workspaces } = adapterFront(unbound);
+    expect((await send(handler, signedEvent(mention({ event: { channel: "C0999999999" } })))).status).toBe(200);
+    expect(workspaces).toEqual([{ teamId: team, companyId: TEST_COMPANY, token: "xoxb-test" }]);
+  });
+
+  it("claims the event before it posts, and posts nothing when the claim cannot be made", async () => {
+    const order: string[] = [];
+    const handler = createSlackAdapterFront({
+      ...slackCompanyFake({ teams: [team], token: () => "xoxb-test" }),
+      secrets: async () => ({ signingSecret }),
+      getBinding: async () => undefined,
+      claimEvent: async () => { order.push("claim"); throw new Error("table throttled"); },
+      postMessage: async () => { order.push("post"); },
+      isRovaraThread: async () => false,
+      handOff: async () => { order.push("handOff"); },
+      now: () => nowSeconds * 1_000,
+    });
+    expect((await send(handler, signedEvent(mention()))).status).toBe(200);
+    expect(order).toEqual(["claim"]);
+  });
+
+  it("does not post a second time on Slack's retry after a post that failed", async () => {
+    const claimed = new Set<string>();
+    let attempts = 0;
+    const handler = createSlackAdapterFront({
+      ...slackCompanyFake({ teams: [team], token: () => "xoxb-test" }),
+      secrets: async () => ({ signingSecret }),
+      getBinding: async () => undefined,
+      claimEvent: async (eventId) => Boolean(!claimed.has(eventId) && claimed.add(eventId)),
+      postMessage: async () => { attempts += 1; throw new Error("Slack unavailable"); },
+      isRovaraThread: async () => false,
+      handOff: async () => undefined,
+      now: () => nowSeconds * 1_000,
+    });
+    const event = signedEvent(mention());
+    expect((await send(handler, event)).status).toBe(200);
+    expect((await send(handler, event)).status).toBe(200);
+    expect(attempts).toBe(1);
   });
 
   it("posts once when Slack sends the same event again", async () => {
