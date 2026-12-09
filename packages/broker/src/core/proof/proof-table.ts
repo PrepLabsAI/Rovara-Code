@@ -555,7 +555,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   // A check whose file or text the reader rule cannot see (a hand-written shell script given them as its arguments, an empty argument) is never proof by reading, whatever it predicted.
   const readingProofs = proposed.filter((check) => failsWithoutChange(check.id) && !readerArgumentsUnchecked(check.command));
   const readers = new Set(readingProofs.filter((check) => readsChangedDocument(check.command, input.changedDocuments ?? [])).map((check) => check.id));
-  // A reader carries a requirement's proof only when it reads a changed document THE REQUIREMENT NAMES (its own words or those above it): a failing CHANGELOG check never proves "README.md ends with ...". No document named: no reader.
+  // A reader carries a requirement's proof only when it reads a changed document THE REQUIREMENT NAMES (its own words, else those of the nearest requirement above it that names one; never a quoted text): a failing CHANGELOG
+  // check never proves "README.md ends with ...". No document named: no reader.
   const textOfClaim = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text]));
   const namedDocumentsOf = (claim: PlanClaim, ancestors: readonly string[]): string[] => documentsNamedBy([claim.text, ...[...ancestors].reverse().map((id) => textOfClaim.get(id) ?? "")], input.changedDocuments ?? []);
   const readersOf = (claim: PlanClaim, ancestors: readonly string[]): ReadonlySet<string> => {

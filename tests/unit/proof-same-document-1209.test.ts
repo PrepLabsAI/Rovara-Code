@@ -74,7 +74,66 @@ describe("a reading proof reads a document the requirement names", () => {
   });
 });
 
+describe("review of #2011: quotes, bare names, a part's own document", () => {
+  it("a document named only inside quoted text is not what the requirement is about", () => {
+    for (const quoted of [`"see CHANGELOG.md"`, "\u201csee CHANGELOG.md\u201d", "`see CHANGELOG.md`", "'see CHANGELOG.md'", "\u2018see CHANGELOG.md\u2019"]) {
+      const row = rowOf(planOf(claim(`README.md ends with ${quoted}.`), [{ id: "proposed-1", file: "CHANGELOG.md", proves: ["1"] }]));
+      expect(row.result, quoted).toBe("passed");
+      expect(rowOf(planOf(claim(`README.md ends with ${quoted}.`), [{ id: "proposed-1", file: "README.md", proves: ["1"] }])).result, quoted).toBe("proven");
+    }
+  });
+
+  it("a quote that is only the document's name still names it", () => {
+    for (const subject of ["`README.md`", `"README.md"`, "`./readme.md`"]) {
+      expect(rowOf(planOf(claim(`${subject} ends with "see CHANGELOG.md".`), [{ id: "proposed-1", file: "README.md", proves: ["1"] }])).result, subject).toBe("proven");
+      expect(rowOf(planOf(claim(`${subject} ends with "see CHANGELOG.md".`), [{ id: "proposed-1", file: "CHANGELOG.md", proves: ["1"] }])).result, subject).toBe("passed");
+    }
+  });
+
+  it("a plan's \"The README gains a line\" names README.md by its bare name", () => {
+    expect(rowOf(planOf(claim(`The README gains the line "${LINE}".`), [{ id: "proposed-1", file: "README.md", proves: ["1"] }])).result).toBe("proven");
+    expect(rowOf(planOf(claim(`The README gains the line "${LINE}".`), [{ id: "proposed-1", file: "CHANGELOG.md", proves: ["1"] }])).result).toBe("passed");
+    expect(rowOf(planOf(claim("The changelog gains a release entry."), [{ id: "proposed-1", file: "CHANGELOG.md", proves: ["1"] }])).result).toBe("proven");
+  });
+
+  it("a part that names its own document is about that document only, not its parent's too", () => {
+    const parts: PlanDocument["claims"] = [{ id: "1", text: "README.md is updated.", evidence: [], children: [{ id: "1.1", text: `CHANGELOG.md ends with "${LINE}".`, evidence: [] }] }];
+    expect(rowOf(planOf(parts, [{ id: "proposed-1", file: "README.md", proves: ["1"] }]), "1.1").result).toBe("passed");
+    expect(rowOf(planOf(parts, [{ id: "proposed-1", file: "README.md", proves: ["1.1"] }]), "1.1").result).toBe("passed");
+    expect(rowOf(planOf(parts, [{ id: "proposed-1", file: "CHANGELOG.md", proves: ["1"] }]), "1.1").result).toBe("proven");
+  });
+});
+
 describe("documentsNamedBy", () => {
+  it("leaves quoted text out, unless the quote is only a document's name", () => {
+    const documents = ["README.md", "CHANGELOG.md"];
+    expect(documentsNamedBy(['README.md ends with "see CHANGELOG.md"'], documents)).toEqual(["README.md"]);
+    expect(documentsNamedBy(["README.md ends with \u201csee CHANGELOG.md\u201d"], documents)).toEqual(["README.md"]);
+    expect(documentsNamedBy(["README.md ends with `see CHANGELOG.md`"], documents)).toEqual(["README.md"]);
+    expect(documentsNamedBy(["README.md ends with 'see CHANGELOG.md'"], documents)).toEqual(["README.md"]);
+    expect(documentsNamedBy(["README.md ends with \u2018see CHANGELOG.md\u2019"], documents)).toEqual(["README.md"]);
+    expect(documentsNamedBy(['README.md ends with "see CHANGELOG.md'], documents)).toEqual(["README.md"]);
+    expect(documentsNamedBy(["`CHANGELOG.md` gains a line"], documents)).toEqual(["CHANGELOG.md"]);
+    expect(documentsNamedBy(["The README's last line"], documents)).toEqual(["README.md"]);
+    expect(documentsNamedBy(['"see CHANGELOG.md"'], documents)).toEqual([]);
+  });
+
+  it("takes a bare name (the stem, as #2007 reads it) only when one changed document has it", () => {
+    expect(documentsNamedBy(["The README gains a line"], ["README.md", "CHANGELOG.md"])).toEqual(["README.md"]);
+    expect(documentsNamedBy(["The readme gains a line"], ["docs/Readme.rst"])).toEqual(["docs/Readme.rst"]);
+    expect(documentsNamedBy(["The README gains a line"], ["README.md", "docs/README.md"])).toEqual([]);
+    expect(documentsNamedBy(["The index gains a line"], ["docs/index.md"])).toEqual([]);
+    expect(documentsNamedBy(["The FAQ gains a line"], ["FAQ.md"])).toEqual([]);
+    expect(documentsNamedBy(["The readmes, my_readme, README.txt"], ["README.md"])).toEqual([]);
+  });
+
+  it("the nearest text that names a document decides", () => {
+    const documents = ["README.md", "CHANGELOG.md"];
+    expect(documentsNamedBy(["CHANGELOG.md ends with x", "README.md is updated"], documents)).toEqual(["CHANGELOG.md"]);
+    expect(documentsNamedBy(["The last line is x", "README.md is updated", "CHANGELOG.md too"], documents)).toEqual(["README.md"]);
+  });
+
+
   it("matches a path or a file name, any case, whole names only", () => {
     const documents = ["README.md", "docs/Guide.md", "CHANGELOG.md"];
     expect(documentsNamedBy(["readme.MD ends with x"], documents)).toEqual(["README.md"]);

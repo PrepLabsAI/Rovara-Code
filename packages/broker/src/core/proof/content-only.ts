@@ -7,6 +7,7 @@
 // the diff tier must ALWAYS say documents only (a missing or unknown tier is the strict rule), and a known list must say so too. Proof by reading also needs the list (proof-table.ts): it names the documents a check must read.
 import { builtinFileCheckOf } from "@agentx/contracts";
 import { isDocsPath } from "../decisions/change-tier.js";
+import { docStemOf } from "../decisions/sensitive-list.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 
 /** The tier kinds a documentation-only change may carry. `install_link` is a document that changes a command or a link; a script (an install script) always adds `code_config` beside it, which is not here. */
@@ -85,15 +86,46 @@ export function commandNamesDocument(command: { executable: string; args: readon
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
+/** The name a requirement may call a changed document by as a bare word ("the README gains a line"): its stem, as #2007 reads an instruction file (`docStemOf`), and only when no other changed document has the same stem. */
+function bareNamesOf(documents: readonly string[]): Map<string, string> {
+  const stems = documents.map((document) => docStemOf(document));
+  return new Map(documents.flatMap((document, index) => {
+    const stem = stems[index];
+    return stem === undefined || stems.filter((other) => other === stem).length > 1 ? [] : [[document, stem] as const];
+  }));
+}
+
 /**
- * The changed documents a requirement is about: those whose path, or whose file name, the requirement's words contain (case-insensitive, whole names only: "NOTREADME.md" is not "README.md"). A requirement that names none
- * names no document, and nothing proves it by reading (fail closed). `texts` are the requirement's own words and those of the requirements above it (a part of a text requirement is about what its parent names).
+ * Quoted words ("...", curly quotes, `...`, a 'quoted' phrase, unclosed to the end) are what a document SAYS, never which document a requirement is about: `README.md ends with "see CHANGELOG.md"` names README.md only. A quote
+ * that is nothing but a changed document's path, file name or bare name (`` `README.md` gains a line ``) is that document's name and stays.
+ */
+const QUOTED = /"[^"]*"?|\u201c[^\u201d]*(?:\u201d)?|\u2018[^\u2019]*(?:\u2019)?|`[^`]*`?|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu;
+function withoutQuotes(text: string, names: ReadonlySet<string>): string {
+  return text.replace(QUOTED, (quote) => {
+    const inner = normalPath(quote.replace(/^[`"'\u201c\u2018]+|[`"'\u201d\u2019]+$/gu, "").trim()).toLowerCase();
+    return names.has(inner) ? ` ${inner} ` : " ";
+  });
+}
+
+/** Whether `name` stands in `text` as a whole name: not inside a longer word or file name ("NOTREADME.md", "my-README.md", "README.md.bak", "readmes" are not "README.md" or "readme"). */
+const namesWhole = (text: string, name: string): boolean => name.length > 0 && new RegExp(`(?<![\\p{L}\\p{N}_.-])${escapeRegExp(name)}(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])`, "iu").test(text);
+
+/**
+ * The changed documents a requirement is about: those whose path, file name or bare name (`bareNamesOf`) the requirement's words contain outside quotes (`withoutQuotes`), case-insensitive, whole names only. A requirement
+ * that names none names no document, and nothing proves it by reading (fail closed). `texts` are the requirement's own words, then those of each requirement above it, nearest first: the first that names a document decides,
+ * so a part that names its own document is about that document only, and a part that names none is about what its nearest parent names.
  */
 export function documentsNamedBy(texts: readonly string[], documents: readonly string[]): string[] {
-  const haystack = texts.join("\n");
-  return documents.filter((document) => {
-    const path = normalPath(document);
-    const name = path.slice(path.lastIndexOf("/") + 1);
-    return [path, name].some((candidate) => candidate.length > 0 && new RegExp(`(?<![\\w.-])${escapeRegExp(candidate)}(?![\\w-]|\\.\\w)`, "iu").test(haystack));
-  });
+  const bare = bareNamesOf(documents);
+  const namesOf = (document: string): string[] => {
+    const path = normalPath(document).toLowerCase();
+    return [path, path.slice(path.lastIndexOf("/") + 1), bare.get(document) ?? ""].filter((name) => name.length > 0);
+  };
+  const allNames = new Set(documents.flatMap(namesOf));
+  for (const text of texts) {
+    const plain = withoutQuotes(text, allNames);
+    const named = documents.filter((document) => namesOf(document).some((name) => namesWhole(plain, name)));
+    if (named.length > 0) return named;
+  }
+  return [];
 }
