@@ -8,6 +8,7 @@ import { TEAM } from "../support/developer-fakes.js";
 import { X } from "../support/company-shared-signin-world.js";
 import { CHALLENGE, OTHER_TEAM, P, VERIFIER, gid, identityLinkWorld, sid, type IdentityLinkWorld } from "../support/identity-link-world.js";
 import { eventsOf } from "../support/staged-events.js";
+import { routeIdentityLinks } from "../../packages/broker/src/aws/identity-link-routes.js";
 
 const SLACK = () => sid("U0LINKME1");
 const REFUSED = { status: 403, body: { error: { code: "FORBIDDEN", message: IDENTITY_LINK_TEXT.refused } } };
@@ -416,5 +417,73 @@ describe("decline and the guards at finish", () => {
     expect((await w.finish(alone.access, location!)).status).toBe(401);
     expect(CHALLENGE).not.toBe(VERIFIER);
     expect(SLACK_OIDC_ISSUER).toBeDefined();
+  });
+});
+
+describe("the sign-in alert of a link (AUTH-SESSIONS)", () => {
+  const alerts = (w: IdentityLinkWorld) => w.db.find((row) => row.entityType === "SIGNIN_ALERT");
+  /** The finish through the broker's own route, with a recording announcer that looks at the table when it is called. */
+  const finishVia = async (w: IdentityLinkWorld, token: string, back: URL, announce: (alert: { id: string; personId: string; kind: string; method: string; by: string }) => Promise<unknown>) => {
+    const claims = decodeJwt(token);
+    const request = { method: "POST", path: "/v1/dev/me/identity-link/finish", headers: {}, requestId: "r",
+      body: JSON.stringify({ linkId: back.searchParams.get("link_id"), linkCode: back.searchParams.get("link_code"), verifier: VERIFIER }) };
+    return routeIdentityLinks(w.routes.developer.signInLinks, { developerId: claims.sub!, sessionId: claims.sid as string, webApp: true }, request, new URL(request.path, "https://broker.example.test"), announce);
+  };
+
+  it("the finish writes P's 'method added' alert in its own transaction: the link and the alert commit together", async () => {
+    const w = identityLinkWorld();
+    const { alone } = await slackFirst(w);
+    const { location } = await w.prove(alone.access);
+    const transactions: string[] = [];
+    const send = w.db.send.bind(w.db);
+    w.db.send = async (command: { constructor: { name: string }; input: { TransactItems?: unknown[] } }) => {
+      if (command.constructor.name === "TransactWriteCommand") transactions.push(JSON.stringify(command.input.TransactItems ?? []));
+      return send(command);
+    };
+    expect((await w.finish(alone.access, location!)).status).toBe(200);
+    const linking = transactions.filter((one) => one.includes("company.signin_linked"));
+    expect(linking).toHaveLength(1);
+    expect(linking[0]).toContain("SIGNIN_ALERT");
+    expect(alerts(w)).toEqual([expect.objectContaining({ personId: P, kind: "added", method: "slack", by: "self" })]);
+  });
+
+  it("a finish that fails writes no alert, and announces nothing", async () => {
+    const w = identityLinkWorld();
+    const { alone } = await slackFirst(w);
+    const { location } = await w.prove(alone.access);
+    // P loses the company between the proof and the finish: refused, nothing merged, no alert.
+    w.db.delete(membershipKey(P).pk, membershipKey(P).sk);
+    const told: unknown[] = [];
+    await expect(finishVia(w, alone.access, location!, async (alert) => told.push(alert))).rejects.toThrow(IDENTITY_LINK_TEXT.refused);
+    expect(alerts(w)).toEqual([]);
+    expect(told).toEqual([]);
+    expect(record(w, SLACK())).not.toHaveProperty("mergedInto");
+  });
+
+  it("the announcement comes after the commit, names P and the added method, never reaches the web app's answer, and a failing one changes nothing", async () => {
+    const w = identityLinkWorld();
+    const { alone } = await slackFirst(w);
+    const { location } = await w.prove(alone.access);
+    const seen: Array<{ merged: unknown; alerts: number; alert: unknown }> = [];
+    const answer = await finishVia(w, alone.access, location!, async (alert) => {
+      seen.push({ merged: record(w, SLACK()).mergedInto, alerts: alerts(w).length, alert });
+      throw new Error("Slack is down");
+    });
+    expect(answer).toEqual({ method: "slack", signInAgain: true });
+    expect(seen).toEqual([{ merged: P, alerts: 1, alert: expect.objectContaining({ personId: P, kind: "added", method: "slack", by: "self", id: alerts(w)[0]!.id }) }]);
+  });
+
+  it("'That was me' is refused from a session signed in with the linked method; P's own GitHub session may dismiss it", async () => {
+    const w = identityLinkWorld();
+    const { github, alone } = await slackFirst(w);
+    const { location } = await w.prove(alone.access);
+    expect((await w.finish(alone.access, location!)).status).toBe(200);
+    const alertId = alerts(w)[0]!.id as string;
+    w.tick(1_000);
+    const slack = await w.signIn("U0LINKME1", { slackTeam: TEAM });
+    const resolve = (token: string) => w.handler({ kind: "sign-in-alert-resolve", developerId: decodeJwt(token).sub!, sessionId: decodeJwt(token).sid as string, alertId, action: "dismiss" } as never);
+    expect(await resolve(slack.access!)).toMatchObject({ ok: false, error: "forbidden" });
+    expect(alerts(w)).toHaveLength(1);
+    expect(await resolve(github)).toMatchObject({ ok: true, signedOut: false });
   });
 });

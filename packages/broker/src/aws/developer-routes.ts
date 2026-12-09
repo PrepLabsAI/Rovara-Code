@@ -2679,7 +2679,17 @@ async function identityLinkRoute(deps: DeveloperRouteDependencies, request: Adap
   if (route === undefined) throw routeNotServed("not found");
   if (deps.companies === undefined) throw routeNotServed();
   const caller = await authenticateCaller(deps, request.headers.authorization, route, { companyless: true });
-  return routeIdentityLinks(deps.developer.signInLinks, caller, request, url);
+  return routeIdentityLinks(deps.developer.signInLinks, caller, request, url, identityLinkAnnouncer(deps));
+}
+
+/** AUTH-SESSIONS: after an identity link, the Slack message to the person the link was added to (the alert's person, in their company: the caller was company-less). None where Slack linking is not wired. */
+function identityLinkAnnouncer(deps: DeveloperRouteDependencies): ((alert: SignInAlertRef) => Promise<unknown>) | undefined {
+  const ctx = slackPersonLinkContext(deps);
+  if (ctx === undefined) return undefined;
+  return async (alert) => {
+    const company = await companyOrNone(deps, alert.personId);
+    if (company !== undefined) await announceSignInChange(ctx, company, alert);
+  };
 }
 
 /** Guided onboarding PR 4: the Add to Slack routes. Unknown, before anyone is authenticated, without the company layer or the wiring. */

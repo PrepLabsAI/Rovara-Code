@@ -77,7 +77,7 @@ async function withSlackLink(finished: { slack?: { userId: string; teamId?: stri
 export type SignInChangeAnnounce = (alert: SignInAlertRef) => Promise<unknown>;
 
 /** Tells the person about a method change that wrote an alert; a fault in telling never undoes the change. */
-async function tell(announce: SignInChangeAnnounce | undefined, answer: { alert?: unknown }): Promise<void> {
+export async function tell(announce: SignInChangeAnnounce | undefined, answer: { alert?: unknown }): Promise<void> {
   const told = SignInAlertRefSchema.safeParse(answer.alert);
   if (announce === undefined || !told.success) return;
   try { await announce(told.data); } catch { /* best effort: the alert is written and shows in the web app */ }

@@ -9,6 +9,7 @@
 // (sign-in-links.ts). DeveloperIdentity (the only writer of the sign-in table) reads that session from its own table.
 import { z } from "zod";
 import { DeveloperSignInMethodSchema, type DeveloperSignInMethod } from "./developer-web.js";
+import type { SignInAlertRef } from "./person-security.js";
 
 /** How long a started identity link may take, start to finish (seconds): ten minutes (design C5), single use. */
 export const IDENTITY_LINK_SECONDS = 600;
@@ -58,8 +59,11 @@ export interface IdentityLinkOffer { signedInWith: DeveloperSignInMethod; existi
 export type IdentityLinkRefusal = { ok: false; error: "refused" | "signed_out" | "not_set_up" | "invalid_request" | "unavailable"; message: string };
 export type IdentityLinkStatusResponse = { ok: true; state: IdentityLinkState; offer?: IdentityLinkOffer; linkId?: string } | IdentityLinkRefusal;
 export type IdentityLinkStartResponse = { ok: true; authorizeUrl: string; linkId: string; expiresInSeconds: number } | IdentityLinkRefusal;
-/** Finish's answer. The caller's session is over once it succeeds (its record now points at the person): the app signs in again with the same method and lands in the person's company. */
-export type IdentityLinkFinishResponse = { ok: true; method: DeveloperSignInMethod; signInAgain: true } | IdentityLinkRefusal;
+/**
+ * Finish's answer. The caller's session is over once it succeeds (its record now points at the person): the app signs in again with the same method and lands in the person's company. `alert` (AUTH-SESSIONS) is the
+ * "a sign-in method was added" alert written to the person in the same transaction; it goes no further than the broker, which tells the person and drops it from the web app's answer.
+ */
+export type IdentityLinkFinishResponse = { ok: true; method: DeveloperSignInMethod; signInAgain: true; alert?: SignInAlertRef } | IdentityLinkRefusal;
 export type IdentityLinkDeclineResponse = { ok: true } | IdentityLinkRefusal;
 
 /** Fixed words, never echoing anything a request or a provider sent. `refused` is the ONE answer for every reason a link cannot be made, so it never says which. */

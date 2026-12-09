@@ -14,7 +14,7 @@ import {
   type IdentityLinkDeclineResponse, type IdentityLinkFinishResponse, type IdentityLinkRefusal, type IdentityLinkStartResponse, type IdentityLinkStatusResponse,
 } from "@agentx/contracts";
 import type { AdaptedHttpRequest } from "./lambda.js";
-import type { SignInLinkForward, SignInLinkRequest } from "./sign-in-link-routes.js";
+import { tell, type SignInChangeAnnounce, type SignInLinkForward, type SignInLinkRequest } from "./sign-in-link-routes.js";
 
 /** The four paths, each spelled out (the company inventory and the route table tests read them as literals). */
 const PATHS: Record<string, "status" | "start" | "finish" | "decline"> = {
@@ -65,7 +65,7 @@ function valid<T>(parsed: { success: true; data: T } | { success: false }): T {
  * One identity-link call. `caller` is the verified token's person and session (a company-less session passes: the route authenticated it as such). A session that is not a sign-in session (a
  * registered service's own token has none), and any token but the web app's own, never reaches DeveloperIdentity.
  */
-export async function routeIdentityLinks(forward: SignInLinkForward | undefined, caller: { developerId: string; sessionId: string; webApp?: true | undefined }, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+export async function routeIdentityLinks(forward: SignInLinkForward | undefined, caller: { developerId: string; sessionId: string; webApp?: true | undefined }, request: AdaptedHttpRequest, url: URL, announce?: SignInChangeAnnounce): Promise<unknown> {
   if (forward === undefined) throw agentXError("NOT_FOUND", NOT_SET_UP);
   const kind = isIdentityLinkPath(url.pathname) ? PATHS[url.pathname] : undefined;
   if (kind === undefined) throw routeNotServed();
@@ -73,5 +73,10 @@ export async function routeIdentityLinks(forward: SignInLinkForward | undefined,
   if (caller.webApp !== true) throw agentXError("FORBIDDEN", "This is done on the Rovara website, not from a tool.");
   const forwarded = requestFor(kind, request.method, { developerId: caller.developerId, sessionId: caller.sessionId }, request);
   if (forwarded === undefined) throw routeNotServed();
-  return okOrRefused(await forward(forwarded) as IdentityLinkStatusResponse | IdentityLinkStartResponse | IdentityLinkFinishResponse | IdentityLinkDeclineResponse);
+  const answer = okOrRefused(await forward(forwarded) as IdentityLinkStatusResponse | IdentityLinkStartResponse | IdentityLinkFinishResponse | IdentityLinkDeclineResponse);
+  if (kind !== "finish") return answer;
+  // AUTH-SESSIONS: the "method added" alert is already written with the link; the person is told only after that commit, best effort, and the alert goes no further than the broker.
+  const { alert, ...finished } = answer as { alert?: unknown };
+  await tell(announce, { alert });
+  return finished;
 }

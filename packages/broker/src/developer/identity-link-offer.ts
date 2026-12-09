@@ -39,6 +39,7 @@ import type { createSignInLinks } from "./sign-in-links.js";
 
 type SignInLinks = ReturnType<typeof createSignInLinks>;
 import { pkceChallengeMatches, sha256Hex } from "./tokens.js";
+import { signInAlertStep } from "./person-security.js";
 
 type Write = NonNullable<TransactWriteCommandInput["TransactItems"]>[number];
 interface HttpResult { statusCode: number; headers: Record<string, string>; body: string }
@@ -253,8 +254,8 @@ export function createIdentityLinkOffers(options: SignInLinkOptions) {
   }
 
   /** The one transaction of a finish: the link and the session's rows, the empty identity adopted onto the person, the connected-method row, the guards, and the audit event. */
-  function adoptionWrites(input: { company: CompanySignInStore; link: LinkWithProof; binding: string; sessionId: string; attemptAt: string; at: string; candidate: Candidate; adopted: AdoptableRecord }): Write[] {
-    const { company, link, binding, sessionId, attemptAt, at, candidate, adopted } = input;
+  function adoptionWrites(input: { company: CompanySignInStore; link: LinkWithProof; binding: string; sessionId: string; attemptAt: string; at: string; candidate: Candidate; adopted: AdoptableRecord; alertStep: Write }): Write[] {
+    const { company, link, binding, sessionId, attemptAt, at, candidate, adopted, alertStep } = input;
     const identity = candidate.signedIn;
     const developerId = link.developerId;
     const slackUserId = identity.method === "slack" ? identity.slackUserId : undefined;
@@ -274,6 +275,8 @@ export function createIdentityLinkOffers(options: SignInLinkOptions) {
       // The audit event, in this same transaction: the existing "sign-in linked" event of the person's company, adopted, with how it was offered and which method proved it. No email in it.
       company.eventStep({ action: "company.signin_linked", company: candidate.companyId, at, actor: candidate.personId, people: [candidate.personId],
         changes: [...change("method", identity.method), ...claimChanges({ kind: "adopt", adopt: adopted }, developerId), ...change("offered_by", "verified_email"), ...change("proved_with", link.proofMethod), ...change("proved_id", link.provedId)] }),
+      // AUTH-SESSIONS: the person's "a sign-in method was added" alert, in this same transaction (person-security.ts): the link and its alert commit together or not at all.
+      alertStep,
     ];
   }
 
@@ -388,14 +391,15 @@ export function createIdentityLinkOffers(options: SignInLinkOptions) {
       const planned = await planAdoption(live, link);
       if ("ok" in planned) return planned;
       const at = iso();
-      const writes = adoptionWrites({ company, link, binding, sessionId, attemptAt: attempt, at, ...planned });
+      const alerted = signInAlertStep({ tableName, personId: planned.candidate.personId, kind: "added", method: planned.candidate.signedIn.method, by: "self", at, nowSeconds: seconds() });
+      const writes = adoptionWrites({ company, link, binding, sessionId, attemptAt: attempt, at, ...planned, alertStep: alerted.step });
       try { await documentClient.send(new TransactWriteCommand({ TransactItems: writes })); }
       catch (error) {
         if (conditionFailed(error)) return refuse("identity_link.refused", developerId, "changed_meanwhile");
         throw error;
       }
       options.log({ event: "identity_link.linked", developerId, method: planned.candidate.signedIn.method, proofMethod: link.proofMethod });
-      return { ok: true, method: planned.candidate.signedIn.method, signInAgain: true };
+      return { ok: true, method: planned.candidate.signedIn.method, signInAgain: true, alert: alerted.alert };
     },
   };
 
