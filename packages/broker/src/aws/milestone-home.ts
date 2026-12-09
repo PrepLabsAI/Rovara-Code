@@ -14,6 +14,21 @@ import { createDocumentMilestones, type DocumentMilestones } from "../core/miles
 import type { TaskFlow } from "../core/task-flow/flow.js";
 import type { CoreService, CoreServiceName } from "../core-host/core-runtime.js";
 
+/** The most one task's delivery takes once started (a chat post is cut at 10 s): a sweep starts no task later than this before the end of the time it may use. */
+export const MILESTONE_SWEEP_SEND_MS = 10_000;
+/** What the notices are always left of the pass, whatever the sweep did: the sweep starts no task unless one delivery (`MILESTONE_SWEEP_SEND_MS`) at its slowest still leaves them this. */
+export const NOTICES_RESERVED_MS = 5_000;
+/** The most of a pass the sweep may spend starting tasks, however long the pass is. */
+export const MILESTONE_SWEEP_MAX_MS = 10_000;
+
+/**
+ * How long into a pass of `passMs` the sweep may START a task: the pass less one delivery at its slowest and the notices' reserved time, never more than `MILESTONE_SWEEP_MAX_MS`. A pass too short for that has no sweep
+ * (the notices come first; the sweep's rows stay due). On the deployed 20 s pass this is 5 s.
+ */
+export function milestoneSweepStartMs(passMs: number): number {
+  return Math.min(MILESTONE_SWEEP_MAX_MS, Math.max(0, passMs - MILESTONE_SWEEP_SEND_MS - NOTICES_RESERVED_MS));
+}
+
 /** The company's milestones host, or undefined when nothing would register on it (the flow's milestone slot then stays empty, byte-identical to before). */
 export function companyMilestones(input: { flow: Pick<TaskFlow, "deps">; companyId: OrgId; now: () => number; log: (entry: Record<string, unknown>) => void; anyHandler: boolean }): DocumentMilestones | undefined {
   if (!input.anyHandler) return undefined;
@@ -43,9 +58,14 @@ export function withMilestoneSweep(
     ...services,
     "notify-deliver": {
       async pass(options) {
+        const started = input.now();
         if (input.linear) await flip().catch((error: unknown) => { fail("status_default_flip_failed", error); });
-        const swept = await milestones.deliverDue().catch((error: unknown) => { fail("sweep_failed", error); return { attempted: 0 }; });
-        const report = notices === undefined ? {} : await notices.pass(options);
+        // The sweep is bounded (it reads up to 25 rows, one task after another, each a chat post or a ticket write): it starts no task past its share of the pass, and the notices are given what is LEFT of the pass after it
+        // (not the budget the pass began with: a notice started on that could end after the function's own time, and be sent again).
+        const startMs = milestoneSweepStartMs(options.budgetMs);
+        const swept = startMs <= 0 ? { attempted: 0 } : await milestones.deliverDue({ startWithinMs: Math.max(0, startMs - (input.now() - started)) }).catch((error: unknown) => { fail("sweep_failed", error); return { attempted: 0 }; });
+        const left = Math.max(0, options.budgetMs - (input.now() - started));
+        const report = notices === undefined ? {} : await notices.pass({ ...options, budgetMs: left });
         return { ...report, milestones: swept.attempted };
       },
     },

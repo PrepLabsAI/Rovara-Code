@@ -12,7 +12,7 @@ import { runPriceReader } from "../core-host/run-price-http.js";
 import { withFeedbackMergeReads } from "../core/pr-feedback/service.js";
 import { accessRetryRoute } from "./core-access-retry.js";
 import { sweepCoreIdleSlack } from "./core-idle-slack.js";
-import { withTaskEndReconcile } from "./task-end-reconcile.js";
+import { withNotifyDeliverWork } from "./notify-deliver-pass.js";
 import { taskEndedSender } from "../core-host/task-ended-http.js";
 import { isContextSourceStage } from "@agentx/contracts";
 import { createHostedDesignReview } from "../core-host/hosted-design-review.js";
@@ -97,7 +97,7 @@ import { lifecycleAccess, manageBasisOf } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
 import { sessionAutoSave, sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
 import { deployedDecisionCards, deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
-import { createDecisionsReconcileService, indexMetricEntry, withDecisionsReconcile } from "../core-host/decisions-reconcile.js";
+import { createDecisionsReconcileService, indexMetricEntry } from "../core-host/decisions-reconcile.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
 import { decideFromChat } from "../core-host/chat-decision.js";
 import { createEvalPlanSources } from "../core/eval-plan/eval-plan-source.js";
@@ -215,7 +215,7 @@ import { digestPilotOf, switchCovers } from "../core-host/flags.js";
 import { handleCoreContextTools } from "../core-host/context-tools.js";
 import { createTaskLogHooks } from "../core/task-log/hooks.js";
 import { hostedPlanSummaryOf } from "../core-host/plan-summary.js";
-import { companyMilestones, withMilestoneSweep } from "./milestone-home.js";
+import { companyMilestones } from "./milestone-home.js";
 import type { DocumentMilestones } from "../core/milestones/milestones.js";
 import { hostedTicketUpdates, hostedTrackerFor, ticketSessionStartExtras, type HostedIntake } from "./hosted-intake.js"; import { noteTicketQueueEnded } from "../core/ticket-updates/moments.js";
 import { AGENT_SEEN, agentActivityIdOf, linearCompanyApiAccess } from "./linear-app-intake.js";
@@ -1017,7 +1017,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         return found;
       },
       principalOf: async (personId) => await registry.require("identity").getPrincipal(companyId, personId),
-      reconcilePerson: (caller) => cardsOf().reconcilePerson(caller),
+      reconcilePerson: (caller, scan) => cardsOf().reconcilePerson(caller, scan),
       metric: (name, count) => { if (count > 0) log(indexMetricEntry(name, count, env["AGENTX_METRICS_NAMESPACE"] || "AgentX")); },
     });
   };
@@ -1335,11 +1335,11 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         });
         const afterMerge = createLocalAfterMerge({ flow: flow.deps, registry, companyId, now: () => now().getTime(), log });
         const provided = inputs.services?.(companyId, flow, registry, buildProvidedServiceWiring(milestones, lessons, upkeep)) ?? {};
-        // R1 + L1 6.2: the milestone sweep (and, with Linear, the one-time flip of the seeded status default) runs from the always-wired `notify-deliver` pass, not from lessons' (`aws/milestone-home.ts`).
-        const withSweep = withTaskEndReconcile(withMilestoneSweep(provided, { milestones, companyId, linear: inputs.linearIntake !== undefined, store: registry.require("storage"), now: () => now().getTime(), audit: registry.require("audit-sink"), log }),
-          { flow, companyId, now: () => now().getTime(), log });
-        // The "waiting on you" index's reconcile and backfill (core-host/decisions-reconcile.ts), run after the notices in the same pass, with what is left of it.
-        const withReconcile = withDecisionsReconcile(withSweep, { reconcile: decisionsReconcileFor(registry, companyId, flow), companyId, now: () => now().getTime(), log });
+        // The work of the always-wired `notify-deliver` pass, in the order it runs (aws/notify-deliver-pass.ts): the "waiting on you" index's reconcile and backfill (core-host/decisions-reconcile.ts) last, with what is left of the pass.
+        const withReconcile = withNotifyDeliverWork(provided, {
+          milestones, linear: inputs.linearIntake !== undefined, store: registry.require("storage"), audit: registry.require("audit-sink"), flow, companyId, now: () => now().getTime(), log,
+          reconcile: decisionsReconcileFor(registry, companyId, flow),
+        });
         return {
           ...withReconcile, ...(lessons === undefined ? {} : { lessons: lessons.service }),
           // L6a: the project setting is off by default; the service is bound to this runtime's company.
