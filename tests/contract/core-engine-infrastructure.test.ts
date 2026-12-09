@@ -33,6 +33,7 @@ import { packedPiecesOf, unpackedBrokerVariables } from "../support/broker-envir
 import { withoutBrokerMemberConditionCheck } from "../support/broker-member-condition-check-template.js";
 import { withoutWebhookSecretLane } from "../support/webhook-secret-template.js";
 import { withoutLinearWebhookRoute } from "../support/linear-webhook-route-template.js";
+import { withoutApiThrottle } from "../support/api-throttle-template.js";
 import { withoutCanarySession } from "../support/canary-session-template.js";
 import { withoutDeveloperSignInTableOutput } from "../support/install-company-output-template.js";
 import { withoutCoreDispatchRedriveChange } from "../support/core-dispatch-redrive-template.js";
@@ -681,7 +682,7 @@ describe("L1a broker environment derivation", () => {
     // CORE-RUN-STOP-RELAY (G1) + F1 L1a-1: every pin below except the full-template ones was recorded without the relay setting and with the two invitation switches, so each starts from the template with exactly the relay taken out and exactly the switches put back (Rule D).
     // SLACK-LINK: the packed `wo` (the web app origin the broker reads) is asserted and taken out with the relay (tests/support/web-app-origin-template.ts), so every pin below holds as recorded.
     const relayless = () => withTaskPeopleInvitationSwitches(withoutWebAppOrigin(withoutCoreOutboxStreamRelay(withoutCanarySession(machineless()))));
-    const beforeFirstGateway = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false }) as Json & { Outputs: Record<string, unknown> }), stuckStoppingInstall())))));
+    const beforeFirstGateway = withoutApiThrottle(withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false }) as Json & { Outputs: Record<string, unknown> }), stuckStoppingInstall()))))));
     expect(beforeFirstGateway.Outputs.ModelRunPriceVersion).toEqual({ Value: "1", Description: "Broker signs task run-price ceilings; deploy gateway before broker before workers" });
     delete beforeFirstGateway.Outputs.ModelRunPriceVersion;
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 20bd0691...
@@ -734,7 +735,7 @@ describe("L1a broker environment derivation", () => {
     // Slack direct messages (re-pin): moved for exactly SlackIngress's SlackIngressDirectClaims PutItem and DeleteItem on the direct event claim prefix; the old value was 4ee0d73e...
     // Slack scopes refresh and GitHub permission snapshots (re-pin): moved for exactly the InstallScopes UpdateItem on the company's Slack install record for the Slack Lambda, the channel API, the notifier and the sign-in function, and the reconciler's GitHub App settings (three variables) and its read of the App's private-key secret; the old value was b2fd36f8...
     // SLACK-LINK pre-review (re-pin): moved for exactly the notifier's GetItem on the Slack link row (`ORG#<company>#CHANNEL_LINK#slack/*`, the F7 read); the old value was b2fd36f8...
-    expect(digest(withoutLinearWebhookRoute(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false })), stuckStoppingInstall())))))).toBe("6edcb1530f7b3b151c7d32dbf3cc8ddf46995dd9851f23f4cfcc983e972b64bc");
+    expect(digest(withoutApiThrottle(withoutLinearWebhookRoute(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false })), stuckStoppingInstall()))))))).toBe("6edcb1530f7b3b151c7d32dbf3cc8ddf46995dd9851f23f4cfcc983e972b64bc");
     // RETAIN (Rule D, arch ruling 2026-11-24): every pin above was taken with the nine policies put back (withoutRetainPolicies, innermost); the same template with them in (Retain on the five keys, the channel table and
     // the adapter secret) has its own pin.
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 16951d4c...
@@ -747,14 +748,14 @@ describe("L1a broker environment derivation", () => {
     // Slack direct messages (re-pin): moved for exactly SlackIngress's SlackIngressDirectClaims PutItem and DeleteItem on the direct event claim prefix; the old value was 94601d24...
     // Slack scopes refresh and GitHub permission snapshots (re-pin): moved for exactly the InstallScopes UpdateItem on the company's Slack install record for the Slack Lambda, the channel API, the notifier and the sign-in function, and the reconciler's GitHub App settings (three variables) and its read of the App's private-key secret; the old value was 5d07469b...
     // SLACK-LINK pre-review (re-pin): moved for exactly the notifier's GetItem on the Slack link row (`ORG#<company>#CHANNEL_LINK#slack/*`, the F7 read); the old value was 5d07469b...
-    expect(digest(withoutLinearWebhookRoute(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(relayless()), { named: false })), stuckStoppingInstall())))))).toBe("97e13b3146a123c71f4161be18b55ec86c1021ae8557d7e2c128037fe60a2e6e");
+    expect(digest(withoutApiThrottle(withoutLinearWebhookRoute(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(relayless()), { named: false })), stuckStoppingInstall()))))))).toBe("97e13b3146a123c71f4161be18b55ec86c1021ae8557d7e2c128037fe60a2e6e");
     // CODE-PUBLIC-URL (Rule D, 2026-11-24): the same template with exactly the PublicApiUrl additions in (and the RETAIN policies in) has its own pin; with them taken out the pin above holds.
     // LINEAR-WEBHOOKS + guard (Rule D, rebased onto the public-URL pin): the same template with the Linear route, its throttle and its alarm in has its own pin; with exactly those taken out the pin after it (3175a57d...) holds.
     // CORE-RUN-STOP-RELAY (G1, 2026-11-25): the same template with the packed `rl=on` on the broker and the dispatcher in has its own pin; Rule D: with exactly that taken out (withoutCoreOutboxStreamRelay) the pin after it (6694babb...) holds.
     // F1 L1a-1 (2026-11-25): that full-template pin is re-pinned for exactly the deletion of the two dead invitation parameters and their two packed broker settings (tu, tv). Rule D: with exactly those put back
     // (withTaskPeopleInvitationSwitches) the pin recorded before holds (the first line below), and with the relay taken out too the pin after it (6694babb...) holds.
     // SLACK-LINK (re-pin): the next two full pins moved for exactly the packed `wo` on the broker (the web app origin, CoreAttentionEmailHost); the old values were 75ce8900... and 731b733b.... With it taken out (withoutWebAppOrigin) the pin after them holds.
-    const withRelay = withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutDispatcherLessonsPeople(withoutCanarySession(machineless()))), stuckStoppingInstall())));
+    const withRelay = withoutApiThrottle(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutDispatcherLessonsPeople(withoutCanarySession(machineless()))), stuckStoppingInstall()))));
     // D1-2 (declared change set, D1-PLAN section 8, rebased onto train 90): every pin below moved for exactly the removal of the three recovery Schedules, the two Scheduler roles and their policies (and, in the named template, the PlanEvidence function, its log group, role and policy); the removed resources were in every older state these pins describe.
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was a94e8d0f...
     // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was 4acfc225...
@@ -799,7 +800,7 @@ describe("L1a broker environment derivation", () => {
     // Slack direct messages (re-pin): moved for exactly SlackIngress's SlackIngressDirectClaims PutItem and DeleteItem on the direct event claim prefix; the old value was 0630649a...
     // Slack scopes refresh and GitHub permission snapshots (re-pin): moved for exactly the InstallScopes UpdateItem on the company's Slack install record for the Slack Lambda, the channel API, the notifier and the sign-in function, and the reconciler's GitHub App settings (three variables) and its read of the App's private-key secret; the old value was bf89d54d...
     // SLACK-LINK pre-review (re-pin): moved for exactly the notifier's GetItem on the Slack link row (`ORG#<company>#CHANNEL_LINK#slack/*`, the F7 read); the old value was bf89d54d...
-    expect(digest(withoutLinearWebhookRoute(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutDispatcherLessonsPeople(relayless())), stuckStoppingInstall())))))).toBe("fdd97de51f2078bdca4a5d634ef2eb69d1181138cff1b5dc0ca47c96588a8030");
+    expect(digest(withoutApiThrottle(withoutLinearWebhookRoute(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutDispatcherLessonsPeople(relayless())), stuckStoppingInstall()))))))).toBe("fdd97de51f2078bdca4a5d634ef2eb69d1181138cff1b5dc0ca47c96588a8030");
   });
 });
 import { createHash } from "node:crypto";
