@@ -174,3 +174,28 @@ describe.each(["memory", "dynamo"] as const)("customer-source slots on the %s me
     expect((await call(w.meter, { overrun })).ok).toBe(true);
   });
 });
+
+describe("operator clear waits for every call in flight (review of BYO-SLOTS-1209)", () => {
+  const actor = "arn:aws:iam::111111111111:user/operator";
+  const input = { iss: scope.iss, cid: scope.cid, source: "bedrock_byo" as const, routeClass: "agent" as const, pid: "web", reason: "Invoice reviewed" };
+  it("the clear write itself refuses a project stop that still has an older gateway's call (its id) on the row", async () => {
+    const w = world("dynamo"), key = { pk: companyPartition(scope.iss, scope.cid), sk: "SOURCESTOP#bedrock_byo#agent#web" };
+    const stop = { ...key, source: "bedrock_byo", routeClass: "agent", pid: "web", stopped: true, stopId: "over:1", stoppedAt: T0 };
+    await w.db!.put(TABLES.meter, { ...stop, inFlight: "older-call" });
+    const clear = () => (w.meter as DynamoMeter).clearSourceStop({ ...input, expectedStopId: "over:1", actor });
+    expect(await clear()).toBe(false);
+    await w.db!.put(TABLES.meter, { ...stop, slots: 0 });
+    expect(await clear()).toBe(true);
+  });
+  it("the operator CLI shows no preview and clears nothing while any counted slot is held", async () => {
+    const { runOperatorClear } = await import("../../packages/model-gateway/src/source-stop-cli.js");
+    const row = { source: "bedrock_byo" as const, routeClass: "agent" as const, pid: "web", stopped: true, stopId: "over:1", stoppedAt: T0 };
+    const sourceStop = vi.fn(async () => ({ ...row, slots: 1 })), clearSourceStop = vi.fn(async () => true), preview = vi.fn(), confirm = vi.fn(async () => true);
+    const ports = { meter: { sourceStop, clearSourceStop }, identity: async () => actor, interactive: true, preview, confirm };
+    expect(await runOperatorClear(input, ports)).toBe(false);
+    expect(preview).not.toHaveBeenCalled(); expect(clearSourceStop).not.toHaveBeenCalled();
+    sourceStop.mockResolvedValue({ ...row, slots: 0 });
+    expect(await runOperatorClear(input, ports)).toBe(true);
+    expect(clearSourceStop).toHaveBeenCalledOnce();
+  });
+});
