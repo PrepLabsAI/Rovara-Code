@@ -5,11 +5,16 @@
 //  - For a name rule it also lists, under each removed sentence, the code names its quotes do not spell (the model's own words, framed as data), and asks first for a rewrite in plain words without them: a name left out needs no quote (beta 2026-12-09: the first repair came back `unchanged`).
 //  - The reply goes through `checkAnswer` again, exactly as the first one did. `citation-check.ts` is untouched: the rule is the same, the model gets one chance to meet it.
 //  - It is one more model turn inside the answer's own turn, token, cost and time budget (`hasQuestionRoom`), and it never runs twice.
+// REPAIR-TURN-1209b (beta 2026-12-09: `repair "unusable"` after a 1.3 s reply, the reply never logged):
+//  - The reply may be ONE lookup (the normal toolbox, its result framed as data); the model is then asked once more for the final answer. A second lookup, or any lookup with no room left, is `unusable`.
+//  - The reply is read loosely (the first balanced `{...}` object): this turn's input is already framed. The main loop is as strict as before.
+//  - Why a repair was `unusable` is a fixed word (`repairWhy`), with the reply's output token count, and nothing of the reply.
+//  - The footer says what is true (never "used all 8 lookups" after 2), and "do not look anything up" is gone.
 import { stripHiddenCharacters } from "@agentx/contracts";
 import { neutralizeFrameTags } from "../../context-sources/present.js";
 import { frameUntrusted } from "./frame.js";
 import { coversParts, partsOf, shortLine } from "./parts.js";
-import { parseTurn, type FinalAnswer } from "./protocol.js";
+import { parseTurnLoose, type BadReplyReason, type FinalAnswer, type ToolCall } from "./protocol.js";
 import { REPAIRABLE_DROPS, type AnswerCheck, type DropDetail } from "./verify.js";
 
 const RULE_WORDS: Readonly<Record<DropDetail, string>> = Object.freeze({
@@ -17,6 +22,18 @@ const RULE_WORDS: Readonly<Record<DropDetail, string>> = Object.freeze({
   quote_too_short: "a quote in it is under 20 characters",
   source_not_found: "a quote in it was not found at the line cited in that file",
   other: "it failed another rule",
+});
+
+/** One exchange of the transcript: what was asked and what came back. */
+export interface Exchange { call: string; result: string }
+
+/** The repair turn's fixed words. The footers say what is true: this turn is not the end of the answer's lookups, and a lookup, if any, is the one. */
+export const REPAIR_WORDS = Object.freeze({
+  lookupLeft: "If you must read a line of the code again before you can quote it, you may reply with ONE lookup instead (a code_read of that file); its result comes back once and then you give the corrected final answer.",
+  noLookup: "No lookup is available now.",
+  footerLookup: "Reply now with ONE JSON object: your corrected final answer, or (only if you must read a line again) ONE lookup. You get one lookup here.",
+  footerFinal: "Reply now with ONE JSON object: your corrected final answer.",
+  footerAfterLookup: "That was your one lookup. Reply now with ONE JSON object: your corrected final answer, with no more lookups.",
 });
 
 /** The longest the model's own earlier answer is repeated back to it (characters); a longer one is not repaired. */
@@ -37,7 +54,7 @@ function missingNamesLine(names: readonly string[] | undefined): string {
 }
 
 /** What the one follow-up says, as an exchange for the transcript, or undefined when no repair applies. */
-export function repairRequest(final: FinalAnswer, checked: AnswerCheck): { call: string; result: string } | undefined {
+export function repairRequest(final: FinalAnswer, checked: AnswerCheck, lookupLeft = true): Exchange | undefined {
   if (checked.droppedWhy.length === 0 || !checked.droppedWhy.every((why) => REPAIRABLE_DROPS.includes(why))) return undefined;
   const { parts, unanswered } = partsOf(final, checked);
   if (unanswered.length === 0 && !(parts.length === 0 && checked.kept.length === 0)) return undefined;
@@ -52,7 +69,7 @@ export function repairRequest(final: FinalAnswer, checked: AnswerCheck): { call:
       "Code checked your final answer and removed these sentences. They are not shown to anyone. The rule each one failed:",
       rules,
       removed,
-      "Every code name in a sentence must appear exactly in a quote of at least 20 characters. Reply ONCE more with your corrected final answer: one JSON object in the same shape, keeping every sentence that stood. For each removed sentence, the most reliable fix is to rewrite it in plain words WITHOUT the names listed under it, keeping the quote that shows the fact (for example, \"The repo uses SQLite\", citing the line that says so): a name you leave out needs no quote. The other fix is to quote a line of 20 or more characters from the code you already read that contains each listed name exactly as written there (capital letters included); a name not spelled in your quote is removed again. Do not look anything up: a lookup is not accepted now. If a part still cannot be confirmed, say so in not_confirmed.",
+      `Every code name in a sentence must appear exactly in a quote of at least 20 characters. Reply ONCE more with your corrected final answer: one JSON object in the same shape, keeping every sentence that stood. For each removed sentence, the most reliable fix is to rewrite it in plain words WITHOUT the names listed under it, keeping the quote that shows the fact (for example, "The repo uses SQLite", citing the line that says so): a name you leave out needs no quote. The other fix is to quote a line of 20 or more characters from the code you already read that contains each listed name exactly as written there (capital letters included); a name not spelled in your quote is removed again. Quote the exact line that contains the name (for example the \`DB_PATH = ...\` line), or leave the name out and say it in plain words. ${lookupLeft ? REPAIR_WORDS.lookupLeft : REPAIR_WORDS.noLookup} If a part still cannot be confirmed, say so in not_confirmed.`,
     ].join("\n\n"),
   };
 }
@@ -72,19 +89,44 @@ export function repairIsBetter(first: { final: FinalAnswer; checked: AnswerCheck
 export type Answered = { final: FinalAnswer; checked: AnswerCheck };
 /** How the one repair turn ended: `none` it did not apply, `kept` its reply is the answer, `unchanged` its reply was no better, `unusable` it was no final answer or the turn failed. */
 export type RepairEnd = "none" | "kept" | "unchanged" | "unusable";
+/** Why a repair turn was `unusable`, in fixed words only: `tool` a lookup (that was not allowed, or a second one), `other_tool` a lookup of something that is not one of the three, `bad:<reason>` a reply that was no answer, `threw` the turn or its check failed. */
+export type RepairWhy = "tool" | "other_tool" | "threw" | `bad:${BadReplyReason}`;
+export interface RepairResult { answered: Answered; repair: RepairEnd; repairWhy?: RepairWhy; /** The output tokens the repair's replies used, when the model said. */ repairTokens?: number; /** Whether the one lookup was run. */ repairLookup: boolean }
+
+/** What `answer.done` logs of a repair: fixed words and counts, never the model's reply. */
+export function repairLogFields(result: RepairResult | undefined): Record<string, string | number | boolean> {
+  if (result === undefined || result.repair === "none") return {};
+  return { ...(result.repairWhy === undefined ? {} : { repairWhy: result.repairWhy }), ...(result.repairTokens === undefined ? {} : { repairTokens: result.repairTokens }), repairLookup: result.repairLookup };
+}
 
 /**
- * The answer to use after the one repair turn. `canAsk` is the answer's own budget (turns, tokens, cost, time); `ask` runs the turn (counting it) and gives the model's reply; `check` is the same check the first reply went through.
+ * The answer to use after the one repair turn. `canAsk` is the answer's own budget (turns, tokens, cost, time), asked before every model turn; `ask` runs a turn (counting it) with the exchanges to show after the transcript and the
+ * footer to end it with, and gives the model's reply; `lookup` runs the one lookup the model may ask for (absent: none is left); `check` is the same check the first reply went through.
  * A turn that fails, or a reply that is not a final answer, leaves the first answer; a corrected one is used only when it is better. Never throws.
  */
-export async function repairedAnswer(input: { first: Answered; canAsk: () => boolean; ask: (exchange: { call: string; result: string }) => Promise<string>; check: (final: FinalAnswer) => Promise<AnswerCheck> }): Promise<{ answered: Answered; repair: RepairEnd }> {
+export async function repairedAnswer(input: { first: Answered; canAsk: () => boolean; ask: (exchanges: readonly Exchange[], footer: string) => Promise<{ text: string; outputTokens?: number | undefined }>; lookup?: ((call: ToolCall) => Promise<Exchange>) | undefined; check: (final: FinalAnswer) => Promise<AnswerCheck> }): Promise<RepairResult> {
   const { first } = input;
-  const request = repairRequest(first.final, first.checked);
-  if (request === undefined || !input.canAsk()) return { answered: first, repair: "none" };
+  const request = repairRequest(first.final, first.checked, input.lookup !== undefined);
+  if (request === undefined || !input.canAsk()) return { answered: first, repair: "none", repairLookup: false };
+  let tokens: number | undefined, looked = false;
+  const ended = (repair: RepairEnd, answered: Answered, repairWhy?: RepairWhy): RepairResult => ({ answered, repair, ...(repairWhy === undefined ? {} : { repairWhy }), ...(tokens === undefined ? {} : { repairTokens: tokens }), repairLookup: looked });
+  const turn = async (exchanges: readonly Exchange[], footer: string) => {
+    const reply = await input.ask(exchanges, footer);
+    if (reply.outputTokens !== undefined) tokens = (tokens ?? 0) + reply.outputTokens;
+    return parseTurnLoose(reply.text);
+  };
   try {
-    const again = parseTurn(await input.ask(request));
-    if (again.kind !== "final") return { answered: first, repair: "unusable" };
+    let again = await turn([request], input.lookup === undefined ? REPAIR_WORDS.footerFinal : REPAIR_WORDS.footerLookup);
+    // ONE lookup, only with room left; its result is already framed as data. A second one is not run.
+    if (again.kind === "tool" && input.lookup !== undefined && input.canAsk()) {
+      const exchange = await input.lookup(again.call);
+      looked = true;
+      again = await turn([request, exchange], REPAIR_WORDS.footerAfterLookup);
+    }
+    if (again.kind === "tool") return ended("unusable", first, "tool");
+    if (again.kind === "other_tool") return ended("unusable", first, "other_tool");
+    if (again.kind === "bad") return ended("unusable", first, `bad:${again.reason}`);
     const second: Answered = { final: again.final, checked: await input.check(again.final) };
-    return repairIsBetter(first, second) ? { answered: second, repair: "kept" } : { answered: first, repair: "unchanged" };
-  } catch { return { answered: first, repair: "unusable" }; }
+    return repairIsBetter(first, second) ? ended("kept", second) : ended("unchanged", first);
+  } catch { return ended("unusable", first, "threw"); }
 }

@@ -23,7 +23,7 @@ import { ANSWER_SYSTEM_RULES, badReplyHint, parseTurn, type FinalAnswer, type Pa
 import { AnswerModelRefused, type AnswerAccess, type AnswerCodeSource, type AnswerModel, type AnswerModelSession } from "./ports.js";
 import { codeWasUnreadable, repositoryOverviewWithin } from "./overview.js";
 import { partsOf, unconfirmedWords } from "./parts.js";
-import { repairedAnswer } from "./repair.js";
+import { repairLogFields, repairedAnswer } from "./repair.js";
 import { createAnswerRate } from "./rate.js";
 import { createAnswerThreads, type ThreadTurn } from "./thread.js";
 import { TOOL_WORDS, createToolbox } from "./tools.js";
@@ -150,7 +150,7 @@ function hasQuestionRoom(budget: QuestionBudget, ceiling: number, now: number): 
 }
 
 /** What the model reads this turn: the question, the door's context, the thread so far and each lookup's result, every one of them framed as data. */
-function transcriptOf(input: { question: string; context: string | undefined; taskFrame?: string | undefined; briefing?: string | undefined; overview?: string | undefined; thread: readonly ThreadTurn[]; exchanges: readonly Exchange[]; exhausted: boolean }): string {
+function transcriptOf(input: { question: string; context: string | undefined; taskFrame?: string | undefined; briefing?: string | undefined; overview?: string | undefined; thread: readonly ThreadTurn[]; exchanges: readonly Exchange[]; exhausted: boolean; footer?: string | undefined }): string {
   const parts: string[] = [];
   if (input.taskFrame !== undefined) parts.push(input.taskFrame);
   parts.push(frameUntrusted({ from: "the person who asked", item: "question", text: input.question, maxBytes: 4_096 }));
@@ -171,7 +171,7 @@ function transcriptOf(input: { question: string; context: string | undefined; ta
     shown[index] = { call: "(earlier lookup)", result: "That lookup was omitted to keep the transcript bounded." };
   }
   shown.forEach((exchange, index) => parts.push(`Lookup ${String(index + 1)}: ${exchange.call}\n${exchange.result}`));
-  parts.push(input.exhausted ? TOOL_WORDS.callsUsed : "Reply now with ONE JSON object: a lookup or your final answer.");
+  parts.push(input.footer ?? (input.exhausted ? TOOL_WORDS.callsUsed : "Reply now with ONE JSON object: a lookup or your final answer."));
   return parts.join("\n\n");
 }
 
@@ -408,12 +408,14 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       const firstDropped = firstChecked?.droppedWhy ?? [];
       const repaired = final === undefined || firstChecked === undefined ? undefined : await repairedAnswer({ first: { final, checked: firstChecked }, check,
         canAsk: () => session !== undefined && hasQuestionRoom(budget, ceilingCents, deps.now()),
-        ask: async (exchange) => {
+        // The footer and the exchanges are the repair's own (repair.ts), so the transcript never says "all lookups used" when they were not; its one lookup runs on the normal toolbox, and only while one is left.
+        lookup: toolbox.exhausted ? undefined : async (call) => ({ call: JSON.stringify(call), result: (await toolbox.run(call)).text }),
+        ask: async (extra, footer) => {
           budget.turns += 1;
-          const transcript = transcriptOf({ question: request.question, context: request.context, taskFrame, briefing, overview: overview.text, thread, exchanges: [...exchanges, exchange], exhausted: true });
+          const transcript = transcriptOf({ question: request.question, context: request.context, taskFrame, briefing, overview: overview.text, thread, exchanges: [...exchanges, ...extra], exhausted: false, footer });
           const reply = await session!.complete({ system: ANSWER_SYSTEM_RULES, transcript, maxOutputTokens: ANSWER_LIMITS.outputTokens, signal, remainingCents: ceilingCents - questionCentsUsed(budget) });
           account(reply, transcript);
-          return reply.text;
+          return { text: reply.text, outputTokens: reply.tokens?.output };
         } });
       const repair = repaired?.repair ?? "none";
       const checked = repaired?.answered.checked ?? firstChecked;
@@ -459,7 +461,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       } catch {
         log({ event: "answer.not_recorded", cause: "answer_store_unavailable" });
       }
-      log({ event: "answer.done", outcome, turns: exchanges.length + 1, lookups: toolbox.used, badReplies: bad, notConfirmed: unconfirmed.length, written, kept: keptCount, dropped: checked?.dropped.length ?? 0, droppedReasons: firstDropped, repair, complete: checked?.complete ?? false, flagged, cents: budget.cents, tokens: budget.tokens, recorded,
+      log({ event: "answer.done", outcome, turns: exchanges.length + 1, lookups: toolbox.used, badReplies: bad, notConfirmed: unconfirmed.length, written, kept: keptCount, dropped: checked?.dropped.length ?? 0, droppedReasons: firstDropped, repair, ...repairLogFields(repaired), complete: checked?.complete ?? false, flagged, cents: budget.cents, tokens: budget.tokens, recorded,
         // A gap for the wiki (J5 reads answer records): code carried the answer and the wiki showed nothing.
         gap: checked?.sources.some((source) => "repo" in source) === true && !toolbox.wikiShown });
       response = AnswerResponseSchema.parse({
