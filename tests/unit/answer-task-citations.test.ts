@@ -8,7 +8,7 @@ const TASK = "11111111-1111-4111-8111-111111111111";
 const quote = "Status: IMPLEMENT / RUNNING";
 const task = { taskId: TASK, shown: quote };
 const sentence = (text = "The task is running.", cites: FinalAnswer["sentences"][number]["cites"] = [{ kind: "task_state", quote }]) => ({ text, cites });
-const check = (sentences: FinalAnswer["sentences"], shown: typeof task | null = task) => checkAnswer({ final: { sentences, not_confirmed: [], points_at_change: false, wiki_wrong: [] }, task: shown ?? undefined, heads: new Map([["web", HEAD]]), read: async () => REFUND_TS });
+const check = (sentences: FinalAnswer["sentences"], shown: typeof task | null = task) => checkAnswer({ final: { parts: [], sentences, not_confirmed: [], points_at_change: false, wiki_wrong: [] }, task: shown ?? undefined, heads: new Map([["web", HEAD]]), read: async () => REFUND_TS });
 
 describe("task-state citation evidence", () => {
   it("accepts the documented model shape and the original code shape", async () => {

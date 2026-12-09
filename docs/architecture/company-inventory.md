@@ -1,4 +1,4 @@
-494 record kinds: 161 company-scoped, 21 install-wide, 312 needs-company. 268 routes: 123 company-scoped, 8 install-wide, 137 needs-company.
+494 record kinds: 161 company-scoped, 21 install-wide, 312 needs-company. 269 routes: 123 company-scoped, 8 install-wide, 138 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -635,6 +635,7 @@ The membership-absent path and the seven original golden pairs keep their respon
 | route | /v1/service/ | needs-company | State table | no | prefix | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/slack/channel-commands | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/slack/channel-events | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
+| route | /v1/slack/events | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/slack/interactions | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/tasks/comments/answered | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/tasks/thread-notes/answered | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
