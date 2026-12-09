@@ -11,12 +11,13 @@ import { attentionKindOf, queueStaleWaitNotice, type PeopleOf } from "../notify/
 import { staleWaitClosedWords, type StaleWaitNote } from "../notify/stale-wait-words.js";
 import { SessionStore } from "../sessions/store.js";
 import { closeLoadedTask } from "../task-flow/close.js";
-import { readCloseSnapshot } from "../task-flow/close-inspection.js";
-import type { TaskCaller, TaskFlowDeps } from "../task-flow/deps.js";
+import { retryPullRequestCloses } from "../task-flow/close-pull-request-retry.js";
+import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { readTask } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { waitsOnPerson } from "../task-flow/waits-on-person.js";
+import { publishedWorkCheck } from "./published-work.js";
 import { STALE_WAIT_TIMINGS, staleWaitDue, type StaleWaitStep, type StaleWaitTimings } from "./timings.js";
 
 /** The open sessions one pass looks at. Each is one task read (two or three more when it is due something). */
@@ -25,9 +26,14 @@ export const STALE_WAIT_PAGE = 100;
 const EXIT_MARGIN_MS = 2_000;
 export const STALE_WAIT_NOTIFY_PREFIX = "STALE_WAIT_NOTIFY#";
 /** Who the audit and the session's timeline name for the close: the sweep, not a person. */
+export { publishedWorkCheck };
 export const STALE_WAIT_ACTOR = "stale-wait";
 
 export const staleWaitNotifyKey = (taskId: string, revision: number, step: StaleWaitStep): { pk: string; sk: string } => ({ pk: `DEVTASK#${taskId}`, sk: `${STALE_WAIT_NOTIFY_PREFIX}${String(revision)}#${step.replace(":", "-")}` });
+/** A notice row is kept this long after the wait that wrote it ended (the task closed, or its workflow moved on): then the store's expiry removes it. */
+const NOTICE_KEEP_AFTER_END_SECONDS = 30 * 86_400;
+/** While the wait goes on its rows must stay (a row that expired would send the same reminder again): a backstop for a task that is closed by someone else, or never again looked at. */
+const NOTICE_KEEP_BACKSTOP_SECONDS = 400 * 86_400;
 /** A notice row claimed but not queued this long ago is given back (the pass that claimed it died). */
 const UNQUEUED_RETRY_MS = 10 * 60_000;
 export const staleWaitScanKey = (companyId: string): { pk: string; sk: string } => ({ pk: companyScoped(companyId, "STALE_WAIT_SCAN"), sk: "CURSOR" });
@@ -45,14 +51,14 @@ export interface StaleWaitPorts {
 
 export type StaleWaitOutcome = "gone" | "design_review" | "none" | "reminded" | "noticed" | "already_sent" | "no_route" | "closed" | "skipped_unpublished" | "stale" | "final_sent";
 
-export interface StaleWaitCounts { read: number; reminded: number; noticed: number; closed: number; skippedUnpublished: number; failed: number }
+export interface StaleWaitCounts { read: number; reminded: number; noticed: number; closed: number; skippedUnpublished: number; failed: number; pullRequestsRetried: number }
 
 /** The one pass: a page of open sessions, each settled. Never throws for one task: a task that fails is logged by code and looked at again next time. */
 export async function sweepStaleWaits(ports: StaleWaitPorts): Promise<StaleWaitCounts> {
   const { flow } = ports;
   const clock = (): number => (flow.now?.() ?? new Date()).getTime();
   const deadline = ports.budgetMs === undefined ? Number.POSITIVE_INFINITY : clock() + Math.max(0, ports.budgetMs - EXIT_MARGIN_MS);
-  const counts: StaleWaitCounts = { read: 0, reminded: 0, noticed: 0, closed: 0, skippedUnpublished: 0, failed: 0 };
+  const counts: StaleWaitCounts = { read: 0, reminded: 0, noticed: 0, closed: 0, skippedUnpublished: 0, failed: 0, pullRequestsRetried: 0 };
   const cursorKey = staleWaitScanKey(flow.companyId);
   const cursor = await readCursor(flow.store, flow.companyId);
   const page = await readPage(ports, cursorKey, cursor);
@@ -70,6 +76,8 @@ export async function sweepStaleWaits(ports: StaleWaitPorts): Promise<StaleWaitC
   }
   // The place moves on only past a page that was settled whole; a page cut short by the time is read again (every step is idempotent).
   if (finished) await keepCursor(flow.store, cursorKey, flow.companyId, page.cursor, clock());
+  // The pull-request step of closes that asked for it and did not finish (the process died after the close, or the code host failed): tried again, bounded (close-pull-request-retry.ts).
+  counts.pullRequestsRetried = (await retryPullRequestCloses(flow, clock())).tried;
   return counts;
 }
 
@@ -168,7 +176,7 @@ async function sendNotice(ports: StaleWaitPorts, task: TaskRecord, revision: num
   // A wait the notices do not tell anyone about now (a pull request still being checked) writes nothing at all: no row to give back, and the next pass looks again.
   const live = await sessionOf(flow, task);
   if (live === undefined || attentionKindOf(live.summary) === undefined) return "no_route";
-  const written = await flow.store.put({ item: { ...key, entityType: "STALE_WAIT_NOTIFY", schemaVersion: 1, taskId: task.taskId, workflowRevision: revision, step, at, orgId: flow.companyId }, condition: when.absent() });
+  const written = await flow.store.put({ item: { ...key, entityType: "STALE_WAIT_NOTIFY", schemaVersion: 1, taskId: task.taskId, workflowRevision: revision, step, at, orgId: flow.companyId, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + NOTICE_KEEP_BACKSTOP_SECONDS }, condition: when.absent() });
   if (!written.applied) return "already_sent";
   const session = live;
   const queued = await queueStaleWaitNotice({ store: flow.store, ...(flow.now === undefined ? {} : { now: flow.now }), log: (entry) => log(flow, entry), ...(ports.peopleOf === undefined ? {} : { peopleOf: ports.peopleOf }) }, { session, note: step });
@@ -176,6 +184,7 @@ async function sendNotice(ports: StaleWaitPorts, task: TaskRecord, revision: num
     await flow.store.delete({ key, condition: when.present() }).catch(() => undefined);
     return "no_route";
   }
+  await expireNoticeRows(flow, task.taskId, revision, nowMs);
   await flow.store.update({ key, ops: [change.set("queuedAt", new Date(nowMs).toISOString())], condition: when.present() }).catch(() => undefined);
   log(flow, step === "closing" ? { event: "task_flow.stale_wait_close_notice", taskId: task.taskId, revision } : step === "final" ? { event: "task_flow.stale_wait_final_reminder", taskId: task.taskId, revision } : { event: "task_flow.stale_wait_reminded", taskId: task.taskId, revision, step });
   return step === "closing" ? "noticed" : "reminded";
@@ -185,19 +194,6 @@ async function sessionOf(flow: TaskFlowDeps, task: TaskRecord): Promise<AgentSes
   if (task.sessionId === undefined) return undefined;
   const session = await new SessionStore(flow.store).get(flow.companyId, task.sessionId).catch(() => undefined);
   return session?.subject.kind === "task" && session.subject.taskId === task.taskId ? session : undefined;
-}
-
-/** What the existing close check says of the task's workspace: `clean`, `unpublished`, or `unchecked` (no retained inspection to read: nothing proves the work is published). */
-export async function publishedWorkCheck(flow: TaskFlowDeps, task: TaskRecord): Promise<"clean" | "unpublished" | "unchecked"> {
-  if (flow.closeInspection === undefined) return "unchecked";
-  const caller: TaskCaller = { principal: { companyId: flow.companyId, personId: STALE_WAIT_ACTOR, displayName: "Rovara", roles: [], provider: "system" }, client: "system" };
-  try {
-    const snapshot = await readCloseSnapshot(flow, caller, task, "close");
-    if (snapshot === undefined) return "unchecked";
-    return snapshot.preview.unpublished.length > 0 || !snapshot.inspection.safeToClose ? "unpublished" : "clean";
-  } catch {
-    return "unchecked";
-  }
 }
 
 /**
@@ -221,7 +217,29 @@ async function closeStaleTask(ports: StaleWaitPorts, task: TaskRecord, revision:
   await closeLoadedTask(flow, fresh, STALE_WAIT_ACTOR, "system", { closePullRequests: true });
   log(flow, { event: "task_flow.stale_wait_closed", taskId: task.taskId, revision });
   await tellClosed(flow, fresh, timings, nowMs);
+  await expireNoticeRows(flow, task.taskId, undefined, nowMs);
   return "closed";
+}
+
+/**
+ * The notice rows of a wait that ended get an expiry, so they do not stay for ever: every row of a task that closed, and the rows of earlier workflow revisions once a later wait writes its own (`keepRevision`).
+ * Best effort and bounded (at most 40 rows): a row left behind keeps its backstop expiry.
+ */
+async function expireNoticeRows(flow: TaskFlowDeps, taskId: string, keepRevision: number | undefined, nowMs: number): Promise<void> {
+  const expiry = Math.floor(nowMs / 1000) + NOTICE_KEEP_AFTER_END_SECONDS;
+  try {
+    const page = await flow.store.query({ pk: staleWaitNotifyKey(taskId, 0, "closing").pk, sk: { op: "beginsWith", prefix: STALE_WAIT_NOTIFY_PREFIX }, limit: 40 });
+    for (const row of page.items) {
+      const revision = row["workflowRevision"], step = row["step"];
+      const ended = keepRevision === undefined || (typeof revision === "number" && revision < keepRevision);
+      const current = row[INDEX_EXPIRY_ATTRIBUTE];
+      if (!ended || row["entityType"] !== "STALE_WAIT_NOTIFY" || typeof revision !== "number" || typeof step !== "string" || (typeof current === "number" && current <= expiry)) continue;
+      // The row is named again from what it says (revision and step), never forwarded from the read.
+      await flow.store.update({ key: staleWaitNotifyKey(taskId, revision, step as StaleWaitStep), ops: [change.set(INDEX_EXPIRY_ATTRIBUTE, expiry)], condition: when.present() }).catch(() => undefined);
+    }
+  } catch (error) {
+    log(flow, { event: "task_flow.stale_wait_expiry_failed", taskId, error: error instanceof Error ? error.name : "unknown" });
+  }
 }
 
 /** The closed task says why: a line on its timeline. Best effort: the close stands without it. */

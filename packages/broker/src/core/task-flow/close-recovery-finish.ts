@@ -15,7 +15,7 @@ import { iso, log } from "./support.js";
 import { TASK_END_WAIT_MS, callTaskEndSeam, taskEndKey, taskEndRow, within } from "./task-end.js";
 import { runWatchKey } from "./run-watch-rows.js";
 import { projectClosedSession } from "./close-recovery-projection.js";
-import { closeRovaraPullRequests } from "./close-pull-requests.js";
+import { closeTracked } from "./close-pull-request-retry.js";
 
 /** The provider owns the atomic destruction boundary and its durable replay tombstone. No proof, no destruction. */
 export async function destroyAcceptedClose(deps: TaskFlowDeps, op: AcceptedClose): Promise<boolean> {
@@ -83,7 +83,7 @@ export async function projectClosedTask(deps: TaskFlowDeps, op: AcceptedClose): 
   await deps.store.update({ key: taskIndexKey(task.developerId, task.createdAt, task.taskId), ops: [change.set("status", "CLOSED"), change.set("updatedAt", task.closedAt)], condition: when.present() });
   await projectClosedSession(deps, task);
   // The pull requests of a close that asked for it go after the task is closed. Idempotent (a pull request already closed is left), and a failure never holds the receipt or undoes the close.
-  if (op.closeAcceptance.closePullRequests === true) await closeRovaraPullRequests(deps, task).catch((error: unknown) => log(deps, { event: "task_flow.close_pull_request_failed", taskId: task.taskId, step: "accepted_close", error: error instanceof Error ? error.name : "unknown" }));
+  if (op.closeAcceptance.closePullRequests === true) await closeTracked(deps, task).catch((error: unknown) => log(deps, { event: "task_flow.close_pull_request_failed", taskId: task.taskId, step: "accepted_close", error: error instanceof Error ? error.name : "unknown" }));
   return saveCloseReceipt(deps, op, "projection");
 }
 

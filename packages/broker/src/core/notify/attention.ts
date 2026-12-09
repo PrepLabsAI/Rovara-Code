@@ -25,7 +25,7 @@ import type { SessionChange } from "../sessions/summary.js";
 import { SessionStore } from "../sessions/store.js";
 import { upkeepExpiryOf, upkeepNoticeKey } from "../upkeep/keys.js";
 import { attentionEmail, type AttentionEmailLinks } from "./email-text.js";
-import { PENDING_PK, STOPPED_BY_ADMIN, pendingRowKey } from "./pending-keys.js";
+import { PENDING_PK, STALE_WAIT_SK_SUFFIX, STOPPED_BY_ADMIN, pendingRowKey, pendingStaleWaitKey } from "./pending-keys.js";
 import { NOTIFY_TARGETS_MAX, notifyTargetKey as targetKey, readNotifyPrefs, type NotifyTarget } from "./prefs.js";
 import { digestSlotDay, holdOf } from "./schedule.js"; import { projectNoticeRow, putInboxRow } from "./inbox-rows.js";
 import { tenantIsCompanys, type ChannelCompanyOf } from "../channel/company.js";
@@ -172,7 +172,7 @@ async function writeQueuedRows(
 ): Promise<void> {
   for (const developerId of people) {
     if (deps.pending !== false) await deps.store.put({
-      item: { ...pendingKey(change.orgId, developerId, change.sessionId, kind), entityType: "NOTIFY_PENDING", orgId: change.orgId, developerId, sessionId: change.sessionId, kind, at: change.at, ...(staleWait === undefined ? {} : { staleWait }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
+      item: { ...(staleWait === undefined ? pendingKey : pendingStaleWaitKey)(change.orgId, developerId, change.sessionId, kind), entityType: "NOTIFY_PENDING", orgId: change.orgId, developerId, sessionId: change.sessionId, kind, at: change.at, ...(staleWait === undefined ? {} : { staleWait }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
     });
     if (kind !== "upkeep_paused" && kind !== "setup_broken") await putInboxRow(deps.store, deps.log, { orgId: change.orgId, developerId, sessionId: change.sessionId, kind, at: change.at, nowMs }, INDEX_EXPIRY_ATTRIBUTE);
   }
@@ -452,10 +452,13 @@ export const EMAIL_TARGET = "email";
 
 interface PendingRow { key: { pk: string; sk: string }; orgId: OrgId; developerId: string; sessionId: string; kind: PendingKind; at: string; done: Set<string>; /** `stopped_by_admin` only: the admin's name as the stop wrote it. */ stoppedBy?: string; /** A reminder of a task that waits on a person for days (`queueStaleWaitNotice`): its words go on the status line. */ staleWait?: StaleWaitNote }
 
+/** A row's sort key is its own (company, person, session, kind), with the stale-wait ending only on a reminder's row. */
+const isPendingSk = (sk: string, own: string): boolean => sk === own || sk === `${own}${STALE_WAIT_SK_SUFFIX}`;
+
 function pendingRowOf(item: StoredDocument, nowSeconds: number): PendingRow | undefined {
   const { orgId, developerId, sessionId, kind, at, sk } = item;
   if (typeof orgId !== "string" || typeof developerId !== "string" || typeof sessionId !== "string" || typeof at !== "string" || typeof sk !== "string") return undefined;
-  if (typeof kind !== "string" || ![...["needs_you", "paused", "ready", "failed", "done", "upkeep_paused", "setup_broken", STOPPED_BY_ADMIN], ...ADMIN_NOTICE_KINDS].includes(kind) || sk !== `${orgId}#${developerId}#${sessionId}#${kind}`) return undefined;
+  if (typeof kind !== "string" || ![...["needs_you", "paused", "ready", "failed", "done", "upkeep_paused", "setup_broken", STOPPED_BY_ADMIN], ...ADMIN_NOTICE_KINDS].includes(kind) || !isPendingSk(sk, `${orgId}#${developerId}#${sessionId}#${kind}`)) return undefined;
   // A project notice's or an upkeep row's subject must be its own kind of subject (and a task's row never one): a row that is neither reads as nothing.
   if ((kind === "upkeep_paused") !== (upkeepSubjectOf(sessionId) !== undefined)) return undefined;
   if ((kind === "setup_broken") !== (setupBrokenSubjectOf(sessionId) !== undefined)) return undefined;
@@ -467,6 +470,8 @@ function pendingRowOf(item: StoredDocument, nowSeconds: number): PendingRow | un
   if (item["emailSent"] === true || typeof item["emailClaimed"] === "number") done.add(EMAIL_TARGET);
   const stoppedBy = item["stoppedBy"];
   const staleWait = staleWaitNoteOf(item["staleWait"]);
+  // A stale-wait row has its own key (`pendingStaleWaitKey`) and a note; an ordinary row has neither: a row with only one of the two is not one of ours.
+  if ((staleWait !== undefined) !== sk.endsWith(STALE_WAIT_SK_SUFFIX)) return undefined;
   return { key: { pk: PENDING_PK, sk }, orgId: orgId, developerId, sessionId, kind: kind as PendingKind, at, done, ...(kind === STOPPED_BY_ADMIN && typeof stoppedBy === "string" ? { stoppedBy } : {}), ...(staleWait === undefined ? {} : { staleWait }) };
 }
 
@@ -829,7 +834,9 @@ async function resolvePersonRows(
   const allowedSessions = new Map<string, AgentSessionRecord>();
   const stale: PendingRow[] = [];
   const carded = new Set<string>();
-  for (const row of rows) {
+  // A reminder is read before the ordinary row of the same session: the two are told as ONE line, and that line carries the reminder's words.
+  const ordered = [...rows.filter((row) => row.staleWait !== undefined), ...rows.filter((row) => row.staleWait === undefined)];
+  for (const row of ordered) {
     const resolved = await resolvePendingRow(deps, sessions, orgId, developerId, row, current, allowedSessions, carded);
     if (resolved.state === "stale") stale.push(row);
     else if (resolved.state === "current") current.push({ row, line: resolved.line });

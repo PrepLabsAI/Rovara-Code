@@ -1,6 +1,6 @@
 // Closing a task and its pull request. Rovara opens a pull request for a task (a PULL_REQUEST row on the task's workspace); closing the task used to leave it open on the code host (close.ts).
 //   - The close PREVIEW says which open pull requests Rovara itself opened for the task (`openRovaraPullRequests`): only those rows, never a pull request someone else opened on the same branch.
-//   - A close that asks for it (`closePullRequests: true`) closes those pull requests AFTER the task is closed (`closeRovaraPullRequests`): a short comment first, then the pull request, through the code host the
+//   - A close that asks for it (`closePullRequests: true`) closes those pull requests AFTER the task is closed (`closeRovaraPullRequests`): the pull request, then a short comment, through the code host the
 //     task's repository uses. Only a pull request that is still open on the host and still on the branch Rovara opened it from is closed; anything else is left as it is. The branch stays, so a pull request can be reopened.
 //   - A failure here is logged and NEVER undoes the close: the task is closed either way, and a pull request that could not be closed stays open for a person.
 import { change, when, type ChangeRequestRef, type TaskClosePullRequest } from "@agentx/contracts";
@@ -42,11 +42,6 @@ export async function openRovaraPullRequests(deps: Pick<TaskFlowDeps, "store" | 
 export const wantsPullRequestsListed = (query: URLSearchParams): boolean => (query.get("include") ?? "").split(",").includes("pull_requests");
 
 export interface ClosedPullRequests { closed: number; left: number; failed: number }
-
-/** The step a close runs after the task is closed: nothing unless the close asked for it (`closePullRequests: true`). */
-export async function closeRovaraPullRequestsWhen(deps: TaskFlowDeps, task: TaskRecord, wanted: boolean | undefined): Promise<void> {
-  if (wanted === true) await closeRovaraPullRequests(deps, task);
-}
 
 /**
  * Closes the open pull requests Rovara opened for a task that is now closed. Idempotent (a pull request already closed is left, and its row says so), bounded (at most 32 rows, one host read and at most two host writes each), and
@@ -93,11 +88,11 @@ async function closeOne(deps: TaskFlowDeps, task: TaskRecord, record: PullReques
     if (details.state !== "open") await markRow(deps, task, record, details.state === "merged" ? "merged" : "closed");
     return left(deps, task, record, why);
   }
-  // The comment is a courtesy: a pull request that cannot take one is still closed.
-  if (typeof host.postComment === "function") await host.postComment(ref, CLOSED_WITH_TASK_COMMENT, scope).catch((error: unknown) => log(deps, { event: "task_flow.close_pull_request_comment_failed", taskId: task.taskId, number: record.number, error: error instanceof Error ? error.name : "unknown" }));
   await host.updateChangeRequest(ref, { state: "closed" }, scope);
   await markRow(deps, task, record, "closed");
   log(deps, { event: "task_flow.close_pull_request_closed", taskId: task.taskId, number: record.number });
+  // The comment comes AFTER the close, once (the row says closed, so a retry never reaches it again): a courtesy, and a pull request that cannot take one stays closed.
+  if (typeof host.postComment === "function") await host.postComment(ref, CLOSED_WITH_TASK_COMMENT, scope).catch((error: unknown) => log(deps, { event: "task_flow.close_pull_request_comment_failed", taskId: task.taskId, number: record.number, error: error instanceof Error ? error.name : "unknown" }));
   return "closed";
 }
 

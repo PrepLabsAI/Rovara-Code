@@ -20,7 +20,7 @@ import { iso, log } from "./support.js";
 import { flushBeforeClose } from "./money-stop.js";
 import { closeSlotItems } from "../machine-queue/queue.js";
 import { announceTaskEnd } from "./task-end.js";
-import { closeRovaraPullRequestsWhen } from "./close-pull-requests.js";
+import { closeRovaraPullRequestsWhen, markPullRequestsToCloseWhen } from "./close-pull-request-retry.js";
 import { DocumentStoreError } from "@agentx/contracts";
 
 const CLOSE_ATTEMPTS = 3;
@@ -119,6 +119,8 @@ export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, ac
   assertLegacyClose(loaded);
   const taskId = loaded.taskId;
   let task = loaded;
+  // The pull-request step comes after the close: a marker first, so a process that dies between the two is picked up by the next stale-wait pass (close-pull-request-retry.ts).
+  await markPullRequestsToCloseWhen(deps, task, options.closePullRequests);
   // A deployed install (money-stop.ts): a model run still going sends its usage before the close ends it. Without `moneyStop` nothing is read or written here.
   if (task.closedAt === undefined && deps.moneyStop !== undefined) await flushBeforeClose(deps, await readWorkspace(deps, task.workspaceId));
   for (let attempt = 1; task.closedAt === undefined && attempt <= CLOSE_ATTEMPTS; attempt += 1) {

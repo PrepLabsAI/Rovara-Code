@@ -2,7 +2,7 @@
 // that goes with a close. The clock is the harness's; nothing sleeps.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { change, type CodeHost, type JsonValue } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, change, type CodeHost, type JsonValue } from "@agentx/contracts";
 import { createHarness, newRequestId, definition, type Harness } from "../support/task-flow-harness.js";
 import { closeRecoveryHarness } from "../support/close-recovery-harness.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
@@ -15,6 +15,8 @@ import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/
 import { CLOSED_WITH_TASK_COMMENT, openRovaraPullRequests } from "../../packages/broker/src/core/task-flow/close-pull-requests.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts } from "../../packages/broker/src/core/sessions/index.js";
 import { PENDING_PK, deliverAttention, writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { pendingRowKey } from "../../packages/broker/src/core/notify/pending-keys.js";
+import { closePullRequestsPendingKey, markPullRequestsToClose } from "../../packages/broker/src/core/task-flow/close-pull-request-retry.js";
 import { staleWaitStatus } from "../../packages/broker/src/core/notify/stale-wait-words.js";
 import { STALE_WAIT_DAY_MS as DAY, STALE_WAIT_TIMINGS, staleWaitDue } from "../../packages/broker/src/core/stale-wait/timings.js";
 import { settleTaskWait, staleWaitNotifyKey, staleWaitScanKey, sweepStaleWaits } from "../../packages/broker/src/core/stale-wait/sweep.js";
@@ -516,5 +518,260 @@ describe("review fixes", () => {
     expect(await closedAt(w)).toBeDefined();
     expect(fake.updated).toEqual([]);
     if (Object.keys(rowExtra).length > 0) expect(listed.pullRequests).toBeUndefined();
+  });
+});
+
+/** The workspace is idle and ready, as it is while its task waits on a person (the harness leaves it preparing). */
+async function idle(w: World) {
+  const key = workspaceKey(w.h.deps.companyId, w.task.workspaceId);
+  const holder = (await w.h.store.get(key))!.activeOperationId as string;
+  await w.h.store.update({ key: operationKey(w.h.deps.companyId, w.task.workspaceId, holder), ops: [change.set("status", "SUCCEEDED")] });
+  await w.h.store.update({ key, ops: [change.set("status", "READY"), change.set("activeOperationId", null)] });
+}
+const CANDIDATE = "d".repeat(64);
+/** One open pull request holding exactly the reviewed code of a one-repository workspace: what the workflow records once everything is pushed. */
+const PUBLISHED = { candidate: { digest: CANDIDATE, repositories: ["demo"] }, pullRequests: [{ number: 7, repositoryId: "demo", state: "OPEN", headSha: "a".repeat(40), candidateDigest: CANDIDATE }] };
+/** Code built and not on any pull request. */
+const NOT_PUBLISHED = { candidate: { digest: CANDIDATE, repositories: ["demo"] }, pullRequests: [] };
+
+async function untilClose(w: World) {
+  w.days(13.1); await w.sweep();
+  w.days(1.1);
+  return w.sweep();
+}
+
+describe("auto-close is real: the positive answer comes from the same facts the manual close and the parked volume use", () => {
+  it("a task with an open pull request, all pushed, closes at 14 days with no retained inspection, and its pull request is closed", async () => {
+    const fake = hostWith({ "7": { state: "open", sourceBranch: "rovara/task-7" } });
+    const w = await world({ codeHosts: fake.registry });
+    await idle(w);
+    await withPullRequests(w.h, w.task.workspaceId, [{ number: 7 }]);
+    await w.wait("WAIT_FOR_MERGE", "WAITING", PUBLISHED);
+    expect(w.h.deps.closeInspection).toBeUndefined();
+    expect(await untilClose(w)).toMatchObject({ closed: 1, skippedUnpublished: 0 });
+    expect(await closedAt(w)).toBeDefined();
+    expect(fake.updated).toEqual(["7:closed"]);
+    expect(await rowState(w, 7)).toBe("closed");
+    expect(w.events("task_flow.stale_wait_closed")).toHaveLength(1);
+  });
+
+  it("a plan that waits for approval (nothing built, nothing to publish) closes at 14 days", async () => {
+    const w = await world();
+    await idle(w);
+    await w.wait("PLAN_REVIEW", "WAITING");
+    expect(await untilClose(w)).toMatchObject({ closed: 1 });
+    expect(await closedAt(w)).toBeDefined();
+  });
+
+  it.each([
+    ["code built and not on any pull request", "WAIT_FOR_MERGE", NOT_PUBLISHED],
+    ["a pull request that holds other code than the reviewed one", "WAIT_FOR_MERGE", { ...PUBLISHED, pullRequests: [{ ...PUBLISHED.pullRequests[0], candidateDigest: "e".repeat(64) }] }],
+    ["a fix being made on the pull request", "WAIT_FOR_MERGE", { ...PUBLISHED, fixSource: { kind: "ci" } }],
+    ["a pull request that is not open", "WAIT_FOR_MERGE", { ...PUBLISHED, pullRequests: [{ ...PUBLISHED.pullRequests[0], state: "CLOSED" }] }],
+    ["two repositories", "WAIT_FOR_MERGE", { ...PUBLISHED, candidate: { digest: CANDIDATE, repositories: ["demo", "other"] } }],
+    ["a plan, but a candidate was recorded", "PLAN_REVIEW", NOT_PUBLISHED],
+  ])("never closes a task with unpublished work: %s (the final reminder goes instead)", async (_name, stage, extra) => {
+    const w = await world();
+    await idle(w);
+    await w.wait(stage, "WAITING", extra);
+    const answer = await untilClose(w);
+    expect(await closedAt(w)).toBeUndefined();
+    expect(answer).toMatchObject({ closed: 0, skippedUnpublished: 1 });
+    expect(w.events("task_flow.stale_close_skipped_unpublished")).toEqual([expect.objectContaining({ reason: "unchecked" })]);
+  });
+
+  it("never closes a task whose workspace is busy, or a plan whose workspace ever built or published something", async () => {
+    const busy = await world();
+    await busy.wait("PLAN_REVIEW", "WAITING");
+    expect(await untilClose(busy)).toMatchObject({ closed: 0, skippedUnpublished: 1 });
+    const built = await world();
+    await idle(built);
+    await built.h.store.put({ item: { ...operationKey(built.h.deps.companyId, built.task.workspaceId, randomUUID()), entityType: "OPERATION", companyId: built.h.deps.companyId, orgId: built.h.deps.companyId, id: randomUUID(), workspaceId: built.task.workspaceId, kind: "publish", status: "SUCCEEDED", fence: 1, eventSequence: 0, createdAt: new Date(built.h.clock.now).toISOString(), updatedAt: new Date(built.h.clock.now).toISOString() } });
+    await built.wait("PLAN_REVIEW", "WAITING");
+    expect(await untilClose(built)).toMatchObject({ closed: 0, skippedUnpublished: 1 });
+    expect(await closedAt(built)).toBeUndefined();
+  });
+
+  it("a workspace whose volume was released is published by definition (Q1's volumeReleasedAt): the task closes", async () => {
+    const w = await world();
+    await idle(w);
+    await w.h.store.update({ key: workspaceKey(w.h.deps.companyId, w.task.workspaceId), ops: [change.set("volumeReleasedAt", new Date(w.h.clock.now).toISOString())] });
+    // A wait the records alone could not prove published (code built, no pull request): only the released volume says so.
+    await w.wait("WAIT_FOR_MERGE", "WAITING", NOT_PUBLISHED);
+    expect(await untilClose(w)).toMatchObject({ closed: 1 });
+    expect(await closedAt(w)).toBeDefined();
+  });
+
+  it("the retained inspection, when the host wires it, still has the last word: unpublished there is never closed, whatever the records say", async () => {
+    const w = await world({ inspection: "unpublished" });
+    await w.wait("PLAN_REVIEW", "WAITING");
+    expect(await untilClose(w)).toMatchObject({ closed: 0, skippedUnpublished: 1 });
+    expect(w.events("task_flow.stale_close_skipped_unpublished")).toEqual([expect.objectContaining({ reason: "unpublished" })]);
+  });
+});
+
+describe("the pull-request step of a close is retried", () => {
+  const states = { "7": { state: "open" as const, sourceBranch: "rovara/task-7" } };
+
+  it("a host that failed is tried again by the next pass, once the wait since the last try has passed, and the comment is posted once", async () => {
+    let failing = true;
+    const fake = hostWith(states, { update: async () => { if (failing) throw new Error("host down"); } });
+    const w = await world({ codeHosts: fake.registry });
+    await withPullRequests(w.h, w.task.workspaceId, [{ number: 7 }]);
+    await w.h.flow.close(w.h.owner, w.taskId, { requestId: newRequestId(), closePullRequests: true });
+    expect(await closedAt(w)).toBeDefined();
+    expect(await rowState(w, 7)).toBe("open");
+    expect(await w.h.store.get(closePullRequestsPendingKey(w.h.deps.companyId, w.taskId))).toMatchObject({ attempts: 1 });
+    failing = false;
+    // Too soon: the step that wrote the marker may still be running.
+    expect(await w.sweep()).toMatchObject({ pullRequestsRetried: 0 });
+    w.h.clock.advance(6 * 60);
+    expect(await w.sweep()).toMatchObject({ pullRequestsRetried: 1 });
+    expect(await rowState(w, 7)).toBe("closed");
+    expect(await w.h.store.get(closePullRequestsPendingKey(w.h.deps.companyId, w.taskId))).toBeUndefined();
+    expect(fake.updated).toEqual(["7:closed"]);
+    expect(fake.commented).toHaveLength(1);
+    // Done: nothing is tried again.
+    w.h.clock.advance(6 * 60);
+    expect(await w.sweep()).toMatchObject({ pullRequestsRetried: 0 });
+    expect(fake.updated).toEqual(["7:closed"]);
+  });
+
+  it("a close that died after the task closed and before the step is finished by the next pass (the marker was written first)", async () => {
+    const fake = hostWith(states);
+    const w = await world({ codeHosts: fake.registry });
+    await withPullRequests(w.h, w.task.workspaceId, [{ number: 7 }]);
+    const task = (await readTask(w.h.deps, w.taskId))!;
+    await markPullRequestsToClose(w.h.deps, task);
+    // The process dies right after the close commits: no step ran.
+    await closeLoadedTask(w.h.deps, task, "x", "person", {});
+    expect(await rowState(w, 7)).toBe("open");
+    w.h.clock.advance(6 * 60);
+    expect(await w.sweep()).toMatchObject({ pullRequestsRetried: 1 });
+    expect(fake.updated).toEqual(["7:closed"]);
+    expect(await w.h.store.get(closePullRequestsPendingKey(w.h.deps.companyId, w.taskId))).toBeUndefined();
+  });
+
+  it("a pull request that keeps failing is given up after five tries, with one log line, and the close stands", async () => {
+    const fake = hostWith(states, { update: async () => { throw new Error("host down"); } });
+    const w = await world({ codeHosts: fake.registry });
+    await withPullRequests(w.h, w.task.workspaceId, [{ number: 7 }]);
+    await w.h.flow.close(w.h.owner, w.taskId, { requestId: newRequestId(), closePullRequests: true });
+    for (let i = 0; i < 8; i += 1) { w.h.clock.advance(6 * 60); await w.sweep(); }
+    expect(w.events("task_flow.close_pull_requests_retried")).toHaveLength(4);
+    expect(w.events("task_flow.close_pull_requests_gave_up")).toEqual([expect.objectContaining({ taskId: w.taskId, attempts: 5 })]);
+    expect(await w.h.store.get(closePullRequestsPendingKey(w.h.deps.companyId, w.taskId))).toBeUndefined();
+    expect(await closedAt(w)).toBeDefined();
+  });
+
+  it("a marker of a close that never happened is dropped after an hour, and the open task is left alone", async () => {
+    const fake = hostWith(states);
+    const w = await world({ codeHosts: fake.registry });
+    await withPullRequests(w.h, w.task.workspaceId, [{ number: 7 }]);
+    await markPullRequestsToClose(w.h.deps, (await readTask(w.h.deps, w.taskId))!);
+    w.h.clock.advance(10 * 60);
+    await w.sweep();
+    expect(await w.h.store.get(closePullRequestsPendingKey(w.h.deps.companyId, w.taskId))).toBeDefined();
+    w.h.clock.advance(61 * 60);
+    await w.sweep();
+    expect(await w.h.store.get(closePullRequestsPendingKey(w.h.deps.companyId, w.taskId))).toBeUndefined();
+    expect(fake.updated).toEqual([]);
+    expect(await closedAt(w)).toBeUndefined();
+  });
+});
+
+describe("the notice rows expire", () => {
+  const seconds = (w: World) => Math.floor(w.h.clock.now / 1000);
+
+  it("a row has a backstop expiry while the wait goes on (a row that expired would send the same reminder again)", async () => {
+    const w = await world();
+    await w.wait("PLAN_REVIEW", "WAITING");
+    w.days(1.1); await w.sweep();
+    const revision = (await readTask(w.h.deps, w.taskId))!.workflow!.revision;
+    const row = (await w.h.store.get(staleWaitNotifyKey(w.taskId, revision, "remind:1")))!;
+    expect(row[INDEX_EXPIRY_ATTRIBUTE]).toBe(seconds(w) + 400 * 86_400);
+  });
+
+  it("every row of a task that closed expires 30 days after the close", async () => {
+    const w = await world();
+    await idle(w);
+    await w.wait("PLAN_REVIEW", "WAITING");
+    w.days(1.1); await w.sweep();
+    expect(await untilClose(w)).toMatchObject({ closed: 1 });
+    const revision = (await readTask(w.h.deps, w.taskId))!.workflow!.revision;
+    for (const step of ["remind:1", "closing"] as const) {
+      expect((await w.h.store.get(staleWaitNotifyKey(w.taskId, revision, step)))![INDEX_EXPIRY_ATTRIBUTE]).toBe(seconds(w) + 30 * 86_400);
+    }
+  });
+
+  it("when the wait ends (a later revision writes its own row), the rows of the earlier revisions expire 30 days later", async () => {
+    const w = await world();
+    await w.wait("PLAN_REVIEW", "WAITING");
+    const first = (await readTask(w.h.deps, w.taskId))!.workflow!.revision;
+    w.days(1.1); await w.sweep();
+    // The owner answered: the next wait is a new revision, with a clock of its own.
+    await w.wait("PLAN_REVIEW", "WAITING");
+    w.days(1.1); await w.sweep();
+    const second = (await readTask(w.h.deps, w.taskId))!.workflow!.revision;
+    expect(second).toBeGreaterThan(first);
+    expect((await w.h.store.get(staleWaitNotifyKey(w.taskId, first, "remind:1")))![INDEX_EXPIRY_ATTRIBUTE]).toBe(seconds(w) + 30 * 86_400);
+    expect((await w.h.store.get(staleWaitNotifyKey(w.taskId, second, "remind:1")))![INDEX_EXPIRY_ATTRIBUTE]).toBe(seconds(w) + 400 * 86_400);
+  });
+});
+
+describe("a stale-wait row never replaces an ordinary pending row", () => {
+  it("keeps the ordinary row of the same person, session and kind as it was, and writes its own beside it", async () => {
+    const w = await world();
+    await w.wait("PLAN_REVIEW", "WAITING");
+    const at = new Date(w.h.clock.now).toISOString();
+    const normal = pendingRowKey(w.h.deps.companyId, w.ownerId, w.sessionId, "needs_you");
+    await w.h.store.put({ item: { ...normal, entityType: "NOTIFY_PENDING", orgId: w.h.deps.companyId, developerId: w.ownerId, sessionId: w.sessionId, kind: "needs_you", at, doneTargets: ["chat:1"] } });
+    w.days(1.1);
+    expect(await w.sweep()).toMatchObject({ reminded: 1 });
+    const rows = await w.pending();
+    expect(rows).toHaveLength(2);
+    const ordinary = rows.find((row) => row["sk"] === normal.sk)!;
+    expect(ordinary).toMatchObject({ at, doneTargets: ["chat:1"] });
+    expect(ordinary["staleWait"]).toBeUndefined();
+    expect(rows.find((row) => row["sk"] !== normal.sk)).toMatchObject({ sk: `${normal.sk}~stale-wait`, staleWait: "remind:1" });
+    // A later reminder replaces only the reminder's own row.
+    w.days(2);
+    expect(await w.sweep()).toMatchObject({ reminded: 1 });
+    const after = await w.pending();
+    expect(after).toHaveLength(2);
+    expect(after.find((row) => row["sk"] === normal.sk)).toMatchObject({ at, doneTargets: ["chat:1"] });
+    expect(after.find((row) => row["sk"] !== normal.sk)).toMatchObject({ staleWait: "remind:3" });
+  });
+
+  it("tells the two as one message with the reminder's words, and clears both rows", async () => {
+    const w = await world();
+    await w.wait("PLAN_REVIEW", "WAITING");
+    await w.h.store.put({ item: { ...pendingRowKey(w.h.deps.companyId, w.ownerId, w.sessionId, "needs_you"), entityType: "NOTIFY_PENDING", orgId: w.h.deps.companyId, developerId: w.ownerId, sessionId: w.sessionId, kind: "needs_you", at: new Date(w.h.clock.now).toISOString() } });
+    w.days(1.1); await w.sweep();
+    const registry = createAdapterRegistry();
+    const adapter = new FakeChannelAdapter();
+    registry.register("channel", "examplechat", adapter);
+    await writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.h.clock.now) }, w.h.deps.companyId, w.ownerId, { targets: [{ channel: "examplechat", conversation: { channel: "examplechat", tenant: "team1", space: "room1", thread: "main" } }], muted: false });
+    w.h.clock.advance(60 * 60);
+    await deliverAttention({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` });
+    expect(adapter.delivered).toHaveLength(1);
+    expect(JSON.stringify(adapter.delivered[0])).toContain("It has waited a day.");
+    expect(await w.pending()).toHaveLength(0);
+  });
+
+  it("reads a row with a reminder's note on an ordinary key (or the other way round) as nothing", async () => {
+    const w = await world();
+    await w.wait("PLAN_REVIEW", "WAITING");
+    const normal = pendingRowKey(w.h.deps.companyId, w.ownerId, w.sessionId, "needs_you");
+    const base = { entityType: "NOTIFY_PENDING", orgId: w.h.deps.companyId, developerId: w.ownerId, sessionId: w.sessionId, kind: "needs_you", at: new Date(w.h.clock.now).toISOString() };
+    await w.h.store.put({ item: { ...normal, ...base, staleWait: "remind:1" } });
+    await w.h.store.put({ item: { ...normal, sk: `${normal.sk}~stale-wait`, ...base } });
+    const registry = createAdapterRegistry();
+    const adapter = new FakeChannelAdapter();
+    registry.register("channel", "examplechat", adapter);
+    await writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.h.clock.now) }, w.h.deps.companyId, w.ownerId, { targets: [{ channel: "examplechat", conversation: { channel: "examplechat", tenant: "team1", space: "room1", thread: "main" } }], muted: false });
+    w.h.clock.advance(60 * 60);
+    await deliverAttention({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: () => undefined });
+    expect(adapter.delivered).toHaveLength(0);
   });
 });
