@@ -48,6 +48,8 @@ describe("the list of buttons the entry acknowledges", () => {
     expect(isNoFormPress(bodyOf(pressPayload(listed, plainValue, { actions: [] })))).toBe(false);
     expect(isNoFormPress(bodyOf({ type: "view_submission", view: { callback_id: "rovara_task_form" } }))).toBe(false);
     expect(isNoFormPress(bodyOf({ type: "shortcut" }))).toBe(false);
+    // a payload of another type that carries one listed action (a legacy message button, a block suggestion) is not a press of a task button
+    for (const type of ["interactive_message", "block_suggestion", "message_action"]) expect(isNoFormPress(bodyOf({ ...pressPayload(listed, plainValue), type }))).toBe(false);
     // a value that is not an object, not JSON, or not a string
     for (const value of ["not json", "[1]", "null", "7"]) expect(isNoFormPress(bodyOf(pressPayload(listed, value)))).toBe(false);
     expect(isNoFormPress(bodyOf({ ...pressPayload(listed, plainValue), actions: [{ action_id: listed, value: 7 }] }))).toBe(false);
@@ -224,6 +226,14 @@ describe("the entry taking a handed-off press", () => {
     clock.now = NOW + 7 * 60_000;
     expect(await handler(handedOff())).toEqual({ statusCode: 200, body: "{}" });
     expect(seen).toEqual([{ ...handedOff(), takenAt: NOW + 7 * 60_000 }]);
+  });
+
+  it("takes the copy's start from its own clock, never from the hand-off (a takenAt the event carries is replaced)", async () => {
+    const seen: unknown[] = [];
+    const { handler, clock } = entry(async (event) => { seen.push(event); return { statusCode: 200, body: "{}" }; });
+    clock.now = NOW + 60_000;
+    await handler(handedOff({ takenAt: NOW + 3_600_000 }));
+    expect(seen).toEqual([{ ...handedOff(), takenAt: NOW + 60_000 }]);
   });
 
   it("throws when the ingress refuses the signature (401) or fails (5xx), so Lambda runs it again and then the failure queue and its alarm have it", async () => {
