@@ -216,7 +216,7 @@ export type AdminWorkspacesResponse = z.infer<typeof AdminWorkspacesResponseSche
  */
 export const HEALTH_ALARM_SUFFIXES = [
   "AdminChangeEventSkipped", "ApiThrottled", "ApiVolumeHigh", "BedrockThrottling", "CanarySessionInvocations", "CanarySessionMints", "CanarySessionRefused", "ChannelRequestDeadLetters", "ChannelEventDeadLetters", "CheckerFailures", "ClassifierThrottling", "ConnectorBroken", "ConnectorNotConnected", "CoreDispatchDeadLetters",
-  "DeveloperNoticeDeadLetters", "DeveloperNoticeStreamFailures", "DispatchDeadLetters", "DispatchStaleAddress", "EmptyResponses", "EventsAuditDeadLetters", "EventsAuditDelayed", "EventsRelayFailed", "EventsUsageDeadLetters", "EventsUsageDelayed",
+  "DecisionsIndexMiss", "DeveloperNoticeDeadLetters", "DeveloperNoticeStreamFailures", "DispatchDeadLetters", "DispatchStaleAddress", "EmptyResponses", "EventsAuditDeadLetters", "EventsAuditDelayed", "EventsRelayFailed", "EventsUsageDeadLetters", "EventsUsageDelayed",
   "GatewayHealthyTasks", "GatewaySettleFailures", "GatewayTarget5xx", "GithubWebhookRejected", "LinearWebhookRejected",
   "ReconcilerLostInstances", "ReconcilerQualifiedAmiReadFailures", "ReconcilerQuarantinedVolumes", "ReconcilerStuckProvisioning", "RecordingFailures",
   "RuntimeRequalifyAgeUnreadable", "RuntimeRequalifyMachineFailures", "RuntimeRequalifyStale", "RuntimeRequalifyStepErrors",

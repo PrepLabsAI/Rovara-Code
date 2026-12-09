@@ -71,5 +71,20 @@ export function withoutDispatchStaleAddressAlarm<T>(input: T): T {
   });
   delete resources[alarms[0]!];
   delete resources[filters[0]!];
+  return withoutDecisionsIndexMissAlarm(input);
+}
+
+/**
+ * DECISIONS-INDEX-MISS (2026-12-09): the broker's reconcile of the "waiting on you" index emits `DecisionsIndexMiss` (a task that waits on a person had no row after the backfill); one alarm reads it, and nothing else is added (the
+ * broker's own embedded metric: no filter, no permission, no variable). Checked to be exactly this, then taken out (called by `withoutDispatchStaleAddressAlarm`, so every pin that takes the worker's pair out takes this out too).
+ */
+export function withoutDecisionsIndexMissAlarm<T>(input: T): T {
+  const resources = (input as { Resources: Record<string, Resource> }).Resources;
+  const alarms = Object.keys(resources).filter((id) => id.startsWith("DecisionsIndexMissAlarm"));
+  expect(alarms).toHaveLength(1);
+  const alarm = resources[alarms[0]!]!;
+  expect(alarm.Type).toBe("AWS::CloudWatch::Alarm");
+  expect(alarm.Properties).toMatchObject({ MetricName: "DecisionsIndexMiss", Statistic: "Sum", Period: 300, Threshold: 1, EvaluationPeriods: 1, ComparisonOperator: "GreaterThanOrEqualToThreshold", TreatMissingData: "notBreaching" });
+  delete resources[alarms[0]!];
   return input;
 }

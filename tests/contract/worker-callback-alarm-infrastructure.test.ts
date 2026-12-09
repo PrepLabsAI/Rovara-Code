@@ -20,8 +20,8 @@ describe("the worker's lost-callback alarm", () => {
       const json = structuredClone(template.toJSON()) as { Resources: Record<string, { Type: string }> };
       const before = Object.keys(json.Resources).length;
       withoutWorkerCallbackAlarm(json);
-      // Four: the worker's filter and alarm, and the dispatcher's stale-address filter and alarm (`withoutWorkerCallbackAlarm` takes both pairs out).
-      expect(before - Object.keys(json.Resources).length).toBe(4);
+      // Five: the worker's filter and alarm, the dispatcher's stale-address filter and alarm, and the decisions index miss alarm (`withoutWorkerCallbackAlarm` takes all three out).
+      expect(before - Object.keys(json.Resources).length).toBe(5);
     }
   });
 
