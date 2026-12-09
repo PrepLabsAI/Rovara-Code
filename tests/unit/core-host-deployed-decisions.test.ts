@@ -12,7 +12,7 @@ import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/c
 import { coreAdapter } from "../../packages/broker/src/core-host/registry.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type DeployedDecisionCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import {
-  INVOLVED_TASKS_MAX, deployedDecisionCards, deployedDevWiringParts, deployedSessionMembers, approvalDecisionProofs,
+  DECISION_ROW_CONCURRENCY, INVOLVED_TASKS_MAX, deployedDecisionCards, deployedDevWiringParts, deployedSessionMembers, approvalDecisionProofs,
   type DecisionAct, type DecisionProofIssuer, type DeployedPeople,
 } from "../../packages/broker/src/core-host/deployed-decisions.js";
 import type { CoreRuntime } from "../../packages/broker/src/core-host/core-runtime.js";
@@ -1342,7 +1342,7 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     expect(vi.mocked(t.people.membershipOf).mock.calls.length).toBeLessThanOrEqual(2 + waiting.length);
     expect(vi.mocked(t.people.projectGrantRole).mock.calls.length).toBeLessThanOrEqual(2 + waiting.length);
     expect(stats.maxInFlight).toBeGreaterThan(1);
-    expect(stats.maxInFlight).toBeLessThanOrEqual(8);
+    expect(stats.maxInFlight).toBeLessThanOrEqual(DECISION_ROW_CONCURRENCY);
   });
 
   it("asks a task that can give no card for nothing but its own record (read count, 30 tasks, 1 waiting, a People list on a closed one)", async () => {
@@ -1372,18 +1372,64 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     const first = await listed(t);
     expect(first).toEqual(ids);
     expect(await listed(t)).toEqual(first);
-    expect(stats.maxInFlight).toBeGreaterThan(1);
-    expect(stats.maxInFlight).toBeLessThanOrEqual(8);
+    expect(stats.maxInFlight).toBeGreaterThanOrEqual(20);
+    expect(stats.maxInFlight).toBeLessThanOrEqual(DECISION_ROW_CONCURRENCY);
   });
 
-  it("reads the very first task alone, so it has the whole read budget to itself", async () => {
+  it("judges the waiting rows together: no lone first row, no groups of eight one after another (beta: 21 rows took four chains of reads, 2.6 to 3.0 s)", async () => {
     let inFlightAtFirst = 0;
     let first = false;
     const { t, stats } = await speedWorld(async () => { if (first) { first = false; inFlightAtFirst = stats.inFlight; } });
     await crowd(t, "dev-a", 12, 1);
     first = true;
     expect(await listed(t)).toHaveLength(12);
-    expect(inFlightAtFirst).toBe(1);
+    // When the first row's own read answers, all twelve rows were already asking.
+    expect(inFlightAtFirst).toBe(12);
+  });
+
+  it("a listing of twenty-one waiting rows (six plans, fifteen stopped tasks) reads a bounded number of records, once each, all together (read count, beta 2026-12-09)", async () => {
+    const t = await hexSetup({ people: true });
+    for (let n = 0; n < 6; n += 1) await t.seedPeople(await t.waitingTask(PA), [[PA, "owner"], [PB, "viewer"]]);
+    for (let n = 0; n < 15; n += 1) {
+      const taskId = await t.waitingTask(PA, ORG, { notWaiting: true });
+      const row = (await t.world.store.get(taskKey(taskId)))!;
+      const stop = { limit: "keep_going" as const };
+      const workflow = blockWorkflow(row["workflow"], stopWords(stop), "2026-11-15T10:00:00.000Z", { stop });
+      await t.world.store.put({ item: { ...row, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue, taskLimitMicros: 10_000_000 } });
+      await t.seedPeople(taskId, [[PA, "owner"], [PB, "viewer"]]);
+    }
+    const reads = new Map<string, number>();
+    let inFlight = 0, widest = 0;
+    for (const name of ["get", "getMany", "query"] as const) {
+      const real = (t.world.store[name] as (...args: unknown[]) => Promise<unknown>).bind(t.world.store);
+      vi.spyOn(t.world.store, name).mockImplementation((async (...args: unknown[]) => {
+        const key = args[0] as { pk?: string; sk?: string } | undefined;
+        const kind = `${name} ${typeof key?.pk === "string" ? key.pk.split("#")[0]! : "many"}/${typeof key?.sk === "string" ? key.sk.split("#")[0]! : ""}`;
+        reads.set(kind, (reads.get(kind) ?? 0) + 1);
+        inFlight += 1; widest = Math.max(widest, inFlight);
+        try { await new Promise((resolve) => setImmediate(resolve)); return await real(...args); } finally { inFlight -= 1; }
+      }) as never);
+    }
+    const puts = vi.spyOn(t.registry.require("object-storage"), "get");
+    vi.mocked(t.people.membershipOf).mockClear();
+    vi.mocked(t.people.projectGrantRole).mockClear();
+    const items = await t.deps.sources.list(cardCaller(PA));
+    expect(items).toHaveLength(21);
+    const count = (prefix: string) => [...reads.entries()].filter(([kind]) => kind.startsWith(prefix)).reduce((sum, [, n]) => sum + n, 0);
+    // The person's own rows are one query; no page of their tasks is read.
+    expect(count("query ORG")).toBeLessThanOrEqual(2);
+    expect(count("query DEVTASK")).toBe(0);
+    // A task's record is read once to judge it and once more by its owner proof (the proof asks the stored task itself): two per row, and the owner proof reads the People list once per row. Nothing grows with the cards' own checks.
+    expect(count("get DEVTASK/META")).toBeLessThanOrEqual(2 * 21);
+    expect(count("get DEVTASK/PEOPLE")).toBeLessThanOrEqual(21 + 6);
+    expect(count("get")).toBeLessThanOrEqual(5 * 21);
+    // The person's membership and each project's grant are read once for the whole listing (plus what a card's own filing line asks), not per task.
+    expect(vi.mocked(t.people.membershipOf).mock.calls.length).toBeLessThanOrEqual(8);
+    expect(vi.mocked(t.people.projectGrantRole).mock.calls.length).toBeLessThanOrEqual(8);
+    // The six plans' documents: one read of each plan and one of its self-check, never one per question.
+    expect(puts.mock.calls.length).toBeLessThanOrEqual(2 * 6);
+    // All rows were judged at the same time.
+    expect(widest).toBeGreaterThanOrEqual(21);
   });
 
   it("never lists a task of another company or of another person that a stale or forged waiting row names among the person's own, in the middle of a batch; the rows are removed", async () => {
@@ -1400,7 +1446,67 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     expect(taskIds.slice().sort()).toEqual(own.slice().sort());
     expect((await listWaitingRows(t.world.store, ORG, "dev-a")).rows.map((row) => row.taskId).sort()).toEqual(own.slice().sort());
     expect(stats.maxInFlight).toBeGreaterThan(1);
-    expect(stats.maxInFlight).toBeLessThanOrEqual(8);
+    expect(stats.maxInFlight).toBeLessThanOrEqual(DECISION_ROW_CONCURRENCY);
+  });
+
+  it("a co-owner who loses access between the index write and the listing gets no plan card, though the rows are judged together: removed from People, moved project, revoked grant, failed live proof", async () => {
+    const t = await hexSetup({ people: true });
+    const kept: string[] = [];
+    for (let n = 0; n < 3; n += 1) { const taskId = await t.waitingTask(PA); await t.seedPeople(taskId, [[PA, "owner"], [PB, "owner"]]); kept.push(taskId); }
+    const removed = await t.waitingTask(PA);
+    await t.seedPeople(removed, [[PA, "owner"], [PB, "owner"]]);
+    const moved = await t.waitingTask(PA);
+    await t.seedPeople(moved, [[PA, "owner"], [PB, "owner"]]);
+    const rowsOfPB = async () => (await listWaitingRows(t.world.store, ORG, PB)).rows.map((row) => row.taskId).sort();
+    const cardsOfPB = async () => (await t.deps.sources.list(cardCaller(PB))).filter((item) => item.kind === "approve_plan").map((item) => item.taskId).sort();
+    // The index rows were written while PB owned all five.
+    expect(await rowsOfPB()).toEqual([...kept, removed, moved].sort());
+    expect(await cardsOfPB()).toEqual([...kept, removed, moved].sort());
+    // Then, with PB's rows left behind: PB is taken off one task's People list, and another task moves to a project PB holds no grant on.
+    await t.seedPeople(removed, [[PA, "owner"]], 4);
+    const meta = (await t.world.store.get(taskKey(moved)))!;
+    await t.world.store.put({ item: { ...meta, project: "ledger" } });
+    expect(await cardsOfPB()).toEqual(kept.slice().sort());
+    expect(await rowsOfPB()).toEqual(kept.slice().sort());
+    // The task's own person still sees the one that stayed in their project.
+    expect((await t.deps.sources.list(cardCaller(PA))).map((item) => item.taskId)).toContain(removed);
+    // A live proof that no longer holds hides every card of the person at once.
+    t.proof.set(PB, { eligible: false, channelMember: true });
+    expect(await cardsOfPB()).toEqual([]);
+    t.proof.set(PB, { eligible: true, channelMember: true });
+    expect(await cardsOfPB()).toEqual([]);
+    // (The rows went with the cards above; a grant revoked after fresh rows are written hides them too.)
+    for (const taskId of kept) await t.seedPeople(taskId, [[PA, "owner"], [PB, "owner"]], 5);
+    expect(await cardsOfPB()).toEqual(kept.slice().sort());
+    t.grants.delete(`${PB}|payments`);
+    expect(await cardsOfPB()).toEqual([]);
+    expect(await rowsOfPB()).toEqual([]);
+  });
+
+  it("the listing's own grant check holds on its own, and a grant read that fails fails the listing, even when the owner rule (asked beside it) says yes", async () => {
+    const t = await setup();
+    const own = [await t.waitingTask("dev-a"), await t.waitingTask("dev-a")];
+    // An owner rule that never reads the grant: the task's own person is its owner. Only the listing's own grant check can then refuse.
+    const access = t.runtime.flow.deps.access;
+    // A wrapper that changes the rule drops `forRequest` (deps.ts).
+    const rule = { ...access };
+    delete rule.forRequest;
+    t.runtime.flow.deps.access = { ...rule, ownerActing: async (principal, task) => (principal.personId === task.developerId ? { actorId: task.ownerKey } : undefined) };
+    try {
+      expect((await listed(t)).sort()).toEqual(own.slice().sort());
+      // A revoked grant: no card, though the owner rule still says yes.
+      t.grants.delete("dev-a|payments");
+      expect(await listed(t)).toEqual([]);
+      // A grant read that fails is no "yes": the listing fails (never a card drawn on a failed read). Only the listing's own grant read fails; any later read (the card's filing line) would answer.
+      t.grants.set("dev-a|payments", "developer");
+      for (const taskId of own) await t.indexTask(t.runtime.flow.deps, taskId);
+      vi.mocked(t.people.projectGrantRole).mockRejectedValueOnce(new Error("grant table down"));
+      await expect(t.deps.sources.list(cardCaller("dev-a", ORG))).rejects.toBeDefined();
+      expect((await listed(t)).sort()).toEqual(own.slice().sort());
+    } finally {
+      vi.mocked(t.people.projectGrantRole).mockReset();
+      t.runtime.flow.deps.access = access;
+    }
   });
 
   it("answers from the live records of each listing: a membership that ends between two listings shows nothing in the second", async () => {
