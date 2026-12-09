@@ -1,8 +1,11 @@
 // Auth/onboarding redesign, Phase 0, Code half (#14, #15, #5, #27): the auth server's own pages in the brand frame, "Continue with email",
 // a distinct detail for "the person cancelled at the provider", and GitHub's account chooser on request only.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { githubSignInProvider } from "../../packages/broker/src/developer/providers.js";
+import { ProviderNotConfiguredError, ProviderUnavailableError, githubSignInProvider, type SignInProvider } from "../../packages/broker/src/developer/providers.js";
+import { methodWording } from "../../packages/broker/src/developer/method-wording.js";
 import { BACK_TO_ROVARA_URL, EMAIL_SIGN_IN_NAME, renderAuthPage, shownMethodName } from "../../packages/broker/src/developer/auth-page.js";
+import { providerHints } from "../../packages/broker/src/developer/authorize-hints.js";
 import { createDeveloperIdentityHandler } from "../../packages/broker/src/developer/server.js";
 import { API, authorizeQuery, httpEvent, identityHarness } from "../support/developer-fakes.js";
 import { WEB, sharedSignInWorld, type SharedSignInWorld } from "../support/company-shared-signin-world.js";
@@ -164,11 +167,26 @@ describe("GitHub account chooser (#27)", () => {
     }
   });
 
-  it("Slack and the company sign-in never get it", async () => {
+  it("Slack never gets it", async () => {
     const w = world();
     const slack = await start(w, "slack", { prompt: "select_account" });
     expect(slack.to.searchParams.get("prompt")).toBeNull();
     expect(slack.to.hostname).toBe("slack.com");
+  });
+
+  it("the company sign-in never gets it: neither in its URL nor in what its provider is told", async () => {
+    const w = world();
+    const real = w.deps.providers.oidc!;
+    const told: Array<Record<string, unknown>> = [];
+    w.deps.providers.oidc = { ...real, authorizeUrl: async (input) => { told.push({ ...input }); return real.authorizeUrl(input); } };
+    const oidc = await start(w, "oidc", { prompt: "select_account" });
+    expect(told).toHaveLength(1);
+    expect(oidc.to.hostname).not.toBe("github.com");
+    expect(oidc.to.searchParams.get("prompt")).toBeNull();
+    expect(told[0]).not.toHaveProperty("accountChooser");
+    // The same through a company's own issuer, which the company sign-in uses when the company has one.
+    for (const method of ["slack", "oidc", "cloud", "saml"] as const) expect(providerHints(method, { accountChooser: true, workspaceHint: undefined })).toEqual({});
+    expect(providerHints("github", { accountChooser: true })).toEqual({ accountChooser: true });
   });
 
   it("survives the method page: the GitHub button carries it, the others do not", async () => {
@@ -193,5 +211,100 @@ describe("GitHub account chooser (#27)", () => {
     expect(done.statusCode).toBe(302);
     expect(new URL(done.headers.location!).origin + new URL(done.headers.location!).pathname).toBe(WEB);
     expect(API).toBeDefined();
+  });
+});
+
+describe("sentences that name the email sign-in say \"email sign-in\", not its button label", () => {
+  const EMAIL = "Continue with email";
+  const WRITTEN = ["Slack", "GitHub", "Okta", "company sign-in"];
+
+  it("every sentence, pinned for the email sign-in and unchanged for every other name", () => {
+    expect(methodWording.notSetUp(EMAIL)).toBe("Email sign-in is not set up in this environment");
+    expect(methodWording.unreachable(EMAIL)).toBe("Email sign-in could not be reached; try signing in again in a minute");
+    expect(methodWording.notFinished(EMAIL)).toBe("Email sign-in is not finished. Ask a Rovara administrator to check the sign-in settings.");
+    expect(methodWording.cancelled(EMAIL)).toBe("the email sign-in was cancelled");
+    expect(methodWording.notAccepted(EMAIL)).toBe("Email sign-in did not accept that sign-in");
+    expect(methodWording.wrongAccountHint(EMAIL)).toBe(". If you signed in with the wrong account, sign out of the email sign-in or use a private window, then try again.");
+    expect(methodWording.turnedOff(EMAIL)).toBe("Email sign-in was turned off in this environment");
+    expect(methodWording.endedWhenOff(EMAIL)).toBe("your sign-in ended when email sign-in was turned off");
+    for (const name of WRITTEN) {
+      expect(methodWording.notSetUp(name)).toBe(`${name} sign-in is not set up in this environment`);
+      expect(methodWording.unreachable(name)).toBe(`${name} could not be reached; try signing in again in a minute`);
+      expect(methodWording.notFinished(name)).toBe(`${name} sign-in is not finished. Ask a Rovara administrator to check the sign-in settings.`);
+      expect(methodWording.cancelled(name)).toBe(`the sign-in was cancelled at ${name}`);
+      expect(methodWording.notAccepted(name)).toBe(`${name} did not accept that sign-in`);
+      expect(methodWording.wrongAccountHint(name)).toBe(`. If you signed in with the wrong account, sign out of ${name} or use a private window, then try again.`);
+      expect(methodWording.turnedOff(name)).toBe(`${name} sign-in was turned off in this environment`);
+      expect(methodWording.endedWhenOff(name)).toBe(`your sign-in ended when ${name} was turned off`);
+    }
+  });
+
+  it("no sentence in the server prints the raw method label: only the button label and methodWording take it", () => {
+    const source = readFileSync(new URL("../../packages/broker/src/developer/server.ts", import.meta.url), "utf8");
+    const uses = [...source.matchAll(/methodLabel\(/g)].length;
+    const allowed = [...source.matchAll(/(?:methodWording\.[A-Za-z]+|signInButtonLabel)\(methodLabel\(/g)].length;
+    expect(uses).toBeGreaterThan(8);
+    expect(uses - allowed).toBe(0);
+  });
+
+  /** The harness with the email sign-in as the only method, stored under its old name, and a provider the test controls. */
+  function emailHarness(provider: Partial<SignInProvider>) {
+    const h = identityHarness({ oidc: {}, oidcUsers: [] });
+    const real = h.deps.providers.oidc!;
+    const providers = { ...h.deps.providers, oidc: { ...real, ...provider } };
+    const config = { ...h.deps.config, oidc: { displayName: "Rovara sign-in" } };
+    const handler = createDeveloperIdentityHandler({ ...h.deps, config, providers });
+    return { handler: (path: string, headers: Record<string, string> = {}) => handler({ ...httpEvent("GET", path), headers }) as Promise<{ statusCode: number; headers: Record<string, string>; body: string; cookies?: string[] }> };
+  }
+  const described = (location: string) => new URL(location).searchParams.get("error_description");
+
+  it("answers to the app: cancelled, cannot be reached, not finished", async () => {
+    const cancelled = emailHarness({ authorizeUrl: async ({ state }) => `https://idp.example.test/auth?state=${state}` });
+    const first = await cancelled.handler(authorizeQuery({ method: "oidc" }));
+    const state = new URL(first.headers.location!).searchParams.get("state")!;
+    const back = await cancelled.handler(`/v1/auth/callback/oidc?state=${state}&error=access_denied`);
+    expect(described(back.headers.location!)).toBe("the email sign-in was cancelled; start signing in again");
+    expect(new URL(back.headers.location!).searchParams.get("error_detail")).toBe("cancelled");
+
+    const down = emailHarness({ authorizeUrl: async () => { throw new ProviderUnavailableError("down"); } });
+    expect(described((await down.handler(authorizeQuery({ method: "oidc" }))).headers.location!)).toBe("Email sign-in could not be reached; try signing in again in a minute");
+
+    const unfinished = emailHarness({ authorizeUrl: async () => { throw new ProviderNotConfiguredError("no secret"); } });
+    expect(described((await unfinished.handler(authorizeQuery({ method: "oidc" }))).headers.location!)).toBe("Email sign-in is not finished. Ask a Rovara administrator to check the sign-in settings.");
+  });
+
+  it("the wrong-account hint says the email sign-in", async () => {
+    const wrong = emailHarness({
+      authorizeUrl: async ({ state }) => `https://idp.example.test/auth?state=${state}`,
+      complete: async () => ({ ok: false, reason: "that is another account", wrongAccount: true }),
+    });
+    const state = new URL((await wrong.handler(authorizeQuery({ method: "oidc" }))).headers.location!).searchParams.get("state")!;
+    const back = await wrong.handler(`/v1/auth/callback/oidc?state=${state}&code=abc`);
+    expect(described(back.headers.location!)).toBe("that is another account. If you signed in with the wrong account, sign out of the email sign-in or use a private window, then try again.");
+  });
+
+  it("the review link's refusal pages say it too (cancelled, and not accepted)", async () => {
+    const reviewPath = `/v1/auth/browser/authorize?return_to=${encodeURIComponent("/review/11111111-1111-4111-8111-111111111111/task")}`;
+    for (const [query, sentence] of [
+      ["&error=access_denied", "We couldn&#39;t sign you in: the email sign-in was cancelled."],
+      ["&code=abc", "We couldn&#39;t sign you in: Email sign-in did not accept that sign-in."],
+    ] as const) {
+      const h = emailHarness({
+        authorizeUrl: async ({ state }) => `https://idp.example.test/auth?state=${state}`,
+        complete: async () => ({ ok: false, reason: "refused" }),
+      });
+      // Slack is on too, so the review link first shows the method page; the email button goes on to the provider.
+      const methodPage = await h.handler(reviewPath);
+      expect(methodPage.statusCode).toBe(200);
+      const link = /href="([^"]*method=oidc)"/.exec(methodPage.body)![1]!.replaceAll("&amp;", "&");
+      const start = await h.handler(new URL(link).pathname + new URL(link).search);
+      expect(start.statusCode).toBe(302);
+      const state = new URL(start.headers.location!).searchParams.get("state")!;
+      const cookie = methodPage.cookies![0]!.split(";")[0]!;
+      const page = await h.handler(`/v1/auth/callback/oidc?state=${state}${query}`, { cookie });
+      expect(page.statusCode).toBe(403);
+      expect(page.body).toContain(sentence);
+      expect(page.body).not.toContain("Continue with email");
+    }
   });
 });

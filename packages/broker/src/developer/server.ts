@@ -81,6 +81,7 @@ import { companyOperator, type CompanyOperatorRequest, type CompanyOperatorRespo
 import { companyImportOperator, type CompanyImportEventInput, type CompanyImportReplyValue, type CompanyImportStore } from "./company-import.js";
 import { environmentLabel } from "./environment-label.js";
 import { cancelDetail, type AuthorizeHints, methodPageHref, providerHints, wantsAccountChooser } from "./authorize-hints.js";
+import { methodWording } from "./method-wording.js";
 import { renderAuthPage, shownMethodName, signInButtonLabel, type AuthPageLink } from "./auth-page.js";
 
 /** `since` (epoch seconds, FR-045): when the method was last turned on. A session started before it
@@ -302,7 +303,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
   };
   const provider = (method: DeveloperSignInMethod): SignInProvider => {
     const found = deps.providers[method];
-    if (found === undefined) throw new ProviderNotConfiguredError(`${methodLabel(method)} sign-in is not set up in this environment`);
+    if (found === undefined) throw new ProviderNotConfiguredError(methodWording.notSetUp(methodLabel(method)));
     return found;
   };
   const methodUnavailable = () => page(400, "Sign-in method not available", ["Start signing in again."]);
@@ -635,12 +636,12 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
   function providerFailure(error: unknown, method: DeveloperSignInMethod, clientRedirect: string, clientState: string): HttpResult {
     if (error instanceof ProviderUnavailableError) {
       deps.log({ event: "signin.provider_unavailable", method });
-      return toClient(clientRedirect, { error: "temporarily_unavailable", state: clientState, error_description: `${methodLabel(method)} could not be reached; try signing in again in a minute` });
+      return toClient(clientRedirect, { error: "temporarily_unavailable", state: clientState, error_description: methodWording.unreachable(methodLabel(method)) });
     }
     if (error instanceof ProviderNotConfiguredError) {
       // Keep operator setup details in the log; customers get fixed sign-in guidance.
       deps.log({ event: "signin.not_configured", method, detail: deps.company === undefined ? error.message : "sign_in_not_configured" });
-      return toClient(clientRedirect, { error: "access_denied", state: clientState, error_description: `${methodLabel(method)} sign-in is not finished. Ask a Rovara administrator to check the sign-in settings.` });
+      return toClient(clientRedirect, { error: "access_denied", state: clientState, error_description: methodWording.notFinished(methodLabel(method)) });
     }
     throw error;
   }
@@ -724,8 +725,8 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     if (request.browserReturnTo !== undefined && !REVIEW_RETURN_TO.test(request.browserReturnTo)) return page(400, "Invalid review link", ["Open the review from Slack and sign in again."]);
     if (code === null) return request.browserReturnTo === undefined
       // Cloud shows "You cancelled sign-in" only for `error_detail=cancelled`, which is sent only when the provider itself said the person denied (`error=access_denied`).
-      ? client({ error: "access_denied", error_description: `the sign-in was cancelled at ${methodLabel(method)}; start signing in again`, ...cancelDetail(providerError) })
-      : browserRefused(`the sign-in was cancelled at ${methodLabel(method)}`);
+      ? client({ error: "access_denied", error_description: `${methodWording.cancelled(methodLabel(method))}; start signing in again`, ...cancelDetail(providerError) })
+      : browserRefused(methodWording.cancelled(methodLabel(method)));
     let result: ProviderResult;
     // Whether the install's own provider completed this sign-in (DEC 254b (a): the shared method), as opposed to a company's own issuer.
     let installProvider: boolean;
@@ -750,10 +751,10 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
         return request.browserReturnTo === undefined ? client({ error: "access_denied", error_description: "not invited" }) : browserRefused("you haven't been invited to this company");
       }
       deps.log({ event: "signin.refused", method, reason: result.reason });
-      if (request.browserReturnTo !== undefined) return browserRefused(`${methodLabel(method)} did not accept that sign-in`);
+      if (request.browserReturnTo !== undefined) return browserRefused(methodWording.notAccepted(methodLabel(method)));
       // A provider may quietly reuse the refused account's session on the next try, so say how to switch.
       const reason = result.reason.replaceAll("AgentX", "Rovara").replaceAll("; run agentx login again", "; start signing in again");
-      const hint = result.wrongAccount === true ? `. If you signed in with the wrong account, sign out of ${methodLabel(method)} or use a private window, then try again.` : "";
+      const hint = result.wrongAccount === true ? methodWording.wrongAccountHint(methodLabel(method)) : "";
       return client({ error: "access_denied", error_description: `${reason}${hint}` });
     }
     const identity = result.identity;
@@ -964,7 +965,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     if (deps.company !== undefined && redeemed.companyId !== undefined && redeemed.amr === "oidc") {
       try { methods = await methodsFor(redeemed.companyId) ?? []; } catch { return oauthError(400, ...SIGN_IN_ENDED); }
     }
-    if (!methods.includes(redeemed.amr)) return oauthError(400, "invalid_grant", `${methodLabel(redeemed.amr)} sign-in was turned off in this environment; start signing in again`);
+    if (!methods.includes(redeemed.amr)) return oauthError(400, "invalid_grant", `${methodWording.turnedOff(methodLabel(redeemed.amr))}; start signing in again`);
     const developer = await store.getDeveloper(redeemed.developerId);
     if (developer === undefined || developer.revoked) return oauthError(400, "invalid_grant", "your Rovara sign-in was turned off by an administrator; contact an administrator");
     const { refreshToken, access } = await mintSession(store, redeemed, (session) => accessToken(session, client),
@@ -1004,11 +1005,11 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     }
     if (!methods.includes(session.amr)) {
       await revoke(session.sessionId, "method_disabled");
-      return oauthError(400, "invalid_grant", `${methodLabel(session.amr)} sign-in was turned off in this environment; sign in another way`);
+      return oauthError(400, "invalid_grant", `${methodWording.turnedOff(methodLabel(session.amr))}; sign in another way`);
     }
     if (startedBeforeMethodOn(session.startedAt, session.amr === "oidc" ? companySince ?? config.oidc?.since : methodSince(config, session.amr))) {
       await revoke(session.sessionId, "method_disabled");
-      return oauthError(400, "invalid_grant", `your sign-in ended when ${methodLabel(session.amr)} was turned off; sign in again`);
+      return oauthError(400, "invalid_grant", `${methodWording.endedWhenOff(methodLabel(session.amr))}; sign in again`);
     }
     const developer = await store.getDeveloper(session.developerId);
     if (developer === undefined || developer.revoked) {
