@@ -1,7 +1,7 @@
 // The notify-deliver pass (aws/notify-deliver-pass.ts) on a clock: the milestone sweep is bounded and the notices are given the time LEFT after it, never the time the pass began with. Before, the notices' deadline was computed
 // before the sweep (up to 25 tasks, one after another, each a chat post of up to 10 s) and a notice started on it could end after the 30 s function did, and was sent again.
 import { describe, expect, it } from "vitest";
-import type { AuditEvent, DocumentStore, OrgId } from "@agentx/contracts";
+import type { DocumentStore, OrgId } from "@agentx/contracts";
 import type { CoreService } from "../../packages/broker/src/core-host/core-runtime.js";
 import { DECISIONS_RECONCILE_MAX_MS, DECISIONS_RECONCILE_MIN_MS } from "../../packages/broker/src/core-host/decisions-reconcile.js";
 import { MILESTONE_SWEEP_MAX_MS, MILESTONE_SWEEP_SEND_MS, NOTICES_RESERVED_MS, milestoneSweepStartMs } from "../../packages/broker/src/aws/milestone-home.js";
@@ -32,7 +32,7 @@ function world(options: { sweepTasks: number; deliveryMs: number; noticesMs?: nu
   const notices: CoreService = { pass: async ({ budgetMs }) => { events.push("notices"); seen.noticesBudgetMs = budgetMs; clock += options.noticesMs ?? 1_000; return { delivered: 1 }; } };
   const reconcile: CoreService = { pass: async ({ budgetMs }) => { events.push("reconcile"); seen.reconcileBudgetMs = budgetMs; return { persons: 0 }; } };
   const services = withNotifyDeliverWork({ "notify-deliver": notices }, {
-    milestones, linear: false, store: {} as DocumentStore, audit: { record: async (_event: AuditEvent) => undefined }, flow: { deps: {} } as never, companyId: ORG, now: () => clock, log: () => undefined,
+    milestones, linear: false, store: {} as DocumentStore, audit: { record: async () => undefined }, flow: { deps: {} } as never, companyId: ORG, now: () => clock, log: () => undefined,
     reconcile: options.reconcile === false ? undefined : reconcile,
   });
   return { pass: (budgetMs: number) => services["notify-deliver"]!.pass({ budgetMs }), events, seen, now: () => clock, start: clock };

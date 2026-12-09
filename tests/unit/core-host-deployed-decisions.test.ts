@@ -1840,7 +1840,7 @@ describe("the 'waiting on you' index", () => {
         const began = clock();
         const report = await service.pass({ budgetMs: DECISIONS_RECONCILE_MAX_MS });
         passMs.push(clock() - began);
-        reports.push(report as Record<string, unknown>);
+        reports.push(report);
         if (report["cycleComplete"] === true) break;
       }
       // The first pass stopped inside dev-a: partial, not advanced past them, and its place saved after EACH chunk (a pass cut dead mid-way still leaves it).

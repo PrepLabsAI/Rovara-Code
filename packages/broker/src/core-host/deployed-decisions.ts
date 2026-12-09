@@ -487,29 +487,35 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
    * scan that stopped after it carries on (`from`): the page's cursor and the scan's own counts, so a scan that takes more than one pass still reads no more than the bounds say. The last chunk's `next` is the confirm phase.
    */
   const scanPages = async function* (caller: DeployedDecisionCaller, from?: PersonScanResume, pageSize: number = DECISION_SOURCE_PAGE): AsyncGenerator<{ ids: string[]; next: PersonScanResume }> {
-    if (from === undefined || from.phase === "tasks") {
-      let cursor: string | undefined = from?.cursor;
-      let read = from?.read ?? 0;
-      let calls = from?.calls ?? 0;
-      for (;;) {
-        calls += 1;
-        const page = await listTasks(deps, { principal: caller.principal }, { limit: Math.min(pageSize, DECISION_SOURCE_TASKS_MAX - read), ...(cursor === undefined ? {} : { cursor }) });
-        read += page.tasks.length;
-        cursor = page.cursor;
-        // Bounded by rows AND by index reads: pages of another company's rows (read and dropped by listTasks) never walk the whole index.
-        const more = cursor !== undefined && read < DECISION_SOURCE_TASKS_MAX && calls < DECISION_SOURCE_TASKS_MAX / pageSize;
-        yield { ids: page.tasks.map((row) => row.taskId), next: more ? { phase: "tasks", ...(cursor === undefined ? {} : { cursor }), read, calls } : { phase: "involved", read: 0, calls: 0 } };
-        if (!more) break;
-      }
-    }
+    if (from === undefined || from.phase === "tasks") yield* scanTaskPages(caller, from, pageSize);
     // The tasks the person was added to (the involved rows): ids only, each judged like the rest.
-    if (from === undefined || from.phase === "tasks" || from.phase === "involved") {
-      let involved: readonly string[] = [];
-      if (options.involvedTaskIds !== undefined) {
-        try { involved = await options.involvedTaskIds(caller); } catch { involved = []; }
-      }
-      yield { ids: (Array.isArray(involved) ? involved : []).filter((id): id is string => typeof id === "string" && TASK_ID.test(id)).slice(0, INVOLVED_TASKS_MAX), next: { phase: "confirm", read: 0, calls: 0 } };
+    if (from === undefined || from.phase === "tasks" || from.phase === "involved") yield { ids: await involvedIds(caller), next: { phase: "confirm", read: 0, calls: 0 } };
+  };
+
+  /** The person's own task index, a page at a time, newest first. */
+  const scanTaskPages = async function* (caller: DeployedDecisionCaller, from: PersonScanResume | undefined, pageSize: number): AsyncGenerator<{ ids: string[]; next: PersonScanResume }> {
+    let cursor: string | undefined = from?.cursor;
+    let read = from?.read ?? 0;
+    let calls = from?.calls ?? 0;
+    for (;;) {
+      calls += 1;
+      const page = await listTasks(deps, { principal: caller.principal }, { limit: Math.min(pageSize, DECISION_SOURCE_TASKS_MAX - read), ...(cursor === undefined ? {} : { cursor }) });
+      read += page.tasks.length;
+      cursor = page.cursor;
+      // Bounded by rows AND by index reads: pages of another company's rows (read and dropped by listTasks) never walk the whole index.
+      const more = cursor !== undefined && read < DECISION_SOURCE_TASKS_MAX && calls < DECISION_SOURCE_TASKS_MAX / pageSize;
+      yield { ids: page.tasks.map((row) => row.taskId), next: more ? { phase: "tasks", ...(cursor === undefined ? {} : { cursor }), read, calls } : { phase: "involved", read: 0, calls: 0 } };
+      if (!more) return;
     }
+  };
+
+  /** The tasks the person was added to (a list that cannot be read is none; a malformed or foreign id is dropped; at most `INVOLVED_TASKS_MAX`). */
+  const involvedIds = async (caller: DeployedDecisionCaller): Promise<string[]> => {
+    let involved: readonly string[] = [];
+    if (options.involvedTaskIds !== undefined) {
+      try { involved = await options.involvedTaskIds(caller); } catch { involved = []; }
+    }
+    return (Array.isArray(involved) ? involved : []).filter((id): id is string => typeof id === "string" && TASK_ID.test(id)).slice(0, INVOLVED_TASKS_MAX);
   };
 
   /** The listing's scan (the old way, until the backfill has ended): the ids a person's tasks and involvements give, page by page. */
@@ -599,17 +605,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     const from = scan.resume;
     if (from?.phase !== "confirm") {
       for await (const { ids, next } of scanPages(caller, from, bounded ? DECISION_RECONCILE_PAGE : DECISION_SOURCE_PAGE)) {
-        const fresh = ids.filter((id) => !seen.has(id));
-        for (const id of fresh) seen.add(id);
-        counts.scanned += fresh.length;
-        const judged: Array<{ taskId: string; item: DecisionItem | undefined }> = [];
-        for (const taskId of fresh) {
-          const result = await person.judge(taskId);
-          if (!result.stale) judged.push({ taskId, item: result.item });
-        }
-        counts.nominated += judged.length;
-        counts.cards += judged.filter((entry) => entry.item !== undefined).length;
-        await repairMissingRows(person.personId, judged, counts);
+        await reconcileChunk(person, ids, seen, counts);
         if (await stopHere(next)) return { ...counts, resume: next };
       }
     }
@@ -622,6 +618,21 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const next: PersonScanResume = { phase: "confirm", ...(after === undefined ? {} : { cursor: after }), read: 0, calls: 0 };
       if (await stopHere(next)) return { ...counts, resume: next };
     }
+  };
+
+  /** One chunk of a person's scan: the tasks not judged yet, each judged live, and the rows of those that should be nominated and have none written. */
+  const reconcileChunk = async (person: NonNullable<Awaited<ReturnType<typeof forPerson>>>, ids: readonly string[], seen: Set<string>, counts: ReconcileCounts): Promise<void> => {
+    const fresh = ids.filter((id) => !seen.has(id));
+    for (const id of fresh) seen.add(id);
+    counts.scanned += fresh.length;
+    const judged: Array<{ taskId: string; item: DecisionItem | undefined }> = [];
+    for (const taskId of fresh) {
+      const result = await person.judge(taskId);
+      if (!result.stale) judged.push({ taskId, item: result.item });
+    }
+    counts.nominated += judged.length;
+    counts.cards += judged.filter((entry) => entry.item !== undefined).length;
+    await repairMissingRows(person.personId, judged, counts);
   };
 
   /**

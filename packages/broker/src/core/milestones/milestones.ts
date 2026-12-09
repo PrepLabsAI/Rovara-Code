@@ -183,6 +183,22 @@ export function createDocumentMilestones(options: DocumentMilestonesOptions): Do
     }
   }
 
+  /** The company's due rows, oldest first, up to the sweep's limit. */
+  async function dueRows(): Promise<StoredDocument[]> {
+      // ":" sorts after the "#" that follows each due time, so `${due(now)}:` includes every row due at or before now.
+      // The partition is every company's: with a company set, rows of other companies at the head (a company with no sweeper of its own, a backlog after an outage) are read past, a bounded number of pages, so they
+      // never hide this company's due rows. Without a company (the laptop) it is the one page as before.
+      const own: StoredDocument[] = [];
+      let cursor: string | undefined;
+      for (let pages = 0; pages < (options.companyId === undefined ? 1 : SWEEP_PAGES_MAX) && own.length < SWEEP_LIMIT; pages += 1) {
+        const page = await store.queryIndex({ index: CODE_MILESTONE_INDEX.name, partition: CODE_MILESTONE_DUE_PK, sort: { op: "lte", value: `${dueKey(now())}:` }, limit: SWEEP_LIMIT, ...(cursor === undefined ? {} : { cursor }) });
+        own.push(...page.items.filter((row) => !isForeign(row)));
+        cursor = page.cursor;
+        if (cursor === undefined) break;
+      }
+    return own;
+  }
+
   return {
     items: (milestone, n, itemOptions) => codeMilestoneItems(milestone, n, itemOptions),
     deliver,
@@ -196,17 +212,7 @@ export function createDocumentMilestones(options: DocumentMilestonesOptions): Do
       };
     },
     async deliverDue(sweep = {}) {
-      // ":" sorts after the "#" that follows each due time, so `${due(now)}:` includes every row due at or before now.
-      // The partition is every company's: with a company set, rows of other companies at the head (a company with no sweeper of its own, a backlog after an outage) are read past, a bounded number of pages, so they
-      // never hide this company's due rows. Without a company (the laptop) it is the one page as before.
-      const own: StoredDocument[] = [];
-      let cursor: string | undefined;
-      for (let pages = 0; pages < (options.companyId === undefined ? 1 : SWEEP_PAGES_MAX) && own.length < SWEEP_LIMIT; pages += 1) {
-        const page = await store.queryIndex({ index: CODE_MILESTONE_INDEX.name, partition: CODE_MILESTONE_DUE_PK, sort: { op: "lte", value: `${dueKey(now())}:` }, limit: SWEEP_LIMIT, ...(cursor === undefined ? {} : { cursor }) });
-        own.push(...page.items.filter((row) => !isForeign(row)));
-        cursor = page.cursor;
-        if (cursor === undefined) break;
-      }
+      const own = await dueRows();
       const tasks = new Set(own.map((row) => row["taskId"]).filter((id): id is string => typeof id === "string"));
       const began = now();
       const started = new Set<string>();
@@ -220,7 +226,7 @@ export function createDocumentMilestones(options: DocumentMilestonesOptions): Do
           log("code_milestone.sweep_failed", { taskId, error: error instanceof Error ? error.name : "unknown" });
         }
       }
-      return { attempted: sweep.startWithinMs === undefined ? own.length : own.filter((row) => started.has(String(row["taskId"]))).length };
+      return { attempted: sweep.startWithinMs === undefined ? own.length : own.filter((row) => typeof row["taskId"] === "string" && started.has(row["taskId"])).length };
     },
   };
 }

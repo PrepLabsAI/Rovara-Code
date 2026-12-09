@@ -118,6 +118,33 @@ function reportMisses(options: DecisionsReconcileOptions, totals: ReconcileCount
   options.metric?.(backfilling ? INDEX_BACKFILL_METRIC : INDEX_MISS_METRIC, totals.missing);
 }
 
+/** What the people of a pass came to: how many were reached, how many failed, the last one reconciled to the end, and the one whose scan is part done (the pass stopped inside it). */
+interface TurnResult { reached: number; failed: number; last: string | undefined; partial: InProgress | undefined }
+
+/** The people of a pass, in id order, each reconciled (or carried on) until the pass has no room: counted into `input.totals`. */
+async function reconcileInTurn(options: DecisionsReconcileOptions, input: { todo: readonly string[]; cursor: Cursor; cap: number; startedAt: number; deadline: number; totals: ReconcileCounts }): Promise<TurnResult> {
+  const { cursor, deadline } = input;
+  const turn: TurnResult = { reached: 0, failed: 0, last: undefined, partial: undefined };
+  for (const personId of input.todo) {
+    // Stop before a person's scan could outlast the pass: the mean of what this pass has spent on each, with room. (The first person's scan is bounded by its own chunks, below.)
+    const spent = options.now() - input.startedAt;
+    if (turn.reached >= input.cap || (turn.reached > 0 && options.now() + (spent / turn.reached) * 1.5 > deadline) || options.now() >= deadline) break;
+    turn.reached += 1;
+    // The person whose scan was part done carries on from there (a person who is not the next in line any more starts again).
+    const resume = cursor.scan?.personId === personId ? cursor.scan : undefined;
+    const outcome = await reconcileOne(options, personId, input.totals, {
+      ...(resume === undefined ? {} : { resume }),
+      hasRoom: () => options.now() + SCAN_CHUNK_ALLOWANCE_MS <= deadline,
+      // Saved after each chunk, so a pass that is cut inside this person still leaves their place.
+      checkpoint: async (place) => { await writeCursor(options.store, options.companyId, nextCursor(cursor, { finished: false, last: turn.last, failed: turn.failed, nowIso: "", scan: { personId, ...place } }), options.now()); },
+    });
+    if (outcome.resume !== undefined) { turn.partial = { personId, ...outcome.resume }; break; }
+    turn.last = personId;
+    if (!outcome.ok) turn.failed += 1;
+  }
+  return turn;
+}
+
 export function createDecisionsReconcileService(options: DecisionsReconcileOptions): CoreService {
   const { companyId } = options;
   return {
@@ -130,24 +157,7 @@ export function createDecisionsReconcileService(options: DecisionsReconcileOptio
       const everyone = [...new Set(await options.members())].sort();
       const todo = everyone.filter((personId) => cursor.after === undefined || personId > cursor.after);
       const totals = noCounts();
-      let reached = 0, failed = 0, last: string | undefined, partial: InProgress | undefined;
-      for (const personId of todo) {
-        // Stop before a person's scan could outlast the pass: the mean of what this pass has spent on each, with room. (The first person's scan is bounded by its own chunks, below.)
-        const spent = options.now() - startedAt;
-        if (reached >= cap || (reached > 0 && options.now() + (spent / reached) * 1.5 > deadline) || options.now() >= deadline) break;
-        reached += 1;
-        // The person whose scan was part done carries on from there (a person who is not the next in line any more starts again).
-        const resume = cursor.scan?.personId === personId ? cursor.scan : undefined;
-        const outcome = await reconcileOne(options, personId, totals, {
-          ...(resume === undefined ? {} : { resume }),
-          hasRoom: () => options.now() + SCAN_CHUNK_ALLOWANCE_MS <= deadline,
-          // Saved after each chunk, so a pass that is cut inside this person still leaves their place.
-          checkpoint: async (place) => { await writeCursor(options.store, companyId, nextCursor(cursor, { finished: false, last, failed, nowIso: "", scan: { personId, ...place } }), options.now()); },
-        });
-        if (outcome.resume !== undefined) { partial = { personId, ...outcome.resume }; break; }
-        last = personId;
-        if (!outcome.ok) failed += 1;
-      }
+      const { reached, failed, last, partial } = await reconcileInTurn(options, { todo, cursor, cap, startedAt, deadline, totals });
       const finished = partial === undefined && (last === undefined ? todo.length === 0 : last === todo.at(-1));
       await writeCursor(options.store, companyId, nextCursor(cursor, { finished, last, failed, nowIso: new Date(options.now()).toISOString(), scan: partial }), options.now());
       reportMisses(options, totals, backfilling, reached);
