@@ -84,6 +84,50 @@ function jsonOf(reply: string): unknown {
   try { return JSON.parse(fenced === null ? trimmed : fenced[1]!) as unknown; } catch { return undefined; }
 }
 
+/** The longest reply the loose reader scans for an object (characters), and how many `{` it tries: a `{` that never closes counts too, so a reply of unclosed braces is scanned at most 8 times, never once per brace. */
+const LOOSE_SCAN_CHARS = 60_000;
+const LOOSE_OBJECTS = 8;
+
+/** Where the object that opens at `from` closes (braces inside a JSON string do not count), or -1 when it never closes. */
+function closingBrace(text: string, from: number): number {
+  let depth = 0, inString = false, escaped = false;
+  for (let at = from; at < text.length; at += 1) {
+    const char = text[at]!;
+    if (inString) { inString = !(char === '"' && !escaped); escaped = char === "\\" && !escaped; continue; }
+    if (char === '"') inString = true;
+    else if (char === "{") depth += 1;
+    else if (char === "}" && --depth === 0) return at;
+  }
+  return -1;
+}
+
+/** The top-level `{...}` objects of a reply, in order, from its first 8 `{` tried; a `{` that never closes is skipped. */
+function balancedObjects(reply: string): string[] {
+  const text = reply.slice(0, LOOSE_SCAN_CHARS);
+  const found: string[] = [];
+  let from = text.indexOf("{");
+  for (let tries = 0; from >= 0 && tries < LOOSE_OBJECTS; tries += 1) {
+    const end = closingBrace(text, from);
+    if (end >= 0) found.push(text.slice(from, end + 1));
+    from = text.indexOf("{", end >= 0 ? end + 1 : from + 1);
+  }
+  return found;
+}
+
+/**
+ * Like `parseTurn`, for ONE reply whose input was already framed (the repair turn): when the reply is not bare or fenced JSON, the first balanced `{...}` object in it that is a usable turn is read, so prose around the
+ * JSON does not lose a corrected answer. The main loop never uses this: there a reply with prose around it is still asked again.
+ */
+export function parseTurnLoose(reply: string): ParsedTurn {
+  const strict = parseTurn(reply);
+  if (strict.kind !== "bad" || strict.reason !== "not_json") return strict;
+  for (const slice of balancedObjects(reply)) {
+    const turn = parseTurn(slice);
+    if (turn.kind !== "bad") return turn;
+  }
+  return strict;
+}
+
 export function parseTurn(reply: string): ParsedTurn {
   const value = jsonOf(reply);
   if (value === undefined) return bad("not_json");

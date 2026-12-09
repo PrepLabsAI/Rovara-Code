@@ -112,12 +112,12 @@ describe("one repair turn", () => {
     expect(done).toMatchObject({ repair: "unchanged", kept: 1 });
   });
 
-  it("a reply to the follow-up that is a lookup or not JSON leaves the first answer as it was", async () => {
-    for (const reply of [tool({ tool: "code_read", repo: "web", path: "src/db.py" }), "not json at all"]) {
+  it("a reply to the follow-up that is not JSON leaves the first answer as it was, and a lookup that is never followed by an answer does too", async () => {
+    for (const [reply, turns] of [["not json at all", 2], [tool({ tool: "code_read", repo: "web", path: "src/db.py" }), 3]] as const) {
       const w = ready();
       const model = scriptedModel([first(), reply]);
       const { result, done } = await ask(w, model);
-      expect(model.turns).toHaveLength(2);
+      expect(model.turns).toHaveLength(turns);
       expect(result.outcome).toBe("partly");
       expect(done).toMatchObject({ repair: "unusable", kept: 1 });
     }
