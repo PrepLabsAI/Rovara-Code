@@ -62,6 +62,8 @@ import {
   type SlackUserByEmailResponse,
   type SignInLinkStartRequest, type SignInLinkFinishRequest, type SignInLinksListRequest, type SignInUnlinkRequest,
   type SignInLinkStartResponse, type SignInLinkFinishResponse, type SignInLinksListResponse, type SignInUnlinkResponse, type PersonSecurityRequest, type PersonSecurityAnswer,
+  type IdentityLinkStatusRequest, type IdentityLinkStartRequest, type IdentityLinkFinishRequest, type IdentityLinkDeclineRequest,
+  type IdentityLinkStatusResponse, type IdentityLinkStartResponse, type IdentityLinkFinishResponse, type IdentityLinkDeclineResponse,
 } from "@agentx/contracts";
 import { adaptHttpApiEvent, ownerKeyForSubject, type HttpApiV2Event } from "../aws/lambda.js";
 import { SESSION_MAX_AGE_SECONDS } from "../aws/web-session.js";
@@ -69,6 +71,8 @@ import { mergeSurvivor } from "../aws/install-company.js";
 import { ProviderNotConfiguredError, ProviderUnavailableError, slackWorkspaceHint, type ProviderIdentity, type ProviderResult, type SignInProvider } from "./providers.js";
 import type { SlackDirectory } from "./slack-directory.js";
 import { createSignInLinks } from "./sign-in-links.js";
+import { createIdentityLinkOffers, linkFamily } from "./identity-link-offer.js";
+import { indexSignInEmail } from "./identity-email-index.js";
 import { createPersonSecurity } from "./person-security.js";
 import { deviceHintOf } from "./device-hint.js";
 import { companyMayMint as mayMint, mintSession } from "./session-mint.js";
@@ -390,6 +394,14 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     registeredClient: (clientId) => registeredClient(clientId), installSlackCompany: () => slackCompany(),
     slackTeamCompany: async (teamId) => deps.slackTeamCompany === undefined ? undefined : deps.slackTeamCompany(teamId), endpoint, now: deps.now, log: deps.log,
   });
+  // AUTH-IDENTITY #21: the link offer from a company-less session (identity-link-offer.ts); the same options as the connected sign-ins. `links` is the two families behind one door.
+  const identityLinks = createIdentityLinkOffers({
+    store, company: () => deps.company, provider, methodEnabled: (method) => enabledMethods(deps).includes(method),
+    methodLive: (session) => enabledMethods(deps).includes(session.amr) && !startedBeforeMethodOn(session.startedAt, methodSince(config, session.amr)),
+    registeredClient: (clientId) => registeredClient(clientId), installSlackCompany: () => slackCompany(),
+    slackTeamCompany: async (teamId) => deps.slackTeamCompany === undefined ? undefined : deps.slackTeamCompany(teamId), endpoint, now: deps.now, log: deps.log,
+  });
+  const links = linkFamily(signInLinks, identityLinks);
   // AUTH-SESSIONS: the person's own sessions and sign-in alerts (person-security.ts).
   const personSecurity = createPersonSecurity({
     store, methodLive: sessionMethodLive, now: deps.now, log: deps.log,
@@ -688,8 +700,9 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
 
   async function callback(method: DeveloperSignInMethod, query: URLSearchParams, headers: Record<string, string | undefined>): Promise<HttpResult> {
     // DEC 254w: a connect link's callback (its state is a link id, never a sign-in request's).
-    if (deps.company !== undefined && signInLinks.isLinkState(query.get("state"))) {
-      const answered = await signInLinks.callback(method, query);
+    // AUTH-IDENTITY #21: a state may also be an identity link's (`idl_`); `links` answers whichever family it is.
+    if (deps.company !== undefined && links.isLinkState(query.get("state"))) {
+      const answered = await links.callback(method, query);
       if (answered !== undefined) return answered;
     }
     const state = query.get("state") ?? "";
@@ -898,6 +911,9 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       ...(slackUserId === undefined ? {} : { slackUserId }),
       ...(identity.slackTeam === undefined ? {} : { slackTeamId: identity.slackTeam.id, ...(identity.slackTeam.name === undefined ? {} : { slackTeamName: identity.slackTeam.name }) }),
     }, companyId, { ...(companyless ? { companyless: true as const } : {}), ...(deps.company === undefined ? {} : { unmerged: true as const }) });
+    // AUTH-IDENTITY #22: the identity's verified email goes in the index, only when it came from the install's own sign-in (a company's own issuer, or another Slack workspace, gave an address its admins
+    // control: providers.ts). Best effort, after the record exists (identity-email-index.ts).
+    await indexSignInEmail({ client: store.table().documentClient, tableName: store.table().tableName, log: deps.log, eligible: !merged && deps.company !== undefined && installProvider, identityId: developerId, method, email: identity.email, at: new Date(deps.now()).toISOString() });
     if (request.browserReturnTo !== undefined) {
       // A membership read that FAILED refuses this NEW sign-in (nothing is created); it ends no earlier session.
       if (!await companyMayMint(developerId, method, request.companyId ?? companyId, undefined, installMethod ? true : undefined).catch((error: unknown) => { if (isMembershipReadFailure(error)) return false; throw error; })) {
@@ -1198,10 +1214,12 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     event: HttpApiV2Event | ChannelMembersRequest | TaskPersonProofRequest | TaskChannelPeopleRequest | TaskPeopleDisplayReadRequest | ChannelInfoRequest | SlackUserByEmailRequest | SlackAuthCheckRequest | EndDeveloperSessionsRequest | ChannelByNameRequest
       | PutSignInClientRequest | RemoveSignInClientRequest | ListSignInClientsRequest | SetDisplayNameRequest
       | CompanyOperatorRequest | CompanyImportEventInput | SlackInstallInvoke
-      | SignInLinkStartRequest | SignInLinkFinishRequest | SignInLinksListRequest | SignInUnlinkRequest | PersonSecurityRequest,
+      | SignInLinkStartRequest | SignInLinkFinishRequest | SignInLinksListRequest | SignInUnlinkRequest | PersonSecurityRequest
+      | IdentityLinkStatusRequest | IdentityLinkStartRequest | IdentityLinkFinishRequest | IdentityLinkDeclineRequest,
   ): Promise<HttpResult | ChannelMembersResult | TaskPersonProofResponse | TaskChannelPeopleResponse | TaskPeopleDisplayReadResponse | ChannelInfoResponse | SlackUserByEmailResponse | SlackAuthCheckResponse | EndDeveloperSessionsResponse | ChannelByNameResponse | SignInClientsResponse | SetDisplayNameResponse
     | CompanyOperatorResponse | CompanyImportReplyValue
-    | SignInLinkStartResponse | SignInLinkFinishResponse | SignInLinksListResponse | SignInUnlinkResponse | PersonSecurityAnswer | Record<string, unknown>> => {
+    | SignInLinkStartResponse | SignInLinkFinishResponse | SignInLinksListResponse | SignInUnlinkResponse | PersonSecurityAnswer
+    | IdentityLinkStatusResponse | IdentityLinkStartResponse | IdentityLinkFinishResponse | IdentityLinkDeclineResponse | Record<string, unknown>> => {
     if (deps.company !== undefined && (event === null || typeof event !== "object" || Array.isArray(event))) return { ok: false, error: "invalid_request" };
     if ("kind" in event) {
       if (event.kind === "slack-install") return deps.slackInstall === undefined ? { ok: false, error: "not_set_up" } : deps.slackInstall(event);
@@ -1211,6 +1229,9 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       // AUTH-SESSIONS: also the person's sessions and sign-in alerts. Each checks the caller's own live session in this table.
       const accountOp = Object.hasOwn(accountOps, event.kind) ? accountOps[event.kind] : undefined;
       if (accountOp !== undefined) return accountOp(event);
+      // AUTH-IDENTITY #21: and the identity link's (the offer from a company-less session); the same check.
+      const linked = links.handle(event);
+      if (linked !== undefined) return linked as never;
       // Spec 063 (FR-001): the registry of sign-in clients, changed only by the broker's applied admin changes.
       if (event.kind === "put-sign-in-client") {
         const parsed = PutSignInClientRequestSchema.safeParse(event);

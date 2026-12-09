@@ -65,7 +65,7 @@ const LINK_ID = /^lnk_[A-Za-z0-9_-]{43}$/;
 /** At most this many connected-method rows are read for one person (one per linkable method; more is an error, never a partial list). */
 const LINK_ROWS_MAX = 10;
 const errorName = (error: unknown) => (error instanceof Error ? error.name : "unknown");
-const conditionFailed = (error: unknown) => error instanceof Error && (error.name === "ConditionalCheckFailedException" || error.name === "TransactionCanceledException");
+export const conditionFailed = (error: unknown) => error instanceof Error && (error.name === "ConditionalCheckFailedException" || error.name === "TransactionCanceledException");
 const refusal = (error: SignInLinkRefusal["error"], message: string): SignInLinkRefusal => ({ ok: false, error, message });
 const REFUSED = () => refusal("refused", SIGN_IN_LINK_TEXT.refused);
 
@@ -78,11 +78,11 @@ function slackAccountOf(identity: Proved): { slack?: { userId: string; teamId?: 
 }
 
 /** The identity a callback proved, as stored on the link row. Only what the link needs: never an email address. */
-const ProvedIdentity = z.object({
+export const ProvedIdentity = z.object({
   method: z.enum(["slack", "github"]), issuer: z.string().min(1).max(512), subject: z.string().min(1).max(512), displayName: z.string().max(200),
   slackUserId: z.string().regex(/^[UW][A-Z0-9]{2,30}$/).optional(), slackTeamId: z.string().regex(/^[TE][A-Z0-9]{2,30}$/).optional(),
 }).strict();
-type Proved = z.infer<typeof ProvedIdentity>;
+export type Proved = z.infer<typeof ProvedIdentity>;
 const LinkRow = z.object({
   entityType: z.literal("SIGNIN_LINK"), id: z.string().regex(LINK_ID), developerId: z.string().regex(/^[a-f0-9]{64}$/),
   sessionBinding: z.string().regex(SESSION_BINDING_PATTERN), companyId: OrgIdSchema, method: z.enum(["slack", "github"]), nonce: z.string().min(1), challenge: z.string().min(43),
@@ -90,7 +90,7 @@ const LinkRow = z.object({
   identity: ProvedIdentity.optional(), codeHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), attemptAt: z.string().optional(), finishedAt: z.string().optional(),
 }).strict();
 type Link = z.infer<typeof LinkRow>;
-const ConnectedRow = z.object({ entityType: z.literal("SIGNIN_LINK_ROW"), personId: z.string(), method: z.enum(["slack", "github"]),
+export const ConnectedRow = z.object({ entityType: z.literal("SIGNIN_LINK_ROW"), personId: z.string(), method: z.enum(["slack", "github"]),
   linkedId: z.string().regex(/^[a-f0-9]{64}$/), linkedAt: z.iso.datetime(), linkedBy: z.string() }).strict();
 
 /** DEC 254zzz39: what a kept unlinked record (DEC 254zzz33) must be to be linked again; anything else about it is left as it is. */
@@ -128,7 +128,9 @@ export type RecordReader = (key: { pk: string; sk: string }) => Promise<Record<s
 /** Why an unused company-less record may not be adopted: fixed reasons, for the log only (the person's answer never says which). */
 export type AdoptRefusalReason = "not_the_identitys_record" | "wrong_method" | "turned_off" | "not_company_less" | "already_connected" | "has_membership" | "used_more_than_once";
 /** The record fields an adoption's write is conditioned on again, in the transaction. */
-export interface AdoptableRecord { firstSignInAt: string }
+export interface AdoptableRecord { firstSignInAt: string;
+  /** AUTH-IDENTITY: set when the adopted record is the caller's OWN live company-less session (`retiring`): a later sign-in and a chosen name do not make it "used", and its write drops those two conditions. */
+  retiring?: true }
 
 /**
  * DEC 550 / SLACK-LINK-L2: whether the record found under an identity is an UNUSED company-less record that a signed-in person may adopt (their own sign-in attempt that never
@@ -142,7 +144,13 @@ export interface AdoptableRecord { firstSignInAt: string }
  *   5. used by exactly ONE sign-in (`firstSignInAt` = `lastSignInAt`, both written by every sign-in's upsert): one sign-in is one session, so no other session exists; and its name was never chosen by the person.
  * The caller writes the adoption with `adoptWrite`, which conditions the record on the same facts again.
  */
-export async function adoptableCompanyLessRecord(input: { read: RecordReader; linkedId: string; record: Record<string, unknown>; method?: LinkableSignInMethod }): Promise<{ ok: true; record: AdoptableRecord } | { ok: false; reason: AdoptRefusalReason }> {
+/** Signed in again or a name chosen: not "used once". A `retiring` record (the caller's own live session) may have both. */
+const usedAgain = (record: Record<string, unknown>, first: string, retiring: true | undefined): boolean => retiring !== true && (record.lastSignInAt !== first || record.displayNameChosen !== undefined);
+const adoptedRecord = (first: string, retiring: true | undefined): AdoptableRecord => ({ firstSignInAt: first, ...(retiring === true ? { retiring } : {}) });
+
+export async function adoptableCompanyLessRecord(input: { read: RecordReader; linkedId: string; record: Record<string, unknown>; method?: LinkableSignInMethod;
+  /** AUTH-IDENTITY #21 (identity-link-offer.ts): the record is the caller's own live company-less session, retired onto the person it proved: signing in again or choosing a name does not make it used. Every other check stands. */
+  retiring?: true }): Promise<{ ok: true; record: AdoptableRecord } | { ok: false; reason: AdoptRefusalReason }> {
   const { read, linkedId, record, method } = input;
   const no = (reason: AdoptRefusalReason) => ({ ok: false as const, reason });
   if (record.pk !== `DEVELOPER#${linkedId}` || record.sk !== "META" || record.entityType !== "DEVELOPER" || (record.developerId !== undefined && record.developerId !== linkedId)
@@ -154,8 +162,8 @@ export async function adoptableCompanyLessRecord(input: { read: RecordReader; li
   for (const field of ["mergedInto", "linkedAt", "linkedBy", "linkedSlackUserId", "unlinkedAt", "unlinkedFrom", "unlinkedCompany"]) if (record[field] !== undefined) return no("already_connected");
   if (await read(membershipKey(linkedId)) !== undefined) return no("has_membership");
   const first = record.firstSignInAt;
-  if (typeof first !== "string" || !Number.isFinite(Date.parse(first)) || record.lastSignInAt !== first || record.displayNameChosen !== undefined) return no("used_more_than_once");
-  return { ok: true, record: { firstSignInAt: first } };
+  if (typeof first !== "string" || !Number.isFinite(Date.parse(first)) || usedAgain(record, first, input.retiring)) return no("used_more_than_once");
+  return { ok: true, record: adoptedRecord(first, input.retiring) };
 }
 
 /**
@@ -163,22 +171,22 @@ export async function adoptableCompanyLessRecord(input: { read: RecordReader; li
  * made it ends; it carries no email, as a linked record never does, and no `companyless` flag: it is a person's linked sign-in now, and an unlink sets the flag again, DEC 254zzz33). Conditioned on exactly what `adoptableCompanyLessRecord` read: still nobody's, on, company-less, never connected,
  * signed in once (the same first-sign-in time, and no later one), its name not chosen.
  */
-function adoptWrite(tableName: string, linkedId: string, personId: string, adopted: AdoptableRecord, identity: Proved, at: string): Write {
+export function adoptWrite(tableName: string, linkedId: string, personId: string, adopted: AdoptableRecord, identity: Proved, at: string): Write {
   const slackUserId = identity.method === "slack" ? identity.slackUserId : undefined;
   const set = ["mergedInto = :person", "linkedAt = :at", "linkedBy = :person", "sessionsEndedAt = :at", ...(slackUserId === undefined ? [] : ["slackUserId = :su"]), ...(identity.slackTeamId === undefined ? [] : ["slackTeamId = :team"])];
   const remove = ["companyless", "firstSignInMark", "email", "slackTeamName", ...(slackUserId === undefined ? ["slackUserId"] : []), ...(identity.slackTeamId === undefined ? ["slackTeamId"] : [])];
   return { Update: { TableName: tableName, Key: { pk: `DEVELOPER#${linkedId}`, sk: "META" },
     UpdateExpression: `SET ${set.join(", ")} REMOVE ${remove.join(", ")}`,
-    ConditionExpression: "attribute_exists(pk) AND revoked = :false AND companyless = :true AND provider = :method AND firstSignInAt = :first AND lastSignInAt = :first AND attribute_not_exists(displayNameChosen) AND attribute_not_exists(mergedInto) "
+    ConditionExpression: `attribute_exists(pk) AND revoked = :false AND companyless = :true AND provider = :method AND firstSignInAt = :first ${adopted.retiring === true ? "" : "AND lastSignInAt = :first AND attribute_not_exists(displayNameChosen) "}AND attribute_not_exists(mergedInto) `
       + "AND attribute_not_exists(linkedAt) AND attribute_not_exists(linkedBy) AND attribute_not_exists(linkedSlackUserId) AND attribute_not_exists(unlinkedAt) AND attribute_not_exists(unlinkedFrom) AND attribute_not_exists(unlinkedCompany)",
     ExpressionAttributeValues: { ":person": personId, ":at": at, ":false": false, ":true": true, ":method": identity.method, ":first": adopted.firstSignInAt,
       ...(slackUserId === undefined ? {} : { ":su": slackUserId }), ...(identity.slackTeamId === undefined ? {} : { ":team": identity.slackTeamId }) } } };
 }
 
 /** What stands in the way of an identity being linked: nothing (a new record is written), a kept unlinked record (linked again), an unused company-less record (adopted), or someone else's (taken). */
-type Claim = { kind: "new" } | { kind: "relink"; relink: { unlinkedAt: string; unlinkedFrom: string; unlinkedCompany?: string } } | { kind: "adopt"; adopt: AdoptableRecord } | { kind: "taken" };
+export type Claim = { kind: "new" } | { kind: "relink"; relink: { unlinkedAt: string; unlinkedFrom: string; unlinkedCompany?: string } } | { kind: "adopt"; adopt: AdoptableRecord } | { kind: "taken" };
 /** The facts the audit event of a link carries for a relink (the person it was unlinked from) or an adoption (the adopted record's own opaque id, its owner key: the connected-method row that names it goes on an unlink). */
-const claimChanges = (claim: Claim, linkedId: string) => (claim.kind === "relink" ? [...change("relink", true), ...change("previous_person_id", claim.relink.unlinkedFrom)] : claim.kind === "adopt" ? [...change("adopted", true), ...change("adopted_id", linkedId)] : []);
+export const claimChanges = (claim: Claim, linkedId: string) => (claim.kind === "relink" ? [...change("relink", true), ...change("previous_person_id", claim.relink.unlinkedFrom)] : claim.kind === "adopt" ? [...change("adopted", true), ...change("adopted_id", linkedId)] : []);
 /** The write of the linked identity's own record for each kind of claim (a new record, the kept one linked again, or the unused one adopted). */
 function identityWrite(tableName: string, claim: Claim, linkedId: string, personId: string, companyId: string, identity: Proved, at: string): Write {
   if (claim.kind === "adopt") return adoptWrite(tableName, linkedId, personId, claim.adopt, identity, at);
@@ -196,7 +204,7 @@ const HTML_HEADERS = {
   "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "x-frame-options": "DENY",
   "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
 };
-function page(title: string, text: string): HttpResult {
+export function page(title: string, text: string): HttpResult {
   const escape = (value: string) => value.replace(/[&<>"']/g, (c) => ENTITIES[c] ?? c);
   return { statusCode: 400, headers: { ...HTML_HEADERS }, body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head><body><main><h1>${escape(title)}</h1><p>${escape(text)}</p></main></body></html>` };
 }
@@ -205,7 +213,7 @@ function back(link: Link, params: Record<string, string>): HttpResult {
   for (const [key, value] of Object.entries({ ...params, state: link.clientState })) url.searchParams.set(key, value);
   return { statusCode: 302, headers: { location: url.toString(), "cache-control": "no-store", "referrer-policy": "no-referrer" }, body: "" };
 }
-const sameSecret = (given: string, keptHex: string) => {
+export const sameSecret = (given: string, keptHex: string) => {
   const a = Buffer.from(sha256Hex(given), "hex"); const b = Buffer.from(keptHex, "hex");
   return a.length === b.length && timingSafeEqual(a, b);
 };

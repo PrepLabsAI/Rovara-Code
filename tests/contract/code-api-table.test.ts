@@ -46,8 +46,9 @@ describe("the one route table", () => {
     // DECISIONS-INDEX: one app row for one decision card, GET /v1/app/decisions/{kind}/{subject} (the page's read before a press), after the decisions list row (113 became 114). Only its scope: no schema, no version bump.
     // JOIN-REQUESTS (Code API 1.41, auth redesign 1209 item 23): eight developer rows, web app only: the person's found, ask, own requests and cancel, and the company's join policy, policy save, approve and decline (216 became 224).
     // AUTH-SESSIONS: seven developer rows, the person's own sessions and sign-in alerts (web app only in practice, full access in the table), after the members sign-ins rows (224 became 231). Only their scope: no schema, no version bump.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([231, 114]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("37f90442796f526688d3d51f2c6e82d371ca244e06ae96d8d0566275f6285cbf");
+    // IDENTITY-LINK (AUTH-IDENTITY #21): four more developer rows, GET /v1/dev/me/identity-link and POST .../start, .../finish and .../decline, full access only (231 became 235). No schema, no version bump.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([235, 114]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("54bf4ad99c572eb89ade36b0ed9a0daed74f104d28d1284aa2afe900f61e6a14");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("6fc5cee6960d2387cbce91f508fe693a1553aa8bce52c797e90ceaa161d54f3a");
   });
 

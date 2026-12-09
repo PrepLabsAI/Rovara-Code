@@ -121,6 +121,11 @@ export const ROUTES: readonly Route[] = [
   { method: "DELETE", path: "/v1/dev/me/sign-ins/{method}", requires: "full" },
   { method: "GET", path: "/v1/dev/company/members/{personId}/sign-ins", requires: "full" },
   { method: "DELETE", path: "/v1/dev/company/members/{personId}/sign-ins/{method}", requires: "full" },
+  // AUTH-IDENTITY #21: the link offer from a company-less session ("Is this you?"). Full access, the web app's own client (the route checks it, the proof returns to it); DeveloperIdentity checks the session and every rule.
+  { method: "GET", path: "/v1/dev/me/identity-link", requires: "full" },
+  { method: "POST", path: "/v1/dev/me/identity-link/start", requires: "full" },
+  { method: "POST", path: "/v1/dev/me/identity-link/finish", requires: "full" },
+  { method: "POST", path: "/v1/dev/me/identity-link/decline", requires: "full" },
   // AUTH-SESSIONS (aws/person-security-routes.ts): a person's own sessions and sign-in alerts, for the web app's Account screen. The web app only (the handler refuses any other caller); every write carries the session's CSRF value in
   // the `x-rovara-csrf` header, which the two reads answer as `csrf`. `ref` is a handle, never a session id.
   { method: "GET", path: "/v1/dev/me/sessions", requires: "full" },
