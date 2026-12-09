@@ -384,6 +384,48 @@ describe("alerts: a sign-in method added or removed", () => {
     expect(await w.api("DELETE", "/v1/dev/me/sign-ins/slack", web)).toEqual({ status: 200, body: { removed: true } });
   });
 
+  it("lists the open alerts past a first page of spent and expired rows, newest first, and no more than the shown cap", async () => {
+    const w = world();
+    const web = await w.owner();
+    const personId = decodeJwt(web).sub as string;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const id = (name: string, n: number) => `sal_${name}${String(n).padStart(43 - name.length, "0")}`;
+    const row = (alertId: string, extra: Record<string, unknown>) => w.db.set({ pk: personSecurityKey(personId), sk: `ALERT#${alertId}`, entityType: "SIGNIN_ALERT", id: alertId, personId, kind: "added", method: "slack", by: "self", at: "2026-01-01T00:00:00.000Z", expiresAt: nowSeconds + 86_400, ...extra });
+    // 120 spent rows sort before the open ones (the first two pages of 50 are all spent), then 60 open rows with distinct times.
+    for (let n = 0; n < 120; n += 1) row(id("a", n), { usedAt: "2026-01-02T00:00:00.000Z", resolution: "dismiss" });
+    for (let n = 0; n < 60; n += 1) row(id("b", n), { at: `2026-02-01T00:${String(Math.floor(n / 60)).padStart(2, "0")}:${String(n).padStart(2, "0")}.000Z` });
+    const listed = (await w.api("GET", "/v1/dev/me/sign-in-alerts", web)).body.alerts as Array<{ id: string; at: string }>;
+    // Open alerts found beyond the first page, the newest 50 of 60, newest first.
+    expect(listed).toHaveLength(50);
+    expect(listed[0]!.id).toBe(id("b", 59));
+    expect(listed.map((one) => one.at)).toEqual([...listed.map((one) => one.at)].sort().reverse());
+    expect(listed.some((one) => one.id === id("b", 9))).toBe(false);
+  });
+
+  it("reads at most ten pages of alert rows: an open alert past that many is not read", async () => {
+    const w = world();
+    const web = await w.owner();
+    const personId = decodeJwt(web).sub as string;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const id = (name: string, n: number) => `sal_${name}${String(n).padStart(43 - name.length, "0")}`;
+    const row = (alertId: string, extra: Record<string, unknown>) => w.db.set({ pk: personSecurityKey(personId), sk: `ALERT#${alertId}`, entityType: "SIGNIN_ALERT", id: alertId, personId, kind: "added", method: "slack", by: "self", at: "2026-01-01T00:00:00.000Z", expiresAt: nowSeconds + 86_400, ...extra });
+    for (let n = 0; n < 500; n += 1) row(id("a", n), { usedAt: "2026-01-02T00:00:00.000Z" });
+    row(id("b", 0), {});
+    expect((await w.api("GET", "/v1/dev/me/sign-in-alerts", web)).body.alerts).toEqual([]);
+    // The cap is logged (the person, never the session or an alert), and costs at most ten reads.
+    const logged: Array<Record<string, unknown>> = [];
+    const send = w.deps.store.table().documentClient.send.bind(w.deps.store.table().documentClient);
+    let queries = 0;
+    const store = Object.create(w.deps.store) as typeof w.deps.store;
+    store.table = () => ({ ...w.deps.store.table(), documentClient: { send: async (command: { constructor: { name: string } }) => { if (command.constructor.name === "QueryCommand") queries += 1; return send(command); } } });
+    const security = createPersonSecurity({ store, methodLive: () => true, now: w.now, log: (entry) => { logged.push(entry); }, unlinkMethod: async () => ({ ok: true }) });
+    expect(await security.listAlerts({ kind: "sign-in-alerts-list", developerId: personId, sessionId: decodeJwt(web).sid as string })).toMatchObject({ ok: true, alerts: [] });
+    expect(queries).toBe(10);
+    expect(logged).toEqual([{ event: "signin.alert_list_capped", developerId: personId, rows: 500 }]);
+    w.db.delete(personSecurityKey(personId), `ALERT#${id("a", 0)}`);
+    expect(((await w.api("GET", "/v1/dev/me/sign-in-alerts", web)).body.alerts as unknown[])).toHaveLength(1);
+  });
+
   it("an admin's removal alerts the person it concerns, naming that an admin did it", async () => {
     const w = world();
     const web = await w.owner();

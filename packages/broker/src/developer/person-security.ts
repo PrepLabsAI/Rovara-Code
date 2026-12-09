@@ -28,6 +28,11 @@ const INDEX_ROWS_MAX = 500;
 /** The most sessions one list shows. */
 const LIST_MAX = 100;
 const READ_AT_ONCE = 10;
+/** Alert rows read per page, and the most pages one list reads (500 rows). Spent and expired rows sit among the open ones until they are cleaned up, so one page is not enough. */
+const ALERT_PAGE_ROWS = 50;
+const ALERT_PAGES_MAX = 10;
+/** The most open alerts one list shows, newest first. */
+const ALERTS_SHOWN_MAX = 50;
 const errorName = (error: unknown) => (error instanceof Error ? error.name : "unknown");
 const conditionFailed = (error: unknown) => error instanceof Error && (error.name === "ConditionalCheckFailedException" || error.name === "TransactionCanceledException");
 const refusal = (error: PersonSecurityRefusal["error"], message: string): PersonSecurityRefusal => ({ ok: false, error, message });
@@ -213,17 +218,25 @@ export function createPersonSecurity(options: PersonSecurityOptions) {
       const { developerId, sessionId } = parsed.data;
       const live = await liveSession(developerId, sessionId);
       if ("ok" in live) return live;
-      const answer = await documentClient.send(new QueryCommand({
-        TableName: tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)", ExpressionAttributeValues: { ":pk": personSecurityKey(developerId), ":prefix": "ALERT#" },
-        ConsistentRead: true, Limit: 50,
-      })) as { Items?: Array<Record<string, unknown>> };
       const alerts: SignInAlertView[] = [];
-      for (const item of answer.Items ?? []) {
-        const alert = openAlertOf(item, developerId);
-        if (alert !== undefined) alerts.push({ id: alert.id, kind: alert.kind, method: alert.method, by: alert.by, at: alert.at, expiresAt: new Date(alert.expiresAt * 1000).toISOString() });
+      // Page through the alert rows (the ids are random, so the newest are not first) until they run out or the cap is hit; keep the open ones, then show the newest.
+      let start: Record<string, unknown> | undefined;
+      for (let page = 0; page < ALERT_PAGES_MAX; page += 1) {
+        const answer = await documentClient.send(new QueryCommand({
+          TableName: tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)", ExpressionAttributeValues: { ":pk": personSecurityKey(developerId), ":prefix": "ALERT#" },
+          ConsistentRead: true, Limit: ALERT_PAGE_ROWS, ...(start === undefined ? {} : { ExclusiveStartKey: start }),
+        })) as { Items?: Array<Record<string, unknown>>; LastEvaluatedKey?: Record<string, unknown> };
+        for (const item of answer.Items ?? []) {
+          const alert = openAlertOf(item, developerId);
+          if (alert !== undefined) alerts.push({ id: alert.id, kind: alert.kind, method: alert.method, by: alert.by, at: alert.at, expiresAt: new Date(alert.expiresAt * 1000).toISOString() });
+        }
+        start = answer.LastEvaluatedKey;
+        if (start === undefined) break;
       }
+      // Rows past the cap are not read (an open alert among them is missed until spent rows expire): logged, so a person this happens to can be found.
+      if (start !== undefined) options.log({ event: "signin.alert_list_capped", developerId, rows: ALERT_PAGE_ROWS * ALERT_PAGES_MAX });
       alerts.sort((a, b) => b.at.localeCompare(a.at));
-      return { ok: true, alerts, csrf: csrfOf(sessionId) };
+      return { ok: true, alerts: alerts.slice(0, ALERTS_SHOWN_MAX), csrf: csrfOf(sessionId) };
     },
 
     async resolveAlert(event: unknown): Promise<SignInAlertResolveResponse> {

@@ -84,7 +84,7 @@ export const safeJoinName = (value: unknown): string => {
   return plain.length === 0 ? "Someone" : plain;
 };
 
-export type JoinRefusal = "not_found" | "already_member" | "membership_ended" | "closed" | "use_join" | "too_many_open" | "ask_again_later" | "rate_limited" | "forbidden" | "own_request" | "already_decided" | "expired" | "unavailable";
+export type JoinRefusal = "not_found" | "already_member" | "membership_ended" | "closed" | "use_join" | "too_many_open" | "ask_again_later" | "rate_limited" | "forbidden" | "own_request" | "already_decided" | "expired" | "requester_gone" | "unavailable";
 export type JoinReply =
   | { ok: true; request?: { companyId: string; requestedAt: string; validUntil: number; askAgainAt: number; status: "pending" | "approved" | "declined" | "cancelled" }; /** This very call made the request (not a repeat of a waiting one): the broker messages the admins only then. */ created?: true; joined?: true; outcome?: "approved" | "declined" | "policy" | "cancelled"; companyId?: string }
   | { ok: false; error: JoinRefusal; askAgainAt?: number };
@@ -218,12 +218,30 @@ export class CompanyJoinStore {
     if (approve) {
       const blocker = await this.membershipBlocker(personId);
       if (blocker !== undefined) return { refusal: refuse(blocker) };
-      // A person whose sign-in was since linked into another person, or turned off, is nobody to approve (the transaction checks it again).
-      if (await this.person(personId) === undefined) return { refusal: refuse("not_found") };
+      // A person whose sign-in was since linked into another person, deleted or turned off is nobody to approve (the transaction checks it again). The request is closed too, so it does not wait for a person who is gone.
+      if (await this.person(personId) === undefined) return { refusal: await this.closeGone(row, { createdBy, now, at }) };
       writes.push(...this.plainMemberWrites(personId, companyId, at, "request"));
     }
     writes.push(this.input.company.eventStep({ action: approve ? "company.join_approved" : "company.join_declined", company: companyId, at, actor: createdBy, people: [personId], ...(approve ? { changes: [...change("role", "member")] } : {}) }));
     return { writes };
+  }
+  /**
+   * Closes a pending request whose requester's sign-in is no longer live (deleted, linked into another person, or turned off): marked cancelled by the system (no `decidedBy`), with a system audit event,
+   * and the refusal for the caller. Only the exact pending request read here is changed, and only in one transaction with the actor's live owner or admin membership and the requester's sign-in still gone
+   * (no record, turned off, or linked into another person: the opposite of the approval's own check). A lost race (someone answered first, the actor lost the role, the sign-in came back) closes nothing.
+   */
+  private async closeGone(row: JoinRequestRow, ctx: { createdBy: string; now: number; at: string }): Promise<JoinReply> {
+    const { createdBy, now, at } = ctx;
+    const next: JoinRequestRow = { ...row, status: "cancelled", decidedAt: at, askAgainAt: now, expiresAt: now + KEEP_AFTER_SECONDS };
+    try {
+      await this.commit([
+        ...this.requestWrites(next, { expression: "#status = :pending AND requestedAt = :requested", names: { "#status": "status" }, values: { ":pending": "pending", ":requested": row.requestedAt } }),
+        this.input.company.liveMemberCheck(row.companyId, createdBy, false),
+        { ConditionCheck: { TableName: this.input.tableName, Key: { pk: `DEVELOPER#${row.personId}`, sk: "META" }, ConditionExpression: "attribute_not_exists(pk) OR NOT revoked = :false OR attribute_exists(mergedInto)", ExpressionAttributeValues: { ":false": false } } },
+        this.input.company.eventStep({ action: "company.join_cancelled", company: row.companyId, at, people: [row.personId] }),
+      ]);
+    } catch (error) { if (failedCondition(error)) return refuse("already_decided"); throw error; }
+    return refuse("requester_gone");
   }
   /**
    * A person asks to join. `defaultPolicy` is what the broker says the company has with no choice made (it knows whether the Slack app is connected); the policy row decides when there is one.
@@ -304,6 +322,17 @@ export class CompanyJoinStore {
   }
 
   /**
+   * Commits one decision. A lost condition is an answer someone else gave, except when the requester's sign-in went between the read and the commit: then the request is closed as `closeGone` does.
+   * Undefined: committed.
+   */
+  private async commitDecision(writes: Write[], row: JoinRequestRow, ctx: { approve: boolean; createdBy: string }): Promise<JoinReply | undefined> {
+    try { await this.commit(writes); return undefined; } catch (error) {
+      if (!failedCondition(error)) throw error;
+      return ctx.approve && await this.person(row.personId) === undefined ? this.closeGone(row, { createdBy: ctx.createdBy, now: this.seconds(), at: this.iso() }) : refuse("already_decided");
+    }
+  }
+
+  /**
    * An owner or admin of this company approves (a plain member, never another role) or declines. The actor is read now and checked again inside the transaction; the request must still be the pending, unexpired one read here;
    * the person must still have no membership. `createdBy` is the broker's live-membership read of the caller, never a body field.
    */
@@ -324,9 +353,8 @@ export class CompanyJoinStore {
       if (approve && !await this.companyOpen(companyId)) return refuse("closed");
       const built = await this.decisionWrites(row.data, { createdBy, approve, now, at });
       if ("refusal" in built) return built.refusal;
-      const writes = built.writes;
-      try { await this.commit(writes); }
-      catch (error) { if (failedCondition(error)) return refuse("already_decided"); throw error; }
+      const lost = await this.commitDecision(built.writes, row.data, { approve, createdBy });
+      if (lost !== undefined) return lost;
       return { ok: true, outcome: approve ? "approved" : "declined", companyId };
     } catch { return refuse("unavailable"); }
   }

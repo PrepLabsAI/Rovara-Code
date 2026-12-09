@@ -509,25 +509,90 @@ describe("deciding", () => {
     expect(w.db.get(membershipKey(NEW).pk, "COMPANY")?.["companyId"]).toBe(B);
   });
 
-  it("does not approve a person whose sign-in was linked into another person (or turned off) while they waited, at the store and inside the transaction", async () => {
+  it("does not approve a person whose sign-in was linked into another person (or turned off or deleted) while they waited, closes the request, and says so, at the store and inside the transaction", async () => {
     const w = await asked();
     const record = w.db.get(`DEVELOPER#${NEW}`, "META")!;
-    w.db.set({ ...record, mergedInto: SECOND });
+    const requestRow = () => w.db.get(joinRequestKey(A, NEW).pk, joinRequestKey(A, NEW).sk);
+    const viewRow = () => w.db.get(joinRequestByPersonKey(NEW, A).pk, joinRequestByPersonKey(NEW, A).sk);
     w.as(ROOT, { companyless: false });
-    expect((await w.call("POST", decidePath(NEW, "approve"), {})).status).not.toBe(200);
-    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT })).toMatchObject({ ok: false });
+    // Linked into another person: refused in clear words, the request is closed (both rows), the person is no member, and a second try reads as answered.
+    w.db.set({ ...record, mergedInto: SECOND });
+    const refused = await w.call("POST", decidePath(NEW, "approve"), {});
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(refused.body)).toContain(JOIN_WORDS.requesterGone);
+    expect(requestRow()).toMatchObject({ status: "cancelled", decidedAt: expect.any(String) as string });
+    expect(requestRow()).not.toHaveProperty("decidedBy");
+    expect(viewRow()).toMatchObject({ status: "cancelled" });
     expect(w.db.get(membershipKey(NEW).pk, "COMPANY")).toBeUndefined();
-    // The link lands between the store's read and the commit: the transaction's own check refuses it.
-    w.db.set({ ...record });
-    const send = w.db.send.bind(w.db);
+    expect(eventsOf(w.db, "company.join_cancelled")).toHaveLength(1);
+    expect(eventsOf(w.db, "company.join_approved")).toEqual([]);
+    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT })).toMatchObject({ ok: false, error: "already_decided" });
+    // Turned off, and deleted: the same, each on its own fresh request.
+    for (const gone of [{ ...record, revoked: true }, undefined]) {
+      const again = await asked();
+      if (gone === undefined) again.db.delete(`DEVELOPER#${NEW}`, "META"); else again.db.set(gone);
+      again.as(ROOT, { companyless: false });
+      expect(await again.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT })).toEqual({ ok: false, error: "requester_gone" });
+      expect(again.db.get(joinRequestKey(A, NEW).pk, joinRequestKey(A, NEW).sk)).toMatchObject({ status: "cancelled" });
+      expect(again.db.get(membershipKey(NEW).pk, "COMPANY")).toBeUndefined();
+    }
+    // The link lands between the store's read and the commit: the transaction's own check refuses it, and the request is closed all the same.
+    const late = await asked();
+    late.as(ROOT, { companyless: false });
+    const send = late.db.send.bind(late.db);
     let linked = false;
-    w.db.send = async (command: { constructor: { name: string } }) => {
-      if (!linked && command.constructor.name === "TransactWriteCommand") { linked = true; w.db.set({ ...record, mergedInto: SECOND }); }
+    late.db.send = async (command: { constructor: { name: string } }) => {
+      if (!linked && command.constructor.name === "TransactWriteCommand") { linked = true; late.db.set({ ...record, mergedInto: SECOND }); }
       return send(command as never);
     };
-    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT })).toMatchObject({ ok: false });
-    expect(w.db.get(membershipKey(NEW).pk, "COMPANY")).toBeUndefined();
-    expect(eventsOf(w.db, "company.join_approved")).toEqual([]);
+    expect(await late.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT })).toEqual({ ok: false, error: "requester_gone" });
+    expect(late.db.get(membershipKey(NEW).pk, "COMPANY")).toBeUndefined();
+    expect(late.db.get(joinRequestKey(A, NEW).pk, joinRequestKey(A, NEW).sk)).toMatchObject({ status: "cancelled" });
+    expect(eventsOf(late.db, "company.join_approved")).toEqual([]);
+  });
+
+  it("a decline of a request from a person who is gone is still a decline (only an approval is refused)", async () => {
+    const w = await asked();
+    w.db.set({ ...w.db.get(`DEVELOPER#${NEW}`, "META")!, mergedInto: SECOND });
+    w.as(ROOT, { companyless: false });
+    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "decline", createdBy: ROOT })).toMatchObject({ ok: true, outcome: "declined" });
+  });
+
+  it("closes a gone person's request only in one write with the actor still an owner or admin and the sign-in still gone", async () => {
+    // Each case: the sign-in is linked away at the read, then something changes just before the closing write lands. The request stays pending and no event is written.
+    const cases: Array<[string, (w: Awaited<ReturnType<typeof asked>>, record: Record<string, unknown>) => void]> = [
+      ["the actor lost the admin role", (w) => { w.db.set({ ...w.db.get(membershipKey(ROOT).pk, membershipKey(ROOT).sk)!, role: "member" }); }],
+      ["the actor's membership was ended", (w) => { w.db.set({ ...w.db.get(membershipKey(ROOT).pk, membershipKey(ROOT).sk)!, revokedAt: "2026-01-01T00:00:00.000Z" }); }],
+      ["the sign-in came back", (w, record) => { w.db.set({ ...record }); }],
+    ];
+    for (const [name, change] of cases) {
+      const w = await asked();
+      const record = w.db.get(`DEVELOPER#${NEW}`, "META")!;
+      w.db.set({ ...record, mergedInto: SECOND });
+      w.as(ROOT, { companyless: false });
+      const send = w.db.send.bind(w.db);
+      let changed = false;
+      w.db.send = async (command: { constructor: { name: string } }) => {
+        if (!changed && command.constructor.name === "TransactWriteCommand") { changed = true; change(w, record); }
+        return send(command as never);
+      };
+      const reply = await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: ROOT });
+      expect(reply, name).toMatchObject({ ok: false });
+      expect(reply, name).not.toMatchObject({ error: "requester_gone" });
+      expect(w.db.get(joinRequestKey(A, NEW).pk, joinRequestKey(A, NEW).sk), name).toMatchObject({ status: "pending" });
+      expect(w.db.get(joinRequestByPersonKey(NEW, A).pk, joinRequestByPersonKey(NEW, A).sk), name).toMatchObject({ status: "pending" });
+      expect(eventsOf(w.db, "company.join_cancelled"), name).toEqual([]);
+      expect(w.db.get(membershipKey(NEW).pk, "COMPANY"), name).toBeUndefined();
+    }
+  });
+
+  it("a member, or an admin of another company, cannot close someone's request by approving it", async () => {
+    const w = await asked();
+    w.db.set({ ...w.db.get(`DEVELOPER#${NEW}`, "META")!, mergedInto: SECOND });
+    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: MEM })).toMatchObject({ ok: false, error: "forbidden" });
+    expect(await w.join.decide({ companyId: A, personId: NEW, decision: "approve", createdBy: BOSS })).toMatchObject({ ok: false, error: "forbidden" });
+    expect(w.db.get(joinRequestKey(A, NEW).pk, joinRequestKey(A, NEW).sk)).toMatchObject({ status: "pending" });
+    expect(eventsOf(w.db, "company.join_cancelled")).toEqual([]);
   });
 
   it("lets one of two decisions at the same time win, and the other change nothing", async () => {
