@@ -17,11 +17,16 @@ import {
   LinkableSignInMethodSchema, SIGN_IN_LINK_TEXT, SignInLinkFinishBodySchema, SignInLinkStartBodySchema, agentXError,
   type SignInLinkFinishRequest, type SignInLinkFinishResponse, type SignInLinkRefusal, type SignInLinkStartRequest, type SignInLinkStartResponse,
   type SignInLinksListRequest, type SignInLinksListResponse, type SignInUnlinkRequest, type SignInUnlinkResponse,
+  type IdentityLinkDeclineRequest, type IdentityLinkDeclineResponse, type IdentityLinkFinishRequest, type IdentityLinkFinishResponse, type IdentityLinkStartRequest, type IdentityLinkStartResponse, type IdentityLinkStatusRequest, type IdentityLinkStatusResponse,
 } from "@agentx/contracts";
 import type { AdaptedHttpRequest } from "./lambda.js";
 
-export type SignInLinkRequest = SignInLinkStartRequest | SignInLinkFinishRequest | SignInLinksListRequest | SignInUnlinkRequest;
-export type SignInLinkReply = SignInLinkStartResponse | SignInLinkFinishResponse | SignInLinksListResponse | SignInUnlinkResponse;
+type IdentityLinkRequest = IdentityLinkStatusRequest | IdentityLinkStartRequest | IdentityLinkFinishRequest | IdentityLinkDeclineRequest;
+type IdentityLinkReply = IdentityLinkStatusResponse | IdentityLinkStartResponse | IdentityLinkFinishResponse | IdentityLinkDeclineResponse;
+
+// AUTH-IDENTITY: the same forward (one invoke of DeveloperIdentity) also carries the identity link's requests (identity-link-routes.ts).
+export type SignInLinkRequest = SignInLinkStartRequest | SignInLinkFinishRequest | SignInLinksListRequest | SignInUnlinkRequest | IdentityLinkRequest;
+export type SignInLinkReply = SignInLinkStartResponse | SignInLinkFinishResponse | SignInLinksListResponse | SignInUnlinkResponse | IdentityLinkReply;
 /** One call to DeveloperIdentity; a refusal of its own (`unavailable`) when it cannot be reached or answers something that does not read. */
 export type SignInLinkForward = (request: SignInLinkRequest) => Promise<SignInLinkReply>;
 

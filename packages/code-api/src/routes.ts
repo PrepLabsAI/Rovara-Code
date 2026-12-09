@@ -121,6 +121,11 @@ export const ROUTES: readonly Route[] = [
   { method: "DELETE", path: "/v1/dev/me/sign-ins/{method}", requires: "full" },
   { method: "GET", path: "/v1/dev/company/members/{personId}/sign-ins", requires: "full" },
   { method: "DELETE", path: "/v1/dev/company/members/{personId}/sign-ins/{method}", requires: "full" },
+  // AUTH-IDENTITY #21: the link offer from a company-less session ("Is this you?"). Full access, the web app's own client (the route checks it, the proof returns to it); DeveloperIdentity checks the session and every rule.
+  { method: "GET", path: "/v1/dev/me/identity-link", requires: "full" },
+  { method: "POST", path: "/v1/dev/me/identity-link/start", requires: "full" },
+  { method: "POST", path: "/v1/dev/me/identity-link/finish", requires: "full" },
+  { method: "POST", path: "/v1/dev/me/identity-link/decline", requires: "full" },
   // DEC 254zzz73: GET /v1/dev/me/sign-in-factors (the step-up confirmation email and passkeys) is removed with the step-up.
   // Spec 065b: a project from a repository the GitHub App can reach.
   { method: "POST", path: "/v1/dev/client/projects", requires: "projects:create" },
