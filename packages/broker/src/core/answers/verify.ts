@@ -6,7 +6,7 @@
 //  - the re-read refuses secret-shaped files (the same refusal as the code lookup), so the check cannot tell a model what a secret file holds;
 //  - a sentence that fails any of it is removed. A check that could not finish (a read failed, a limit was reached) never counts as a pass: its sentences are removed.
 import { ANSWER_LIMITS, type AnswerCitation } from "@agentx/contracts";
-import { checkClaims, hasCodeToken, type CitationFileReader, type CitationRef, type CitationResult, type ClaimToCheck } from "../citations/citation-check.js";
+import { checkClaims, codeNamesOf, hasCodeToken, type CitationFileReader, type CitationRef, type CitationResult, type ClaimToCheck } from "../citations/citation-check.js";
 import { neutralizeSourceMarkers, plainLine } from "./frame.js";
 import type { FinalAnswer } from "./protocol.js";
 import { holdsPrivateKey, redactedLines, secretShapedPath } from "./secret-files.js";
@@ -84,6 +84,8 @@ export interface AnswerCheck {
   droppedWhy: DropDetail[];
   /** The words of each removed sentence (made plain), in the order they were written: only ever shown as something Code could NOT confirm, never as a claim (BETA-ANSWERS-1208). */
   droppedSentences: string[];
+  /** Parallel to `droppedSentences`: for a sentence removed as `code_name_not_in_quote`, the code names in it that none of its quotes spells (the model's own words, found by the same scan the check used); otherwise empty. Only the one repair turn reads it. */
+  droppedNames: string[][];
   /** The part of the question each kept sentence says it answers, and each removed sentence (only those that named one), so a part left with no kept sentence is named as not confirmed. */
   keptParts: string[];
   /** Parallel to `droppedSentences`: the part each removed sentence named, or undefined when it named none. */
@@ -118,22 +120,29 @@ export async function checkAnswer(input: { final: FinalAnswer; heads: ReadonlyMa
   const dropped: SentenceDropReason[] = [];
   const droppedPlaces: AnswerCheck["droppedPlaces"] = [];
   const droppedSentences: string[] = [];
+  const droppedNames: string[][] = [];
   const droppedWhy: DropDetail[] = [];
   const keptParts: string[] = [];
   const droppedSentenceParts: AnswerCheck["droppedSentenceParts"] = [];
-  const result: AnswerCheck = { kept, sources, dropped, droppedWhy, droppedSentences, droppedPlaces, keptParts, droppedSentenceParts, written: sentences.length, complete: checked.complete };
+  const result: AnswerCheck = { kept, sources, dropped, droppedWhy, droppedSentences, droppedNames, droppedPlaces, keptParts, droppedSentenceParts, written: sentences.length, complete: checked.complete };
   checked.claims.forEach((claim, index) => {
     const sentence = sentences[index]!;
     const before = dropped.length;
     const keptBefore = kept.length;
     if (sentence.cites.some((cite) => "kind" in cite)) keepTaskSentence(sentence, input.task, result);
     else keepCodeSentence(claim, claims[index]!, result);
-    if (dropped.length > before) { droppedSentences.push(sentence.text); droppedSentenceParts.push(sentence.part); droppedWhy.push(dropDetailOf(dropped[dropped.length - 1]!, claim.results, sentence)); }
+    if (dropped.length > before) { droppedSentences.push(sentence.text); droppedSentenceParts.push(sentence.part); droppedWhy.push(dropDetailOf(dropped[dropped.length - 1]!, claim.results, sentence)); droppedNames.push(dropped[dropped.length - 1] === "code_name_not_in_quote" ? namesMissingFrom(claims[index]!) : []); }
     if (sentence.part !== undefined && kept.length > keptBefore) keptParts.push(sentence.part);
   });
   return result;
 }
 
+
+/** The code names in a sentence that none of its quotes spells (the check's own rule, `codeNamesOf` against `hasCodeToken`): what the repair turn lists for a sentence removed as `code_name_not_in_quote`. */
+function namesMissingFrom(claim: ClaimToCheck): string[] {
+  const quotes = claim.citations.map((citation) => citation.quote ?? "");
+  return codeNamesOf(claim.sentence).filter((name) => !quotes.some((quote) => hasCodeToken(quote, name)));
+}
 
 /**
  * The fixed reason a removed sentence is told about: a `source_not_found` caused by a quote under the minimum length is `quote_too_short`; any reason outside the repairable three is `other`.
