@@ -153,7 +153,7 @@ describe.each([
     expect(settings[LINEAR_WEBHOOK_ROUTE]).toEqual({ ThrottlingBurstLimit: 100, ThrottlingRateLimit: 20, DetailedMetricsEnabled: true });
     // The GitHub route's throttle and the sign-in routes' are as they were.
     expect(settings[GITHUB_WEBHOOK_ROUTE]).toEqual({ ThrottlingBurstLimit: 100, ThrottlingRateLimit: 20, DetailedMetricsEnabled: true });
-    for (const key of Object.keys(settings).filter((candidate) => candidate !== GITHUB_WEBHOOK_ROUTE && candidate !== LINEAR_WEBHOOK_ROUTE)) expect(settings[key], key).toEqual({ ThrottlingBurstLimit: 50, ThrottlingRateLimit: 20 });
+    for (const key of Object.keys(settings).filter((candidate) => candidate !== GITHUB_WEBHOOK_ROUTE && candidate !== LINEAR_WEBHOOK_ROUTE)) expect(settings[key], key).toEqual({ ThrottlingBurstLimit: 200, ThrottlingRateLimit: 50 });
     // A route setting names a route that must exist first, and the route is still unauthenticated at the gateway.
     expect([stage.DependsOn].flat()).toContain("LinearWebhookRoute");
     expect(template.Resources.LinearWebhookRoute!.Properties.RouteKey).toBe(LINEAR_WEBHOOK_ROUTE);

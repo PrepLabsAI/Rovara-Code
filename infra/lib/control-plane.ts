@@ -33,6 +33,7 @@ import {
 import type { Construct } from "constructs";
 import { CORE_DISPATCHER_TIMEOUT_SECONDS, CORE_BROKER_TIMEOUT_SECONDS, E2E_ARTIFACT_RETENTION_DAYS, EVIDENCE_RETENTION_DAYS, E2E_ARTIFACT_RETENTION_TAG_KEY, E2E_ARTIFACT_RETENTION_TAG_VALUE, HEALTH_ALARM_SUFFIXES, INDEX_EXPIRY_ATTRIBUTE, OUTBOX_PENDING_INDEX, WORKER_SETTING_PARAMETERS, WORKFLOW_DISPATCH_DUE_INDEX, WORKSPACE_PROJECT_INDEX, WORKSPACE_SESSION_STATE_INDEX, TEST_SERVICES_SETTING_VARIABLE, TEST_SERVICE_IMAGES_SETTING_VARIABLE, EGRESS_ADDRESSES_PARAMETER_PATTERN, EGRESS_ADDRESSES_VARIABLE, NAT_EGRESS_ADDRESSES_OUTPUT, WORKER_SANDBOX_EGRESS_DEFAULT, WORKER_SANDBOX_EGRESS_SETTING_VARIABLE, WORKER_SANDBOX_EGRESS_VALUES, modelGatewayCaCertParameterName, modelGatewayWorkerEntryParameterName } from "@agentx/contracts";
 import { API_ACCESS_LOG_FORMAT } from "./api-access-log.js";
+import { addApiThrottledAlarm, apiThrottleOf, type ApiThrottle } from "./api-throttle.js";
 import { inApiAddressStack } from "./api-address.js";
 import { EgressAlarms } from "./egress-alarms.js";
 import { type AgentXNaming, legacyNaming } from "./naming.js";
@@ -79,6 +80,8 @@ export interface ControlPlaneStackProps extends StackProps {
   naming?: AgentXNaming;
   /** INFRA-BETA-1130: the legacy install's recorded open phase (open-phase-resolver.ts) puts the workers behind the egress gateway whatever the WorkerSandboxEgress parameter holds. Absent: the parameter decides, as before. */
   workerSandboxEgress?: "gateway";
+  /** The throttle of the user-facing API routes, per route (api-throttle.ts). Absent: DEFAULT_API_THROTTLE, 50 requests a second with bursts of 200, in every environment. */
+  apiThrottle?: ApiThrottle;
 }
 
 /**
@@ -917,6 +920,8 @@ export class ControlPlaneStack extends Stack {
       autoDeploy: true,
       accessLogSettings: { destinationArn: accessLogGroup.logGroupArn, format: API_ACCESS_LOG_FORMAT },
     });
+    // The share of the API's calls answered 429 (api-throttle.ts): counted from the access log above, to the operator topic like the alarms around it.
+    addApiThrottledAlarm(this, naming, accessLogGroup, notifyOperator);
     // Webhook lane W3: the public GitHub webhook route's throttle and its alarm (infra/lib/github-webhook.ts).
     guardGithubWebhookRoute(this, naming, api.ref, defaultStage, githubWebhookRoute, notifyOperator);
     // Linear webhook guard: the Linear route's throttle and its alarm, the same as GitHub's (infra/lib/linear-webhook.ts).
@@ -1034,6 +1039,7 @@ export class ControlPlaneStack extends Stack {
       const developerSignIn = new DeveloperSignIn(this, "DeveloperSignIn", {
         naming, env: naming.env ?? "production", api, stage: defaultStage, brokerIntegration: integration, broker, dispatcher, modelAccess: modelAccess.function, slackSecret, parameters: signInParameters, turnRecords, stateTable: state, alerts: operatorAlerts,
         company: companySignIn,
+        apiThrottle: apiThrottleOf(props),
       });
       // The dispatcher's lessons people port (a worker step's source lessons need the project roster): the sign-in table's name and two projected GetItem reads of it, from the real table, both layouts, no switch.
       connectDispatcherLessonsPeople(this, dispatcher, developerSignIn.table);

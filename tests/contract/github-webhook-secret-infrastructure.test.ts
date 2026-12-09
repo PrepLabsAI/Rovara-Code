@@ -128,7 +128,7 @@ describe.each([["named (staging)", named, "staging"], ["legacy (production)", le
     expect(settings[GITHUB_WEBHOOK_ROUTE]).toEqual({ ThrottlingBurstLimit: 100, ThrottlingRateLimit: 20, DetailedMetricsEnabled: true });
     // The Linear webhook route shares the map with its own, equal setting (linear-webhook-route.test.ts).
     expect(settings[LINEAR_WEBHOOK_ROUTE]).toEqual({ ThrottlingBurstLimit: 100, ThrottlingRateLimit: 20, DetailedMetricsEnabled: true });
-    for (const key of Object.keys(settings).filter((candidate) => candidate !== GITHUB_WEBHOOK_ROUTE && candidate !== LINEAR_WEBHOOK_ROUTE)) expect(settings[key], key).toEqual({ ThrottlingBurstLimit: 50, ThrottlingRateLimit: 20 });
+    for (const key of Object.keys(settings).filter((candidate) => candidate !== GITHUB_WEBHOOK_ROUTE && candidate !== LINEAR_WEBHOOK_ROUTE)) expect(settings[key], key).toEqual({ ThrottlingBurstLimit: 200, ThrottlingRateLimit: 50 });
     // A route setting names a route that must exist first.
     const routeId = entries(template, "AWS::ApiGatewayV2::Route").find(([, route]) => route.Properties.RouteKey === GITHUB_WEBHOOK_ROUTE)![0];
     expect([stage.DependsOn].flat()).toContain(routeId);
