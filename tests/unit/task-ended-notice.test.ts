@@ -10,7 +10,7 @@ import {
 import {
   TASK_END_DUE_PK, TASK_END_FIRST_DUE_MS, TASK_END_GIVE_UP_MS, TASK_END_WAIT_MS, announceTaskEnd, reconcileTaskEnds, taskEndKey,
 } from "../../packages/broker/src/core/task-flow/task-end.js";
-import { withTaskEndReconcile, TASK_END_RECONCILE_MIN_MS } from "../../packages/broker/src/aws/task-end-reconcile.js";
+import { withTaskEndReconcile, TASK_END_RECONCILE_MAX_MS, TASK_END_RECONCILE_MIN_MS } from "../../packages/broker/src/aws/task-end-reconcile.js";
 import { createBrokerCoreRoot } from "../../packages/broker/src/aws/core-engine-root.js";
 import { taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
@@ -212,6 +212,17 @@ describe("the reconcile", () => {
     await expect(reconcileTaskEnds(later(w, at + 10 * 3_600_000))).resolves.toMatchObject({ attempted: 1, delivered: 0 });
   });
 
+  it("withinMs: a gateway that does not answer is waited for only that long; the marker is then due again later like any pending one", async () => {
+    const w = await host();
+    await undelivered(w);
+    w.h.deps.taskEnded = () => new Promise<void | "pending">(() => undefined);
+    const began = Date.now();
+    expect(await reconcileTaskEnds(later(w, TASK_END_FIRST_DUE_MS + 1_000), { withinMs: 50 })).toEqual({ attempted: 1, delivered: 0 });
+    expect(Date.now() - began).toBeLessThan(2_000);
+    expect((await markerOf(w))["notifyTries"]).toBe(1);
+    expect((await markerOf(w))["notifiedAt"]).toBeUndefined();
+  });
+
   it("gives up on a marker older than the age limit: it leaves the index and nothing is sent", async () => {
     const w = await host();
     const sent = await undelivered(w, ["pending"]);
@@ -268,6 +279,22 @@ describe("the reconcile in the notify-deliver pass", () => {
     // Too little time: the reconcile is left for a later pass, the notices get all of it.
     await wrapped["notify-deliver"]!.pass({ budgetMs: TASK_END_RECONCILE_MIN_MS - 1 });
     expect(passes[1]).toBe(TASK_END_RECONCILE_MIN_MS - 1);
+  });
+
+  it("waits for a gateway that is down only its own bound, so the sweep that follows keeps its share, and the notices still get the rest", async () => {
+    const w = await host();
+    w.h.deps.taskEnded = async () => "pending";
+    await announceTaskEnd(w.h.deps, TASK_ID, "merged");
+    // The deployed sender takes 3 tries of up to 3 s each: here a gateway that never answers at all.
+    w.h.deps.taskEnded = () => new Promise<void | "pending">(() => undefined);
+    const passes: number[] = [];
+    const services = { "notify-deliver": { pass: async ({ budgetMs }: { budgetMs: number }) => { passes.push(budgetMs); return { delivered: 1 }; } } };
+    const wrapped = withTaskEndReconcile(services, { flow: { deps: { ...w.h.deps, now: () => new Date(w.h.clock.now + TASK_END_FIRST_DUE_MS + 1_000) } }, companyId: w.h.deps.companyId, now: () => NOW, log, maxMs: 50 });
+    const began = Date.now();
+    expect(await wrapped["notify-deliver"]!.pass({ budgetMs: 20_000 })).toMatchObject({ delivered: 1, taskEnds: 1 });
+    expect(Date.now() - began).toBeLessThan(2_000);
+    expect(passes).toEqual([20_000]);
+    expect(TASK_END_RECONCILE_MAX_MS).toBeLessThanOrEqual(3_000);
   });
 
   it("a flow with no taskEnded (the laptop's own, or no gateway) is left exactly as it was", () => {

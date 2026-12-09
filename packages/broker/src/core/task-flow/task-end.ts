@@ -101,12 +101,15 @@ export async function announceTaskEnd(deps: Pick<TaskFlowDeps, "store" | "compan
 /**
  * The reconcile: the markers whose host has not confirmed the notice, from the due-time index, are sent again (at most `limit` a pass, only this company's, none older than `TASK_END_GIVE_UP_MS`). A marker the
  * host still does not take is due again later (twice as long each time, at most an hour); one it takes leaves the index. Never throws; a host's repeats are safe (its notice is idempotent).
+ * `withinMs` bounds how long the sends are waited for, in all (a pass shares its time with other work: a gateway that is down would otherwise take every try of every send, 10 s or more): a send not answered by then
+ * counts as not delivered (the marker is due again later, as for any "pending"), and carries on in the background.
  */
 export async function reconcileTaskEnds(
-  deps: Pick<TaskFlowDeps, "store" | "companyId" | "taskEnded" | "now" | "log">, options: { limit?: number } = {},
+  deps: Pick<TaskFlowDeps, "store" | "companyId" | "taskEnded" | "now" | "log">, options: { limit?: number; withinMs?: number } = {},
 ): Promise<{ attempted: number; delivered: number }> {
   const none = { attempted: 0, delivered: 0 };
   if (deps.taskEnded === undefined) return none;
+  const began = Date.now();
   const limit = options.limit ?? TASK_END_RECONCILE_ROWS;
   const nowMs = (deps.now?.() ?? new Date()).getTime();
   const store: Pick<DocumentStore, "queryIndex" | "update"> = deps.store;
@@ -132,7 +135,8 @@ export async function reconcileTaskEnds(
     const endedAt = Date.parse(typeof row["at"] === "string" ? row["at"] : "");
     if (!Number.isFinite(endedAt) || nowMs - endedAt > TASK_END_GIVE_UP_MS) { log(deps, { event: "task_flow.task_end_given_up" }); await leave(taskId); return; }
     const tries = typeof row["notifyTries"] === "number" && Number.isFinite(row["notifyTries"]) ? Math.min(row["notifyTries"], 16) : 0;
-    const outcome = await callTaskEndSeam(deps, taskId).catch((): "pending" => "pending");
+    const call = callTaskEndSeam(deps, taskId).catch((): "pending" => "pending");
+    const outcome = options.withinMs === undefined ? await call : (await within(call, Math.max(0, options.withinMs - (Date.now() - began)))) ?? "pending";
     if (outcome === "delivered") { delivered += 1; return; }
     const wait = Math.min(TASK_END_RETRY_MAX_MS, TASK_END_FIRST_DUE_MS * 2 ** (tries + 1));
     await store.update({ key: taskEndKey(taskId), ops: [change.set("notifyTries", tries + 1), change.set(WORKFLOW_DISPATCH_DUE_INDEX.sortKey, dueSk(nowMs + wait, taskId))], condition: when.present() }).catch(() => undefined);
