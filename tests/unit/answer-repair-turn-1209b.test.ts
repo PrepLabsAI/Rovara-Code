@@ -162,6 +162,19 @@ describe("a reply with prose around its JSON, in the repair turn only", () => {
     expect(parseTurn(`Note ${text}`).kind).toBe("bad");
     expect(parseTurnLoose(text).kind).toBe("final");
   });
+
+  it("a reply of unclosed braces is scanned a bounded number of times, not once per brace", () => {
+    const text = JSON.stringify({ action: "answer", sentences: [{ text: "uses SQLite", cites: [DOCSTRING] }] });
+    const started = performance.now();
+    expect(parseTurnLoose("{".repeat(60_000)).kind).toBe("bad");
+    expect(parseTurnLoose(`x{"${"{".repeat(30_000)}`).kind).toBe("bad");
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(parseTurnLoose(`a { b { c { ${text}`).kind).toBe("final");
+    expect(parseTurnLoose(`${"{ ".repeat(8)}${text}`).kind).toBe("bad");
+    expect(parseTurnLoose(`a {b} c {d} ${text}`).kind).toBe("final");
+    const slash = JSON.stringify({ action: "answer", sentences: [{ text: "ends in a backslash \\", cites: [DOCSTRING] }] });
+    expect(parseTurnLoose(`Here: ${slash} and then a brace } in prose`).kind).toBe("final");
+  });
 });
 
 describe("why a repair was unusable is logged as fixed words", () => {

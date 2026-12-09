@@ -84,7 +84,7 @@ function jsonOf(reply: string): unknown {
   try { return JSON.parse(fenced === null ? trimmed : fenced[1]!) as unknown; } catch { return undefined; }
 }
 
-/** The longest reply the loose reader scans for an object (characters), and how many objects it tries. */
+/** The longest reply the loose reader scans for an object (characters), and how many `{` it tries: a `{` that never closes counts too, so a reply of unclosed braces is scanned at most 8 times, never once per brace. */
 const LOOSE_SCAN_CHARS = 60_000;
 const LOOSE_OBJECTS = 8;
 
@@ -101,12 +101,12 @@ function closingBrace(text: string, from: number): number {
   return -1;
 }
 
-/** The top-level `{...}` objects of a reply, in order; a `{` that never closes is skipped. */
+/** The top-level `{...}` objects of a reply, in order, from its first 8 `{` tried; a `{` that never closes is skipped. */
 function balancedObjects(reply: string): string[] {
   const text = reply.slice(0, LOOSE_SCAN_CHARS);
   const found: string[] = [];
   let from = text.indexOf("{");
-  while (from >= 0 && found.length < LOOSE_OBJECTS) {
+  for (let tries = 0; from >= 0 && tries < LOOSE_OBJECTS; tries += 1) {
     const end = closingBrace(text, from);
     if (end >= 0) found.push(text.slice(from, end + 1));
     from = text.indexOf("{", end >= 0 ? end + 1 : from + 1);
