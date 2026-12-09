@@ -3,9 +3,11 @@
 // from slack-signing.ts), answers the url_verification challenge, and for any other verified event hands the signed request, untouched, to an asynchronous invoke of this same Lambda and answers 200. The invoked copy loads the
 // whole ingress (slack-ingress.ts, on its first use, not at init) and runs the event exactly as it was run before: it checks the signature again, so nothing is trusted on the hand-off alone.
 //
-// The same for one kind of Slack interactivity request (the follow-up for buttons): a press of a task button that opens no form (Start, Approve, Retry, ... slack-ack-presses.ts) is acknowledged here with an empty 200 once its
+// The same for two kinds of Slack interactivity request (the follow-up for buttons): a press of a task button that opens no form (Start, Approve, Retry, ... slack-ack-presses.ts), and a press of a Quick, Full or Just answer choice
+// button (`agentx_workflow_path_*`, which records the choice in DynamoDB), is acknowledged here with an empty 200 once its
 // signature verified, and the signed request goes to an asynchronous invoke of this Lambda with the time of the ack; the copy runs it as the whole ingress ran an early-handed press before (`earlyTaskHandOff`, then
-// `runHandedOffTaskAction`: the person is looked up, the core is asked, the thread is told), and checks the signature against the ack time, so a hand-off that waited longer than Slack's five minutes is not lost
+// `runHandedOffTaskAction`: the person is looked up, the core is asked, the thread is told; a choice press goes through the interactivity handler's whole path in the copy: the person is looked up and held to the member class, the one
+// conditional write of the choice store lets one choice win, a second press or a teammate is told privately through the press's response URL, and the card is replaced and updated), and checks the signature against the ack time, so a hand-off that waited longer than Slack's five minutes is not lost
 // (slack-signing.ts `validSignatureAtAck`). A hand-off that Lambda did not take falls back to the whole ingress, which answers the press as before. Everything else (Slack's other interactivity requests and commands, which answer
 // with their own words or open a form inside Slack's 3 s, the channel API's calls, the other hand-offs) goes to the whole ingress as before.
 //
@@ -76,7 +78,7 @@ export function createSlackAckHandler(dependencies: SlackAckDependencies): (even
     log("request.rejected", { reason: "invalid_signature" });
     return false;
   }
-  /** A press of a task button that opens no form is answered here (an empty 200) and handed on with the time of the ack; every other interactivity request goes to the whole ingress, which checks it. */
+  /** A press of a task button that opens no form, or of a Quick, Full or Just answer choice button, is answered here (an empty 200) and handed on with the time of the ack; every other interactivity request goes to the whole ingress, which checks it. */
   async function acknowledgePress(request: HttpApiV2Event, rawBody: string, receivedAt: number, context: unknown): Promise<AckResponse> {
     if (rawBody.length > PRESS_BODY_LIMIT || !isNoFormPress(rawBody)) return wholeIngress(request, context);
     if (!await signed(request, rawBody, receivedAt)) return respond(401, { error: "invalid Slack signature" });
