@@ -53,6 +53,19 @@ describe("the page", () => {
     expect(body).toContain("Environment: beta");
     expect(body).not.toContain("production");
   });
+
+  it("the review link's sign-in page (two methods, so a page and not a redirect) says the label too", async () => {
+    const reviewPage = async (handler: ReturnType<typeof withLabel>) => {
+      const result = await handler(httpEvent("GET", `/v1/auth/browser/authorize?return_to=${encodeURIComponent("/review/11111111-1111-4111-8111-111111111111/task")}`)) as { statusCode: number; body: string };
+      expect(result.statusCode).toBe(200);
+      expect(result.body).toContain("Sign in to Rovara");
+      return result.body;
+    };
+    expect(await reviewPage(withLabel())).toContain("Environment: production");
+    const body = await reviewPage(withLabel("beta"));
+    expect(body).toContain("Environment: beta");
+    expect(body).not.toContain("production");
+  });
 });
 
 describe("the sign-in function's configuration", () => {
