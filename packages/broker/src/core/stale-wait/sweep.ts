@@ -6,8 +6,8 @@
 //   - Idempotent: every notice is one NOTIFY row per task, wait revision and step, written only while absent, BEFORE the notice is queued; a revision that moves (a person answered, a new wait began) starts the clock again.
 //   - Design review keeps its own timings (core/design-review/wait.ts): a review's wait is never judged here.
 //   - NOTHING HERE APPROVES, ANSWERS OR DECIDES. The close is the one thing it does, and only after the notice stood for its lead time and the unpublished-work check passed.
-import { INDEX_EXPIRY_ATTRIBUTE, companyScoped, designWaitOf, openAgentSessionKey, sessionEventId, when, type AgentSessionRecord, type DocumentStore, type StoredDocument } from "@agentx/contracts";
-import { queueStaleWaitNotice, type PeopleOf } from "../notify/attention.js";
+import { INDEX_EXPIRY_ATTRIBUTE, change, companyScoped, designWaitOf, openAgentSessionKey, sessionEventId, when, type AgentSessionRecord, type DocumentStore, type StoredDocument } from "@agentx/contracts";
+import { attentionKindOf, queueStaleWaitNotice, type PeopleOf } from "../notify/attention.js";
 import { staleWaitClosedWords, type StaleWaitNote } from "../notify/stale-wait-words.js";
 import { SessionStore } from "../sessions/store.js";
 import { closeLoadedTask } from "../task-flow/close.js";
@@ -28,6 +28,8 @@ export const STALE_WAIT_NOTIFY_PREFIX = "STALE_WAIT_NOTIFY#";
 export const STALE_WAIT_ACTOR = "stale-wait";
 
 export const staleWaitNotifyKey = (taskId: string, revision: number, step: StaleWaitStep): { pk: string; sk: string } => ({ pk: `DEVTASK#${taskId}`, sk: `${STALE_WAIT_NOTIFY_PREFIX}${String(revision)}#${step.replace(":", "-")}` });
+/** A notice row claimed but not queued this long ago is given back (the pass that claimed it died). */
+const UNQUEUED_RETRY_MS = 10 * 60_000;
 export const staleWaitScanKey = (companyId: string): { pk: string; sk: string } => ({ pk: companyScoped(companyId, "STALE_WAIT_SCAN"), sk: "CURSOR" });
 
 export interface StaleWaitPorts {
@@ -53,25 +55,14 @@ export async function sweepStaleWaits(ports: StaleWaitPorts): Promise<StaleWaitC
   const counts: StaleWaitCounts = { read: 0, reminded: 0, noticed: 0, closed: 0, skippedUnpublished: 0, failed: 0 };
   const cursorKey = staleWaitScanKey(flow.companyId);
   const cursor = await readCursor(flow.store, flow.companyId);
-  let page: Awaited<ReturnType<DocumentStore["query"]>>;
-  try {
-    page = await flow.store.query({ pk: openAgentSessionKey(flow.companyId, "x").pk, sk: { op: "beginsWith", prefix: `${flow.companyId}#` }, limit: ports.pageSize ?? STALE_WAIT_PAGE, ...(cursor === undefined ? {} : { cursor }) });
-  } catch (error) {
-    // A place the store no longer knows: start again from the top next time.
-    await flow.store.delete({ key: cursorKey }).catch(() => undefined);
-    log(flow, { event: "task_flow.stale_wait_sweep_failed", step: "read", error: error instanceof Error ? error.name : "unknown" });
-    return { ...counts, failed: 1 };
-  }
+  const page = await readPage(ports, cursorKey, cursor);
+  if (page === undefined) return { ...counts, failed: 1 };
   let finished = true;
   for (const row of page.items) {
     if (clock() >= deadline) { finished = false; break; }
     counts.read += 1;
     try {
-      const outcome = await settleStaleWait(ports, row, clock());
-      if (outcome === "reminded") counts.reminded += 1;
-      else if (outcome === "noticed") counts.noticed += 1;
-      else if (outcome === "closed") counts.closed += 1;
-      else if (outcome === "skipped_unpublished") counts.skippedUnpublished += 1;
+      tally(counts, await settleStaleWait(ports, row, clock()));
     } catch (error) {
       counts.failed += 1;
       log(flow, { event: "task_flow.stale_wait_failed", error: error instanceof Error ? error.name : "unknown" });
@@ -80,6 +71,25 @@ export async function sweepStaleWaits(ports: StaleWaitPorts): Promise<StaleWaitC
   // The place moves on only past a page that was settled whole; a page cut short by the time is read again (every step is idempotent).
   if (finished) await keepCursor(flow.store, cursorKey, flow.companyId, page.cursor, clock());
   return counts;
+}
+
+/** One page of the open sessions. A place the store no longer knows starts again from the top next time. */
+async function readPage(ports: StaleWaitPorts, cursorKey: { pk: string; sk: string }, cursor: string | undefined): Promise<Awaited<ReturnType<DocumentStore["query"]>> | undefined> {
+  const { flow } = ports;
+  try {
+    return await flow.store.query({ pk: openAgentSessionKey(flow.companyId, "x").pk, sk: { op: "beginsWith", prefix: `${flow.companyId}#` }, limit: ports.pageSize ?? STALE_WAIT_PAGE, ...(cursor === undefined ? {} : { cursor }) });
+  } catch (error) {
+    await flow.store.delete({ key: cursorKey }).catch(() => undefined);
+    log(flow, { event: "task_flow.stale_wait_sweep_failed", step: "read", error: error instanceof Error ? error.name : "unknown" });
+    return undefined;
+  }
+}
+
+function tally(counts: StaleWaitCounts, outcome: StaleWaitOutcome): void {
+  if (outcome === "reminded") counts.reminded += 1;
+  else if (outcome === "noticed") counts.noticed += 1;
+  else if (outcome === "closed") counts.closed += 1;
+  else if (outcome === "skipped_unpublished") counts.skippedUnpublished += 1;
 }
 
 async function readCursor(store: Pick<DocumentStore, "get">, companyId: string): Promise<string | undefined> {
@@ -124,10 +134,9 @@ export async function settleTaskWait(ports: StaleWaitPorts, taskId: string, nowM
   const age = nowMs - since;
   let due = staleWaitDue(age, undefined, nowMs, timings);
   if (due.kind === "notice") {
-    // The notice may already have gone (an earlier pass): the close is due only after it stood for its lead time.
-    const sent = await flow.store.get(staleWaitNotifyKey(taskId, workflow.revision, "closing"));
-    const at = typeof sent?.["at"] === "string" ? Date.parse(sent["at"]) : undefined;
-    due = at !== undefined && Number.isFinite(at) ? staleWaitDue(age, at, nowMs, timings) : due;
+    const gate = await closingGate(flow, taskId, workflow.revision, age, nowMs, timings);
+    if (gate === "wait") return "already_sent";
+    if (gate !== undefined) due = gate;
   }
   if (due.kind === "none") return "none";
   if (due.kind === "remind") return sendNotice(ports, task, workflow.revision, `remind:${String(due.days)}` as StaleWaitNote, nowMs);
@@ -135,19 +144,39 @@ export async function settleTaskWait(ports: StaleWaitPorts, taskId: string, nowM
   return closeStaleTask(ports, task, workflow.revision, nowMs);
 }
 
+/**
+ * The notice may already have gone (an earlier pass): the close is due only after it stood for its lead time, and that runs from when the notice was QUEUED (`queuedAt`, written after the queue took it). A row that was claimed but
+ * never queued (the pass died between the two) is given back after a few minutes, so the notice goes again and the close waits for it. `undefined`: no notice row yet; "wait": a fresh claim, left alone.
+ */
+async function closingGate(flow: TaskFlowDeps, taskId: string, revision: number, age: number, nowMs: number, timings: StaleWaitTimings): Promise<ReturnType<typeof staleWaitDue> | "wait" | undefined> {
+  const closingKey = staleWaitNotifyKey(taskId, revision, "closing");
+  const sent = await flow.store.get(closingKey);
+  if (sent === undefined) return undefined;
+  const queuedAt = sent["queuedAt"];
+  if (typeof queuedAt === "string") return Number.isFinite(Date.parse(queuedAt)) ? staleWaitDue(age, Date.parse(queuedAt), nowMs, timings) : undefined;
+  const claimed = typeof sent["at"] === "string" ? Date.parse(sent["at"]) : Number.NaN;
+  if (!Number.isFinite(claimed) || nowMs - claimed < UNQUEUED_RETRY_MS) return "wait";
+  await flow.store.delete({ key: closingKey, condition: when.present() }).catch(() => undefined);
+  return undefined;
+}
+
 /** One notice, once: its row first (only while absent), then the notice in the attention queue. A notice that could not be queued gives its row back, so the next pass tries again. */
 async function sendNotice(ports: StaleWaitPorts, task: TaskRecord, revision: number, step: StaleWaitStep, nowMs: number): Promise<StaleWaitOutcome> {
   const { flow } = ports;
   const key = staleWaitNotifyKey(task.taskId, revision, step);
   const at = new Date(nowMs).toISOString();
+  // A wait the notices do not tell anyone about now (a pull request still being checked) writes nothing at all: no row to give back, and the next pass looks again.
+  const live = await sessionOf(flow, task);
+  if (live === undefined || attentionKindOf(live.summary) === undefined) return "no_route";
   const written = await flow.store.put({ item: { ...key, entityType: "STALE_WAIT_NOTIFY", schemaVersion: 1, taskId: task.taskId, workflowRevision: revision, step, at, orgId: flow.companyId }, condition: when.absent() });
   if (!written.applied) return "already_sent";
-  const session = await sessionOf(flow, task);
-  const queued = session === undefined ? 0 : await queueStaleWaitNotice({ store: flow.store, ...(flow.now === undefined ? {} : { now: flow.now }), log: (entry) => log(flow, entry), ...(ports.peopleOf === undefined ? {} : { peopleOf: ports.peopleOf }) }, { session, note: step });
+  const session = live;
+  const queued = await queueStaleWaitNotice({ store: flow.store, ...(flow.now === undefined ? {} : { now: flow.now }), log: (entry) => log(flow, entry), ...(ports.peopleOf === undefined ? {} : { peopleOf: ports.peopleOf }) }, { session, note: step });
   if (queued === 0) {
     await flow.store.delete({ key, condition: when.present() }).catch(() => undefined);
     return "no_route";
   }
+  await flow.store.update({ key, ops: [change.set("queuedAt", new Date(nowMs).toISOString())], condition: when.present() }).catch(() => undefined);
   log(flow, step === "closing" ? { event: "task_flow.stale_wait_close_notice", taskId: task.taskId, revision } : step === "final" ? { event: "task_flow.stale_wait_final_reminder", taskId: task.taskId, revision } : { event: "task_flow.stale_wait_reminded", taskId: task.taskId, revision, step });
   return step === "closing" ? "noticed" : "reminded";
 }

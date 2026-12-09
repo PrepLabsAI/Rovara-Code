@@ -16,6 +16,9 @@ const PULL_REQUESTS_READ_MAX = 32;
 /** The words of the comment left on a pull request Rovara closes. Fixed text, no task words. */
 export const CLOSED_WITH_TASK_COMMENT = "Rovara closed this pull request because its task was closed. The branch is kept, so this pull request can be reopened.";
 
+/** Rovara's own, still: open on its row, not taken up by a person (`leftOpen`) and not pushed to outside Rovara (`changedOutside`). Anything else is a person's now. */
+const rovaraOwns = (record: PullRequestRecord): boolean => record.state === "open" && record.leftOpen === undefined && record.changedOutside === undefined;
+
 async function pullRequestRows(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<PullRequestRecord[]> {
   const location = await workspaceKeys(deps, task.workspaceId);
   const page = await deps.store.query({ pk: location.workspaceKey.pk, sk: { op: "beginsWith", prefix: "PULL_REQUEST#" }, limit: PULL_REQUESTS_READ_MAX });
@@ -28,7 +31,7 @@ async function pullRequestRows(deps: Pick<TaskFlowDeps, "store" | "companyId">, 
 /** The open pull requests Rovara opened for the task, as its own rows say (no read of the code host). Never throws: a read that fails says none. */
 export async function openRovaraPullRequests(deps: Pick<TaskFlowDeps, "store" | "companyId" | "log">, task: TaskRecord): Promise<TaskClosePullRequest[]> {
   try {
-    return (await pullRequestRows(deps, task)).filter((record) => record.state === "open").map((record) => ({ repository: record.repository, number: record.number, url: record.url }));
+    return (await pullRequestRows(deps, task)).filter(rovaraOwns).map((record) => ({ repository: record.repository, number: record.number, url: record.url }));
   } catch (error) {
     log(deps, { event: "task_flow.close_pull_requests_unread", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
     return [];
@@ -53,7 +56,7 @@ export async function closeRovaraPullRequests(deps: TaskFlowDeps, task: TaskReco
   const result: ClosedPullRequests = { closed: 0, left: 0, failed: 0 };
   let rows: PullRequestRecord[];
   try {
-    rows = (await pullRequestRows(deps, task)).filter((record) => record.state === "open");
+    rows = (await pullRequestRows(deps, task)).filter(rovaraOwns);
   } catch (error) {
     log(deps, { event: "task_flow.close_pull_request_failed", taskId: task.taskId, step: "read_rows", error: error instanceof Error ? error.name : "unknown" });
     return { ...result, failed: 1 };
@@ -66,31 +69,48 @@ export async function closeRovaraPullRequests(deps: TaskFlowDeps, task: TaskReco
   const project = await deps.projects.revision(task.project, task.startingRevision).catch(() => undefined);
   for (const record of rows) {
     try {
-      const definition = project?.definition.repositories.find((entry) => entry.url === record.repositoryUrl);
-      // A row whose repository is not part of the task's project revision is not ours to act on.
-      if (definition === undefined) { result.left += 1; log(deps, { event: "task_flow.close_pull_request_left", taskId: task.taskId, number: record.number, why: "repository_not_in_project" }); continue; }
-      const host = codeHostForRecord(deps.codeHosts, definition);
-      const ref: ChangeRequestRef = { repository: { url: record.repositoryUrl }, id: String(record.number), url: record.url };
-      const details = await host.getChangeRequest(ref, scope);
-      // Only a pull request that is still open and still on the branch Rovara opened it from: a person may have closed, merged or re-pointed it.
-      if (details.state !== "open" || details.sourceBranch !== record.headBranch) {
-        result.left += 1;
-        log(deps, { event: "task_flow.close_pull_request_left", taskId: task.taskId, number: record.number, why: details.state !== "open" ? details.state : "branch_changed" });
-        if (details.state !== "open") await markRow(deps, task, record, details.state === "merged" ? "merged" : "closed");
-        continue;
-      }
-      // The comment is a courtesy: a pull request that cannot take one is still closed.
-      if (typeof host.postComment === "function") await host.postComment(ref, CLOSED_WITH_TASK_COMMENT, scope).catch((error: unknown) => log(deps, { event: "task_flow.close_pull_request_comment_failed", taskId: task.taskId, number: record.number, error: error instanceof Error ? error.name : "unknown" }));
-      await host.updateChangeRequest(ref, { state: "closed" }, scope);
-      await markRow(deps, task, record, "closed");
-      result.closed += 1;
-      log(deps, { event: "task_flow.close_pull_request_closed", taskId: task.taskId, number: record.number });
+      const done = await closeOne(deps, task, record, project, scope);
+      result[done] += 1;
     } catch (error) {
       result.failed += 1;
       log(deps, { event: "task_flow.close_pull_request_failed", taskId: task.taskId, number: record.number, step: "close", error: error instanceof Error ? error.name : "unknown" });
     }
   }
   return result;
+}
+
+/** One pull request: closed, or left as a person's. Throws on a host failure (the caller logs it and goes on to the next). */
+async function closeOne(deps: TaskFlowDeps, task: TaskRecord, record: PullRequestRecord, project: Awaited<ReturnType<TaskFlowDeps["projects"]["revision"]>> | undefined, scope: { orgId: string }): Promise<"closed" | "left"> {
+  const definition = project?.definition.repositories.find((entry) => entry.url === record.repositoryUrl);
+  // A row whose repository is not part of the task's project revision is not ours to act on.
+  if (definition === undefined) return left(deps, task, record, "repository_not_in_project");
+  const host = codeHostForRecord(deps.codeHosts!, definition);
+  const ref: ChangeRequestRef = { repository: { url: record.repositoryUrl }, id: String(record.number), url: record.url };
+  const details = await host.getChangeRequest(ref, scope);
+  // Only a pull request that is still open, on the branch, base and head Rovara opened it with: a person may have closed, merged, re-pointed or pushed to it.
+  const why = details.state !== "open" ? details.state : movedSince(record, details);
+  if (why !== undefined) {
+    if (details.state !== "open") await markRow(deps, task, record, details.state === "merged" ? "merged" : "closed");
+    return left(deps, task, record, why);
+  }
+  // The comment is a courtesy: a pull request that cannot take one is still closed.
+  if (typeof host.postComment === "function") await host.postComment(ref, CLOSED_WITH_TASK_COMMENT, scope).catch((error: unknown) => log(deps, { event: "task_flow.close_pull_request_comment_failed", taskId: task.taskId, number: record.number, error: error instanceof Error ? error.name : "unknown" }));
+  await host.updateChangeRequest(ref, { state: "closed" }, scope);
+  await markRow(deps, task, record, "closed");
+  log(deps, { event: "task_flow.close_pull_request_closed", taskId: task.taskId, number: record.number });
+  return "closed";
+}
+
+/** Why an open pull request is no longer as Rovara opened it, or undefined. */
+function movedSince(record: PullRequestRecord, details: { sourceBranch: string; targetBranch: string; headRevision: string }): string | undefined {
+  if (details.sourceBranch !== record.headBranch) return "branch_changed";
+  if (details.targetBranch !== record.baseBranch) return "base_changed";
+  return details.headRevision !== record.expectedHeadCommit ? "pushed_outside" : undefined;
+}
+
+function left(deps: TaskFlowDeps, task: TaskRecord, record: PullRequestRecord, why: string): "left" {
+  log(deps, { event: "task_flow.close_pull_request_left", taskId: task.taskId, number: record.number, why });
+  return "left";
 }
 
 async function markRow(deps: TaskFlowDeps, task: TaskRecord, record: PullRequestRecord, state: "closed" | "merged"): Promise<void> {

@@ -190,7 +190,7 @@ describe("reminders", () => {
 });
 
 describe("the notice a day before the close", () => {
-  it("goes at 13 days, once, in the words 'This task closes tomorrow because it has waited 14 days. Open it to keep it.'", async () => {
+  it("goes at 13 days, once, in the words 'This task closes tomorrow because it has waited 14 days. Answer it, approve it or retry it to keep it.'", async () => {
     const w = await world({ inspection: "clean" });
     await w.wait("PLAN_REVIEW", "WAITING");
     w.days(1.1); await w.sweep();
@@ -199,7 +199,7 @@ describe("the notice a day before the close", () => {
     w.days(10);
     expect(await w.sweep()).toMatchObject({ noticed: 1, closed: 0 });
     expect((await w.pending())[0]).toMatchObject({ staleWait: "closing" });
-    expect(staleWaitStatus("closing", "Needs you.", 14)).toBe("This task closes tomorrow because it has waited 14 days. Open it to keep it.");
+    expect(staleWaitStatus("closing", "Needs you.", 14)).toBe("This task closes tomorrow because it has waited 14 days. Answer it, approve it or retry it to keep it.");
     expect(await w.sweep()).toMatchObject({ noticed: 0, closed: 0 });
     expect(w.events("task_flow.stale_wait_close_notice")).toHaveLength(1);
     expect(await closedAt(w)).toBeUndefined();
@@ -468,5 +468,53 @@ describe("the close and the pull request", () => {
     w.restart(); await w.pump();
     expect(typeof (await w.h.store.get(w.tk))!.closedAt).toBe("string");
     expect(fake.updated).toEqual([]);
+  });
+});
+
+describe("review fixes", () => {
+  it("the 24 hours run from when the notice was queued: a notice claimed but never queued is sent again, and the close waits for it", async () => {
+    const w = await world({ inspection: "clean" });
+    await w.wait("PLAN_REVIEW", "WAITING");
+    w.days(13.1);
+    const revision = (await readTask(w.h.deps, w.taskId))!.workflow!.revision;
+    // The pass that claimed the row died before it queued anything.
+    await w.h.store.put({ item: { ...staleWaitNotifyKey(w.taskId, revision, "closing"), entityType: "STALE_WAIT_NOTIFY", taskId: w.taskId, workflowRevision: revision, step: "closing", at: new Date(w.h.clock.now).toISOString(), orgId: w.h.deps.companyId } });
+    w.days(2);
+    expect(await w.sweep()).toMatchObject({ closed: 0, noticed: 1 });
+    expect((await w.pending())[0]).toMatchObject({ staleWait: "closing" });
+    expect(await closedAt(w)).toBeUndefined();
+    w.days(1.1);
+    expect(await w.sweep()).toMatchObject({ closed: 1 });
+  });
+
+  it("a wait the notices tell nobody about now (a pull request still being checked) writes nothing, and is reminded once it needs a person", async () => {
+    const w = await world();
+    await w.wait("WAIT_FOR_MERGE", "WAITING");
+    const summary = await w.h.store.get(agentSessionKey(w.h.deps.companyId, w.sessionId, "META"));
+    await w.h.store.update({ key: agentSessionKey(w.h.deps.companyId, w.sessionId, "META"), ops: [change.set("summary", { ...(summary!["summary"] as Record<string, unknown>), status: "running", display: { state: "building" } })] });
+    w.days(1.1);
+    expect(await w.sweep()).toMatchObject({ reminded: 0 });
+    expect(await w.pending()).toHaveLength(0);
+    const revision = (await readTask(w.h.deps, w.taskId))!.workflow!.revision;
+    expect(await w.h.store.get(staleWaitNotifyKey(w.taskId, revision, "remind:1"))).toBeUndefined();
+  });
+
+  it.each([
+    ["taken up by a person (leftOpen)", { leftOpen: "a person took it up" }, {}],
+    ["pushed to outside Rovara (changedOutside)", { changedOutside: "someone pushed" }, {}],
+    ["its head moved on the host", {}, { headRevision: "b".repeat(40) }],
+    ["retargeted to another base", {}, { targetBranch: "other" }],
+  ])("leaves a pull request %s, and the preview does not offer it", async (_name, rowExtra, hostExtra) => {
+    const fake = hostWith({ "7": { state: "open", sourceBranch: "rovara/task-7" } });
+    const original = fake.host.getChangeRequest.bind(fake.host);
+    fake.host.getChangeRequest = async (ref, scope) => ({ ...(await original(ref, scope)), ...hostExtra });
+    const w = await world({ codeHosts: fake.registry });
+    await withPullRequests(w.h, w.task.workspaceId, [{ number: 7 }]);
+    if (Object.keys(rowExtra).length > 0) await w.h.store.update({ key: pullRequestRecordKey(workspaceKey(w.h.deps.companyId, w.task.workspaceId), "demo", 7), ops: Object.entries(rowExtra).map(([k, v]) => change.set(k, v)) });
+    const listed = (await w.h.flow.previewClose(w.h.owner, w.taskId, "close", { pullRequests: true })) as { pullRequests?: unknown };
+    await w.h.flow.close(w.h.owner, w.taskId, { requestId: newRequestId(), closePullRequests: true });
+    expect(await closedAt(w)).toBeDefined();
+    expect(fake.updated).toEqual([]);
+    if (Object.keys(rowExtra).length > 0) expect(listed.pullRequests).toBeUndefined();
   });
 });

@@ -12,7 +12,7 @@ const spanWords = (days: number): string => (days === 1 ? "a day" : `${String(da
 
 /** The status sentence of a stale-wait notice. `base` is the task's own status sentence (what it is waiting for); `closeAfterDays` is the wait that closes it. */
 export function staleWaitStatus(note: StaleWaitNote, base: string, closeAfterDays: number): string {
-  if (note === "closing") return `This task closes tomorrow because it has waited ${String(closeAfterDays)} days. Open it to keep it.`;
+  if (note === "closing") return `This task closes tomorrow because it has waited ${String(closeAfterDays)} days. Answer it, approve it or retry it to keep it.`;
   if (note === "final") return `This task has waited ${String(closeAfterDays)} days, but it was not closed because Rovara cannot be sure all its work is published. Open it to check, or close it yourself.`;
   const days = Number(note.slice("remind:".length));
   return `${base} It has waited ${spanWords(days)}.`;
