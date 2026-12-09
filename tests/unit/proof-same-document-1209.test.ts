@@ -1,0 +1,87 @@
+// Review of #2009 (older than it): a reading proof was carried by ANY failing check that read ANY changed document. A failing CHANGELOG.md check proved "README.md ends with X". Now the carrying check must read a
+// changed document the requirement itself names (a case-insensitive path or file-name match against the requirement's words, or those of the requirement above it); a requirement that names none is never proven by reading.
+import { describe, expect, it } from "vitest";
+import type { PlanDocument } from "../../packages/contracts/src/index.js";
+import { buildProofTable } from "../../packages/broker/src/core/proof/proof-table.js";
+import { documentsNamedBy } from "../../packages/broker/src/core/proof/content-only.js";
+
+const cwd = "repo/app";
+const LINE = "Release notes retest 1209";
+const reader = (id: string, file: string) => ({ id, label: `${file} holds the line`, command: { executable: "grep", args: ["-qF", LINE, file], cwd, timeoutSeconds: 600 } });
+const planOf = (claims: PlanDocument["claims"], checks: Array<{ id: string; file: string; proves: string[] }>): PlanDocument => ({
+  schemaVersion: 1, title: "Docs", why: [{ author: "Rovara member", text: "Docs." }], claims, notChanging: ["None"], risks: ["None"], decisions: [], filesChanged: ["repo/app/README.md", "repo/app/CHANGELOG.md"],
+  checks: {
+    expectOnBase: Object.fromEntries(checks.map((check) => [check.id, "fail"])),
+    proposed: checks.map((check) => reader(check.id, check.file)),
+    proves: Object.fromEntries(checks.map((check) => [check.id, check.proves])),
+  },
+});
+const rowOf = (plan: PlanDocument, claimId = "1") => {
+  const ids = plan.checks!.proposed.map((check) => check.id);
+  return buildProofTable({
+    plan, docsOnly: true, changedDocuments: ["README.md", "CHANGELOG.md"], checkBaseRuns: Object.fromEntries(ids.map((id) => [id, "failed" as const])),
+    checkResults: ids.map((checkId) => ({ checkId, status: "PASS" as const })), scenarioRows: [], testProof: undefined, candidateDigest: undefined,
+  }).rows.find((row) => row.claimId === claimId)!;
+};
+const claim = (text: string): PlanDocument["claims"] => [{ id: "1", text, evidence: [{ kind: "code", path: "repo/app/README.md", startLine: 1, endLine: 2, note: "The file." }] }];
+
+describe("a reading proof reads a document the requirement names", () => {
+  it("a failing CHANGELOG check cannot prove a README requirement", () => {
+    const row = rowOf(planOf(claim(`README.md ends with the line "${LINE}".`), [{ id: "proposed-1", file: "CHANGELOG.md", proves: ["1"] }]));
+    expect(row.result).toBe("passed");
+    expect(row.notProvenWhy).toBe("other_file");
+  });
+
+  it("a failing README check proves the README requirement", () => {
+    const row = rowOf(planOf(claim(`README.md ends with the line "${LINE}".`), [{ id: "proposed-1", file: "README.md", proves: ["1"] }]));
+    expect(row).toMatchObject({ result: "proven", basis: "file_content" });
+  });
+
+  it("a README check beside the CHANGELOG check carries the proof, the CHANGELOG check neither adds nor takes", () => {
+    const row = rowOf(planOf(claim(`README.md ends with the line "${LINE}".`), [{ id: "proposed-1", file: "CHANGELOG.md", proves: ["1"] }, { id: "proposed-2", file: "README.md", proves: ["1"] }]));
+    expect(row.result).toBe("proven");
+  });
+
+  it("a requirement that names no file is not proven by reading", () => {
+    for (const file of ["README.md", "CHANGELOG.md"]) {
+      const row = rowOf(planOf(claim("The last line of the guide is the retest line."), [{ id: "proposed-1", file, proves: ["1"] }]));
+      expect(row.result).toBe("passed");
+    }
+  });
+
+  it("a requirement naming two documents is proven by a check reading either one, and by none that reads a third", () => {
+    const text = `README.md and CHANGELOG.md both end with the line "${LINE}".`;
+    expect(rowOf(planOf(claim(text), [{ id: "proposed-1", file: "README.md", proves: ["1"] }])).result).toBe("proven");
+    expect(rowOf(planOf(claim(text), [{ id: "proposed-1", file: "CHANGELOG.md", proves: ["1"] }])).result).toBe("proven");
+    const third = (plan: PlanDocument) => buildProofTable({
+      plan, docsOnly: true, changedDocuments: ["README.md", "CHANGELOG.md", "docs/guide.md"], checkBaseRuns: { "proposed-1": "failed" },
+      checkResults: [{ checkId: "proposed-1", status: "PASS" as const }], scenarioRows: [], testProof: undefined, candidateDigest: undefined,
+    }).rows[0]!;
+    expect(third(planOf(claim(text), [{ id: "proposed-1", file: "docs/guide.md", proves: ["1"] }])).result).toBe("passed");
+  });
+
+  it("a part of a requirement is about the document its parent names", () => {
+    const parts: PlanDocument["claims"] = [{ id: "1", text: "README.md is updated.", evidence: [], children: [{ id: "1.1", text: `The last line is "${LINE}".`, evidence: [] }] }];
+    expect(rowOf(planOf(parts, [{ id: "proposed-1", file: "README.md", proves: ["1.1"] }]), "1.1").result).toBe("proven");
+    expect(rowOf(planOf(parts, [{ id: "proposed-1", file: "CHANGELOG.md", proves: ["1.1"] }]), "1.1").result).toBe("passed");
+  });
+
+  it("a check planned for the parent does not prove a child about another document", () => {
+    const parts: PlanDocument["claims"] = [{ id: "1", text: "The docs are updated.", evidence: [], children: [{ id: "1.1", text: `README.md ends with "${LINE}".`, evidence: [] }, { id: "1.2", text: `CHANGELOG.md ends with "${LINE}".`, evidence: [] }] }];
+    const plan = planOf(parts, [{ id: "proposed-1", file: "README.md", proves: ["1"] }]);
+    expect(rowOf(plan, "1.1").result).toBe("proven");
+    expect(rowOf(plan, "1.2").result).toBe("passed");
+  });
+});
+
+describe("documentsNamedBy", () => {
+  it("matches a path or a file name, any case, whole names only", () => {
+    const documents = ["README.md", "docs/Guide.md", "CHANGELOG.md"];
+    expect(documentsNamedBy(["readme.MD ends with x"], documents)).toEqual(["README.md"]);
+    expect(documentsNamedBy(["docs/guide.md"], documents)).toEqual(["docs/Guide.md"]);
+    expect(documentsNamedBy(["the file GUIDE.md ends with x"], documents)).toEqual(["docs/Guide.md"]);
+    expect(documentsNamedBy(["The NOTREADME.md file, my-README.md, README.md.bak"], documents)).toEqual([]);
+    expect(documentsNamedBy(["(README.md), then CHANGELOG.md."], documents)).toEqual(["README.md", "CHANGELOG.md"]);
+    expect(documentsNamedBy(["Nothing named here"], documents)).toEqual([]);
+  });
+});

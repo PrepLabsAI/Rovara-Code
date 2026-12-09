@@ -82,3 +82,18 @@ export function commandNamesDocument(command: { executable: string; args: readon
   const named = (builtin === undefined ? command.args : [builtin.path]).map(normalPath).filter((arg) => arg.length > 0 && !arg.startsWith("-"));
   return documents.map(normalPath).some((document) => named.some((arg) => arg === document || arg === "." || document.endsWith(`/${arg}`) || arg.endsWith(`/${document}`) || document.startsWith(`${arg}/`)));
 }
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+/**
+ * The changed documents a requirement is about: those whose path, or whose file name, the requirement's words contain (case-insensitive, whole names only: "NOTREADME.md" is not "README.md"). A requirement that names none
+ * names no document, and nothing proves it by reading (fail closed). `texts` are the requirement's own words and those of the requirements above it (a part of a text requirement is about what its parent names).
+ */
+export function documentsNamedBy(texts: readonly string[], documents: readonly string[]): string[] {
+  const haystack = texts.join("\n");
+  return documents.filter((document) => {
+    const path = normalPath(document);
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return [path, name].some((candidate) => candidate.length > 0 && new RegExp(`(?<![\\w.-])${escapeRegExp(candidate)}(?![\\w-]|\\.\\w)`, "iu").test(haystack));
+  });
+}
