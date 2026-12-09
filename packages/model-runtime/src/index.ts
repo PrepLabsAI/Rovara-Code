@@ -538,9 +538,9 @@ async function transientGatewayFault(input: { routed: { pinnedToSource?: () => P
   return await input.routed.pinnedToSource?.() === true;
 }
 
-/** Whether an answer is the hosted gateway's own overrun-busy 429 (its fixed mark, on a 429; no provider or plan sends the mark). */
-function isOverrunBusy(response: Response): boolean {
-  return response.status === 429 && response.headers.get(OVERRUN_BUSY_HEADER) === "1";
+/** Whether an answer is the hosted gateway's own overrun-busy 429 (its fixed mark, on a 429). `trusted`: the call went to Rovara's gateway; a provider or proxy reached with the company's own key is never believed. */
+function isOverrunBusy(response: Response, trusted: boolean): boolean {
+  return trusted && response.status === 429 && response.headers.get(OVERRUN_BUSY_HEADER) === "1";
 }
 
 /** The wait before a send again: the busy answer's own short wait, else the 5xx backoff. */
@@ -642,6 +642,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   // BUSY-RETRY-1209: the latest answer is the gateway's own overrun-busy 429 (OVERRUN_BUSY_HEADER): refused before any hold, so nothing was charged. Read only on a call to Rovara's gateway (`viaGateway`, no plan): a provider or
   // proxy reached with the company's own key could send the same header, and is never trusted for it.
   let failureOverrunBusy = false;
+  const trustsBusyMark = viaGateway === true && !chatgpt;
   // The fetch to the gateway threw an error that proves the connection was never made (connectionNeverMade): nothing was sent, so the call is sent once more.
   let failureNeverSent = false;
   // Set when the proxy answered 422 budget_exceeded. The response is returned to Pi untouched rather than thrown: the
@@ -677,7 +678,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
     let response: Response;
     try { response = await (pinned ?? transport)(input, init); } catch (error) { failureNeverSent = connectionNeverMade(error); throw error; }
     installPaused = await installPauseOf(response, route !== undefined, plan !== undefined);
-    if (!response.ok) { failureStatus = response.status; failureCharged = response.headers.get(CHARGED_FAULT_HEADER) === "1"; failureReleased = response.headers.get(RELEASED_FAULT_HEADER) === "1"; failureProviderError = providerErrorOf(response); failureOverrunBusy = viaGateway === true && plan === undefined && isOverrunBusy(response); }
+    if (!response.ok) { failureStatus = response.status; failureCharged = response.headers.get(CHARGED_FAULT_HEADER) === "1"; failureReleased = response.headers.get(RELEASED_FAULT_HEADER) === "1"; failureProviderError = providerErrorOf(response); failureOverrunBusy = isOverrunBusy(response, trustsBusyMark); }
     // The proxy's body is read for a 422 only (never a stream), classified and dropped.
     if (response.status === 422) ({ scope: exhausted, over: exhaustedOver, figures: exhaustedFigures } = await readBudgetRefusal(response, exhausted, exhaustedOver, exhaustedFigures));
     // A ChatGPT refusal is told apart by its body, which is read here and never kept, logged or shown.

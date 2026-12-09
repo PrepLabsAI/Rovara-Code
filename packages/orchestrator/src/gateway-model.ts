@@ -18,6 +18,9 @@ export interface CompanyGatewayRuntime {
   refusal(): ModelRefusal | undefined;
 }
 
+/** The gateway's own overrun-busy 429 (model-runtime OVERRUN_BUSY_HEADER). */
+const isBusyMark = (response: Response): boolean => response.status === 429 && response.headers.get(OVERRUN_BUSY_HEADER) === "1";
+
 export async function createCompanyGatewayRuntime(input: {
   /** `<gateway origin>/v1/answers`: the Anthropic client adds `/v1/messages`. */
   baseUrl: string;
@@ -38,7 +41,7 @@ export async function createCompanyGatewayRuntime(input: {
     if (response.ok && busyOnly) { refusal = undefined; busyOnly = false; }
     // A refusal after the busy one (the retried call) replaces it: the gateway's real answer (paused, no room) is the one the turn reports.
     if (!response.ok && (refusal === undefined || busyOnly)) {
-      busyOnly = response.status === 429 && response.headers.get(OVERRUN_BUSY_HEADER) === "1";
+      busyOnly = isBusyMark(response);
       // The gateway's pause (no connected account, no room): its fixed header on a 403 or 422. Anything else that failed is "unavailable".
       refusal = isRovaraAiPaused(response.status, (await response.clone().text().catch(() => "")).slice(0, 65_536)) ? "installPaused" : (response.status === 403 || response.status === 422) && response.headers.get(GATEWAY_PAUSE_HEADER) !== null
         ? modelRefusalFor(response.headers.get(GATEWAY_PAUSE_HEADER) ?? undefined)
