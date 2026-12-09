@@ -22,14 +22,16 @@ function world(options: { bound?: () => Promise<void>; tokenAnswers?: number[] }
   const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const clock = { ms: Date.parse("2026-12-09T10:00:00Z") };
   const calls = { installation: 0, mint: 0, other: 0 };
+  /** The permissions each mint asked for. */
+  const minted: Array<Record<string, string>> = [];
   const answers = [...(options.tokenAnswers ?? [])];
   const provider = new GitHubAppCredentialProvider({
     credentialRef: "github", appId: "5002502", getPrivateKey: async () => pem, now: () => clock.ms,
     ...(options.bound === undefined ? {} : { requireInstallationBound: options.bound }),
-    fetchImplementation: (async (input: string | URL | Request) => {
+    fetchImplementation: (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
       if (/^\/repos\/[^/]+\/[^/]+\/installation$/u.test(url.pathname)) { calls.installation += 1; return json(200, { id: 1, account: { login: "acme" } }); }
-      if (url.pathname.endsWith("/access_tokens")) { calls.mint += 1; const status = answers.shift() ?? 201; return status === 201 ? json(201, { token: `token-${String(calls.mint)}`, expires_at: "2026-12-09T11:00:00Z" }) : json(status, { message: "x" }); }
+      if (url.pathname.endsWith("/access_tokens")) { calls.mint += 1; minted.push((JSON.parse(String(init?.body)) as { permissions: Record<string, string> }).permissions); const status = answers.shift() ?? 201; return status === 201 ? json(201, { token: `token-${String(calls.mint)}`, expires_at: "2026-12-09T11:00:00Z" }) : json(status, { message: "x" }); }
       calls.other += 1;
       if (url.pathname === "/repos/acme/svc/pulls/1") return json(200, pull);
       if (url.pathname === "/repos/acme/svc/pulls/1/reviews") return json(200, []);
@@ -41,7 +43,7 @@ function world(options: { bound?: () => Promise<void>; tokenAnswers?: number[] }
     }),
   });
   const read = () => provider.getPullRequestStatus(REPO, 1, { orgId: IMPLICIT_COMPANY_ID }, phase().budget);
-  return { provider, clock, calls, read };
+  return { provider, clock, calls, minted, read };
 }
 
 describe("tracking reads share the installation and its tokens across phases, rows and sweeps", () => {
@@ -72,6 +74,8 @@ describe("tracking reads share the installation and its tokens across phases, ro
     // Three permission sets: contents; contents and pull requests; contents, pull requests and issues. Each is minted once for twenty-one reads.
     expect(w.calls.mint).toBe(3);
     expect(w.calls.installation).toBe(1);
+    // Every token these reads reuse was minted for reads alone.
+    expect(w.minted.map((permissions) => Object.values(permissions).every((level) => level === "read"))).toEqual([true, true, true]);
     // Past the reuse time they are minted again, once.
     w.clock.ms += 6 * 60_000;
     for (const read of reads) await read().catch(() => undefined);
@@ -150,7 +154,7 @@ function twoCompanies() {
     }),
   });
   const read = (company: string, owner: string) => provider.getPullRequestStatus(`https://github.com/${owner}/svc`, 1, { orgId: company }, phase().budget);
-  return { provider, clock, bindings, minted, reads, refuse, read };
+  return { provider, clock, bindings, installationOf, minted, reads, refuse, read };
 }
 const COMPANY_A = "org_aaaaaaaaaaaaaaaaaaaa";
 const COMPANY_B = "org_bbbbbbbbbbbbbbbbbbbb";
@@ -201,6 +205,71 @@ describe("the shared tokens never cross companies", () => {
     const mints = w.minted.length;
     w.clock.ms -= 60_000;
     await w.read(COMPANY_A, "acme");
+    expect(w.minted.length).toBe(mints + 1);
+  });
+});
+
+describe("the reused read tokens (reads outside a phase budget) never cross companies or installations", () => {
+  const pr = (w: ReturnType<typeof twoCompanies>, company: string, owner: string) => w.provider.getPullRequest(`https://github.com/${owner}/svc`, 1, { orgId: company });
+
+  it("a company is refused another company's repository before any mint or read while its token is kept, and each installation's reads carry its own token", async () => {
+    const w = twoCompanies();
+    await pr(w, COMPANY_A, "acme");
+    const mints = w.minted.length, reads = w.reads.length;
+    await expect(pr(w, COMPANY_B, "acme")).rejects.toMatchObject({ code: "GITHUB_NOT_CONNECTED" });
+    expect(w.minted.length).toBe(mints);
+    expect(w.reads.length).toBe(reads);
+    await pr(w, COMPANY_B, "globex");
+    await pr(w, COMPANY_A, "acme");
+    expect(w.minted).toHaveLength(2);
+    for (const read of w.reads) {
+      if (read.owner === "acme") expect(read.authorization).toMatch(/^Bearer token-1-/u);
+      if (read.owner === "globex") expect(read.authorization).toMatch(/^Bearer token-2-/u);
+    }
+  });
+
+  it("checks the binding on every read: a binding removed while the token is kept refuses at once and reads nothing", async () => {
+    const w = twoCompanies();
+    await pr(w, COMPANY_A, "acme");
+    const mints = w.minted.length, reads = w.reads.length;
+    w.bindings.delete(1);
+    await expect(pr(w, COMPANY_A, "acme")).rejects.toMatchObject({ code: "GITHUB_NOT_CONNECTED" });
+    expect(w.minted.length).toBe(mints);
+    expect(w.reads.length).toBe(reads);
+  });
+
+  it("an App installed again on the same account (a new installation id) never reads with the old installation's kept token", async () => {
+    const w = twoCompanies();
+    await pr(w, COMPANY_A, "acme");
+    // The account's installation is now 3 and bound to the same company; installation 1 is gone.
+    w.installationOf["acme"] = 3;
+    w.bindings.delete(1);
+    w.bindings.set(3, COMPANY_A);
+    const reads = w.reads.length;
+    await pr(w, COMPANY_A, "acme");
+    expect(w.reads.slice(reads).map((read) => read.authorization)).toEqual([expect.stringMatching(/^Bearer token-3-/u)]);
+  });
+
+  it("a kept read token GitHub answers 401 to is forgotten, and the next read mints again", async () => {
+    const w = twoCompanies();
+    await pr(w, COMPANY_A, "acme");
+    const mints = w.minted.length;
+    w.refuse.next401 = true;
+    await expect(pr(w, COMPANY_A, "acme")).rejects.toBeDefined();
+    expect(w.minted.length).toBe(mints);
+    await pr(w, COMPANY_A, "acme");
+    expect(w.minted.length).toBe(mints + 1);
+    // A read answered 200 keeps the token.
+    await pr(w, COMPANY_A, "acme");
+    expect(w.minted.length).toBe(mints + 1);
+  });
+
+  it("a read token is never reused past the reuse time, even when the clock goes back", async () => {
+    const w = twoCompanies();
+    await pr(w, COMPANY_A, "acme");
+    const mints = w.minted.length;
+    w.clock.ms -= 60_000;
+    await pr(w, COMPANY_A, "acme");
     expect(w.minted.length).toBe(mints + 1);
   });
 });
