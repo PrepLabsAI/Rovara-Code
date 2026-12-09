@@ -240,14 +240,36 @@ function plainEntryOf(raw: string): { kind: "dir" | "file"; name: string } | und
   return plainName && (kind === "dir" || kind === "file") ? { kind, name } : undefined;
 }
 
+/**
+ * The instruction folders at the head, from the listing of the repository root (and of `.github` when it is there): one or two reads, not one per folder. A name is matched in any case (`.Claude/` is an instruction path), and
+ * is given as the head spells it. Undefined when a listing cannot be had or was cut: the caller then asks for each folder by name.
+ */
+async function foldersFromListing(target: TierReadTarget & { headSha: string }, scope: HostScope, beforeRequest?: () => void): Promise<string[] | undefined> {
+  if (target.host.directoryEntries === undefined) return undefined;
+  const root = await folderEntries(target, scope, "", beforeRequest);
+  if (root === undefined) return undefined;
+  const named = (entries: readonly string[], parent: string, wanted: (name: string) => boolean): string[] =>
+    entries.map((raw) => raw.slice(raw.indexOf("/") + 1)).filter((name) => wanted(name.toLowerCase())).map((name) => parent === "" ? name : `${parent}/${name}`);
+  const found = named(root, "", (name) => INSTRUCTION_FOLDERS.includes(name));
+  // A `.github` that is a link or a submodule cannot be listed here: each folder is then asked for by name.
+  if (root.some((raw) => !raw.startsWith("dir/") && raw.slice(raw.indexOf("/") + 1).toLowerCase() === ".github")) return undefined;
+  for (const github of named(root, "", (name) => name === ".github")) {
+    const entries = await folderEntries(target, scope, github, beforeRequest);
+    if (entries === undefined) return undefined;
+    found.push(...named(entries, github, (name) => INSTRUCTION_FOLDERS.includes(`.github/${name}`)));
+  }
+  return found;
+}
+
 /** Every file in the instruction folders that exist at the head, and whether each of them could be listed whole. */
 async function instructionFolderFiles(target: TierReadTarget & { headSha: string }, scope: HostScope, exists: (path: string) => Promise<boolean>, beforeRequest?: () => void): Promise<{ files: string[]; whole: boolean }> {
   const files: string[] = [];
   let whole = true;
   const read = { files: 0, folders: 0 };
   if (target.host.pathKind === undefined) return { files, whole: false };
-  for (const folder of INSTRUCTION_FOLDERS) {
-    if (!(await exists(folder))) continue;
+  const atRoot = await foldersFromListing(target, scope, beforeRequest);
+  for (const folder of atRoot ?? INSTRUCTION_FOLDERS) {
+    if (atRoot === undefined && !(await exists(folder))) continue;
     const listed = await listInstructionFolder(target, scope, folder, read, beforeRequest);
     if (listed === undefined) whole = false;
     else files.push(...listed);

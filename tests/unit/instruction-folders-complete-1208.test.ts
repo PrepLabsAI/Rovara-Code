@@ -142,10 +142,55 @@ describe("gap 3: a bare mention of a changed document, with no extension", () =>
     const second = await read(host, [fileOf("docs/guide.md")]);
     expect(imported(second.head, "docs/guide.md")).toBe(true);
   });
+  it("a bare mention adds the document itself, never the word, and the word is not read as a path", async () => {
+    const asked: string[] = [];
+    const host = hostOf({ files: { "CLAUDE.md": "See the README.\n" } });
+    const result = await read({ ...host, fileAtRevision: async (...args: Parameters<CodeHost["fileAtRevision"]>) => { asked.push(args[1]); return host.fileAtRevision(...args); } } as CodeHost);
+    expect(imported(result.head, "README.md")).toBe(true);
+    expect([...(result.head.instructionImports ?? [])].filter((key) => key.includes("word:"))).toEqual([]);
+    expect(asked.filter((path) => path.includes("word:"))).toEqual([]);
+  });
   it("docWordsOf finds only the stems it is given, whole words, in any case", () => {
     const stems = new Set(["readme", "release-notes"]);
     expect(docWordsOf("See the README, then the Release-Notes.", stems).sort()).toEqual(["\u0000word:readme", "\u0000word:release-notes"]);
     expect(docWordsOf("readmes my_readme read-me", stems)).toEqual([]);
     expect(docWordsOf("README", new Set())).toEqual([]);
+  });
+});
+
+describe("the folders that are there come from one listing of the root, not one read per folder", () => {
+  const counted = (host: CodeHost) => {
+    const asked: string[] = [];
+    const wrapped = { ...host, pathKind: async (...args: Parameters<NonNullable<CodeHost["pathKind"]>>) => { asked.push(`kind:${args[1]}`); return host.pathKind!(...args); },
+      directoryEntries: async (...args: Parameters<NonNullable<CodeHost["directoryEntries"]>>) => { asked.push(`list:${args[1]}`); return host.directoryEntries!(...args); } } as CodeHost;
+    return { host: wrapped, asked };
+  };
+  const rootOf = (entries: DirectoryRead["entries"], complete = true): Record<string, DirectoryRead> => ({ "": { entries, complete } });
+  it("a root with no instruction folder asks no folder by name, and the change stays documents only", async () => {
+    const { host, asked } = counted(hostOf({ tree: rootOf([{ name: "README.md", kind: "file" }, { name: "src", kind: "dir" }]) }));
+    const result = await read(host);
+    expect(asked.filter((entry) => INSTRUCTION_FOLDER_PATHS.some((folder) => entry.endsWith(`:${folder}`)))).toEqual([]);
+    expect(asked.filter((entry) => entry.startsWith("list:"))).toEqual(["list:"]);
+    expect(docsOnly(result)).toBe(true);
+  });
+  it("a folder in the root listing and one in .github are read, and a folder spelled in another case is read as it is spelled", async () => {
+    const setup = { files: { ".Claude/c.md": "Read README.md.\n", ".github/prompts/p.md": "x\n" }, tree: {
+      ...rootOf([{ name: ".Claude", kind: "dir" }, { name: ".github", kind: "dir" }]), ".Claude": { entries: [{ name: "c.md", kind: "file" }], complete: true },
+      ".github": { entries: [{ name: "prompts", kind: "dir" }, { name: "workflows", kind: "dir" }], complete: true }, ".github/prompts": { entries: [{ name: "p.md", kind: "file" }], complete: true },
+    } } satisfies Setup;
+    const { host, asked } = counted(hostOf(setup));
+    const result = await read(host);
+    expect(imported(result.head, "README.md")).toBe(true);
+    expect(result.tier.level).toBe("risky");
+    expect(asked).toContain("list:.github/prompts");
+    expect(asked).not.toContain("list:.github/workflows");
+  });
+  it("a cut root listing, or a .github that is a link, falls back to asking each folder by name", async () => {
+    for (const root of [rootOf([{ name: "src", kind: "dir" }], false), { ...rootOf([{ name: ".github", kind: "symlink" }]), ".github": { entries: [], complete: true } }]) {
+      const { host, asked } = counted(hostOf({ ...folderWith(".github/prompts", "p.md", "Read README.md.\n"), tree: { ...folderWith(".github/prompts", "p.md", "").tree, ...root } }));
+      const result = await read(host);
+      expect(asked).toContain("kind:.github/prompts");
+      expect(imported(result.head, "README.md")).toBe(true);
+    }
   });
 });

@@ -16,3 +16,18 @@ Each mutant below was applied singly to the production file, `tests/unit/instruc
 | M8 - sensitive-list.ts `INSTRUCTION_GITHUB_FOLDERS` | Remove `.github/prompts` from the list (so also from `isInstructionPath`). | killed: 1 failed (the folders the reviewer named are in the list) |
 | M9 - change-tier-read.ts `docStemOf` | Remove the `fileTypeOf(path) !== "prose"` check (a code file's name counts). | killed: 1 failed |
 | M10 - change-tier-read.ts `readHeadFacts` | Remove `if (!inFolders.whole) importsKnown = false;`. | killed: 4 failed |
+
+## Review round (root listing, review mutants)
+
+The review replaced the 43 per-folder `pathKind` probes with one listing of the repository root (and one of `.github` when it is there), with the per-folder probes kept as the fallback when a listing cannot be had, is cut, or `.github` is a link. Run against `instruction-folders-complete-1208.test.ts` and `change-tier-third-round.test.ts`, each restored byte for byte.
+
+| Mutant / production location | Mutation | Result |
+|---|---|---|
+| R1 - change-tier-read.ts `docWordsOf` | Word regex `[\p{L}]+` (no digits, no `-`/`_` joins). | killed: 2 failed |
+| R2 - sensitive-list.ts `folderPattern` | Drop the `(^\|/)` anchor. | killed: 1 failed |
+| R3 - change-tier-read.ts `foldersFromListing` | Match root names case-sensitively. | killed: 1 failed |
+| R4 - change-tier-read.ts `foldersFromListing` | Remove the linked-`.github` fallback. | killed: 1 failed |
+| R5 - change-tier-read.ts `foldersFromListing` | Drop the `.github` sub-listing's folders. | killed: 1 failed |
+| R6 - change-tier-read.ts `foldersFromListing` | A root listing that cannot be had reads as no folders. | killed: 4 failed |
+| R7 - change-tier-read.ts `namedPathsOf` | Keep `WORD_MARK` entries in the followed paths. | killed: 1 failed |
+| R8 - change-tier-read.ts `docStemOf` | Stem up to the LAST dot. | killed: 1 failed |
