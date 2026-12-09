@@ -180,7 +180,7 @@ describe("learning meter in the deployed process: the shared one-at-a-time compa
     expect(busy.statusCode).toBe(429);
     expect((JSON.parse(busy.text()) as { error: { type: string } }).error.type).toBe("busy");
     expect(s.sent).toEqual([]);
-    expect(s.lines).toContainEqual({ event: "overrun_busy", company: claims.cid });
+    expect(s.lines).toContainEqual({ event: "overrun_busy", company: claims.cid, cause: "price_estimated" });
     await s.agent.settle(a.reservation, 10);
     expect((await post(s.gateway.server)).statusCode).toBe(200);
   });

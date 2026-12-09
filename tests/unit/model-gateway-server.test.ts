@@ -55,6 +55,8 @@ it("reports other holds as 429 with retry-after, keeps fixed scope prefixes", as
   const f = setup({ caps: new FixedCapsSource({ ...caps, task: 250 }) });
   await f.meter.reserve({ scope, caps: { ...caps, task: 250 }, estimateMicros: 200 });
   const r = await call(f.deps); expect(r.status).toBe(429); expect(r.headers["retry-after"]).toBe("2"); expect(r.text()).toContain("budget_held");
+  // BUSY-RETRY-1209: only the overrun-busy answer carries the retry mark; a budget hold is not it.
+  expect(r.headers["x-rovara-overrun-busy"]).toBeUndefined();
   for (const [field, prefix] of [["personMonth", "ExceededBudget: User="], ["projectMonth", "Budget has been exceeded! Project="], ["companyMonth", "Budget has been exceeded! Team="]]) {
     const x = setup({ caps: new FixedCapsSource({ ...caps, [field!]: 0 }) }); const response = await call(x.deps); expect(response.status).toBe(422); expect(response.text()).toContain(prefix);
   }

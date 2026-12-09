@@ -56,6 +56,17 @@ export function partsOf(final: FinalAnswer | undefined, checked: Pick<AnswerChec
   return { parts: names, unanswered: names.filter((name) => !answered.some((key) => samePart(keyOf(name), key))) };
 }
 
+/**
+ * REPAIR-1209: whether `after` keeps every part `before` knew of, and answers every part `before` answered (by the same name rule as above). A view whose parts are unknown (a kept sentence named no part) covers only a view
+ * with no parts either: a reply cannot make a part disappear, or lose a part it had answered, and still count as better.
+ */
+export function coversParts(before: PartsView, after: PartsView): boolean {
+  if (before.parts.length === 0) return true;
+  if (after.parts.length === 0) return false;
+  const has = (list: readonly string[], name: string): boolean => list.some((own) => samePart(keyOf(own), keyOf(name)));
+  return before.parts.every((name) => has(after.parts, name) && (has(before.unanswered, name) || !has(after.unanswered, name)));
+}
+
 /** What a line says was checked: the files the model named, or else the files Code saw it open. */
 function withFiles(line: string, opened: readonly string[]): string {
   const base = shortLine(line, OWN_LINE_CHARS);

@@ -6,7 +6,7 @@
 //  - the re-read refuses secret-shaped files (the same refusal as the code lookup), so the check cannot tell a model what a secret file holds;
 //  - a sentence that fails any of it is removed. A check that could not finish (a read failed, a limit was reached) never counts as a pass: its sentences are removed.
 import { ANSWER_LIMITS, type AnswerCitation } from "@agentx/contracts";
-import { checkClaims, hasCodeToken, type CitationFileReader, type CitationRef, type ClaimToCheck } from "../citations/citation-check.js";
+import { checkClaims, hasCodeToken, type CitationFileReader, type CitationRef, type CitationResult, type ClaimToCheck } from "../citations/citation-check.js";
 import { neutralizeSourceMarkers, plainLine } from "./frame.js";
 import type { FinalAnswer } from "./protocol.js";
 import { holdsPrivateKey, redactedLines, secretShapedPath } from "./secret-files.js";
@@ -58,6 +58,13 @@ export const SENTENCE_CHARS = 400;
 
 export type SentenceDropReason = "uncited" | "source_not_found" | "unreadable" | "code_name_not_in_quote" | "numbers_not_in_quote" | "over_source_limit" | "other";
 
+/**
+ * REPAIR-1209: why a removed sentence was removed, in fixed words only (the log's `droppedReasons`, and what the one repair turn tells the model). `quote_too_short` is the `source_not_found` that came from a quote under
+ * `PROSE_QUOTE_MIN_CHARS`. The three the model can fix by copying a longer quote or leaving a name out are `REPAIRABLE_DROPS`.
+ */
+export type DropDetail = "code_name_not_in_quote" | "source_not_found" | "quote_too_short" | "other";
+export const REPAIRABLE_DROPS: readonly DropDetail[] = Object.freeze(["code_name_not_in_quote", "source_not_found", "quote_too_short"]);
+
 export interface KeptSentence {
   text: string;
   /** Indexes into `sources`. */
@@ -73,6 +80,8 @@ export interface AnswerCheck {
   /** How many sentences the model wrote (after the bound) and how many were removed, with fixed reasons. */
   written: number;
   dropped: SentenceDropReason[];
+  /** Parallel to `dropped`: the same reasons with a too-short quote told apart (fixed words). */
+  droppedWhy: DropDetail[];
   /** The words of each removed sentence (made plain), in the order they were written: only ever shown as something Code could NOT confirm, never as a claim (BETA-ANSWERS-1208). */
   droppedSentences: string[];
   /** The part of the question each kept sentence says it answers, and each removed sentence (only those that named one), so a part left with no kept sentence is named as not confirmed. */
@@ -109,21 +118,34 @@ export async function checkAnswer(input: { final: FinalAnswer; heads: ReadonlyMa
   const dropped: SentenceDropReason[] = [];
   const droppedPlaces: AnswerCheck["droppedPlaces"] = [];
   const droppedSentences: string[] = [];
+  const droppedWhy: DropDetail[] = [];
   const keptParts: string[] = [];
   const droppedSentenceParts: AnswerCheck["droppedSentenceParts"] = [];
-  const result: AnswerCheck = { kept, sources, dropped, droppedSentences, droppedPlaces, keptParts, droppedSentenceParts, written: sentences.length, complete: checked.complete };
+  const result: AnswerCheck = { kept, sources, dropped, droppedWhy, droppedSentences, droppedPlaces, keptParts, droppedSentenceParts, written: sentences.length, complete: checked.complete };
   checked.claims.forEach((claim, index) => {
     const sentence = sentences[index]!;
     const before = dropped.length;
     const keptBefore = kept.length;
     if (sentence.cites.some((cite) => "kind" in cite)) keepTaskSentence(sentence, input.task, result);
     else keepCodeSentence(claim, claims[index]!, result);
-    if (dropped.length > before) { droppedSentences.push(sentence.text); droppedSentenceParts.push(sentence.part); }
+    if (dropped.length > before) { droppedSentences.push(sentence.text); droppedSentenceParts.push(sentence.part); droppedWhy.push(dropDetailOf(dropped[dropped.length - 1]!, claim.results, sentence)); }
     if (sentence.part !== undefined && kept.length > keptBefore) keptParts.push(sentence.part);
   });
   return result;
 }
 
+
+/**
+ * The fixed reason a removed sentence is told about: a `source_not_found` caused by a quote under the minimum length is `quote_too_short`; any reason outside the repairable three is `other`.
+ * A sentence that cites task state is always `other`: the repair turn is about quotes copied from code, the task may have been revoked since the question was asked (a retry then carries no task data at all), and a
+ * removed task citation is never a reason to ask the model for another look at task data.
+ */
+function dropDetailOf(reason: SentenceDropReason, results: readonly CitationResult[], sentence: FinalAnswer["sentences"][number]): DropDetail {
+  if (sentence.cites.some((cite) => "kind" in cite)) return "other";
+  if (reason === "code_name_not_in_quote") return reason;
+  if (reason !== "source_not_found") return "other";
+  return results.some((result) => result.outcome === "source_not_found" && result.reason === "quote_too_short") ? "quote_too_short" : "source_not_found";
+}
 
 function keepTaskSentence(sentence: FinalAnswer["sentences"][number], task: { taskId: string; shown: string } | undefined, result: AnswerCheck): void {
   const taskCites = sentence.cites.filter((cite) => "kind" in cite);
