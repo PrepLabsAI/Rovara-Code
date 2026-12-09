@@ -653,7 +653,11 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     return todo.length <= chunk.length ? { done: true } : { done: false, after: chunk.at(-1)!.taskId };
   };
 
-  /** The tasks judged to wait on the person that have no row: counted as misses, and each row written (never over a newer one). */
+  /**
+   * The tasks judged to wait on the person that have no row: each row is written (never over a newer one). A MISS is counted only for a row this scan wrote and then confirmed: the task, read again after the write, still waits at
+   * the revision written. A task whose wait ended between its judgement and the row read (a decision made while the scan ran: its row was removed by that decision), or whose row a writer put in that time, is not a miss, and a
+   * row written for a wait that ended in that moment is taken back. What stays is a task that waited, at one revision, with no row, and that is what a writer that did not keep the index leaves.
+   */
   const repairMissingRows = async (personId: string, judged: ReadonlyArray<{ taskId: string; item: DecisionItem | undefined }>, counts: ReconcileCounts): Promise<void> => {
     if (judged.length === 0) return;
     const have = await deps.store.getMany(judged.map((entry) => waitingRowKey({ companyId, personId, taskId: entry.taskId })));
@@ -663,9 +667,11 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const row = stored === undefined ? undefined : waitingRowOf(stored, companyId, personId);
       if (row !== undefined && await renewWaitingRow(deps.store, row, nowMs()).catch(() => false)) counts.renewed += 1;
       if (stored !== undefined) continue;
+      if (!await writeMissingRow(personId, entry.taskId)) continue;
+      counts.repaired += 1;
+      if (!await stillWaitingAtWrite(personId, entry.taskId)) { counts.repaired -= 1; continue; }
       counts.missing += 1;
       if (entry.item !== undefined) counts.missingCards += 1;
-      if (await writeMissingRow(personId, entry.taskId)) counts.repaired += 1;
     }
   };
 
@@ -675,6 +681,18 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     if (task?.workflow === undefined || kind === undefined) return false;
     const at = new Date(nowMs()).toISOString();
     return (await deps.store.put({ ...waitingRowPut({ companyId, personId, taskId, revision: task.workflow.revision, kind, at, nowMs: nowMs() }), condition: when.absent() })).applied;
+  };
+
+  /** After a row was written: the task still waits at the row's revision (else the row is taken back, if it is still the one written, and the write was no miss). */
+  const stillWaitingAtWrite = async (personId: string, taskId: string): Promise<boolean> => {
+    const key = waitingRowKey({ companyId, personId, taskId });
+    const written = await deps.store.get(key);
+    const writtenRow = written === undefined ? undefined : waitingRowOf(written, companyId, personId);
+    if (writtenRow === undefined) return false;
+    const task = await readTask(deps, taskId);
+    if (task?.workflow?.revision === writtenRow.revision && nominatesDecision(task) !== undefined) return true;
+    await dropWaitingRow(deps.store, writtenRow).catch(() => false);
+    return false;
   };
 
   // The gate's proofs contain a fresh nonce. A dev-route retry has no proof to retain, so validate the already-recorded decision with the engine's historical transition after checking live authority again.

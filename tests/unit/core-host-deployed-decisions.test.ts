@@ -1792,6 +1792,89 @@ describe("the 'waiting on you' index", () => {
     });
   });
 
+  describe("the miss count is not fooled by the ordinary races of a scan", () => {
+    it("a card decided while the scan runs (judged waiting, its row removed by the decision before the row read) is no miss: nothing is counted, no row is written, the alarm's metric is never emitted", async () => {
+      const t = await setup();
+      const taskId = await t.waitingTask("dev-a");
+      const who = cardCaller("dev-a");
+      const shownDigest = (await view(t.deps, "dev-a")).digests[cardOf(taskId)]!;
+      await call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/evidence-opened`, { requestId: randomUUID(), shownDigest });
+      const real = t.world.store.getMany.bind(t.world.store);
+      let decided = false;
+      const spy = vi.spyOn(t.world.store, "getMany").mockImplementation(async (keys) => {
+        // The person approves after the scan judged the task (it waited) and before the scan reads its row.
+        if (!decided && keys.some((key) => key.sk === `TASK#${taskId}`)) {
+          decided = true;
+          expect((await call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/approve`, { requestId: randomUUID(), shownDigest }))?.statusCode).toBe(200);
+        }
+        return await real(keys);
+      });
+      const counts = await t.deps.reconcilePerson(who);
+      spy.mockRestore();
+      expect(decided).toBe(true);
+      expect(counts).toMatchObject({ missing: 0, missingCards: 0, repaired: 0 });
+      expect(await rowOf(t, "dev-a", taskId)).toBeUndefined();
+    });
+
+    it("a task that waits with no row is still a miss, counted once its row is written and the wait confirmed (a single bad writer pages)", async () => {
+      const t = await setup();
+      const taskId = await t.waitingTask("dev-a");
+      await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: "dev-a", taskId }) });
+      expect(await t.deps.reconcilePerson(cardCaller("dev-a"))).toMatchObject({ missing: 1, missingCards: 1, repaired: 1 });
+      expect(await rowOf(t, "dev-a", taskId)).toBeDefined();
+    });
+
+    it("a wait that ends in the moment after the scan wrote its row (a decision) is no miss either", async () => {
+      const t = await setup();
+      const taskId = await t.waitingTask("dev-a");
+      const who = cardCaller("dev-a");
+      const shownDigest = (await view(t.deps, "dev-a")).digests[cardOf(taskId)]!;
+      await call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/evidence-opened`, { requestId: randomUUID(), shownDigest });
+      await t.world.store.delete({ key: waitingRowKey({ companyId: ORG, personId: "dev-a", taskId }) });
+      const real = t.world.store.put.bind(t.world.store);
+      let ended = false;
+      const spy = vi.spyOn(t.world.store, "put").mockImplementation(async (request) => {
+        const result = await real(request);
+        // The person approves right after the scan's row is written: the decision removes the row with the wait.
+        if (!ended && request.item.sk === `TASK#${taskId}`) { ended = true; expect((await call(t.deps, who, "POST", `${decisionCardPath(cardOf(taskId))}/approve`, { requestId: randomUUID(), shownDigest }))?.statusCode).toBe(200); }
+        return result;
+      });
+      const counts = await t.deps.reconcilePerson(who);
+      spy.mockRestore();
+      expect(ended).toBe(true);
+      expect(counts).toMatchObject({ missing: 0, missingCards: 0 });
+      expect(await rowOf(t, "dev-a", taskId)).toBeUndefined();
+    });
+  });
+
+  describe("two passes at once (an event delivered twice) cannot write each other's place away", () => {
+    it("a pass whose cursor write is overtaken stops and writes nothing more: the end of the backfill another pass wrote stays", async () => {
+      const t = await setup({ backfilled: false });
+      const base = { companyId: ORG, store: t.world.store, now: () => t.world.clock.now, log: () => undefined, members: async () => ["dev-a"], principalOf: async (personId: string) => principalOf(personId) };
+      const quick = createDecisionsReconcileService({ ...base, reconcilePerson: (caller) => t.deps.reconcilePerson(caller) });
+      const seen: Array<boolean | undefined> = [];
+      const slow = createDecisionsReconcileService({
+        ...base,
+        // The same pass, started at the same time, runs to its end while this one is inside dev-a's scan, then this one saves its place.
+        reconcilePerson: async (caller, scan) => {
+          expect(await quick.pass({ budgetMs: 60_000 })).toMatchObject({ cycleComplete: true });
+          const place = { phase: "tasks" as const, cursor: "x", read: 25, calls: 1 };
+          await scan?.checkpoint?.(place);
+          seen.push(scan?.hasRoom?.());
+          return { scanned: 0, nominated: 0, cards: 0, missing: 0, missingCards: 0, repaired: 0, renewed: 0, resume: place };
+        },
+      });
+      const report = await slow.pass({ budgetMs: 60_000 });
+      // Its checkpoint was refused, so the scan was told to stop (no room), and its final write was refused too.
+      expect(seen).toEqual([false]);
+      expect(report).toMatchObject({ overtaken: true, cycleComplete: false });
+      const cursor = await t.world.store.get(reconcileCursorKey(ORG));
+      expect(typeof cursor?.["backfilledAt"]).toBe("string");
+      expect(cursor?.["scan"]).toBeUndefined();
+      expect(cursor?.["cycles"]).toBe(1);
+    });
+  });
+
   describe("a person's scan is resumable (the first person of a pass cannot stall the backfill)", () => {
     /** A company where dev-a has `count` waiting tasks (rows removed: as if they waited before the index), against a clock where each chunk of a scan takes `chunkMs`. */
     async function slowWorld(count: number, chunkMs: number) {
@@ -1907,7 +1990,7 @@ describe("the 'waiting on you' index", () => {
       // A pass that does nothing (a spent budget) keeps the place it was given, never starting the cycle over.
       await put({ after: "dev-a", scan: { personId: "dev-b", phase: "involved", read: 0, calls: 0 } });
       expect(await service.pass({ budgetMs: 0 })).toMatchObject({ persons: 0 });
-      expect(await t.world.store.get(reconcileCursorKey(ORG))).toMatchObject({ after: "dev-a" });
+      expect(await t.world.store.get(reconcileCursorKey(ORG))).toMatchObject({ after: "dev-a", scan: { personId: "dev-b", phase: "involved" } });
     });
   });
 

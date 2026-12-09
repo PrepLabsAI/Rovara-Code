@@ -56,8 +56,9 @@ export interface DocumentMilestones extends CodeMilestones {
   register(handler: CodeMilestoneHandler): () => void;
   /**
    * The sweep: up to 25 milestones that are due, oldest first, from the due-time index. Each task's milestones are delivered as after a commit.
-   * `startWithinMs` bounds when a task's delivery may START (measured from the call): a task not started stays due, as it was, for the next sweep. A delivery that started is never cut (it can take one send's time), so the caller
-   * leaves room for that after the bound. Absent: every task read is delivered (the laptop's tick, the other hosts' passes).
+   * `startWithinMs` bounds when a handler's call may START (measured from the call, the read of the due rows included): a task, or the rest of a task's milestones, not started stays due, as it was, for the next sweep. A call
+   * that started is never cut (it can take one send's time), so the caller leaves room for that after the bound; a task with several milestones and handlers is not one send but a call each, which is why the bound is on each
+   * call and not on each task. Absent: every task read is delivered whole (the laptop's tick, the other hosts' passes).
    */
   deliverDue(options?: { startWithinMs?: number | undefined }): Promise<{ attempted: number }>;
 }
@@ -128,12 +129,37 @@ export function createDocumentMilestones(options: DocumentMilestonesOptions): Do
     return used;
   }
 
+  /** One handler's turn for one milestone: claimed, told, and marked done; or failed and released. `stop`: no call starts at or after `stopAt`. `open`: the handler still owes it (the claim was not won, or it failed with attempts left), after `used` attempts. */
+  async function tellHandler(item: StoredDocument, milestone: CodeMilestone, handler: CodeMilestoneHandler, stopAt: number | undefined): Promise<{ stop: true } | { stop?: undefined; open: boolean; used: number }> {
+    const [tries, done, lease, pending] = [`tries_${handler.name}`, `done_${handler.name}`, `lease_${handler.name}`, `pending_${handler.name}`];
+    let used = typeof item[tries] === "number" ? item[tries] : 0;
+    if (item[done] !== true && used < CODE_MILESTONE_ATTEMPTS_MAX) {
+      if (stopAt !== undefined && now() >= stopAt) return { stop: true };
+      const at = now();
+      const claimed = await update(item, {
+        ops: [change.set(lease, at + CODE_MILESTONE_LEASE_MS), change.add(tries, 1)],
+        condition: when.and(when.present(), when.notExists(done), when.or(when.notExists(lease), when.lt(lease, at)), when.or(when.notExists(tries), when.lt(tries, CODE_MILESTONE_ATTEMPTS_MAX))),
+      });
+      if (!claimed) return { open: true, used: 0 };
+      used += 1;
+      try {
+        await handler.on(milestone);
+        await update(item, { ops: [change.set(done, true), change.remove(lease), change.remove(pending)], condition: when.present() });
+        return { open: false, used };
+      } catch (error) {
+        log("code_milestone.handler_failed", { taskId: milestone.taskId, kind: milestone.kind, handler: handler.name, attempt: used, error: error instanceof Error ? error.name : "unknown" });
+        used = await releaseFailure(item, lease, tries, pending, used, error);
+      }
+    }
+    return { open: item[done] !== true && used < CODE_MILESTONE_ATTEMPTS_MAX, used };
+  }
+
   /**
    * Tells the registered handlers each milestone of the task they have not yet heard. A handler takes a claim on the milestone first (a lease and an attempt counted in one conditional write), so two deliveries that meet
    * tell it once; a handler that threw is told again by the next delivery, until it has had `CODE_MILESTONE_ATTEMPTS_MAX` attempts. A milestone every handler has heard or been given up on leaves the sweep's index. Never
-   * throws for a handler's failure.
+   * throws for a handler's failure. `stopAt` (a time of `now`): no handler's call starts at or after it; the rest stays as it was, due.
    */
-  async function deliver(taskId: string): Promise<void> {
+  async function deliver(taskId: string, stopAt?: number): Promise<void> {
     const registered = [...handlers];
     const rows = await queryAll(store, { pk: `DEVTASK#${taskId}`, sk: { op: "beginsWith", prefix: KEY_PREFIX } });
     for (const item of rows) {
@@ -149,31 +175,11 @@ export function createDocumentMilestones(options: DocumentMilestonesOptions): Do
       let settled = true;
       let attempts = 0;
       for (const handler of registered) {
-        const [tries, done, lease, pending] = [`tries_${handler.name}`, `done_${handler.name}`, `lease_${handler.name}`, `pending_${handler.name}`];
-        let used = typeof item[tries] === "number" ? item[tries] : 0;
-        if (item[done] !== true && used < CODE_MILESTONE_ATTEMPTS_MAX) {
-          const at = now();
-          const claimed = await update(item, {
-            ops: [change.set(lease, at + CODE_MILESTONE_LEASE_MS), change.add(tries, 1)],
-            condition: when.and(when.present(), when.notExists(done), when.or(when.notExists(lease), when.lt(lease, at)), when.or(when.notExists(tries), when.lt(tries, CODE_MILESTONE_ATTEMPTS_MAX))),
-          });
-          if (!claimed) {
-            settled = false;
-            continue;
-          }
-          used += 1;
-          try {
-            await handler.on(milestone);
-            await update(item, { ops: [change.set(done, true), change.remove(lease), change.remove(pending)], condition: when.present() });
-            continue;
-          } catch (error) {
-            log("code_milestone.handler_failed", { taskId, kind: milestone.kind, handler: handler.name, attempt: used, error: error instanceof Error ? error.name : "unknown" });
-            used = await releaseFailure(item, lease, tries, pending, used, error);
-          }
-        }
-        if (item[done] !== true && used < CODE_MILESTONE_ATTEMPTS_MAX) {
+        const told = await tellHandler(item, milestone, handler, stopAt);
+        if (told.stop) return;
+        if (told.open) {
           settled = false;
-          attempts = Math.max(attempts, used);
+          attempts = Math.max(attempts, told.used);
         }
       }
       if (settled) await settle();
@@ -212,16 +218,16 @@ export function createDocumentMilestones(options: DocumentMilestonesOptions): Do
       };
     },
     async deliverDue(sweep = {}) {
+      const stopAt = sweep.startWithinMs === undefined ? undefined : now() + sweep.startWithinMs;
       const own = await dueRows();
       const tasks = new Set(own.map((row) => row["taskId"]).filter((id): id is string => typeof id === "string"));
-      const began = now();
       const started = new Set<string>();
       for (const taskId of tasks) {
         // Out of the time to start in: this task and the rest stay due (oldest first, so the next sweep begins with them).
-        if (sweep.startWithinMs !== undefined && now() - began >= sweep.startWithinMs) break;
+        if (stopAt !== undefined && now() >= stopAt) break;
         started.add(taskId);
         try {
-          await deliver(taskId);
+          await deliver(taskId, stopAt);
         } catch (error) {
           log("code_milestone.sweep_failed", { taskId, error: error instanceof Error ? error.name : "unknown" });
         }

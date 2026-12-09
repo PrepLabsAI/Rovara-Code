@@ -667,7 +667,8 @@ export class ControlPlaneStack extends Stack {
     }).addAlarmAction(notifyOperator);
     // The "waiting on you" index's reconcile (packages/broker/src/core-host/decisions-reconcile.ts, run in the notify-deliver pass) writes a task's missing row and counts it. After a company's first complete cycle (the backfill)
     // a missing row means some writer of a task's wait did not keep the index, so a person's card was hidden until the reconcile repaired it: counted in DecisionsIndexMiss, and ANY one pages (one miss is a one-off
-    // datapoint, since the row is repaired where it is found; a threshold above 1 or a 2-of-3 rule could never see a single missed writer). The backfill itself (tasks that were already waiting when the index shipped,
+    // datapoint, since the row is repaired where it is found; a threshold above 1 or a 2-of-3 rule could never see a single missed writer). A find counts only after the reconcile wrote the row AND read the task again still waiting at that
+    // revision, so the ordinary races of a scan (a card decided between its judgement and its row read) are not counted, and one real find is still one datapoint. The backfill itself (tasks that were already waiting when the index shipped,
     // found in each company's first cycle) counts in DecisionsIndexBackfilled instead, which no alarm reads, so the first deploy to a company with existing waits does not page. The broker emits both as dimensionless
     // embedded metrics in `naming.metricsNamespace`, as the connector alarms' are.
     new cloudwatch.Alarm(this, "DecisionsIndexMissAlarm", {

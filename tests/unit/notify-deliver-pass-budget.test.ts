@@ -5,6 +5,7 @@ import type { DocumentStore, OrgId } from "@agentx/contracts";
 import type { CoreService } from "../../packages/broker/src/core-host/core-runtime.js";
 import { DECISIONS_RECONCILE_MAX_MS, DECISIONS_RECONCILE_MIN_MS } from "../../packages/broker/src/core-host/decisions-reconcile.js";
 import { MILESTONE_SWEEP_MAX_MS, MILESTONE_SWEEP_SEND_MS, NOTICES_RESERVED_MS, milestoneSweepStartMs } from "../../packages/broker/src/aws/milestone-home.js";
+import { TASK_END_RECONCILE_MAX_MS } from "../../packages/broker/src/aws/task-end-reconcile.js";
 import { withNotifyDeliverWork } from "../../packages/broker/src/aws/notify-deliver-pass.js";
 import type { DocumentMilestones } from "../../packages/broker/src/core/milestones/milestones.js";
 
@@ -72,6 +73,14 @@ describe("the notify-deliver pass's budgets", () => {
       // The latest a task starts, plus one delivery at its slowest, leaves the notices the reserve (or the sweep has no window).
       if (start > 0) expect(pass - (start + MILESTONE_SWEEP_SEND_MS)).toBeGreaterThanOrEqual(NOTICES_RESERVED_MS);
     }
+  });
+
+  it("the task-end reconcile's own bound leaves the sweep a real window on the deployed pass (a gateway that is down cannot starve it)", () => {
+    // The sweep needs more than 15 s of the pass left (10 s for one send, 5 s for the notices): the reconcile may take its whole bound and a task is still started.
+    expect(TASK_END_RECONCILE_MAX_MS).toBeGreaterThanOrEqual(3_000);
+    expect(milestoneSweepStartMs(DEPLOYED_PASS_MS - TASK_END_RECONCILE_MAX_MS)).toBeGreaterThanOrEqual(1_000);
+    // The old way: three tries of 3 s and their waits (over 10 s), every pass: no sweep at all.
+    expect(milestoneSweepStartMs(DEPLOYED_PASS_MS - 10_250)).toBe(0);
   });
 
   it("a pass too short for the sweep and the reserve runs no sweep at all: the notices come first with all of it", async () => {
