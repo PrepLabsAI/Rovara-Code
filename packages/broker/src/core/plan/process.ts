@@ -7,6 +7,8 @@ import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, planQ
 import { planCitesCode } from "../../developer/plan-evidence-keys.js";
 import { planDryRunFindings, readPlanDryRunOutcome } from "../../developer/plan-dry-run-results.js";
 import { isDocsOnlyTier, planQualityFindings } from "../../developer/plan-quality.js";
+import { estimateTier } from "../decisions/change-tier.js";
+import { planFiles } from "../decisions/plan-facts.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import {
   PLAN_AUTO_REVISIONS_MAX, PLAN_SELF_CHECK_NOTES_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, droppedCheckSentence, flaggedOwnCheckIds, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes, withoutChecks,
@@ -86,6 +88,17 @@ function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFin
 interface PlanState { plan: PlanDocument; canonical: string; proposal: WorkflowCheckProposal | undefined; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[]; tried: Array<{ checkId: string; class: PlanDryRunClass }> }
 
 /** What the plan step goes on with once Rovara's own flagged checks are dropped (the state as it was when none is flagged). */
+/**
+ * Whether the plan's change is documents only, as the tier this plan records will say. The self-check runs before the step that ends planning writes the estimate (`withTierEstimate`, `smallPlanRoute`), so the task's own tier is
+ * still the one before this plan (none, for a first plan): read the plan's files the same way here (beta 1208g: a README append was called "static-only" and spent its one revision). A tier already read from a diff joins it (its
+ * kinds only add up, as `recordTier` adds them), so a tier from a diff with code is never read as documents only; an earlier forecast is replaced, as it is when the plan is recorded. The proof table reads the diff's tier, never this.
+ */
+function planDocsOnly(workflow: NonNullable<TaskRecord["workflow"]>, plan: PlanDocument, at: string): boolean {
+  const kept = workflow.flow?.tier;
+  const kinds = estimateTier({ plannedPaths: planFiles(plan) }, { at }).kinds;
+  return isDocsOnlyTier({ flow: { tier: { kinds: kept === undefined || kept.source === "estimate" ? kinds : [...kept.kinds, ...kinds] } } });
+}
+
 function afterDrops(state: PlanState, needs: { docsOnly: boolean }): PlanState {
   const dropped = dropFlaggedChecks(state.plan, state.findings, needs, state.tried);
   if (dropped === undefined) return state;
@@ -146,7 +159,7 @@ export async function processPlanAnswer(
       const outcome = readPlanDryRunOutcome({
         events: proposed.length === 0 ? [] : await operationEvents(deps, input.operation), planText: answer.content, proposed, workerFeatures: [PLAN_DRY_RUN_FEATURE],
       });
-      findings = [...planQualityFindings(plan, { kind: "plan", needs: { docsOnly: isDocsOnlyTier(workflow) } }), ...planDryRunFindings({ outcome, expectOnBase: plan.checks?.expectOnBase })];
+      findings = [...planQualityFindings(plan, { kind: "plan", needs: { docsOnly: planDocsOnly(workflow, plan, iso(deps)) } }), ...planDryRunFindings({ outcome, expectOnBase: plan.checks?.expectOnBase })];
       notes = [...kept.notes, ...selfCheckNotes(outcome)];
       tried = outcome.status === "TRIED" ? outcome.results.map((result) => ({ checkId: result.checkId, class: result.class })) : [];
     } catch (error) {
@@ -160,7 +173,7 @@ export async function processPlanAnswer(
     const revisable = autoRevisableFindings(findings, true);
     if (revisable.length > 0 && revisionLeft) return askAgain(planRevisionPrompt(revisable), checksToKeep(plan));
     // The one revision is spent (or there is nothing to revise): a check Rovara wrote and then flagged is Rovara's mistake, never the person's to judge. It is dropped here, before the person is asked, and said so in plain words.
-    ({ plan, canonical, proposal, findings, notes, tried } = afterDrops({ plan, canonical, proposal, findings, notes, tried }, { docsOnly: isDocsOnlyTier(workflow) }));
+    ({ plan, canonical, proposal, findings, notes, tried } = afterDrops({ plan, canonical, proposal, findings, notes, tried }, { docsOnly: planDocsOnly(workflow, plan, iso(deps)) }));
   }
 
   const prefix = planDocumentPrefix(task, answer.artifact.id);

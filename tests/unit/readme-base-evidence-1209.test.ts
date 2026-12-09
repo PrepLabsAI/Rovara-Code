@@ -13,6 +13,11 @@ import { readHeadFacts, tierFilesOfRead } from "../../packages/broker/src/core/m
 import { isContentOnlyChange } from "../../packages/broker/src/core/proof/content-only.js";
 import { buildProofTable } from "../../packages/broker/src/core/proof/proof-table.js";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
+import { processPlanAnswer } from "../../packages/broker/src/core/plan/process.js";
+import type { OperationRecord, TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
+import { isStaticReaderCommand } from "../../packages/broker/src/developer/plan-quality.js";
+import { createHarness } from "../support/task-flow-harness.js";
+import { planAnswer, planDocument } from "../support/plan-documents.js";
 
 const REPO = "seller-intel";
 const HEAD = "44fca711e9f4bbc49d3ce01a642a3fdf2c68971b";
@@ -145,9 +150,131 @@ describe("the owner's rules stay", () => {
     expect(table.rows[0]).toMatchObject({ result: "passed" });
   });
 
+  it("a second reader whose pass is doubted, or a scenario that passed beside the reader, keeps the strict rule", () => {
+    const table = (extra: { doubtedCheckIds?: string[]; plan?: PlanDocument; scenarioRows?: Array<{ scenarioId: string; title: string; status: "PASSED" }> }) => buildProofTable({
+      plan: extra.plan ?? PLAN, docsOnly: true, changedDocuments: ["README.md"], checkBaseRuns: BASE_RUNS, checkResults: PLAN.checks!.proposed.map((check) => ({ checkId: check.id, status: "PASS" as const })),
+      scenarioRows: extra.scenarioRows ?? [], testProof: undefined, candidateDigest: undefined, ...(extra.doubtedCheckIds === undefined ? {} : { doubtedCheckIds: extra.doubtedCheckIds }),
+    }).rows[0]!;
+    expect(table({ doubtedCheckIds: ["proposed-2"] }).result).not.toBe("proven");
+    expect(table({ plan: { ...PLAN, scenarioProves: { "readme-shown": ["1"] } }, scenarioRows: [{ scenarioId: "readme-shown", title: "The README is shown", status: "PASSED" }] }).result).toBe("passed");
+  });
+
   it("a second reader that failed, or did not run, is never hidden by the proof beside it", () => {
     const run = (status: "FAILED" | "UNKNOWN") => buildProofTable({ plan: PLAN, docsOnly: true, changedDocuments: ["README.md"], checkBaseRuns: BASE_RUNS, checkResults: PLAN.checks!.proposed.map((check) => ({ checkId: check.id, status: check.id === "proposed-2" ? status : ("PASS" as const) })), scenarioRows: [], testProof: undefined, candidateDigest: undefined }).rows[0]!;
     expect(run("FAILED").result).toBe("failed");
     expect(run("UNKNOWN").result).not.toBe("proven");
+  });
+});
+
+// Review of #2009: the checks beside the failing reader need only "read files" (`isStaticReaderCommand`), so that rule must not take a command that runs a program for a reader.
+describe("a check that only looks like a reader runs a program, so it is never a reader", () => {
+  const sh = (script: string) => ({ executable: "sh", args: ["-c", script] });
+  it.each([
+    ["git grep with a pager (-O)", { executable: "git", args: ["grep", "-O./run.sh", "x", "HEAD", "--", "README.md"] }],
+    ["git grep --open-files-in-pager", { executable: "git", args: ["grep", "--open-files-in-pager=./run.sh", "x"] }],
+    ["git -c core.fsmonitor status", { executable: "git", args: ["-c", "core.fsmonitor=./run.sh", "status"] }],
+    ["git -c diff.external diff", { executable: "git", args: ["-c", "diff.external=./run.sh", "diff", "HEAD~1"] }],
+    ["git --config-env", { executable: "git", args: ["--config-env=core.pager=X", "log", "-p"] }],
+    ["git --git-dir", { executable: "git", args: ["--git-dir=docs/x", "grep", "y"] }],
+    ["git diff --ext-diff", { executable: "git", args: ["diff", "--ext-diff", "HEAD~1"] }],
+    ["git show --textconv", { executable: "git", args: ["show", "--textconv", "HEAD:README.md"] }],
+    ["git log --output", { executable: "git", args: ["log", "--output=README.md"] }],
+    ["an environment assignment before git", sh("GIT_EXTERNAL_DIFF=./run.sh git diff HEAD~1")],
+    ["git config from the environment", sh("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=./run.sh git status")],
+    ["a PATH set before a reader", sh("PATH=.:$PATH; grep -q x README.md")],
+    ["BASH_ENV before an inner shell", sh("BASH_ENV=./run.sh bash -c 'cat README.md'")],
+    ["the repository's own grep", { executable: "./grep", args: ["x", "README.md"] }],
+    ["the repository's own shell", { executable: "./sh", args: ["-c", "cat README.md"] }],
+    ["rg --pre", { executable: "rg", args: ["--pre", "./run.sh", "x", "README.md"] }],
+    ["sort --compress-program", { executable: "sort", args: ["-S1", "--compress-program=./run.sh", "README.md"] }],
+    ["sort -o", { executable: "sort", args: ["-o", "README.md", "README.md"] }],
+    ["sed's e command", { executable: "sed", args: ["-n", "1e ./run.sh", "README.md"] }],
+    ["sed's e flag", { executable: "sed", args: ["-n", "s/.*/.\\/run.sh/ep", "README.md"] }],
+    ["sed's w command", { executable: "sed", args: ["-n", "1w out", "README.md"] }],
+    ["sed -f", { executable: "sed", args: ["-f", "x.sed", "README.md"] }],
+    ["awk piping to a command in a variable", { executable: "awk", args: ["BEGIN{c=\"./run.sh\"; print \"x\" | c}"] }],
+    ["awk writing a file", { executable: "awk", args: ["{print $0 > \"README.md\"}", "x"] }],
+    ["awk -f", { executable: "awk", args: ["-f", "x.awk", "README.md"] }],
+    ["find -fls", { executable: "find", args: [".", "-fls", "out"] }],
+  ])("%s", (_name, command) => {
+    expect(isStaticReaderCommand(command)).toBe(false);
+  });
+
+  it.each([
+    ["git grep at HEAD (the beta check)", { executable: "git", args: ["grep", "-q", "-F", LINE, "HEAD", "--", "README.md"] }],
+    ["git -C a folder", { executable: "git", args: ["-C", "repo/a", "grep", "-q", "x", "HEAD", "--", "README.md"] }],
+    ["git --no-pager log", { executable: "git", args: ["--no-pager", "log", "-1", "--", "README.md"] }],
+    ["git diff --quiet", { executable: "git", args: ["diff", "--quiet", "$ROVARA_BASE_SHA", "HEAD", "--", "src"] }],
+    ["a system grep by path", { executable: "/usr/bin/grep", args: ["-q", "x", "README.md"] }],
+    ["a locale before grep", sh("LC_ALL=C grep -q x README.md")],
+    ["sed -n with a range", { executable: "sed", args: ["-n", "/^## Use/,/^## /p", "README.md"] }],
+    ["sed -n s///p", { executable: "sed", args: ["-n", "s/one/two/p", "README.md"] }],
+    ["awk NR>1", { executable: "awk", args: ["NR>1", "README.md"] }],
+    ["sort -u", { executable: "sort", args: ["-u", "README.md"] }],
+  ])("still a reader: %s", (_name, command) => {
+    expect(isStaticReaderCommand(command)).toBe(true);
+  });
+
+  const tableWith = (plan: PlanDocument, baseRuns: Record<string, "passed" | "failed"> = BASE_RUNS) => buildProofTable({
+    plan, docsOnly: true, changedDocuments: ["README.md"], checkBaseRuns: baseRuns,
+    checkResults: plan.checks!.proposed.map((check) => ({ checkId: check.id, status: "PASS" as const })), scenarioRows: [], testProof: undefined, candidateDigest: undefined,
+  }).rows[0]!;
+
+  it("a check beside the failing reader that hides a program behind git options keeps the strict rule", () => {
+    for (const command of [{ executable: "git", args: ["-c", "core.fsmonitor=./run.sh", "status"] }, { executable: "git", args: ["grep", "-O./run.sh", LINE, "--", "README.md"] }]) {
+      expect(tableWith(withExtraCheck({ id: "proposed-5", label: "Status", command: { ...command, cwd, timeoutSeconds: 600 } })).result).toBe("passed");
+    }
+  });
+
+  it("extra readers that assert nothing (cat, test -f) neither give nor take the proof: without a failing reader the row is not proven", () => {
+    const trivial = [
+      { id: "proposed-5", label: "Show the README", command: { executable: "cat", args: ["README.md"], cwd, timeoutSeconds: 600 } },
+      { id: "proposed-6", label: "README is there", command: { executable: "test", args: ["-f", "README.md"], cwd, timeoutSeconds: 600 } },
+    ];
+    const plan = trivial.reduce<PlanDocument>((current, check) => ({ ...current, checks: { ...current.checks!, proposed: [...current.checks!.proposed, check], proves: { ...current.checks!.proves, [check.id]: ["1"] } } }), PLAN);
+    expect(tableWith(plan).result).toBe("proven");
+    expect(tableWith(plan, { "proposed-3": "passed" }).result).toBe("passed");
+    // A trivial reader predicted and recorded failing on the unchanged code is still the only thing that can carry the proof; one that passes there (README.md was always there) carries nothing.
+    const onlyTrivial: PlanDocument = { ...plan, checks: { ...plan.checks!, expectOnBase: { ...plan.checks!.expectOnBase, "proposed-5": "fail", "proposed-6": "fail" }, proves: { ...plan.checks!.proves, "proposed-1": ["nc1"], "proposed-2": ["nc1"] } } };
+    expect(tableWith(onlyTrivial, { "proposed-3": "passed", "proposed-5": "passed", "proposed-6": "passed" }).result).toBe("passed");
+  });
+});
+
+// The follow-up #2009 named: the plan self-check ran before the tier estimate was written (00:48:45.810Z against .930Z), so a first README plan was called "static-only" and spent its one revision.
+describe("the plan self-check reads the plan's own tier, not the task's tier from before the plan", () => {
+  const operation = (taskId: string): OperationRecord => ({
+    pk: "WORKSPACE#w", sk: "OPERATION#44444444-4444-4444-8444-444444444444", entityType: "OPERATION", id: "44444444-4444-4444-8444-444444444444", workspaceId: "w", companyId: "company-a", eventSequence: 0,
+    kind: "task", workflowMode: "PLAN", status: "SUCCEEDED", fence: 1, requestId: "55555555-5555-4555-8555-555555555555", payloadHash: "a".repeat(64),
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), dispatch: { kind: "task", projectRevision: 1, payload: { taskId } },
+  } as unknown as OperationRecord);
+  async function settle(evidencePaths: readonly string[], flow?: WorkflowSnapshot["flow"]) {
+    const h = createHarness();
+    await h.registerProject();
+    const created = createWorkflowSnapshot({
+      taskId: "11111111-1111-4111-8111-111111111111", ownerId: "a".repeat(64), now: new Date().toISOString(), definitionVersion: "1.1.0",
+      checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [] },
+    });
+    const workflow = flow === undefined ? created : { ...created, flow };
+    const task = { pk: `DEVTASK#${workflow.taskId}`, sk: "META", taskId: workflow.taskId, companyId: "company-a", project: "payments", startingRevision: 1, workflow, workspaceId: "w" } as unknown as TaskRecord;
+    const claims = [{ id: "1", text: `README.md ends with the line "${LINE}".`, evidence: evidencePaths.map((path) => ({ kind: "code" as const, path, startLine: 1, endLine: 2, note: "The file." })) }];
+    const checks = { checks: [{ label: "README has the new line", cwd: "repo/demo", kind: "file-contains", path: "README.md", text: LINE, proves: ["1", "nc1"], expectOnBase: "fail" }], none_reason: null };
+    const answer = { content: planAnswer(planDocument({ claims, decisions: [], notChanging: ["None"] }), { checks: checks as never }), artifact: { id: "plan", createdAt: new Date().toISOString() } };
+    return processPlanAnswer(h.deps, { put: async () => undefined }, { task, workflow, operation: operation(task.taskId), answer });
+  }
+
+  it("a first plan that changes only README.md is taken as it is: no 'static-only' revision is spent", async () => {
+    const result = await settle(["repo/demo/README.md"]);
+    expect(result.kind === "plan_again" ? result.prompt : result.kind).toBe("planned");
+  });
+
+  it("a plan that also names code is still sent back for a claim proved only by reading", async () => {
+    const result = await settle(["repo/demo/README.md", "repo/demo/src/app.py"]);
+    expect(result.kind === "plan_again" ? result.prompt : result.kind).toContain("claim-static-only");
+  });
+
+  it("a tier from a diff with code stands: a README-only revision of that task is not documents only", async () => {
+    const real = recordTier(undefined, { level: "standard", kinds: ["code_config", "docs"], source: "diff", reasons: [], at: now } as never).flow;
+    const result = await settle(["repo/demo/README.md"], real);
+    expect(result.kind === "plan_again" ? result.prompt : result.kind).toContain("claim-static-only");
   });
 });
