@@ -373,16 +373,16 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
 
 /**
  * The payload, the features it needs and the extra callbacks of a run of a task's selected checks: shared by a rerun of the checks and by the first check after a coding run (`startFirstChecks`). A string is the sentence that
- * refuses the step (a dependency that cannot be pinned, a dev container). `withEval` is false for the first check of a coding run, which never asks for the paid eval round (it was not going to run there before).
+ * refuses the step (a dependency that cannot be pinned, a dev container). `first` is true for the first check of a coding run: it never asks for the paid eval round (it was not going to run there before) and never makes a worker feature a condition (a worker without one runs the checks without pictures).
  */
-export async function checksStepInputs(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnapshot }, workflow: WorkflowSnapshot, selected: ReturnType<typeof workflowSelectedChecks>, withEval = true): Promise<string | Pick<StepInput, "payload" | "requires" | "extraActions">> {
+export async function checksStepInputs(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnapshot }, workflow: WorkflowSnapshot, selected: ReturnType<typeof workflowSelectedChecks>, first = false): Promise<string | Pick<StepInput, "payload" | "requires" | "extraActions">> {
   const readiness = selected.map((check) => check.command);
   // Lane L12: a rerun of the checks also saves the raw parts of its evidence (test reports, coverage) for the pack, when this install keeps evidence.
   const capture = deps.keepEvidence !== undefined;
   // The task's pinned environment: a verification run whose first commands are the environment's checks is told its selection, budget and dependencies.
   const testPlan = await testPlanFor(deps, task, "CHECKS", readiness);
   if (typeof testPlan === "string") return testPlan;
-  const evalRequest = withEval ? await evalRequestForChecks(deps, task, workflow) : undefined;
+  const evalRequest = first ? undefined : await evalRequestForChecks(deps, task, workflow);
   const evalPromptLocations = evalRequest === undefined ? undefined : await promptLocationsFor(deps, task);
   const generalFakes = await generalFakesOf(deps, task, workflow);
   // TE-H1 browser evidence (DEC 241): only with the evidence capture, and only for a project whose owner set a recipe (read fail-closed by the seam; a fault is no recipe). It asks the worker to photograph the changed pages. A worker
@@ -391,7 +391,7 @@ export async function checksStepInputs(deps: TaskFlowDeps, task: TaskRecord & { 
   const payload = jsonOf({ ...(evalRequest === undefined ? {} : { evalRequest }), ...(evalPromptLocations === undefined ? {} : { evalPromptLocations }), ...(readiness.length === 0 ? {} : { readiness }), ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }), ...(capture ? { evidenceCapture: true } : {}), ...(generalFakes === undefined ? {} : { generalFakes }), ...(browserRecipe === undefined ? {} : { browserEvidence: browserRecipe }), ...baseOf(task, workflow) });
   return {
     payload,
-    requires: ["task.workflowMode", ...(readiness.length === 0 ? [] : ["task.readiness"]), ...(payload["workflowBase"] === undefined ? [] : ["task.workflowBase"]), ...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...(browserRecipe?.video === undefined ? [] : [BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE]), ...(testPlan === undefined ? [] : testPlan.requires), ...(generalFakes === undefined ? [] : [GENERAL_FAKES_FEATURE])],
+    requires: ["task.workflowMode", ...(readiness.length === 0 ? [] : ["task.readiness"]), ...(payload["workflowBase"] === undefined ? [] : ["task.workflowBase"]), ...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...(browserRecipe?.video === undefined || first ? [] : [BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE]), ...(testPlan === undefined ? [] : testPlan.requires), ...(generalFakes === undefined ? [] : [GENERAL_FAKES_FEATURE])],
     // A run the broker asked for an eval may ask for its trusted eval plan (DEC 253c `eval-plan`); no other run's capability names it.
     ...(browserRecipe === undefined && evalRequest === undefined ? {} : { extraActions: [...(browserRecipe === undefined ? [] : browserRecipe.signIn === undefined ? ["browser-evidence"] : ["browser-evidence", "browser-evidence-sign-in"]), ...(evalRequest === undefined ? [] : [EVAL_PLAN_DELIVERY_ACTION])] }),
   };
@@ -409,7 +409,7 @@ export async function startFirstChecks(deps: TaskFlowDeps, row: RowRef): Promise
   const { workflow } = task;
   if (workflow.checkPolicy === undefined) return settled(deps, row, await firstChecksNotStarted(deps, row));
   const receivedAt = iso(deps);
-  const inputs = await checksStepInputs(deps, task, workflow, workflowSelectedChecks(workflow.checkPolicy), false);
+  const inputs = await checksStepInputs(deps, task, workflow, workflowSelectedChecks(workflow.checkPolicy), true);
   if (typeof inputs === "string") {
     await commitWorkflow(deps, task, blockWorkflow(workflow, inputs, receivedAt));
     return settled(deps, row, "STALE");

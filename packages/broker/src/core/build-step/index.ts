@@ -8,7 +8,7 @@ import { runAutofix } from "./autofix.js";
 import { recordMaintained, startBranchSync } from "./maintain.js";
 import { recordPublished, startPublication } from "./publish.js";
 import { recordBuilt, recordReviewed } from "./results.js";
-import { startFirstChecks, startImplementation, startReview } from "./start.js";
+import { settled, startFirstChecks, startImplementation, startReview } from "./start.js";
 import { recordCritiqued, startCriticRevision, startPlanCritique } from "../plan/check.js";
 import { isNonCandidateRound, settleNonCandidateRound } from "../e2e/verification.js";
 
@@ -32,7 +32,11 @@ export function createBuildSteps(): BuildSteps {
           // The first check of a coding run's code, for a project with a browser recipe (`queueFirstChecks`): no application round stands behind it.
           const workflow = (await readTask(deps, row.taskId))?.workflow;
           if (workflow !== undefined && workflow.e2e?.required !== true) return startFirstChecks(deps, row);
-          if (deps.applicationE2E === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "application admission is unavailable");
+          // A row whose task is gone has nothing to run (settled, never an error retried for ever); a task with required application checks needs the seam.
+          if (deps.applicationE2E === undefined) {
+            if (workflow === undefined) return settled(deps, row, "STALE");
+            throw agentXError("RUNTIME_UNAVAILABLE", "application admission is unavailable");
+          }
           return deps.applicationE2E.rounds.runRow(row);
         }
         case "IMPLEMENT": return startImplementation(deps, row);

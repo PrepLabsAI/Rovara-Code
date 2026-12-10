@@ -663,7 +663,7 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
     delete payload["evalPromptLocations"];
     log(deps, { event: "eval_prompt_locations_dropped_unsupported_worker" });
   }
-  withoutUnsupportedBrowserEvidence(browserDropped, payload, (entry) => log(deps, entry));
+  withoutUnsupportedBrowserEvidence(browserDropped, payload, features, (entry) => log(deps, entry));
   // W-PREP: the task's own preparation in best effort goes only to a worker that lists the feature.
   withoutUnsupportedSetupMode(spec.kind, payload, features, (entry) => log(deps, entry));
   // START: the clone phase goes only to a worker that lists the phases (an older one prepares in one pass).

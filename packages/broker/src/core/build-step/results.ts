@@ -144,7 +144,7 @@ function requiredApplicationVerifierAvailable(deps: TaskFlowDeps, workflow: Work
 }
 
 /** What a coding run's result holds when its verification is about to be recorded: the second step of the first check (`queueFirstChecks`) reads it. */
-interface BuiltRun { workflow: WorkflowSnapshot; policied: WorkflowSnapshot; operation: OperationRecord; reported: Record<string, unknown>; results: readonly Parameters<typeof workflowCheckResultCleared>[0][]; ordered: boolean }
+interface BuiltRun { workflow: WorkflowSnapshot; policied: WorkflowSnapshot; operation: OperationRecord; reported: Record<string, unknown>; results: readonly Parameters<typeof workflowCheckResultCleared>[0][]; ordered: boolean; devcontainer: boolean }
 
 async function queueApplicationChecks(deps: TaskFlowDeps, task: TaskRecord, run: BuiltRun, candidate: ReturnType<typeof createCandidateManifest>, reviewBase: NonNullable<WorkflowSnapshot["reviewBase"]>, now: string): Promise<boolean> {
   const { workflow } = run;
@@ -159,7 +159,7 @@ async function queueApplicationChecks(deps: TaskFlowDeps, task: TaskRecord, run:
 }
 
 /**
- * TE-H1 pictures on the first check: a project whose owner saved a browser recipe (and that this install can use) has its first coding run's checks run once more as a real CHECKS run, which is the one that photographs the
+ * TE-H1 pictures on the first check: a project whose owner saved a browser recipe (and that this install can use, with no dev container: its fresh start rewrites files and could stop the checks) has its first coding run's checks run once more as a real CHECKS run, which is the one that photographs the
  * changed pages and merges them into the evidence pack. Only the first candidate of a plain workflow, and only for a build whose own checks passed, so nothing that could block or send back is changed: every other case
  * (no recipe, no evidence capture, a fix round, a program, ordered work, a later candidate, a plan-unnamed test change) returns false and the caller records the verification exactly as it always did. What only the coding
  * run knows is recorded now on the workflow the CHECKS run starts from (`recordWorkflowVerification` keeps the "test strength" of the same code; the plan-checked test changes, the detected and disputed checks and the
@@ -167,15 +167,16 @@ async function queueApplicationChecks(deps: TaskFlowDeps, task: TaskRecord, run:
  */
 async function queueFirstChecks(deps: TaskFlowDeps, task: TaskRecord, run: BuiltRun, candidate: ReturnType<typeof createCandidateManifest>, reviewBase: NonNullable<WorkflowSnapshot["reviewBase"]>, now: string): Promise<boolean> {
   const { workflow, policied, operation, reported } = run;
-  if (deps.browserEvidence === undefined || deps.keepEvidence === undefined || run.ordered || !run.results.every(workflowCheckResultCleared)) return false;
+  if (deps.browserEvidence === undefined || deps.keepEvidence === undefined || run.ordered || run.devcontainer || !run.results.every(workflowCheckResultCleared)) return false;
   if (workflow.program !== undefined || workflow.fixSource !== undefined || workflow.candidate !== undefined || policied.checkPolicy === undefined) return false;
   // A recipe this install cannot use (or one that cannot be read) is no recipe: the first check is recorded as before.
   if (await deps.browserEvidence.recipe(task).catch(() => undefined) === undefined) return false;
   // A change to existing tests the plan did not name blocks as a code fault on the ordinary path: it is left to that path, which judges it again.
   const judged = await builtTestChanges(deps, task, workflow, candidate.digest, reported);
   if (judged?.turn === true) return false;
-  // The CHECKS run must be startable: a step its test plan refuses (or that cannot be read) is never diverted to, so the pictures cost the task nothing.
-  const inputs = await checksStepInputs(deps, task as TaskRecord & { workflow: WorkflowSnapshot }, workflow, workflowSelectedChecks(policied.checkPolicy), false).catch(() => undefined);
+  // The CHECKS run must be startable: a step its test plan refuses (or that cannot be read) is never diverted to, so the pictures cost the task nothing. The inputs are read here only to learn that; `startFirstChecks` reads them
+  // again when the run starts (they are never stored), so a refusal that appears in between blocks the task with Retry there.
+  const inputs = await checksStepInputs(deps, task as TaskRecord & { workflow: WorkflowSnapshot }, workflow, workflowSelectedChecks(policied.checkPolicy), true).catch(() => undefined);
   if (inputs === undefined || typeof inputs === "string") return false;
   let next = WorkflowSnapshotSchema.parse({ ...policied, revision: workflow.revision + 1, stage: "VERIFY", state: "WAITING", updatedAt: now, candidate, reviewBase });
   next = { ...next, ...testStrengthFact("IMPLEMENT", reported, candidate.digest, operation.mutationUnsupported === true) };
@@ -368,7 +369,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
       }
     }
     if (results.length === 0 && !reviewOnly) { failure = WORKFLOW_BLOCK_REASONS.noCheckResults; throw new Error("there are no selected check results"); }
-    if (mode === "IMPLEMENT" && await queueApplicationChecks(deps, task, { workflow, policied, operation, reported, results, ordered: judged?.binding !== undefined }, candidate, expectedBase, now)) return;
+    if (mode === "IMPLEMENT" && await queueApplicationChecks(deps, task, { workflow, policied, operation, reported, results, ordered: judged?.binding !== undefined, devcontainer: project.definition.devcontainer !== undefined }, candidate, expectedBase, now)) return;
     next = recordWorkflowVerification(verifying, {
       candidate,
       checks: { candidateDigest: candidate.digest, producer: "agentx-worker-checks", environmentId: task.workspaceId, recordedAt: now, results, ...reviewOnlyMarks(reviewOnly, checks.data) },

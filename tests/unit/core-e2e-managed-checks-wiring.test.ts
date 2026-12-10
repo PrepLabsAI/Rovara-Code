@@ -65,12 +65,14 @@ describe("managed CHECKS wiring", () => {
   });
 });
 
-it("CHECKS dispatch refuses a missing application seam and forwards a valid row once", async () => {
-  const h = createHarness();
-  const row = { kind: "CHECKS" as const, taskId: "11111111-1111-4111-8111-111111111111", workflowRevision: 1 };
+it("CHECKS dispatch refuses a missing application seam for a required round, settles a row whose task is gone, and forwards a valid row once", async () => {
+  const h = await fixture();
+  const row = { kind: "CHECKS" as const, taskId: h.task.taskId, workflowRevision: h.task.workflow!.revision };
   const steps = createBuildSteps();
   delete h.deps.applicationE2E;
   await expect(steps.runRow(h.deps, row)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+  // A row whose task is gone is settled, not an error that is tried again for ever.
+  await expect(steps.runRow(h.deps, { ...row, taskId: "11111111-1111-4111-8111-111111111111" })).resolves.toBe("STALE");
   const seen: unknown[] = [];
   h.deps.applicationE2E = { rounds: { runRow: async (actual: typeof row) => { seen.push(actual); return "WAITING"; } } } as never;
   await expect(steps.runRow(h.deps, row)).resolves.toBe("WAITING");

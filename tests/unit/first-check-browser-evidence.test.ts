@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  BROWSER_EVIDENCE_FEATURE, WORKER_INVOCATION_FEATURES, change, createCandidateManifest, encodeBrowserEvidenceUpload, mutationRanSentence, outsidePlanNote,
+  BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, WORKER_INVOCATION_FEATURES, change, createCandidateManifest, encodeBrowserEvidenceUpload, mutationRanSentence, outsidePlanNote,
   type BrowserEvidenceCaptured, type OrgId, type WorkflowSnapshot, type WorkflowTestChanges,
 } from "@agentx/contracts";
 import { CAPABILITY_HEADER, createCallbackHandler } from "../../packages/broker/src/services/callbacks.js";
@@ -22,7 +22,7 @@ import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-ma
 import { toDocument, type OperationRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { hostedBrowserEvidence } from "../../packages/broker/src/core-host/hosted-browser-evidence.js";
 import { hostedKeepEvidence } from "../../packages/broker/src/core-host/hosted-evidence.js";
-import { createHarness, newRequestId } from "../support/task-flow-harness.js";
+import { createHarness, definition, newRequestId } from "../support/task-flow-harness.js";
 
 // What the plan names and what the coder changed are answered by hand (the judgement and the readers are their own tests); everything else is the real thing.
 const answers = vi.hoisted(() => ({ judged: undefined as undefined | { record: unknown; turn: boolean }, judgedCalls: 0, files: undefined as undefined | { files: Array<{ path: string }>; complete: boolean } }));
@@ -54,9 +54,9 @@ const report = (status: "PASS" | "FAIL" = "PASS") => ({ status: status === "PASS
   checks: [{ id: "readiness:0", label: "npm test", source: "project", before: "passed", after: status === "PASS" ? "passed" : "failed", class: status === "PASS" ? "passing" : "regression", output: " Tests  5 passed (5)\n", durationMs: 700, exitCode: status === "PASS" ? 0 : 1 }] });
 const built = (checks: unknown, extra: Record<string, unknown> = {}) => ({ kind: "built" as const, result: { checks, workflowCandidateRepositories: CANDIDATE.repositories, workflowCheckCandidateRepositories: CANDIDATE.repositories, ...extra } });
 
-async function world(options: { features?: readonly string[]; recipe?: boolean; hosted?: boolean } = {}) {
+async function world(options: { features?: readonly string[]; recipe?: boolean; hosted?: boolean; devcontainer?: boolean } = {}) {
   const h = createHarness({ companyId: COMPANY, understandFirst: false, machines: { startingChecks: 0, features: options.features ?? WORKER_INVOCATION_FEATURES } });
-  await h.registerProject();
+  await h.registerProject(options.devcontainer === true ? { ...definition, devcontainer: { repository: "demo" } } : undefined);
   const blobs = createDocumentObjectStorage(h.store, { companyId: COMPANY });
   const evidence = { blobs, store: h.store, companyId: COMPANY, env: {}, now: () => h.clock.now, log: () => undefined };
   if (options.hosted !== false) {
@@ -324,9 +324,48 @@ describe("the first check never leaves a task waiting, never asks for more than 
     const flow = { ...task.workflow!.flow, tier: { reasons: [{ code: "eval_hint", path: "agent/agent.py" }] } };
     const workflow = { ...task.workflow!, flow } as unknown as WorkflowSnapshot;
     const selected = [{ id: "unit", label: "Unit", kind: "test", command: { cwd: "repo/demo", executable: "npm", args: ["test"], timeoutSeconds: 60 } }] as never;
-    const without = await checksStepInputs(w.h.deps, { ...task, workflow }, workflow, selected, false);
+    const without = await checksStepInputs(w.h.deps, { ...task, workflow }, workflow, selected, true);
     expect(typeof without === "string" ? undefined : without.payload?.["evalRequest"]).toBeUndefined();
     const withEval = await checksStepInputs(w.h.deps, { ...task, workflow }, workflow, selected);
     expect(typeof withEval === "string" ? undefined : withEval.payload?.["evalRequest"]).toMatchObject({ reason: "eval_hint" });
+  });
+});
+
+describe("what the first check leaves alone", () => {
+  it("a project with a dev container is recorded as before (its fresh start could rewrite files and stop the checks the coding run passed)", async () => {
+    const w = await world({ devcontainer: true });
+    await w.implemented();
+    expect((await w.now()).workflow).toMatchObject({ stage: "REVIEW", state: NOT_BLOCKED });
+    expect(await w.checksRun()).toBeUndefined();
+  });
+
+  it("a recipe with a video, on a worker that takes the pictures but not the video, is sent without its video; no browser feature is a condition of the first check", async () => {
+    const withVideo = { ...RECIPE, video: { fixtureDataOnly: true } };
+    for (const features of [WORKER_INVOCATION_FEATURES.filter((feature) => feature !== BROWSER_EVIDENCE_VIDEO_FEATURE), WORKER_INVOCATION_FEATURES.filter((feature) => feature !== BROWSER_EVIDENCE_VIDEO_FEATURE && feature !== BROWSER_EVIDENCE_FEATURE)]) {
+      const w = await world({ features, recipe: false });
+      w.h.deps.browserEvidence = { recipe: async () => withVideo as never, linesOf: async () => [] };
+      await w.implemented();
+      const run = (await w.checksRun())!;
+      expect(run.job).toBeDefined();
+      if (features.includes(BROWSER_EVIDENCE_FEATURE)) expect(run.job!.payload["browserEvidence"]).toEqual(RECIPE);
+      else expect(run.job!.payload).not.toHaveProperty("browserEvidence");
+      await w.finishChecks(run);
+      expect((await w.now()).workflow).toMatchObject({ stage: "REVIEW", state: NOT_BLOCKED });
+    }
+  });
+
+  it("started end to end for a task whose tier holds an eval hint, the first check sends no eval request", async () => {
+    const w = await world();
+    w.h.deps.artifacts ??= { list: async () => [], read: async () => undefined } as never;
+    const task = await w.now();
+    const base = task.workflow!;
+    const flow = { ...base.flow, tier: { reasons: [{ code: "eval_hint", path: "agent/agent.py" }] } };
+    await w.h.store.update({ key: taskKey(task.taskId), ops: [change.set("workflow", toDocument({ ...base, flow, revision: base.revision + 1, stage: "VERIFY", state: "WAITING", candidate: CANDIDATE }))] });
+    const revision = (await w.now()).workflow!.revision;
+    expect(await startFirstChecks(w.h.deps, { taskId: task.taskId, workflowRevision: revision })).toBe("STARTED");
+    const run = (await w.checksRun())!;
+    expect(run.job).toBeDefined();
+    expect(run.job!.payload).not.toHaveProperty("evalRequest");
+    expect(w.actionsOf(run.job!.callbackCapability)).not.toContain("eval-plan");
   });
 });
