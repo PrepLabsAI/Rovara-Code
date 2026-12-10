@@ -72,6 +72,22 @@ describe("keeping browser evidence", () => {
     expect(pack.result).toBe("verified");
   });
 
+  it("no raw file (a repository with no test command, a run that saved none): the browser upload still gives a kept pack with the visual check and its pairs", async () => {
+    const w = world();
+    const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    // No `evidence-raw.json` (the actions list nothing) and the run's own checks as the broker knows them: the pack holds those, the not-captured line, and the pictures.
+    expect(await keepEvidence({ ...w.deps, log: (event, fields) => logs.push({ event, fields }) }, input({ browserEvidence: captured() }))).toMatchObject({ kept: true });
+    expect(logs.map((entry) => entry.event)).toContain("evidence.not_captured");
+    const pack = await storedPack(w.blobs);
+    expect(pack.schemaVersion).toBe(2);
+    expect(pack.checks.find((entry) => entry.id === "browser_evidence")?.pairs?.map((pair) => pair.id)).toEqual(["/checkout"]);
+    expect(await held(w.blobs, "a")).toBeDefined();
+    // No project check at all (nothing the broker ran): the pictures still ride a pack.
+    const bare = world();
+    expect(await keepEvidence(bare.deps, input({ checks: [], browserEvidence: captured() }))).toMatchObject({ kept: true });
+    expect((await storedPack(bare.blobs)).checks.find((entry) => entry.id === "browser_evidence")?.pairs).toHaveLength(1);
+  });
+
   it("is read as the outcome the pull request's lines come from, and the v1 view never shows a picture as a passed check", async () => {
     const w = world();
     await keepEvidence(w.deps, input({ browserEvidence: captured() }));

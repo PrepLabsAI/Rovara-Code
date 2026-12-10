@@ -114,7 +114,7 @@ export interface CallbackDeps {
    * core/task-flow/money-stop.ts) asks the run to stop.
    */
   bookUsage?: ((operation: OperationRecord, events: ReadonlyArray<{ type: string; timestamp: string; payload: unknown }>) => Promise<unknown>) | undefined;
-  /** TE-H1 browser evidence, slice 3: the company's saved sign-ins (a laptop's secret files). Absent: `browser-evidence-sign-in` is answered "not available" (Cloud has no browser evidence yet). */
+  /** TE-H1 browser evidence, slice 3: the company's saved sign-ins (a laptop's secret files). Absent: `browser-evidence-sign-in` is answered "not available" (a hosted company does not wire saved sign-ins yet). */
   browserEvidenceSignIn?: Pick<BrowserEvidenceSignIn, "read"> | undefined;
   /** EVAL-WIRE-SOURCES (DEC 253c): the trusted eval plan, spend approval and base-score cache, answered to a CHECKS run the broker asked for an eval. Absent: `eval-plan` is answered "not available". */
   evalPlan?: EvalPlanSources | undefined;

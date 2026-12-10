@@ -6,6 +6,7 @@ import type { DocumentStore, ObjectStorage, OrgId } from "@agentx/contracts";
 import { createLocalEvidence, type LocalEvidence } from "./app/evidence.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { createCompanyEvidenceBlobs, type CompanyEvidenceBlobsOptions } from "./company-evidence-blobs.js";
+import { createCompanyBrowserUploadObjects } from "./company-browser-upload-objects.js";
 
 /**
  * The object tags the deployed bucket's lifecycle rules read (infra/lib/control-plane.ts `ExpireEvidenceShort`, `ExpireEvidenceStd`: prefix `private/`, tag `rovara-retention=<class>`). The keeper writes `evidence-std`
@@ -40,6 +41,8 @@ export function createHostedEvidence(options: HostedEvidenceOptions): LocalEvide
   return createLocalEvidence({
     flow: { store, companyId, log: (entry) => { log({ companyId, ...entry }); } },
     blobs: hostedEvidenceBlobs(options),
+    // TE-H1: the browser-evidence upload's hand-off object is under `browser-evidence/<workspace>/<operation>/`, which the evidence store above refuses; the keeper reads and drops it through its own company-bound handle.
+    uploadObjects: createCompanyBrowserUploadObjects({ blobs: options.blobs, store: options.store, companyId: options.companyId }),
     // TE-C1: the baseline the plan offered, looked up in this company's own records, only while the baseline switch is on.
     testEnv: { store, now: options.now, env: options.env },
   });

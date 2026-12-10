@@ -79,6 +79,8 @@ export function createLocalEvidence(options: {
   testEnv?: Pick<TestEnvDeps, "store" | "now" | "env"> | undefined;
   /** FIX-0518: whether the owner let this project's sandboxes reach the model hosts. Absent: the deny stands and the pack says nothing about it. */
   sandboxModelHostsAllowed?: ((project: string) => boolean) | undefined;
+  /** TE-H1: where the browser-evidence upload's hand-off object is read from and dropped (a hosted company's evidence store refuses keys outside the evidence folders). Absent: `blobs`, as on a laptop. */
+  uploadObjects?: ObjectStorage | undefined;
   /** FIX-0518 (L2): the state the task's worker machine was created with. Read first; the config setting above is only the answer when the machine cannot say (gone, Docker not answering, no machine on the record). */
   sandboxModelHostsOf?: ((machineId: string) => Promise<"denied" | "allowed" | undefined>) | undefined;
 }): LocalEvidence {
@@ -104,7 +106,8 @@ export function createLocalEvidence(options: {
       const { task, operation } = input;
       let late = false;
       const actions = operationArtifactActions({ store: flow.store, blobs }, task, operation);
-      const browser = await readBrowserEvidenceUpload({ store: flow.store, objects: blobs }, operation);
+      const uploads = { store: flow.store, objects: options.uploadObjects ?? blobs };
+      const browser = await readBrowserEvidenceUpload(uploads, operation);
       // An approved environment the task did not use says which words apply (the pin's), instead of the generic "No approved test environment".
       const environmentNote = await unusedEnvironmentNote({ store: flow.store }, task.companyId, task.project, task.taskId);
       const run = keepEvidence({
@@ -125,7 +128,7 @@ export function createLocalEvidence(options: {
       try {
         const result = await Promise.race([run, timeout]);
         // What the upload held is in the store now (or was refused): the hand-off object is not needed any more.
-        if (browser !== undefined) await dropBrowserEvidenceUpload({ store: flow.store, objects: blobs }, operation);
+        if (browser !== undefined) await dropBrowserEvidenceUpload(uploads, operation);
         return result;
       } finally { clearTimeout(timer); }
     },

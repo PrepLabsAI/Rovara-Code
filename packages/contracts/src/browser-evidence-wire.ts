@@ -5,7 +5,6 @@
 //     (`checkedBrowserEvidenceCaptured`) before anything of it is stored;
 //   - the download rule for a v2 pack's pairs (an image is served only when the task's CURRENT pack names it), the task page's before/after panel, and the pack read back as the outcome
 //     the pull request's text lines are written from;
-//   - the fixed words Cloud answers with while browser evidence is not on Cloud.
 // Browser-safe and pure: nothing here imports a Node module.
 import { z } from "zod";
 import {
@@ -24,8 +23,6 @@ export const BROWSER_EVIDENCE_VIDEO_FEATURE = "task.browserEvidenceVideo.v1" as 
 /** The invocation payload's field: the project's recipe, as the owner set it. Strict, so a worker that reads it reads exactly what was validated. */
 export const BrowserEvidencePayloadSchema = BrowserEvidenceRecipeSchema;
 export type BrowserEvidencePayload = BrowserEvidenceRecipe;
-/** Cloud's answer while browser evidence is not on Cloud (DEFERRED 1b-X5): fixed words, no echo of anything the caller sent. */
-export const BROWSER_EVIDENCE_NOT_ON_CLOUD = "Browser evidence is not on Cloud yet";
 
 // ---- the sign-in callback (slice 3)
 

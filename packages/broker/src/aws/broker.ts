@@ -21,7 +21,6 @@ import { createSlackWorkspaceBindings, type SlackWorkspaceOperatorEvent } from "
 import { type SlackInstallWiring } from "./slack-company-install.js";
 import { slackInstallThroughLambda } from "./slack-install-identity.js";
 import { sharedStateForBind, type SlackChannelWiring } from "./slack-channel-link.js";
-import { refuseBrowserEvidenceOnCloud } from "./browser-evidence-seam.js";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 
 import { cancelCallbackForbidden, verifyCancelCallbackCapability } from "./cancel-callback-capability.js";
@@ -5099,7 +5098,7 @@ async function handleCallback(
   action: string,
 ) {
   const token = request.headers["x-agentx-callback-capability"];
-  if (!token) throw agentXError("CALLBACK_FORBIDDEN", "callback capability is required"); refuseBrowserEvidenceOnCloud(action); // TE-H1: browser evidence is not on Cloud yet (DEFERRED 1b-X5)
+  if (!token) throw agentXError("CALLBACK_FORBIDDEN", "callback capability is required");
   // #201 Release A: accept the child format before any reconciler starts issuing it. The key
   // family is selected by the envelope, never by unverified claims or signature fallback.
   const cancelClaims = token.startsWith("cancel-v1.")
@@ -5108,7 +5107,7 @@ async function handleCallback(
   const claims = cancelClaims ?? verifyCapability(dependencies, token, action as CallbackClaims["actions"][number]);
   if (claims.workspaceId !== workspaceId || claims.operationId !== operationId) {
     throw agentXError("CALLBACK_FORBIDDEN", "callback route is outside the capability scope");
-  } if (action === EVAL_PLAN_DELIVERY_ACTION) throw agentXError("NOT_FOUND", "this callback is not available on this install"); // DEC 253c: only the core callback layer holds the eval sources; refused after the capability check, before any read
+  } if (action === EVAL_PLAN_DELIVERY_ACTION || action === "browser-evidence") throw agentXError("NOT_FOUND", "this callback is not available on this install"); // DEC 253c: only the core callback layer holds the eval sources (and TE-H1's browser evidence, which needs the core's recipe and operation records); refused after the capability check, before any read
   const operation = await requireOperation(dependencies, workspaceId, operationId);
   if (cancelClaims !== undefined) {
     if (operation.kind !== "cancel" || operation.id !== operationId || operation.workspaceId !== workspaceId
