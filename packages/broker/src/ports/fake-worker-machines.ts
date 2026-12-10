@@ -95,6 +95,13 @@ export class FakeWorkerMachines implements WorkerMachines {
     if (machine !== undefined) this.#set(machine, "terminated", 0);
   }
 
+  /** Test helper and port method: the same as `terminate` here (a later `start` for the key makes a new, empty machine); the ids released are kept for tests. */
+  readonly released: string[] = [];
+  async releaseVolume(machineId: string): Promise<void> {
+    this.released.push(machineId);
+    await this.terminate(machineId);
+  }
+
   async health(machineId: string): Promise<MachineHealth> {
     const machine = this.#machines.get(machineId);
     const checkedAt = this.#options.now().toISOString();

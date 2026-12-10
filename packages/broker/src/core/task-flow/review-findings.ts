@@ -20,7 +20,7 @@ import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { pressedRowItem } from "./dispatch-rows.js";
 import { findingAcceptItem, type FindingAcceptMethod } from "./finding-accept.js";
 import { ownerNoteItem, ownerRoundPlaceOf } from "./owner-note.js";
-import { CLOSED_TASK, NEVER_STARTED_TASK, WAITING_FOR_SPEND, admitRound, loadTaskAsFindingsAcceptor, ownerWords, parseBody, requireMayStartWork, waitingForSpend, type TaskActionsOptions } from "./owner-round.js";
+import { CLOSED_TASK, WAITING_FOR_SPEND, admitRound, requireStartableWorkspace, loadTaskAsFindingsAcceptor, ownerWords, parseBody, requireMayStartWork, waitingForSpend, type TaskActionsOptions } from "./owner-round.js";
 import { readTask, taskViewOf, type TaskView } from "./reads.js";
 import { tellLessons } from "./lessons-tell.js";
 import { acceptedOfRole, requirePageForSecurityAccept } from "./security-accept.js";
@@ -70,7 +70,7 @@ export async function resolveReviewFindings(deps: TaskFlowDeps, options: TaskAct
   if (due !== undefined) {
     const workspace = await readWorkspace(deps, task.workspaceId);
     if (workspace === undefined || workspace.status === "CLOSED") throw agentXError("CONFIG_INVALID", CLOSED_TASK);
-    if (workspace.status === "PREPARATION_FAILED") throw agentXError("CONFIG_INVALID", NEVER_STARTED_TASK);
+    await requireStartableWorkspace(deps, workspace);
   }
   // A fix (or a custom sequence's next coding or review step) is a round of paid model work: cap, admission, access. The draft pull request spends no model money of its own, but starts work for this person all the same.
   if (due === "IMPLEMENT" || due === "REVIEW") await admitRound(deps, options, { task, caller, requestId: request.requestId });

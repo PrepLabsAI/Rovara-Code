@@ -119,6 +119,28 @@ describe("Code's EC2 session machines, company by company", () => {
     expect(fleet).toBeInstanceOf(SessionWorkerFleet);
   });
 
+  it("releases the volume of a workspace that stays open: the compute is deleted as for a Close, only the owner's company can, and a start afterwards makes a new machine", async () => {
+    const world = createSessionMachinesWorld();
+    const a = world.machinesFor(COMPANY_A);
+    const b = world.machinesFor(COMPANY_B);
+    const workspaceId = world.workspace(COMPANY_A);
+    const started = await a.start({ machineKey: workspaceId, companyId: COMPANY_A });
+    await world.settle();
+    expect((await a.health(started.machineId)).state).toBe("ready");
+    // Another company's adapter reaches nothing.
+    await b.releaseVolume(started.machineId);
+    await world.settle();
+    expect(world.executions.filter((execution) => execution.stateMachineArn.endsWith(":deleter"))).toEqual([]);
+    await a.releaseVolume(started.machineId);
+    await world.settle();
+    expect(world.executions.filter((execution) => execution.stateMachineArn.endsWith(":deleter"))).toHaveLength(1);
+    expect((await a.health(started.machineId)).state).toBe("terminated");
+    // The workspace was not closed: the same key starts again, on a new machine.
+    const again = await a.start({ machineKey: workspaceId, companyId: COMPANY_A });
+    await world.settle();
+    expect((await a.health(again.machineId)).state).toBe("ready");
+  });
+
   it("refuses a spec that chooses what the worker runs: the launch template alone says", async () => {
     const world = createSessionMachinesWorld();
     const a = world.machinesFor(COMPANY_A);

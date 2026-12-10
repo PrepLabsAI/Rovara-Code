@@ -109,6 +109,7 @@ export class SessionManager {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const session = await this.get(workspaceId);
       const state = session?.state ?? "NONE";
+      refuseClosedSession(session);
       switch (state) {
         case "READY": {
           const ready = session!;
@@ -118,6 +119,7 @@ export class SessionManager {
           })))) continue;
           return readyAnswer(ready);
         }
+        case "DELETED":
         case "NONE":
         case "STOPPED":
         case "FAILED": {
@@ -145,7 +147,7 @@ export class SessionManager {
             : { Update: this.update(workspaceId, {
                 set: { ...provisioning },
                 // DEC 254zb: a new generation starts with no fallback reason; this one's is recorded when it is picked or launched.
-                remove: ["instanceId", "privateIp", "launchedAt", "readyAt", "executionArn", "machineFallback"],
+                remove: ["instanceId", "privateIp", "launchedAt", "readyAt", "executionArn", "machineFallback", ...releasedFields(state)],
                 ...(park ? { addWaiting: waitingOutboxId } : {}),
                 when: { state, generation: session.generation },
               }) };
@@ -171,8 +173,7 @@ export class SessionManager {
           return { ready: false, generation: current.generation, state };
         }
         case "DELETING":
-        case "DELETED":
-          throw agentXError("WORKSPACE_NOT_READY", "workspace compute has been deleted");
+          throw deletingRefusal(session!);
         default:
           return unhandledState(state);
       }
@@ -279,37 +280,73 @@ export class SessionManager {
    * otherwise be marked STOPPED by the reaper and kept for ever, after the task closed).
    */
   async deleteSession(workspaceId: string): Promise<{ state: "DELETING" | "DELETED" }> {
+    return this.removeCompute(workspaceId, false);
+  }
+
+  /**
+   * Releases the workspace's instance and volume while the workspace STAYS OPEN (a task parked on a person, all its work published): the same deletion as a Close, with the session marked `resumable`, so the next
+   * `ensureSession` provisions a new instance with a new, empty volume. A session already released for good (a Close) is left as it is: it is never made resumable. Idempotent.
+   */
+  async releaseForResume(workspaceId: string): Promise<{ state: "DELETING" | "DELETED" }> {
+    return this.removeCompute(workspaceId, true);
+  }
+
+  private async removeCompute(workspaceId: string, resumable: boolean): Promise<{ state: "DELETING" | "DELETED" }> {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const session = await this.get(workspaceId);
-      if (session === undefined || session.state === "DELETED") return { state: "DELETED" };
-      switch (session.state) {
-        case "NONE":
-          if (!(await this.conditional(this.update(workspaceId, {
-            set: { state: "DELETED" },
-            when: { state: "NONE", generation: session.generation },
-          })))) continue;
-          return { state: "DELETED" };
-        case "READY":
-        case "STOPPING":
-        case "STOPPED":
-        case "FAILED":
-          if (!(await this.conditional(this.update(workspaceId, {
-            set: { state: "DELETING" },
-            remove: ["executionArn"],
-            when: { state: session.state, generation: session.generation },
-          })))) continue;
-          await this.startDeletion({ ...session, state: "DELETING" });
-          return { state: "DELETING" };
-        case "DELETING":
-          if (session.executionArn === undefined) await this.startDeletion(session);
-          return { state: "DELETING" };
-        case "PROVISIONING":
-          throw agentXError("WORKSPACE_BUSY", "workspace compute is starting; retry the close");
-        default:
-          return unhandledState(session.state);
-      }
+      if (session === undefined) return { state: "DELETED" };
+      const settled = await this.removeFrom(workspaceId, session, resumable);
+      if (settled !== undefined) return settled;
     }
     throw agentXError("RUNTIME_UNAVAILABLE", "workspace session kept changing; retry the close");
+  }
+
+  /** One pass of `removeCompute` over the session as read: the answer, or undefined when the session changed under the write and must be read again. */
+  private async removeFrom(workspaceId: string, session: WorkspaceSession, resumable: boolean): Promise<{ state: "DELETING" | "DELETED" } | undefined> {
+    switch (session.state) {
+      case "DELETED":
+        return (await this.closeMakesFinal(workspaceId, session, resumable)) ? { state: "DELETED" } : undefined;
+      case "NONE":
+        return this.removeNeverProvisioned(workspaceId, session, resumable);
+      case "READY":
+      case "STOPPING":
+      case "STOPPED":
+      case "FAILED":
+        return this.startRemoval(workspaceId, session, resumable);
+      case "DELETING": {
+        if (!(await this.closeMakesFinal(workspaceId, session, resumable))) return undefined;
+        if (session.executionArn === undefined) await this.startDeletion(session);
+        return { state: "DELETING" };
+      }
+      case "PROVISIONING":
+        throw agentXError("WORKSPACE_BUSY", "workspace compute is starting; retry the close");
+      default:
+        return unhandledState(session.state);
+    }
+  }
+
+  /** A Close (not a release) of a session released for an open workspace makes the deletion final: the session is no longer resumable. False when the session changed under the write. */
+  private async closeMakesFinal(workspaceId: string, session: WorkspaceSession, resumable: boolean): Promise<boolean> {
+    if (resumable || session.resumable !== true) return true;
+    return this.conditional(this.update(workspaceId, { remove: ["resumable"], when: { state: session.state, generation: session.generation } }));
+  }
+
+  /** Nothing was ever provisioned: a release has nothing to remove (the session stays as it is for the next start to provision); a Close records DELETED. */
+  private async removeNeverProvisioned(workspaceId: string, session: WorkspaceSession, resumable: boolean): Promise<{ state: "DELETED" } | undefined> {
+    if (resumable) return { state: "DELETED" };
+    return (await this.conditional(this.update(workspaceId, { set: { state: "DELETED" }, when: { state: "NONE", generation: session.generation } }))) ? { state: "DELETED" } : undefined;
+  }
+
+  private async startRemoval(workspaceId: string, session: WorkspaceSession, resumable: boolean): Promise<{ state: "DELETING" } | undefined> {
+    const marks = resumable ? { resumable: true as const } : {};
+    const claimed = await this.conditional(this.update(workspaceId, {
+      set: { state: "DELETING", ...marks },
+      remove: ["executionArn"],
+      when: { state: session.state, generation: session.generation },
+    }));
+    if (!claimed) return undefined;
+    await this.startDeletion({ ...session, state: "DELETING", ...marks });
+    return { state: "DELETING" };
   }
 
   /**
@@ -767,6 +804,19 @@ function cancelledBy(error: unknown, index: number): boolean {
 function isConditionalFailure(error: unknown): boolean {
   return error instanceof Error && (error.name === "ConditionalCheckFailedException" || error.name === "TransactionCanceledException");
 }
+
+/** A session a Close deleted for good is refused a start; one released for an open workspace (`releaseForResume`, marked `resumable`) is provisioned again by the start. */
+function refuseClosedSession(session: WorkspaceSession | undefined): void {
+  if (session?.state === "DELETED" && session.resumable !== true) throw agentXError("WORKSPACE_NOT_READY", "workspace compute has been deleted");
+}
+
+/** The fields of a released session that a new generation drops: its old volume, and the mark that let it be provisioned again. */
+const releasedFields = (state: string): readonly ["volumeId", "resumable"] | readonly [] => (state === "DELETED" ? ["volumeId", "resumable"] as const : []);
+
+/** A session being deleted: a release says try again (it is made again once the deletion ends), a Close says the compute is gone. */
+const deletingRefusal = (session: WorkspaceSession) => (session.resumable === true
+  ? agentXError("WORKSPACE_BUSY", "workspace compute is being released; try again")
+  : agentXError("WORKSPACE_NOT_READY", "workspace compute has been deleted"));
 
 function unhandledState(state: never): never {
   throw agentXError("CONFIG_INVALID", `unsupported session state ${String(state)}`);

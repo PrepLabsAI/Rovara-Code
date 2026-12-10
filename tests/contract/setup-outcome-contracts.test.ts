@@ -19,9 +19,9 @@ describe("the prepare payload's setup mode", () => {
     expect(parses({ setupMode: true })).toBe(false);
   });
 
-  it("is refused together with a read-only or pinned preparation, which never runs the project's setup", () => {
+  it("is refused together with a read-only preparation, which never runs the project's setup; a task's own preparation may be pinned to the commit it started from (a preparation made again for a released workspace)", () => {
     expect(parses({ setupMode: "best_effort", readOnly: true })).toBe(false);
-    expect(parses({ setupMode: "best_effort", pins: [pin] })).toBe(false);
+    expect(parses({ setupMode: "best_effort", pins: [pin] })).toBe(true);
     expect(parses({ setupMode: "best_effort", readOnly: true, pins: [pin] })).toBe(false);
     expect(parses({ readOnly: true, pins: [pin] })).toBe(true);
   });

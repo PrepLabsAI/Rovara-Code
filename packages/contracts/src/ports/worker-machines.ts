@@ -111,6 +111,11 @@ export interface WorkerMachines {
   stop(machineId: string): Promise<void>;
   /** Destroys a machine and its volume. Idempotent. */
   terminate(machineId: string): Promise<void>;
+  /**
+   * Optional. Destroys a machine and its volume for a workspace that STAYS OPEN (a task parked while it waits on a person, whose work is all published): unlike `terminate`, a later `start` for the same `machineKey` gives a new machine
+   * with an empty volume, which the broker prepares again. Idempotent. An adapter that cannot do this leaves it out: the broker then never releases a volume of an open task on that adapter.
+   */
+  releaseVolume?(machineId: string): Promise<void>;
   /** Never throws for an unknown machine: it answers `terminated`. */
   health(machineId: string): Promise<MachineHealth>;
   /**
