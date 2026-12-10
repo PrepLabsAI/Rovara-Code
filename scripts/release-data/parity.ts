@@ -1,17 +1,20 @@
 // The parity check (plan section 12, M5a): renders beta's and production's release data from code, diffs them, and fails on any difference that is not on the short written allow-list
 // (parity-allowlist.json). Release data here is what the release passes that CAN differ between the two: the gateway's CDK context (model hold lists, Rovara AI mode, AI source kinds),
-// the control plane's stack parameters and context (test service images, verification results, the sign-in label), and the model register (offered models, holds, defaults).
+// the control plane's stack parameters and context (test service images, verification results, the sign-in label), the model register (offered models, holds, defaults), and the Slack, sign-in and
+// Linear settings (M5b, scripts/release-data/settings: sign-in methods, Slack switches and limits, the orchestrator's models, secret names, Linear's paths, the Slack app's slash commands). A value that
+// tells the environments apart by construction (a user pool, a client id, a team id, a host) is compared as set or not set, never as its text.
 //
 //   npx tsx scripts/release-data/parity.ts [--json]      exit 0: no difference outside the allow-list; 1: a difference, a stale allow-list row or a broken register; 2: usage
 //
 // Not covered here, and said so: the live probe (each qualified model callable, capabilities equal), the image digests a release builds (they are chosen per release, not written in code),
-// the Slack manifest, sign-in methods and Linear settings (M5b), and any value set by hand in an account (that is what the hand-edit list is for).
+// what the Slack and Linear apps hold on their own side (their slash commands, redirect and webhook URLs are recorded here, and set in each app), and any value set by hand in an account (the hand-edit list).
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MODEL_GATEWAY_DEFAULT_REGION, modelGatewayCdkContext } from "../model-gateway-release/context.js";
 import { signInEnvLabelContext } from "../release-production.js";
 import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, type ReleaseEnvironment } from "./control-plane.js";
 import { REGISTER_STEPS, heldModelList, loadModelRegister, offeredModelIds, type ModelRegister } from "./model-register.js";
+import { SETTINGS_IDENTITY_PARAMETERS, controlPlaneSettingsParameters, orchestratorSettingsParameters, settingsParityData } from "./settings.js";
 
 export const ALLOWLIST_PATH = fileURLToPath(new URL("./parity-allowlist.json", import.meta.url));
 const NONE = "(not set)";
@@ -42,6 +45,9 @@ export function releaseDataFor(env: ReleaseEnvironment, register: ModelRegister 
   for (const [key, value] of Object.entries(modelGatewayCdkContext(env, MODEL_GATEWAY_DEFAULT_REGION, "0".repeat(40)))) {
     if (!IDENTITY_KEYS.has(key)) data[`gateway.context.${key}`] = value;
   }
+  for (const [name, value] of Object.entries(controlPlaneSettingsParameters(env))) data[`controlPlane.parameter.${name}`] = SETTINGS_IDENTITY_PARAMETERS.has(name) ? (value === "" ? NONE : "(set)") : value;
+  for (const [name, value] of Object.entries(orchestratorSettingsParameters(env))) data[`slackOrchestrator.parameter.${name}`] = value;
+  Object.assign(data, settingsParityData(env));
   data["models.registerVersion"] = register.version;
   data["models.offered"] = offeredModelIds(env, register).join(",");
   data["models.held"] = heldModelList(env, register) ?? NONE;

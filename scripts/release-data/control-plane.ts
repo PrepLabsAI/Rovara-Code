@@ -2,6 +2,7 @@
 // and the parity check (parity.ts) can diff beta against production. Imports only the register (a leaf module with no imports of its own): scripts/release-production.ts loads before the build, and
 // tests/contract/release-data-verification-results.test.ts keeps the names below in step with infra/lib/verification-results.ts and packages/contracts (TestServiceImages).
 import { installDefaultModel } from "./model-register.js";
+import { controlPlaneSettingsParameters, liveParameters, planControlPlaneSettings, planOrchestratorSettings, withoutSuppliedParameters } from "./settings.js";
 
 export type ReleaseEnvironment = "beta" | "production";
 export const RELEASE_ENVIRONMENTS: readonly ReleaseEnvironment[] = ["beta", "production"];
@@ -42,3 +43,23 @@ export function controlPlaneParameterArguments(env: ReleaseEnvironment, stack: s
 export function controlPlaneContextArguments(env: ReleaseEnvironment): string[] {
   return Object.entries(CONTROL_PLANE_RELEASE_CONTEXT[env]).sort(([a], [b]) => a.localeCompare(b)).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
 }
+
+/**
+ * M5b: Slack, sign-in and Linear settings (scripts/release-data/settings/<env>.json). The control plane's share of them is written on every deploy, next to the parameters above, with the sign-in cutoff
+ * (FR-045) set for a method this release turns on; `report` is the was/now text for the install parameters above and these, which the release prints before it deploys.
+ */
+export function controlPlaneSettingsPlan(env: ReleaseEnvironment, stack: string, live: ReturnType<typeof liveParameters>, nowMs: number): ReturnType<typeof planControlPlaneSettings> {
+  return planControlPlaneSettings({ env, stack, live, nowMs, install: CONTROL_PLANE_RELEASE_PARAMETERS[env] });
+}
+
+/** The Slack orchestrator deploy's share: its model, classifier and alarm settings, with the was/now text. */
+export function orchestratorSettingsPlan(env: ReleaseEnvironment, stack: string, live: ReturnType<typeof liveParameters>): ReturnType<typeof planOrchestratorSettings> {
+  return planOrchestratorSettings({ env, stack, live });
+}
+
+/** The environment-typed parameters (scripts/release-common.ts) without the ones release data now writes; a typed value that disagrees with release data is refused. */
+export function environmentParametersWithoutSettings(args: readonly string[], env: ReleaseEnvironment, stack: string): string[] {
+  return withoutSuppliedParameters(args, stack, controlPlaneSettingsParameters(env));
+}
+
+export { liveParameters };

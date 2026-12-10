@@ -24,6 +24,18 @@
       "reason": "The sign-in page says \"beta\" in the beta account; production's page says nothing extra (infra/lib/signin-env-label.ts). Wording only.",
       "owner": "owner",
       "until": "permanent: a label, not behaviour"
+    },
+    {
+      "key": "slack.app.slashCommands",
+      "reason": "The /rovara slash command is installed on production's Slack app (checked 2026-12-09) and not on beta's; Cloud's CLOUD_SLACK_LINK_COMMAND follows it (production only). It is set in the Slack app, which a release cannot write, so this row records the gap.",
+      "owner": "owner",
+      "until": "the beta Slack app gets /rovara and Cloud turns the link command on for beta"
+    },
+    {
+      "key": "slackOrchestrator.parameter.GateClassifierModelId",
+      "reason": "Beta's Slack action-gate classifier is Haiku 4.5 and production's is Nova Lite, as deployed today. The release writes each as it is; it does not pick one for the owner.",
+      "owner": "owner",
+      "until": "the owner decides the production classifier (PROD-CHECKLIST M5b-1)"
     }
   ]
 }

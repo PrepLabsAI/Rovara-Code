@@ -41,6 +41,10 @@ interface ReleaseDataApi {
   releaseEnvironmentFor(account: string, betaAccount: string | undefined): "beta" | "production";
   controlPlaneContextArguments(env: "beta" | "production"): string[];
   controlPlaneParameterArguments(env: "beta" | "production", stack: string): string[];
+  controlPlaneSettingsPlan(env: "beta" | "production", stack: string, live: Readonly<Record<string, string | undefined>> | undefined, nowMs: number): { arguments: string[]; report: string };
+  orchestratorSettingsPlan(env: "beta" | "production", stack: string, live: Readonly<Record<string, string | undefined>> | undefined): { arguments: string[]; report: string };
+  environmentParametersWithoutSettings(args: readonly string[], env: "beta" | "production", stack: string): string[];
+  liveParameters(stack: StackDescription | undefined): Readonly<Record<string, string | undefined>> | undefined;
 }
 let releaseData: ReleaseDataApi | undefined;
 const loadedReleaseData = (): ReleaseDataApi => {
@@ -638,6 +642,10 @@ async function releaseSlackOrchestrator(
 
   const controlPlane = describeStack(runner, options.region, CONTROL_PLANE_STACK);
   const parameter = (name: string, value: string) => ["--parameters", `${SLACK_ORCHESTRATOR_STACK}:${name}=${value}`];
+  // M5b: the orchestrator's model, classifier and alarm settings come from release data, with was/now printed first.
+  const data = loadedReleaseData();
+  const settings = data.orchestratorSettingsPlan(data.releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env)), SLACK_ORCHESTRATOR_STACK, data.liveParameters(describeIfExists(runner, options.region, SLACK_ORCHESTRATOR_STACK)));
+  process.stdout.write(`\n${settings.report}`);
   runner.run("npx", [
     "cdk",
     "deploy",
@@ -672,6 +680,7 @@ async function releaseSlackOrchestrator(
     }),
     ...parameter("VpcId", stackOutput(foundation, "VpcId")),
     ...parameter("PrivateSubnetIds", stackOutput(foundation, "PrivateSubnetIds")),
+    ...settings.arguments,
     "--outputs-file",
     "cdk.out/agentx-slack-orchestrator-outputs.json",
   ]);
@@ -771,6 +780,9 @@ function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation:
   // The release data (scripts/release-data/control-plane.ts): the parameters and context this environment's release carries, TestServiceImages=mirrored on both.
   const data = loadedReleaseData();
   const environment = data.releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env));
+  // M5b: Slack, sign-in and Linear settings (scripts/release-data/settings): was/now for every value this deploy would change, printed before it runs.
+  const settings = data.controlPlaneSettingsPlan(environment, CONTROL_PLANE_STACK, data.liveParameters(describeIfExists(runner, options.region, CONTROL_PLANE_STACK)), Date.now());
+  process.stdout.write(`\n${settings.report}`);
   runner.run("npx", [
     "cdk",
     "deploy",
@@ -788,8 +800,9 @@ function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation:
     ...signInEnvLabelContext(accountId, betaAccountFromEnvironment(process.env)),
     ...data.controlPlaneContextArguments(environment),
     ...profileArgs(options.profile),
-    ...optionalControlPlaneParameters(),
+    ...data.environmentParametersWithoutSettings(optionalControlPlaneParameters(), environment, CONTROL_PLANE_STACK),
     ...data.controlPlaneParameterArguments(environment, CONTROL_PLANE_STACK),
+    ...settings.arguments,
     ...publicApiUrlArguments(publicApiUrl),
     ...CONTROL_PLANE_FOUNDATION_PARAMETERS.flatMap((name) => ["--parameters", `${CONTROL_PLANE_STACK}:${name}=${stackOutput(foundation, name)}`]),
     "--outputs-file",

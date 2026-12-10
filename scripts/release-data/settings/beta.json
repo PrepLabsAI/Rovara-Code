@@ -1,0 +1,45 @@
+{
+  "about": "Beta's Slack, sign-in and Linear settings as release data (plan section 12, M5b). The release writes them to the stacks, prints was/now for every one it changes, and `npm run release:parity` diffs the two environments. Names and non-secret identifiers only: a secret's value never appears here, only the name it lives under in Secrets Manager.",
+  "signIn": {
+    "pool": {
+      "issuer": "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_4UWBTLmQK",
+      "audience": "4ie7ae514h3qk70p8odicfkc0e",
+      "adminClaim": "cognito:groups",
+      "adminValues": ["agentx-admin"]
+    },
+    "slack": { "enabled": true, "teamId": "T0BSHLLUGBD" },
+    "company": {
+      "issuer": "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_4UWBTLmQK",
+      "clientId": "7jm05kcmuepe6gs91lq9prdhmb",
+      "displayName": "Rovara sign-in",
+      "requiredClaim": "",
+      "requiredValues": [],
+      "secretName": "agentx/production/developer-oidc"
+    },
+    "github": { "clientId": "Ov23litoHBGkejUovaES", "secretName": "agentx/production/developer-github" }
+  },
+  "slack": {
+    "viaChannel": true,
+    "channelAdapters": true,
+    "appPostedMessages": "accept",
+    "memberWorkspaceLimit": 20,
+    "organizationWorkspaceLimit": 200,
+    "threadTurnsPerMinute": 6,
+    "adapterSecretName": "agentx/production/channel-adapter/slack",
+    "slashCommands": [],
+    "orchestrator": {
+      "modelProvider": "amazon-bedrock",
+      "modelId": "us.anthropic.claude-sonnet-4-6",
+      "modelFallback": "none",
+      "gateClassifierProvider": "amazon-bedrock",
+      "gateClassifierModelId": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "slowTurnMinutes": 5
+    }
+  },
+  "linear": {
+    "appSecretName": "agentx/connectors/linear-oauth-app",
+    "webhookPath": "/v1/linear/webhooks",
+    "redirectHost": "app.beta.rovara.dev",
+    "redirectPath": "/api/connect/linear/callback"
+  }
+}
