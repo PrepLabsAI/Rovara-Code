@@ -142,7 +142,7 @@ const ok: ExecResult = { code: 0, stdout: "", stderr: "" };
 interface Log { file: string; args: string[]; cwd?: string | undefined; hidden: boolean }
 
 /** What the fake hidden runner saw: the nonce it found in the checkout (one entry per hidden step), and the file's mode. */
-const runnerSaw: { nonces: string[]; modes: number[]; leave: boolean } = { nonces: [], modes: [], leave: false };
+const runnerSaw: { nonces: string[]; modes: number[]; folderModes: number[]; leave: boolean } = { nonces: [], modes: [], folderModes: [], leave: false };
 
 /**
  * A fake exec: git steps succeed, and each `git diff` says README changed; docker runs are recorded with whether the hidden file was in the checkout at that moment. A docker step that finds the one-shot nonce file in
@@ -159,6 +159,7 @@ function fakeExec(log: Log[], overrides: (file: string, args: readonly string[],
       if (existsSync(nonceFile) && statSync(nonceFile).isFile()) {
         runnerSaw.nonces.push(readFileSync(nonceFile, "utf8"));
         runnerSaw.modes.push(statSync(nonceFile).mode & 0o777);
+        runnerSaw.folderModes.push(statSync(join(volume, ".matrix")).mode & 0o777);
         if (!runnerSaw.leave) rmSync(nonceFile);
       }
     }
@@ -177,7 +178,7 @@ const hiddenStep = (args: readonly string[]): boolean => args.at(-1) === "node h
 const exitFor = (args: readonly string[], code: number): number => (args.includes("bridge") ? 0 : code);
 
 describe("SandboxOracle", () => {
-  beforeEach(() => { runnerSaw.nonces = []; runnerSaw.modes = []; runnerSaw.leave = false; });
+  beforeEach(() => { runnerSaw.nonces = []; runnerSaw.modes = []; runnerSaw.folderModes = []; runnerSaw.leave = false; });
   const spec = { kind: "suite", image: "node:22-slim", prepare: "npm ci --ignore-scripts", run: "node hidden-run.js", visible: "npm test" };
   const make = (log: Log[], overrides?: Parameters<typeof fakeExec>[1]) => new SandboxOracle({
     exec: fakeExec(log, overrides), store: { dir: hiddenDirSync(), cellIds: ["W1"], names: [] }, dockerBin: "docker", fixtureToken: "fixture-token-xyz",
@@ -225,9 +226,18 @@ describe("SandboxOracle", () => {
     expect(second).toMatch(/^[0-9a-f]{32}$/u);
     expect(second).not.toBe(first);
     expect(runnerSaw.nonces).toHaveLength(2); // one per judging: the install and the two visible steps never had the file
-    expect(runnerSaw.modes).toEqual([0o400, 0o400]);
+    expect(runnerSaw.modes).toEqual([0o444, 0o444]);
     expect(log.map((entry) => entry.args.join(" ")).join("\n")).not.toContain(first!);
     expect(log.some((entry) => entry.args.includes("-e"))).toBe(false);
+  });
+
+  it("makes the nonce usable by a container root with no capabilities on a Linux host with another uid: the file is readable but writable by nobody, and its folder is open, so the runner can read and delete it", async () => {
+    await make([], (file, args) => (file === "docker" ? { code: 0, stdout: hiddenStep(args) ? reported(args, { passed: 1, failed: 0 }) : "", stderr: "" } : undefined)).judge(W1, URL4);
+    const [mode] = runnerSaw.modes;
+    const [folderMode] = runnerSaw.folderModes;
+    expect(mode! & 0o004).toBe(0o004); // "other" reads it: root with --cap-drop ALL is "other" for a file the host owns
+    expect(mode! & 0o222).toBe(0); // nobody writes it: a rewrite by code under test needs the folder, and is then seen as another content
+    expect(folderMode! & 0o003).toBe(0o003); // "other" may delete from the folder (write and search)
   });
 
   it("does not trust a result when the runner left the nonce file in place (the code under test could have read it): ENV, never a pass", async () => {
