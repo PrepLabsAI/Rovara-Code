@@ -10,6 +10,8 @@ const SPAWN_MISSING = /^spawn (\S{1,60}) ENOENT$/u;
 /** A secret named in output counts only when it reads as an environment variable (capitals with an underscore): a bare uppercase word, or a token that is a value, never does. */
 const ENV_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/u;
 const SECRET_NAME = "([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)";
+/** The longest secret name a check result records (its schema's limit): a longer one is not a name Rovara can offer to add, so it is left out, never cut and never an error. */
+export const SECRET_NAME_MAX = 64;
 const ENV_MISSING = [
   new RegExp(`\\b(?:environment variable|env var|secret)\\s+\`?${SECRET_NAME}\`?\\s+(?:is\\s+|are\\s+)?(?:missing|not set|not defined|required|undefined)`, "u"),
   new RegExp(`\\b${SECRET_NAME}\\s+(?:is|are)\\s+(?:not set|not defined|missing)\\b`, "u"),
@@ -22,7 +24,7 @@ export function missingSecretNamesIn(output: string): string[] {
     const found = pattern.exec(output)?.[1];
     if (found !== undefined) names.add(found);
   }
-  return [...names].slice(0, 4);
+  return [...names].filter((name) => name.length <= SECRET_NAME_MAX).slice(0, 4);
 }
 
 /** The program a shell or the worker could not find, or undefined. */

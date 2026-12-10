@@ -1217,12 +1217,12 @@ export async function runWorkflowReviews(input: {
       try { usageStats = session?.getSessionStats(); } catch { usageStats = undefined; }
       session?.dispose();
     }
-    // A known failure reason is never replaced by USAGE_UNAVAILABLE: a review that never started spent nothing and has nothing to report, and one that failed for a named reason keeps that reason.
-    const failureKnown = parsed.status === "UNKNOWN" && parsed.failureReason !== undefined;
+    // A review that never started a session spent nothing and has nothing to report, so its own reason stands (never USAGE_UNAVAILABLE). Once a session ran it may have spent money: when its usage cannot be recorded the review is USAGE_UNAVAILABLE
+    // whatever else went wrong, so an unrecorded paid review goes to a person and is never retried by itself as a transient failure.
     if (usageStats !== undefined && input.onUsage !== undefined) {
       try { await input.onUsage({ role, stats: usageStats, model: { provider, modelId: version }, outcome: usageOutcome, ...(checkpoints === undefined ? {} : { checkpoints }) }); }
-      catch { if (!failureKnown) parsed = { status: "UNKNOWN", findings: [], failureReason: "USAGE_UNAVAILABLE" }; }
-    } else if (input.onUsage !== undefined && session !== undefined && !failureKnown) {
+      catch { parsed = { status: "UNKNOWN", findings: [], failureReason: "USAGE_UNAVAILABLE" }; }
+    } else if (input.onUsage !== undefined && session !== undefined) {
       parsed = { status: "UNKNOWN", findings: [], failureReason: "USAGE_UNAVAILABLE" };
     }
     // A requirement not met (or not answered) is a finding of the code review, so the owner sees it and a send-back can name it; the review then stands as having findings, whatever else it said.

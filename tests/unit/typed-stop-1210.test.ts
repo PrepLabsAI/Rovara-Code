@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   GATEWAY_STOPS, STOP_CODES, type CheckEntry, STOP_TABLE, StopError, TypedStopSchema, WorkflowSnapshotSchema, blockWorkflow, createCandidateManifest, createWorkflowSnapshot, modelCallFactsOfNote,
-  reviewStopOf, stopOf, stopOfError, submitWorkflowReview, typedStopOf, type TypedStop, type WorkflowSnapshot,
+  reviewStopOf, stopForReader, stopOf, stopOfError, submitWorkflowReview, typedStopOf, type TypedStop, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { TaskBlockedWireSchema } from "@preplabsai/rovara-code-api";
 import { RUN_PRICE_REFUSED_SIGNAL, modelCallStopOf, runPriceRefusalCodeOf, runPriceRefusalWords } from "../../packages/model-runtime/src/provider-failure.js";
@@ -236,5 +236,37 @@ describe("the needs-a-secret stop: it names the secret, who can add it and where
 
   it("several secrets are named together, in the plural", () => {
     expect(stopOf("SECRET_MISSING", { name: "A_KEY, B_KEY" }).cause).toBe("Setup needs the secrets A_KEY, B_KEY, and they aren't set. An admin can add them in project settings.");
+  });
+
+  it("a secret name longer than the result schema allows is left out, never cut and never an error: the result still records", () => {
+    const long = `${"A".repeat(35)}_${"B".repeat(36)}`;
+    expect(long).toHaveLength(72);
+    const [only] = verificationResultsOf(selected, [{ ...CHECK_ENTRY, output: `${long} is not set` }]);
+    expect(only?.missingSecrets).toBeUndefined();
+    const [mixed] = verificationResultsOf(selected, [{ ...CHECK_ENTRY, output: `${long} is not set\nError: Project secret E2E_DUMMY_API_TOKEN is missing` }]);
+    expect(mixed?.missingSecrets).toEqual(["E2E_DUMMY_API_TOKEN"]);
+    for (const result of [only, mixed]) {
+      expect(() => WorkflowSnapshotSchema.parse({ ...base(), state: "BLOCKED", blockReason: "The check could not run.", verification: { ...base().verification, results: [result] } })).not.toThrow();
+    }
+  });
+
+  it("a reader who may not add the secret sees who can, not an enabled button; one who may sees the button", () => {
+    const [result] = verificationResultsOf(selected, [CHECK_ENTRY]);
+    const workflow = WorkflowSnapshotSchema.parse({ ...base(), state: "BLOCKED", blockReason: "The check could not run.", verification: { ...base().verification, results: [result] } });
+    const asRequester = blockedWhyOf({ workflow, taskId: TASK, mayPress: (id) => id !== "secret.add" })!;
+    expect(asRequester.stop?.action).toMatchObject({ id: "secret.add", allowed: false, whyNot: "An admin can do this." });
+    expect(asRequester.stop?.cause).toContain("An admin can add it in project settings.");
+    expect(blockedWhyOf({ workflow, taskId: TASK, mayPress: () => true })!.stop?.action.allowed).toBe(true);
+    expect(blockedWhyOf({ workflow, taskId: TASK })!.stop?.action.allowed).toBe(true);
+    // a retry the reader may not press names the person who can
+    expect(stopForReader(stopOf("PROVIDER_ERROR"), () => false).action).toMatchObject({ id: "step.retry", allowed: false, whyNot: "The person who asked, or an admin, can do this." });
+    // an action that is already someone else's move is left as it is
+    expect(stopForReader(stopOf("BRANCH_PROTECTED"), () => true).action).toMatchObject({ allowed: false, id: "waiting.outside" });
+  });
+
+  it("a last-resort stop never claims an alert: it says to retry or contact support with the ref", () => {
+    const stop = stopOf("PLATFORM_ERROR", { step: "plan" }, { incidentRef: "9F3C1A77" });
+    expect(stop.cause).toBe("Something failed on Rovara's side (ref 9F3C1A77). Retry, or contact support with that ref.");
+    expect(stop.cause).not.toMatch(/alert/iu);
   });
 });

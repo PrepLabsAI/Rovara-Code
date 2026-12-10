@@ -63,9 +63,10 @@ const run = (piAdapter: PiSessionAdapter, extra: Record<string, unknown> = {}) =
 const reasons = (reports: Array<{ status: string; failureReason?: string | undefined }>) => reports.map((report) => [report.status, report.failureReason]);
 
 describe("a review's failure reason is typed and never rewritten", () => {
-  it("keeps CANDIDATE_CHANGED when the session's usage cannot be read", async () => {
+  it("a session that ran and whose usage cannot be read is USAGE_UNAVAILABLE, even when the code also changed during it (it may have spent money)", async () => {
     const changing = adapter({ stats: "throws", prompt: async () => { await writeFile(join(repositoryDirectory, "app.ts"), `export const value = ${String(Math.random())};\n`); } });
-    expect(reasons(await run(changing))).toEqual([["UNKNOWN", "CANDIDATE_CHANGED"], ["UNKNOWN", "CANDIDATE_CHANGED"]]);
+    // The first review ran a session (USAGE_UNAVAILABLE); the second found the code already changed and ran none, so its own reason stands.
+    expect(reasons(await run(changing))).toEqual([["UNKNOWN", "USAGE_UNAVAILABLE"], ["UNKNOWN", "CANDIDATE_CHANGED"]]);
     // put the file back so later cases see the candidate they were built from
     await writeFile(join(repositoryDirectory, "app.ts"), "export const value = 1;\n");
   });
@@ -89,9 +90,15 @@ describe("a review's failure reason is typed and never rewritten", () => {
     expect(usage).toEqual([]);
   });
 
-  it("keeps TIMEOUT when the usage reporter throws, and still says USAGE_UNAVAILABLE for a review that answered but could not be reported", async () => {
+  it("when a session ran and the usage reporter throws, USAGE_UNAVAILABLE wins over TIMEOUT, SESSION_FAILED and a missing answer: an unrecorded paid review goes to a person", async () => {
     const stuck = adapter({ prompt: () => new Promise(() => undefined) });
-    expect(reasons(await run(stuck, { timeoutMs: 5, onUsage: async () => { throw new Error("ledger down"); } }))).toEqual([["UNKNOWN", "TIMEOUT"], ["UNKNOWN", "TIMEOUT"]]);
+    const ledgerDown = async () => { throw new Error("ledger down"); };
+    expect(reasons(await run(stuck, { timeoutMs: 5, onUsage: ledgerDown }))).toEqual([["UNKNOWN", "USAGE_UNAVAILABLE"], ["UNKNOWN", "USAGE_UNAVAILABLE"]]);
+    const failing = adapter({ prompt: async () => { throw new Error("model call failed"); } });
+    expect(reasons(await run(failing, { onUsage: ledgerDown }))).toEqual([["UNKNOWN", "USAGE_UNAVAILABLE"], ["UNKNOWN", "USAGE_UNAVAILABLE"]]);
+    // without a usage failure the true reasons stand
+    expect(reasons(await run(stuck, { timeoutMs: 5 }))).toEqual([["UNKNOWN", "TIMEOUT"], ["UNKNOWN", "TIMEOUT"]]);
+    expect(reasons(await run(failing))).toEqual([["UNKNOWN", "SESSION_FAILED"], ["UNKNOWN", "SESSION_FAILED"]]);
     expect(reasons(await run(adapter(), { onUsage: async () => { throw new Error("ledger down"); } }))).toEqual([["UNKNOWN", "USAGE_UNAVAILABLE"], ["UNKNOWN", "USAGE_UNAVAILABLE"]]);
   });
 

@@ -12,7 +12,7 @@
     "params": {
       "step": "plan"
     },
-    "cause": "Something failed on Rovara's side (ref <ref>). We have been alerted.",
+    "cause": "Something failed on Rovara's side (ref <ref>). Retry, or contact support with that ref.",
     "fixer": "rovara",
     "action": {
       "id": "step.retry",

@@ -63,7 +63,7 @@ export const STOP_TABLE: Record<StopCode, Row> = {
   ACCOUNT_NOT_LINKED: { fixer: "requester", action: button("account.link", "Link account"), cause: () => "Rovara does not know you yet." },
   NOT_ALLOWED: { fixer: "admin", action: button("admin.ask", "Ask an admin"), cause: () => "You are not allowed to do this here." },
   NO_PROGRESS: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: () => "The task made no progress for a long time." },
-  PLATFORM_ERROR: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (_p, extras) => `Something failed on Rovara's side${extras.incidentRef === undefined ? "" : ` (ref ${extras.incidentRef})`}. We have been alerted.` },
+  PLATFORM_ERROR: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (_p, extras) => `Something failed on Rovara's side${extras.incidentRef === undefined ? "" : ` (ref ${extras.incidentRef})`}. Retry, or contact support${extras.incidentRef === undefined ? "" : ` with that ref`}.` },
 };
 
 /** The stop for a code: its cause rendered from the table, the fixer and the action. Every code has an action; where nobody here can act it is an action that is not allowed and says whose move it is. */
@@ -117,4 +117,14 @@ export const blockStopMember = (reason: string, stop: TypedStop | undefined): { 
 /** The `blockStop` member of a review that is blocking the step: a review that did not answer is a stop with its true reason; one held back by findings (or by the second review) is a gate and has none. */
 export function reviewBlockStop(state: { complete: boolean; failed: boolean; heldBySecond: boolean }, reason: string, reports: ReadonlyArray<{ role: string; status: string; failureReason?: string | undefined }>): { blockStop?: BlockStop } {
   return !state.complete && state.failed && !state.heldBySecond ? blockStopMember(reason, reviewStopOf(reports)) : {};
+}
+
+/**
+ * The stop as one reader sees it: the action stays in the stop, but it is `allowed` only when THIS reader may press it (`mayPress` answers per action id, from the reader's own live roles). A reader who may not sees who can
+ * ("An admin can do this.") instead of a button that would be refused. The code, cause and fixer never change.
+ */
+export function stopForReader(stop: TypedStop, mayPress: (actionId: string) => boolean): TypedStop {
+  if (!stop.action.allowed || mayPress(stop.action.id)) return stop;
+  const who = stop.fixer === "admin" ? "An admin" : stop.fixer === "owner" ? "The company owner" : "The person who asked, or an admin,";
+  return { ...stop, action: { ...stop.action, allowed: false, whyNot: `${who} can do this.` } };
 }

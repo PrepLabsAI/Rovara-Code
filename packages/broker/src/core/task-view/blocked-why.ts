@@ -1,7 +1,7 @@
 // Why a task is Blocked ("Needs a person"), in plain words, for the task read's `blocked` member (G1205-215, G1205-220): the failed check's name and the last lines of its output (secrets removed), a missing project secret as its own
 // reason, and the next action. Pure: the route reads the evidence pack and the output tail and hands them in. Nothing here is stored, and the stored block reason is unchanged (other readers compare it).
 import {
-  BLOCKED_FINDINGS_MAX, KEEP_GOING_UNREADABLE, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, typedStopOf, stopOf, redactText, reviewCleared, rovaraWords,
+  BLOCKED_FINDINGS_MAX, KEEP_GOING_UNREADABLE, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, typedStopOf, stopOf, stopForReader, redactText, reviewCleared, rovaraWords,
   spentOfLimitWords, storedPlanUnreadableCategory, withoutRestatedFindings, workflowCheckResultBroken, workflowSelectedChecks, workflowStopOf, legacyWorkflowStopOf, type EvidencePack, type KeepGoingAnswererNow, type TypedStop, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { autoFixAskReasonSentence, type AutoFixAsk } from "../../developer/autofix-messages.js";
@@ -228,11 +228,14 @@ function blockedWhyBase(input: { workflow: WorkflowSnapshot | undefined; taskId?
   return { kind: "checks_failed", reason: cut(`${why}${asked}`), ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions], ...failedCheckMember(failed, output) };
 }
 
-/** The stop record of a blocked task, with its typed stop (read from the workflow, unchanged) when the block was an unplanned failure. */
-export function blockedWhyOf(input: Parameters<typeof blockedWhyBase>[0]): BlockedWhy | undefined {
+/** The stop record of a blocked task, with its typed stop (read from the workflow, unchanged) when the block was an unplanned failure. `mayPress` says per action id whether this reader may press it (left out: every action is offered). */
+export function blockedWhyOf(input: Parameters<typeof blockedWhyBase>[0] & { mayPress?: ((actionId: string) => boolean) | undefined }): BlockedWhy | undefined {
   const why = blockedWhyBase(input);
   const stop = why === undefined || why.kind === "paused_at_limit" || why.stop !== undefined || input.workflow === undefined ? undefined : typedStopOf(input.workflow);
-  if (why === undefined || stop === undefined) return why;
-  // A block that only says "this step stopped" is told with the stop's own cause, so the page, the card and the stop say one thing; a block with its own words (failed checks, a missing secret, the plan format) keeps them, and so does a last-resort PLATFORM_ERROR, whose generic cause would say less than the stored reason.
-  return { ...why, ...(why.kind === "step_failed" && stop.code !== "PLATFORM_ERROR" ? { reason: cut(stop.cause) } : {}), stop };
+  if (why === undefined || (stop === undefined && why.stop === undefined)) return why;
+  const { mayPress } = input;
+  const shown = (value: TypedStop): TypedStop => (mayPress === undefined ? value : stopForReader(value, mayPress));
+  if (stop === undefined) return { ...why, stop: shown(why.stop!) };
+  // A block that only says "this step stopped" is told with the stop's own cause, so the page, the card and the stop say one thing; a block with its own words (failed checks, a missing secret, the plan format) keeps them, and so does a last-resort PLATFORM_ERROR, whose generic cause would say less.
+  return { ...why, ...(why.kind === "step_failed" && stop.code !== "PLATFORM_ERROR" ? { reason: cut(stop.cause) } : {}), stop: shown(stop) };
 }
