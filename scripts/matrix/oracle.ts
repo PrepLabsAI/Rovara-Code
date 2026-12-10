@@ -9,7 +9,8 @@
 // Everything with a side effect goes through an injected `Exec`, so the logic is tested with a fake and the real runner is a thin shell over `docker` and `git`.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -129,13 +130,17 @@ export function parsePullUrl(url: string): { repo: string; number: number } | un
   return match === null ? undefined : { repo: match[1]!, number: Number(match[2]) };
 }
 
+/** Where the driver leaves this run's nonce for the hidden runner, inside the checkout (the hidden overlay's own folder). The runner reads it and deletes it BEFORE it loads any code under test. */
+export const NONCE_FILE = ".matrix/nonce";
+
 /**
- * The last `MATRIX_RESULT <nonce> {"passed":n,"failed":m}` line a hidden run printed, as counts; undefined when it printed none with THIS run's nonce. The nonce is made at judging time and handed only to the hidden run
- * (environment variable MATRIX_NONCE), so a line the pull request's code printed on its own, written before this run existed, cannot pass for the result.
+ * The FIRST `MATRIX_RESULT <nonce> {"passed":n,"failed":m}` line a hidden run printed, as counts; undefined when it printed none with THIS run's nonce. The nonce is made at judging time and left only in a one-shot
+ * file the hidden runner reads and deletes before any code under test is loaded (NONCE_FILE), so a line the code under test printed cannot carry it. The first line wins: the runner prints its genuine line before
+ * anything that could have watched it go by.
  */
 export function parseResultLine(stdout: string, nonce: string): { passed: number; failed: number } | undefined {
   const prefix = `MATRIX_RESULT ${nonce} `;
-  const line = stdout.split("\n").reverse().find((one) => one.startsWith(prefix));
+  const line = stdout.split("\n").find((one) => one.startsWith(prefix));
   if (line === undefined) return undefined;
   try {
     const parsed = z.object({ passed: z.number().int().min(0), failed: z.number().int().min(0) }).safeParse(JSON.parse(line.slice(prefix.length)));
@@ -187,13 +192,13 @@ export function evaluateAssertions(assertions: readonly Assertion[], pairs: read
 }
 
 /** The `docker run` for one step: no capabilities, no new privileges, a memory and process cap, and no network at all for the hidden step. */
-export function dockerArgs(image: string, dir: string, command: string, network: "none" | "bridge", env: Readonly<Record<string, string>> = {}): string[] {
-  const vars = Object.entries(env).flatMap(([name, value]) => ["-e", `${name}=${value}`]);
-  return ["run", "--rm", "--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "2g", "--cpus", "2", ...vars, "-v", `${dir}:/work`, "-w", "/work", image, "sh", "-c", command];
+export function dockerArgs(image: string, dir: string, command: string, network: "none" | "bridge"): string[] {
+  return ["run", "--rm", "--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "2g", "--cpus", "2", "-v", `${dir}:/work`, "-w", "/work", image, "sh", "-c", command];
 }
 
-/** A docker step that did not run the code at all: the daemon refused (125), the command could not be run (126, 127) or the step ran out of time. That is the machine, so the trial is ENV, never a model FAIL. */
-export const stepBroke = (result: ExecResult): boolean => result.timedOut === true || result.code === 125 || result.code === 126 || result.code === 127;
+/** A docker step that did not run the code at all: the daemon refused (125) or the command could not be run (126, 127). That is the machine, so the trial is ENV, never a model FAIL. A step that merely ran out of time is judged against the base suite (see `runSuites`). */
+export const stepBroke = (result: ExecResult): boolean => result.code === 125 || result.code === 126 || result.code === 127;
+
 
 // ---------- the oracle ----------
 
@@ -252,8 +257,8 @@ export class SandboxOracle implements Oracle {
     }));
   }
 
-  private async runIn(spec: OracleSpec, dir: string, command: string, network: "none" | "bridge", env: Record<string, string> = {}): Promise<ExecResult> {
-    return this.deps.exec(this.deps.dockerBin, dockerArgs(spec.image ?? "", dir, command, network, env), { timeoutMs: spec.timeoutSeconds * 1000 });
+  private async runIn(spec: OracleSpec, dir: string, command: string, network: "none" | "bridge"): Promise<ExecResult> {
+    return this.deps.exec(this.deps.dockerBin, dockerArgs(spec.image ?? "", dir, command, network), { timeoutMs: spec.timeoutSeconds * 1000 });
   }
 
   private async judgeIn(cell: Cell, pullNumber: number, fixture: { repo: string; baseTag: string }, work: string): Promise<OracleResult> {
@@ -275,9 +280,19 @@ export class SandboxOracle implements Oracle {
     return true;
   }
 
+  /** Leaves the run's nonce in a read-only one-shot file, runs the hidden suite, and says whether the file was still there afterwards (the runner is meant to read it and delete it before it loads any code under test). */
+  private async runHidden(spec: OracleSpec, head: string): Promise<{ hidden: ExecResult; nonce: string; leaked: boolean }> {
+    const nonce = randomBytes(16).toString("hex");
+    const nonceFile = join(head, NONCE_FILE);
+    await mkdir(join(head, ".matrix"), { recursive: true });
+    await writeFile(nonceFile, nonce, { mode: 0o400 });
+    const hidden = await this.runIn(spec, head, spec.run ?? "", "none");
+    return { hidden, nonce, leaked: existsSync(nonceFile) };
+  }
+
   /**
    * The suites, with the hidden files overlaid only after the install. The install is the only step with a network and it runs no pull request code (`prepareProblem`); the visible suite and the hidden suite run with none.
-   * A step that broke (a docker error, a timeout, a failed install) makes the trial ENV: the code was never judged. Counts come only from the line that carries this run's nonce.
+   * A step that broke (a docker error, a failed install) makes the trial ENV: the code was never judged; a suite that hung is ENV only when the base suite hung too. Counts come only from the line that carries this run's nonce.
    */
   private async runSuites(cellId: string, spec: OracleSpec, work: string): Promise<Partial<OracleResult>> {
     if (spec.image === undefined || spec.run === undefined) return unavailable();
@@ -287,9 +302,12 @@ export class SandboxOracle implements Oracle {
     const visibleBase = spec.visible === undefined ? undefined : await this.runIn(spec, base, spec.visible, "none");
     const visibleHead = spec.visible === undefined ? undefined : await this.runIn(spec, head, spec.visible, "none");
     await cp(join(this.deps.store.dir, "cells", cellId, "files"), head, { recursive: true }).catch(() => undefined);
-    const nonce = randomBytes(16).toString("hex");
-    const hidden = await this.runIn(spec, head, spec.run, "none", { MATRIX_NONCE: nonce });
+    const { hidden, nonce, leaked } = await this.runHidden(spec, head);
     if ([visibleBase, visibleHead, hidden].some((step) => step !== undefined && stepBroke(step))) return unavailable();
+    // The base checkout's own visible suite hung too: the machine (or the fixture) is slow and nothing can be said about the change. If only the change's suites hung, the change made them hang: that is a failure below.
+    if (visibleBase?.timedOut === true) return unavailable();
+    // The runner did not delete the nonce before loading the code under test, so that code could have read it: the result cannot be trusted.
+    if (leaked) return unavailable();
     const counts = parseResultLine(hidden.stdout, nonce) ?? (hidden.code === 0 ? undefined : { passed: 0, failed: 1 });
     // A hidden run that exited cleanly and printed no result with this run's nonce is a harness fault (or a line forged by the code under test): never a pass.
     if (counts === undefined) return unavailable();
