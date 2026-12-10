@@ -611,6 +611,8 @@ async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: Devel
     ...((lowered) => (lowered === undefined ? {} : { limitLoweredWhileQueued: limitLoweredFor(lowered, money?.money !== undefined) }))((task as DeveloperTaskRecord & QueueRecordFields).limitLoweredWhileQueued),
     ...status,
     ...(queue === undefined ? {} : { queue }),
+    // Where the task started, in the same words as the task read's `startedFrom` (the list row has no `client` of its own).
+    startedFrom: clientNameOfRecord(task),
   };
   // Only a detail the contract holds goes out (a stored value outside it is left out whole, never cut).
   const parsed = DeveloperTaskListDetailSchema.safeParse(detail);

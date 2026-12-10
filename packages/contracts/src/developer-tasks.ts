@@ -185,6 +185,11 @@ export const DeveloperTaskViewSchema = z.object({
   outcomeReason: z.string().max(1000).optional(),
   startingRevision: z.number().int().positive(),
   client: z.string(),
+  /**
+   * Where the task was started, in the words a person reads ("Slack", "the web app", "the CLI", "Linear", "Jira", "GitHub", an AI tool's name): the same words as the pull request footer's "started from". A top-level field of its own and
+   * optional and read tolerantly, so a released client that parses the task read strictly keeps working, and an older Code simply does not send it. Visible to anyone who can read the task.
+   */
+  startedFrom: z.string().min(1).max(80).optional().catch(undefined),
   shared: z.boolean(),
   closing: z.boolean().optional(),
   /** The task waits in its person's queue (every open-task place was taken): its place in line (1 is next), `words` (the plain status a client shows as sent: "Waiting for a free run slot (2nd in line). Starts automatically."), the titles of the tasks ahead of it, and `holding`: the tasks that hold the person's places now (id, title, and whether each waits on a person), only for the person whose line it is. It holds no workspace and has spent nothing. Absent on every other task. */

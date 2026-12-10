@@ -28,7 +28,7 @@ const spec = (operation: Pick<UploadOperation, "pk" | "workspaceId" | "id">): Up
 });
 /** Where an assembled upload is kept: under its operation, named by its digest. */
 const objectPrefix = (operation: Pick<UploadOperation, "pk" | "workspaceId" | "id">): string => `browser-evidence/${operation.workspaceId}/${operation.id}/`;
-/** Kept as long as the other short-lived evidence objects: it is only a hand-off to the keeper and expires on its own if nobody keeps it. */
+/** Kept as long as the other short-lived evidence objects: it is only a hand-off to the keeper. If nobody drops it, the bucket's `ExpireBrowserEvidenceHandoff` rule (prefix `browser-evidence/`, infra/lib/control-plane.ts) expires it. */
 const KEPT_RETENTION = "evidence-short";
 
 /**
@@ -103,11 +103,11 @@ export async function readBrowserEvidenceUpload(stores: Pick<UploadStores, "stor
   } catch { return undefined; }
 }
 
-/** Removes what an upload left once the keeper has what it needs (best effort: the object also expires on its own). */
+/** Removes what an upload left once the keeper has what it needs (best effort: the object also expires on its own, by the bucket's `ExpireBrowserEvidenceHandoff` rule). */
 export async function dropBrowserEvidenceUpload(stores: Pick<UploadStores, "store" | "objects">, operation: Pick<UploadOperation, "pk" | "workspaceId" | "id">): Promise<void> {
   try {
     const row = await stores.store.get(spec(operation).rowKey);
     if (typeof row?.["objectKey"] === "string" && row["objectKey"].startsWith(objectPrefix(operation))) await stores.objects.delete(row["objectKey"]);
-  } catch { /* it expires on its own */ }
+  } catch { /* the bucket's ExpireBrowserEvidenceHandoff rule expires it */ }
 }
 

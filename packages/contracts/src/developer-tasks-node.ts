@@ -405,6 +405,8 @@ export const DeveloperTaskListDetailSchema = z.object({
   queue: DeveloperTaskListQueueSchema.optional(),
   /** A task that started from the queue under a per-task limit lowered while it waited, as the task read serves it: for a reader who may see the task's money the limit and the card's line with the amount, for any other reader the same line without amounts. Absent on every other task. */
   limitLoweredWhileQueued: DeveloperTaskViewSchema.shape.limitLoweredWhileQueued,
+  /** Where the task was started, in the words the task read's `startedFrom` says (the same field, the same words), so a page that shows a row from the list can say it without a read per task. Optional; absent from a Code that does not send it. */
+  startedFrom: DeveloperTaskViewSchema.shape.startedFrom,
 }).strict();
 export type DeveloperTaskListDetail = z.infer<typeof DeveloperTaskListDetailSchema>;
 

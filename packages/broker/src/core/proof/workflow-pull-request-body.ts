@@ -5,6 +5,7 @@ import { testStrengthPlainLines } from "./test-strength-lines.js";
 import { planApprovalSkipped } from "../task-flow/stage-selection.js";
 import {
   attributionBodyLines,
+  clientNameOfRecord,
   prVerdictForCheck,
   workflowReviewsSawPartialDiff,
   hideEmailAddresses,
@@ -24,6 +25,7 @@ import {
 import { GENERAL_FAKE_MADE_NOTE, ROVARA_TITLE_PREFIX } from "@agentx/contracts";
 import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST_STATUS_START, ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import type { LoadedDocument } from "../../developer/plan-document-reader.js";
+import { developerFooter } from "../../developer/task-records.js";
 import { documentSummaryLines } from "../../developer/workflow-messages.js";
 import { breakLinearKeys, normalizeIssueKey, sealLinearText } from "./linear-close.js";
 import { inertPlanLine, publicSummaryLine } from "./inert-text.js";
@@ -35,9 +37,19 @@ export interface PullRequestBodyTask {
   title: string;
   /** Whether the reviews of this code ran on the build's own model (the task record's `reviewSameModel`). */
   reviewSameModel?: { candidateDigest: string } | undefined;
+  /**
+   * Who asked for the task and where it started, as the task record keeps them. All present on a task record (the task flow passes the record itself): the description then ends with the same
+   * "Requested by <name> via Rovara, started from <client>" line the older broker path wrote (`developerFooter`). Absent `client`: no line (a caller that has no record, such as a test).
+   */
+  developerName?: string | undefined;
+  client?: string | undefined;
+  origin?: string | undefined;
+  ticket?: { system: string } | undefined;
 }
 
 const WORKFLOW_PULL_REQUEST_BODY_MAX_BYTES = 30_000;
+/** The most a code host takes in a description (GitHub's own cap is 65,536 characters; Rovara keeps to the 32 KB the older path used). */
+const PULL_REQUEST_BODY_WITH_FOOTER_MAX_BYTES = 32_768;
 /** The closing drawer of a version 2 description, which holds the plan summary and the record (pull-request-body.ts). */
 const RECORD_DRAWER_START = "<details>";
 const RECORD_DRAWER_END = "</details>";
@@ -59,7 +71,19 @@ export function workflowPullRequestBody(task: PullRequestBodyTask, workflow: Wor
   // A small change's plan went to coding with no approval (the lighter flow): the description never calls it approved.
   const honest = planApprovalSkipped(workflow) ? built.replace(ROVARA_PULL_REQUEST_CLOSING, ROVARA_PULL_REQUEST_CLOSING_NO_APPROVAL).replace("after the owner-approved plan", "after the plan (no approval needed: small change)") : built;
   const body = hideEmailAddresses(honest);
-  return fitPullRequestBody(body);
+  return withRequestedByFooter(fitPullRequestBody(body), task);
+}
+
+/**
+ * The description with who asked and where the task started, after a rule, in the older path's words (`developerFooter`: the owner's name goes through `inertName`; "the task owner" stands for no name or a Slack-ID name). The
+ * client is the one the task's read says (`clientNameOfRecord`), so a task stored before the surfaces were named still reads right. A description that would pass 32 KB with it is left as it was.
+ */
+function withRequestedByFooter(body: string, task: PullRequestBodyTask): string {
+  if (task.client === undefined) return body;
+  const client = clientNameOfRecord({ client: task.client, ...(task.origin === undefined ? {} : { origin: task.origin }), ...(task.ticket === undefined ? {} : { ticket: task.ticket }), ...(task.developerName === undefined ? {} : { developerName: task.developerName }) });
+  const footer = hideEmailAddresses(developerFooter(task.developerName ?? "", client));
+  const attributed = `${body}\n\n---\n${footer}`;
+  return byteLength(attributed) <= PULL_REQUEST_BODY_WITH_FOOTER_MAX_BYTES ? attributed : body;
 }
 
 const byteLength = (text: string): number => Buffer.byteLength(text, "utf8");

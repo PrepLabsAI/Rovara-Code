@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { touchHumanActivity } from "../core/branch-sync/human-activity.js";
 import { readFeedbackReport } from "../core/pr-feedback/validate.js";
 import { installFeedbackDecider } from "../core/pr-feedback/merge-action.js";
@@ -113,14 +114,23 @@ interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState }
 /** Fairness: the fewest failed attempts first, then the longest since the last attempt (round robin), then the earliest due. */
 const dueOrder = (left: DueRow, right: DueRow): number => left.attempts - right.attempts || left.lastAttemptAt - right.lastAttemptAt || left.nextAttemptAt - right.nextAttemptAt || (left.taskId < right.taskId ? -1 : left.taskId > right.taskId ? 1 : 0);
 /**
- * The order a pass reads its rows in. A row whose changed files were not read from the code host (its tier is owed: the description says "not tested" until it is read) goes BEFORE the others, at most `VERIFY_OWED_FIRST_MAX`
- * of them, however many failed attempts it has (beta 2026-12-08: a failed read sorted behind every row with fewer attempts and eight rows were deferred every pass, so it was never read again). The rest follow in fairness
- * order, so the owed rows cannot take the whole pass either.
+ * How long past its due time a row may wait before aging beats the attempts penalty. Healthy rows come due every poll, so a row that has waited more than a few polls unread is being starved by them (prod 2026-12-10: a new
+ * pull request whose first pass timed out, attempts 1, sorted behind ten healthy rows that were due again every minute and was never read again).
  */
-const orderDue = (rows: readonly DueRow[]): DueRow[] => {
+export const OVERDUE_FIRST_MS = 3 * TRACKING_POLL_MS;
+/**
+ * The order a pass reads its rows in. A row whose changed files were not read from the code host (its tier is owed: the description says "not tested" until it is read) goes BEFORE the others, at most `VERIFY_OWED_FIRST_MAX`
+ * of them, however many failed attempts it has (beta 2026-12-08: a failed read sorted behind every row with fewer attempts and eight rows were deferred every pass, so it was never read again). Next, ONE slot is kept for the row
+ * that has waited longest past its due time, when that is more than `OVERDUE_FIRST_MS` and whatever its attempts: aging beats the attempts penalty, so every row is read within a bounded wait. The rest follow in fairness order
+ * (the fewest failed attempts, then the longest since the last attempt), so the owed and the overdue rows cannot take the whole pass either.
+ */
+const orderDue = (rows: readonly DueRow[], at: number): DueRow[] => {
   const ordered = [...rows].sort(dueOrder);
   const first = ordered.filter((row) => row.verifyOwed).slice(0, VERIFY_OWED_FIRST_MAX);
-  return [...first, ...ordered.filter((row) => !first.includes(row))];
+  // The longest overdue of the others (the first in fairness order among equals), only when it is past the bound.
+  const oldest = ordered.filter((row) => !first.includes(row)).reduce<DueRow | undefined>((best, row) => (best === undefined || row.nextAttemptAt < best.nextAttemptAt ? row : best), undefined);
+  const aged = oldest !== undefined && at - oldest.nextAttemptAt > OVERDUE_FIRST_MS ? [oldest] : [];
+  return [...first, ...aged, ...ordered.filter((row) => !first.includes(row) && !aged.includes(row))];
 };
 
 // ---- the session timeline and the milestone hook
@@ -346,6 +356,12 @@ async function commitMergeObservation(
   return { applied: written.applied, next };
 }
 
+/** Whether two workflow snapshots are the same but for the stamps an observation always moves: the revision, `updatedAt` and each pull request's `observedAt`. */
+function sameButForStamps(before: WorkflowSnapshot, after: WorkflowSnapshot): boolean {
+  const bare = (workflow: WorkflowSnapshot) => ({ ...workflow, revision: 0, updatedAt: "", pullRequests: workflow.pullRequests?.map((entry) => ({ ...entry, observedAt: "" })) });
+  return isDeepStrictEqual(bare(before), bare(after));
+}
+
 /** How many times the press's record is tried when the task changed under it (another writer moved the workflow's revision). */
 const PRESS_RECORD_ATTEMPTS = 3;
 
@@ -485,6 +501,9 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
         if (recorded.applied) await milestones.deliver(taskId).catch(() => undefined);
         return recorded.applied ? { kind: "TERMINAL", release: "confirmed" } : { kind: "OBSERVED" };
       }
+      // The workflow already says what the host says (a closed pull request seen closed again): committing it would only move the revision, `updatedAt` and the pull request's `observedAt`, so the task's tracked version
+      // would change on every pass and the row would never go quiet (prod 2026-12-10: ten closed pull requests polled every minute for days). Nothing observable changed: write nothing.
+      if (pullRequest.state === state && sameButForStamps(workflow, observeWorkflowPullRequest(workflow, { repositoryId: pullRequest.repositoryId, number: pullRequest.number, candidateDigest: pullRequest.candidateDigest, state, source: "CODE_HOST", observedAt: at }, at))) continue;
       const { applied, next } = await commitMergeObservation(recordContext, task, workflow, pullRequest, state, { mergedBy: details.mergedBy, mergeCommit: details.mergeRevision }, at, async (after) => {
         const more: TransactItem[] = [];
         // MR3b: a pull request merged by hand ahead of the one it depends on is said once, on the session and in the chat, naming every pull request of the task.
@@ -536,7 +555,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
   /**
    * The due rows of this pass: the owned due rows of the pages read (at most `DUE_CANDIDATES_MAX`), the fewest failed attempts first and, among those, the one tried longest ago (round robin), and of those the first
-   * `SWEEP_MAX_ROWS`. A pull request that keeps failing waits behind every healthy one, and a lower key never decides who is read.
+   * `SWEEP_MAX_ROWS`. A pull request that keeps failing waits behind every healthy one until it is overdue (`OVERDUE_FIRST_MS`), and a lower key never decides who is read.
    */
   const dueRows = async (deadline: number): Promise<DueRow[]> => {
     const due: DueRow[] = [];
@@ -547,7 +566,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       read += page.items.length;
       // The page's due rows go in fairness order BEFORE the ownership reads, so the candidates are the best ones of the page, not the first ones in key order: a never-read row is a candidate however many stale failing rows
       // are due (the sweep reads only a few rows a pass now, so the due ones can outnumber the candidates).
-      const pageDue = orderDue(page.items.flatMap((row) => { const candidate = dueRowOf(row); return candidate === undefined ? [] : [candidate]; }));
+      const pageDue = orderDue(page.items.flatMap((row) => { const candidate = dueRowOf(row); return candidate === undefined ? [] : [candidate]; }), now());
       for (const candidate of pageDue) {
         if (now() >= deadline) break;
         // Shared recovery index: establish ownership BEFORE reading tracking state, calling a host, or settling/deleting a row.
@@ -562,7 +581,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       if (due.length > 0) break;
     } while (scan.cursor !== undefined);
     scan.complete = scan.cursor === undefined && due.length < SWEEP_MAX_ROWS && now() < deadline;
-    return orderDue(due).slice(0, SWEEP_MAX_ROWS);
+    return orderDue(due, now()).slice(0, SWEEP_MAX_ROWS);
   };
 
   /** One write to a row of the recovery index: true when it applied, false when its condition failed, undefined when it threw (logged, never swallowed). */
