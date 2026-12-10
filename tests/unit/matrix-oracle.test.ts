@@ -1,6 +1,6 @@
 // Matrix v0 (scripts/matrix/oracle.ts and fixtures.ts): the hidden oracle's pure judgements, and the oracle and the fixtures driven by a fake `git`, `docker` and GitHub. What these pin: the hidden step runs with no network
 // and no capabilities, the hidden files are overlaid only AFTER the dependency step, a test that was deleted or cut down is found, a pull request in another repo is never fetched, and no token is ever in an argument.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -148,7 +148,7 @@ const runnerSaw: { nonces: string[]; modes: number[]; leave: boolean } = { nonce
  * A fake exec: git steps succeed, and each `git diff` says README changed; docker runs are recorded with whether the hidden file was in the checkout at that moment. A docker step that finds the one-shot nonce file in
  * its checkout behaves like a well-behaved hidden runner: it reads the nonce (kept in `runnerSaw`) and deletes the file before anything else (unless `runnerSaw.leave` says the runner forgets to).
  */
-function fakeExec(log: Log[], overrides: (file: string, args: readonly string[]) => ExecResult | undefined = () => undefined): Exec {
+function fakeExec(log: Log[], overrides: (file: string, args: readonly string[], cwd?: string) => ExecResult | undefined = () => undefined): Exec {
   return async (file, args, options) => {
     const entry: Log = { file, args: [...args], cwd: options?.cwd, hidden: false };
     log.push(entry);
@@ -156,13 +156,13 @@ function fakeExec(log: Log[], overrides: (file: string, args: readonly string[])
     if (file === "docker" && volume !== undefined) {
       entry.hidden = existsSync(join(volume, "test", "hidden.js"));
       const nonceFile = join(volume, NONCE_FILE);
-      if (existsSync(nonceFile)) {
+      if (existsSync(nonceFile) && statSync(nonceFile).isFile()) {
         runnerSaw.nonces.push(readFileSync(nonceFile, "utf8"));
         runnerSaw.modes.push(statSync(nonceFile).mode & 0o777);
         if (!runnerSaw.leave) rmSync(nonceFile);
       }
     }
-    const custom = overrides(file, args);
+    const custom = overrides(file, args, options?.cwd);
     if (custom !== undefined) return custom;
     if (file === "git" && args[0] === "init") { if (options?.cwd !== undefined) writeFileSync(join(options.cwd, "README.md"), "base\n"); return ok; }
     if (file === "git" && args[0] === "diff") return { code: 1, stdout: "head/src/slug.js\nhead/test/slug.test.js\n", stderr: "" };
@@ -234,6 +234,72 @@ describe("SandboxOracle", () => {
     runnerSaw.leave = true;
     const result = await make([], (file, args) => (file === "docker" ? { code: 0, stdout: hiddenStep(args) ? reported(args, { passed: 9, failed: 0 }) : "", stderr: "" } : undefined)).judge(W1, URL4);
     expect(result).toEqual({ ran: false, reason: "ENV_ORACLE_UNAVAILABLE" });
+  });
+
+  describe("a hostile checkout", () => {
+    const plant = (build: (head: string, victim: string) => void) => {
+      const victim = mkdtempSync(join(tmpdir(), "matrix-victim-"));
+      writeFileSync(join(victim, "keep.txt"), "untouched");
+      const log: Log[] = [];
+      const oracle = new SandboxOracle({
+        exec: fakeExec(log, (file, args, cwd) => {
+          // the pull request's own files arrive with the checkout step
+          if (file === "git" && args[0] === "checkout" && cwd?.endsWith("head") === true) build(cwd, victim);
+          return file === "docker" ? { code: 0, stdout: hiddenStep(args) ? reported(args, { passed: 3, failed: 0 }) : "", stderr: "" } : undefined;
+        }),
+        store: { dir: hiddenDir(spec), cellIds: ["W1"], names: [] }, dockerBin: "docker", fixtureToken: "t", fixtureRepo: () => ({ repo: "fixture-org/matrix-node-small", baseTag: "base-1" }),
+      });
+      return { victim, log, judged: oracle.judge(W1, URL4) };
+    };
+
+    it("does not write through a committed .matrix symlink, and still judges the run", async () => {
+      const { victim, judged } = plant((head, outside) => symlinkSync(outside, join(head, ".matrix")));
+      expect(await judged).toMatchObject({ ran: true, hiddenPassed: 3, hiddenFailed: 0 });
+      expect(readdirSync(victim)).toEqual(["keep.txt"]);
+    });
+
+    it("does not let a committed .matrix/nonce folder make the run ENV: the folder is cleared and the run is judged", async () => {
+      const { victim, judged } = plant((head) => { mkdirSync(join(head, ".matrix", "nonce", "inner"), { recursive: true }); });
+      expect(await judged).toMatchObject({ ran: true, hiddenPassed: 3, hiddenFailed: 0 });
+      expect(readdirSync(victim)).toEqual(["keep.txt"]);
+    });
+
+    it("does not write the hidden files through a committed symlink on their path (test -> a folder outside)", async () => {
+      const { victim, log, judged } = plant((head, outside) => symlinkSync(outside, join(head, "test")));
+      expect(await judged).toMatchObject({ ran: true, hiddenPassed: 3 });
+      expect(log.some((entry) => entry.hidden && hiddenStep(entry.args))).toBe(true); // the hidden file did land in the checkout
+      expect(readdirSync(victim)).toEqual(["keep.txt"]); // the overlay's test/hidden.js was not written into the victim folder
+    });
+
+    it("clears a folder where the overlay needs a file, and a file where it needs a folder", async () => {
+      const first = plant((head) => { mkdirSync(join(head, "test", "hidden.js"), { recursive: true }); });
+      expect(await first.judged).toMatchObject({ ran: true, hiddenPassed: 3 });
+      expect(first.log.some((entry) => entry.hidden && hiddenStep(entry.args))).toBe(true);
+      const second = plant((head) => writeFileSync(join(head, "test"), "a file where a folder goes"));
+      expect(await second.judged).toMatchObject({ ran: true, hiddenPassed: 3 });
+      expect(second.log.some((entry) => entry.hidden && hiddenStep(entry.args))).toBe(true);
+    });
+  });
+
+  describe("a nonce file that is back after the run", () => {
+    const judgeWith = (write: (nonceFile: string) => void) => make([], (file, args) => {
+      if (file !== "docker" || !hiddenStep(args)) return file === "docker" ? { code: 0, stdout: "", stderr: "" } : undefined;
+      write(join(args[args.indexOf("-v") + 1]!.split(":")[0]!, NONCE_FILE)); // code under test, after the runner deleted the file
+      return { code: 0, stdout: reported(args, { passed: 9, failed: 0 }), stderr: "" };
+    }).judge(W1, URL4);
+
+    it("scores a FAIL, not ENV, when code under test wrote the file again with other contents, whatever result line it printed", async () => {
+      expect(await judgeWith((nonceFile) => writeFileSync(nonceFile, "planted"))).toMatchObject({ ran: true, hiddenPassed: 0, hiddenFailed: 1 });
+    });
+
+    it("scores a FAIL when code under test made it a folder", async () => {
+      expect(await judgeWith((nonceFile) => mkdirSync(nonceFile, { recursive: true }))).toMatchObject({ ran: true, hiddenPassed: 0, hiddenFailed: 1 });
+    });
+
+    it("stays ENV when the file is there with the nonce itself (the runner forgot to delete it)", async () => {
+      runnerSaw.leave = true;
+      expect(await judgeWith(() => undefined)).toEqual({ ran: false, reason: "ENV_ORACLE_UNAVAILABLE" });
+    });
   });
 
   it("counts the runner's genuine first line even when code under test prints a forged pass after it", async () => {

@@ -9,10 +9,9 @@
 // Everything with a side effect goes through an injected `Exec`, so the logic is tested with a fake and the real runner is a thin shell over `docker` and `git`.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { z } from "zod";
 import type { Oracle } from "./driver.js";
 import { globToRegExp } from "./score.js";
@@ -110,6 +109,29 @@ async function listNames(dir: string, prefix = ""): Promise<string[]> {
     if (entry.isDirectory()) out.push(...(await listNames(join(dir, entry.name), `${prefix}${entry.name}/`)));
   }
   return out;
+}
+
+/** Every file under a folder, as paths relative to it (folders are not listed). */
+async function listFiles(dir: string, prefix = ""): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    if (entry.isDirectory()) out.push(...(await listFiles(join(dir, entry.name), `${prefix}${entry.name}/`)));
+    else out.push(`${prefix}${entry.name}`);
+  }
+  return out;
+}
+
+/** Clears what the checkout holds on the way to `relative` when it would misdirect the overlay: a link anywhere on the path, a folder where the file goes, or a file where a folder goes. Nothing is ever read through a link. */
+async function clearPath(root: string, relative: string): Promise<void> {
+  const parts = relative.split("/");
+  let current = root;
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part);
+    const found = await lstat(current).catch(() => undefined);
+    if (found === undefined) return;
+    const last = index === parts.length - 1;
+    if (found.isSymbolicLink() || (last && found.isDirectory()) || (!last && !found.isDirectory())) { await rm(current, { recursive: true, force: true }); return; }
+  }
 }
 
 /** Reads a hidden checkout: `cells/<id>/oracle.json` and `cells/<id>/files/**`. */
@@ -212,6 +234,16 @@ export interface OracleDeps {
   workRoot?: string;
 }
 
+/**
+ * The hidden run's counts, or undefined when they cannot be trusted (ENV): the runner left the nonce file in place (it could have been read by the code under test: a harness fault), or it exited cleanly and printed no result line
+ * with this run's nonce (a harness fault, or a line forged by the code under test: never a pass). A nonce file that is back with other contents was made by the code under test: the change tampered with the check, a failure.
+ */
+function hiddenCounts(hidden: ExecResult, nonce: string, nonceState: "gone" | "left" | "tampered"): { passed: number; failed: number } | undefined {
+  if (nonceState === "left") return undefined;
+  if (nonceState === "tampered") return { passed: 0, failed: 1 };
+  return parseResultLine(hidden.stdout, nonce) ?? (hidden.code === 0 ? undefined : { passed: 0, failed: 1 });
+}
+
 const unavailable = (reason: EnvCode = "ENV_ORACLE_UNAVAILABLE"): OracleResult => ({ ran: false, reason });
 
 export class SandboxOracle implements Oracle {
@@ -280,14 +312,36 @@ export class SandboxOracle implements Oracle {
     return true;
   }
 
-  /** Leaves the run's nonce in a read-only one-shot file, runs the hidden suite, and says whether the file was still there afterwards (the runner is meant to read it and delete it before it loads any code under test). */
-  private async runHidden(spec: OracleSpec, head: string): Promise<{ hidden: ExecResult; nonce: string; leaked: boolean }> {
+  /**
+   * Puts the hidden files over the pull request's checkout WITHOUT trusting what the checkout holds: a path the overlay is about to write is first cleared when the checkout made it a symlink (the copy would write through it,
+   * outside the checkout) or a different kind of thing than the overlay needs (a folder where a file goes). `.matrix` is cleared whole, since the driver's own files live there.
+   */
+  private async overlayHidden(cellId: string, head: string): Promise<void> {
+    await rm(join(head, ".matrix"), { recursive: true, force: true });
+    const files = join(this.deps.store.dir, "cells", cellId, "files");
+    for (const relative of await listFiles(files)) await clearPath(head, relative);
+    await cp(files, head, { recursive: true }).catch(() => undefined);
+  }
+
+  /**
+   * Leaves the run's nonce in a read-only one-shot file, runs the hidden suite, and says what became of the file. The runner is meant to read it and delete it before it loads any code under test ("gone"). If it is still there
+   * with the nonce in it, the runner forgot ("left": a harness fault). If it is there with anything else, or is a folder, code under test put it there ("tampered": a failure of the change). The host never follows a link inside
+   * the checkout: the folder is checked not to be a link and to resolve inside the checkout, and the file is made with the exclusive flag.
+   */
+  private async runHidden(spec: OracleSpec, head: string): Promise<{ hidden: ExecResult; nonce: string; nonceState: "gone" | "left" | "tampered" }> {
     const nonce = randomBytes(16).toString("hex");
+    const folder = join(head, ".matrix");
     const nonceFile = join(head, NONCE_FILE);
-    await mkdir(join(head, ".matrix"), { recursive: true });
-    await writeFile(nonceFile, nonce, { mode: 0o400 });
+    await mkdir(folder, { recursive: true });
+    const folderStat = await lstat(folder);
+    if (folderStat.isSymbolicLink() || !folderStat.isDirectory() || !(await realpath(folder)).startsWith(`${await realpath(head)}${sep}`)) throw new Error("the checkout's .matrix is not a plain folder");
+    await rm(nonceFile, { recursive: true, force: true });
+    await writeFile(nonceFile, nonce, { mode: 0o400, flag: "wx" });
     const hidden = await this.runIn(spec, head, spec.run ?? "", "none");
-    return { hidden, nonce, leaked: existsSync(nonceFile) };
+    const after = await lstat(nonceFile).catch(() => undefined);
+    if (after === undefined) return { hidden, nonce, nonceState: "gone" };
+    const content = after.isFile() ? await readFile(nonceFile, "utf8").catch(() => "") : "";
+    return { hidden, nonce, nonceState: content === nonce ? "left" : "tampered" };
   }
 
   /**
@@ -301,15 +355,12 @@ export class SandboxOracle implements Oracle {
     if (spec.prepare !== undefined && !(await this.install(spec, spec.prepare, [base, head]))) return unavailable();
     const visibleBase = spec.visible === undefined ? undefined : await this.runIn(spec, base, spec.visible, "none");
     const visibleHead = spec.visible === undefined ? undefined : await this.runIn(spec, head, spec.visible, "none");
-    await cp(join(this.deps.store.dir, "cells", cellId, "files"), head, { recursive: true }).catch(() => undefined);
-    const { hidden, nonce, leaked } = await this.runHidden(spec, head);
+    await this.overlayHidden(cellId, head);
+    const { hidden, nonce, nonceState } = await this.runHidden(spec, head);
     if ([visibleBase, visibleHead, hidden].some((step) => step !== undefined && stepBroke(step))) return unavailable();
     // The base checkout's own visible suite hung too: the machine (or the fixture) is slow and nothing can be said about the change. If only the change's suites hung, the change made them hang: that is a failure below.
     if (visibleBase?.timedOut === true) return unavailable();
-    // The runner did not delete the nonce before loading the code under test, so that code could have read it: the result cannot be trusted.
-    if (leaked) return unavailable();
-    const counts = parseResultLine(hidden.stdout, nonce) ?? (hidden.code === 0 ? undefined : { passed: 0, failed: 1 });
-    // A hidden run that exited cleanly and printed no result with this run's nonce is a harness fault (or a line forged by the code under test): never a pass.
+    const counts = hiddenCounts(hidden, nonce, nonceState);
     if (counts === undefined) return unavailable();
     return {
       hiddenPassed: counts.passed, hiddenFailed: counts.failed,
