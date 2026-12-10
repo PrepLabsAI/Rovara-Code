@@ -1,0 +1,72 @@
+// ONE-PLAN 1210 (PLAN.md section 5.5, Appendix A.4): the proof record. Code writes one per task; the task page, the pull request body and the GitHub check render it. Every claim (a
+// requirement) links to its evidence, and the "Not checked" list says honestly what was not checked and why (P5). The level is DERIVED from the requirements (`proofLevelFor`), so
+// "Ready to merge" beside "0 of 2 proven" cannot be rendered. Display contract, read TOLERANTLY (P4). Pure zod, browser-safe.
+import { z } from "zod";
+import { TaskViewActionSchema, type TaskViewAction } from "./task-view-action.js";
+import { listOf, maybe, shortText } from "./tolerant-read.js";
+
+export const PROOF_LEVELS = ["proven", "partly_proven", "not_proven", "could_not_run"] as const;
+export type ProofLevel = (typeof PROOF_LEVELS)[number];
+export const REQUIREMENT_STATUSES = ["proven", "not_proven", "not_checked"] as const;
+export type RequirementStatus = (typeof REQUIREMENT_STATUSES)[number];
+/** `failing_before` only when a stored baseline exists (M6a); before that a failure reads "failed (not told apart from old failures)". */
+export const CHECK_RESULTS = ["pass", "fail", "failing_before", "could_not_run"] as const;
+export type CheckResult = (typeof CHECK_RESULTS)[number];
+export const EVIDENCE_KINDS = ["check", "picture", "file", "browser", "log", "link"] as const;
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
+
+/** A pointer to the evidence behind a claim: a passed check, a picture or browser assertion, a file read, a log. */
+export type EvidenceRef = { kind: EvidenceKind; label: string; link: string };
+export const EvidenceRefSchema: z.ZodType<EvidenceRef, unknown> = z.looseObject({ kind: z.enum(EVIDENCE_KINDS), label: shortText(120), link: z.string().max(2048) });
+
+export type ProofRequirement = { id: string; text: string; status: RequirementStatus; evidence: EvidenceRef[] };
+export type ProofCheck = { name: string; command?: string | undefined; result: CheckResult; reason?: string | undefined; link: string };
+export type ProofPicture = { page: string; before?: string | undefined; after: string; consoleErrors: { before: number; after: number }; failedRequests: { before: number; after: number } };
+export type NotCheckedItem = { what: string; why: string; fix?: TaskViewAction | undefined };
+export type ProofCandidate = { repos: string[]; files: number; plus: number; minus: number; setupFilesExcluded: number };
+
+/** The proof of one task (Appendix A.4's `ProofSummary`). `ProofRecord` is the same type under the name the build briefs use. */
+export type ProofSummary = {
+  level: ProofLevel;
+  requirements: ProofRequirement[];
+  checks: ProofCheck[];
+  pictures: ProofPicture[];
+  notChecked: NotCheckedItem[];
+  candidate?: ProofCandidate | undefined;
+};
+export type ProofRecord = ProofSummary;
+
+const count = z.number().int().nonnegative();
+const beforeAfter = z.looseObject({ before: count, after: count });
+const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20) });
+const CheckSchema: z.ZodType<ProofCheck, unknown> = z.looseObject({ name: shortText(120), command: maybe(shortText(1000)), result: z.enum(CHECK_RESULTS), reason: maybe(shortText(300)), link: z.string().max(2048) });
+const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({ page: shortText(300), before: maybe(z.string().max(2048)), after: z.string().max(2048), consoleErrors: beforeAfter, failedRequests: beforeAfter });
+const NotCheckedSchema: z.ZodType<NotCheckedItem, unknown> = z.looseObject({ what: shortText(200), why: shortText(300), fix: maybe(TaskViewActionSchema) });
+const CandidateSchema: z.ZodType<ProofCandidate, unknown> = z.looseObject({ repos: listOf(z.string().max(256), 50), files: count, plus: count, minus: count, setupFilesExcluded: count });
+
+/** Tolerant: a malformed requirement, check, picture or gap is dropped, not the whole proof. The level is required (a proof without a level is not a proof). */
+export const ProofSummarySchema: z.ZodType<ProofSummary, unknown> = z.looseObject({
+  level: z.enum(PROOF_LEVELS),
+  requirements: listOf(RequirementSchema, 50),
+  checks: listOf(CheckSchema, 100),
+  pictures: listOf(PictureSchema, 30),
+  notChecked: listOf(NotCheckedSchema, 50),
+  candidate: maybe(CandidateSchema),
+});
+export const ProofRecordSchema = ProofSummarySchema;
+
+/** What a view shows when the proof it was sent does not read: nothing proven, nothing claimed. Never a false "proven". */
+export const EMPTY_PROOF: ProofSummary = Object.freeze({ level: "not_proven", requirements: [], checks: [], pictures: [], notChecked: [] });
+
+/**
+ * The level, derived from the requirements and the checks (section 5.5): every requirement proven is `proven`; some is `partly_proven`; none proven and no check could run
+ * (or no check at all and nothing to prove) is `could_not_run`; otherwise `not_proven`. No requirements and at least one passing check, none failing, is still not `proven`:
+ * a claim needs a requirement.
+ */
+export function proofLevelFor(requirements: readonly Pick<ProofRequirement, "status">[], checks: readonly Pick<ProofCheck, "result">[]): ProofLevel {
+  const proven = requirements.filter((requirement) => requirement.status === "proven").length;
+  if (requirements.length > 0 && proven === requirements.length) return "proven";
+  if (proven > 0) return "partly_proven";
+  const ran = checks.some((check) => check.result !== "could_not_run");
+  return ran ? "not_proven" : "could_not_run";
+}
