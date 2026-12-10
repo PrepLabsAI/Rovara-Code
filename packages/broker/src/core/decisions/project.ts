@@ -8,7 +8,7 @@
 //   - a Full-path requirements and design pair is ONE card with two tabs that still records two approvals (owner Q1).
 // Anything an item says in words (a title, a question, a path) is flattened to plain text and cut; fixed words come from this file.
 import {
-  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, keepGoingQuestion, KEEP_GOING_NO_ROOM, KEEP_GOING_UNREADABLE, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanFeatureSchema, decisionFriction, canonicalJson,
+  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, keepGoingQuestion, KEEP_GOING_NO_ROOM, KEEP_GOING_UNREADABLE, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanCheckPointSchema, PlanFeatureSchema, decisionFriction, canonicalJson,
   isValidTestId, type CardAction, type PlanCheckPoint, type PlanFeature, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
 } from "@agentx/contracts";
 import { SESSION_ASK_WORDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
@@ -531,12 +531,35 @@ function actionsOf(item: DecisionItem, cardId: string, risk: DecisionRisk): { ac
 
 const REJECTABLE_REASONS: readonly DecisionRejectReason[] = DECISION_REJECT_REASONS;
 
+/**
+ * One plan-check point as the card holds it, or undefined when it cannot be one. The points are optional, so a point that breaks the card's own limits (a text over 300 characters, say) is clipped to them, and one that still
+ * cannot be read is dropped: it must never take the whole card, and with it the Approve button, down.
+ */
+function cardPointOf(point: PlanCheckPoint): PlanCheckPoint | undefined {
+  if (PlanCheckPointSchema.safeParse(point).success) return point;
+  const text = plainLine(String(point.text), 300);
+  if (text === "") return undefined;
+  const clipped = {
+    text, severity: point.severity,
+    ...(typeof point.details === "string" && plainLine(point.details, 500) !== "" ? { details: plainLine(point.details, 500) } : {}),
+    ...(typeof point.claimId === "string" && typeof point.claim === "string" && plainLine(point.claim, 150) !== "" ? { claimId: point.claimId, claim: plainLine(point.claim, 150) } : {}),
+  };
+  const parsed = PlanCheckPointSchema.safeParse(clipped);
+  if (parsed.success) return parsed.data;
+  // A claim id the card cannot read is left off rather than losing the point.
+  const { claimId: _claimId, claim: _claim, ...plain } = clipped as typeof clipped & { claimId?: string; claim?: string };
+  void _claimId; void _claim;
+  const bare = PlanCheckPointSchema.safeParse(plain);
+  return bare.success ? bare.data : undefined;
+}
+
 /** The members only a pending coding plan's card carries: who may approve it (`needsAdmin`) and the points the plan check left open (`planPoints`, `plan-points.ts`). Nothing for another kind or a closed card. */
 function planCardMembers(item: DecisionItem, closed: boolean): { needsAdmin?: { viewerMay: boolean }; planPoints?: PlanCheckPoint[] } {
   if (item.kind !== "approve_plan" || closed) return {};
+  const planPoints = (item.planPoints ?? []).flatMap((point) => cardPointOf(point) ?? []).slice(0, PLAN_CARD_POINTS_MAX);
   return {
     ...(item.needsAdmin === undefined ? {} : { needsAdmin: { viewerMay: item.needsAdmin.viewerMay === true } }),
-    ...(item.planPoints === undefined || item.planPoints.length === 0 ? {} : { planPoints: item.planPoints.slice(0, PLAN_CARD_POINTS_MAX) }),
+    ...(planPoints.length === 0 ? {} : { planPoints }),
   };
 }
 
