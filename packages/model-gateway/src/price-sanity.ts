@@ -22,6 +22,21 @@ interface Pool {
   provider: string; model: string; kind?: PriceKind; aliases: Set<string>; sources: Set<Source>; origin: PriceOrigin;
   clean?: Price; uncertain?: Price; perRequest: boolean;
 }
+/**
+ * Completes a candidate's price. A flat-priced model (price-tiers FLAT_CONTEXT_PRICED_MODELS) whose sources state every base rate and no band, cleanly
+ * (not raised by an uncertain row), gets no invented long band.
+ */
+function completeCandidate(next: EffectiveIdentity): Price {
+  return completePrice(next.knownTokenPrice === true && !next.estimated && pricedFlat(next.provider, next.model, next) ? { ...next, flatContext: true } : next);
+}
+/** The held entry of a price that fell: the dearer of old and new, estimated until a second refresh confirms the fall. */
+function heldIdentity(old: EffectiveIdentity, next: EffectiveIdentity, amount: Price, required: ReadonlySet<Source>, success: boolean): EffectiveIdentity {
+  const tokenPrice = (old.tokenPrice ?? next.tokenPrice) === undefined ? {} : { tokenPrice: maxPrice(old.tokenPrice ?? next.tokenPrice!, next.tokenPrice ?? old.tokenPrice!) };
+  const entry: EffectiveIdentity = { ...next, ...amount, ...tokenPrice, sources: [...required], estimated: true, ...((old.knownTokenPrice || next.knownTokenPrice) ? { knownTokenPrice: true } : {}), ...(success ? { pendingLower: resolved(next) } : {}) };
+  // Flat only if the held amount is (never the marker beside the old derived band: validPrice rejects it and the whole save would fail).
+  if (amount.flatContext !== true) delete entry.flatContext;
+  return entry;
+}
 /** One pricing model: normalize, pool every observation, apply policy once, then confirm the effective price. */
 export function effectivePrices(sources: PriceSnapshot["sources"], previous: readonly EffectiveIdentity[] = [], successful: ReadonlySet<Source> = new Set(names), deadline = performance.now() + FETCH_DEADLINE_MS, held: () => void = () => undefined, deprecatedUsed: (identities: number) => void = () => undefined): EffectiveIdentity[] {
   let work = 0; const check = () => { if (++work > 20 * MAX_ENTRIES_PER_SOURCE || performance.now() >= deadline) throw new Error("refresh failed"); };
@@ -110,8 +125,7 @@ export function effectivePrices(sources: PriceSnapshot["sources"], previous: rea
   }
   // Complete only from this identity; provider maxima are exclusively for wholly unknown identities.
   for (const [key, next] of candidates) {
-    // A flat-priced model (price-tiers FLAT_CONTEXT_PRICED_MODELS) whose sources state every base rate and no band, cleanly (not raised by an uncertain row), gets no invented long band.
-    check(); candidates.set(key, { ...next, ...completePrice(next.knownTokenPrice === true && !next.estimated && pricedFlat(next.provider, next.model, next) ? { ...next, flatContext: true } : next) });
+    check(); candidates.set(key, { ...next, ...completeCandidate(next) });
   }
   const result: EffectiveIdentity[] = [];
   for (const [key, next] of candidates) {
@@ -122,10 +136,7 @@ export function effectivePrices(sources: PriceSnapshot["sources"], previous: rea
       const success = [...required].every((source) => successful.has(source));
       if (!success || old.pendingLower === undefined || !equal(next, old.pendingLower)) {
         const amount = maxEffectivePrice(old, next);
-        // The held price is the dearer of old and new: it is flat only if `amount` is (never the marker beside the old derived band, which validPrice rejects and which would fail the whole save).
-        const heldEntry: EffectiveIdentity = { ...next, ...amount, ...((old.tokenPrice ?? next.tokenPrice) === undefined ? {} : { tokenPrice: maxPrice(old.tokenPrice ?? next.tokenPrice!, next.tokenPrice ?? old.tokenPrice!) }), sources: [...required], estimated: true, ...((old.knownTokenPrice || next.knownTokenPrice) ? { knownTokenPrice: true } : {}), ...(success ? { pendingLower: resolved(next) } : {}) };
-        if (amount.flatContext !== true) delete heldEntry.flatContext;
-        result.push(heldEntry);
+        result.push(heldIdentity(old, next, amount, required, success));
         held(); continue;
       }
     }
