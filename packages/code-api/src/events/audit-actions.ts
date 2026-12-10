@@ -168,6 +168,8 @@ export const CODE_AUDIT_ACTIONS = [
   "policy_hook.answered",
   "policy_hook.no_answer",
   "project.archived",
+  "project.browser_evidence_cleared",
+  "project.browser_evidence_set",
   "project.restored",
   "project.rules_set",
   "project.second_review_narrowed",

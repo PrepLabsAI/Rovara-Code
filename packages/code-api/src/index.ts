@@ -12,6 +12,7 @@ export * from "./package-key-words.js";
 export * from "./project-addresses.js";
 export * from "./slack-channel.js";
 export * from "./events/index.js";
+export * from "./project-browser-evidence.js";
 export * from "./project-rules.js";
 export * from "./project-secrets.js";
 export * from "./routes.js";

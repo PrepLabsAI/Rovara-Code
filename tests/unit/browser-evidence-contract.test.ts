@@ -37,6 +37,17 @@ describe("the recipe", () => {
   });
 });
 
+describe("the recipe's repository (several repositories)", () => {
+  it("is optional (a recipe without it parses unchanged) and is a plain project repository name", () => {
+    const base = recipe({});
+    const parsed = BrowserEvidenceRecipeSchema.safeParse(base);
+    expect(parsed.success && "repository" in parsed.data).toBe(false);
+    const named = BrowserEvidenceRecipeSchema.safeParse(recipe({ repository: "web-app" }));
+    expect(named.success && named.data.repository).toBe("web-app");
+    for (const bad of ["", "Web", "../web", "web/app", "web app", "-web", "w".repeat(64), 7, null]) expect(BrowserEvidenceRecipeSchema.safeParse(recipe({ repository: bad })).success, String(bad)).toBe(false);
+  });
+});
+
 describe("which changed pages are picked", () => {
   it("says Not run when nothing changed is a page, when there is no recipe, and refuses input that is not a file list", () => {
     expect(pickChangedRoutes({ changedFiles: ["README.md"], recipe: recipe() })).toEqual({ status: "not_run", reason: "no_changed_page" });

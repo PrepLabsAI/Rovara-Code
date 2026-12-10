@@ -93,12 +93,23 @@ export type BrowserEvidenceWorkInput = Readonly<{
 
 const notRun = (reason: BrowserEvidenceNotRunReason): BrowserEvidenceCaptured => ({ isolation: "sandbox", durationMs: 0, routes: [], notShown: [], moreNotShown: 0, notRun: reason });
 
-/** Where the project's commands start: the one repository's directory relative to the workspace root, in the plain form a project command's `cwd` takes. Undefined for several repositories, or a directory that is not a plain folder below the root. */
-function repositoryCwd(input: Pick<BrowserEvidenceWorkInput, "repositories" | "rootPath">): string | undefined {
+/**
+ * The repository the app lives in: the recipe's `repository` (a project repository name; the worker names a repository by it) when it has one, otherwise the workspace's one repository. Several repositories and no
+ * `repository`, or a name that is none of the task's repositories, is none (never a guess among several).
+ */
+function chosenRepository(input: Pick<BrowserEvidenceWorkInput, "repositories" | "recipe">): BrowserEvidenceWorkInput["repositories"][number] | undefined {
+  const named = input.recipe.repository;
+  if (named !== undefined) return input.repositories.find((repository) => repository.repositoryId === named);
   const [only] = input.repositories;
-  if (input.repositories.length !== 1 || only === undefined) return undefined;
-  const path = relative(input.rootPath, only.directory);
-  return path !== "" && ProjectCommandSchema.shape.cwd.safeParse(path).success ? path : undefined;
+  return input.repositories.length === 1 ? only : undefined;
+}
+
+/** The repository the app lives in (`chosenRepository`) and where the project's commands start: its directory relative to the workspace root, in the plain form a project command's `cwd` takes. Undefined when no repository is chosen, or its directory is not a plain folder below the root. */
+function appRepository(input: Pick<BrowserEvidenceWorkInput, "repositories" | "rootPath" | "recipe">): { repository: BrowserEvidenceWorkInput["repositories"][number]; cwd: string } | undefined {
+  const repository = chosenRepository(input);
+  if (repository === undefined) return undefined;
+  const path = relative(input.rootPath, repository.directory);
+  return path !== "" && ProjectCommandSchema.shape.cwd.safeParse(path).success ? { repository, cwd: path } : undefined;
 }
 
 /** The changed files of every repository, from its start commit to its checked tree (names only, bounded by the picker). Undefined when any cannot be read, so the pick is "changes unreadable" and never from part of the change. */
@@ -131,12 +142,15 @@ export async function collectBrowserEvidence(input: BrowserEvidenceWorkInput): P
     if (input.runners.kind !== "sandbox" || sandboxName === undefined || !CONTAINER_NAME.test(sandboxName) || docker?.execBytes === undefined || executorImage === undefined || !IMAGE_REFERENCE.test(executorImage)) return notRun("capture_failed");
     let seccompProfile: string;
     try { seccompProfile = (input.seccompProfile ?? verifyExecutorSeccompProfile)(); } catch { return notRun("capture_failed"); }
-    const files = await (input.changedFilesOf?.(input.repositories) ?? changedFilesOfRepositories(input.repositories, input.candidateTrees));
+    // The app lives in ONE repository: the recipe's `repository`, or (no name) the workspace's only one. Several repositories and no name, or a name that is none of them, is a run that does not happen (never a guess among several).
+    const app = appRepository(input);
+    if (app === undefined) return notRun("capture_failed");
+    const { cwd } = app;
+    // The pages' globs are written relative to that repository, so only ITS changed files are matched: a file of another repository can never match them by its look-alike path, and a change there picks no page.
+    const scoped = [app.repository];
+    const files = await (input.changedFilesOf?.(scoped) ?? changedFilesOfRepositories(scoped, input.candidateTrees));
     const picked = pickChangedRoutes({ changedFiles: files, recipe: input.recipe });
     if (picked.status === "not_run") return notRun(picked.reason);
-    // The recipe names no repository, so a workspace of one repository is the only one it can mean (never a guess among several); its directory, relative to the workspace, is where every command of the run starts.
-    const cwd = repositoryCwd(input);
-    if (cwd === undefined) return notRun("capture_failed");
     const originalRepositories = input.repositories.map((repository) => ({ directory: repository.directory, commit: repository.baseCommitSha ?? "" }));
     if (originalRepositories.some((repository) => !/^[a-f0-9]{40,64}$/u.test(repository.commit))) return notRun("capture_failed");
     // A recipe with a sign-in needs the saved values: asked for only now (a page was picked, a sandbox and an executor exist), held in memory for this run, and never written anywhere. No saved sign-in, or no way to ask, is a run that
@@ -241,7 +255,7 @@ function lookCanRun(input: LookAtPageInput): boolean {
 /**
  * TE-H1, the coding agent's own look at a page: starts the project's app from the recipe in the task sandbox, takes ONE picture of `route` on the code the workspace holds NOW (no base code is shown, nothing is uploaded), and stops
  * the app. It is the same run as one side of `collectBrowserEvidence` (`runSide`): the app only in the sandbox, Chromium only in the executor image sharing the sandbox's network and nothing else, the recipe's masks (and the default
- * masks) painted over before the picture leaves the container, the run's byte and time limits. A recipe with a sign-in or a video, a workspace of several repositories, or a missing sandbox or executor is "unavailable". Never throws, except
+ * masks) painted over before the picture leaves the container, the run's byte and time limits. A recipe with a sign-in or a video, a repository that is none (several repositories and the recipe names none, or a name that is none of them), or a missing sandbox or executor is "unavailable". Never throws, except
  * for the fault that must stop the task (a command that was stopped could not be confirmed stopped).
  */
 export async function lookAtPage(input: LookAtPageInput): Promise<LookAtPageResult> {
@@ -249,7 +263,7 @@ export async function lookAtPage(input: LookAtPageInput): Promise<LookAtPageResu
     const { docker, sandboxName, executorImage } = input;
     if (!lookCanRun(input) || sandboxName === undefined || executorImage === undefined || docker?.execBytes === undefined) return { ok: false, reason: "unavailable" };
     const seccompProfile = seccompProfileOf(input);
-    const cwd = repositoryCwd(input);
+    const cwd = appRepository(input)?.cwd;
     if (seccompProfile === undefined || cwd === undefined) return { ok: false, reason: "unavailable" };
     const now = input.now ?? Date.now;
     const timeoutMs = Math.min(input.budgetMs, BROWSER_EVIDENCE_RUN_MS);
