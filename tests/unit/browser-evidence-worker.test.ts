@@ -162,7 +162,7 @@ describe("taking the screenshots", () => {
     const w = world({ changed: ["README.md"] });
     await collectBrowserEvidence(w.input());
     expect(w.log).toEqual([]);
-    // The recipe names no repository, so a workspace of several is not guessed at, and one whose folder is the workspace itself has no plain folder to start in.
+    // The recipe names no repository, so a workspace of several is not guessed at (TE-H1 multi-repo: a recipe with `repository` is below), and one whose folder is the workspace itself has no plain folder to start in.
     const several = world();
     expect((await collectBrowserEvidence(several.input({ repositories: [{ repositoryId: "demo", directory: "/work/repo/demo", baseCommitSha: COMMIT }, { repositoryId: "lib", directory: "/work/repo/lib", baseCommitSha: COMMIT }], candidateTrees: new Map([["demo", "2".repeat(40)], ["lib", "3".repeat(40)]]) }))).notRun).toBe("capture_failed");
     expect(several.log).toEqual([]);
@@ -279,5 +279,56 @@ describe("the docker CLI's environment", () => {
       process.env["PATH"] = savedPath;
       await rm(directory, { recursive: true, force: true });
     }
+  });
+});
+
+describe("a project of several repositories (the recipe's `repository`)", () => {
+  const TWO = [{ repositoryId: "demo", directory: "/work/repo/demo", baseCommitSha: COMMIT }, { repositoryId: "lib", directory: "/work/repo/lib", baseCommitSha: COMMIT }];
+  const TREES = new Map([["demo", "2".repeat(40)], ["lib", "3".repeat(40)]]);
+  /** The changed files per repository: the seam answers only for the repositories it is asked about, as the real reader does. */
+  const changedByRepository = (files: Record<string, string[]>, asked: string[][]) => async (repositories: ReadonlyArray<{ repositoryId: string }>) => {
+    asked.push(repositories.map((repository) => repository.repositoryId));
+    return repositories.flatMap((repository) => files[repository.repositoryId] ?? []);
+  };
+
+  it("starts the app in the repository the recipe names, from either position in the list", async () => {
+    for (const named of ["lib", "demo"]) {
+      const w = world();
+      const asked: string[][] = [];
+      const run = await collectBrowserEvidence(w.input({ recipe: { ...RECIPE, repository: named }, repositories: TWO, candidateTrees: TREES, changedFilesOf: changedByRepository({ [named]: ["src/checkout/page.tsx"] }, asked) }));
+      expect(run.notRun, named).toBeUndefined();
+      expect(run.routes.map((route) => route.status)).toEqual(["shown"]);
+      const starts = w.log.filter((entry) => entry.startsWith("app:"));
+      expect(starts.length).toBeGreaterThan(0);
+      for (const start of starts) expect(start).toContain(`cwd=repo/${named}`);
+      // The base code is shown for EVERY repository (the whole workspace goes back to its start), the pages are picked from the chosen one's changes only.
+      expect(w.log.find((entry) => entry.startsWith("swap("))).toBe("swap(1111,1111)");
+      expect(asked).toEqual([[named]]);
+    }
+  });
+
+  it("matches the pages' globs only against the chosen repository's changed files: a look-alike path in another repository picks nothing", async () => {
+    const other = world();
+    const none = await collectBrowserEvidence(other.input({ recipe: { ...RECIPE, repository: "demo" }, repositories: TWO, candidateTrees: TREES, changedFilesOf: changedByRepository({ lib: ["src/checkout/page.tsx"] }, []) }));
+    expect(none.notRun).toBe("no_changed_page");
+    expect(other.log).toEqual([]);
+    const own = world();
+    expect((await collectBrowserEvidence(own.input({ recipe: { ...RECIPE, repository: "demo" }, repositories: TWO, candidateTrees: TREES, changedFilesOf: changedByRepository({ demo: ["src/settings/a.ts"], lib: ["README.md"] }, []) }))).routes.map((route) => route.route)).toEqual(["/settings"]);
+  });
+
+  it("does not run when there are several repositories and the recipe names none, or names one the task does not have (a fixed reason, nothing started)", async () => {
+    for (const recipe of [RECIPE, { ...RECIPE, repository: "nope" }]) {
+      const w = world();
+      expect((await collectBrowserEvidence(w.input({ recipe, repositories: TWO, candidateTrees: TREES }))).notRun).toBe("capture_failed");
+      expect(w.log).toEqual([]);
+    }
+  });
+
+  it("a one-repository workspace works as before with or without the name, and a wrong name is no guess", async () => {
+    expect((await collectBrowserEvidence(world().input())).notRun).toBeUndefined();
+    expect((await collectBrowserEvidence(world().input({ recipe: { ...RECIPE, repository: "demo" } }))).notRun).toBeUndefined();
+    const wrong = world();
+    expect((await collectBrowserEvidence(wrong.input({ recipe: { ...RECIPE, repository: "lib" } }))).notRun).toBe("capture_failed");
+    expect(wrong.log).toEqual([]);
   });
 });

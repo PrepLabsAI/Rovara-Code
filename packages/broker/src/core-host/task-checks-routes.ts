@@ -40,7 +40,7 @@ async function planOf(record: TaskRecord, blobs: ObjectStorage): Promise<{ plan?
 }
 
 /** The artifacts of the pack that this read links (the output tails, then each scenario's screenshots as a row shows them), each once, at most `STAT_MAX`. */
-function linkedRefs(pack: { checks: ReadonlyArray<{ outputTailRef?: ArtifactRef | undefined }>; browser: ReadonlyArray<{ strip: { before: readonly ArtifactRef[]; after: readonly ArtifactRef[] } }> }): ArtifactRef[] {
+export function linkedRefs(pack: { checks: ReadonlyArray<{ outputTailRef?: ArtifactRef | undefined }>; browser: ReadonlyArray<{ strip: { before: readonly ArtifactRef[]; after: readonly ArtifactRef[] } }> }): ArtifactRef[] {
   const tails = pack.checks.flatMap((check) => (check.outputTailRef === undefined ? [] : [check.outputTailRef]));
   const shots = pack.browser.flatMap((scenario) => [...scenario.strip.before, ...scenario.strip.after].slice(0, 12));
   return [...new Map([...tails, ...shots].map((ref) => [ref.sha256, ref])).values()].slice(0, STAT_MAX);
@@ -55,7 +55,7 @@ async function inBatches<T>(items: readonly T[], size: number, run: (item: T) =>
  * The state of each linked file: available only while the store holds a file of the pack's size AND digest (the store's own record of the digest it was written under), "expired" when the store no longer holds it (past its
  * retention), "withheld" for any other bytes, a store fault, and a file beyond the most checked.
  */
-async function statesOf(evidence: ObjectStorage, record: TaskRecord, refs: readonly ArtifactRef[]): Promise<Map<string, EvidenceArtifactState>> {
+export async function statesOf(evidence: ObjectStorage, record: TaskRecord, refs: readonly ArtifactRef[]): Promise<Map<string, EvidenceArtifactState>> {
   const states = new Map<string, EvidenceArtifactState>();
   await inBatches(refs, STAT_AT_ONCE, async (ref) => {
     try {

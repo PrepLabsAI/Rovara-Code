@@ -9,6 +9,7 @@ import { z } from "zod";
 import { ArtifactRefSchema, EVIDENCE_ARTIFACT_MAX_BYTES, EVIDENCE_CHECKS_MAX, EVIDENCE_NOT_TESTED_MAX, type ArtifactRef, type EvidenceCheckV2, type EvidencePackV2 } from "./evidence.js";
 import { matchPolicyGlob, validPolicyPath, POLICY_PATTERN_MAX } from "./policy-glob.js";
 import { redactText } from "./redaction.js";
+import { AgentXNameSchema } from "./names.js";
 
 // ---- the setting
 
@@ -141,6 +142,12 @@ export type BrowserEvidenceVideo = z.infer<typeof BrowserEvidenceVideoSchema>;
 
 export const BrowserEvidenceRecipeSchema = z.object({
   ...BrowserEvidenceSuggestionSchema.shape,
+  /**
+   * A project of several repositories: the NAME of the project repository (as in the project definition) the app lives in. The start command runs in that repository's directory, and the pages' file globs
+   * are matched against the changed files of THAT repository only (paths relative to it); a change in another repository picks no page. Absent: today's recipe, byte for byte (a project of one repository).
+   * With several repositories and no `repository`, the run does not happen (never a guess).
+   */
+  repository: AgentXNameSchema.optional(),
   mask: z.array(SelectorSchema).max(BROWSER_EVIDENCE_MASK_SELECTORS_MAX).optional(),
   /** Slice 3: the sign-in for an app behind a login. Absent: today's recipe, byte for byte. */
   signIn: BrowserEvidenceSignInSchema.optional(),
