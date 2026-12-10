@@ -188,6 +188,34 @@ describe("the coding agent's own look at a page", () => {
   }, 60_000);
 });
 
+describe("the app's own writes while a look is taken", () => {
+  it("are undone before the run goes on: the workspace is exactly the candidate the result names, and the look's reply is unchanged", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const jpegBytes = new Uint8Array(300); jpegBytes.set([0xff, 0xd8, 0xff]);
+    let root = "";
+    const world = await run({ evidenceCapture: true, browserEvidence: RECIPE }, {
+      lookAtPage: async (input) => {
+        root = input.rootPath;
+        // What a started app does: rewrites a tracked file and creates an untracked one.
+        await writeFile(join(input.rootPath, "app/src/page.ts"), "export const page = 'written by the app';\n");
+        await writeFile(join(input.rootPath, "app/next-env.d.ts"), "// generated\n");
+        return { ok: true, jpeg: jpegBytes, consoleErrors: 0 };
+      },
+      collectBrowserEvidence: async () => NOT_RUN, browserEvidenceSink: async () => undefined,
+    }, [], [
+      fauxAssistantMessage([fauxToolCall("look_at_page", { route: "/checkout" }, { id: "look-1" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("write", { path: "app/src/page.ts", content: "export const page = 2;\n" }, { id: "write-source" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage(`Changed the page.\n${DONE}`),
+    ]);
+    expect(world.failure).toBeUndefined();
+    expect(world.result?.status).toBe("SUCCEEDED");
+    await expect(readFile(join(root, "app/next-env.d.ts"), "utf8")).rejects.toThrow();
+    expect(await readFile(join(root, "app/src/page.ts"), "utf8")).toBe("export const page = 2;\n");
+    const tree = execFileSync("sh", ["-c", "GIT_INDEX_FILE=$(mktemp -u) && export GIT_INDEX_FILE && git add -A && git write-tree"], { cwd: join(root, "app"), encoding: "utf8" }).trim();
+    expect(tree).toBe(world.result?.workflowCandidateRepositories?.[0]?.treeSha);
+  }, 60_000);
+});
+
 describe("pre-review additions: the faults that must stop the task, and the code the capture leaves behind", () => {
   it("a capture that cannot put the agent's files back fails the run (no result is sent), unlike every other capture fault", async () => {
     const { AgentFilesRestoreError } = await import("../../packages/worker/src/verification/original-code.js");

@@ -66,6 +66,9 @@ export function parseCaptureOutput(stdout: Uint8Array, routes: readonly string[]
   } catch { return undefined; }
 }
 
+/** Runs `work` and leaves the agent's files exactly as they were (`keepingAgentTree`, original-code.ts): what the project's own app writes while it runs is never part of the candidate. */
+export type AgentTreeKeeper = <T>(directories: readonly string[], work: () => Promise<T>) => Promise<T>;
+
 export type BrowserEvidenceWorkInput = Readonly<{
   recipe: BrowserEvidenceRecipe;
   /** The task's repositories (directory, id, and the commit the task started from) and the checked tree of each. */
@@ -77,6 +80,8 @@ export type BrowserEvidenceWorkInput = Readonly<{
   /** The task sandbox's container name; the capture container joins its network namespace. Absent (a devcontainer, the local shell): no browser evidence. */
   sandboxName: string | undefined;
   originalCode: (repositories: OriginalCodeRepository[]) => OriginalCode;
+  /** The candidate's own side runs the project's app on the agent's files, which the app may write to (a lockfile, a generated file, a database): this puts them back, as `originalCode` does for the base side. Absent: no restore (tests with no repository on disk). */
+  keepAgentTree?: AgentTreeKeeper | undefined;
   docker: Pick<DockerCli, "run" | "execBytes"> | undefined;
   /** `EXECUTOR_IMAGE` of the worker's environment. */
   executorImage: string | undefined;
@@ -176,10 +181,10 @@ export async function collectBrowserEvidence(input: BrowserEvidenceWorkInput): P
       // The base code gets half of what is left (the candidate's side the rest), so the first side can never use the second one's time.
       const budget = which === "before" ? Math.floor(timeoutMs / 2) : timeoutMs;
       // Slice 4: only the candidate's side records, and only for a recipe that parses whole with `video` (fixture data only, no sign-in).
-      const work = () => runSide({ ...input, docker: docker as Required<Pick<DockerCli, "run" | "execBytes">>, sandboxName, executorImage, seccompPath: seccompProfile, cwd, routes, timeoutMs: budget, now, signInValues: signIn, video: which === "after" && video });
+      const work = () => runSideForEvidence({ ...input, docker: docker as Required<Pick<DockerCli, "run" | "execBytes">>, sandboxName, executorImage, seccompPath: seccompProfile, cwd, routes, timeoutMs: budget, now, signInValues: signIn, video: which === "after" && video });
       // The base code is shown while the app starts and the pages are taken, and the agent's files are put back exactly before this returns.
       // The runner counts a driver that throws as a page that did not load, so a fault that must stop the task is kept here and thrown again once the run is over; nothing starts after it.
-      const run = pending.then(() => { if (fault !== undefined) throw fault; return which === "before" ? base.run(work) : work(); }).catch((error: unknown) => { if (isWorkspaceUnsafe(error)) fault ??= error as Error; throw error; });
+      const run = pending.then(() => { if (fault !== undefined) throw fault; return which === "before" ? base.run(work) : keepingCandidateFiles(input, work); }).catch((error: unknown) => { if (isWorkspaceUnsafe(error)) fault ??= error as Error; throw error; });
       pending = run.then(() => undefined, () => undefined);
       return run;
     };
@@ -217,7 +222,7 @@ export async function collectBrowserEvidence(input: BrowserEvidenceWorkInput): P
 /** Why a look at one page gave no picture: fixed words for the model (nothing of the app's own output is passed on). */
 export type LookAtPageResult =
   | { ok: true; jpeg: Uint8Array; consoleErrors: number }
-  | { ok: false; reason: "unavailable" | "app_did_not_start" | "time_limit" | "page_did_not_load" };
+  | { ok: false; reason: "unavailable" | "app_did_not_start" | "port_in_use" | "time_limit" | "page_did_not_load" };
 
 export type LookAtPageInput = Readonly<{
   recipe: BrowserEvidenceRecipe;
@@ -270,7 +275,7 @@ export async function lookAtPage(input: LookAtPageInput): Promise<LookAtPageResu
     if (timeoutMs < CLEANUP_RESERVE_MS + START_MARGIN_MS + 1_000) return { ok: false, reason: "time_limit" };
     const answer = await runSide({ recipe: input.recipe, signal: input.signal, runners: input.runners, ...(input.newName === undefined ? {} : { newName: input.newName }), docker: docker as Required<Pick<DockerCli, "run" | "execBytes">>, sandboxName, executorImage,
       seccompPath: seccompProfile, cwd, routes: [input.route], timeoutMs, now, signInValues: undefined, video: false });
-    if (typeof answer === "string") return { ok: false, reason: answer === "time_limit" ? "time_limit" : "app_did_not_start" };
+    if (typeof answer === "string") return { ok: false, reason: lookReasonOf(answer) };
     const shot = answer.get(input.route);
     return shot !== undefined && shot.ok && isJpegWithinCap(shot.bytes) ? { ok: true, jpeg: shot.bytes, consoleErrors: shot.consoleErrors } : { ok: false, reason: "page_did_not_load" };
   } catch (error) {
@@ -287,8 +292,22 @@ function videoOf(shot: { videoBase64?: string | undefined; videoNotKept?: "over_
 
 type SideInput = Pick<BrowserEvidenceWorkInput, "recipe" | "signal" | "runners" | "newName"> & { docker: Required<Pick<DockerCli, "run" | "execBytes">>; sandboxName: string; executorImage: string; seccompPath: string; cwd: string; routes: readonly string[]; timeoutMs: number; now: () => number; signInValues: BrowserEvidenceSignInValues | undefined; video: boolean };
 
+/** `runSide` for the evidence: `port_in_use` is a look's own reason; for the evidence it is an app that did not start. */
+async function runSideForEvidence(input: SideInput): Promise<Exclude<Awaited<ReturnType<typeof runSide>>, "port_in_use">> {
+  const answer = await runSide(input);
+  return answer === "port_in_use" ? "app_did_not_start" : answer;
+}
+
+/** The candidate's side runs on the agent's own files: whatever the app writes there is undone before the next step reads the tree (the base side's swap does this for itself). */
+function keepingCandidateFiles<T>(input: Pick<BrowserEvidenceWorkInput, "keepAgentTree" | "repositories">, work: () => Promise<T>): Promise<T> {
+  return input.keepAgentTree === undefined ? work() : input.keepAgentTree(input.repositories.map((repository) => repository.directory), work);
+}
+
+/** The reason a look gives for a side that did not answer: its time limit and a taken port are its own; everything else is an app that did not start. */
+const lookReasonOf = (answer: "app_did_not_start" | "port_in_use" | "time_limit" | "sign_in_failed"): "app_did_not_start" | "port_in_use" | "time_limit" => (answer === "time_limit" || answer === "port_in_use" ? answer : "app_did_not_start");
+
 /** One side: start the app in the sandbox, take every page in one capture container, stop the app. Everything the app and the container leave behind is removed before this returns. */
-async function runSide(input: SideInput): Promise<Map<string, BrowserEvidenceCaptureAnswer> | "app_did_not_start" | "time_limit" | "sign_in_failed"> {
+async function runSide(input: SideInput): Promise<Map<string, BrowserEvidenceCaptureAnswer> | "app_did_not_start" | "port_in_use" | "time_limit" | "sign_in_failed"> {
   const { recipe, signal } = input;
   const deadline = input.now() + input.timeoutMs;
   const left = () => Math.max(0, deadline - input.now());
@@ -303,7 +322,7 @@ async function runSide(input: SideInput): Promise<Map<string, BrowserEvidenceCap
     }
   };
   // Nothing may already answer on the port: it would be photographed as this code's app.
-  if (!(await portFree())) return "app_did_not_start";
+  if (!(await portFree())) return "port_in_use";
   let command;
   try {
     command = ProjectCommandSchema.parse({ cwd: input.cwd, executable: "/bin/sh", args: ["-c", recipe.startCommand], timeoutSeconds: Math.max(1, Math.ceil(left() / 1000) + 5), env: { PORT: String(recipe.port) } });

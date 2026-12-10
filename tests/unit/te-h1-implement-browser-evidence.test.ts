@@ -9,6 +9,7 @@ import {
 import { CAPABILITY_HEADER, createCallbackHandler } from "../../packages/broker/src/services/callbacks.js";
 import { startImplementation } from "../../packages/broker/src/core/build-step/start.js";
 import { recordBuilt } from "../../packages/broker/src/core/build-step/results.js";
+import { readBrowserEvidenceUpload } from "../../packages/broker/src/core/proof/browser-evidence-upload.js";
 import { saveStoredRecipe } from "../../packages/broker/src/core/proof/browser-evidence-recipe.js";
 import { createDocumentObjectStorage } from "../../packages/broker/src/core/proof/evidence-blob-store.js";
 import { loadEvidenceRead } from "../../packages/broker/src/core/proof/evidence-keep.js";
@@ -172,6 +173,28 @@ describe("a coding run on a previous-release worker (rolling upgrade)", () => {
     expect(WORKER_INVOCATION_FEATURES).toContain(BROWSER_EVIDENCE_CODING_FEATURE);
     expect(w.job.payload).toMatchObject({ evidenceCapture: true, browserEvidence: RECIPE });
     expect(w.actionsOf(w.job.callbackCapability)).toContain("browser-evidence");
+  });
+});
+
+describe("a project whose recipe asks for a video", () => {
+  it("counts as no recipe for a coding run too (a coding run records nothing): nothing is sent and nothing is required; a verification run keeps it", async () => {
+    const deps = { keepEvidence: async () => undefined, browserEvidence: { recipe: async () => ({ ...RECIPE, video: { fixtureDataOnly: true } }) } } as never;
+    const task = { taskId: "t1" } as never;
+    expect(await browserEvidencePart(deps, task, "IMPLEMENT")).toEqual({ payload: {}, requires: [], extraActions: [], capture: true });
+    expect((await browserEvidencePart(deps, task, "CHECKS")).payload).toMatchObject({ evidenceCapture: true, browserEvidence: { video: { fixtureDataOnly: true } } });
+  });
+});
+
+describe("the keeper, told the run's checks were not recorded (its application checks were queued)", () => {
+  it("drops the run's browser-evidence hand-off at once and keeps nothing, instead of leaving the hand-off to expire", async () => {
+    const w = await world();
+    const route = { workspaceId: w.task.workspaceId, operationId: w.operation.id };
+    expect((await w.upload(w.handler(), route, w.job.callbackCapability)).statusCode).toBe(200);
+    const uploads = { store: w.h.store, objects: w.blobs };
+    expect(await readBrowserEvidenceUpload(uploads, w.operation)).toBeDefined();
+    const task = (await readTask(w.h.deps, w.task.taskId))!;
+    await w.h.deps.keepEvidence!({ task, operation: w.operation, workflow: task.workflow!, candidateDigest: "d".repeat(64), checks: [], dropBrowserUploadOnly: true });
+    expect(await readBrowserEvidenceUpload(uploads, w.operation)).toBeUndefined();
   });
 });
 
