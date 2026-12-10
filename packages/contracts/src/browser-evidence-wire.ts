@@ -12,6 +12,7 @@ import {
   BROWSER_EVIDENCE_TOTAL_MAX_BYTES, BrowserEvidenceRecipeSchema, checkedBrowserEvidenceCaptured, isBrowserEvidenceRoute,
   type BrowserEvidenceCaptured, type BrowserEvidenceIsolation, type BrowserEvidenceNotRunReason, type BrowserEvidenceNotShownReason, type BrowserEvidenceOutcome, type BrowserEvidenceRecipe, type BrowserEvidenceVideoNotKeptReason,
 } from "./browser-evidence.js";
+import { BrowserTraceSchema, readHeldTrace, traceErrorCounts, traceField, tracePanelRows, tracesField, type BrowserTracePair, type BrowserTracePanelRow } from "./browser-evidence-trace.js";
 import type { ArtifactRef, EvidencePackV2, EvidencePackV2Read } from "./evidence.js";
 
 // ---- the feature and the payload
@@ -54,7 +55,7 @@ const INVALID_UPLOAD = "browser evidence upload is not valid";
 type HeaderShot = { sha256: string; bytes: number };
 /** The header: the captured run with each picture's (and video's) bytes replaced by its size (the bytes follow the header, in the order of the routes: before, after, then the page's video). */
 type HeaderVideo = { video?: HeaderShot; videoNotKept?: BrowserEvidenceVideoNotKeptReason };
-type UploadHeader = Omit<BrowserEvidenceCaptured, "routes"> & { routes: Array<({ route: string; status: "not_run"; reason: BrowserEvidenceNotRunReason } & HeaderVideo) | ({ route: string; status: "shown"; before: HeaderShot; after: HeaderShot; consoleErrors: { before: number; after: number } } & HeaderVideo)> };
+type UploadHeader = Omit<BrowserEvidenceCaptured, "routes"> & { routes: Array<({ route: string; status: "not_run"; reason: BrowserEvidenceNotRunReason } & HeaderVideo) | ({ route: string; status: "shown"; before: HeaderShot; after: HeaderShot; consoleErrors: { before: number; after: number }; trace?: BrowserTracePair } & HeaderVideo)> };
 
 /** The run as one byte string: `RBE1`, the header's length (4 bytes, big endian), the header (JSON), then the pictures. Throws on a run `checkedBrowserEvidenceCaptured` refuses. */
 export function encodeBrowserEvidenceUpload(captured: BrowserEvidenceCaptured): Uint8Array {
@@ -133,7 +134,7 @@ export function decodeBrowserEvidenceUpload(bytes: Uint8Array): BrowserEvidenceC
 // ---- the download rule for a v2 pack's pairs
 
 type PackLike = Pick<EvidencePackV2, "candidate" | "checks"> | Pick<EvidencePackV2Read, "candidate" | "checks">;
-type PairCheck = { id: string; kind: string; pairs?: ReadonlyArray<{ id: string; before?: ArtifactRef | undefined; after?: ArtifactRef | undefined }> | undefined };
+type PairCheck = { id: string; kind: string; pairs?: ReadonlyArray<{ id: string; before?: ArtifactRef | undefined; after?: ArtifactRef | undefined }> | undefined; traces?: ReadonlyArray<{ id: string; before?: unknown; after?: unknown }> | undefined };
 
 /** The browser-evidence check of a v2 pack: the one check of that id and the `visual` kind. Anything else is not a browser-evidence check, whatever it is called. */
 function browserEvidenceCheckOf(pack: PackLike | undefined): PairCheck | undefined {
@@ -197,6 +198,8 @@ export type BrowserEvidencePanel = {
   pairs: Array<{ route: string; before: string; after: string }>;
   /** Slice 4: the videos of failed pages (the route and the digest the download route takes). Present only when the run kept one. */
   videos?: Array<{ route: string; sha256: string }>;
+  /** M10: what each page printed and what its requests answered, before and after, with the new findings in words ("1 new console error"). Present only for pages that have a trace. */
+  traces?: BrowserTracePanelRow[];
   /** Rows of "not shown" and "not run", each one fixed line. */
   notes: string[];
 };
@@ -227,7 +230,9 @@ export function browserEvidenceOutcomeOfPack(pack: PackLike | undefined, candida
   let notRun: BrowserEvidenceNotRunReason | undefined;
   for (const pair of check.pairs ?? []) {
     if (!isBrowserEvidenceRoute(pair.id) || pair.before?.kind !== "jpeg" || pair.after?.kind !== "jpeg") return undefined;
-    routes.push({ route: pair.id, status: "shown", before: pair.before, after: pair.after, consoleErrors: { before: 0, after: 0 } });
+    // M10: the page's trace, read back when the pack has a valid one for it (a trace that does not read is left out, never a reason to drop the page); its totals are the console error counts.
+    const trace = readHeldTrace(check.traces, pair.id);
+    routes.push({ route: pair.id, status: "shown", before: pair.before, after: pair.after, consoleErrors: traceErrorCounts(trace), ...traceField(trace) });
   }
   const rows = (pack as { notTested?: ReadonlyArray<{ what?: unknown; reason?: unknown }> }).notTested ?? [];
   const videoNotKept = new Map<string, BrowserEvidenceVideoNotKeptReason>();
@@ -288,6 +293,7 @@ export function browserEvidenceOutcomeOfPack(pack: PackLike | undefined, candida
 export function browserEvidencePanelOf(outcome: BrowserEvidenceOutcome | undefined): BrowserEvidencePanel | undefined {
   if (outcome === undefined) return undefined;
   const videos = outcome.routes.flatMap((row) => (row.video === undefined ? [] : [{ route: row.route, sha256: row.video.sha256 }]));
+  const traces = tracePanelRows(outcome.routes.flatMap((row) => (row.status === "shown" ? [row] : [])));
   const notes: string[] = [
     ...(outcome.notRun === undefined ? [] : [`Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[outcome.notRun]}`]),
     ...outcome.routes.flatMap((row) => (row.status === "not_run" ? [`${row.route}: Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[row.reason]}`] : [])),
@@ -300,6 +306,7 @@ export function browserEvidencePanelOf(outcome: BrowserEvidenceOutcome | undefin
     notProof: BROWSER_EVIDENCE_NOT_PROOF_WORDS,
     pairs: outcome.routes.flatMap((row) => (row.status === "shown" ? [{ route: row.route, before: row.before.sha256, after: row.after.sha256 }] : [])),
     ...(videos.length === 0 ? {} : { videos }),
+    ...tracesField(traces),
     notes,
   };
 }
@@ -365,7 +372,7 @@ export type BrowserEvidenceExecutorPlan = z.infer<typeof BrowserEvidenceExecutor
 const VideoFields = { videoBase64: z.string().min(4).max(VIDEO_BASE64_MAX).optional(), videoNotKept: z.enum(BROWSER_EVIDENCE_VIDEO_NOT_KEPT_REASONS).optional() };
 export const BrowserEvidenceExecutorLineSchema = z.union([
   z.object({ t: z.literal("app"), status: z.enum(["ready", "app_did_not_start", "time_limit", "sign_in_failed"]) }).strict(),
-  z.object({ t: z.literal("shot"), route: RouteField, ok: z.literal(true), consoleErrors: z.number().int().min(0).max(1_000_000), jpegBase64: z.string().min(4).max(Math.ceil(BROWSER_EVIDENCE_TOTAL_MAX_BYTES / 8 * 4 / 3) + 8), ...VideoFields }).strict(),
+  z.object({ t: z.literal("shot"), route: RouteField, ok: z.literal(true), consoleErrors: z.number().int().min(0).max(1_000_000), trace: BrowserTraceSchema.optional(), jpegBase64: z.string().min(4).max(Math.ceil(BROWSER_EVIDENCE_TOTAL_MAX_BYTES / 8 * 4 / 3) + 8), ...VideoFields }).strict(),
   z.object({ t: z.literal("shot"), route: RouteField, ok: z.literal(false), reason: z.enum(["page_did_not_load", "time_limit", "capture_failed", "masked_content"]), ...VideoFields }).strict(),
 ]);
 export type BrowserEvidenceExecutorLine = z.infer<typeof BrowserEvidenceExecutorLineSchema>;
