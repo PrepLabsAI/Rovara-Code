@@ -686,6 +686,8 @@ export interface CoreDevRoutes {
   taskActions: ReturnType<typeof createTaskActionRoutes>["taskActions"];
   /** F2-B: where one task stands for this person now, from the one rule (pill, step, the person-free status line, the offers), in process, for the surfaces that are not the web read (Slack's cards, notices). `undefined` as `taskActions`. */
   taskStanding: ReturnType<typeof createTaskActionRoutes>["taskStanding"];
+  /** The queue block of one task that waits for a place (its place in line, why, who holds the person's places), for its owner's list row; `undefined` for anything else. */
+  taskQueue: ReturnType<typeof createTaskActionRoutes>["taskQueue"];
   /** S1: a chat press of a task action, or the describe of one, judged again by the registry as the person the chat account is linked to. */
   taskAction: ReturnType<typeof createTaskActionRoutes>["taskAction"];
 }
@@ -1407,6 +1409,7 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
     taskActions: (caller, taskId) => taskActionRoutes.taskActions(caller, taskId),
     taskAction: (caller, input) => taskActionRoutes.taskAction(caller, input),
     taskStanding: (caller, taskId, standingOptions) => taskActionRoutes.taskStanding(caller, taskId, standingOptions),
+    taskQueue: (caller, taskId) => taskActionRoutes.taskQueue(caller, taskId),
     async answerForSlackThread(input) {
       if (!ORG_ID.test(input.companyId)) return undefined;
       const target = await mount(input.companyId);

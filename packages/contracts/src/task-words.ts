@@ -101,7 +101,8 @@ export const REASON_WORDS = {
 
 /** The reason and next lines of the person-free status (the old K4 sentences, moved here: one place). `nextOthers` is what anyone who is not the one needed reads. */
 export const STATUS_LINES = {
-  queued: { reason: "starts when one of your tasks finishes", next: "Nothing to do: it starts by itself. You can cancel it any time.", nextOthers: "Waiting for a place to free up for the task owner." },
+  // A queued task's reason and next step depend on why it waits (`queuedStatusReason`, `queuedNext`); `reason` here is the one line for a queue whose cause is not known.
+  queued: { reason: "starts when a place frees up", next: "Nothing to do: it starts by itself. You can cancel it any time.", nextOthers: "Waiting for a place to free up for the task owner." },
   merged: { next: "Nothing; this task is complete." },
   answered: { reason: "Answered: no code change was needed", next: "Nothing; no code change was needed." },
   prepareFailed: { reason: "the repository could not be prepared for the task", next: "Close the task and start it again." },
@@ -247,8 +248,68 @@ export function placeInLine(position: number): string {
   return `${String(position)}${suffix}`;
 }
 
-/** What a queued task says it waits for, with its place in line: "starts when one of your tasks finishes (2nd in line)". */
-export const queuedReasonWords = (position: number): string => `${STATUS_LINES.queued.reason} (${placeInLine(position)} in line)`;
+// ---- a queued task: why it waits and what to do (ONE source: the task list, the task page, Slack, ticket updates and the status line all say it with these functions)
+
+/** Why a task waits in line: every place the person has is held by a task that waits on them, some of their tasks are running, the company's own limit is full, or the cause is not known (a place may have just freed). */
+export const QUEUE_REASONS = ["all_need_you", "some_running", "company_full", "waiting"] as const;
+export type QueueReason = (typeof QUEUE_REASONS)[number];
+
+/** Why a task waits, with the numbers its sentence needs. `open`: the person's open tasks (all waiting on them); `running` and `needYou`: how the person's open tasks split; `companyLimit`: the company's limit, when it is known. */
+export interface QueuedWhy { reason: QueueReason; open?: number; running?: number; needYou?: number; companyLimit?: number }
+
+const tasks = (count: number, adjective: string): string => `${String(count)} ${adjective} task${count === 1 ? "" : "s"}`;
+const COMPANY_FULL = "an admin can raise it in Settings";
+
+/** "Your 20 open tasks are all waiting on you. Approve, merge or close one and this starts." and its three siblings: the sentences after the place in line, for the person whose line it is. */
+export function queuedDetailWords(why: QueuedWhy): string {
+  switch (why.reason) {
+    case "all_need_you": {
+      const open = why.open ?? 0;
+      return open === 1
+        ? "Your open task is waiting on you. Approve, merge or close it and this starts."
+        : `Your ${tasks(open, "open")} are all waiting on you. Approve, merge or close one and this starts.`;
+    }
+    case "some_running": {
+      const running = why.running ?? 0, needYou = why.needYou ?? 0;
+      const base = running === 1 ? "Starts when your running task finishes" : `Starts when one of your ${tasks(running, "running")} finishes`;
+      if (needYou === 0) return `${base}.`;
+      return `${base}, or when you approve, merge or close ${needYou === 1 ? "the one" : `one of the ${String(needYou)}`} waiting on you.`;
+    }
+    case "company_full":
+      return why.companyLimit === undefined
+        ? `Your company has reached its limit of open tasks; ${COMPANY_FULL}.`
+        : `Your company has reached its limit of ${tasks(why.companyLimit, "open")}; ${COMPANY_FULL}.`;
+    case "waiting":
+      return "Starts as soon as a place frees up.";
+  }
+}
+
+/** The same, for anyone who is not the task's owner: nothing of the owner's own tasks, only the cause. */
+export function queuedOthersWords(reason: QueueReason): string {
+  switch (reason) {
+    case "all_need_you": return "The task owner's open tasks are all waiting on them.";
+    case "some_running": return "Waiting for one of the task owner's running tasks to finish.";
+    case "company_full": return `The company has reached its limit of open tasks; ${COMPANY_FULL}.`;
+    case "waiting": return STATUS_LINES.queued.nextOthers;
+  }
+}
+
+/** What a surface says of a queued task when it was not told why (an older answer, or a place that just freed): that it waits and starts by itself. */
+export const QUEUED_PLAIN_WORDS = "Queued. Starts as soon as a place frees up.";
+
+/** The whole sentence a surface says for a queued task: "Queued (2nd in line). Your 20 open tasks are all waiting on you. Approve, merge or close one and this starts." `others`: the reader is not the owner. */
+export const queuedWords = (position: number, why: QueuedWhy, others = false): string => `Queued (${placeInLine(position)} in line). ${others ? queuedOthersWords(why.reason) : queuedDetailWords(why)}`;
+
+/** The reason line of a queued task's status, which anyone may read (it is the sentence after "Queued: "): the place in line and the cause, with no word of the owner's own tasks. */
+export const queuedStatusReason = (position: number, reason: QueueReason = "waiting"): string => `${placeInLine(position)} in line. ${reason === "waiting" ? "Starts when a place frees up." : reason === "company_full" ? queuedOthersWords(reason) : reason === "all_need_you" ? "All the open tasks of the owner are waiting on a person." : "Starts when one of the owner's running tasks finishes."}`;
+
+/** What the owner does next for a queued task, by cause: when all their places wait on them, that they approve, merge or close one. */
+export const queuedNext = (reason: QueueReason = "waiting"): string => reason === "all_need_you"
+  ? "Approve, merge or close one of your open tasks and this starts. You can also cancel it."
+  : reason === "company_full" ? `Nothing to do: it starts when a place frees up, or ${COMPANY_FULL}. You can cancel it any time.` : STATUS_LINES.queued.next;
+
+/** The queued status reason with only the place in line ("starts when a place frees up (2nd in line)" read before the cause was known). Kept for a caller that knows no cause. */
+export const queuedReasonWords = (position: number): string => queuedStatusReason(position);
 
 /** The one sentence a card refusal for the spend that could not be read says: the reason, then what happens next. Served by every surface that refuses on it (the decision card and, from F2-B, the task standing). */
 export const spendUnreadableWords = (): string => `${STATUS_LINES.spendUnreadable.reason}, so it cannot start more work on this task. ${STATUS_LINES.spendUnreadable.next}`;

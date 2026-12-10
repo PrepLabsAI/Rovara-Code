@@ -41,7 +41,11 @@ export interface IntakeWiring {
  * that nothing in the ticket can close (`ticketRequestText`).
  */
 /** A task that waits in its person's queue says so on the start's answer; one that started says nothing. */
-const queuedFlag = (started: { queued?: unknown }): { queued?: true } => (started.queued ? { queued: true } : {});
+const queuedFlag = (started: { queued?: unknown }): { queued?: true; queuedWords?: string } => {
+  if (!started.queued) return {};
+  const words = (started.queued as { words?: unknown }).words;
+  return { queued: true, ...(typeof words === "string" ? { queuedWords: words } : {}) };
+};
 
 export function instructionsOfRunInput(input: RunInput, fenceId: string): string {
   const item = input.context?.[0];
@@ -148,8 +152,8 @@ export function intakePortsOf(wiring: IntakeWiring): IntakePorts {
     },
     ...(wiring.notifyWaitingFull === undefined ? {} : { notifyWaitingFull: wiring.notifyWaitingFull }),
     // The ticket hears that work started (a `started` milestone; the ticket updates handler decides whether to write).
-    ...(milestones === undefined ? {} : { started: async (orgId: OrgId, started: { taskId: string; sessionId?: string | undefined; queued?: boolean | undefined }) => {
-      await noteTicketTaskStarted({ store: wiring.store, milestones, now: wiring.now, log }, { orgId, taskId: started.taskId, sessionId: started.sessionId, queued: started.queued });
+    ...(milestones === undefined ? {} : { started: async (orgId: OrgId, started: { taskId: string; sessionId?: string | undefined; queued?: boolean | undefined; queuedWords?: string | undefined }) => {
+      await noteTicketTaskStarted({ store: wiring.store, milestones, now: wiring.now, log }, { orgId, taskId: started.taskId, sessionId: started.sessionId, queued: started.queued, queuedWords: started.queuedWords });
     } }),
   };
 }

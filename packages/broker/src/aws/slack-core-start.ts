@@ -14,7 +14,10 @@ import { SLACK_CHANNEL, SharedTaskRecordSchema, agentXError, sharedTaskKey, when
 import type { StartExtrasInput } from "../core/task-flow/deps.js";
 import { withStartFence } from "../core/task-flow/start-fence.js";
 import { taskOwnerKey } from "../developer/task-records.js";
+import { taskSessionId } from "../core/sessions/create.js";
+import { sessionPageUrl } from "../core/decisions/open-path.js";
 import { startOnCore, type CoreEntryCaller, type CoreTaskEntry } from "./engine-boundary.js";
+import { SlackQueuedNoticeSchema, type SlackQueuedNotice } from "./slack-workflow-choice.js";
 
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
@@ -29,6 +32,26 @@ export interface SlackCoreStartInput {
   project: string;
   instructions: string;
   workflowPath: "QUICK" | "FULL";
+  /** The web app's origin (a plain https origin), for the link of each task named in a queued answer. Absent: the tasks are named without a link. */
+  webAppOrigin?: string | undefined;
+}
+
+/**
+ * What the thread is told of a task that waits: the core's own sentence and cause, and the tasks that hold the person's places with the link to each one's page (the task's session page, when the install has a web address). `undefined`
+ * when the answer carries no cause (an older core): the thread is then told only that it waits.
+ */
+export function queuedNoticeOf(answer: unknown, webAppOrigin: string | undefined): SlackQueuedNotice | undefined {
+  const value = answer as { position?: unknown; words?: unknown; reason?: unknown; holding?: unknown } | null;
+  if (value === null || typeof value !== "object") return undefined;
+  const holding = Array.isArray(value.holding) ? value.holding : [];
+  const holders = holding.flatMap((holder: unknown) => {
+    const one = holder as { taskId?: unknown; title?: unknown; needsPerson?: unknown } | null;
+    if (one === null || typeof one !== "object" || typeof one.taskId !== "string") return [];
+    const url = sessionPageUrl(webAppOrigin, taskSessionId(one.taskId));
+    return [{ taskId: one.taskId, title: typeof one.title === "string" ? one.title : "", needsPerson: one.needsPerson === true, ...(url === undefined ? {} : { url }) }];
+  });
+  const parsed = SlackQueuedNoticeSchema.safeParse({ position: value.position, words: value.words, reason: value.reason, holders });
+  return parsed.success ? parsed.data : undefined;
 }
 
 /**
@@ -54,7 +77,7 @@ export function isOwnSlackStart(row: Readonly<Record<string, unknown>> | undefin
   return row !== undefined && input.companyId !== undefined && row["companyId"] === input.companyId && row["startRequestId"] === input.requestId && row["workflowThread"] === true;
 }
 
-export async function startSlackWorkflowOnCore(entry: CoreTaskEntry | undefined, input: SlackCoreStartInput, log: (entry: Record<string, unknown>) => void = () => undefined): Promise<{ taskId: string; queued?: true } | undefined> {
+export async function startSlackWorkflowOnCore(entry: CoreTaskEntry | undefined, input: SlackCoreStartInput, log: (entry: Record<string, unknown>) => void = () => undefined): Promise<{ taskId: string; queued?: true; queue?: SlackQueuedNotice } | undefined> {
   const started = await withStartFence((extras) => [slackThreadGuardItem(input, extras)], () => startOnCore(entry, {
     method: "POST", path: "/v1/dev/tasks", headers: {}, requestId: input.requestId,
     body: JSON.stringify({ requestId: input.requestId, project: input.project, instructions: input.instructions, client: "slack", workflow: true, workflowPath: input.workflowPath }),
@@ -74,5 +97,12 @@ export async function startSlackWorkflowOnCore(entry: CoreTaskEntry | undefined,
   } catch { recorded = false; }
   if (!recorded) log({ event: "slack_core_start.thread_not_recorded" });
   // The core made the task but every open-task place was taken: it waits in line (the thread is told so, not that it started).
-  return { taskId, ...((started.value as { queued?: unknown } | null)?.queued === true ? { queued: true as const } : {}) };
+  const waits = (started.value as { queued?: unknown } | null)?.queued === true;
+  const queue = waits ? queuedNoticeOf(started.value, input.webAppOrigin) : undefined;
+  return { taskId, ...(waits ? { queued: true as const } : {}), ...(queue === undefined ? {} : { queue }) };
+}
+
+/** What the Slack start answers when the core made the task: its id, that it waits for a place (when it does), and the holders' notice. */
+export function coreStartReply(onCore: { taskId: string; queued?: true | undefined; queue?: SlackQueuedNotice | undefined }): { task: { taskId: string }; queued?: true; queue?: SlackQueuedNotice } {
+  return { task: { taskId: onCore.taskId }, ...(onCore.queued === true ? { queued: true as const } : {}), ...(onCore.queue === undefined ? {} : { queue: onCore.queue }) };
 }

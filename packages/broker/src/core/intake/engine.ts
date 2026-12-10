@@ -95,7 +95,7 @@ export interface IntakePorts {
   /** Whether the member, read now, holds a role on the project that starts tasks. A read that failed throws. */
   mayStart(orgId: OrgId, developerId: string, project: string): Promise<boolean>;
   /** `startCodeIntent`, as that member. Throws what a start throws. */
-  start(orgId: OrgId, developerId: string, request: CodeIntentRequest, parent?: IntakeCandidate["parent"]): Promise<{ task: { taskId: string }; sessionId?: string | undefined; /** The task waits in its person's queue (every open-task place was taken). */ queued?: boolean | undefined }>;
+  start(orgId: OrgId, developerId: string, request: CodeIntentRequest, parent?: IntakeCandidate["parent"]): Promise<{ task: { taskId: string }; sessionId?: string | undefined; /** The task waits in its person's queue (every open-task place was taken). */ queued?: boolean | undefined; /** The sentence that says where it waits and why (the start answer's `queued.words`). */ queuedWords?: string | undefined }>;
   /** The session this ticket already follows in the org (a binding, whoever made it), or undefined. `ended`: its task finished, failed, was cancelled or closed (absent: it runs). */
   sessionOfTicket(orgId: OrgId, binding: Extract<SessionBinding, { kind: "tracker_item" }>): Promise<{ sessionId: string; ended?: boolean | undefined } | undefined>;
   /** Lets an ended session's hold on its ticket go (the binding and the surface), so a new session may follow the ticket. Absent: a ticket is never started a second time. */
@@ -105,7 +105,7 @@ export interface IntakePorts {
   /** Tells the project's maintainers once that a flood of waiting tickets is not being stored (optional). */
   notifyWaitingFull?(orgId: OrgId, project: string): Promise<void>;
   /** Told once a ticket's task started and its item says so (the ticket updates' `started` moment). Best effort: it never throws, and the start stands without it. */
-  started?(orgId: OrgId, started: { taskId: string; sessionId?: string | undefined; queued?: boolean | undefined }): Promise<void>;
+  started?(orgId: OrgId, started: { taskId: string; sessionId?: string | undefined; queued?: boolean | undefined; queuedWords?: string | undefined }): Promise<void>;
 }
 
 /** A tracker's change id (the id of one entry of its change log): plain id characters, so it is safe in a key and cannot carry a separator. */
@@ -152,6 +152,10 @@ function requestOf(record: Pick<IntakeItemRecord, "orgId" | "project" | "system"
 /** The ticket's own link and ids were checked by the schema; build the binding the session follows. */
 const bindingOf = (record: Pick<IntakeItemRecord, "system" | "id" | "url">): Extract<SessionBinding, { kind: "tracker_item" }> => ({ kind: "tracker_item", system: record.system, id: record.id, url: record.url });
 
+/** What the start tells the ticket's updates: the task, its session, and whether it waits for a place (with Code's own words for the wait, when it sent them). */
+const startedNote = (started: { task: { taskId: string }; sessionId?: string | undefined; queued?: boolean | undefined; queuedWords?: string | undefined }) =>
+  ({ taskId: started.task.taskId, sessionId: started.sessionId, queued: started.queued === true, ...(started.queuedWords === undefined ? {} : { queuedWords: started.queuedWords }) });
+
 /**
  * Starts the ticket that this caller already holds (`starting`, under `developerId`'s lease) as `developerId`. Everything it writes to the item is conditioned on that lease, so a start whose
  * lease was taken over changes nothing. A start that is refused leaves the ticket waiting with the refusal's code; a start that finds the ticket already has a session records that
@@ -182,7 +186,7 @@ async function startHeld(ports: IntakePorts, record: IntakeItemRecord, input: Co
       await ports.linkPrevious(orgId, started.sessionId, previousSessionId).catch((error: unknown) => { ports.log("intake.link_previous_failed", { orgId, project, error: errorCode(error) }); });
     }
     ports.log("intake.started", { orgId, project, system: record.system, channel: record.channel });
-    await ports.started?.(orgId, { taskId: started.task.taskId, sessionId: started.sessionId, queued: started.queued === true }).catch(() => undefined);
+    await ports.started?.(orgId, startedNote(started)).catch(() => undefined);
     return { outcome: "started", taskId: started.task.taskId, ...(started.sessionId === undefined ? {} : { sessionId: started.sessionId }) };
   } catch (error) {
     if (isPassing(error)) {

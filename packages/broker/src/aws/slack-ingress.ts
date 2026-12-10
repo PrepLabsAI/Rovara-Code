@@ -47,13 +47,18 @@ import {
   parseWorkflowChoiceReply,
   parseWorkflowPathReply,
   parseWorkflowStartRequest,
-  startChosenWorkflow,
+  startChosenWorkflowTold,
   startPathOf,
   startWorkflowThroughBroker,
   workflowChoiceRefusal,
   workflowStartFailureNotice,
-  workflowStartedNotice,
+  workflowStartedMessage,
+  choiceOutcomeOf,
+  choiceQueuedOf,
   type BrokerReply,
+  type SlackQueued,
+  type SlackQueuedNotice,
+  type WorkflowChoiceResult,
   type HandedOffWorkflowStart,
   type SlackWorkflowStartInput,
   type WaitingChoice,
@@ -140,11 +145,11 @@ export interface SlackIngressDependencies extends SlackCompanyDependencies {
    * Gap 3: starts a task in this exact thread on a named path (`quick: ...`, `full: ...`). Absent: every mention goes
    * to the chat agent's queue, as before tasks could start in Slack.
    */
-  startWorkflow?: (input: SlackWorkflowStartInput) => Promise<{ queued: boolean } | void>;
+  startWorkflow?: (input: SlackWorkflowStartInput) => Promise<{ queued: boolean; queue?: SlackQueuedNotice } | void>;
   /** Holds any other request (a plain @AgentX request, `workflow: ...`) and asks its requester Quick or Full; it never defaults. */
   requestWorkflowChoice?: (input: { thread: SlackThread; userId: string; instructions: string; requestId: string }) => Promise<void>;
   /** Starts the request waiting in the thread on the requester's chosen path. A refused start throws SlackWorkflowStartError. */
-  chooseWorkflowPath?: (input: { thread: SlackThread; userId: string; workflowPath: WorkflowPath }) => Promise<WorkflowChoiceOutcome>;
+  chooseWorkflowPath?: (input: { thread: SlackThread; userId: string; workflowPath: WorkflowPath }) => Promise<WorkflowChoiceResult>;
   /** Who a Quick or Full choice waiting in the thread belongs to, so their plain `quick` or `full` reply is read. */
   pendingWorkflowChoice?: (thread: SlackThread) => Promise<WaitingChoice | undefined>;
   /**
@@ -1053,10 +1058,10 @@ async function chooseFromThread(dependencies: SlackRouterDependencies, log: Slac
   } else {
     workflowPath = reply;
   }
-  let outcome: WorkflowChoiceOutcome;
+  let result: WorkflowChoiceResult;
   try {
     // Task 21: `answer` sends the waiting request to the chat agent, whose reply is the answer; nothing is posted here.
-    outcome = workflowPath === "ANSWER"
+    result = workflowPath === "ANSWER"
       ? await dependencies.answerWorkflowChoice!({ thread, userId: mention.userId })
       : await dependencies.chooseWorkflowPath!({ thread, userId: mention.userId, workflowPath });
   } catch (error) {
@@ -1064,9 +1069,10 @@ async function chooseFromThread(dependencies: SlackRouterDependencies, log: Slac
     await post(dependencies, log, thread, startFailureNotice(error, eventId), "workflow.choice_failure_notice_failed");
     return respond(200, { ok: true });
   }
+  const outcome = choiceOutcomeOf(result);
   log("workflow.choice", { eventId, outcome, ...(workflowPath === "ANSWER" ? { chosen: "ANSWER" } : {}) });
   if (outcome === "started" || outcome === "queued") {
-    if (workflowPath !== "ANSWER") await post(dependencies, log, thread, workflowStartedNotice(workflowPath, outcome === "queued"), "workflow.start_notice_failed");
+    if (workflowPath !== "ANSWER") await postStarted(dependencies, log, thread, workflowPath, choiceQueuedOf(result), mention.userId);
   } else {
     await ephemeral(dependencies, log, thread, mention.userId, workflowChoiceRefusal(outcome));
   }
@@ -1152,7 +1158,7 @@ async function startFromMention(
     return respond(200, { ok: true });
   }
   if (request.path === undefined && route !== undefined) return route();
-  let queued: boolean;
+  let queued: SlackQueued;
   try {
     if (request.path === undefined) {
       if (dependencies.requestWorkflowChoice === undefined) {
@@ -1163,13 +1169,14 @@ async function startFromMention(
       log("workflow.choice_offered", { eventId });
       return respond(200, { ok: true });
     }
-    queued = (await dependencies.startWorkflow!({ thread, userId: mention.userId, instructions: request.instructions, workflowPath: request.path, requestId: eventId }))?.queued === true;
+    const started = await dependencies.startWorkflow!({ thread, userId: mention.userId, instructions: request.instructions, workflowPath: request.path, requestId: eventId });
+    queued = started?.queued === true ? (started.queue ?? true) : false;
   } catch (error) {
     log("workflow.start_failed", { eventId, errorName: errorName(error) });
     await post(dependencies, log, thread, startFailureNotice(error, eventId), "workflow.start_failure_notice_failed");
     return respond(200, { ok: true });
   }
-  await post(dependencies, log, thread, workflowStartedNotice(request.path, queued), "workflow.start_notice_failed");
+  await postStarted(dependencies, log, thread, request.path, queued, mention.userId);
   return respond(200, { ok: true });
 }
 
@@ -1259,6 +1266,16 @@ export function parseMention(payload: Record<string, unknown>): SlackMention | S
     // Any app field present, even null, marks the event as app-posted so it gets the member check.
     appPosted: "bot_id" in event || "app_id" in event || "bot_profile" in event,
   };
+}
+
+/**
+ * Tells the thread the workflow started or waits. When it waits, the tasks that hold the places of the person who started it are told to that person alone (an ephemeral message): they are the person's own tasks, and
+ * the thread is read by the whole channel.
+ */
+async function postStarted(dependencies: SlackRouterDependencies, log: SlackIngressLog, thread: SlackThread, path: WorkflowPath, queued: SlackQueued, userId: string): Promise<void> {
+  const told = workflowStartedMessage(path, queued);
+  await post(dependencies, log, thread, told.text, "workflow.start_notice_failed");
+  if (told.holders !== undefined) await ephemeral(dependencies, log, thread, userId, told.holders.text, told.holders.blocks);
 }
 
 async function post(
@@ -1589,7 +1606,7 @@ export function awsSlackRouterDependencies(transport: SlackRouterTransport, comp
       },
       // Task 19: a typed answer also takes the question's buttons away once its task started.
       async chooseWorkflowPath(input: { thread: SlackThread; userId: string; workflowPath: WorkflowPath }) {
-        return startChosenWorkflow({ store: choices, startWorkflow: invokeWorkflow,
+        return startChosenWorkflowTold({ store: choices, startWorkflow: invokeWorkflow,
           updateQuestion: (question) => transport.update(question) }, input);
       },
       async pendingWorkflowChoice(thread: SlackThread) {

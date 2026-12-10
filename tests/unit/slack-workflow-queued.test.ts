@@ -4,14 +4,14 @@ import {
   type ChosenRequest, type ChosenWorkflowDependencies, type SlackWorkflowStartInput,
 } from "../../packages/broker/src/aws/slack-workflow-choice.js";
 
-// A Slack (or Linear) task made while every one of the person's open-task places is taken waits in line (Code 1.21): the thread is told "Queued: starts when one of your tasks finishes." and never that it started.
+// A Slack (or Linear) task made while every one of the person's open-task places is taken waits in line (Code 1.21): the thread is told "Queued. Starts as soon as a place frees up." (or, when the broker says why, "Queued (2nd in line). ...") and never that it started.
 const THREAD: SlackWorkflowStartInput["thread"] = { teamId: "T1", channelId: "C1", threadTs: "1.1" };
 const INPUT: SlackWorkflowStartInput = { thread: THREAD, userId: "U1", instructions: "fix the typo", workflowPath: "QUICK", requestId: "11111111-1111-4111-8111-111111111111" };
 const reply = (body: unknown, statusCode = 201) => async () => ({ statusCode, body: JSON.stringify(body) });
 
 describe("what a Slack thread is told when its task waits in line", () => {
   it("says Queued in the one sentence, in the start notice and in the answered question", () => {
-    expect(WORKFLOW_QUEUED_NOTICE).toBe("Queued: starts when one of your tasks finishes.");
+    expect(WORKFLOW_QUEUED_NOTICE).toBe("Queued. Starts as soon as a place frees up.");
     expect(workflowStartedNotice("QUICK", true)).toBe(WORKFLOW_QUEUED_NOTICE);
     expect(workflowStartedNotice("QUICK")).not.toContain("Queued");
     expect(workflowChosenNotice("U1", "FULL", true)).toBe(`<@U1> chose Full. ${WORKFLOW_QUEUED_NOTICE}`);
