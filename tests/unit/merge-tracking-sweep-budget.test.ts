@@ -7,7 +7,7 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, wakeMergeTracking, DUE_CANDIDATES_MAX, SWEEP_MAX_ROWS, VERIFY_OWED_FIRST_MAX, VERIFY_OWED_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, wakeMergeTracking, DUE_CANDIDATES_MAX, OVERDUE_FIRST_MS, SWEEP_MAX_ROWS, VERIFY_OWED_FIRST_MAX, VERIFY_OWED_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
@@ -397,4 +397,68 @@ it("REVIEW (Opus W1): the reserve never falls below 200 requests, even when 5 % 
     await w.tracking.sweep({ budgetMs: 2_000 });
     expect(w.tracking.pausedUntil(), `remaining ${remaining} of 1000`).toBe(paused ? resetAt : undefined);
   }
+});
+
+// Prod 2026-12-10: a new pull request whose first pass timed out (attempts 1, `lastFailure` timeout) sorted behind about ten healthy rows that were due again every minute, and was never read again: a fresh PR stayed
+// draft "checking for CI". The fewest-attempts-first order must not beat a long wait.
+describe("a row that failed once is not starved by healthy rows that are due again every minute", () => {
+  it("11 rows, two read per pass: the row with one timed-out attempt is read within the pass its wait passes OVERDUE_FIRST_MS", async () => {
+    const w = await world();
+    // Two rows fit the reads window (rowMinMs 6 s here, as on prod, against a 20 s sweep).
+    const tracking = createMergeTrackingService({
+      flow: w.h.deps, registry: w.registry, companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now: () => w.clock.ms }), people: w.people,
+      settings: fixedCodeSettings({ allowSelfApproval: true, mergeMethod: "squash", codeReviewers: [], revision: 1 }), now: () => w.clock.ms, requestScope: withGithubRequestContext, rowMinMs: 6_000,
+    });
+    const others = await w.addTasks(10);
+    const starved = others[9]!;
+    const at = w.clock.ms;
+    await w.h.store.update({ key: recoveryRowKey(starved), ops: [change.set("attempts", 1), change.set("lastAttemptAt", at), change.set("nextAttemptAt", at + 60_000), change.set("lastFailure", "timeout")] });
+    const healthy = [TASK_ID, ...others.slice(0, 9)];
+    const read: string[] = [];
+    hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+    let passes = 0;
+    // A pass every 30 s: ten healthy rows, each due again a poll after it was read, and two read per pass, so the healthy rows are always due and the attempts order alone never reaches the row that failed.
+    while (!read.includes(starved) && passes < 60) {
+      w.clock.ms += 30_000;
+      passes += 1;
+      await tracking.sweep({ budgetMs: 20_000 });
+      // What a busy pull request does on prod: its row is due again one poll after it was read (a change keeps it from backing off).
+      for (const id of healthy) {
+        const row = (await w.row(id));
+        if (typeof row["lastAttemptAt"] === "number") await w.h.store.update({ key: recoveryRowKey(id), ops: [change.set("nextAttemptAt", row["lastAttemptAt"] + 60_000), change.set("quiet", 0)] });
+      }
+    }
+    expect(read).toContain(starved);
+    // Due at +60 s, overdue past the bound at +60 s + OVERDUE_FIRST_MS, so within the next pass or two (30 s apart), not never.
+    expect(w.clock.ms - at).toBeLessThanOrEqual(60_000 + OVERDUE_FIRST_MS + 60_000);
+  });
+
+  it("reads the longest-overdue row first (one slot a pass), whatever its attempts, and leaves the rest in the fairness order, healthy rows before a failing one", async () => {
+    const w = await world();
+    const [a, b, c, d] = await w.addTasks(4);
+    const now = w.clock.ms;
+    const set = (id: string, fields: Record<string, number>) => w.h.store.update({ key: recoveryRowKey(id), ops: Object.entries(fields).map(([name, value]) => change.set(name, value)) });
+    await set(TASK_ID, { attempts: 0, lastAttemptAt: 10, nextAttemptAt: now - 1_000 });
+    await set(a!, { attempts: 5, lastAttemptAt: now - 900_000, nextAttemptAt: now - OVERDUE_FIRST_MS - 1_000 });
+    await set(b!, { attempts: 1, lastAttemptAt: now - 900_000, nextAttemptAt: now - OVERDUE_FIRST_MS - 50_000 });
+    await set(c!, { attempts: 2, lastAttemptAt: now - 900_000, nextAttemptAt: now - OVERDUE_FIRST_MS + 1_000 });
+    await set(d!, { attempts: 0, lastAttemptAt: 20, nextAttemptAt: now - 5_000 });
+    const order: string[] = [];
+    hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
+    await w.tracking.sweep({ budgetMs: 2_000 });
+    // b is overdue the longest (past the bound): it goes first. The others keep the fairness order: no failures (longest tried first), then c's two attempts, then a's five. A row that is not that late (c) gets no slot of its own.
+    expect(order).toEqual([b, TASK_ID, d, c, a]);
+  });
+
+  it("the reserved slot cannot take the whole pass: with several rows overdue only the longest overdue goes first", async () => {
+    const w = await world();
+    const others = await w.addTasks(3);
+    const now = w.clock.ms;
+    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", now - 1_000)] });
+    for (const [index, id] of others.entries()) await w.h.store.update({ key: recoveryRowKey(id), ops: [change.set("attempts", 3), change.set("lastAttemptAt", now - 600_000 + index), change.set("nextAttemptAt", now - OVERDUE_FIRST_MS - 10_000 * (3 - index))] });
+    const order: string[] = [];
+    hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
+    await w.tracking.sweep({ budgetMs: 2_000 });
+    expect(order).toEqual([others[0], TASK_ID, others[1], others[2]]);
+  });
 });
