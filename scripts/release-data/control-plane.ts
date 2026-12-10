@@ -46,6 +46,12 @@ const INSTALL_HOSTS: Readonly<Record<ReleaseEnvironment, Readonly<Record<string,
 /** Control plane parameters that name the environment itself: parity says whether each is set, not what it is. */
 export const CONTROL_PLANE_IDENTITY_PARAMETERS: ReadonlySet<string> = new Set(Object.keys(INSTALL_HOSTS.beta));
 
+/** A control plane parameter as the parity check sees it: an identity host as set or not set, anything else as its value. */
+export function parityParameterValue(name: string, value: string): string {
+  if (!CONTROL_PLANE_IDENTITY_PARAMETERS.has(name)) return value;
+  return value === "" ? "(not set)" : "(set)";
+}
+
 /**
  * Stack parameters the release sets on every deploy (`--parameters AgentXControlPlane:<name>=<value>`), instead of keeping whatever a hand change left in the stack.
  * TestServiceImages=mirrored on BOTH environments: Code's workers run test services only when the install's five starter image copies are in its ECR repositories

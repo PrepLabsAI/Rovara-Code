@@ -148,15 +148,18 @@ describe("the release data the control plane deploy carries", () => {
   });
 
   it("says was, now or same for EVERY install parameter the release sets", () => {
+    const count = Object.keys(CONTROL_PLANE_RELEASE_PARAMETERS.production).length;
+    const pick = (lines: readonly string[]) => lines.filter((line) => /^ {2}(CoreAgentModel|TestServiceImages):/u.test(line));
     const deployed: Record<string, string> = { CoreAgentModel: "claude-haiku-5-5", TestServiceImages: "none" };
-    expect(parameterWasNowLines("production", (name) => deployed[name])).toEqual([
-      "  CoreAgentModel: was claude-haiku-5-5, now claude-sonnet-5-5",
-      "  TestServiceImages: was none, now mirrored",
-    ]);
-    expect(parameterWasNowLines("beta", () => "")).toEqual(["  CoreAgentModel: was (not set), now claude-sonnet-5-5", "  TestServiceImages: was (not set), now mirrored"]);
-    expect(parameterWasNowLines("beta", () => undefined)).toHaveLength(2);
-    expect(parameterWasNowLines("beta", (name) => CONTROL_PLANE_RELEASE_PARAMETERS.beta[name])).toEqual(["  CoreAgentModel: same (claude-sonnet-5-5)", "  TestServiceImages: same (mirrored)"]);
-    expect(parameterWasNowLines("production", (name) => (name === "TestServiceImages" ? "mirrored" : "claude-haiku-5-5"))).toEqual(["  CoreAgentModel: was claude-haiku-5-5, now claude-sonnet-5-5", "  TestServiceImages: same (mirrored)"]);
+    const lines = parameterWasNowLines("production", (name) => deployed[name] ?? CONTROL_PLANE_RELEASE_PARAMETERS.production[name]);
+    expect(lines).toHaveLength(count);
+    expect(pick(lines)).toEqual(["  CoreAgentModel: was claude-haiku-5-5, now claude-sonnet-5-5", "  TestServiceImages: was none, now mirrored"]);
+    expect(lines.filter((line) => !/^ {2}(CoreAgentModel|TestServiceImages):/u.test(line)).every((line) => line.includes(": same ("))).toBe(true);
+    expect(pick(parameterWasNowLines("beta", () => ""))).toEqual(["  CoreAgentModel: was (not set), now claude-sonnet-5-5", "  TestServiceImages: was (not set), now mirrored"]);
+    expect(parameterWasNowLines("beta", () => undefined)).toHaveLength(count);
+    expect(parameterWasNowLines("beta", (name) => CONTROL_PLANE_RELEASE_PARAMETERS.beta[name]).every((line) => line.includes(": same ("))).toBe(true);
+    // The flag audit's one production change: SDK tracing false -> true is printed for the owner to read.
+    expect(parameterWasNowLines("production", (name) => (name === "BrokerSdkTracing" ? "false" : CONTROL_PLANE_RELEASE_PARAMETERS.production[name]))).toContain("  BrokerSdkTracing: was false, now true");
   });
 
   it("the production release script puts both into the control plane deploy and prints the was/now lines before it deploys", () => {
