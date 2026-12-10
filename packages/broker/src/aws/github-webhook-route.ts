@@ -33,7 +33,7 @@ export interface GithubWebhookRouteInput {
   /** True for the loader's "this secret holds no usable key" refusal. */
   isSecretMissing: (error: unknown) => boolean;
   /** Present when the install has installation bindings: only then is there a core branch. */
-  core?: Pick<GithubCoreWebhookInput, "documentClient" | "tableName" | "bindings" | "perMinute"> | undefined;
+  core?: Pick<GithubCoreWebhookInput, "documentClient" | "tableName" | "bindings" | "perMinute" | "onReviewRequest"> | undefined;
   now: () => number;
   log: (entry: Record<string, unknown>) => void;
   /** The installation lifecycle handler, called with the secret that verified. Present when the install has installation bindings. */

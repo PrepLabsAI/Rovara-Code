@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { DeleteCommand, GetCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, prHeadKey, projectRevisionKey, type StoredDocument } from "@agentx/contracts";
+import { reviewCommentIdOf, type ReviewCommentEvent, type ReviewRequestResult } from "../core/sources/github-review-request.js";
 import { findLinkedChangeRequest } from "../core/proof/revert/linked-change-requests.js";
 import { codeHostRepositoryKey } from "../core/proof/revert/repository-key.js";
 import { recoveryRowKey, taskRecordKey } from "../core/merge/store.js";
@@ -58,6 +59,11 @@ export interface GithubCoreWebhookInput {
   now: () => number;
   log: (entry: Record<string, unknown>) => void;
   perMinute?: number;
+  /**
+   * ONE-PLAN 1210 (lane sources): a review comment by a person on a Rovara pull request is a request on the task, answered in the thread (`core/sources/github-review-request.ts`). Called after the wake, for an inline review
+   * comment or a submitted review that has words, with what the delivery names; the company's own runtime judges who wrote it from live reads. Absent: the comment is only collected by the sweep, as before. A throw is logged, never the delivery's failure.
+   */
+  onReviewRequest?: ((companyId: string, event: ReviewCommentEvent) => Promise<ReviewRequestResult | undefined>) | undefined;
 }
 
 const Positive = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -74,6 +80,9 @@ const Payload = z.object({
   state: z.string().max(40).optional(),
   // PR-SYNC-1: who did it. Only the kind is read: a user is a person's touch, a bot or an app is not.
   sender: z.unknown().optional(),
+  // ONE-PLAN 1210: a review comment, or a review with words. Read TOLERANTLY (GitHub sends `body: null` for an approval with no text and other explicit nulls): a shape this does not fit reads as absent and the delivery still wakes the sweep.
+  comment: z.object({ id: Positive, body: z.string().nullish(), user: z.unknown().optional(), path: z.string().nullish(), line: z.number().int().nullish() }).passthrough().nullish().catch(undefined),
+  review: z.object({ id: Positive, body: z.string().nullish(), state: z.string().nullish(), user: z.unknown().optional() }).passthrough().nullish().catch(undefined),
 }).passthrough();
 type ParsedPayload = z.infer<typeof Payload>;
 
@@ -313,6 +322,43 @@ export async function hintTrackingRow(input: Pick<GithubCoreWebhookInput, "docum
   return "coalesced";
 }
 
+// ---- a review comment as a request (ONE-PLAN 1210)
+
+const Author = z.object({ login: z.string().min(1).max(100), id: Positive, type: z.string().max(40) }).passthrough();
+const REVIEW_STATES = new Set(["changes_requested", "commented"]);
+/** At most this many characters of a comment are handed on (the message path refuses a longer one in plain words; a comment longer than that is cut, never refused here). */
+const REVIEW_TEXT_MAX = 4_000;
+
+/** The comment a delivery names, when it is a person's new inline review comment or a submitted review with words; the rest of the events only wake the sweep. Pure. */
+export function reviewCommentOf(event: GithubCoreEvent, payload: ParsedPayload, taskId: string): ReviewCommentEvent | undefined {
+  const number = payload.pull_request?.number;
+  if (number === undefined) return undefined;
+  const inline = event === "pull_request_review_comment" && payload.action === "created" ? payload.comment : undefined;
+  const summary = event === "pull_request_review" && payload.action === "submitted" && REVIEW_STATES.has(String(payload.review?.state ?? "").toLowerCase()) ? payload.review : undefined;
+  const named = inline ?? summary;
+  const author = Author.safeParse(named?.user);
+  const body = named?.body;
+  if (named === undefined || named === null || !author.success || typeof body !== "string" || body.trim() === "") return undefined;
+  return {
+    taskId, repositoryUrl: `https://github.com/${payload.repository.full_name}`, number, kind: inline === undefined ? "review" : "review_comment", commentId: reviewCommentIdOf(named.id), body: body.slice(0, REVIEW_TEXT_MAX),
+    author: { login: author.data.login, id: String(author.data.id), type: author.data.type },
+    ...(inline?.path === undefined || inline.path === null ? {} : { path: inline.path.slice(0, 300) }), ...(inline?.line === undefined || inline.line === null ? {} : { line: inline.line }),
+  };
+}
+
+/** Hands the comment to the company's runtime as a request. Everything that can go wrong is a log line with fixed words (never the comment): the wake already happened and the sweep still collects the comment. */
+async function tellReviewRequest(input: GithubCoreWebhookInput, mapped: Mapped, payload: ParsedPayload): Promise<void> {
+  if (input.onReviewRequest === undefined) return;
+  try {
+    const event = reviewCommentOf(input.eventName, payload, mapped.taskId);
+    if (event === undefined) return;
+    const result = await input.onReviewRequest(mapped.companyId, event);
+    input.log({ event: "github_webhook.review_request", outcome: result?.outcome ?? "not_served", kind: event.kind });
+  } catch (error) {
+    input.log({ event: "github_webhook.review_request_failed", error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
 // ---- the entry point
 
 const refuse = (log: GithubCoreWebhookInput["log"], reason: GithubIgnoredReason, event: GithubCoreEvent): GithubCoreOutcome => {
@@ -348,5 +394,6 @@ export async function receiveCoreGithubWebhook(input: GithubCoreWebhookInput): P
     throw error;
   }
   input.log({ event: "github_webhook.accepted", deliveryId: input.deliveryId, hook: input.eventName, ...(parsed.data.action === undefined ? {} : { action: parsed.data.action }), wake });
+  await tellReviewRequest(input, mapped, parsed.data);
   return { kind: "accepted", deliveryId: input.deliveryId, wake };
 }

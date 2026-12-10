@@ -701,7 +701,7 @@ async function routeGithubWebhook(dependencies: AwsBrokerDependencies, request: 
   // Webhook lane W0: the route's front half (shape, secret, HMAC over the raw body, then the core branch) is aws/github-webhook-route.ts; the installation lifecycle handler runs with the secret that verified.
   const answer = await handleGithubWebhookRoute({
     headers: request.headers, body: request.body, secret: dependencies.githubWebhookSecret, isSecretMissing: isWebhookSecretMissing, now: Date.now, log: brokerLogLine,
-    ...(bindings === undefined ? {} : { core: { documentClient: dependencies.documentClient, tableName: dependencies.tableName, bindings } }),
+    ...(bindings === undefined ? {} : { core: { documentClient: dependencies.documentClient, tableName: dependencies.tableName, bindings, onReviewRequest: async (companyId, event) => await builtCoreRoot?.reviewRequest?.(companyId, event) } }),
     // Guided onboarding PR 3: an `installation` event (uninstalled, suspended, unsuspended) marks the binding; it is verified by the same signature check first. D1: the old workflow engine's
     // pull request handler is gone: every other delivery that maps to no core task is answered 202 IGNORED by the route.
     installation: bindings === undefined ? undefined : (webhookSecret) => handleGithubInstallationWebhook({ rawBody: request.body ?? "", headers: request.headers, secret: webhookSecret, bindings, log: brokerLogLine }),

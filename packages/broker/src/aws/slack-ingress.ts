@@ -1,3 +1,4 @@
+import { NOT_LINKED_SENTENCE } from "../core/notifier/words.js";
 import { answeredOrThrow, slackBindingCompany, slackBindingInCompany, slackCompanyIdentity, slackCompanyToken, slackLinkNotice, SLACK_LINK_ACCOUNT_WORDS, slackOutsiderNotice, slackRequestWorkspace, type SlackCompanyDependencies, type SlackWorkspaceAccess } from "./slack-person.js";
 import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
@@ -604,8 +605,7 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
     }
     const person = answeredOrThrow(await slackCompanyIdentity(dependencies, thread.teamId, mention.userId));
     if (person.answer !== "linked") {
-      const text = await slackLinkNotice(dependencies, thread.teamId, mention.userId);
-      if (text !== undefined) await dependencies.postEphemeral?.({ channel: thread.channelId, threadTs: thread.threadTs, user: mention.userId, text });
+      await tellNotLinked(dependencies, log, thread, mention.userId, await slackLinkNotice(dependencies, thread.teamId, mention.userId));
       return respond(200, { ok: true });
     }
     const typed = slackRequestText(mention.text, mention.botUserId);
@@ -1206,6 +1206,24 @@ async function chatGptCommandFromMention(
   return respond(200, { ok: true });
 }
 
+/**
+ * ONE-PLAN 1210 (lane sources): the link notice is private (it carries the person's own link), said once while its code lives (`text` is undefined after that, which stays silent by design). When there is a notice to give and it
+ * cannot reach the person (no ephemeral sender, or Slack refused it), the thread hears one short fixed sentence with no link instead of nothing: the person is never left with a mention that went nowhere.
+ */
+async function tellNotLinked(dependencies: { postEphemeral?: SlackIngressDependencies["postEphemeral"]; postMessage?: SlackIngressDependencies["postMessage"] }, log: SlackIngressLog, thread: SlackThread, user: string, text: string | undefined): Promise<void> {
+  if (text === undefined) return;
+  try {
+    if (dependencies.postEphemeral !== undefined) { await dependencies.postEphemeral({ channel: thread.channelId, threadTs: thread.threadTs, user, text }); return; }
+  } catch (error) {
+    log("ephemeral.failed", { errorName: errorName(error) });
+  }
+  try {
+    await dependencies.postMessage?.({ channel: thread.channelId, threadTs: thread.threadTs, text: NOT_LINKED_SENTENCE });
+  } catch (error) {
+    log("link_notice.failed", { errorName: errorName(error) });
+  }
+}
+
 /** A best-effort private message: a failure is logged and never makes Slack retry the event. */
 async function ephemeral(dependencies: SlackRouterDependencies, log: SlackIngressLog, thread: SlackThread, user: string, text: string, blocks?: Array<Record<string, unknown>>): Promise<void> {
   if (dependencies.postEphemeral === undefined) return;
@@ -1393,7 +1411,7 @@ async function adapterCompanyRefusal(deps: SlackCompanyDependencies & { workspac
     if (person.answer === "outsider") return ignore(log, "external_organization_user");
     if (person.answer === "linked") return undefined;
     const text = await slackLinkNotice(deps, mention.thread.teamId, mention.userId);
-    if (text !== undefined) await slackRequestWorkspace.run(checked.workspace, () => deps.postEphemeral?.({ channel: mention.thread.channelId, threadTs: mention.thread.threadTs, user: mention.userId, text }));
+    await slackRequestWorkspace.run(checked.workspace, () => tellNotLinked(deps, log, mention.thread, mention.userId, text));
     return respond(200, { ok: true });
   } catch (error) { return ignore(log, "company_check_failed", { errorName: errorName(error) }); }
 }

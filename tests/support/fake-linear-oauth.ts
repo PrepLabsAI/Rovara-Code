@@ -42,7 +42,9 @@ export function fakeLinear(now: () => number) {
   const askedReads: string[] = [];
   const comments: Array<{ workspace: string; authorization: string; id: string; issueId: string; body: string }> = [];
   /** Linear agent sessions: every `agentActivityCreate` as sent (a repeat of an activity id is refused, as Linear does), and what the next ones answer. */
-  const agentActivities: Array<{ workspace: string; authorization: string; id: string; sessionId: string; type: string; body: string }> = [];
+  const agentActivities: Array<{ workspace: string; authorization: string; id: string; sessionId: string; type: string; body: string; content?: Record<string, unknown> }> = [];
+  /** ONE-PLAN 1210: `down` makes the doorbell's read of an issue fail as Linear being unavailable (a fault that may pass), to see what a session is told after its acknowledgement. */
+  const readFault: { next: "none" | "down" } = { next: "none" };
   const agentAnswer: { next: "ok" | "error" | "forbidden" } = { next: "ok" };
   /** Linear's own record of each agent session (the `agentSession(id)` read): whose agent, which issue (by id), who is responsible, and when it began. */
   const agentSessions = new Map<string, { appUserId: string; issueId: string; creatorId?: string; createdAt: string }>();
@@ -109,9 +111,9 @@ export function fakeLinear(now: () => number) {
       // Linear agents: one activity in an agent session, posted by the app's own token (a personal key is refused, as Linear does).
       if (query.includes("agentActivityCreate")) {
         if (keyWorkspace !== undefined || agentAnswer.next === "forbidden") return json({ errors: [{ message: "forbidden", extensions: { code: "FORBIDDEN" } }] });
-        const input = variables["input"] as { id: string; agentSessionId: string; content: { type: string; body: string } };
+        const input = variables["input"] as { id: string; agentSessionId: string; content: { type: string; body: string } & Record<string, unknown> };
         if (agentAnswer.next === "error" || agentActivities.some((entry) => entry.id === input.id)) return json({ errors: [{ message: "Invalid input" }] });
-        agentActivities.push({ workspace: workspace.id, authorization, id: input.id, sessionId: input.agentSessionId, type: input.content.type, body: input.content.body });
+        agentActivities.push({ workspace: workspace.id, authorization, id: input.id, sessionId: input.agentSessionId, type: input.content.type, body: input.content.body, content: input.content });
         return json({ data: { agentActivityCreate: { success: true } } });
       }
       if (query.includes("agentActivity(id: $id)")) {
@@ -130,6 +132,7 @@ export function fakeLinear(now: () => number) {
       if (query.includes("issue(id: $id)") && query.includes("history(first: 100")) return json({ errors: [{ message: "history page unavailable" }] });
       // R1 + L1 6.2b: the doorbell's one read: the issue by id with its team, labels, assignee and the history of who changed them (the viewer is the token's own account).
       if (query.includes("issue(id: $id)") && query.includes("history(first: 25)")) {
+        if (readFault.next === "down") return json({ errors: [{ message: "Service unavailable" }] }, 503);
         const found = issues.get(`${workspace.id}:${String(variables["id"])}`);
         askedReads.push(String(variables["id"]));
         const viewerId = grant?.user.id ?? "api-key-user";
@@ -163,7 +166,7 @@ export function fakeLinear(now: () => number) {
     return json({ error: "not linear" }, 404);
   });
   return {
-    fetch, requests, revoked, revokeCalls, grants, comments, askedReads, agentActivities, agentAnswer, agentSessions, agentPrompts,
+    fetch, requests, revoked, revokeCalls, grants, comments, askedReads, agentActivities, agentAnswer, readFault, agentSessions, agentPrompts,
     /** The issue as stored (a test changes its labels, assignee or history as a person in Linear would). */
     issueOf(workspace: FakeWorkspace, id: string) { return issues.get(`${workspace.id}:${id}`); },
     answerRevokeWith(value: number | "down") { revokeAnswer = value; },

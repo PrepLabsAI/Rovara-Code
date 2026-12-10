@@ -6,6 +6,7 @@ import { IMPLICIT_COMPANY_ID, INDEX_EXPIRY_ATTRIBUTE, prHeadKey, projectRevision
 import { adaptHttpApiEvent } from "../../packages/broker/src/aws/lambda.js";
 import { handleGithubWebhookRoute, GITHUB_WEBHOOK_MAX_BYTES } from "../../packages/broker/src/aws/github-webhook-route.js";
 import { GITHUB_DELIVERY_TTL_SECONDS, GITHUB_WEBHOOK_PER_MINUTE, hintTrackingRow, resetGithubWebhookWindows } from "../../packages/broker/src/aws/github-core-webhooks.js";
+import type { ReviewCommentEvent, ReviewRequestResult } from "../../packages/broker/src/core/sources/github-review-request.js";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
 import { coreTaskMarkItem } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { recoveryRowKey, taskRecordKey } from "../../packages/broker/src/core/merge/store.js";
@@ -46,7 +47,7 @@ function seed(db: FakeDynamoDb, input: Seed): void {
   if (input.tracking !== null) db.set({ ...recoveryRowKey(input.taskId), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: input.taskId, nextAttemptAt: NOW + 240_000, attempts: 0, quiet: 3, ...input.tracking });
 }
 
-async function world(options: { perMinute?: number } = {}) {
+async function world(options: { perMinute?: number; onReviewRequest?: (companyId: string, event: ReviewCommentEvent) => Promise<ReviewRequestResult | undefined> } = {}) {
   const db = new FakeDynamoDb();
   const bindings = new GithubInstallationBindings(db, "state");
   await bindings.claimOperator(ORG_A, { installationId: 77, accountLogin: "acct-a" });
@@ -63,7 +64,7 @@ async function world(options: { perMinute?: number } = {}) {
     const headers = { "x-github-event": event, "x-github-delivery": extra.deliveryId ?? `550e8400-e29b-41d4-a716-${String(state.sequence).padStart(12, "0")}`,
       "x-hub-signature-256": `sha256=${createHmac("sha256", extra.signWith ?? extra.secret ?? SECRET).update(raw).digest("hex")}`, ...extra.headers };
     return handleGithubWebhookRoute({ headers, body: raw, secret, isSecretMissing: () => false, now: () => state.now, log: (entry) => logs.push(entry), installation: legacy,
-      ...(extra.core === false ? {} : { core: { documentClient: db, tableName: "state", bindings, ...(options.perMinute === undefined ? {} : { perMinute: options.perMinute }) } }) });
+      ...(extra.core === false ? {} : { core: { documentClient: db, tableName: "state", bindings, ...(options.perMinute === undefined ? {} : { perMinute: options.perMinute }), ...(options.onReviewRequest === undefined ? {} : { onReviewRequest: options.onReviewRequest }) } }) });
   };
   const row = (taskId = TASK_A) => db.get(recoveryRowKey(taskId).pk, recoveryRowKey(taskId).sk)!;
   const snapshot = () => JSON.stringify(db.find(() => true).sort((x, y) => `${String(x.pk)}|${String(x.sk)}`.localeCompare(`${String(y.pk)}|${String(y.sk)}`)));
@@ -727,5 +728,73 @@ describe("PR-SYNC-1: only a person's delivery is a touch of the pull request", (
     w.state.now = NOW + 9_000;
     await w.post("pull_request_review", { ...pullRequest("edited"), sender: { type: "User", login: "a-person" } });
     expect(w.row()["humanAt"]).toBe(NOW + 9_000);
+  });
+});
+
+// ONE-PLAN 1210 (lane sources): a person's review comment on Rovara's pull request is handed to the request path with IDS and the comment read from the delivery, after the wake; it never fails the delivery.
+describe("a review comment on a Rovara pull request becomes a request (lane sources)", () => {
+  const reviewComment = (overrides: Record<string, unknown> = {}, commentOverrides: Record<string, unknown> = {}) => ({
+    action: "created", installation: { id: 77 }, repository: { id: 42, full_name: "example/demo" }, pull_request: { number: 7 }, sender: { type: "User" },
+    comment: { id: 555, body: "Please rename this helper", user: { login: "maya", id: 9, type: "User" }, path: "src/a.ts", line: 12, ...commentOverrides }, ...overrides,
+  });
+
+  it("an inline review comment wakes the sweep AND is handed on once, with the task and company the delivery mapped to (not the body's say-so)", async () => {
+    const seen: Array<{ companyId: string; event: ReviewCommentEvent }> = [];
+    const w = await world({ onReviewRequest: async (companyId, event) => { seen.push({ companyId, event }); return { outcome: "requested" }; } });
+    const answer = await w.post("pull_request_review_comment", reviewComment());
+    expect(answer).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
+    expect(seen).toEqual([{ companyId: ORG_A, event: { taskId: TASK_A, repositoryUrl: "https://github.com/example/demo", number: 7, kind: "review_comment", commentId: "555", body: "Please rename this helper",
+      author: { login: "maya", id: "9", type: "User" }, path: "src/a.ts", line: 12 } }]);
+    expect(w.row().feedbackDueAt).toBeDefined();
+    expect(w.logs).toContainEqual(expect.objectContaining({ event: "github_webhook.review_request", outcome: "requested", kind: "review_comment" }));
+  });
+
+  it("a redelivery of the same delivery id hands nothing on twice", async () => {
+    const calls: string[] = [];
+    const w = await world({ onReviewRequest: async (_company, event) => { calls.push(event.commentId); return { outcome: "requested" }; } });
+    const deliveryId = "550e8400-e29b-41d4-a716-446655440999";
+    await w.post("pull_request_review_comment", reviewComment(), { deliveryId });
+    const again = await w.post("pull_request_review_comment", reviewComment(), { deliveryId });
+    expect(again.body).toMatchObject({ delivery: "DUPLICATE" });
+    expect(calls).toEqual(["555"]);
+  });
+
+  it("a hook that throws never fails the delivery: still accepted, the wake kept, and the log names the error class, never the comment", async () => {
+    const w = await world({ onReviewRequest: async () => { throw new Error("SECRET-COMMENT-TEXT"); } });
+    const answer = await w.post("pull_request_review_comment", reviewComment());
+    expect(answer.status).toBe(200);
+    expect(w.row().feedbackDueAt).toBeDefined();
+    expect(w.logs).toContainEqual({ event: "github_webhook.review_request_failed", error: "Error" });
+    expect(JSON.stringify(w.logs)).not.toContain("SECRET-COMMENT-TEXT");
+  });
+
+  it("explicit nulls (a null body, a null path and line) and a comment with no author are not requests, and not failures", async () => {
+    const calls: ReviewCommentEvent[] = [];
+    const w = await world({ onReviewRequest: async (_company, event) => { calls.push(event); return undefined; } });
+    expect((await w.post("pull_request_review_comment", reviewComment({}, { body: null }))).status).toBe(200);
+    expect((await w.post("pull_request_review_comment", reviewComment({}, { user: null }))).status).toBe(200);
+    expect(calls).toEqual([]);
+    expect((await w.post("pull_request_review_comment", reviewComment({}, { path: null, line: null, id: 556 }))).status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toHaveProperty("path");
+    expect(calls[0]).not.toHaveProperty("line");
+  });
+
+  it("a submitted review with changes requested and words is a request; an approval, an edit and a delete are not", async () => {
+    const calls: Array<[string, string]> = [];
+    const w = await world({ onReviewRequest: async (_company, event) => { calls.push([event.kind, event.commentId]); return undefined; } });
+    const review = (action: string, state: string, body: string | null, id = 700) => ({ action, installation: { id: 77 }, repository: { id: 42, full_name: "example/demo" }, pull_request: { number: 7 }, sender: { type: "User" },
+      review: { id, state, body, user: { login: "maya", id: 9, type: "User" } } });
+    await w.post("pull_request_review", review("submitted", "changes_requested", "Needs a test"));
+    await w.post("pull_request_review", review("submitted", "approved", "Looks good", 701));
+    await w.post("pull_request_review", review("submitted", "changes_requested", null, 702));
+    await w.post("pull_request_review", review("edited", "changes_requested", "edit", 703));
+    expect(calls).toEqual([["review", "700"]]);
+  });
+
+  it("without the hook (an install that does not wire it) the delivery is the same as before: accepted and woken", async () => {
+    const w = await world();
+    expect((await w.post("pull_request_review_comment", reviewComment())).status).toBe(200);
+    expect(w.row().feedbackDueAt).toBeDefined();
   });
 });
