@@ -14,10 +14,10 @@ export const STOPPED_STEP_REASON = "You stopped this step. Retry to run it again
 export const STOPPED_CHECKS_REASON = "You stopped the checks. Retry to run them again.";
 
 async function stopQueuedChecks(deps: TaskFlowDeps, task: NonNullable<Awaited<ReturnType<typeof readTask>>>, workspace: WorkspaceRecord, location: Awaited<ReturnType<typeof workspaceKeys>>) {
-  // A managed round may still be due, before the dispatcher has acquired a worker. Stop invalidates that
+  // A managed round (or the first check of a coding run, which has its own CHECKS row) may still be due, before the dispatcher has acquired a worker. Stop invalidates that
   // revision atomically with its due row, so recovery and an admission already being prepared cannot revive it.
   const workflow = task.workflow;
-  if (workflow?.stage === "VERIFY" && workflow.state === "WAITING" && workflow.e2e?.required === true) {
+  if (workflow?.stage === "VERIFY" && workflow.state === "WAITING") {
     const stopped = blockWorkflow(workflow, STOPPED_CHECKS_REASON, iso(deps));
     const applied = await commitWorkflow(deps, task, stopped, [resolveRowItem(deps, task.taskId, workflow.revision),
       { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("activeOperationId", null), when.eq("fence", workspace.fence)) }]);

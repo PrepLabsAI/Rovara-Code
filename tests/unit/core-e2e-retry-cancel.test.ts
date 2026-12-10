@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { change } from "@agentx/contracts";
 import { createHarness, newRequestId } from "../support/task-flow-harness.js";
 import { startChecksRerun } from "../../packages/broker/src/core/build-step/start.js";
-import { cancelTask } from "../../packages/broker/src/core/task-flow/cancel.js";
+import { STOPPED_CHECKS_REASON, cancelTask } from "../../packages/broker/src/core/task-flow/cancel.js";
 import { toDocument } from "../../packages/broker/src/core/task-flow/records.js";
 import { dispatchRowKey, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
@@ -157,12 +157,13 @@ it.each(["missing", "closed"] as const)("does not cancel an operation for a %s t
   expect(await h.store.get(h.location.operationKey(oldId))).toEqual(before);
 });
 
-it("does not stop queued ordinary verification or a missing workspace", async () => {
+it("stops a queued first check (no application round) and does nothing for a missing workspace", async () => {
   const h = await blocked();
   await h.store.update({ key: taskKey(h.task.taskId), ops: [change.set(["workflow", "state"], "WAITING"), change.remove(["workflow", "e2e"])] });
   const before = await h.store.get(taskKey(h.task.taskId));
-  expect(await cancelTask(h.deps, h.task.taskId)).toEqual({ nothingRunning: true });
-  expect(await h.store.get(taskKey(h.task.taskId))).toEqual(before);
+  expect(await cancelTask(h.deps, h.task.taskId)).toEqual({ nothingRunning: false });
+  expect((await readTask(h.deps, h.task.taskId))?.workflow).toMatchObject({ stage: "VERIFY", state: "BLOCKED", blockReason: STOPPED_CHECKS_REASON });
+  await h.store.put({ item: before! });
   await h.store.delete({ key: h.location.workspaceKey });
   expect(await cancelTask(h.deps, h.task.taskId)).toEqual({ nothingRunning: true });
   expect(await h.store.get(taskKey(h.task.taskId))).toEqual(before);

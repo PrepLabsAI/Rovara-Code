@@ -32,6 +32,7 @@ import { iso, log } from "../task-flow/support.js";
 import { approvedCodingPlan } from "./plan-input.js";
 import { DETECTED_CHECK_ID, recordDetectedChecks } from "./detected-checks.js";
 import { excusableProposedIds, regressedCheckLabels, reviewOnlyMarks, verificationResultsOf, withDisputedChecks } from "./check-results.js";
+import { checksStepInputs } from "./start.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
 import { withBuildOutsidePlanNote } from "./tier-checks.js";
 import { reportedDiffRead } from "./changed-files.js";
@@ -86,7 +87,8 @@ export function causeOfEnd(ended: Ended): "run-lost" | "dispatch-exhausted" | un
  * the result was read changes nothing.
  */
 export async function commitAndContinue(deps: TaskFlowDeps, task: TaskRecord, next: WorkflowSnapshot, now: string, cause?: "run-lost" | "dispatch-exhausted", taskOps: readonly UpdateOp[] = [], fences: readonly TransactItem[] = []): Promise<void> {
-  const following = next.stage === "VERIFY" && next.state === "WAITING" ? [dispatchRowItem(deps, task.taskId, next.revision, "CHECKS", now)]
+  // A queued CHECKS row: a required application round, or the first check of a coding run (its candidate is recorded and nothing is verified yet).
+  const following = next.stage === "VERIFY" && next.state === "WAITING" && (next.e2e?.required === true || next.candidate !== undefined && next.verification === undefined) ? [dispatchRowItem(deps, task.taskId, next.revision, "CHECKS", now)]
     : next.stage === "REVIEW" && next.state === "WAITING" ? [dispatchRowItem(deps, task.taskId, next.revision, "REVIEW", now)]
     : next.stage === "PULL_REQUEST" && next.state === "READY" ? [dispatchRowItem(deps, task.taskId, next.revision, "PUBLISH", now)]
     : autofixRowFor(deps, task.taskId, next, now, cause);
@@ -172,6 +174,9 @@ async function queueFirstChecks(deps: TaskFlowDeps, task: TaskRecord, run: Built
   // A change to existing tests the plan did not name blocks as a code fault on the ordinary path: it is left to that path, which judges it again.
   const judged = await builtTestChanges(deps, task, workflow, candidate.digest, reported);
   if (judged?.turn === true) return false;
+  // The CHECKS run must be startable: a step its test plan refuses (or that cannot be read) is never diverted to, so the pictures cost the task nothing.
+  const inputs = await checksStepInputs(deps, task as TaskRecord & { workflow: WorkflowSnapshot }, workflow, workflowSelectedChecks(policied.checkPolicy), false).catch(() => undefined);
+  if (inputs === undefined || typeof inputs === "string") return false;
   let next = WorkflowSnapshotSchema.parse({ ...policied, revision: workflow.revision + 1, stage: "VERIFY", state: "WAITING", updatedAt: now, candidate, reviewBase });
   next = { ...next, ...testStrengthFact("IMPLEMENT", reported, candidate.digest, operation.mutationUnsupported === true) };
   next = withTestChanges(next, judged?.record);

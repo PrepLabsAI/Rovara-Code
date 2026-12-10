@@ -5,11 +5,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BROWSER_EVIDENCE_FEATURE, WORKER_INVOCATION_FEATURES, change, createCandidateManifest, encodeBrowserEvidenceUpload, mutationRanSentence, outsidePlanNote,
-  type BrowserEvidenceCaptured, type OrgId, type WorkflowTestChanges,
+  type BrowserEvidenceCaptured, type OrgId, type WorkflowSnapshot, type WorkflowTestChanges,
 } from "@agentx/contracts";
 import { CAPABILITY_HEADER, createCallbackHandler } from "../../packages/broker/src/services/callbacks.js";
 import { recordBuilt } from "../../packages/broker/src/core/build-step/results.js";
-import { startChecksRerun } from "../../packages/broker/src/core/build-step/start.js";
+import { checksStepInputs, startChecksRerun, startFirstChecks, FIRST_CHECKS_NOT_STARTED_REASON } from "../../packages/broker/src/core/build-step/start.js";
+import { commitAndContinue } from "../../packages/broker/src/core/build-step/results.js";
+import { dueDispatchRows } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
 import { saveStoredRecipe } from "../../packages/broker/src/core/proof/browser-evidence-recipe.js";
 import { createDocumentObjectStorage } from "../../packages/broker/src/core/proof/evidence-blob-store.js";
 import { loadEvidenceRead } from "../../packages/broker/src/core/proof/evidence-keep.js";
@@ -287,5 +289,44 @@ describe("the pictures never stop the task", () => {
     expect(read?.status).toBe("v2");
     const check = read?.status === "v2" ? read.pack.checks.find((candidate) => candidate.id === "browser_evidence") : undefined;
     expect(check).toMatchObject({ kind: "visual", class: "not_rerun" });
+  });
+});
+
+describe("the first check never leaves a task waiting, never asks for more than it did, and queues only for itself", () => {
+  const waiting = async (w: Awaited<ReturnType<typeof world>>, over: Record<string, unknown>) => {
+    const task = await w.now();
+    const base = task.workflow!;
+    await w.h.store.update({ key: taskKey(task.taskId), ops: [change.set("workflow", toDocument({ ...base, revision: base.revision + 1, stage: "VERIFY", state: "WAITING", ...over }))] });
+    return (await w.now()).workflow!.revision;
+  };
+
+  it("a first check that cannot start (no checks to run) blocks the task with a plain sentence, offering Retry, instead of leaving it waiting", async () => {
+    const w = await world();
+    const revision = await waiting(w, { candidate: CANDIDATE, checkPolicy: undefined });
+    expect(await startFirstChecks(w.h.deps, { taskId: w.task.taskId, workflowRevision: revision })).toBe("STALE");
+    expect((await w.now()).workflow).toMatchObject({ stage: "VERIFY", state: "BLOCKED", blockReason: FIRST_CHECKS_NOT_STARTED_REASON });
+  });
+
+  it("the CHECKS row is queued only for a required application round or for a candidate with nothing verified yet", async () => {
+    const w = await world();
+    const task = await w.now();
+    const base = task.workflow!;
+    const rows = async () => (await dueDispatchRows(w.h.deps.store, COMPANY, new Date(w.h.clock.now + 3_600_000).toISOString(), 50)).filter((row) => row.taskId === task.taskId && row.kind === "CHECKS");
+    // No candidate: nothing is queued (a stray VERIFY/WAITING is never a trap).
+    await commitAndContinue(w.h.deps, task, { ...base, revision: base.revision + 1, stage: "VERIFY", state: "WAITING" } as never, new Date(w.h.clock.now).toISOString());
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it("the first check never asks for the paid eval round, though a rerun of the same task would", async () => {
+    const w = await world();
+    w.h.deps.artifacts ??= { list: async () => [], read: async () => undefined } as never;
+    const task = await w.now();
+    const flow = { ...task.workflow!.flow, tier: { reasons: [{ code: "eval_hint", path: "agent/agent.py" }] } };
+    const workflow = { ...task.workflow!, flow } as unknown as WorkflowSnapshot;
+    const selected = [{ id: "unit", label: "Unit", kind: "test", command: { cwd: "repo/demo", executable: "npm", args: ["test"], timeoutSeconds: 60 } }] as never;
+    const without = await checksStepInputs(w.h.deps, { ...task, workflow }, workflow, selected, false);
+    expect(typeof without === "string" ? undefined : without.payload?.["evalRequest"]).toBeUndefined();
+    const withEval = await checksStepInputs(w.h.deps, { ...task, workflow }, workflow, selected);
+    expect(typeof withEval === "string" ? undefined : withEval.payload?.["evalRequest"]).toMatchObject({ reason: "eval_hint" });
   });
 });

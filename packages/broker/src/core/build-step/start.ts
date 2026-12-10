@@ -22,7 +22,7 @@ import { readTask } from "../task-flow/reads.js";
 import type { StepTestPlan } from "../test-env/seam.js";
 import { baseOf, toDocument, type TaskRecord, type WorkspaceRecord } from "../task-flow/records.js";
 import { SETUP_NEEDS_REPAIR_WARNING, setupGateBeforeBuild } from "../setup-agent/recheck.js";
-import { acceptStep, acceptStepWithNotes, commitWorkflow, readWorkspace, type StepInput, type StepStart } from "../task-flow/stage-machine.js";
+import { acceptStep, acceptStepWithNotes, blockTaskWorkflow, commitWorkflow, readWorkspace, type StepInput, type StepStart } from "../task-flow/stage-machine.js";
 import { iso, log, newId } from "../task-flow/support.js";
 import { firstGraphInvocation, restartedGraphInvocation, resumeGraphInvocation, workflowWithCurrentGraphOperation } from "../work-breakdown/invocation.js";
 import { codeHostForRecord } from "../../plugins/routing.js";
@@ -373,16 +373,16 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
 
 /**
  * The payload, the features it needs and the extra callbacks of a run of a task's selected checks: shared by a rerun of the checks and by the first check after a coding run (`startFirstChecks`). A string is the sentence that
- * refuses the step (a dependency that cannot be pinned, a dev container).
+ * refuses the step (a dependency that cannot be pinned, a dev container). `withEval` is false for the first check of a coding run, which never asks for the paid eval round (it was not going to run there before).
  */
-async function checksStepInputs(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnapshot }, workflow: WorkflowSnapshot, selected: ReturnType<typeof workflowSelectedChecks>): Promise<string | Pick<StepInput, "payload" | "requires" | "extraActions">> {
+export async function checksStepInputs(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnapshot }, workflow: WorkflowSnapshot, selected: ReturnType<typeof workflowSelectedChecks>, withEval = true): Promise<string | Pick<StepInput, "payload" | "requires" | "extraActions">> {
   const readiness = selected.map((check) => check.command);
   // Lane L12: a rerun of the checks also saves the raw parts of its evidence (test reports, coverage) for the pack, when this install keeps evidence.
   const capture = deps.keepEvidence !== undefined;
   // The task's pinned environment: a verification run whose first commands are the environment's checks is told its selection, budget and dependencies.
   const testPlan = await testPlanFor(deps, task, "CHECKS", readiness);
   if (typeof testPlan === "string") return testPlan;
-  const evalRequest = await evalRequestForChecks(deps, task, workflow);
+  const evalRequest = withEval ? await evalRequestForChecks(deps, task, workflow) : undefined;
   const evalPromptLocations = evalRequest === undefined ? undefined : await promptLocationsFor(deps, task);
   const generalFakes = await generalFakesOf(deps, task, workflow);
   // TE-H1 browser evidence (DEC 241): only with the evidence capture, and only for a project whose owner set a recipe (read fail-closed by the seam; a fault is no recipe). It asks the worker to photograph the changed pages. A worker
@@ -403,13 +403,13 @@ async function checksStepInputs(deps: TaskFlowDeps, task: TaskRecord & { workflo
  */
 export async function startFirstChecks(deps: TaskFlowDeps, row: RowRef): Promise<StepStart> {
   const found = await locate(deps, row, (workflow) => workflow.stage === "VERIFY" && workflow.state === "WAITING" && workflow.e2e?.required !== true);
-  if (found === "stale") return settled(deps, row, "STALE");
+  if (found === "stale") return settled(deps, row, await firstChecksNotStarted(deps, row));
   if (found === "waiting") return "WAITING";
   const { task, workspace } = found;
   const { workflow } = task;
-  if (workflow.checkPolicy === undefined) return settled(deps, row, "STALE");
+  if (workflow.checkPolicy === undefined) return settled(deps, row, await firstChecksNotStarted(deps, row));
   const receivedAt = iso(deps);
-  const inputs = await checksStepInputs(deps, task, workflow, workflowSelectedChecks(workflow.checkPolicy));
+  const inputs = await checksStepInputs(deps, task, workflow, workflowSelectedChecks(workflow.checkPolicy), false);
   if (typeof inputs === "string") {
     await commitWorkflow(deps, task, blockWorkflow(workflow, inputs, receivedAt));
     return settled(deps, row, "STALE");
@@ -420,6 +420,17 @@ export async function startFirstChecks(deps: TaskFlowDeps, row: RowRef): Promise
     workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)], ...inputs,
   });
   return settled(deps, row, accepted.result);
+}
+
+/** The words of a task whose first check could not be started (its workspace is gone or closed, or the checks are unknown): a person is told, and Retry runs the checks. */
+export const FIRST_CHECKS_NOT_STARTED_REASON = "Rovara could not start the checks on the code just written. Retry the checks.";
+
+/** A first check that cannot start never leaves the task waiting: if the task is still at this row's revision, it is blocked with the plain sentence. Always answers STALE (the row is resolved). */
+async function firstChecksNotStarted(deps: TaskFlowDeps, row: RowRef): Promise<"STALE"> {
+  const task = await readTask(deps, row.taskId);
+  const workflow = task?.workflow;
+  if (workflow?.revision === row.workflowRevision && workflow.stage === "VERIFY" && workflow.state === "WAITING") await blockTaskWorkflow(deps, row.taskId, row.workflowRevision, FIRST_CHECKS_NOT_STARTED_REASON);
+  return "STALE";
 }
 
 /** The test plan of a step, or the sentence that refuses it (a dependency that cannot be pinned, a dev container): never a plan with the dependencies left out, which would only fail the tests in a confusing way. */
