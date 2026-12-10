@@ -2,6 +2,7 @@
 // Keeps the existing gateway stack names (`rovara-cloud-<env>-gateway*`) so nothing is renamed or replaced,
 // while storing Code's own last-good record in the release account under `/agentx/release/model-gateway-last-good/<env>`.
 import { gatewayAiSourceKinds } from "../../infra/lib/model-gateway-switches.js";
+import { heldModelList, loadModelRegister } from "../release-data/model-register.js";
 import type { PipelineEnv } from "./types.js";
 
 export const MODEL_GATEWAY_ENVIRONMENTS: readonly PipelineEnv[] = ["beta", "production"];
@@ -41,16 +42,15 @@ export const MODEL_GATEWAY_ROVARA_AI: Readonly<Record<PipelineEnv, "on" | "catal
 
 /**
  * Rovara AI models held back from agents (GATEWAY_AGENT_MODELS_DISABLED, via the CDK context key `rovaraModelGatewayRovaraAiDisabled`) per environment.
- * Both environments hold back OpenAI's GPT 6.1 Terra, GPT 6.2 Sol and GPT 6 Luna (`us.openai.gpt-*`). A model is listed only after a real two-turn tool call on Converse passes, and AWS refuses these three on beta today.
- * Their seed entries stay in the built-in list (agent-ai.ts, infra/lib/model-gateway.ts), so turning them on later is a one-line change here: take the three ids out of beta's value after a passing two-turn Converse tool call on beta.
- * Beta also holds back Claude Fable 5.2 (owner, 2026-12-07): it needs an account-wide data-retention opt-in that is not approved. Everything else the built-in lists name is offered where it passes its probe:
- * Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5, Amazon Ergo 1.0 and Kimi K3.1.
- * Production now offers Claude Opus 5.5 and Sonnet 5.5 (owner go, 2026-12-10), after `aws bedrock get-foundation-model-availability` on the production account showed both models AUTHORIZED with agreement AVAILABLE.
- * Production holds back the same models as beta, so its value matches beta's: Claude Fable 5.2 stays held until the data-retention opt-in is approved, and the three GPT-6 models stay held until a passing two-turn Converse tool call.
+ * The value is DERIVED from the model register (scripts/release-data/model-register.json, plan M5a): a model with `offered: false` on an environment is held there, and its row names why.
+ * Turning a held model on is a change to its register row (and the register's own rules), never an edit here. Today both environments hold back Claude Fable 5.2 (data-retention opt-in not
+ * approved) and OpenAI's GPT 6.1 Terra, GPT 6.2 Sol and GPT 6 Luna (AWS refuses them on a Converse tool call). Their seed entries stay in the built-in list (agent-ai.ts, infra/lib/model-gateway.ts).
+ * Production offers Claude Opus 5.5 and Sonnet 5.5 (owner go, 2026-12-10).
  */
+const REGISTER = loadModelRegister();
 export const MODEL_GATEWAY_ROVARA_AI_DISABLED: Readonly<Record<PipelineEnv, string | undefined>> = Object.freeze({
-  beta: "claude-fable-5-2,us.openai.gpt-6.1-terra,us.openai.gpt-6.2-sol,us.openai.gpt-6-luna",
-  production: "claude-fable-5-2,us.openai.gpt-6.1-terra,us.openai.gpt-6.2-sol,us.openai.gpt-6-luna",
+  beta: heldModelList("beta", REGISTER),
+  production: heldModelList("production", REGISTER),
 });
 
 export function modelGatewayCdkContext(env: PipelineEnv, region: string, codeSha: string): Record<string, string> {

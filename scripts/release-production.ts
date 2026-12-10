@@ -24,6 +24,7 @@ import {
   type ReleaseOptions,
   type StackDescription,
 } from "./release-common.js";
+import { controlPlaneContextArguments, controlPlaneParameterArguments, releaseEnvironmentFor } from "./release-data/control-plane.js";
 
 // Set by releaseProduction once the build has run (see the comment at the top of this file); deployControlPlane runs only after that.
 let CONTROL_PLANE_FOUNDATION_PARAMETERS: readonly string[] = [];
@@ -755,6 +756,8 @@ export function signInEnvLabelContext(account: string, betaAccount: string | und
 }
 
 function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation: StackDescription, firewallContext: readonly string[], publicApiUrl: string | undefined, accountId: string): void {
+  // The release data (scripts/release-data/control-plane.ts): the parameters and context this environment's release carries, TestServiceImages=mirrored on both.
+  const environment = releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env));
   runner.run("npx", [
     "cdk",
     "deploy",
@@ -770,8 +773,10 @@ function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation:
     `agentxRegion=${options.region}`,
     ...firewallContext,
     ...signInEnvLabelContext(accountId, betaAccountFromEnvironment(process.env)),
+    ...controlPlaneContextArguments(environment),
     ...profileArgs(options.profile),
     ...optionalControlPlaneParameters(),
+    ...controlPlaneParameterArguments(environment, CONTROL_PLANE_STACK),
     ...publicApiUrlArguments(publicApiUrl),
     ...CONTROL_PLANE_FOUNDATION_PARAMETERS.flatMap((name) => ["--parameters", `${CONTROL_PLANE_STACK}:${name}=${stackOutput(foundation, name)}`]),
     "--outputs-file",

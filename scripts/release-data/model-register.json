@@ -1,0 +1,605 @@
+{
+  "schema": 1,
+  "version": "2026-12-10.1",
+  "about": "The model register: the Rovara AI models the gateway's built-in lists name, for beta and production, with each one's price completeness, qualification status and hold. Plan sections 8.6 and 12 (M5a). scripts/model-gateway-release/context.ts derives the hold lists (GATEWAY_AGENT_MODELS_DISABLED) from it; tests/contract/release-data-model-register.test.ts keeps it equal to the built-in lists and enforces the rules below.",
+  "scope": "Models of the built-in lists only (infra/lib/model-gateway.ts ROVARA_AI_US_MODELS, ROVARA_AI_US_CONVERSE_MODELS), in list order. Beta also runs the live catalog, which can offer more, each only after its probe; the catalog is not listed here.",
+  "rules": [
+    "price.status is complete (every price row the model needs, long-context and cache included), flat (one rate across the context window, named in flat-priced-models.ts) or unchecked. A default needs complete or flat.",
+    "qualification.status is qualified (needs runId: the matrix run that passed the 8-cell subset on that environment), provisional (the owner's named stopgap until the subset runs), unqualified or held. A default needs qualified or provisional.",
+    "A model with offered=false carries the hold reason. Held models are the only ones context.ts sends as the disabled list.",
+    "defaults are per environment and per step, and must name a model offered there. Data only until the broker reads them (M5a)."
+  ],
+  "defaults": {
+    "beta": {
+      "plan": "claude-sonnet-5-5",
+      "build": "claude-sonnet-5-5",
+      "security_review": "claude-sonnet-5-5",
+      "plan_check": "claude-haiku-5-5",
+      "code_review": "claude-haiku-5-5"
+    },
+    "production": {
+      "plan": "claude-sonnet-5-5",
+      "build": "claude-sonnet-5-5",
+      "security_review": "claude-sonnet-5-5",
+      "plan_check": "claude-haiku-5-5",
+      "code_review": "claude-haiku-5-5"
+    }
+  },
+  "models": [
+    {
+      "id": "claude-haiku-4-5",
+      "bedrockId": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "name": "Claude Haiku 4.5",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "claude-haiku-4-5-20251001",
+      "bedrockId": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "name": "Claude Haiku 4.5 (dated name)",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "bedrockId": "us.anthropic.claude-haiku-5-5",
+      "name": "Claude Haiku 5.5",
+      "price": {
+        "status": "complete",
+        "source": "AWS states a real long-context band (100k) for Claude Haiku 5.5 (flat-priced-models.ts)"
+      },
+      "qualification": {
+        "status": "provisional",
+        "source": "Owner's provisional default (plan decision D3, 2026-12-10); the 8-cell subset has not been run"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "bedrockId": "us.anthropic.claude-sonnet-5-5",
+      "name": "Claude Sonnet 5.5",
+      "price": {
+        "status": "flat",
+        "source": "Priced flat across the whole context window (packages/model-gateway/src/flat-priced-models.ts, #2052; Anthropic pricing table checked 2026-12-10)"
+      },
+      "qualification": {
+        "status": "provisional",
+        "source": "Owner's provisional default (plan decision D3, 2026-12-10); the 8-cell subset has not been run"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "claude-opus-5-5",
+      "bedrockId": "us.anthropic.claude-opus-5-5",
+      "name": "Claude Opus 5.5",
+      "price": {
+        "status": "flat",
+        "source": "Priced flat across the whole context window (packages/model-gateway/src/flat-priced-models.ts, #2052; Anthropic pricing table checked 2026-12-10)"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "claude-fable-5-2",
+      "bedrockId": "us.anthropic.claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "held",
+        "source": "Held (owner, 2026-12-07): needs an account-wide data-retention opt-in that is not approved"
+      },
+      "environments": {
+        "beta": {
+          "offered": false,
+          "hold": "Held (owner, 2026-12-07): needs an account-wide data-retention opt-in that is not approved"
+        },
+        "production": {
+          "offered": false,
+          "hold": "Held (owner, 2026-12-07): needs an account-wide data-retention opt-in that is not approved"
+        }
+      }
+    },
+    {
+      "id": "qwen.qwen3-coder-480b-a35b-v1:0",
+      "bedrockId": "qwen.qwen3-coder-480b-a35b-v1:0",
+      "name": "Qwen3 Coder 480B",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "qwen.qwen3-coder-30b-a3b-v1:0",
+      "bedrockId": "qwen.qwen3-coder-30b-a3b-v1:0",
+      "name": "Qwen3 Coder 30B",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "qwen.qwen3-235b-a22b-2507-v1:0",
+      "bedrockId": "qwen.qwen3-235b-a22b-2507-v1:0",
+      "name": "Qwen3 235B",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "mistral.devstral-2-123b",
+      "bedrockId": "mistral.devstral-2-123b",
+      "name": "Devstral 2 123B",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "mistral.mistral-large-3-675b-instruct",
+      "bedrockId": "mistral.mistral-large-3-675b-instruct",
+      "name": "Mistral Large 3 675B",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "deepseek.v3-v1:0",
+      "bedrockId": "deepseek.v3-v1:0",
+      "name": "DeepSeek V3",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "moonshotai.kimi-k2.5",
+      "bedrockId": "moonshotai.kimi-k2.5",
+      "name": "Kimi K2.5",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "zai.glm-5",
+      "bedrockId": "zai.glm-5",
+      "name": "GLM 5",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "zai.glm-4.7",
+      "bedrockId": "zai.glm-4.7",
+      "name": "GLM 4.7",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "us.amazon.nova-2-lite-v1:0",
+      "bedrockId": "us.amazon.nova-2-lite-v1:0",
+      "name": "Amazon Nova 2 Lite",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "openai.gpt-oss-120b-1:0",
+      "bedrockId": "openai.gpt-oss-120b-1:0",
+      "name": "GPT OSS 120B",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "openai.gpt-oss-20b-1:0",
+      "bedrockId": "openai.gpt-oss-20b-1:0",
+      "name": "GPT OSS 20B",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "us.amazon.nova-pro-v1:0",
+      "bedrockId": "us.amazon.nova-pro-v1:0",
+      "name": "Amazon Nova Pro",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "moonshot.kimi-k2-thinking",
+      "bedrockId": "moonshot.kimi-k2-thinking",
+      "name": "Kimi K2 Thinking",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "minimax.minimax-m2.5",
+      "bedrockId": "minimax.minimax-m2.5",
+      "name": "MiniMax M2.5",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "us.moonshotai.kimi-k3",
+      "bedrockId": "us.moonshotai.kimi-k3",
+      "name": "Kimi K3",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "us.moonshotai.kimi-k3.1",
+      "bedrockId": "us.moonshotai.kimi-k3.1",
+      "name": "Kimi K3.1",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "us.amazon.ergo-1.0",
+      "bedrockId": "us.amazon.ergo-1.0",
+      "name": "Amazon Ergo 1.0",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "unqualified",
+        "source": "No qualification run yet (plan section 8.6)"
+      },
+      "environments": {
+        "beta": {
+          "offered": true
+        },
+        "production": {
+          "offered": true
+        }
+      }
+    },
+    {
+      "id": "us.openai.gpt-6.1-terra",
+      "bedrockId": "us.openai.gpt-6.1-terra",
+      "name": "GPT 6.1 Terra",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "held",
+        "source": "Held: AWS refuses these on Converse tool calls today; offered only after a passing two-turn Converse tool call (scripts/model-gateway-release/context.ts, DEC 243)"
+      },
+      "environments": {
+        "beta": {
+          "offered": false,
+          "hold": "Held: AWS refuses these on Converse tool calls today; offered only after a passing two-turn Converse tool call (scripts/model-gateway-release/context.ts, DEC 243)"
+        },
+        "production": {
+          "offered": false,
+          "hold": "Held: AWS refuses these on Converse tool calls today; offered only after a passing two-turn Converse tool call (scripts/model-gateway-release/context.ts, DEC 243)"
+        }
+      }
+    },
+    {
+      "id": "us.openai.gpt-6.2-sol",
+      "bedrockId": "us.openai.gpt-6.2-sol",
+      "name": "GPT 6.2 Sol",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "held",
+        "source": "Held: AWS refuses these on Converse tool calls today; offered only after a passing two-turn Converse tool call (scripts/model-gateway-release/context.ts, DEC 243)"
+      },
+      "environments": {
+        "beta": {
+          "offered": false,
+          "hold": "Held: AWS refuses these on Converse tool calls today; offered only after a passing two-turn Converse tool call (scripts/model-gateway-release/context.ts, DEC 243)"
+        },
+        "production": {
+          "offered": false,
+          "hold": "Held: AWS refuses these on Converse tool calls today; offered only after a passing two-turn Converse tool call (scripts/model-gateway-release/context.ts, DEC 243)"
+        }
+      }
+    },
+    {
+      "id": "us.openai.gpt-6-luna",
+      "bedrockId": "us.openai.gpt-6-luna",
+      "name": "GPT 6 Luna",
+      "price": {
+        "status": "unchecked",
+        "source": "Not audited when the register was seeded (2026-12-10): long-context and cache rows unknown"
+      },
+      "qualification": {
+        "status": "held",
+        "source": "Held: AWS refuses these on Converse tool calls today; offered only after a passing two-turn Converse tool call (scripts/model-gateway-release/context.ts, DEC 243)"
+      },
+      "environments": {
+        "beta": {
+          "offered": false,
+          "hold": "Held: AWS refuses these on Converse tool calls today; offered only after a passing two-turn Converse tool call (scripts/model-gateway-release/context.ts, DEC 243)"
+        },
+        "production": {
+          "offered": false,
+          "hold": "Held: AWS refuses these on Converse tool calls today; offered only after a passing two-turn Converse tool call (scripts/model-gateway-release/context.ts, DEC 243)"
+        }
+      }
+    }
+  ]
+}
