@@ -87,7 +87,7 @@ if [ "$1 $2" = "run build" ]; then exec "${process.execPath}" "${tsc}" -p packag
 exit 0`);
     expect(existsSync(join(root, "packages/code-api/dist"))).toBe(false);
     const image = `123456789012.dkr.ecr.us-east-1.amazonaws.com/agentx-worker-production@sha256:${"a".repeat(64)}`;
-    const result = await run(resolve("node_modules/.bin/tsx"), [ENTRY, "--allow-dirty", "--skip-checks", "--region", "us-east-1", "--worker-image", image], { cwd: root, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }).then(
+    const result = await run(resolve("node_modules/.bin/tsx"), [ENTRY, "--allow-dirty", "--skip-checks", "--region", "us-east-1", "--worker-image", image], { cwd: root, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BETA_ACCOUNT_ID: "111111111111" } }).then(
       (done) => ({ code: 0, stderr: done.stderr }),
       (failure: { code?: number; stderr?: string }) => ({ code: failure.code ?? 1, stderr: failure.stderr ?? "" }),
     );

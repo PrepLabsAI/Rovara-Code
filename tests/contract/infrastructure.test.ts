@@ -619,7 +619,8 @@ describe("production release pipeline", () => {
       expect(actionVariables(preflight).CODE_ROLLBACK_TARGET?.value).toBe("#{variables.CODE_ROLLBACK_TARGET}");
       expect(actionVariables(preflight).EXEC_ID?.value).toBe(beta ? "#{codepipeline.PipelineExecutionId}" : undefined);
       const spec = preflightSpec(beta ? AGENTX_BETA_CODE_PREFLIGHT_PROJECT_NAME : AGENTX_PRODUCTION_CODE_PREFLIGHT_PROJECT_NAME) as unknown as { env: { variables: Record<string, string>; "exported-variables": string[] } };
-      expect(spec.env["exported-variables"]).toEqual(["CODE_LIVE_SHA"]);
+      // The Production preflight also exports the install parameters' was / now / same for the approval summary (release-pipeline-was-now.test.ts).
+      expect(spec.env["exported-variables"]).toEqual(beta ? ["CODE_LIVE_SHA"] : ["CODE_LIVE_SHA", "RELEASE_PARAMETER_CHANGES"]);
       expect(spec.env.variables.CODE_ROLLBACK_TARGET).toBe("none");
       expect(preflight.RunOrder).toBe(1);
     }
@@ -702,7 +703,7 @@ describe("production release pipeline", () => {
       // the L1 commands are asserted here as they were.
       // PIPELINE-CODE-RELEASE-BY-TRIGGER's commands (Beta only) are asserted in release-pipeline-code-release-by-trigger.test.ts.
       const isL9b = (command: string): boolean =>
-        /^(SUPERSEDES_EXEC=|export CODE_LIVE_SHA=|WAITING_EXEC=|if \[\[ "\$WAITING_EXEC")/u.test(command) || command.startsWith('[ "$CODE_ROLLBACK_TARGET" = none ] ||');
+        /^(SUPERSEDES_EXEC=|export CODE_LIVE_SHA=|WAITING_EXEC=|if \[\[ "\$WAITING_EXEC"|npm ci --ignore-scripts|RELEASE_PARAMETER_CHANGES=|export RELEASE_PARAMETER_CHANGES)/u.test(command) || command.startsWith('[ "$CODE_ROLLBACK_TARGET" = none ] ||');
       const build = spec.phases.build!.commands.filter((command) => !isL9b(command));
       // (a) never from the code being released: a detached worktree of the PREVIOUSLY RELEASED commit (read from this stage's record) runs the guard over released..commit,
       // so an edit of the guard, anywhere in the landing, is judged by the old guard. R4: the checks that refuse come first.

@@ -21,7 +21,7 @@ const BETA_ACCOUNT = "beta-account";
 const PRODUCTION_ACCOUNT = "production-account";
 
 export type ReleaseData = Readonly<Record<string, string>>;
-export interface AllowRow { readonly key: string; readonly reason: string; readonly owner: string; readonly until: string }
+export interface AllowRow { readonly key: string; readonly beta: string; readonly production: string; readonly reason: string; readonly owner: string; readonly until: string }
 export interface Difference { readonly key: string; readonly beta: string; readonly production: string }
 export interface ParityResult {
   readonly differences: readonly Difference[];
@@ -62,13 +62,14 @@ export function loadAllowList(path: string = ALLOWLIST_PATH): AllowRow[] {
 
 export function checkParity(beta: ReleaseData, production: ReleaseData, allow: readonly AllowRow[]): ParityResult {
   const differences = diffReleaseData(beta, production);
-  const reasons = new Map(allow.map((row) => [row.key, row.reason]));
+  // A row allows ONE pair of values, written in it: the same key with any other value on either side (production ahead of beta, a new beta value nobody approved) is a failure, not an allowed difference.
+  const rowOf = (d: Difference): AllowRow | undefined => allow.find((row) => row.key === d.key && row.beta === d.beta && row.production === d.production);
   const keys = new Set(differences.map((d) => d.key));
-  const allowed = differences.filter((d) => reasons.has(d.key)).map((d) => ({ ...d, reason: reasons.get(d.key)! }));
-  const failures = differences.filter((d) => !reasons.has(d.key));
+  const allowed = differences.flatMap((d) => { const row = rowOf(d); return row === undefined ? [] : [{ ...d, reason: row.reason }]; });
+  const failures = differences.filter((d) => rowOf(d) === undefined);
   // A row that no longer matches a difference is stale: the list stays short and true, so it must be removed.
   const staleAllowRows = allow.filter((row) => !keys.has(row.key)).map((row) => row.key);
-  const badAllowRows = allow.filter((row) => [row.key, row.reason, row.owner, row.until].some((v) => typeof v !== "string" || v.trim() === "")).map((row) => String(row.key));
+  const badAllowRows = allow.filter((row) => [row.key, row.beta, row.production, row.reason, row.owner, row.until].some((v) => typeof v !== "string" || v.trim() === "")).map((row) => String(row.key));
   return { differences, allowed, failures, staleAllowRows, badAllowRows };
 }
 
@@ -80,9 +81,9 @@ export function parityOk(result: ParityResult): boolean {
 export function renderParity(result: ParityResult): string {
   const line = (d: Difference): string => `  ${d.key}\n    beta:       ${d.beta}\n    production: ${d.production}`;
   const out: string[] = [];
-  if (result.failures.length > 0) out.push(`DIFFERENCES NOT ON THE ALLOW-LIST (${String(result.failures.length)}):`, ...result.failures.map(line));
+  if (result.failures.length > 0) out.push(`DIFFERENCES NOT ON THE ALLOW-LIST, OR WITH VALUES THE ROW DOES NOT ALLOW (${String(result.failures.length)}):`, ...result.failures.map(line));
   if (result.staleAllowRows.length > 0) out.push(`ALLOW-LIST ROWS WITH NO DIFFERENCE (remove them): ${result.staleAllowRows.join(", ")}`);
-  if (result.badAllowRows.length > 0) out.push(`ALLOW-LIST ROWS MISSING key, reason, owner or until: ${result.badAllowRows.join(", ")}`);
+  if (result.badAllowRows.length > 0) out.push(`ALLOW-LIST ROWS MISSING key, beta, production, reason, owner or until: ${result.badAllowRows.join(", ")}`);
   if (result.allowed.length > 0) out.push(`allowed differences (${String(result.allowed.length)}):`, ...result.allowed.map((d) => `${line(d)}\n    why: ${d.reason}`));
   out.push(parityOk(result) ? "parity: OK" : "parity: FAILED");
   return out.join("\n");
