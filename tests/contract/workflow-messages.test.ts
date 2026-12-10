@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_PULL_REQUEST_UPDATE_CAUSES, WORKFLOW_REVIEW_FAILURE_REASONS, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, WorkflowStageSchema, WorkflowStateSchema, WORKFLOW_AGENTX_ACTOR_ID, createCandidateManifest, createWorkflowSnapshot, WorkflowSnapshotSchema, WorkflowSnapshotViewSchema, type WorkflowSnapshot } from "@agentx/contracts";
+import { PULL_REQUEST_STARTS_AS_DRAFT_WORDS, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_PULL_REQUEST_UPDATE_CAUSES, WORKFLOW_REVIEW_FAILURE_REASONS, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, WorkflowStageSchema, WorkflowStateSchema, WORKFLOW_AGENTX_ACTOR_ID, createCandidateManifest, createWorkflowSnapshot, WorkflowSnapshotSchema, WorkflowSnapshotViewSchema, type WorkflowSnapshot } from "@agentx/contracts";
 import { WORKFLOW_ACTION_IDS, documentSummaryLines, plainBlockReason, planReviewLink, workflowMessage, workflowMessageKey } from "../../packages/broker/src/developer/workflow-messages.js";
 import { WORKFLOW_ACTION_IDS as INTERACTIVITY_ACTION_IDS } from "../../packages/broker/src/aws/slack-interactivity.js";
+import { taskPageStage } from "../../packages/broker/src/aws/developer-tasks.js";
 import { StrictSlackWeb, visibleSlackText } from "../support/strict-slack.js";
 
 const taskId = "11111111-1111-4111-8111-111111111111";
@@ -264,9 +265,9 @@ describe("workflow Slack messages", () => {
     expect(workflowMessage({ taskId, workflow: waiting("DISMISS", 6) })!.text).toBe("PR feedback dismissed. The pull request stays as it is.");
     expect(workflowMessageKey(waiting("DISMISS", 6))).toBe("revision:7");
     // An older answer is not repeated: the step says the pull request again.
-    expect(workflowMessage({ taskId, workflow: waiting("DISMISS", 3) })!.text).toMatch(/^Draft pull request opened: /);
+    expect(workflowMessage({ taskId, workflow: waiting("DISMISS", 3) })!.text).toMatch(/^Pull request opened: /);
     // An approval alone pushed nothing yet; once the fix is pushed to the pull request, that is said.
-    expect(workflowMessage({ taskId, workflow: waiting("APPROVE", 3) })!.text).toMatch(/^Draft pull request opened: /);
+    expect(workflowMessage({ taskId, workflow: waiting("APPROVE", 3) })!.text).toMatch(/^Pull request opened: /);
     expect(workflowMessage({ taskId, workflow: { ...waiting("APPROVE", 3), pullRequestUpdatedAt: now } })!.text)
       .toBe("Pushed the fix to <https://github.com/example/demo/pull/42|PR #42>. Review it and merge it on GitHub; I'll finish this task when it's merged.");
     // The same pull request with a new head is a new thing to say.
@@ -348,7 +349,7 @@ describe("workflow Slack messages", () => {
     const page = "https://agentx.example.test/review/x/task";
     const line = `2 thread replies came in after the plan; see <${page}|the task page>.`;
     const opened = workflowMessage({ taskId, workflow: snapshot("WAIT_FOR_MERGE", "WAITING"), newReplies: 2, taskPageUrl: page })!;
-    expect(opened.text.split("\n")).toEqual([expect.stringContaining("Draft pull request opened"), line]);
+    expect(opened.text.split("\n")).toEqual([expect.stringContaining("Pull request opened"), line]);
     const failedChecks = snapshot("VERIFY", "BLOCKED", { checkPolicy, verification: { candidateDigest: candidate.digest, producer: "t", environmentId: "w", recordedAt: now, results: [{ checkId: "required-1", status: "FAILED" }] } });
     const blocked = workflowMessage({ taskId, workflow: failedChecks, newReplies: 2, taskPageUrl: page })!;
     expect(blocked.text.split("\n").at(-1)).toBe(line);
@@ -363,8 +364,28 @@ describe("workflow Slack messages", () => {
   it("says when the reviews saw only part of the change", () => {
     const partial = snapshot("PULL_REQUEST", "READY");
     const withPartial = { ...partial, reviews: partial.reviews!.map((entry) => ({ ...entry, partialDiff: true as const })) };
-    expect(workflowMessage({ taskId, workflow: withPartial })!.text).toBe("Checks and reviews passed. Opening a draft pull request. The change was too large to show the reviewers in full, so they reviewed only part of it.");
-    expect(workflowMessage({ taskId, workflow: partial })!.text).toBe("Checks and reviews passed. Opening a draft pull request.");
+    expect(workflowMessage({ taskId, workflow: withPartial })!.text).toBe("Checks and reviews passed. Opening a pull request. It starts as a draft and is marked ready for review once its checks settle. The change was too large to show the reviewers in full, so they reviewed only part of it.");
+    expect(workflowMessage({ taskId, workflow: partial })!.text).toBe("Checks and reviews passed. Opening a pull request. It starts as a draft and is marked ready for review once its checks settle.");
+  });
+
+  it("never calls the pull request a draft as its final state: Rovara opens it as a draft and marks it ready itself (beta 1209)", () => {
+    // The pull request people find on GitHub is usually ready for review, so no message says it "is" or "stays" a draft; each says it starts as one and is marked ready.
+    const opening = workflowMessage({ taskId, workflow: snapshot("PULL_REQUEST", "READY") })!.text;
+    expect(opening).toContain("Opening a pull request.");
+    expect(opening).not.toMatch(/draft pull request|draft PR/iu);
+    expect(opening).toContain(PULL_REQUEST_STARTS_AS_DRAFT_WORDS);
+    const opened = workflowMessage({ taskId, workflow: snapshot("WAIT_FOR_MERGE", "WAITING") })!.text;
+    expect(opened).toContain("Pull request opened:");
+    expect(opened).not.toMatch(/draft pull request|draft PR/iu);
+    expect(opened).toContain("starts as a draft and is marked ready for review once its checks settle");
+    // The task page's own lines (Slack's status card) say the same.
+    const stage = taskPageStage(snapshot("PULL_REQUEST", "READY"), false, true);
+    expect(stage.status).toBe("Opening a pull request");
+    expect(stage.nextStep).toContain("starts as a draft and is marked ready for review once its checks settle");
+    for (const publication of ["failed", "retrying"] as const) expect(taskPageStage(snapshot("PULL_REQUEST", "READY"), false, true, publication).status).not.toMatch(/draft/iu);
+    expect(taskPageStage(snapshot("REVIEW", "RUNNING"), false, true).nextStep).toBe("A pull request opens when both pass.");
+    // Failing to open it does not say what kind it would have been.
+    expect(workflowMessage({ taskId, workflow: snapshot("PULL_REQUEST", "BLOCKED", { blockReason: WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE }) })!.text).not.toMatch(/draft/iu);
   });
 
   it("says a task with no check that ran is not verified, never that checks passed", () => {
@@ -374,7 +395,7 @@ describe("workflow Slack messages", () => {
     };
     expect(workflowMessage({ taskId, workflow: reviewOnly("REVIEW", "WAITING") })!.text).toBe("Not verified: no tests ran. Code and security reviews are running on the current code.");
     expect(workflowMessage({ taskId, workflow: reviewOnly("REVIEW", "RUNNING") })!.text).toBe("Not verified: no tests ran. Code and security reviews are running on the current code.");
-    expect(workflowMessage({ taskId, workflow: reviewOnly("PULL_REQUEST", "READY") })!.text).toBe("Reviews passed (not verified: no tests ran). Opening a draft pull request.");
+    expect(workflowMessage({ taskId, workflow: reviewOnly("PULL_REQUEST", "READY") })!.text).toBe("Reviews passed (not verified: no tests ran). Opening a pull request. It starts as a draft and is marked ready for review once its checks settle.");
     expect(workflowMessage({ taskId, workflow: { ...reviewOnly("REVIEW", "BLOCKED"), blockReason: WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE } })!.text).toMatch(/^Not verified: no tests ran\. But the reviews couldn't finish\./u);
     const regressed = workflowMessage({ taskId, workflow: snapshot("VERIFY", "BLOCKED", { checkPolicy: { required: [], optional: [], selectedOptionalIds: [] }, verification: undefined, blockReason: WORKFLOW_BLOCK_REASONS.regressionFound }) })!;
     expect(buttonsOf(regressed.blocks).map((button) => button.action_id)).toEqual(["agentx_workflow_send_back", "agentx_workflow_close"]);

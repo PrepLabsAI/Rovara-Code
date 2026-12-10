@@ -279,7 +279,7 @@ function checkListSection(heading: string, checks: readonly WorkflowCheck[], kin
 /** What the coding plan form says when neither the project nor AgentX has a check for this change. */
 function reviewOnlySentence(noneReason: string | undefined): string {
   const reason = noneReason?.trim().replace(/[.!?]+$/, "") ?? "";
-  return `No automated checks apply${reason === "" ? "" : `: ${slackText(reason)}`}. If you approve without choosing a check, this change is checked by review only and the draft PR will say so.`;
+  return `No automated checks apply${reason === "" ? "" : `: ${slackText(reason)}`}. If you approve without choosing a check, this change is checked by review only and the pull request will say so.`;
 }
 
 /**
@@ -1764,7 +1764,7 @@ export function workflowSlackHandlers(deps: {
         }
         if (deps.retryPublication === undefined) throw new Error("pull request retry is not configured");
         await deps.retryPublication({ taskId, userId: action.userId, thread: action.thread, requestId: slackActionRequestId(action), expectedRevision: parsed.data.revision });
-        await acknowledged(action, "Opening the draft pull request again.");
+        await acknowledged(action, "Opening the pull request again.");
         return;
       }
       if (action.actionId === FEEDBACK_REVIEW_RETRY_ACTION) {
@@ -1978,7 +1978,7 @@ export function workflowSlackHandlers(deps: {
           const findings = (count: number) => `${count} ${count === 1 ? "finding" : "findings"}`;
           try {
             await deps.respondEphemeral?.(metadata.responseUrl, toFix > 0 ? `Sending ${findings(toFix)} back to coding.`
-              : `Accepted ${findings(resolutions.length)}; the change goes on to its draft pull request.`);
+              : `Accepted ${findings(resolutions.length)}; the change goes on to its pull request.`);
           } catch (error) {
             console.log(JSON.stringify({ component: "slack-interactivity", event: "workflow.ack_failed", actionId: "agentx_workflow_resolve_findings", errorName: errorName(error) }));
           }

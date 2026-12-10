@@ -18,8 +18,7 @@ import {
   StartDeveloperTaskRequestSchema,
   WORKFLOW_PATH_REQUIRED,
   agentXError,
-  SCRIPT_TOKEN_CLIENT_NAME,
-  cleanClientName,
+  startClientName,
   createWorkflowSnapshot,
   workspaceProjectIndexAttributes,
   when,
@@ -145,7 +144,8 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   if (!origin.success) throw agentXError("CONFIG_INVALID", "invalid task origin");
   const developerId = principal.personId;
   // A script token's task always has the fixed client "Script token": the body cannot choose that text, and the token's own name never reaches a pull request footer or a turn record (the audit names the token).
-  const client = caller.scriptToken !== undefined ? SCRIPT_TOKEN_CLIENT_NAME : cleanClientName(request.client ?? caller.client);
+  // Where the task came from, in words (`startClientName`, contracts).
+  const client = startClientName(caller, request.client);
   const asWorkflow = request.workflow === true;
   const payloadHash = hashJson({
     project: request.project, instructions: request.instructions, title: request.title ?? null,

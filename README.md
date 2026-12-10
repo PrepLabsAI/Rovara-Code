@@ -44,7 +44,7 @@ Rovara has no merge path.
 | ------ | ----------------------- | --------------------------------------------------------------------------------------------- |
 | **01** | Install in your account | `agentx init` sets up the stacks, a GitHub App and a Slack app.                               |
 | **02** | Add and bind a project  | Sign in, run `agentx project add`, then point a Slack channel at it: its repositories, setup steps and readiness checks. |
-| **03** | Delegate and review     | _"@AgentX fix the navigation bug."_ Start the suggested Quick or Full path, approve the plan, then review the draft PR. |
+| **03** | Delegate and review     | _"@AgentX fix the navigation bug."_ Start the suggested Quick or Full path, approve the plan, then review the pull request. |
 
 <br/>
 
@@ -342,7 +342,8 @@ model set at `agentx init`) whether the request is a question or a change:
 - **A question** (_"@AgentX what does retry.ts do?"_) is answered in the thread by the chat agent. No
   task is created.
 - **A small change** gets a card suggesting **Quick**: AgentX writes a short coding plan for you to
-  approve, then codes it, runs the checks and reviews, and opens a draft pull request.
+  approve, then codes it, runs the checks and reviews, and opens a pull request (a draft at first,
+  marked ready for review once its checks settle).
 - **A bigger change** gets a card suggesting **Full**: AgentX writes requirements, then a design,
   then a coding plan, and you approve each one before any code changes.
 - **Anything unclear** (or when the model is slow, unavailable or gives an unusable answer) gets a
@@ -374,7 +375,7 @@ example `@AgentX stop` or `@AgentX close this workspace`.
 Every reply in a task's thread, from the owner or a teammate, is saved for the task's next step.
 Only the owner's buttons move the task on. After the coding plan is approved, the checks and reviews
 run on their own. If a review finds a problem, the owner can press **Send back to coding**. When
-everything passes, AgentX opens a draft pull request and posts the link in the thread.
+everything passes, AgentX opens a pull request (a draft at first, marked ready for review once its checks settle) and posts the link in the thread.
 
 > **Reinstall the Slack app on an existing install.** Saving replies that do not mention AgentX
 > needs the `channels:history` and `groups:history` bot scopes and the `message.channels` and

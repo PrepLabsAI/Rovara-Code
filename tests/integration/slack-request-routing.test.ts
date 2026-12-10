@@ -355,7 +355,7 @@ describe("smart intake: the owner's messages end to end (\"@Rovara hello\" got t
         continue;
       }
       const card = posted[0]!.text;
-      if (expected === "quick_card") expect(card, text).toContain("so I'll do it as a quick change: plan → code → checks → draft PR");
+      if (expected === "quick_card") expect(card, text).toContain("so I'll do it as a quick change: plan → code → checks → pull request");
       if (expected === "full_card") expect(card, text).toContain("so I suggest Full");
       if (expected === "picker") {
         expect(card, text).toContain("How should I handle this?");

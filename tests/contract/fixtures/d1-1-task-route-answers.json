@@ -141,7 +141,7 @@
  },
  "admin | GET /": {
   "status": 200,
-  "sha": "a9a3350793114234"
+  "sha": "513b62ed51ad4b11"
  },
  "admin | GET /answers": {
   "status": 404,
@@ -761,7 +761,7 @@
  },
  "admin | start": {
   "status": 200,
-  "sha": "2db373997a664da2"
+  "sha": "67a72f2a7bbdb474"
  },
  "colleague | DELETE /": {
   "status": 404,
@@ -905,7 +905,7 @@
  },
  "colleague | GET /": {
   "status": 200,
-  "sha": "ae95963c2c4ab12d"
+  "sha": "95e932d97c4cc1c5"
  },
  "colleague | GET /answers": {
   "status": 404,
@@ -1525,7 +1525,7 @@
  },
  "colleague | start": {
   "status": 200,
-  "sha": "2db373997a664da2"
+  "sha": "67a72f2a7bbdb474"
  },
  "colleague, moves unwired | DELETE /": {
   "status": 404,
@@ -1669,7 +1669,7 @@
  },
  "colleague, moves unwired | GET /": {
   "status": 200,
-  "sha": "c3a71330c39c187b"
+  "sha": "63e239889d167e0a"
  },
  "colleague, moves unwired | GET /answers": {
   "status": 404,
@@ -2289,7 +2289,7 @@
  },
  "colleague, moves unwired | start": {
   "status": 200,
-  "sha": "9b01642129307b34"
+  "sha": "50bb8a02dc6432f1"
  },
  "no company | DELETE /": {
   "status": 404,
@@ -5345,7 +5345,7 @@
  },
  "old task owner | start": {
   "status": 200,
-  "sha": "01a474cff1668fca"
+  "sha": "848883debcb70f25"
  },
  "owner | DELETE /": {
   "status": 404,
@@ -5489,7 +5489,7 @@
  },
  "owner | GET /": {
   "status": 200,
-  "sha": "c553e9c35b7fb32e"
+  "sha": "31520e2611c06c57"
  },
  "owner | GET /answers": {
   "status": 404,
@@ -6109,7 +6109,7 @@
  },
  "owner | start": {
   "status": 200,
-  "sha": "01a474cff1668fca"
+  "sha": "848883debcb70f25"
  },
  "owner, moves unwired | DELETE /": {
   "status": 404,
@@ -6253,7 +6253,7 @@
  },
  "owner, moves unwired | GET /": {
   "status": 200,
-  "sha": "076be1d131863ed8"
+  "sha": "96e99e9b9534db97"
  },
  "owner, moves unwired | GET /answers": {
   "status": 404,
@@ -6873,7 +6873,7 @@
  },
  "owner, moves unwired | start": {
   "status": 200,
-  "sha": "a61d28fcdf8f9bd1"
+  "sha": "00f32d02f2699611"
  },
  "script token | DELETE /": {
   "status": 404,
@@ -7017,7 +7017,7 @@
  },
  "script token | GET /": {
   "status": 200,
-  "sha": "df2e7d75460cb1be"
+  "sha": "5e3848b318dba8ad"
  },
  "script token | GET /answers": {
   "status": 404,
@@ -9165,7 +9165,7 @@
  },
  "stranger | start": {
   "status": 200,
-  "sha": "01a474cff1668fca"
+  "sha": "848883debcb70f25"
  },
  "stranger, moves unwired | DELETE /": {
   "status": 404,
@@ -9929,7 +9929,7 @@
  },
  "stranger, moves unwired | start": {
   "status": 200,
-  "sha": "a61d28fcdf8f9bd1"
+  "sha": "00f32d02f2699611"
  },
  "unmapped | DELETE /": {
   "status": 404,

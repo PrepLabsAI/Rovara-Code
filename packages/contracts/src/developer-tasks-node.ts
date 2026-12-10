@@ -446,15 +446,65 @@ const KNOWN_CLIENTS: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 /**
- * FR-033: the MCP client's clientInfo.name, cleaned like a Slack display name, then mapped to
- * "Claude Code", "Codex" or "Cursor", and otherwise "an AI tool". Only these four strings, "Slack" for the Slack workflow
- * and "Script token" for a script token (`SCRIPT_TOKEN_CLIENT_NAME`) ever reach a PR footer or a turn record, so a client cannot choose that text (R25).
+ * Where a task started, in words, for the surfaces Rovara itself runs (beta 2026-12-09: a task started from Slack read "client: an AI tool"). Each surface sends one fixed word as the task's client; the
+ * words here are the only text that reaches the task's read, a pull request footer or a thread post for them. Only the WHOLE cleaned name matches, so a name that merely contains one of these
+ * words is still "an AI tool". Like the AI tools' names, the word is the calling surface's own say-so: it is a label, never a permission (the audit names the real caller).
+ */
+export const SLACK_CLIENT_NAME = "Slack";
+export const WEB_APP_CLIENT_NAME = "the web app";
+export const CLI_CLIENT_NAME = "the CLI";
+const SURFACE_CLIENTS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^slack$/i, SLACK_CLIENT_NAME],
+  [/^(rovara cloud|rovara web|web|web app|app)$/i, WEB_APP_CLIENT_NAME],
+  [/^(agentx-cli|rovara-cli|cli)$/i, CLI_CLIENT_NAME],
+  [/^linear$/i, "Linear"],
+  [/^jira$/i, "Jira"],
+  [/^(github|github[-_ ]?issues?)$/i, "GitHub"],
+];
+
+/** A task that started from a ticket says which tracker it was; a tracker Rovara has no word for is "a ticket tracker", never the tracker's own free text. */
+export function trackerClientName(system: string | undefined): string {
+  const named = system === undefined ? undefined : SURFACE_CLIENTS.find(([pattern, name]) => pattern.test(system.trim()) && (name === "Linear" || name === "Jira" || name === "GitHub"))?.[1];
+  return named ?? "a ticket tracker";
+}
+
+/**
+ * FR-033: the client's name, cleaned like a Slack display name, then mapped to one of the surfaces above ("Slack", "the web app", "the CLI", "Linear", "Jira", "GitHub"), or for an MCP client to
+ * "Claude Code", "Codex" or "Cursor", and otherwise "an AI tool" (said for an MCP client Rovara has no name for, and for a caller that gave no name). Only these fixed strings, and "Script token" for a script
+ * token (`SCRIPT_TOKEN_CLIENT_NAME`), ever reach a PR footer or a turn record, so a client cannot choose that text (R25).
  */
 export function cleanClientName(value: string | undefined): string {
   const cleaned = value === undefined ? undefined : cleanDisplayName(value);
   if (cleaned === undefined) return UNKNOWN_CLIENT_NAME;
+  const surface = SURFACE_CLIENTS.find(([pattern]) => pattern.test(cleaned))?.[1];
+  if (surface !== undefined) return surface;
   const known = KNOWN_CLIENTS.find(([pattern]) => pattern.test(cleaned))?.[1] ?? UNKNOWN_CLIENT_NAME;
   return known.slice(0, DEVELOPER_CLIENT_NAME_MAX);
+}
+
+/**
+ * Where a started task says it came from. The words come from facts the route or the intake set when they can (a script token, the ticket a task started from, the website's own client), and otherwise from the one word
+ * the surface sent in the body (`cleanClientName`). A body cannot rename a task that has one of those facts.
+ */
+export function startClientName(caller: { scriptToken?: unknown; ticket?: { system: string } | undefined; webApp?: true | undefined; client?: string | undefined }, bodyClient: string | undefined): string {
+  if (caller.scriptToken !== undefined) return SCRIPT_TOKEN_CLIENT_NAME;
+  if (caller.ticket !== undefined) return trackerClientName(caller.ticket.system);
+  if (caller.webApp === true) return WEB_APP_CLIENT_NAME;
+  return cleanClientName(bodyClient ?? caller.client);
+}
+
+/**
+ * The client a task's read says, from what the record kept. A task stored since the fix keeps its own words and they are said as they are. A task stored before it kept "an AI tool" for a start from Slack, the
+ * web app, the CLI or a ticket alike, so for that exact stored value the record's other facts are asked, and only a fact that is certain changes the words: a ticket on the record (the tracker it names), the
+ * Slack-ID name only the Slack workflow gave an owner, or an `app` origin (a person signed in on the web app, or another signed-in app). An old start from the CLI, an AI tool or Slack with no such fact
+ * cannot be told apart (the CLI and the AI tools share a route, and Slack's start sent no sign of it), so it keeps the words it has: the stored value is never rewritten.
+ */
+export function clientNameOfRecord(record: { client: string; origin?: string | undefined; ticket?: { system: string } | undefined; developerName?: string | undefined }): string {
+  if (record.client !== UNKNOWN_CLIENT_NAME) return record.client;
+  if (record.ticket !== undefined) return trackerClientName(record.ticket.system);
+  if (record.developerName !== undefined && /^Slack user U[A-Z0-9]+$/.test(record.developerName.trim())) return SLACK_CLIENT_NAME;
+  if (record.origin === "app") return "a signed-in app";
+  return record.client;
 }
 
 // Control, format and separator characters that must not reach a title.

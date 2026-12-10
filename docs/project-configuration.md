@@ -379,7 +379,7 @@ task threads: it ignores, and does not store, any channel message outside a task
 Rovara and the eyes reaction that marks a message seen need two more scopes (`im:history`, `reactions:write`), the
 `message.im` event and the app's Messages tab; see [Direct messages and the Seen reaction](slack.md#direct-messages-and-the-seen-reaction).
 
-#### From approval to a draft pull request
+#### From approval to a pull request
 
 A task started in Slack can finish in its thread, with no MCP client and no admin help. Each
 approval card is a short message: what is waiting, up to three summary lines and a link to the full
@@ -391,15 +391,17 @@ optional checks on that exact code, and then starts the code and security review
 problems the change introduced block. An older problem outside the changed lines is noted but does
 not block. When a review finds a problem, the thread lists it with **Send back to coding**, **Retry
 reviews** and **Close task**. Send back gives the problems to the coding step, and the checks and
-reviews run again on the new code. When the checks and reviews pass, AgentX opens a draft pull request
-of exactly the checked code and posts the link in the thread. People review and merge it on GitHub.
+reviews run again on the new code. When the checks and reviews pass, AgentX opens a pull request
+of exactly the checked code and posts the link in the thread. It starts as a draft and is marked ready for
+review once its checks settle (by Rovara, or by a person where the project's autonomy is "suggest"). People review and
+merge it on GitHub.
 
 #### Security notes: who can reach the push token
 
 The coding, check and review runs never get a push token. Only the separate publish step does, and
 it keeps the token away from code the agent or the project controls:
 
-- A task's draft pull request runs no project command. Its checks already ran on the same code
+- A task's pull request runs no project command. Its checks already ran on the same code
   before its reviews, and the publish step confirms the code is still that code.
 - Before every credential request (a fetch of the latest base for an ordinary pull request or a
   revert, and the push itself, which comes after the readiness checks), the publish step stops the
