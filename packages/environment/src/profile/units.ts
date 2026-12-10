@@ -50,6 +50,29 @@ function expandGlob(glob: string, known: readonly string[]): string[] {
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string").slice(0, 60) : []);
 
+async function goWorkMembers(reader: RepositoryReader): Promise<string[]> {
+  if (!reader.paths.includes("go.work")) return [];
+  const text = (await reader.read("go.work")) ?? "";
+  return [...text.matchAll(/^\s*(?:use\s+)?(\.\/[\w./@+-]+)\s*$/gmu)].map((match) => match[1] ?? "");
+}
+
+/** The `members = [...]` of a Cargo.toml or pyproject.toml (uv). */
+async function manifestMembers(reader: RepositoryReader): Promise<string[]> {
+  const out: string[] = [];
+  for (const file of ["Cargo.toml", "pyproject.toml"].filter((path) => reader.paths.includes(path))) {
+    const text = (await reader.read(file)) ?? "";
+    const members = /^\s*members\s*=\s*\[([^\]]*)\]/mu.exec(text)?.[1] ?? "";
+    out.push(...[...members.matchAll(/"([^"]+)"/gu)].map((match) => match[1] ?? ""));
+  }
+  return out;
+}
+
+async function gradleMembers(reader: RepositoryReader): Promise<string[]> {
+  const settings = reader.paths.find((path) => path === "settings.gradle" || path === "settings.gradle.kts");
+  if (settings === undefined) return [];
+  return [...((await reader.read(settings)) ?? "").matchAll(/["']:([\w:-]+)["']/gu)].map((match) => (match[1] ?? "").replace(/:/gu, "/"));
+}
+
 /** The workspace folders a package.json, pnpm-workspace.yaml, go.work, Cargo.toml, settings.gradle or uv table declares, as globs or paths. */
 async function declaredWorkspaces(reader: RepositoryReader): Promise<string[]> {
   const out: string[] = [];
@@ -63,17 +86,7 @@ async function declaredWorkspaces(reader: RepositoryReader): Promise<string[]> {
     const parsed = parseSafeYaml((await reader.read("pnpm-workspace.yaml")) ?? "");
     if (parsed.ok) out.push(...strings(ownGet(parsed.value.toPlain(parsed.value.document.contents), "packages")));
   }
-  if (reader.paths.includes("go.work")) {
-    const text = (await reader.read("go.work")) ?? "";
-    out.push(...[...text.matchAll(/^\s*(?:use\s+)?(\.\/[\w./@+-]+)\s*$/gmu)].map((match) => match[1] ?? ""));
-  }
-  for (const file of ["Cargo.toml", "pyproject.toml"].filter((path) => reader.paths.includes(path))) {
-    const text = (await reader.read(file)) ?? "";
-    const members = /^\s*members\s*=\s*\[([^\]]*)\]/mu.exec(text)?.[1] ?? "";
-    out.push(...[...members.matchAll(/"([^"]+)"/gu)].map((match) => match[1] ?? ""));
-  }
-  const settings = reader.paths.find((path) => path === "settings.gradle" || path === "settings.gradle.kts");
-  if (settings !== undefined) out.push(...[...((await reader.read(settings)) ?? "").matchAll(/["']:([\w:-]+)["']/gu)].map((match) => (match[1] ?? "").replace(/:/gu, "/")));
+  out.push(...(await goWorkMembers(reader)), ...(await manifestMembers(reader)), ...(await gradleMembers(reader)));
   return out;
 }
 

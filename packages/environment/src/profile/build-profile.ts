@@ -140,14 +140,17 @@ function appBlocker(reading: UnitReading, run: UnitRun, context: ProfileContext)
   return undefined;
 }
 
+/** The app capability when nothing runnable names a start command and the app was not run: a library needs none, a compose-only repository is told apart. */
+function noStartCommand(reading: UnitReading): Capability<AppCapability> {
+  if (reading.kind === "library") return notNeeded("scan");
+  const composeOnly = reading.appStart.some((entry) => !entry.runnable);
+  return missing(composeOnly ? "compose" : "scan", composeOnly ? "Could not start the app: only a compose file names it, and Rovara does not run those as written." : "Could not start the app (no start command found).", fix(PROFILE_FIX.setStart));
+}
+
 /** Run the app: a start command answered 2xx and a page was pictured, with its services and secrets in place. A library has no app. */
 export function appCapability(reading: UnitReading, run: UnitRun, context: ProfileContext): Capability<AppCapability> {
   const candidate = reading.appStart.find((entry) => entry.runnable);
-  if (candidate === undefined && run.app === undefined) {
-    if (reading.kind === "library") return notNeeded("scan");
-    const composeOnly = reading.appStart.some((entry) => !entry.runnable);
-    return missing(composeOnly ? "compose" : "scan", composeOnly ? "Could not start the app: only a compose file names it, and Rovara does not run those as written." : "Could not start the app (no start command found).", fix(PROFILE_FIX.setStart));
-  }
+  if (candidate === undefined && run.app === undefined) return noStartCommand(reading);
   const blocker = appBlocker(reading, run, context);
   if (blocker !== undefined) return missing("scan", blocker.why, blocker.fix);
   if (run.app === undefined) return missing(candidate?.confidence === "low" ? "compose" : "scan", "The app has not been started yet.", fix(PROFILE_FIX.runSetup));

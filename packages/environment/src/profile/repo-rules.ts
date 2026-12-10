@@ -41,6 +41,8 @@ const commandsOfLine = (line: string, inFence: boolean): string[] => {
   return [...line.matchAll(/`([^`\n]{2,120})`/gu)].map((match) => (match[1] ?? "").replace(/^[$>]\s+/u, "").trim());
 };
 
+const isPlainCommand = (command: string): boolean => command.length <= 200 && PLAIN_COMMAND.test(command) && !/[|;&<>`$(){}\\]/u.test(command);
+
 /** The plain commands one rule file names, each with the line it is on. At most 12. */
 export function commandsOfRuleText(text: string, file: string): RuleCommand[] {
   const found: RuleCommand[] = [];
@@ -51,7 +53,7 @@ export function commandsOfRuleText(text: string, file: string): RuleCommand[] {
     if (/^\s*```/u.test(line)) { inFence = !inFence; continue; }
     heading = headingKind(line) ?? heading;
     for (const command of commandsOfLine(line, inFence)) {
-      if (command.length > 200 || !PLAIN_COMMAND.test(command) || /[|;&<>`$(){}\\]/u.test(command)) continue;
+      if (!isPlainCommand(command)) continue;
       const kind = kindOfLine(command, heading);
       if (kind !== undefined && !found.some((entry) => entry.command === command)) found.push({ kind, command, file, line: index + 1 });
     }

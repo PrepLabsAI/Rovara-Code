@@ -41,6 +41,34 @@ const gapLine = (unit: UnitProfile, name: CapabilityName, fallback: string): Not
   return { capability: name, line: gap?.why ?? fallback, fix: gap?.fix ?? NO_FIX };
 };
 
+type Plan = { run: LoopName[]; notChecked: NotChecked[] };
+
+/** The inner loop runs when Build or Test is verified (6.6); each one that is not proven is a "Not checked" line. */
+function planInner(unit: UnitProfile, want: Want, run: Plan["run"], notChecked: Plan["notChecked"]): void {
+  if (want === "no") return;
+  if (verified(unit, "build") || verified(unit, "test")) run.push("inner");
+  for (const name of ["build", "test"] as const) {
+    if (!verified(unit, name) && unit[name]?.state !== "not_needed") notChecked.push(gapLine(unit, name, name === "test" ? "Not proven by tests: no test command." : "Build not proven."));
+  }
+}
+
+function planApp(unit: UnitProfile, want: Want, touchesPage: boolean, run: Plan["run"], notChecked: Plan["notChecked"]): void {
+  if (!(want === "yes" || (want === "if_page" && touchesPage))) return;
+  if (verified(unit, "app")) run.push("app");
+  else if (unit.app?.state !== "not_needed") notChecked.push(gapLine(unit, "app", "App not run."));
+}
+
+/** Returns whether CI is the gate (Test is not proven locally and CI is seen). */
+function planCi(unit: UnitProfile, want: Want, run: Plan["run"], notChecked: Plan["notChecked"]): boolean {
+  const ciSeen = verified(unit, "ci");
+  const ciIsGate = !verified(unit, "test") && unit.test?.state !== "not_needed" && ciSeen && want !== "no";
+  const ciWanted = want === "yes" || want === "if_available" || (want === "if_see_ci" && ciSeen) || ciIsGate;
+  if (!ciWanted) return ciIsGate;
+  if (ciSeen) run.push("ci");
+  else if (want === "yes") notChecked.push(gapLine(unit, "ci", "CI not read."));
+  return ciIsGate;
+}
+
 /**
  * The loops a task of `kind` runs on this unit, and the "Not checked" lines for the loops it could not run. `touchesPage`: the change affects a page or route (the app loop only runs then). A missing capability that the
  * kind did not ask for adds no line (a question is never "not checked"). An unprofiled unit (`undefined`) runs the review and human loops only and says everything it did not check.
@@ -54,25 +82,9 @@ export function loopsFor(unit: UnitProfile | undefined, kind: TaskKind, options:
     const fix: TaskViewAction = { id: "profile.run_setup", label: "Run Get ready", allowed: true };
     return { run: want.review ? ["review", "human"] : ["human"], notChecked: want.inner === "no" ? [] : [{ capability: "build", line, fix }], ciIsGate: false };
   }
-  if (want.inner !== "no") {
-    // The inner loop runs when Build or Test is verified (6.6); each one that is not proven is a "Not checked" line.
-    if (verified(unit, "build") || verified(unit, "test")) run.push("inner");
-    for (const name of ["build", "test"] as const) {
-      if (!verified(unit, name) && unit[name]?.state !== "not_needed") notChecked.push(gapLine(unit, name, name === "test" ? "Not proven by tests: no test command." : "Build not proven."));
-    }
-  }
-  const appWanted = want.app === "yes" || (want.app === "if_page" && options.touchesPage === true);
-  if (appWanted) {
-    if (verified(unit, "app")) run.push("app");
-    else if (unit.app?.state !== "not_needed") notChecked.push(gapLine(unit, "app", "App not run."));
-  }
-  const ciSeen = verified(unit, "ci");
-  const ciIsGate = !verified(unit, "test") && unit.test?.state !== "not_needed" && ciSeen && want.ci !== "no";
-  const ciWanted = want.ci === "yes" || want.ci === "if_available" || (want.ci === "if_see_ci" && ciSeen) || ciIsGate;
-  if (ciWanted) {
-    if (ciSeen) run.push("ci");
-    else if (want.ci === "yes") notChecked.push(gapLine(unit, "ci", "CI not read."));
-  }
+  planInner(unit, want.inner, run, notChecked);
+  planApp(unit, want.app, options.touchesPage === true, run, notChecked);
+  const ciIsGate = planCi(unit, want.ci, run, notChecked);
   if (want.review) run.push("review");
   run.push("human");
   return { run, notChecked, ciIsGate };
