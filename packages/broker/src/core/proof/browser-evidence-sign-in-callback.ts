@@ -7,10 +7,10 @@
 // path and no project. The values are never written to the operation, the task, the pack, an event or a log by this code.
 import { BrowserEvidencePayloadSchema, agentXError, type BrowserEvidenceSignInAnswer } from "@agentx/contracts";
 import { isLiveOperation } from "../e2e/uploads-chunks.js";
-import { isBrowserEvidenceMode, type BrowserEvidenceOperation } from "./browser-evidence-upload.js";
+import type { BrowserEvidenceOperation } from "./browser-evidence-upload.js";
 import type { BrowserEvidenceSignIn } from "./browser-evidence-sign-in.js";
 
-const FORBIDDEN = "browser evidence sign-in requires the active CHECKS or coding operation that was asked for it";
+const FORBIDDEN = "browser evidence sign-in requires the active CHECKS operation that was asked for it";
 
 export interface BrowserEvidenceSignInCallbackDeps {
   signIn: Pick<BrowserEvidenceSignIn, "read">;
@@ -23,7 +23,7 @@ export interface BrowserEvidenceSignInCallbackDeps {
 export async function handleBrowserEvidenceSignIn(deps: BrowserEvidenceSignInCallbackDeps, operation: BrowserEvidenceOperation): Promise<BrowserEvidenceSignInAnswer> {
   const payload = operation.dispatch?.payload;
   const recipe = typeof payload === "object" && payload !== null && !Array.isArray(payload) ? BrowserEvidencePayloadSchema.safeParse((payload as Record<string, unknown>)["browserEvidence"]) : undefined;
-  if (operation.kind !== "task" || !isBrowserEvidenceMode(operation.workflowMode) || !isLiveOperation(operation.status) || recipe === undefined || !recipe.success || recipe.data.signIn === undefined) throw agentXError("CALLBACK_FORBIDDEN", FORBIDDEN);
+  if (operation.kind !== "task" || operation.workflowMode !== "CHECKS" || !isLiveOperation(operation.status) || recipe === undefined || !recipe.success || recipe.data.signIn === undefined) throw agentXError("CALLBACK_FORBIDDEN", FORBIDDEN);
   const project = await deps.projectOf(operation);
   if (project === undefined) throw agentXError("CALLBACK_FORBIDDEN", FORBIDDEN);
   const values = await deps.signIn.read(deps.companyId, project, recipe.data.signIn.credentialRef);

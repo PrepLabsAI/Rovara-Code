@@ -2,7 +2,8 @@
 // box, a broken layout, console errors) before it hands over. It is the same run the evidence takes (`lookAtPage`, browser-evidence-run.ts): the app starts from the owner's recipe in the task sandbox only, a Chromium in the executor image
 // (sharing the sandbox's network and nothing else) takes ONE picture with the recipe's masks (and the default masks for passwords, card and code fields, emails and phones) painted over before the picture leaves the container, and the app
 // is stopped again. No path leads outside the sandbox: the page is a path on the app's own origin (`isBrowserEvidenceRoute`), never a link. The model gets the picture and a count of console errors; nothing of the page's text.
-// Bounded: at most `LOOK_AT_PAGE_CALLS_MAX` looks per run, each within the capture's own time limit and what is left of the check round's budget; a refused or failed look costs a call and says why in fixed words.
+// Bounded: at most `LOOK_AT_PAGE_CALLS_MAX` looks per run, one at a time (they share the recipe's one port in the one sandbox, and Pi runs the tool calls of one message in parallel), each within the capture's own run limit
+// (`BROWSER_EVIDENCE_RUN_MS`) and the check budget as it stands when the look starts (looks do not draw that budget down, so the call cap is what bounds their total); a refused or failed look costs a call and says why in fixed words.
 // The pictures the evidence keeps (before and after, at the end of the run) are taken separately and are not these.
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -30,7 +31,7 @@ export function createLookAtPageTool(input: {
   /** The inputs the run holds: its repositories, workspace, runners, sandbox, docker and executor image; `route`, `budgetMs` and `signal` are added per look. */
   base: Omit<LookAtPageInput, "route" | "budgetMs" | "signal" | "recipe">;
   signal: AbortSignal;
-  /** What is left of the run's check budget. */
+  /** The check budget as it stands when a look starts (not drawn down by looks). */
   budgetMs: () => number;
   /** A line for the task's timeline (fixed words, no route echoed beyond the path the model gave). */
   note?: ((message: string) => void) | undefined;
@@ -38,6 +39,8 @@ export function createLookAtPageTool(input: {
   look?: ((input: LookAtPageInput) => Promise<LookAtPageResult>) | undefined;
 }): LookAtPageTool {
   let looks = 0;
+  // Looks run one after the other: the tail of the chain is the look before this one.
+  let queue: Promise<unknown> = Promise.resolve();
   const reply = (text: string, image?: Uint8Array) => ({
     content: [{ type: "text" as const, text }, ...(image === undefined ? [] : [{ type: "image" as const, data: Buffer.from(image).toString("base64"), mimeType: "image/jpeg" }])],
     details: undefined,
@@ -55,8 +58,18 @@ export function createLookAtPageTool(input: {
       if (input.signal.aborted) return reply(LOOK_AT_PAGE_WORDS.stopped);
       if (looks >= LOOK_AT_PAGE_CALLS_MAX) return reply(LOOK_AT_PAGE_WORDS.limit);
       looks += 1;
-      input.note?.(`Rovara is looking at ${route} in the running app for the coding agent (look ${String(looks)} of ${String(LOOK_AT_PAGE_CALLS_MAX)}).`);
-      const result = await (input.look ?? lookAtPage)({ ...input.base, recipe: input.recipe, route, signal: input.signal, budgetMs: input.budgetMs() });
+      const number = looks;
+      const turn = queue.then(() => undefined, () => undefined);
+      let release: () => void = () => undefined;
+      queue = new Promise<void>((resolve) => { release = resolve; });
+      await turn;
+      let result: LookAtPageResult;
+      try {
+        // A stop that arrived while this look waited for its turn is not looked at.
+        if (input.signal.aborted) return reply(LOOK_AT_PAGE_WORDS.stopped);
+        input.note?.(`Rovara is looking at ${route} in the running app for the coding agent (look ${String(number)} of ${String(LOOK_AT_PAGE_CALLS_MAX)}).`);
+        result = await (input.look ?? lookAtPage)({ ...input.base, recipe: input.recipe, route, signal: input.signal, budgetMs: input.budgetMs() });
+      } finally { release(); }
       if (!result.ok) return reply(LOOK_AT_PAGE_WORDS[result.reason]);
       return reply(`Picture of ${route} on your current code. The page printed ${String(result.consoleErrors)} console error${result.consoleErrors === 1 ? "" : "s"}.`, result.jpeg);
     },

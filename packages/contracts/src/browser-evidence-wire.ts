@@ -20,6 +20,12 @@ import type { ArtifactRef, EvidencePackV2, EvidencePackV2Read } from "./evidence
 export const BROWSER_EVIDENCE_FEATURE = "task.browserEvidence.v1" as const;
 /** Slice 4: a recipe with `video` is sent only to a worker whose /ping lists this (an older worker's strict parse would refuse the field and the whole step); it is withheld with `task.browserEvidence.v1` when the executor image is not on the host. */
 export const BROWSER_EVIDENCE_VIDEO_FEATURE = "task.browserEvidenceVideo.v1" as const;
+/**
+ * A coding (IMPLEMENT) run that carries `browserEvidence` with `evidenceCapture`: the worker takes the pictures at the end of the run and the coding agent may `look_at_page`. A previous-release worker lists
+ * `task.browserEvidence.v1` and `task.evidenceCapture.v1` but its strict schema refuses both fields on a coding run, so the broker sends them to a coding run only when /ping lists THIS feature (otherwise the run is
+ * sent without them and goes on as it always did). Withheld with the browser evidence feature when the executor image is not ready.
+ */
+export const BROWSER_EVIDENCE_CODING_FEATURE = "task.browserEvidenceCoding.v1" as const;
 /** The invocation payload's field: the project's recipe, as the owner set it. Strict, so a worker that reads it reads exactly what was validated. */
 export const BrowserEvidencePayloadSchema = BrowserEvidenceRecipeSchema;
 export type BrowserEvidencePayload = BrowserEvidenceRecipe;

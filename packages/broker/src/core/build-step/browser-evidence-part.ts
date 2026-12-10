@@ -1,9 +1,10 @@
 // TE-H1 browser evidence, what a step's dispatch carries for it: ONE function for the rerun of the checks (CHECKS) and the coding run (IMPLEMENT), so the two never drift.
 //   - CHECKS: as it always was. `evidenceCapture` whenever this install keeps evidence, and the recipe when the project has one. The step REQUIRES the worker features (an older worker is refused the step, never sent a field it cannot read).
-//   - IMPLEMENT: only a project with a recipe, and only an install that keeps evidence. The step requires NOTHING: a worker without the feature still runs the task, and is simply not sent the recipe (`withoutUnsupportedBrowserEvidence`),
-//     so it takes no pictures. A project with no recipe is sent exactly what it was.
-// Either way the capability names the `browser-evidence` upload (and the saved sign-in for a recipe with one) for THIS operation only.
-import { BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceRecipe } from "@agentx/contracts";
+//   - IMPLEMENT: only a project with a recipe WITHOUT a sign-in (a recipe with a sign-in counts as no recipe: no saved sign-in value ever enters a coding run's sandbox), and only an install that keeps evidence. The step requires
+//     NOTHING: a worker that does not list `task.browserEvidenceCoding.v1` (a previous-release worker refuses both fields on a coding run) still runs the task; the dispatcher drops the recipe, the flag and the upload action
+//     for it (`browserEvidenceUnsupportedBy`). A project with no recipe is sent exactly what it was.
+// Either way the capability names the `browser-evidence` upload for THIS operation only (the saved sign-in only for a verification run).
+import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceRecipe } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 
@@ -25,7 +26,8 @@ export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence
   const capture = deps.keepEvidence !== undefined;
   // Read fail-closed by the seam; a fault is no recipe.
   const recipe = capture ? await deps.browserEvidence?.recipe(task).catch(() => undefined) : undefined;
-  if (mode === "IMPLEMENT" && recipe === undefined) return { payload: {}, requires: [], extraActions: [], capture };
+  // A coding run has no sign-in: a recipe that asks for one counts as NO recipe for it, so no saved sign-in value is ever read or handed to a coding run's sandbox (the laptop included), and no sign-in action is named for it.
+  if (mode === "IMPLEMENT" && (recipe === undefined || recipe.signIn !== undefined)) return { payload: {}, requires: [], extraActions: [], capture };
   return {
     capture,
     payload: { ...(capture ? { evidenceCapture: true as const } : {}), ...(recipe === undefined ? {} : { browserEvidence: recipe }) },
@@ -34,12 +36,15 @@ export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence
   };
 }
 
-/** Whether a coding run's dispatch carries the recipe to a worker that cannot take it (an image older than the broker, or one whose executor image is not ready). A verification run is refused such a worker instead (`requires`). */
+/**
+ * Whether a coding run's dispatch carries the recipe to a worker that cannot take it: one that does not list `task.browserEvidenceCoding.v1` (a previous-release worker lists the two features below but its strict schema
+ * refuses both fields on a coding run) or whose executor image is not ready (the feature is withheld). A verification run is refused such a worker instead (`requires`).
+ */
 export function browserEvidenceUnsupportedBy(spec: { kind: string; payload: Record<string, unknown> }, features: readonly string[]): boolean {
   if (spec.kind !== "task" || spec.payload["workflowMode"] !== "IMPLEMENT") return false;
   const recipe = spec.payload["browserEvidence"];
   if (typeof recipe !== "object" || recipe === null) return false;
-  return !features.includes(BROWSER_EVIDENCE_FEATURE) || !features.includes(EVIDENCE_CAPTURE_FEATURE) || ((recipe as { video?: unknown }).video !== undefined && !features.includes(BROWSER_EVIDENCE_VIDEO_FEATURE));
+  return !features.includes(BROWSER_EVIDENCE_CODING_FEATURE) || !features.includes(BROWSER_EVIDENCE_FEATURE) || !features.includes(EVIDENCE_CAPTURE_FEATURE) || ((recipe as { video?: unknown }).video !== undefined && !features.includes(BROWSER_EVIDENCE_VIDEO_FEATURE));
 }
 
 /** A coding run sent to a worker that cannot take the recipe runs as it always did: the recipe and `evidenceCapture` (which only goes with it there) are dropped, and the drop is logged. */
