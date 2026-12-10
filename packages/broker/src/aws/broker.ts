@@ -5107,7 +5107,7 @@ async function handleCallback(
   const claims = cancelClaims ?? verifyCapability(dependencies, token, action as CallbackClaims["actions"][number]);
   if (claims.workspaceId !== workspaceId || claims.operationId !== operationId) {
     throw agentXError("CALLBACK_FORBIDDEN", "callback route is outside the capability scope");
-  } if (action === EVAL_PLAN_DELIVERY_ACTION || action === "browser-evidence") throw agentXError("NOT_FOUND", "this callback is not available on this install"); // DEC 253c: only the core callback layer holds the eval sources (and TE-H1's browser evidence, which needs the core's recipe and operation records); refused after the capability check, before any read
+  } if ([EVAL_PLAN_DELIVERY_ACTION, "browser-evidence"].includes(action)) throw agentXError("NOT_FOUND", "this callback is not available on this install"); // DEC 253c: only the core callback layer holds the eval sources (and TE-H1's browser evidence, which needs the core's recipe and operation records); refused after the capability check, before any read
   const operation = await requireOperation(dependencies, workspaceId, operationId);
   if (cancelClaims !== undefined) {
     if (operation.kind !== "cancel" || operation.id !== operationId || operation.workspaceId !== workspaceId
