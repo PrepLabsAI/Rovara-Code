@@ -33,7 +33,7 @@ import { resolvePrice, type PriceSource } from "../../packages/model-gateway/src
 import { carriesUnsignedReasoning } from "../../packages/model-runtime/src/transport.js";
 import { offeredModelPrice, offeredModelsFor } from "../../packages/model-gateway/src/offered-models.js";
 import { PROFILE_PRICED_BEDROCK_IDS } from "../../packages/model-gateway/src/price-index.js";
-import { call, claims, mint, setup } from "./model-gateway-fixture.js";
+import { call, claims, mint, setup, containing } from "./model-gateway-fixture.js";
 import { converseEvent } from "./model-gateway-converse-fixture.js";
 
 const ERGO = "us.amazon.ergo-1.0";
@@ -157,13 +157,16 @@ describe("money is never guessed: a missing US-profile row means no price, never
     expect(prices.correctionFor("bedrock", ERGO)).toBeUndefined();
     expect(await offeredModelPrice(prices, ERGO, "rovara", parseRovaraAiModels(ALL, "us-east-1"))).toBeUndefined();
   });
-  it("only the Global row: a call to Ergo is refused and nothing is billed (fakes)", async () => {
+  it("only the Global row: a call to Ergo is no longer refused (D7); it is sent and billed an estimate at the Global row raised by the unknown-price caution (fakes)", async () => {
     const answer = Buffer.concat([converseEvent("messageStart", { role: "assistant" }), converseEvent("contentBlockDelta", { contentBlockIndex: 0, delta: { text: "ok" } }), stopOf(0), converseEvent("messageStop", { stopReason: "end_turn" }), converseEvent("metadata", { usage: { inputTokens: 1, outputTokens: 1 } })]);
     const g = gateway([answer], new Set(), await pricesFrom({ [GLOBAL]: LITELLM_ERGO[GLOBAL]! }));
     const r = await call(g.deps, { model: ERGO, max_tokens: 1000, stream: true, messages: [{ role: "user", content: "hi" }] }, mint({ mdl: [ERGO] }));
-    expect(r.status).toBeGreaterThanOrEqual(400);
-    expect(g.bedrock.sent).toHaveLength(0);
-    expect(g.meter.billedCalls(claims.iss, cid)).toEqual([]);
+    expect(r.status).toBe(200);
+    expect(g.bedrock.sent).toHaveLength(1);
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "price_doubt_charged", reasons: containing("price_operator_review") }));
+    const billed = g.meter.billedCalls(claims.iss, cid);
+    expect(billed).toHaveLength(1);
+    expect(billed[0]!.settledMicros).toBeGreaterThan(0);
   });
   it("both rows: the US profile is priced from its own row exactly; the Global id, which pooling would price at the US row, has no price rather than another profile's", async () => {
     const prices = await pricesFrom(LITELLM_ERGO);

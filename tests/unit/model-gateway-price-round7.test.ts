@@ -1,7 +1,7 @@
 import { beforeAll, expect, it } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { fixture, row, model, bedrock, alias, offer } from "./model-gateway-price-round5-fixture.js";
-import { call, setup, scope, sse, requestBody, caps, now } from "./model-gateway-fixture.js";
+import { call, setup, scope, sse, requestBody, caps, now, containing } from "./model-gateway-fixture.js";
 import { runCorrections } from "../../packages/model-gateway/src/correction.js";
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
 import { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
@@ -54,12 +54,17 @@ it.each([
   const rows = { [model]: row(10, 50, extra), sibling }; await f.fetch(rows); await f.fetch(rows); await f.restart();
   expect(await correct(f, meter)).toMatchObject({ corrected: 1 }); await amounts(meter, final, 0);
 });
-it.each([1e16, 4000])("M3 own extreme tier %s saturates (raw or derived) and returns budget exceeded", async (rate) => {
+it.each([1e16, 4000])("M3 own extreme tier %s saturates (raw or derived); a call on it is held at the flat ceiling, never at the saturated amount (D7), and only the task's own limit refuses it", async (rate) => {
   const f = fixture(); await f.fetch({ [model]: row(10, 50, { input_cost_per_token_above_200k_tokens: rate }) });
   const price = await f.price(); expect(price).toMatchObject({ estimated: true, operatorReview: true });
   expect(estimateCall(2_000_000, 1, price)).toBe(Number.MAX_SAFE_INTEGER);
-  const g = setup({ prices: f.prices }); const result = await call(g.deps, { ...requestBody, messages: [{ role: "user", content: "x".repeat(2_000_000) }] });
-  expect(result.status).toBe(422); expect(result.text()).toContain("budget_exceeded"); expect(result.text()).not.toContain(model);
+  const request = { ...requestBody, messages: [{ role: "user", content: "x".repeat(2_000_000) }] };
+  // 2,000,000 input tokens at the $100-a-million flat ceiling is a $200 hold: inside the fixture's limits, so the call is sent and logged as charged at the flat ceiling.
+  const open = setup({ prices: f.prices }); const sent = await call(open.deps, request);
+  expect(sent.status).toBe(200); expect(open.logs).toContainEqual({ event: "price_doubt_charged", reasons: containing("price_operator_review"), charge: "flat_ceiling" });
+  // A task limit below the hold still stops it, as budget_exceeded, before it is sent.
+  const g = setup({ prices: f.prices, caps: new FixedCapsSource({ ...caps, task: 100_000_000 }) }); const result = await call(g.deps, request);
+  expect(result.status).toBe(422); expect(result.text()).toContain("budget_exceeded"); expect(result.text()).not.toContain(model); expect(g.calls).toHaveLength(0);
 });
 it("M4 sibling source failures are irrelevant; own contributing failures reset lower confirmation", async () => {
   const f = fixture("bedrock", alias); const ll = { [alias]: bedrock(10, 50) };
