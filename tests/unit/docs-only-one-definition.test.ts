@@ -56,7 +56,7 @@ describe("2.9: the headline never says 'checks passed' beside '0 of N proven'", 
   });
   it("mixed: code tests beside read checks keep the existing words", () => {
     const mixed = prVerdictOf({ ...input([req("1", { readOnly: true }), req("2", { readOnly: true })]), checks: [{ label: "README line", status: "passed" }, { label: "npm test", status: "passed", passedTests: 12 }] }).heading;
-    expect(mixed).toContain("Rovara's checks passed \u00b7 0 of 2 requirements proven");
+    expect(mixed).toContain("Not proven \u00b7 0 of 2 requirements proven");
     expect(mixed).not.toMatch(/Checks ran|No tests ran|they read files/u);
     const failedMixed = prVerdictOf({ ...input([req("1", { readOnly: true, result: "failed" })]), checksRanCode: true, checks: [{ label: "npm test", status: "failed" }] }).heading;
     expect(failedMixed).not.toMatch(/Checks ran|No tests ran|they read files/u);

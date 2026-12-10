@@ -280,14 +280,14 @@ function noRequirementsWords(input: PrVerdictInput): string {
 /** The words that say why a check gave no verdict on the change because it failed the same way before it. */
 export const ALREADY_FAILING_WORDS = "already failing before this change";
 
-interface RequirementCounts { total: number; proven: number; failed: number; partly: number; notTested: number; passedNotProven: number; passed: number; alreadyFailing: number }
+interface RequirementCounts { total: number; proven: number; failed: number; partly: number; notTested: number; couldNotRun: number; passedNotProven: number; passed: number; alreadyFailing: number }
 function requirementCounts(requirements: readonly VerdictRequirement[]): RequirementCounts {
-  const counts: RequirementCounts = { total: requirements.length, proven: 0, failed: 0, partly: 0, notTested: 0, passedNotProven: 0, passed: 0, alreadyFailing: 0 };
+  const counts: RequirementCounts = { total: requirements.length, proven: 0, failed: 0, partly: 0, notTested: 0, couldNotRun: 0, passedNotProven: 0, passed: 0, alreadyFailing: 0 };
   for (const requirement of requirements) {
     if (requirement.result === "failed") counts.failed += 1;
     else if (requirement.result === "partly_tested") counts.partly += 1;
     else if (requirement.result === "not_tested" && requirement.checkAlreadyFailing === true && requirement.checkCouldNotRun !== true) counts.alreadyFailing += 1;
-    else if (requirement.result === "not_tested") counts.notTested += 1;
+    else if (requirement.result === "not_tested") { counts.notTested += 1; if (requirement.checkCouldNotRun === true) counts.couldNotRun += 1; }
     else if (provenRequirementCount([requirement]).proven === 1) counts.proven += 1;
     else if (requirement.notProvenReason !== undefined) counts.passedNotProven += 1;
     else counts.passed += 1;
@@ -308,7 +308,10 @@ function requirementWords(counts: RequirementCounts, kept: PrVerdictInput["notCh
   const parts = [counts.total === 0 ? "No requirements." : `${counts.proven} of ${counts.total} requirements proven.`];
   if (counts.failed > 0) parts.push(`${counts.failed} failed.`);
   if (counts.partly > 0) parts.push(`${counts.partly} only partly tested.`);
-  if (counts.notTested > 0) parts.push(`${counts.notTested} not tested.`);
+  // ONE-PLAN 1210 (proof record, PLAN.md 5.5): a requirement no check covers is said plainly, with the number, in the words every surface uses ("Not proven: no check covers 2 requirements.").
+  const uncovered = counts.notTested - counts.couldNotRun;
+  if (uncovered > 0) parts.push(`Not proven: no check covers ${uncovered} ${uncovered === 1 ? "requirement" : "requirements"}.`);
+  if (counts.couldNotRun > 0) parts.push(`${counts.couldNotRun} not tested.`);
   if (counts.alreadyFailing > 0) parts.push(`${counts.alreadyFailing} not proven (${ALREADY_FAILING_WORDS}).`);
   // A requirement whose checks passed but that is not proven (a kind of check that cannot prove it, no test shown failing on the original code, a Rovara-made mock behind it) is "checked, not proven": the table row says the same words,
   // so "0 of 1 proven" never reads as "no check passed" and a row never says "passed" for a requirement this line does not count as proven.
@@ -347,6 +350,8 @@ export const CHECKS_RAN_NOT_PROVEN_WORDS = "Rovara's checks ran, but not every r
  * "checks passed" above "Proven 0 of 14" with nothing to tell the two apart: "Rovara's checks passed · 0 of 2 requirements proven".
  */
 export function checksPassedProofWords(counts: { proven: number; total: number }): string {
+  // ONE-PLAN 1210: "passed" never stands beside "0 proven": when no requirement is proven the heading says "Not proven" (the kind stays `checks_passed`, so the Check still switches on it).
+  if (counts.proven === 0) return `Not proven · ${whole(counts.proven)} of ${whole(counts.total)} requirements proven`;
   return `${VERDICT_RESULT_WORDS.checks_passed} · ${whole(counts.proven)} of ${whole(counts.total)} requirements proven`;
 }
 

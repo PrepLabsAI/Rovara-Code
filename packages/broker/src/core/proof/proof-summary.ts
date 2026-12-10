@@ -1,0 +1,170 @@
+// ONE-PLAN 1210 (PLAN.md section 5.5, Appendix A.4, milestone M4): the proof of a task as ONE record (`ProofSummary`), built from the facts the proof table, the check results, the browser pictures and the baseline already hold.
+// Every requirement links to the evidence that covers it, the checks and pictures are listed, and `notChecked` says honestly what nothing covers. The pull request description, the task view, Slack and Linear all render from this record
+// (contracts `proof-words.ts`), so "Ready to merge" cannot stand beside "0 of 2 proven".
+//
+// A requirement is PROVEN when a passed check covers it and the proof table has no doubt about that pass (`rowCountsAsProven`): a test that fails without the change, a file read for a text edit in a document, a scenario that drove the app. A picture whose page the requirement names proves a
+// visual requirement when the page does not log more errors than before (`pictureProves`). A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
+// plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
+import { proofLevelFor, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary } from "@agentx/contracts";
+import type { NotTestedItem, ProofCheckResult, ProofEvidence, ProofRow, ProofScenarioRow, ProofTable } from "./proof-table.js";
+import { inertLine } from "./inert-text.js";
+
+const TEXT_MAX = 300;
+const NAME_MAX = 120;
+/** The most pictures kept (the record's own cap). */
+const PICTURES_MAX = 30;
+
+/** Words for a failure we cannot tell from one that was already there: said until a stored baseline exists (M6a). */
+export const NOT_TOLD_APART_WORDS = "failed (not told apart from old failures)";
+
+/** A page picture of the change, from the browser run: where it was, the pictures (as links), and what the page logged before and after. */
+export interface ProofPictureInput {
+  page: string;
+  before?: string | undefined;
+  after: string;
+  consoleErrors: { before: number; after: number };
+  failedRequests: { before: number; after: number };
+}
+
+/**
+ * The stored known-failing baseline, when the parity lane's store (`ROVARA_VERIFICATION_RESULTS`) gives one: the ids of the checks that fail on the base branch. A check that fails now and is in this set is `failing_before`; one
+ * that fails and is not in it is a new failure. HOOK: until the baseline is read here (M6a), a failure is `failing_before` only when this task's own run on the original code showed it (`alreadyFailing`), and otherwise it says
+ * `NOT_TOLD_APART_WORDS`.
+ */
+export interface ProofBaseline {
+  knownFailingCheckIds: ReadonlySet<string>;
+  /**
+   * The failing test ids of each check on the code before the change (the stored baseline, M6a, or this task's own run on the original code). With it a check that fails with EXACTLY ids that failed before is "failing before,
+   * unchanged" (not proof against the change, not a stop), and one with any id outside the set is a new failure. Absent for a check: only `knownFailingCheckIds` says.
+   */
+  failingTestsByCheck?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+}
+
+export interface ProofSummaryInput {
+  table: ProofTable;
+  /** The plan's claim ids that are criteria under a requirement (counted inside it, not as a requirement of their own). */
+  criteria?: ReadonlySet<string> | undefined;
+  claimTexts?: ReadonlyMap<string, string> | undefined;
+  checkResults: readonly ProofCheckResult[];
+  scenarioRows?: readonly ProofScenarioRow[] | undefined;
+  pictures?: readonly ProofPictureInput[] | undefined;
+  /** Requirement id to the pages whose picture covers it, when the plan says so. Without it a picture covers a visual requirement that names its page. */
+  pictureCovers?: ReadonlyMap<string, readonly string[]> | undefined;
+  baseline?: ProofBaseline | undefined;
+  /** The failing test ids of each failed check in this run (from the evidence pack), compared with `baseline.failingTestsByCheck`. */
+  failingTests?: ReadonlyMap<string, readonly string[]> | undefined;
+  /** Where the proof is shown (the task page's Proof tab); the evidence and the checks link there. Absent: no link. */
+  proofLink?: string | undefined;
+  /** Gaps the table does not know (from the profile and the run): added to the "Not checked" list. */
+  notChecked?: readonly NotCheckedItem[] | undefined;
+  candidate?: ProofCandidate | undefined;
+}
+
+const clean = (text: string, max: number): string => inertLine(text, max);
+
+/**
+ * Whether a requirement's row counts as proven under the one rule: a test that fails on the original code proves it, and so does a file read for a text change in a document.
+ */
+export function rowCountsAsProven(row: ProofRow): boolean {
+  // The strict rule of the test proof stays (G1206): the table marks a row "proven" only when the check that covers it passed AND shows it would fail without the change (or reads the file a text change is about). A plain
+  // pass (`no_failing_run`, stored as no reason), a mock, a doubt or an always-passing check is "checked, not proven": the record never promotes it.
+  return row.result === "proven" && !row.evidence.some((item) => item.notProvenReason !== undefined);
+}
+
+const VISUAL_WORDS = /\b(?:page|pages|screen|screens|button|buttons|banner|modal|dialog|layout|colou?rs?|fonts?|icons?|logo|headings?|labels?|tabs?|menu|sidebar|navbar|header|footer|link|links|images?|styles?|styled|looks?|displays?|displayed|shows?|shown|visible|appears?|renders?|rendered|sees?|screenshot)\b/iu;
+/** Whether a requirement is about what a person sees (so a picture can prove it). */
+export const isVisualRequirement = (text: string): boolean => VISUAL_WORDS.test(text);
+
+/** The last path segment of a page (`/admin/orders?x=1` is `orders`), lower case: what a requirement names a page by. */
+const pageName = (page: string): string => (page.split(/[?#]/u)[0] ?? "").split("/").filter((part) => part !== "").at(-1)?.toLowerCase() ?? "";
+
+/** A picture proves a requirement that is visual and names its page (or the plan says it covers it), and only when the page does not log more errors or fail more requests than before. */
+export function pictureProves(requirementId: string, text: string, picture: ProofPictureInput, covers?: ReadonlyMap<string, readonly string[]>): boolean {
+  if (picture.after === "") return false;
+  if (picture.consoleErrors.after > picture.consoleErrors.before || picture.failedRequests.after > picture.failedRequests.before) return false;
+  if (covers?.get(requirementId)?.includes(picture.page) === true) return true;
+  const name = pageName(picture.page);
+  const lower = text.toLowerCase();
+  return isVisualRequirement(text) && (lower.includes(picture.page.toLowerCase()) || (name !== "" && new RegExp(`(?:^|[^\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?:$|[^\\p{L}\\p{N}])`, "iu").test(lower)));
+}
+
+function evidenceOf(row: ProofRow, link: string): EvidenceRef[] {
+  return row.evidence.filter((item: ProofEvidence) => item.state === "proven" || item.state === "passed").map((item) => ({
+    kind: item.kind === "scenario" ? ("browser" as const) : row.basis === "file_content" ? ("file" as const) : ("check" as const),
+    label: clean(item.label, NAME_MAX), link,
+  }));
+}
+
+/** The words of why a requirement is not proven, for the "Not checked" list. */
+function whyNotProven(row: ProofRow): string {
+  if (row.result === "failed") return "a check for it failed";
+  if (row.result === "partly_tested") return "part of it is not tested";
+  if (row.readOnly === true) return "its checks only read files; nothing ran the code";
+  if (row.notProvenWhy !== undefined) return "the check that passed cannot tell the change from no change";
+  if (row.evidence.some((item) => item.notProvenReason !== undefined)) return "the pass stands on a mock, a doubted check or unconfirmed scripted replies";
+  return "no check or scenario covers it";
+}
+
+function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: ProofRequirement; why: string | undefined } {
+  const text = clean(input.claimTexts?.get(row.claimId) ?? row.requirement, TEXT_MAX);
+  if (rowCountsAsProven(row)) return { requirement: { id: row.claimId, text, status: "proven", evidence: evidenceOf(row, input.proofLink ?? "") }, why: undefined };
+  // A picture of the page the requirement names proves a visual requirement no check proved. It never overrides a failure.
+  if (row.result === "not_tested" || row.result === "passed") {
+    const picture = (input.pictures ?? []).find((candidate) => pictureProves(row.claimId, text, candidate, input.pictureCovers));
+    if (picture !== undefined) return { requirement: { id: row.claimId, text, status: "proven", evidence: [...evidenceOf(row, input.proofLink ?? ""), { kind: "picture", label: clean(`Picture of ${picture.page}`, NAME_MAX), link: picture.after }] }, why: undefined };
+  }
+  // A check ran for it and does not prove it: "not proven". Nothing covers it, or its checks could not run: "not checked".
+  const checkedButNotProven = row.result === "failed" || row.result === "partly_tested" || row.result === "passed";
+  return { requirement: { id: row.claimId, text, status: checkedButNotProven ? "not_proven" : "not_checked", evidence: [] }, why: whyNotProven(row) };
+}
+
+/**
+ * A failed check against the stored baseline. With test ids on both sides: failing before only when it fails with ids that ALL failed before (a failing id the baseline does not name is a new failure, never excused by the old ones);
+ * without ids, the check as a whole is in the baseline or it is not.
+ */
+function failedBeforeBy(baseline: ProofBaseline, checkId: string, failing: readonly string[] | undefined): CheckResult {
+  const before = baseline.failingTestsByCheck?.get(checkId);
+  if (before !== undefined && failing !== undefined && failing.length > 0) return failing.every((id) => before.has(id)) ? "failing_before" : "fail";
+  return baseline.knownFailingCheckIds.has(checkId) ? "failing_before" : "fail";
+}
+
+/** A check's result in the record: a failure is `failing_before` when the baseline (or this task's own run on the original code) says it failed before, else `fail` with the "not told apart" reason while no baseline is stored. */
+function checkOf(result: ProofCheckResult, input: ProofSummaryInput): ProofCheck {
+  const name = clean(result.label ?? result.checkId, NAME_MAX);
+  const link = input.proofLink ?? "";
+  if (result.status === "PASS") return { name, result: "pass", link };
+  if (result.couldNotRun === true || result.status === "UNKNOWN") return { name, result: "could_not_run", ...(result.reason === undefined ? {} : { reason: clean(result.reason, 300) }), link };
+  const baseline = input.baseline;
+  const before: CheckResult | undefined = baseline !== undefined ? failedBeforeBy(baseline, result.checkId, input.failingTests?.get(result.checkId)) : result.alreadyFailing === true ? "failing_before" : undefined;
+  if (before !== undefined) return { name, result: before, ...(before === "failing_before" ? { reason: "it fails the same way on the code before this change" } : {}), link };
+  return { name, result: "fail", reason: NOT_TOLD_APART_WORDS, link };
+}
+
+function scenarioCheckOf(row: ProofScenarioRow, link: string): ProofCheck {
+  return { name: clean(row.title, NAME_MAX), result: row.status === "PASSED" ? "pass" : row.status === "FAILED" ? "fail" : "could_not_run", link };
+}
+
+const pictureOf = (picture: ProofPictureInput): ProofPicture => ({
+  page: clean(picture.page, 300), ...(picture.before === undefined ? {} : { before: picture.before }), after: picture.after,
+  consoleErrors: { before: picture.consoleErrors.before, after: picture.consoleErrors.after }, failedRequests: { before: picture.failedRequests.before, after: picture.failedRequests.after },
+});
+
+/** The record of a task's proof. The level is derived from the requirements and the checks (`proofLevelFor`), so it can never disagree with them. */
+export function buildProofSummary(input: ProofSummaryInput): ProofSummary {
+  const rows = input.table.rows.filter((row) => input.criteria?.has(row.claimId) !== true);
+  const built = rows.map((row) => requirementOf(row, input));
+  const requirements = built.map((entry) => entry.requirement);
+  const checks = [...input.checkResults.map((result) => checkOf(result, input)), ...(input.scenarioRows ?? []).map((row) => scenarioCheckOf(row, input.proofLink ?? ""))];
+  const provenByPicture = new Set(requirements.filter((requirement) => requirement.status === "proven" && requirement.evidence.some((entry) => entry.kind === "picture")).map((requirement) => requirement.id));
+  // What nothing covers: requirements that are not proven (with the reason), the plan's scenarios and checks that did not run, and the gaps the profile and the run name. A requirement a picture proved is not listed.
+  const gaps: NotCheckedItem[] = [
+    ...built.flatMap((entry) => (entry.why === undefined ? [] : [{ what: `Requirement ${entry.requirement.id}: ${entry.requirement.text}`, why: entry.why }])),
+    ...input.table.notTested.filter((item: NotTestedItem) => item.kind !== "claim" && !provenByPicture.has(item.id)).map((item) => ({ what: `${item.kind === "scenario" ? "Scenario" : "Check"}: ${item.text}`, why: item.reason })),
+    ...(input.notChecked ?? []),
+  ];
+  const notChecked = gaps.slice(0, 50).map((gap) => ({ ...gap, what: clean(gap.what, 200), why: clean(gap.why, 300) }));
+  return {
+    level: proofLevelFor(requirements, checks), requirements, checks, pictures: (input.pictures ?? []).slice(0, PICTURES_MAX).map(pictureOf), notChecked,
+    ...(input.candidate === undefined ? {} : { candidate: input.candidate }),
+  };
+}

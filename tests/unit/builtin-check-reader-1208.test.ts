@@ -120,7 +120,7 @@ describe("a documents-only README append (diff tier recorded) and the plan's dry
 
   it("beta's own state: no diff tier (only the forecast) stays strict by design (#1870), whatever the dry run recorded", () => {
     const body = bodyOf(FORECAST, recordedBaseRuns(["failed", "passed"]));
-    expect(provenLine(body)).toContain("0 of 1 requirements proven. 1 not tested.");
+    expect(provenLine(body)).toContain("0 of 1 requirements proven. Not proven: no check covers 1 requirement.");
     expect(body).toContain("its checks only read files; nothing ran the code");
   });
 });

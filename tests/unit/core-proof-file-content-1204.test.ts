@@ -120,7 +120,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     const workflow = workflowWith(QUICK_CHECKS);
     const body = bodyOf(workflow, QUICK_PLAN, readmeAndCode);
     expect(proofLine(body)).toContain("0 of 1 requirements proven.");
-    expect(proofLine(body)).toContain("1 not tested.");
+    expect(proofLine(body)).toContain("Not proven: no check covers 1 requirement.");
     expect(body).toContain("its checks only read files; nothing ran the code");
     expect(body).not.toContain("proven by reading the file");
     // No host list and no recorded tier: unknown is never read as documents only.

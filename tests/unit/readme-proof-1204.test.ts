@@ -159,7 +159,7 @@ describe("a README text change can be proven (the beta task's shape)", () => {
     expect(isContentOnlyChange(workflow, readme)).toBe(false);
     const body = bodyOf(workflow, README_PLAN, readme);
     // A file check that cannot prove it yet is "not tested" for a text requirement (the rule #1870 wrote), never "passed".
-    expect(proofLine(body)).toBe("**Proven** 0 of 1 requirements proven. 1 not tested.");
+    expect(proofLine(body)).toBe("**Proven** 0 of 1 requirements proven. Not proven: no check covers 1 requirement.");
     expect(requirementRows(body).join("\n")).toContain("| ⚠ not tested |");
   });
 
@@ -222,7 +222,7 @@ describe("the pull request's requirement row never says 'passed' for a requireme
     // G1204-173: the heading says the checks passed AND how many requirements are proven, the same count the Proven line gives.
     for (const [v, proof] of [[verdict([{ id: "1", text: "a", result: "passed" }]), "0 of 1 requirements proven"], [mixed, "1 of 3 requirements proven"]] as const) {
       expect(v.resultKind).toBe("checks_passed");
-      expect(v.heading).toContain(`checks passed · ${proof}`);
+      expect(v.heading).toContain(proof.startsWith("0 of") ? `Not proven · ${proof}` : `checks passed · ${proof}`);
       expect(v.lines.proven.startsWith(proof)).toBe(true);
     }
     // Every requirement proven: the heading is as it was.
