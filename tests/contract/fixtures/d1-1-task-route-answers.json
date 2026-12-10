@@ -157,7 +157,7 @@
  },
  "admin | GET /close": {
   "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "body": "{\"error\":{\"code\":\"TASK_NOT_FOUND\",\"message\":\"no task <task> of yours\"}}"
  },
  "admin | GET /comments": {
   "status": 404,
@@ -921,7 +921,7 @@
  },
  "colleague | GET /close": {
   "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "body": "{\"error\":{\"code\":\"TASK_NOT_FOUND\",\"message\":\"no task <task> of yours\"}}"
  },
  "colleague | GET /comments": {
   "status": 404,
@@ -5504,8 +5504,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"route not found\"}}"
  },
  "owner | GET /close": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 400,
+  "body": "{\"error\":{\"code\":\"CONFIG_INVALID\",\"message\":\"body: Invalid option: expected one of \\\"close\\\"|\\\"discard\\\"\"}}"
  },
  "owner | GET /comments": {
   "status": 404,
@@ -7033,7 +7033,7 @@
  },
  "script token | GET /close": {
   "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "body": "{\"error\":{\"code\":\"TASK_NOT_FOUND\",\"message\":\"no task <task> of yours\"}}"
  },
  "script token | GET /comments": {
   "status": 404,
