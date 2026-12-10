@@ -6,7 +6,7 @@
 //   - Idempotent: every notice is one NOTIFY row per task, wait revision and step, written only while absent, BEFORE the notice is queued; a revision that moves (a person answered, a new wait began) starts the clock again.
 //   - Design review keeps its own timings (core/design-review/wait.ts): a review's wait is never judged here.
 //   - NOTHING HERE APPROVES, ANSWERS OR DECIDES. The close is the one thing it does, and only after the notice stood for its lead time and the unpublished-work check passed.
-import { INDEX_EXPIRY_ATTRIBUTE, change, companyScoped, designWaitOf, openAgentSessionKey, sessionEventId, when, type AgentSessionRecord, type DocumentStore, type StoredDocument } from "@agentx/contracts";
+import { AgentXError, INDEX_EXPIRY_ATTRIBUTE, change, companyScoped, designWaitOf, openAgentSessionKey, sessionEventId, when, type AgentSessionRecord, type DocumentStore, type StoredDocument } from "@agentx/contracts";
 import { attentionKindOf, queueStaleWaitNotice, type PeopleOf } from "../notify/attention.js";
 import { staleWaitClosedWords, type StaleWaitNote } from "../notify/stale-wait-words.js";
 import { SessionStore } from "../sessions/store.js";
@@ -214,11 +214,22 @@ async function closeStaleTask(ports: StaleWaitPorts, task: TaskRecord, revision:
   // The task is read again right before the close: a person who answered or decided meanwhile moved its workflow, and theirs is the newer word.
   const fresh = await readTask(flow, task.taskId);
   if (fresh === undefined || !isOpen(fresh, flow.companyId) || fresh.workflow?.revision !== revision || !waitsOnPerson(fresh.workflow)) return "stale";
-  await closeLoadedTask(flow, fresh, STALE_WAIT_ACTOR, "system", { closePullRequests: true });
+  if (!(await closedAtRevision(flow, fresh, revision))) return "stale";
   log(flow, { event: "task_flow.stale_wait_closed", taskId: task.taskId, revision });
   await tellClosed(flow, fresh, timings, nowMs);
   await expireNoticeRows(flow, task.taskId, undefined, nowMs);
   return "closed";
+}
+
+/** The close, only at the revision judged and with no step started since, checked in the close's own transaction: false when a person resumed the task in between (they keep it). */
+async function closedAtRevision(flow: TaskFlowDeps, task: TaskRecord, revision: number): Promise<boolean> {
+  try {
+    await closeLoadedTask(flow, task, STALE_WAIT_ACTOR, "system", { closePullRequests: true, onlyIdleAtRevision: revision });
+    return true;
+  } catch (error) {
+    if (error instanceof AgentXError && error.code === "CHANGE_STALE") return false;
+    throw error;
+  }
 }
 
 /**

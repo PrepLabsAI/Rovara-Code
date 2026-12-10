@@ -89,10 +89,10 @@ async function closeOne(deps: TaskFlowDeps, task: TaskRecord, record: PullReques
     return left(deps, task, record, why);
   }
   await host.updateChangeRequest(ref, { state: "closed" }, scope);
-  await markRow(deps, task, record, "closed");
+  const marked = await markRow(deps, task, record, "closed");
   log(deps, { event: "task_flow.close_pull_request_closed", taskId: task.taskId, number: record.number });
-  // The comment comes AFTER the close, once (the row says closed, so a retry never reaches it again): a courtesy, and a pull request that cannot take one stays closed.
-  if (typeof host.postComment === "function") await host.postComment(ref, CLOSED_WITH_TASK_COMMENT, scope).catch((error: unknown) => log(deps, { event: "task_flow.close_pull_request_comment_failed", taskId: task.taskId, number: record.number, error: error instanceof Error ? error.name : "unknown" }));
+  // The comment comes AFTER the close, once: only the close whose row write moved it off `open` posts it (a retry, or a second close at the same moment, never does). A courtesy: a pull request that cannot take one stays closed.
+  if (marked && typeof host.postComment === "function") await host.postComment(ref, CLOSED_WITH_TASK_COMMENT, scope).catch((error: unknown) => log(deps, { event: "task_flow.close_pull_request_comment_failed", taskId: task.taskId, number: record.number, error: error instanceof Error ? error.name : "unknown" }));
   return "closed";
 }
 
@@ -108,7 +108,9 @@ function left(deps: TaskFlowDeps, task: TaskRecord, record: PullRequestRecord, w
   return "left";
 }
 
-async function markRow(deps: TaskFlowDeps, task: TaskRecord, record: PullRequestRecord, state: "closed" | "merged"): Promise<void> {
+/** True only when THIS call moved the row off `open`: of two closes at once, one alone posts the comment. */
+async function markRow(deps: TaskFlowDeps, task: TaskRecord, record: PullRequestRecord, state: "closed" | "merged"): Promise<boolean> {
   const key = pullRequestRecordKey((await workspaceKeys(deps, task.workspaceId)).workspaceKey, record.repository, record.number);
-  await deps.store.update({ key, ops: [change.set("state", state), change.set("updatedAt", iso(deps))], condition: when.eq("state", "open") }).catch(() => undefined);
+  const written = await deps.store.update({ key, ops: [change.set("state", state), change.set("updatedAt", iso(deps))], condition: when.eq("state", "open") }).catch(() => undefined);
+  return written?.applied === true;
 }

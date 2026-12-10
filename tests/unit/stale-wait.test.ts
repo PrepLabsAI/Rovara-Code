@@ -642,9 +642,16 @@ describe("the pull-request step of a close is retried", () => {
     const w = await world({ codeHosts: fake.registry });
     await withPullRequests(w.h, w.task.workspaceId, [{ number: 7 }]);
     const task = (await readTask(w.h.deps, w.taskId))!;
-    await markPullRequestsToClose(w.h.deps, task);
-    // The process dies right after the close commits: no step ran.
-    await closeLoadedTask(w.h.deps, task, "x", "person", {});
+    // The process dies right after the close commits (the marker is written in the same transaction): no step ran.
+    const transact = w.h.store.transact.bind(w.h.store);
+    w.h.store.transact = (async (items: Parameters<typeof transact>[0]) => {
+      const done = await transact(items);
+      if (items.some((item) => item.kind === "put" && item.item["entityType"] === "CLOSE_PR_PENDING")) throw new Error("process died");
+      return done;
+    });
+    await expect(closeLoadedTask(w.h.deps, task, "x", "person", { closePullRequests: true })).rejects.toThrow("process died");
+    w.h.store.transact = transact;
+    expect(await closedAt(w)).toBeDefined();
     expect(await rowState(w, 7)).toBe("open");
     w.h.clock.advance(6 * 60);
     expect(await w.sweep()).toMatchObject({ pullRequestsRetried: 1 });
@@ -773,5 +780,67 @@ describe("a stale-wait row never replaces an ordinary pending row", () => {
     w.h.clock.advance(60 * 60);
     await deliverAttention({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: () => undefined });
     expect(adapter.delivered).toHaveLength(0);
+  });
+});
+
+// Fresh review (Q3, 2026-12-09): holes found by attack. Each fails on 6defd1d94.
+describe("review: the close never races a resume, and a stale marker never closes a pull request nobody asked to close", () => {
+  it("a person who resumes the task after the sweep's last read and before the close commits keeps the task, and the step that started is not interrupted", async () => {
+    const w = await world();
+    await idle(w);
+    await w.wait("PLAN_REVIEW", "WAITING");
+    w.days(13.1); await w.sweep();
+    w.days(1.1);
+    // The owner approves the plan in the gap between the sweep's fresh read (sweep.ts closeStaleTask) and the close's own transaction (just before it commits): a new revision and a running IMPLEMENT step on the workspace.
+    const resumedOp = randomUUID();
+    const put = w.h.store.put.bind(w.h.store), transact = w.h.store.transact.bind(w.h.store);
+    let resumed = false;
+    const closing = (items: Parameters<typeof transact>[0]) => items.some((item) => item.kind === "update" && item.key.sk === taskKey(w.taskId).sk && item.key.pk === taskKey(w.taskId).pk && JSON.stringify(item.ops).includes("closedAt"));
+    w.h.store.transact = (async (items: Parameters<typeof transact>[0]) => {
+      if (!resumed && closing(items)) {
+        resumed = true;
+        const now = new Date(w.h.clock.now).toISOString();
+        await put({ item: { ...operationKey(w.h.deps.companyId, w.task.workspaceId, resumedOp), entityType: "OPERATION", companyId: w.h.deps.companyId, orgId: w.h.deps.companyId, id: resumedOp, workspaceId: w.task.workspaceId, kind: "task", workflowMode: "IMPLEMENT", status: "RUNNING", fence: 1, eventSequence: 0, createdAt: now, updatedAt: now } });
+        await w.h.store.update({ key: workspaceKey(w.h.deps.companyId, w.task.workspaceId), ops: [change.set("status", "RUNNING"), change.set("activeOperationId", resumedOp)] });
+        await w.wait("IMPLEMENT", "RUNNING");
+      }
+      return transact(items);
+    });
+    await w.sweep();
+    expect(resumed).toBe(true);
+    expect(await closedAt(w)).toBeUndefined();
+    expect((await w.h.store.get(operationKey(w.h.deps.companyId, w.task.workspaceId, resumedOp)))?.["status"]).toBe("RUNNING");
+  });
+
+  it("a marker left by a close that did not happen never closes the pull request of a later close that did not ask for it", async () => {
+    const fake = hostWith({ "7": { state: "open", sourceBranch: "rovara/task-7" } });
+    const w = await world({ codeHosts: fake.registry });
+    await withPullRequests(w.h, w.task.workspaceId, [{ number: 7 }]);
+    // An auto-close (or a ticked dialog) wrote its marker and then failed before the task closed (WORKSPACE_BUSY, a crash).
+    await markPullRequestsToClose(w.h.deps, (await readTask(w.h.deps, w.taskId))!);
+    w.h.clock.advance(10 * 60);
+    // Within the hour the owner closes the task themself and leaves the box unticked.
+    await w.h.flow.close(w.h.owner, w.taskId, { requestId: newRequestId() });
+    expect(await closedAt(w)).toBeDefined();
+    w.h.clock.advance(6 * 60);
+    await w.sweep();
+    expect(fake.updated).toEqual([]);
+    expect(await rowState(w, 7)).toBe("open");
+  });
+});
+
+describe("review: two closes at once", () => {
+  it("two passes that close the same task at once (an overrun schedule, or a person's close beside the sweep) leave one comment on its pull request", async () => {
+    const states: Record<string, { state: "open" | "closed" | "merged"; sourceBranch: string }> = { "7": { state: "open", sourceBranch: "rovara/task-7" } };
+    const fake = hostWith(states, { update: async (id) => { states[id]!.state = "closed"; } });
+    const w = await world({ codeHosts: fake.registry });
+    await withPullRequests(w.h, w.task.workspaceId, [{ number: 7 }]);
+    const task = (await readTask(w.h.deps, w.taskId))!;
+    await Promise.all([
+      closeLoadedTask(w.h.deps, task, "stale-wait", "system", { closePullRequests: true }),
+      closeLoadedTask(w.h.deps, task, "stale-wait", "system", { closePullRequests: true }),
+    ]);
+    expect(await closedAt(w)).toBeDefined();
+    expect(fake.commented).toHaveLength(1);
   });
 });

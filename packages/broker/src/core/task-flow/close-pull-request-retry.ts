@@ -1,7 +1,7 @@
 // The pull-request step of a close that asked for it (`closePullRequests`), made retryable. The step runs AFTER the task is closed, so a process that died between the two (or a code host that failed) left the pull request open for ever.
 // Now a close that asks for it first writes one marker row for the task (`CLOSE_PR_PENDING`), and the step takes it away only when every pull request was closed or left on purpose. A marker that is still there is tried again by the
 // next stale-wait pass (`retryPullRequestCloses`), up to `CLOSE_PR_MAX_ATTEMPTS` times, then given up with one log line. Idempotent: a pull request already closed is left (its row says so) and its comment is never posted twice.
-import { companyScoped, when, type StoredDocument } from "@agentx/contracts";
+import { companyScoped, when, type StoredDocument, type TransactItem } from "@agentx/contracts";
 import { closeRovaraPullRequests, type ClosedPullRequests } from "./close-pull-requests.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { readTask } from "./reads.js";
@@ -28,9 +28,17 @@ export async function markPullRequestsToClose(deps: TaskFlowDeps, task: TaskReco
   await deps.store.put({ item: markerItem(deps, task, 0), condition: when.absent() }).catch(() => undefined);
 }
 
-/** `markPullRequestsToClose`, for a close that asks for it and has not closed the task yet. */
-export async function markPullRequestsToCloseWhen(deps: TaskFlowDeps, task: TaskRecord, wanted: boolean | undefined): Promise<void> {
-  if (wanted === true && task.closedAt === undefined) await markPullRequestsToClose(deps, task);
+/**
+ * The marker as an item of the close's OWN transaction: it exists exactly when a close that asked for it committed. Written before the close (a separate put), a close that then failed left a marker that a later close which did
+ * NOT ask would have acted on (the retry pass only sees "a marker, and a closed task"). Unconditional: a marker left by older code must never make the close itself fail.
+ */
+export function pullRequestsToCloseItems(deps: TaskFlowDeps, task: TaskRecord, wanted: boolean | undefined): TransactItem[] {
+  return wanted === true && task.closedAt === undefined ? [{ kind: "put", item: markerItem(deps, task, 0) }] : [];
+}
+
+/** A close that did NOT ask for the pull requests: a marker some other try left behind is not this close's, and goes (best effort; the retry pass also drops a marker of a task closed without asking). */
+export async function forgetPullRequestsToClose(deps: TaskFlowDeps, taskId: string): Promise<void> {
+  await clearMarker(deps, taskId);
 }
 
 const clearMarker = async (deps: TaskFlowDeps, taskId: string): Promise<void> => {
