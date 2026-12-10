@@ -284,10 +284,17 @@ export function knownBetaAccount(environment: NodeJS.ProcessEnv): string | undef
   return betaAccountFromEnvironment(environment) ?? /^([0-9]{12})$/u.exec(environment.BETA_ACCOUNT_ID ?? "")?.[1];
 }
 
-/** Refuses, before anything is built, pushed or deployed, a release that cannot tell which environment it is: no beta account is known (BETA_RELEASE_ROLE_ARN in the beta project, BETA_ACCOUNT_ID in the production project). */
-export function assertReleaseEnvironmentKnown(environment: NodeJS.ProcessEnv): void {
-  if (knownBetaAccount(environment) !== undefined) return;
-  throw new Error("this release cannot tell beta from production: neither BETA_RELEASE_ROLE_ARN (the beta release project) nor BETA_ACCOUNT_ID (a 12-digit account id, the production release project) is set. The install parameters and the model default depend on it, so nothing was changed. For a production release run by hand, set BETA_ACCOUNT_ID to the beta account id.");
+/**
+ * Refuses, before anything is built, pushed or deployed, a release that cannot tell which environment it is (no beta account is known: BETA_RELEASE_ROLE_ARN in the beta project, BETA_ACCOUNT_ID in the production project),
+ * and a release whose BETA_ACCOUNT_ID is the very account it runs in: only the production release project holds that variable, and it never runs in the beta account (it would read as beta and write beta's install parameters).
+ */
+export function assertReleaseEnvironmentKnown(environment: NodeJS.ProcessEnv, account: string): void {
+  if (knownBetaAccount(environment) === undefined) {
+    throw new Error("this release cannot tell beta from production: neither BETA_RELEASE_ROLE_ARN (the beta release project) nor BETA_ACCOUNT_ID (a 12-digit account id, the production release project) is set. The install parameters and the model default depend on it, so nothing was changed. For a production release run by hand, set BETA_ACCOUNT_ID to the beta account id.");
+  }
+  if (environment.BETA_ACCOUNT_ID === account) {
+    throw new Error("BETA_ACCOUNT_ID is the account this release runs in: the production release never runs in the beta account (the beta release holds BETA_RELEASE_ROLE_ARN instead), so nothing was changed.");
+  }
 }
 
 /**
@@ -498,7 +505,7 @@ export async function releaseProduction(
   ) as { Account?: string };
   if (!identity.Account) throw new Error("AWS did not return an account ID");
   // The release data depends on knowing beta from production: refused before anything is built, pushed or deployed when no beta account is known (no fallback to production).
-  assertReleaseEnvironmentKnown(process.env);
+  assertReleaseEnvironmentKnown(process.env, identity.Account);
   // CANARY-SESSION: decided before anything is built, pushed or deployed, so a refusal leaves AWS as it was.
   assertNoCanaryPlacement({ account: identity.Account, betaAccount: betaAccountFromEnvironment(process.env), controlPlane: describeIfExists(runner, options.region, CONTROL_PLANE_STACK), planned: optionalControlPlaneParameters() });
   const repositoryUri = `${identity.Account}.dkr.ecr.${options.region}.amazonaws.com/${options.repository}`;
