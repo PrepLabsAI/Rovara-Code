@@ -12,11 +12,11 @@ const spanWords = (days: number): string => (days === 1 ? "a day" : `${String(da
 
 /** The status sentence of a stale-wait notice. `base` is the task's own status sentence (what it is waiting for); `closeAfterDays` is the wait that closes it. */
 export function staleWaitStatus(note: StaleWaitNote, base: string, closeAfterDays: number): string {
-  if (note === "closing") return `This task closes tomorrow because it has waited ${String(closeAfterDays)} days. Answer it, approve it or retry it to keep it.`;
-  if (note === "final") return `This task has waited ${String(closeAfterDays)} days, but it was not closed because Rovara cannot be sure all its work is published. Open it to check, or close it yourself.`;
+  if (note === "closing") return `This task closes tomorrow because it will have waited ${String(closeAfterDays)} days. Answer it, approve it or retry it to keep it.`;
+  if (note === "final") return `This task has waited about ${String(closeAfterDays)} days. Rovara will not close it, because it cannot be sure all its work is published. Open it to check, or close it yourself.`;
   const days = Number(note.slice("remind:".length));
   return `${base} It has waited ${spanWords(days)}.`;
 }
 
-/** The line left on a task's timeline when it is closed for waiting too long. */
-export const staleWaitClosedWords = (closeAfterDays: number): string => `Closed because it waited ${String(closeAfterDays)} days for a person. Its branch is kept, and a pull request can be reopened.`;
+/** The line left on a task's timeline when it is closed for waiting too long. The branch is mentioned only when the task has one (it published a pull request). */
+export const staleWaitClosedWords = (closeAfterDays: number, hasBranch: boolean): string => `Closed because it waited ${String(closeAfterDays)} days for a person.${hasBranch ? " Its branch is kept, and a pull request can be reopened." : ""}`;

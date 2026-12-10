@@ -7,6 +7,7 @@ import { createHarness, newRequestId, definition, type Harness } from "../suppor
 import { closeRecoveryHarness } from "../support/close-recovery-harness.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FAKE_CHANNEL_CAPABILITIES, FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
+import { openAgentSessionKey } from "@agentx/contracts";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { prepareCloseInspection } from "../../packages/broker/src/core/task-flow/close-inspection.js";
@@ -192,7 +193,7 @@ describe("reminders", () => {
 });
 
 describe("the notice a day before the close", () => {
-  it("goes at 13 days, once, in the words 'This task closes tomorrow because it has waited 14 days. Answer it, approve it or retry it to keep it.'", async () => {
+  it("goes at 13 days, once, in the words 'This task closes tomorrow because it will have waited 14 days. Answer it, approve it or retry it to keep it.'", async () => {
     const w = await world({ inspection: "clean" });
     await w.wait("PLAN_REVIEW", "WAITING");
     w.days(1.1); await w.sweep();
@@ -201,7 +202,7 @@ describe("the notice a day before the close", () => {
     w.days(10);
     expect(await w.sweep()).toMatchObject({ noticed: 1, closed: 0 });
     expect((await w.pending())[0]).toMatchObject({ staleWait: "closing" });
-    expect(staleWaitStatus("closing", "Needs you.", 14)).toBe("This task closes tomorrow because it has waited 14 days. Answer it, approve it or retry it to keep it.");
+    expect(staleWaitStatus("closing", "Needs you.", 14)).toBe("This task closes tomorrow because it will have waited 14 days. Answer it, approve it or retry it to keep it.");
     expect(await w.sweep()).toMatchObject({ noticed: 0, closed: 0 });
     expect(w.events("task_flow.stale_wait_close_notice")).toHaveLength(1);
     expect(await closedAt(w)).toBeUndefined();
@@ -244,32 +245,36 @@ describe("the close at 14 days", () => {
     expect(task.closedAt).toBeDefined();
     expect(w.events("task_flow.stale_wait_closed")).toHaveLength(1);
     const lines = (await w.h.store.query({ pk: agentSessionKey(w.h.deps.companyId, w.sessionId, "EVENT#").pk, sk: { op: "beginsWith", prefix: "EVENT#" } })).items;
-    expect(lines.map((line) => line["text"])).toContain("Closed because it waited 14 days for a person. Its branch is kept, and a pull request can be reopened.");
+    expect(lines.map((line) => line["text"])).toContain("Closed because it waited 14 days for a person.");
+    // This task never published a branch: the line does not claim one is kept.
+    expect(JSON.stringify(lines.map((line) => line["text"]))).not.toContain("branch");
     // Closed once: the next pass finds a closed task.
     expect(await w.sweep()).toMatchObject({ closed: 0, read: 1 });
   });
 
-  it("does NOT close a task with unpublished work: one final reminder, a log line, and nothing again", async () => {
+  it("does NOT close a task with unpublished work: one final reminder at 13 days (never 'closes tomorrow'), a log line, and nothing again", async () => {
     const w = await world({ inspection: "unpublished" });
     await w.wait("PLAN_REVIEW", "WAITING");
-    w.days(13.1); await w.sweep();
+    w.days(13.1);
+    expect(await w.sweep()).toMatchObject({ closed: 0, noticed: 0, skippedUnpublished: 1 });
+    expect((await w.pending())[0]).toMatchObject({ staleWait: "final" });
+    expect(w.events("task_flow.stale_wait_close_notice")).toHaveLength(0);
     w.days(1.1);
-    expect(await w.sweep()).toMatchObject({ closed: 0, skippedUnpublished: 1 });
+    expect(await w.sweep()).toMatchObject({ closed: 0, skippedUnpublished: 0 });
     expect(await closedAt(w)).toBeUndefined();
     expect(w.events("task_flow.stale_close_skipped_unpublished")).toEqual([expect.objectContaining({ taskId: w.taskId, reason: "unpublished" })]);
-    expect((await w.pending())[0]).toMatchObject({ staleWait: "final" });
     w.days(5);
     expect(await w.sweep()).toMatchObject({ closed: 0, skippedUnpublished: 0 });
     expect(w.events("task_flow.stale_close_skipped_unpublished")).toHaveLength(1);
     expect(await closedAt(w)).toBeUndefined();
   });
 
-  it("does NOT close a task whose work cannot be checked (no retained inspection): the same final reminder", async () => {
+  it("does NOT close a task whose work cannot be checked (no retained inspection): the same final reminder, at 13 days", async () => {
     const w = await world({ inspection: "none" });
     await w.wait("PLAN_REVIEW", "WAITING");
-    w.days(13.1); await w.sweep();
-    w.days(1.1);
-    expect(await w.sweep()).toMatchObject({ closed: 0, skippedUnpublished: 1 });
+    w.days(13.1);
+    expect(await w.sweep()).toMatchObject({ closed: 0, noticed: 0, skippedUnpublished: 1 });
+    w.days(1.1); await w.sweep();
     expect(await closedAt(w)).toBeUndefined();
     expect(w.events("task_flow.stale_close_skipped_unpublished")).toEqual([expect.objectContaining({ reason: "unchecked" })]);
   });
@@ -534,10 +539,13 @@ const PUBLISHED = { candidate: { digest: CANDIDATE, repositories: ["demo"] }, pu
 /** Code built and not on any pull request. */
 const NOT_PUBLISHED = { candidate: { digest: CANDIDATE, repositories: ["demo"] }, pullRequests: [] };
 
+/** Day 13 (the notice, or the final reminder for a task that would not close), then day 14: the counts of both passes added. */
 async function untilClose(w: World) {
-  w.days(13.1); await w.sweep();
+  w.days(13.1);
+  const first = await w.sweep();
   w.days(1.1);
-  return w.sweep();
+  const second = await w.sweep();
+  return { read: first.read + second.read, reminded: first.reminded + second.reminded, noticed: first.noticed + second.noticed, closed: first.closed + second.closed, skippedUnpublished: first.skippedUnpublished + second.skippedUnpublished, failed: first.failed + second.failed, pullRequestsRetried: first.pullRequestsRetried + second.pullRequestsRetried };
 }
 
 describe("auto-close is real: the positive answer comes from the same facts the manual close and the parked volume use", () => {
@@ -843,4 +851,167 @@ describe("review: two closes at once", () => {
     expect(await closedAt(w)).toBeDefined();
     expect(fake.commented).toHaveLength(1);
   });
+});
+
+/** A channel the owner is told in, and a delivery sweep one hour on. */
+async function chat(w: World) {
+  const registry = createAdapterRegistry();
+  const adapter = new FakeChannelAdapter();
+  registry.register("channel", "examplechat", adapter);
+  const prefs = { targets: [{ channel: "examplechat", conversation: { channel: "examplechat", tenant: "team1", space: "room1", thread: "main" } }], muted: false };
+  const setPrefs = (extra: Record<string, unknown> = {}) => writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.h.clock.now) }, w.h.deps.companyId, w.ownerId, { ...prefs, ...extra });
+  const deliver = async () => { w.h.clock.advance(60 * 60); await deliverAttention({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` }); };
+  return { adapter, setPrefs, deliver };
+}
+
+describe("the notice that a task closes tomorrow is not held", () => {
+  it("goes through quiet hours at once, while a reminder of the same person waits for them to end", async () => {
+    const w = await world({ inspection: "clean" });
+    await w.wait("PLAN_REVIEW", "WAITING");
+    const { adapter, setPrefs, deliver } = await chat(w);
+    // Quiet all day (every minute but one).
+    await setPrefs({ quietHours: { start: "00:00", end: "23:59" }, timeZone: "UTC" });
+    w.days(1.1); await w.sweep();
+    await deliver();
+    expect(adapter.delivered).toHaveLength(0);
+    expect((await w.pending())[0]).toMatchObject({ staleWait: "remind:1" });
+    w.days(12); await w.sweep();
+    await deliver();
+    expect(adapter.delivered).toHaveLength(1);
+    expect(JSON.stringify(adapter.delivered[0])).toContain("closes tomorrow");
+    expect(await closedAt(w)).toBeUndefined();
+  });
+
+  it("and not for a daily digest either", async () => {
+    const w = await world({ inspection: "clean" });
+    await w.wait("PLAN_REVIEW", "WAITING");
+    const { adapter, setPrefs, deliver } = await chat(w);
+    // A digest at 23:30 UTC that has already gone today: everything else waits for tomorrow's.
+    await setPrefs({ digestAt: "23:30", timeZone: "UTC" });
+    w.days(13.1); await w.sweep();
+    await deliver();
+    expect(JSON.stringify(adapter.delivered)).toContain("closes tomorrow");
+  });
+});
+
+describe("the notice goes only to a task that would close", () => {
+  it("a task whose work cannot be shown published gets the honest final reminder at 13 days, never 'closes tomorrow'", async () => {
+    const w = await world();
+    await w.wait("WAIT_FOR_MERGE", "WAITING", NOT_PUBLISHED);
+    await idle(w);
+    const { adapter, setPrefs, deliver } = await chat(w);
+    await setPrefs();
+    w.days(13.1);
+    expect(await w.sweep()).toMatchObject({ noticed: 0, skippedUnpublished: 1 });
+    await deliver();
+    const told = JSON.stringify(adapter.delivered);
+    expect(told).toContain("Rovara will not close it");
+    expect(told).not.toContain("closes tomorrow");
+    expect(w.events("task_flow.stale_wait_close_notice")).toHaveLength(0);
+  });
+
+  it("a task shown published gets the notice, and one that stopped being so by the close gets the final reminder instead of the close", async () => {
+    const w = await world();
+    await idle(w);
+    await w.wait("PLAN_REVIEW", "WAITING");
+    w.days(13.1);
+    expect(await w.sweep()).toMatchObject({ noticed: 1 });
+    // Code was built on the workspace meanwhile (a coding run recorded): no longer shown to be published.
+    await w.h.store.put({ item: { ...operationKey(w.h.deps.companyId, w.task.workspaceId, randomUUID()), entityType: "OPERATION", companyId: w.h.deps.companyId, orgId: w.h.deps.companyId, id: randomUUID(), workspaceId: w.task.workspaceId, kind: "publish", status: "SUCCEEDED", fence: 1, eventSequence: 0, createdAt: new Date(w.h.clock.now).toISOString(), updatedAt: new Date(w.h.clock.now).toISOString() } });
+    w.days(1.1);
+    expect(await w.sweep()).toMatchObject({ closed: 0, skippedUnpublished: 1 });
+    expect(await closedAt(w)).toBeUndefined();
+  });
+});
+
+describe("a held row is told only for the wait it is about", () => {
+  it("drops a reminder whose wait moved on (the person answered and a new wait of the same kind began)", async () => {
+    const w = await world();
+    await w.wait("PLAN_REVIEW", "WAITING");
+    const { adapter, setPrefs, deliver } = await chat(w);
+    await setPrefs();
+    w.days(1.1); await w.sweep();
+    expect((await w.pending())[0]).toMatchObject({ staleWait: "remind:1" });
+    // The owner answered; a new plan waits at a new revision before the delivery sweep ran.
+    await w.wait("PLAN_REVIEW", "WAITING");
+    await deliver();
+    expect(adapter.delivered).toHaveLength(0);
+    expect(await w.pending()).toHaveLength(0);
+  });
+
+  it("still tells it while the task is in that wait, and drops it once the task is closed", async () => {
+    const w = await world();
+    await w.wait("PLAN_REVIEW", "WAITING");
+    const { adapter, setPrefs, deliver } = await chat(w);
+    await setPrefs();
+    w.days(1.1); await w.sweep();
+    await deliver();
+    expect(adapter.delivered).toHaveLength(1);
+    const closed = await world();
+    await closed.wait("PLAN_REVIEW", "WAITING");
+    const again = await chat(closed);
+    await again.setPrefs();
+    closed.days(1.1); await closed.sweep();
+    await closeLoadedTask(closed.h.deps, (await readTask(closed.h.deps, closed.taskId))!, "x", "person", {});
+    await again.deliver();
+    expect(again.adapter.delivered).toHaveLength(0);
+  });
+
+  it("a row that carries no revision is not one of ours: it is read as nothing", async () => {
+    const w = await world();
+    await w.wait("PLAN_REVIEW", "WAITING");
+    const normal = pendingRowKey(w.h.deps.companyId, w.ownerId, w.sessionId, "needs_you");
+    await w.h.store.put({ item: { ...normal, sk: `${normal.sk}~stale-wait`, entityType: "NOTIFY_PENDING", orgId: w.h.deps.companyId, developerId: w.ownerId, sessionId: w.sessionId, kind: "needs_you", at: new Date(w.h.clock.now).toISOString(), staleWait: "remind:1" } });
+    const { adapter, setPrefs, deliver } = await chat(w);
+    await setPrefs();
+    await deliver();
+    expect(adapter.delivered).toHaveLength(0);
+  });
+});
+
+describe("the closed line only claims a branch that exists", () => {
+  it("says the branch is kept when the task had a pull request", async () => {
+    const fake = hostWith({ "7": { state: "open", sourceBranch: "rovara/task-7" } });
+    const w = await world({ codeHosts: fake.registry });
+    await idle(w);
+    await withPullRequests(w.h, w.task.workspaceId, [{ number: 7 }]);
+    await w.wait("WAIT_FOR_MERGE", "WAITING", PUBLISHED);
+    expect(await untilClose(w)).toMatchObject({ closed: 1 });
+    const lines = (await w.h.store.query({ pk: agentSessionKey(w.h.deps.companyId, w.sessionId, "EVENT#").pk, sk: { op: "beginsWith", prefix: "EVENT#" } })).items;
+    expect(lines.map((line) => line["text"])).toContain("Closed because it waited 14 days for a person. Its branch is kept, and a pull request can be reopened.");
+  });
+});
+
+describe("a long list of open sessions is covered inside a day", () => {
+  it("20,000 open sessions, 500 of them waiting: every waiting task has its day-1 reminder within one day of becoming due", async () => {
+    const w = await world();
+    await w.wait("PLAN_REVIEW", "WAITING");
+    const waiting = (await w.h.store.get(taskKey(w.taskId)))!;
+    const meta = (await w.h.store.get(agentSessionKey(w.h.deps.companyId, w.sessionId, "META")))!;
+    const open = (await w.h.store.get(openAgentSessionKey(w.h.deps.companyId, w.sessionId)))!;
+    const again = (text: string, from: string, to: string): string => text.split(from).join(to);
+    const ids: string[] = [];
+    const puts: Promise<unknown>[] = [];
+    for (let i = 0; i < 20_000; i += 1) {
+      const taskId = randomUUID(), sessionId = taskSessionId(taskId);
+      // 500 of them wait on a person (a copy of the real waiting task); the others have a session and no task that waits.
+      if (i % 40 === 0) {
+        ids.push(taskId);
+        const clone = (doc: Record<string, unknown>) => JSON.parse(again(again(again(JSON.stringify(doc), w.taskId, taskId), w.sessionId, sessionId), w.taskId, taskId)) as never;
+        puts.push(w.h.store.put({ item: clone(waiting) }), w.h.store.put({ item: clone(meta) }), w.h.store.put({ item: clone(open) }));
+      } else {
+        puts.push(w.h.store.put({ item: { ...openAgentSessionKey(w.h.deps.companyId, sessionId), entityType: "OPEN_AGENT_SESSION", orgId: w.h.deps.companyId, sessionId, taskId } }));
+      }
+      if (puts.length >= 600) await Promise.all(puts.splice(0));
+    }
+    await Promise.all(puts);
+    expect(ids).toHaveLength(500);
+    // The day-1 reminder falls due; passes run every 15 minutes for one day.
+    w.days(1.01);
+    let passes = 0;
+    const reminded = async () => { let n = 0; for (const id of ids) if ((await w.h.store.get(staleWaitNotifyKey(id, waiting["workflow"] ? (waiting["workflow"] as { revision: number }).revision : 0, "remind:1"))) !== undefined) n += 1; return n; };
+    while (passes < 96 && (await reminded()) < 500) { await w.sweep(); w.h.clock.advance(15 * 60); passes += 1; }
+    expect(await reminded()).toBe(500);
+    expect(passes).toBeLessThan(96);
+  }, 240_000);
 });

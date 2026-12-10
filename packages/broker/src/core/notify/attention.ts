@@ -24,6 +24,7 @@ import {
 import type { SessionChange } from "../sessions/summary.js";
 import { SessionStore } from "../sessions/store.js";
 import { upkeepExpiryOf, upkeepNoticeKey } from "../upkeep/keys.js";
+import { taskKey } from "../task-flow/keys.js";
 import { attentionEmail, type AttentionEmailLinks } from "./email-text.js";
 import { PENDING_PK, STALE_WAIT_SK_SUFFIX, STOPPED_BY_ADMIN, pendingRowKey, pendingStaleWaitKey } from "./pending-keys.js";
 import { NOTIFY_TARGETS_MAX, notifyTargetKey as targetKey, readNotifyPrefs, type NotifyTarget } from "./prefs.js";
@@ -168,11 +169,11 @@ async function writeQueuedRows(
   kind: AttentionKind,
   people: readonly string[],
   nowMs: number,
-  staleWait?: StaleWaitNote,
+  staleWait?: { note: StaleWaitNote; revision: number },
 ): Promise<void> {
   for (const developerId of people) {
     if (deps.pending !== false) await deps.store.put({
-      item: { ...(staleWait === undefined ? pendingKey : pendingStaleWaitKey)(change.orgId, developerId, change.sessionId, kind), entityType: "NOTIFY_PENDING", orgId: change.orgId, developerId, sessionId: change.sessionId, kind, at: change.at, ...(staleWait === undefined ? {} : { staleWait }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
+      item: { ...(staleWait === undefined ? pendingKey : pendingStaleWaitKey)(change.orgId, developerId, change.sessionId, kind), entityType: "NOTIFY_PENDING", orgId: change.orgId, developerId, sessionId: change.sessionId, kind, at: change.at, ...(staleWait === undefined ? {} : { staleWait: staleWait.note, staleWaitRevision: staleWait.revision }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
     });
     if (kind !== "upkeep_paused" && kind !== "setup_broken") await putInboxRow(deps.store, deps.log, { orgId: change.orgId, developerId, sessionId: change.sessionId, kind, at: change.at, nowMs }, INDEX_EXPIRY_ATTRIBUTE);
   }
@@ -205,7 +206,7 @@ export async function queueAttention(deps: { store: Pick<DocumentStore, "put" | 
  */
 export async function queueStaleWaitNotice(
   deps: { store: Pick<DocumentStore, "put" | "query">; now?: () => Date; log?: Log; realtime?: Pick<RealtimePublisher, "publish"> | undefined; peopleOf?: PeopleOf; pending?: boolean },
-  input: { session: AgentSessionRecord; note: StaleWaitNote },
+  input: { session: AgentSessionRecord; note: StaleWaitNote; /** The workflow revision of the wait the notice is about. */ revision: number },
 ): Promise<number> {
   const { session } = input;
   try {
@@ -217,7 +218,7 @@ export async function queueStaleWaitNotice(
     const changed: SessionChange = { orgId: session.orgId, sessionId: session.sessionId, at, session, summary: session.summary, previous: session.summary, summaryRevision: 0, statusChanged: false, stepChanged: false, ended: false };
     const onTask = await readTaskPeople(deps, changed);
     const people = await attentionRecipients(deps.store, session, session.summary, kind, onTask);
-    await writeQueuedRows(deps, changed, kind, people, nowMs, input.note);
+    await writeQueuedRows(deps, changed, kind, people, nowMs, { note: input.note, revision: input.revision });
     await publishAttentionChanged(deps.realtime, session.orgId, people, session.sessionId, kind);
     return people.length;
   } catch (error) {
@@ -450,7 +451,15 @@ export function batchEventId(orgId: string, developerId: string, target: string,
 /** The email route's key among a person's targets (a chat target's key always has a `:`). */
 export const EMAIL_TARGET = "email";
 
-interface PendingRow { key: { pk: string; sk: string }; orgId: OrgId; developerId: string; sessionId: string; kind: PendingKind; at: string; done: Set<string>; /** `stopped_by_admin` only: the admin's name as the stop wrote it. */ stoppedBy?: string; /** A reminder of a task that waits on a person for days (`queueStaleWaitNotice`): its words go on the status line. */ staleWait?: StaleWaitNote }
+interface PendingRow { key: { pk: string; sk: string }; orgId: OrgId; developerId: string; sessionId: string; kind: PendingKind; at: string; done: Set<string>; /** `stopped_by_admin` only: the admin's name as the stop wrote it. */ stoppedBy?: string; /** A reminder of a task that waits on a person for days (`queueStaleWaitNotice`): its words go on the status line. */ staleWait?: StaleWaitNote; /** The workflow revision of the wait that reminder is about: a row is told only while the task is still in that wait. */ staleWaitRevision?: number }
+
+/** The stale-wait fields of a stored row: its note, its wait revision and its own key ending, all three, or none of them (an ordinary row). Any mix is not one of ours: undefined. */
+function staleWaitFieldsOf(item: StoredDocument, sk: string): { staleWait?: StaleWaitNote; staleWaitRevision?: number } | undefined {
+  const note = staleWaitNoteOf(item["staleWait"]), revision = item["staleWaitRevision"];
+  const hasRevision = typeof revision === "number" && Number.isSafeInteger(revision);
+  if ((note !== undefined) !== sk.endsWith(STALE_WAIT_SK_SUFFIX) || (note !== undefined) !== hasRevision) return undefined;
+  return note === undefined || typeof revision !== "number" ? {} : { staleWait: note, staleWaitRevision: revision };
+}
 
 /** A row's sort key is its own (company, person, session, kind), with the stale-wait ending only on a reminder's row. */
 const isPendingSk = (sk: string, own: string): boolean => sk === own || sk === `${own}${STALE_WAIT_SK_SUFFIX}`;
@@ -469,10 +478,10 @@ function pendingRowOf(item: StoredDocument, nowSeconds: number): PendingRow | un
   // The email is sent at most once: a row claimed for an email (the hosted product's `emailClaimed`, written before the send) or marked sent counts as sent.
   if (item["emailSent"] === true || typeof item["emailClaimed"] === "number") done.add(EMAIL_TARGET);
   const stoppedBy = item["stoppedBy"];
-  const staleWait = staleWaitNoteOf(item["staleWait"]);
-  // A stale-wait row has its own key (`pendingStaleWaitKey`) and a note; an ordinary row has neither: a row with only one of the two is not one of ours.
-  if ((staleWait !== undefined) !== sk.endsWith(STALE_WAIT_SK_SUFFIX)) return undefined;
-  return { key: { pk: PENDING_PK, sk }, orgId: orgId, developerId, sessionId, kind: kind as PendingKind, at, done, ...(kind === STOPPED_BY_ADMIN && typeof stoppedBy === "string" ? { stoppedBy } : {}), ...(staleWait === undefined ? {} : { staleWait }) };
+  // A stale-wait row has its own key (`pendingStaleWaitKey`), a note and a wait revision; an ordinary row has none of the three.
+  const staleWait = staleWaitFieldsOf(item, sk);
+  if (staleWait === undefined) return undefined;
+  return { key: { pk: PENDING_PK, sk }, orgId: orgId, developerId, sessionId, kind: kind as PendingKind, at, done, ...(kind === STOPPED_BY_ADMIN && typeof stoppedBy === "string" ? { stoppedBy } : {}), ...staleWait };
 }
 
 /** One person's marker: when it last sent anything, per target how many tries failed in a row and when it may try again, and the local day whose digest was last sent. */
@@ -700,7 +709,8 @@ async function urgentRowsOf(
 ): Promise<PendingRow[]> {
   const sendable: PendingRow[] = [];
   for (const row of rows) {
-    const isUrgent = urgent === undefined || isNoticeKind(row.kind)
+    // The notice that a task closes tomorrow is never held for quiet hours or a digest: held, it could arrive at or after the close it announces.
+    const isUrgent = row.staleWait === "closing" ? true : urgent === undefined || isNoticeKind(row.kind)
       ? false
       : await urgent(orgId, { developerId, sessionId: row.sessionId, kind: row.kind }).catch(() => false);
     if (isUrgent === true) sendable.push(row);
@@ -794,6 +804,9 @@ async function resolveTaskRow(
   if (access === undefined || kind !== row.kind || (session.endedAt !== undefined && kind !== "done" && kind !== "failed")) return { state: "stale" };
   // The summary can lag the task: read the task itself right before it is told, and drop a row whose state it has moved past (a plan approved while the "needs you" waited).
   if (deps.taskMoved !== undefined && await deps.taskMoved(session, kind).catch(() => false)) return { state: "stale" };
+  // A reminder (or the notice of the close) is told only while the task is still in the wait it is about: a person who answered meanwhile, or a new wait of the same kind, drops it.
+  const gate = await staleWaitGate(deps.store, session, row);
+  if (gate !== undefined) return gate;
   // A reminder of a long wait is a new message: it is never held back because the thread already has the plan's card.
   if (row.staleWait === undefined && await isAlreadyCarded(deps, kind, session)) carded.add(row.sessionId);
   allowedSessions.set(row.sessionId, session);
@@ -801,6 +814,22 @@ async function resolveTaskRow(
   const title = oneLine(access.owner ? session.title : hideEmailAddresses(session.title), TITLE_MAX) || "A task";
   const base = oneLine(taskStatusText(sessionTaskStatus(session.summary)), 200);
   return { state: "current", line: { title, status: row.staleWait === undefined ? base : oneLine(staleWaitStatus(row.staleWait, base, STALE_WAIT_CLOSE_AFTER_DAYS), 300), link, kind } };
+}
+
+/** Whether the task is still in the wait (the workflow revision) a stale-wait row was written for: "moved" when it closed or its workflow moved on, "unknown" when the task cannot be read (the row waits for the next pass). */
+async function staleWaitStillCurrent(store: Pick<DocumentStore, "get">, session: AgentSessionRecord, revision: number): Promise<"current" | "moved" | "unknown"> {
+  if (session.subject.kind !== "task") return "moved";
+  let task: StoredDocument | undefined;
+  try { task = await store.get(taskKey(session.subject.taskId)); } catch { return "unknown"; }
+  const workflow = task?.["workflow"] as { revision?: unknown } | undefined;
+  return task === undefined || task["closedAt"] !== undefined || workflow?.revision !== revision ? "moved" : "current";
+}
+
+/** A stale-wait row's check against the task's wait: undefined when the row is ordinary or still current, else the resolution that drops it ("stale") or leaves it for the next sweep ("skip"). */
+async function staleWaitGate(store: Pick<DocumentStore, "get">, session: AgentSessionRecord, row: PendingRow): Promise<RowResolution | undefined> {
+  if (row.staleWait === undefined || row.staleWaitRevision === undefined) return undefined;
+  const still = await staleWaitStillCurrent(store, session, row.staleWaitRevision);
+  return still === "unknown" ? { state: "skip" } : still === "moved" ? { state: "stale" } : undefined;
 }
 
 async function resolvePendingRow(

@@ -68,19 +68,45 @@ export async function closeTracked(deps: TaskFlowDeps, task: TaskRecord): Promis
 
 export interface PullRequestRetryCounts { tried: number; cleared: number; gaveUp: number }
 
-/** One pass over the markers a close left: each closed task's pull requests are tried again. Bounded (`RETRY_READ_MAX`), never throws. */
+/** The place the retry has reached in the markers (`CLOSE_PR_SCAN`): one row per company, holding the store's opaque query cursor, so a company with more markers than one pass reads is covered over several passes. */
+const retryCursorKey = (companyId: string): { pk: string; sk: string } => ({ pk: companyScoped(companyId, "CLOSE_PR_SCAN"), sk: "CURSOR" });
+
+/**
+ * One pass over the markers a close left: each closed task's pull requests are tried again. Bounded (`RETRY_READ_MAX` markers a pass, the place kept so the markers past the first page are reached on the next passes, and a
+ * marker that cannot be retried yet does not hold the ones behind it), never throws.
+ */
 export async function retryPullRequestCloses(deps: TaskFlowDeps, nowMs: number): Promise<PullRequestRetryCounts> {
   const counts: PullRequestRetryCounts = { tried: 0, cleared: 0, gaveUp: 0 };
   try {
-    const page = await deps.store.query({ pk: companyScoped(deps.companyId, CLOSE_PR_PENDING), limit: RETRY_READ_MAX });
+    const page = await readRetryPage(deps);
     for (const row of page.items) {
       if (row["entityType"] !== CLOSE_PR_PENDING || row["orgId"] !== deps.companyId || typeof row["taskId"] !== "string") continue;
       await retryOne(deps, row["taskId"], typeof row["attempts"] === "number" ? row["attempts"] : 0, Date.parse(typeof row["updatedAt"] === "string" ? row["updatedAt"] : ""), nowMs, counts);
     }
+    await keepRetryCursor(deps, page.cursor);
   } catch (error) {
     log(deps, { event: "task_flow.close_pull_request_retry_failed", error: error instanceof Error ? error.name : "unknown" });
   }
   return counts;
+}
+
+/** The next page of markers from the kept place. A place the store no longer knows is forgotten (the next pass starts from the top) and the error goes to the caller. */
+async function readRetryPage(deps: TaskFlowDeps): Promise<Awaited<ReturnType<TaskFlowDeps["store"]["query"]>>> {
+  const cursorKey = retryCursorKey(deps.companyId);
+  const kept = await deps.store.get(cursorKey).catch(() => undefined);
+  const cursor = kept?.["entityType"] === "CLOSE_PR_SCAN" && kept["orgId"] === deps.companyId && typeof kept["cursor"] === "string" ? kept["cursor"] : undefined;
+  try {
+    return await deps.store.query({ pk: companyScoped(deps.companyId, CLOSE_PR_PENDING), limit: RETRY_READ_MAX, ...(cursor === undefined ? {} : { cursor }) });
+  } catch (error) {
+    await deps.store.delete({ key: cursorKey }).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function keepRetryCursor(deps: TaskFlowDeps, cursor: string | undefined): Promise<void> {
+  const cursorKey = retryCursorKey(deps.companyId);
+  if (cursor === undefined) await deps.store.delete({ key: cursorKey }).catch(() => undefined);
+  else await deps.store.put({ item: { ...cursorKey, entityType: "CLOSE_PR_SCAN", orgId: deps.companyId, cursor, updatedAt: iso(deps) } }).catch(() => undefined);
 }
 
 async function retryOne(deps: TaskFlowDeps, taskId: string, attempts: number, updatedMs: number, nowMs: number, counts: PullRequestRetryCounts): Promise<void> {

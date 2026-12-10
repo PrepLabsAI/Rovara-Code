@@ -2,7 +2,7 @@
 // could last for ever. This sweep reminds the owner after 1 and 3 days (the "needs you" notices: the thread the task started in, the inbox, email), sends a notice 24 hours before the close, and after 14 days closes the task through the
 // normal close path WITH its open Rovara pull request (the branch stays, so the pull request can be reopened) - but never a task whose work may not be published: that one gets one last reminder instead.
 //
-//   - Reads are bounded: ONE page of the company's open sessions a pass (`STALE_WAIT_PAGE`), the place kept in the store between passes (a deployed schedule is a different function instance each time), and one task read each.
+//   - Reads are bounded: up to `STALE_WAIT_PAGES_PER_PASS` pages of the company's open sessions a pass (`STALE_WAIT_PAGE` each) and the time budget, the place kept in the store between passes (a deployed schedule is a different function instance each time), and one task read each.
 //   - Idempotent: every notice is one NOTIFY row per task, wait revision and step, written only while absent, BEFORE the notice is queued; a revision that moves (a person answered, a new wait began) starts the clock again.
 //   - Design review keeps its own timings (core/design-review/wait.ts): a review's wait is never judged here.
 //   - NOTHING HERE APPROVES, ANSWERS OR DECIDES. The close is the one thing it does, and only after the notice stood for its lead time and the unpublished-work check passed.
@@ -12,6 +12,7 @@ import { staleWaitClosedWords, type StaleWaitNote } from "../notify/stale-wait-w
 import { SessionStore } from "../sessions/store.js";
 import { closeLoadedTask } from "../task-flow/close.js";
 import { retryPullRequestCloses } from "../task-flow/close-pull-request-retry.js";
+import { openRovaraPullRequests } from "../task-flow/close-pull-requests.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { readTask } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -20,7 +21,9 @@ import { waitsOnPerson } from "../task-flow/waits-on-person.js";
 import { publishedWorkCheck } from "./published-work.js";
 import { STALE_WAIT_TIMINGS, staleWaitDue, type StaleWaitStep, type StaleWaitTimings } from "./timings.js";
 
-/** The open sessions one pass looks at. Each is one task read (two or three more when it is due something). */
+/** Most pages (of `STALE_WAIT_PAGE` sessions) one pass reads: 2,000 sessions, so 96 passes a day cover about 190,000 session reads, ten times a 20,000-session company's open list. */
+export const STALE_WAIT_PAGES_PER_PASS = 20;
+/** The open sessions one page looks at. Each is one task read (two or three more when it is due something). */
 export const STALE_WAIT_PAGE = 100;
 /** What a pass leaves of its time for its own end (the place it keeps). */
 const EXIT_MARGIN_MS = 2_000;
@@ -47,38 +50,53 @@ export interface StaleWaitPorts {
   /** The task's People, when the host keeps them (see `queueAttention`). Absent: the owner and the people the session names. */
   peopleOf?: PeopleOf | undefined;
   pageSize?: number | undefined;
+  /** Most pages one pass reads. Default: `STALE_WAIT_PAGES_PER_PASS`. */
+  maxPages?: number | undefined;
 }
 
 export type StaleWaitOutcome = "gone" | "design_review" | "none" | "reminded" | "noticed" | "already_sent" | "no_route" | "closed" | "skipped_unpublished" | "stale" | "final_sent";
 
 export interface StaleWaitCounts { read: number; reminded: number; noticed: number; closed: number; skippedUnpublished: number; failed: number; pullRequestsRetried: number }
 
-/** The one pass: a page of open sessions, each settled. Never throws for one task: a task that fails is logged by code and looked at again next time. */
+/**
+ * The one pass: pages of open sessions, each session settled, until the list ends, the time budget is used or `STALE_WAIT_PAGES_PER_PASS` pages were read (a bound on one pass's work). The place is kept in the store, so the next
+ * pass goes on where this one stopped and a long list is covered over several passes. Never throws for one task: a task that fails is logged by code and looked at again next time.
+ */
 export async function sweepStaleWaits(ports: StaleWaitPorts): Promise<StaleWaitCounts> {
   const { flow } = ports;
   const clock = (): number => (flow.now?.() ?? new Date()).getTime();
   const deadline = ports.budgetMs === undefined ? Number.POSITIVE_INFINITY : clock() + Math.max(0, ports.budgetMs - EXIT_MARGIN_MS);
   const counts: StaleWaitCounts = { read: 0, reminded: 0, noticed: 0, closed: 0, skippedUnpublished: 0, failed: 0, pullRequestsRetried: 0 };
   const cursorKey = staleWaitScanKey(flow.companyId);
-  const cursor = await readCursor(flow.store, flow.companyId);
-  const page = await readPage(ports, cursorKey, cursor);
-  if (page === undefined) return { ...counts, failed: 1 };
-  let finished = true;
-  for (const row of page.items) {
-    if (clock() >= deadline) { finished = false; break; }
+  let cursor = await readCursor(flow.store, flow.companyId);
+  for (let pages = 0; pages < (ports.maxPages ?? STALE_WAIT_PAGES_PER_PASS); pages += 1) {
+    const page = await readPage(ports, cursorKey, cursor);
+    if (page === undefined) return { ...counts, failed: 1 };
+    // The place moves on only past a page that was settled whole; a page cut short by the time is read again (every step is idempotent).
+    if (!(await settlePage(ports, page.items, counts, deadline, clock))) break;
+    cursor = page.cursor;
+    // The end of the list: the next pass starts again at the top.
+    if (cursor === undefined || clock() >= deadline) break;
+  }
+  await keepCursor(flow.store, cursorKey, flow.companyId, cursor, clock());
+  // The pull-request step of closes that asked for it and did not finish (the process died after the close, or the code host failed): tried again, bounded (close-pull-request-retry.ts).
+  counts.pullRequestsRetried = (await retryPullRequestCloses(flow, clock())).tried;
+  return counts;
+}
+
+/** Every session of one page, settled. False when the time ran out first (the page is then read again). */
+async function settlePage(ports: StaleWaitPorts, items: readonly StoredDocument[], counts: StaleWaitCounts, deadline: number, clock: () => number): Promise<boolean> {
+  for (const row of items) {
+    if (clock() >= deadline) return false;
     counts.read += 1;
     try {
       tally(counts, await settleStaleWait(ports, row, clock()));
     } catch (error) {
       counts.failed += 1;
-      log(flow, { event: "task_flow.stale_wait_failed", error: error instanceof Error ? error.name : "unknown" });
+      log(ports.flow, { event: "task_flow.stale_wait_failed", error: error instanceof Error ? error.name : "unknown" });
     }
   }
-  // The place moves on only past a page that was settled whole; a page cut short by the time is read again (every step is idempotent).
-  if (finished) await keepCursor(flow.store, cursorKey, flow.companyId, page.cursor, clock());
-  // The pull-request step of closes that asked for it and did not finish (the process died after the close, or the code host failed): tried again, bounded (close-pull-request-retry.ts).
-  counts.pullRequestsRetried = (await retryPullRequestCloses(flow, clock())).tried;
-  return counts;
+  return true;
 }
 
 /** One page of the open sessions. A place the store no longer knows starts again from the top next time. */
@@ -148,7 +166,7 @@ export async function settleTaskWait(ports: StaleWaitPorts, taskId: string, nowM
   }
   if (due.kind === "none") return "none";
   if (due.kind === "remind") return sendNotice(ports, task, workflow.revision, `remind:${String(due.days)}` as StaleWaitNote, nowMs);
-  if (due.kind === "notice") return sendNotice(ports, task, workflow.revision, "closing", nowMs);
+  if (due.kind === "notice") return noticeOrFinal(ports, task, workflow.revision, nowMs);
   return closeStaleTask(ports, task, workflow.revision, nowMs);
 }
 
@@ -168,6 +186,23 @@ async function closingGate(flow: TaskFlowDeps, taskId: string, revision: number,
   return undefined;
 }
 
+/**
+ * The notice that the task closes tomorrow goes only to a task that WOULD close: the published-work check runs first. A task it cannot show to be published gets the honest final reminder at once (it will not be closed), never "closes tomorrow".
+ */
+async function noticeOrFinal(ports: StaleWaitPorts, task: TaskRecord, revision: number, nowMs: number): Promise<StaleWaitOutcome> {
+  const { flow } = ports;
+  if ((await flow.store.get(staleWaitNotifyKey(task.taskId, revision, "final"))) !== undefined) return "final_sent";
+  const check = await publishedWorkCheck(flow, task);
+  return check === "clean" ? sendNotice(ports, task, revision, "closing", nowMs) : finalInstead(ports, task, revision, nowMs, check);
+}
+
+/** The last reminder of a task that is not closed (its work is, or may be, unpublished), once per wait revision, with its log line. */
+async function finalInstead(ports: StaleWaitPorts, task: TaskRecord, revision: number, nowMs: number, reason: "unpublished" | "unchecked"): Promise<StaleWaitOutcome> {
+  const sent = await sendNotice(ports, task, revision, "final", nowMs);
+  if (sent === "reminded") log(ports.flow, { event: "task_flow.stale_close_skipped_unpublished", taskId: task.taskId, revision, reason });
+  return sent === "reminded" ? "skipped_unpublished" : sent === "already_sent" ? "final_sent" : sent;
+}
+
 /** One notice, once: its row first (only while absent), then the notice in the attention queue. A notice that could not be queued gives its row back, so the next pass tries again. */
 async function sendNotice(ports: StaleWaitPorts, task: TaskRecord, revision: number, step: StaleWaitStep, nowMs: number): Promise<StaleWaitOutcome> {
   const { flow } = ports;
@@ -179,7 +214,7 @@ async function sendNotice(ports: StaleWaitPorts, task: TaskRecord, revision: num
   const written = await flow.store.put({ item: { ...key, entityType: "STALE_WAIT_NOTIFY", schemaVersion: 1, taskId: task.taskId, workflowRevision: revision, step, at, orgId: flow.companyId, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + NOTICE_KEEP_BACKSTOP_SECONDS }, condition: when.absent() });
   if (!written.applied) return "already_sent";
   const session = live;
-  const queued = await queueStaleWaitNotice({ store: flow.store, ...(flow.now === undefined ? {} : { now: flow.now }), log: (entry) => log(flow, entry), ...(ports.peopleOf === undefined ? {} : { peopleOf: ports.peopleOf }) }, { session, note: step });
+  const queued = await queueStaleWaitNotice({ store: flow.store, ...(flow.now === undefined ? {} : { now: flow.now }), log: (entry) => log(flow, entry), ...(ports.peopleOf === undefined ? {} : { peopleOf: ports.peopleOf }) }, { session, note: step, revision });
   if (queued === 0) {
     await flow.store.delete({ key, condition: when.present() }).catch(() => undefined);
     return "no_route";
@@ -206,17 +241,15 @@ async function closeStaleTask(ports: StaleWaitPorts, task: TaskRecord, revision:
   // The last reminder went already: the task is left for its owner.
   if ((await flow.store.get(staleWaitNotifyKey(task.taskId, revision, "final"))) !== undefined) return "final_sent";
   const check = await publishedWorkCheck(flow, task);
-  if (check !== "clean") {
-    const sent = await sendNotice(ports, task, revision, "final", nowMs);
-    if (sent === "reminded") log(flow, { event: "task_flow.stale_close_skipped_unpublished", taskId: task.taskId, revision, reason: check });
-    return sent === "reminded" ? "skipped_unpublished" : sent === "already_sent" ? "final_sent" : sent;
-  }
+  if (check !== "clean") return finalInstead(ports, task, revision, nowMs, check);
   // The task is read again right before the close: a person who answered or decided meanwhile moved its workflow, and theirs is the newer word.
   const fresh = await readTask(flow, task.taskId);
   if (fresh === undefined || !isOpen(fresh, flow.companyId) || fresh.workflow?.revision !== revision || !waitsOnPerson(fresh.workflow)) return "stale";
+  // Before the close: the close closes the pull requests, and the line below must still say whether there was a branch.
+  const branch = await hasBranch(flow, fresh);
   if (!(await closedAtRevision(flow, fresh, revision))) return "stale";
   log(flow, { event: "task_flow.stale_wait_closed", taskId: task.taskId, revision });
-  await tellClosed(flow, fresh, timings, nowMs);
+  await tellClosed(flow, fresh, timings, nowMs, branch);
   await expireNoticeRows(flow, task.taskId, undefined, nowMs);
   return "closed";
 }
@@ -253,11 +286,17 @@ async function expireNoticeRows(flow: TaskFlowDeps, taskId: string, keepRevision
   }
 }
 
+/** Whether the task published a branch (a pull request was recorded for it): only then is "its branch is kept" true. Read before the close; a read that fails says no. */
+async function hasBranch(flow: TaskFlowDeps, task: TaskRecord): Promise<boolean> {
+  if ((task.workflow?.pullRequests ?? []).length > 0) return true;
+  return (await openRovaraPullRequests(flow, task)).length > 0;
+}
+
 /** The closed task says why: a line on its timeline. Best effort: the close stands without it. */
-async function tellClosed(flow: TaskFlowDeps, task: TaskRecord, timings: StaleWaitTimings, nowMs: number): Promise<void> {
+async function tellClosed(flow: TaskFlowDeps, task: TaskRecord, timings: StaleWaitTimings, nowMs: number, branch: boolean): Promise<void> {
   if (task.sessionId === undefined) return;
   try {
-    await new SessionStore(flow.store).appendEvent(flow.companyId, task.sessionId, { eventId: sessionEventId("status", `stale-wait-closed-${task.taskId}`), at: new Date(nowMs).toISOString(), type: "status", actor: { kind: "system" }, text: staleWaitClosedWords(timings.closeAfterDays) });
+    await new SessionStore(flow.store).appendEvent(flow.companyId, task.sessionId, { eventId: sessionEventId("status", `stale-wait-closed-${task.taskId}`), at: new Date(nowMs).toISOString(), type: "status", actor: { kind: "system" }, text: staleWaitClosedWords(timings.closeAfterDays, branch) });
   } catch (error) {
     log(flow, { event: "task_flow.stale_wait_close_line_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
   }

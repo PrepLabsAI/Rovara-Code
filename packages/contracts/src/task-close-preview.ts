@@ -44,7 +44,7 @@ export const TaskClosePreviewSchema = z.object({
 export const TaskClosePullRequestSchema = z.object({
   repository: z.string().min(1).max(200),
   number: z.number().int().positive(),
-  url: z.string().max(500),
+  url: z.string().min(1).max(500),
 }).strict();
 export const TASK_CLOSE_PULL_REQUESTS_MAX = 32;
 

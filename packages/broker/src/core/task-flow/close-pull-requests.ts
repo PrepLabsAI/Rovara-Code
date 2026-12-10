@@ -19,6 +19,9 @@ export const CLOSED_WITH_TASK_COMMENT = "Rovara closed this pull request because
 /** Rovara's own, still: open on its row, not taken up by a person (`leftOpen`) and not pushed to outside Rovara (`changedOutside`). Anything else is a person's now. */
 const rovaraOwns = (record: PullRequestRecord): boolean => record.state === "open" && record.leftOpen === undefined && record.changedOutside === undefined;
 
+/** A row the preview can list: what the contract accepts (a client that validates the list refuses a whole answer for one entry it cannot read). The close step does not need the list. */
+const listable = (record: PullRequestRecord): boolean => record.url.length >= 1 && record.url.length <= 500 && record.repository.length >= 1 && record.repository.length <= 200;
+
 async function pullRequestRows(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<PullRequestRecord[]> {
   const location = await workspaceKeys(deps, task.workspaceId);
   const page = await deps.store.query({ pk: location.workspaceKey.pk, sk: { op: "beginsWith", prefix: "PULL_REQUEST#" }, limit: PULL_REQUESTS_READ_MAX });
@@ -31,7 +34,7 @@ async function pullRequestRows(deps: Pick<TaskFlowDeps, "store" | "companyId">, 
 /** The open pull requests Rovara opened for the task, as its own rows say (no read of the code host). Never throws: a read that fails says none. */
 export async function openRovaraPullRequests(deps: Pick<TaskFlowDeps, "store" | "companyId" | "log">, task: TaskRecord): Promise<TaskClosePullRequest[]> {
   try {
-    return (await pullRequestRows(deps, task)).filter(rovaraOwns).map((record) => ({ repository: record.repository, number: record.number, url: record.url }));
+    return (await pullRequestRows(deps, task)).filter((record) => rovaraOwns(record) && listable(record)).map((record) => ({ repository: record.repository, number: record.number, url: record.url }));
   } catch (error) {
     log(deps, { event: "task_flow.close_pull_requests_unread", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
     return [];

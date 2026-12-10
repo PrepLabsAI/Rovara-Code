@@ -57,7 +57,7 @@ export const CORE_JOBS: readonly CoreJob[] = [
   // where the company's `ROVARA_CORE_SYSTEM_RUNS` flag covers it, so a runtime without one skips this job (`service_not_wired`) and the schedule is enabled only with that flag (infra/lib/core-engine.ts).
   { name: UPKEEP_NIGHT_JOB, trigger: { kind: "schedule", rate: "rate(1 hour)" }, run: service("upkeep") },
   // Tasks that wait on a person for days (core/stale-wait): reminders at 1 and 3 days, a notice a day before, and the close at 14 days (with the task's open Rovara pull request, and never a task whose work may not be published).
-  // Each pass reads ONE page of the company's open sessions (the place is kept in the store), so a pass is a bounded read of up to 100 sessions; every 15 minutes is far inside the one-day granularity of what it does.
+  // Each pass reads pages of the company's open sessions until its time budget or 20 pages (2,000 sessions) are used (the place is kept in the store), so a long list is covered over a few passes; every 15 minutes is far inside the one-day granularity of what it does.
   { name: "stale-waits", trigger: { kind: "schedule", rate: "rate(15 minutes)" }, run: async (runtime, budgetMs) => ({ ...(await sweepStaleWaits({ flow: runtime.flow.deps, budgetMs })) }) },
 ];
 
