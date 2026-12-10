@@ -7,7 +7,7 @@ import { runBrowserEvidence, type BrowserEvidenceDriver, type BrowserEvidenceSid
 
 const jpegOf = (seed: string) => { const bytes = new Uint8Array(2_000); bytes.set([0xff, 0xd8, 0xff]); bytes.set(new TextEncoder().encode(seed), 3); return bytes; };
 const traceOf = (feed: (recorder: ReturnType<typeof createBrowserTraceRecorder>) => void): BrowserTrace => { const recorder = createBrowserTraceRecorder(); feed(recorder); return recorder.trace(); };
-const planted = traceOf((r) => { r.console("error", "fixture: a console error on the new page"); r.request("GET", "/api/orders/1234567", 500); });
+const planted = traceOf((r) => { r.consoleMessage("error", "fixture: a console error on the new page"); r.request("GET", "/api/orders/1234567", 500); });
 const base = { isolation: "sandbox" as const, notShown: [], moreNotShown: 0, maskSelectors: [...BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS] };
 
 const driverOf = (trace: (side: BrowserEvidenceSide) => unknown): BrowserEvidenceDriver => ({
@@ -25,14 +25,14 @@ describe("runBrowserEvidence keeps the traces", () => {
   });
 
   it("makes the text safe again here: a query string a driver left in is gone", async () => {
-    const dirty = { ...planted, console: [{ level: "error", text: "see https://a.test/x?token=abcd1234", count: 1 }] };
+    const dirty = { ...planted, consoleLines: [{ level: "error", text: "see https://a.test/x?token=abcd1234", count: 1 }] };
     const got = await runBrowserEvidence({ ...base, routes: ["/trace"], driver: driverOf((side) => (side === "after" ? dirty : traceOf(() => undefined))) });
     const row = got.routes[0];
-    expect(row?.status === "shown" ? row.trace?.after.console[0]?.text : undefined).toBe("see https://a.test/x");
+    expect(row?.status === "shown" ? row.trace?.after.consoleLines[0]?.text : undefined).toBe("see https://a.test/x");
   });
 
   it("leaves a trace that does not read out, and still shows the page with its pictures and count", async () => {
-    const got = await runBrowserEvidence({ ...base, routes: ["/trace"], driver: driverOf(() => ({ console: "nonsense" })) });
+    const got = await runBrowserEvidence({ ...base, routes: ["/trace"], driver: driverOf(() => ({ consoleLines: "nonsense" })) });
     const row = got.routes[0];
     expect(row?.status).toBe("shown");
     expect(row).not.toHaveProperty("trace");
@@ -45,7 +45,7 @@ describe("runBrowserEvidence keeps the traces", () => {
   });
 
   it("drops a trace that holds what the run's credential scan knows, and keeps the picture", async () => {
-    const leaky = traceOf((r) => { r.console("error", "login failed for ada with hunter2-secret"); });
+    const leaky = traceOf((r) => { r.consoleMessage("error", "login failed for ada with hunter2-secret"); });
     const redactor = { contains: (bytes: Uint8Array) => Buffer.from(bytes).includes(Buffer.from("hunter2-secret")) };
     const got = await runBrowserEvidence({ ...base, routes: ["/trace"], redactor, driver: driverOf((side) => (side === "after" ? leaky : traceOf(() => undefined))) });
     const row = got.routes[0];

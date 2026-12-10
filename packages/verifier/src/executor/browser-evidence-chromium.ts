@@ -418,8 +418,8 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       // The page's own errors only: a console error about a request Rovara blocked (another origin) is not the change's.
       // M10: the same events, kept as a trace (the lines the page printed and the requests of its own origin that failed or were refused), up to the moment the page is frozen. Every other origin is blocked by Rovara, so its failures are not the change's.
       const recorder = createBrowserTraceRecorder();
-      page.on("console", (message) => { if ((message.type() === "error" || message.type() === "warning") && originOf(message.location().url) === origin) recorder.console(message.type(), scrubVisibleText(message.text())); });
-      page.on("pageerror", (error) => { recorder.console("error", scrubVisibleText(error.message)); });
+      page.on("console", (message) => { if ((message.type() === "error" || message.type() === "warning") && originOf(message.location().url) === origin) recorder.consoleMessage(message.type(), scrubVisibleText(message.text())); });
+      page.on("pageerror", (error) => { recorder.consoleMessage("error", scrubVisibleText(error.message)); });
       page.on("response", (response) => { if (originOf(response.url()) === origin) recorder.request(response.request().method(), response.url(), response.status()); });
       page.on("requestfailed", (request) => { if (originOf(request.url()) === origin && !/ERR_ABORTED|BLOCKED_BY_CLIENT/u.test(request.failure()?.errorText ?? "")) recorder.request(request.method(), request.url(), 0); });
       const arg = (verify: boolean): PageArg => ({ masks: [...BROWSER_EVIDENCE_TEXT_MASKS.map((item) => ({ ...item })), ...secretMasks], mask: BROWSER_EVIDENCE_TEXT_MASK, maxText: BROWSER_EVIDENCE_TEXT_SCAN_MAX,

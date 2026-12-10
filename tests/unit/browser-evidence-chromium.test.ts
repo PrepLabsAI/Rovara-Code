@@ -200,8 +200,8 @@ describe.skipIf(!haveChromium)("browser evidence traces in a real Chromium", () 
     expect(page.trace.before).toMatchObject({ consoleErrors: 0, consoleWarnings: 0, failedRequests: 0 });
     const { after } = page.trace;
     // The planted console error is in the trace, with the query string of its address gone.
-    expect(after.console.some((row) => row.level === "error" && row.text.startsWith("orders failed: http://127.0.0.1:") && row.text.endsWith("/api/orders/1234567") && !row.text.includes("token"))).toBe(true);
-    expect(after.console.some((row) => row.level === "warning" && row.text === "deprecated call")).toBe(true);
+    expect(after.consoleLines.some((row) => row.level === "error" && row.text.startsWith("orders failed: http://127.0.0.1:") && row.text.endsWith("/api/orders/1234567") && !row.text.includes("token"))).toBe(true);
+    expect(after.consoleLines.some((row) => row.level === "warning" && row.text === "deprecated call")).toBe(true);
     // Both failed requests are there: the order (500, its id and query gone from the path) and the missing asset (404).
     expect(after.requests).toEqual(expect.arrayContaining([{ method: "GET", path: "/api/orders/:id", status: 500, count: 1 }, { method: "GET", path: "/assets/missing.css", status: 404, count: 1 }]));
     expect(after.failedRequests).toBe(2);
@@ -209,6 +209,6 @@ describe.skipIf(!haveChromium)("browser evidence traces in a real Chromium", () 
     expect(JSON.stringify(page.trace)).not.toContain("abcd");
     // The existing page that prints one console error keeps its count, and its trace names the line.
     const checkout = got.routes.find((row) => row.route === "/checkout");
-    expect(checkout?.status === "shown" ? checkout.trace?.after.console[0]?.text : undefined).toBe("fixture: a console error on the new page");
+    expect(checkout?.status === "shown" ? checkout.trace?.after.consoleLines[0]?.text : undefined).toBe("fixture: a console error on the new page");
   }, 120_000);
 });

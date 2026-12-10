@@ -23,9 +23,9 @@ const recorded = (feed: (recorder: ReturnType<typeof createBrowserTraceRecorder>
 describe("the trace recorder", () => {
   it("keeps console errors and warnings (other levels are ignored) and counts equal lines once", () => {
     const trace = recorded((r) => {
-      r.console("error", "TypeError: x is undefined"); r.console("error", "TypeError: x is undefined"); r.console("warning", "deprecated"); r.console("log", "hello"); r.console("info", "hi");
+      r.consoleMessage("error", "TypeError: x is undefined"); r.consoleMessage("error", "TypeError: x is undefined"); r.consoleMessage("warning", "deprecated"); r.consoleMessage("log", "hello"); r.consoleMessage("info", "hi");
     });
-    expect(trace.console).toEqual([{ level: "error", text: "TypeError: x is undefined", count: 2 }, { level: "warning", text: "deprecated", count: 1 }]);
+    expect(trace.consoleLines).toEqual([{ level: "error", text: "TypeError: x is undefined", count: 2 }, { level: "warning", text: "deprecated", count: 1 }]);
     expect(trace.consoleErrors).toBe(2);
     expect(trace.consoleWarnings).toBe(1);
     expect(trace.truncated).toBe(false);
@@ -67,7 +67,7 @@ describe("the trace recorder", () => {
       expect(path).not.toContain(secret);
       expect(path.startsWith("/")).toBe(true);
       // The same path through the schema (a producer that forgot) and through the recorder is just as clean.
-      const parsed = BrowserTraceSchema.parse({ console: [], requests: [{ method: "GET", path: address, status: 500, count: 1 }], consoleErrors: 0, consoleWarnings: 0, failedRequests: 1, truncated: false });
+      const parsed = BrowserTraceSchema.parse({ consoleLines: [], requests: [{ method: "GET", path: address, status: 500, count: 1 }], consoleErrors: 0, consoleWarnings: 0, failedRequests: 1, truncated: false });
       expect(parsed.requests[0]!.path).not.toContain(secret);
       const recorder = createBrowserTraceRecorder();
       recorder.request("GET", address, 500);
@@ -85,9 +85,9 @@ describe("the trace recorder", () => {
 
   it("holds each list to its limit, counts every event in the totals and says it was cut", () => {
     const trace = recorded((r) => {
-      for (let n = 0; n < 20; n += 1) { r.console("error", `error ${String(n)}`); r.request("GET", `/missing-${String(n)}`, 404); }
+      for (let n = 0; n < 20; n += 1) { r.consoleMessage("error", `error ${String(n)}`); r.request("GET", `/missing-${String(n)}`, 404); }
     });
-    expect(trace.console).toHaveLength(BROWSER_TRACE_LIMITS.console);
+    expect(trace.consoleLines).toHaveLength(BROWSER_TRACE_LIMITS.consoleLines);
     expect(trace.requests).toHaveLength(BROWSER_TRACE_LIMITS.requests);
     expect(trace.consoleErrors).toBe(20);
     expect(trace.failedRequests).toBe(20);
@@ -97,9 +97,9 @@ describe("the trace recorder", () => {
 
   it("stops recording when told to (what the frozen, cut-off page does is not the change's)", () => {
     const recorder = createBrowserTraceRecorder();
-    recorder.console("error", "before the freeze");
+    recorder.consoleMessage("error", "before the freeze");
     recorder.stop();
-    recorder.console("error", "after the freeze");
+    recorder.consoleMessage("error", "after the freeze");
     recorder.request("GET", "/x", 0);
     expect(recorder.trace()).toMatchObject({ consoleErrors: 1, failedRequests: 0 });
   });
@@ -107,23 +107,23 @@ describe("the trace recorder", () => {
 
 describe("the trace schema", () => {
   it("makes text and paths safe again on every read, so a producer that forgot cannot put a query string in the pack", () => {
-    const read = BrowserTraceSchema.parse({ console: [{ level: "error", text: "see https://a.test/x?token=abcd1234", count: 1 }], requests: [{ method: "GET", path: "/orders/1234567?x=1", status: 500, count: 1 }], consoleErrors: 1, consoleWarnings: 0, failedRequests: 1, truncated: false });
-    expect(read.console[0]?.text).toBe("see https://a.test/x");
+    const read = BrowserTraceSchema.parse({ consoleLines: [{ level: "error", text: "see https://a.test/x?token=abcd1234", count: 1 }], requests: [{ method: "GET", path: "/orders/1234567?x=1", status: 500, count: 1 }], consoleErrors: 1, consoleWarnings: 0, failedRequests: 1, truncated: false });
+    expect(read.consoleLines[0]?.text).toBe("see https://a.test/x");
     expect(read.requests[0]?.path).toBe("/orders/:id");
   });
 
   it("refuses a trace whose totals are below the lists, an unknown level, a good status and unknown keys", () => {
-    const good = { console: [{ level: "error", text: "x", count: 3 }], requests: [], consoleErrors: 3, consoleWarnings: 0, failedRequests: 0, truncated: false };
+    const good = { consoleLines: [{ level: "error", text: "x", count: 3 }], requests: [], consoleErrors: 3, consoleWarnings: 0, failedRequests: 0, truncated: false };
     expect(BrowserTraceSchema.safeParse(good).success).toBe(true);
     expect(BrowserTraceSchema.safeParse({ ...good, consoleErrors: 2 }).success).toBe(false);
-    expect(BrowserTraceSchema.safeParse({ ...good, console: [{ level: "log", text: "x", count: 1 }] }).success).toBe(false);
+    expect(BrowserTraceSchema.safeParse({ ...good, consoleLines: [{ level: "log", text: "x", count: 1 }] }).success).toBe(false);
     expect(BrowserTraceSchema.safeParse({ ...good, requests: [{ method: "GET", path: "/", status: 200, count: 1 }], failedRequests: 1 }).success).toBe(false);
     expect(BrowserTraceSchema.safeParse({ ...good, extra: 1 }).success).toBe(false);
   });
 });
 
 const clean = EMPTY_BROWSER_TRACE;
-const planted: BrowserTrace = recorded((r) => { r.console("error", "fixture: a console error on the new page"); r.request("GET", "/api/orders/1234567", 500); r.console("warning", "deprecated call"); });
+const planted: BrowserTrace = recorded((r) => { r.consoleMessage("error", "fixture: a console error on the new page"); r.request("GET", "/api/orders/1234567", 500); r.consoleMessage("warning", "deprecated call"); });
 
 describe("a planted console error is caught", () => {
   it("is new when the after visit has it and the before visit did not", () => {
@@ -141,8 +141,8 @@ describe("a planted console error is caught", () => {
   });
 
   it("counts a line that happened more often only as new when its text is new", () => {
-    const twice = recorded((r) => { r.console("error", "boom"); r.console("error", "boom"); });
-    const once = recorded((r) => { r.console("error", "boom"); });
+    const twice = recorded((r) => { r.consoleMessage("error", "boom"); r.consoleMessage("error", "boom"); });
+    const once = recorded((r) => { r.consoleMessage("error", "boom"); });
     expect(browserTraceFindings(once, twice).newConsoleErrors).toBe(0);
   });
 });
@@ -226,7 +226,7 @@ describe("the trace travels: executor line, upload and store", () => {
   it("refuses a captured run whose trace is out of bounds, whole", () => {
     const bad = captured();
     const row = bad.routes[0];
-    if (row?.status === "shown") row.trace = { before: clean, after: { ...planted, console: Array.from({ length: 9 }, () => ({ level: "error" as const, text: "x", count: 1 })) } };
+    if (row?.status === "shown") row.trace = { before: clean, after: { ...planted, consoleLines: Array.from({ length: 9 }, () => ({ level: "error" as const, text: "x", count: 1 })) } };
     expect(() => checkedBrowserEvidenceCaptured(bad)).toThrow();
   });
 
@@ -234,6 +234,6 @@ describe("the trace travels: executor line, upload and store", () => {
     const base = { t: "shot", route: "/trace", ok: true, consoleErrors: 1, jpegBase64: Buffer.from(jpegBytes("a")).toString("base64") };
     expect(BrowserEvidenceExecutorLineSchema.safeParse({ ...base, trace: planted }).success).toBe(true);
     expect(BrowserEvidenceExecutorLineSchema.safeParse(base).success).toBe(true);
-    expect(BrowserEvidenceExecutorLineSchema.safeParse({ ...base, trace: { console: "no" } }).success).toBe(false);
+    expect(BrowserEvidenceExecutorLineSchema.safeParse({ ...base, trace: { consoleLines: "no" } }).success).toBe(false);
   });
 });

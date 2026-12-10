@@ -9,7 +9,7 @@
 import { z } from "zod";
 import { redactText } from "./redaction.js";
 
-export const BROWSER_TRACE_LIMITS = Object.freeze({ console: 8, requests: 8, text: 160, path: 120, count: 1_000_000 });
+export const BROWSER_TRACE_LIMITS = Object.freeze({ consoleLines: 8, requests: 8, text: 160, path: 120, count: 1_000_000 });
 export const BROWSER_TRACE_LEVELS = ["error", "warning"] as const;
 export type BrowserTraceLevel = (typeof BROWSER_TRACE_LEVELS)[number];
 /** The unit of the failed request count a browser-evidence page carries in the check's `measures` (base: before, head: after), beside the console error count. */
@@ -19,7 +19,7 @@ export type BrowserTraceConsole = { level: BrowserTraceLevel; text: string; coun
 /** `status` 0 is a request that failed without an answer (the connection dropped, the host refused). */
 export type BrowserTraceRequest = { method: string; path: string; status: number; count: number };
 export type BrowserTrace = {
-  console: BrowserTraceConsole[];
+  consoleLines: BrowserTraceConsole[];
   requests: BrowserTraceRequest[];
   /** Every console error the page printed, listed or not (the page's own origin; an uncaught page error counts as one). */
   consoleErrors: number;
@@ -73,11 +73,11 @@ const RequestEntrySchema = z.object({
 }).strict();
 /** The trace as the wire, the store and the pack carry it. Strict about shape and bounds; the text and the path are made safe again on every read (a producer that forgot cannot put a query string in the pack). */
 export const BrowserTraceSchema: z.ZodType<BrowserTrace, unknown> = z.object({
-  console: z.array(ConsoleEntrySchema).max(BROWSER_TRACE_LIMITS.console),
+  consoleLines: z.array(ConsoleEntrySchema).max(BROWSER_TRACE_LIMITS.consoleLines),
   requests: z.array(RequestEntrySchema).max(BROWSER_TRACE_LIMITS.requests),
   consoleErrors: Total, consoleWarnings: Total, failedRequests: Total, truncated: z.boolean(),
 }).strict().superRefine((trace, context) => {
-  const listedErrors = trace.console.filter((entry) => entry.level === "error").reduce((sum, entry) => sum + entry.count, 0);
+  const listedErrors = trace.consoleLines.filter((entry) => entry.level === "error").reduce((sum, entry) => sum + entry.count, 0);
   const listedFailures = trace.requests.reduce((sum, entry) => sum + entry.count, 0);
   if (listedErrors > trace.consoleErrors) context.addIssue({ code: "custom", path: ["consoleErrors"], message: "the total is at least the errors listed" });
   if (listedFailures > trace.failedRequests) context.addIssue({ code: "custom", path: ["failedRequests"], message: "the total is at least the requests listed" });
@@ -86,12 +86,12 @@ export const BrowserTraceSchema: z.ZodType<BrowserTrace, unknown> = z.object({
 export type BrowserTracePair = { before: BrowserTrace; after: BrowserTrace };
 export const BrowserTracePairSchema: z.ZodType<BrowserTracePair, unknown> = z.object({ before: BrowserTraceSchema, after: BrowserTraceSchema }).strict();
 
-export const EMPTY_BROWSER_TRACE: BrowserTrace = Object.freeze({ console: [], requests: [], consoleErrors: 0, consoleWarnings: 0, failedRequests: 0, truncated: false });
+export const EMPTY_BROWSER_TRACE: BrowserTrace = Object.freeze({ consoleLines: [], requests: [], consoleErrors: 0, consoleWarnings: 0, failedRequests: 0, truncated: false });
 
 /** What one page visit collects: the driver feeds it the page's events and reads the trace once, after the load and before the page is frozen. */
 export type BrowserTraceRecorder = {
   /** A console message of the app's own origin (or an uncaught page error, with `level` "error"). Other levels are ignored. */
-  console(level: string, text: unknown): void;
+  consoleMessage(level: string, text: unknown): void;
   /** A response or a failed request of the app's origin. `status` 0: no answer. A status below 400 is ignored. */
   request(method: string, address: string, status: number): void;
   /** Stops recording: what the page does while it is frozen and cut off is not the change's. Later calls are ignored. */
@@ -107,12 +107,12 @@ export function createBrowserTraceRecorder(): BrowserTraceRecorder {
   let stopped = false;
   const room = (rows: Map<string, unknown>, key: string, limit: number): boolean => rows.has(key) || rows.size < limit;
   return {
-    console(level, text) {
+    consoleMessage(level, text) {
       if (stopped || (level !== "error" && level !== "warning")) return;
       if (level === "error") totals.errors = Math.min(BROWSER_TRACE_LIMITS.count, totals.errors + 1); else totals.warnings = Math.min(BROWSER_TRACE_LIMITS.count, totals.warnings + 1);
       const clean = safeTraceText(text);
       const key = `${level}\u0000${clean}`;
-      if (!room(consoleRows, key, BROWSER_TRACE_LIMITS.console)) { truncated = true; return; }
+      if (!room(consoleRows, key, BROWSER_TRACE_LIMITS.consoleLines)) { truncated = true; return; }
       const row = consoleRows.get(key) ?? { level, text: clean, count: 0 };
       row.count = Math.min(BROWSER_TRACE_LIMITS.count, row.count + 1);
       consoleRows.set(key, row);
@@ -130,7 +130,7 @@ export function createBrowserTraceRecorder(): BrowserTraceRecorder {
     },
     stop() { stopped = true; },
     trace() {
-      return { console: [...consoleRows.values()].map((row) => ({ ...row })), requests: [...requestRows.values()].map((row) => ({ ...row })), consoleErrors: totals.errors, consoleWarnings: totals.warnings, failedRequests: totals.failed, truncated };
+      return { consoleLines: [...consoleRows.values()].map((row) => ({ ...row })), requests: [...requestRows.values()].map((row) => ({ ...row })), consoleErrors: totals.errors, consoleWarnings: totals.warnings, failedRequests: totals.failed, truncated };
     },
   };
 }
@@ -139,9 +139,9 @@ export function createBrowserTraceRecorder(): BrowserTraceRecorder {
 export type BrowserTraceFindings = { newConsole: BrowserTraceConsole[]; newRequests: BrowserTraceRequest[]; newConsoleErrors: number; newFailedRequests: number };
 
 export function browserTraceFindings(before: BrowserTrace, after: BrowserTrace): BrowserTraceFindings {
-  const seenConsole = new Set(before.console.map((row) => `${row.level}\u0000${row.text}`));
+  const seenConsole = new Set(before.consoleLines.map((row) => `${row.level}\u0000${row.text}`));
   const seenRequests = new Set(before.requests.map((row) => `${row.method} ${row.path} ${String(row.status)}`));
-  const newConsole = after.console.filter((row) => !seenConsole.has(`${row.level}\u0000${row.text}`));
+  const newConsole = after.consoleLines.filter((row) => !seenConsole.has(`${row.level}\u0000${row.text}`));
   const newRequests = after.requests.filter((row) => !seenRequests.has(`${row.method} ${row.path} ${String(row.status)}`));
   const sum = (rows: ReadonlyArray<{ count: number }>) => rows.reduce((total, row) => total + row.count, 0);
   return { newConsole, newRequests, newConsoleErrors: sum(newConsole.filter((row) => row.level === "error")), newFailedRequests: sum(newRequests) };

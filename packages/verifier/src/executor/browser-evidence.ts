@@ -73,7 +73,7 @@ type Kept = BrowserEvidenceShot & { consoleErrors: number; trace?: BrowserTrace 
 /** Whether any line or path of a trace holds what the run's credential scan knows (defence in depth: the driver's own scrub is the first line). A scan that throws counts as a match. */
 function traceHoldsCredential(trace: BrowserTrace, redactor: BrowserEvidenceRunInput["redactor"]): boolean {
   if (redactor === undefined) return false;
-  try { return [...trace.console.map((row) => row.text), ...trace.requests.map((row) => row.path)].some((text) => redactor.contains(Buffer.from(text, "utf8"))); } catch { return true; }
+  try { return [...trace.consoleLines.map((row) => row.text), ...trace.requests.map((row) => row.path)].some((text) => redactor.contains(Buffer.from(text, "utf8"))); } catch { return true; }
 }
 
 /** One driver answer, held to what it says it is. Never throws; never keeps the driver's own words. */
