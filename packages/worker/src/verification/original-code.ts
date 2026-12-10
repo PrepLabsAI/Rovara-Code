@@ -120,6 +120,46 @@ export function gitOriginalCode(repositories: readonly OriginalCodeRepository[])
 }
 
 /**
+ * Runs `work` on the agent's own files and puts them back exactly afterwards: whatever `work` wrote to the working tree (a started app's lockfile, a generated type file, a database file, a file it created) is undone, and the
+ * tree must equal the one recorded before (checked, as `gitOriginalCode` checks it). The agent's tree is kept under ORIGINAL_CODE_REF while `work` runs, so a worker that stops meanwhile is recovered by `recoverAgentFiles`.
+ * Fails closed like `gitOriginalCode`: a restore that fails, or a command that was stopped without the stop being confirmed, is an `AgentFilesRestoreError` (the task must not go on). A `work` that fails with another error
+ * is thrown again once the files are back.
+ */
+export async function keepingAgentTree<T>(directories: readonly string[], work: () => Promise<T>): Promise<T> {
+  const kept: { directory: string; agentTree: string }[] = [];
+  let result: { value: T } | undefined;
+  let workError: unknown;
+  try {
+    for (const entry of directories) {
+      const directory = await git(entry, ["rev-parse", "--show-toplevel"]);
+      if (kept.some((other) => other.directory === directory)) continue;
+      const agentTree = await workingTree(directory);
+      // The agent's files are safe in the object store before `work` can change any of them.
+      await git(directory, ["update-ref", ORIGINAL_CODE_REF, agentTree]);
+      kept.push({ directory, agentTree });
+    }
+    result = { value: await work() };
+  } catch (error) {
+    workError = error;
+  }
+  // As in `gitOriginalCode`: a command that could not be confirmed stopped may still be writing, so nothing is restored (the agent's files stay under the ref) and the task must not go on.
+  if (workError instanceof RunnerKillUnconfirmedError && kept.length > 0) {
+    throw new AgentFilesRestoreError(`Rovara could not confirm that the command it ran stopped, so it did not restore the agent's files; they are kept under ${ORIGINAL_CODE_REF}.`, { unconfirmedStop: true });
+  }
+  const failures: string[] = [];
+  for (const { directory, agentTree } of kept.reverse()) {
+    try {
+      await restore(directory, agentTree);
+    } catch (error) {
+      failures.push(`${directory}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (failures.length > 0) throw new AgentFilesRestoreError(`Rovara could not restore the agent's files after running the app; they are kept under ${ORIGINAL_CODE_REF}. ${failures.join("; ")}`);
+  if (result === undefined) throw workError;
+  return result.value;
+}
+
+/**
  * Puts back the agent's files a stopped worker left under ORIGINAL_CODE_REF, before a task starts. Returns the
  * directories it restored. A repository without the ref is left alone.
  */

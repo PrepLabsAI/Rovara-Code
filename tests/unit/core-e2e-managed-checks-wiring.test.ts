@@ -46,6 +46,16 @@ describe("managed CHECKS wiring", () => {
     expect(await h.store.get(dispatchRowKey(h.deps.companyId, h.task.taskId, workflow.revision))).toMatchObject({ kind: "CHECKS" });
   });
 
+  it("tells the evidence keeper only to drop the run's browser-evidence hand-off when the application checks are queued (nothing is kept for code that is not final)", async () => {
+    const h = await fixture();
+    const calls: Array<Record<string, unknown>> = [];
+    h.deps.keepEvidence = async (input) => { calls.push({ ...input }); };
+    await recordBuilt(h.deps, h.task, h.operation, h.ended);
+    expect((await readTask(h.deps, h.task.taskId))!.workflow!).toMatchObject({ stage: "VERIFY", state: "WAITING" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ dropBrowserUploadOnly: true });
+  });
+
   it("keeps a missing required verifier blocked, never falling through to ordinary review", async () => {
     const h = await fixture(); delete h.deps.e2e;
     await recordBuilt(h.deps, h.task, h.operation, h.ended);

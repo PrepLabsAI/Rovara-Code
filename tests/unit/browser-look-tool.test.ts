@@ -65,7 +65,9 @@ describe("looking at one page of the running app", () => {
 
   it("says why there is no picture, in fixed words: the app does not start, the port is taken, the page does not load, the capture runs out of time", async () => {
     expect(await lookAtPage(world({ appFails: true }).input())).toEqual({ ok: false, reason: "app_did_not_start" });
-    expect(await lookAtPage(world({ probes: [1] }).input())).toEqual({ ok: false, reason: "app_did_not_start" });
+    expect(await lookAtPage(world({ probes: [1] }).input())).toEqual({ ok: false, reason: "port_in_use" });
+    // The port busy only AFTER the app was stopped (something it left behind) is an app that did not stay clean, not a port that was taken.
+    expect(await lookAtPage(world({ probes: [0, 1] }).input())).toEqual({ ok: false, reason: "app_did_not_start" });
     expect(await lookAtPage(world({ shotFails: true }).input())).toEqual({ ok: false, reason: "page_did_not_load" });
     expect(await lookAtPage(world({ execFault: { timedOut: true } }).input())).toEqual({ ok: false, reason: "time_limit" });
     // Bytes that are not a JPEG are no picture.

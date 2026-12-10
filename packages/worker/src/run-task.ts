@@ -91,7 +91,7 @@ import { currentWorkspaceSafety } from "./workspace-safety.js";
 import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import { assertWorkspaceReset, withWorkspaceGuard } from "./workspace-quarantine.js";
 import { assertStepMayRun } from "./install-pending.js";
-import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
+import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, keepingAgentTree, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
 import type { collectBrowserEvidence, lookAtPage } from "./browser-evidence-run.js";
 import { codingRunBrowserRecipe, saveStageBrowserEvidence } from "./browser-evidence-stage.js";
 import { lookAtPageToolFor } from "./browser-look-tool.js";
@@ -828,7 +828,9 @@ async function runTask(
   const knowledgePropose = createKnowledgePropose({ mode: payloadMode, emit: (proposal) => { void emit("progress", { [KNOWLEDGE_PROPOSALS_FIELD]: [proposal] }).catch(() => undefined); } });
   // TE-H1: the coding agent may LOOK at a page of the running app while it works, as it runs tests (the recipe the broker sent; see browser-look-tool.ts). Only a coding run that was sent the recipe (so only a worker that lists task.browserEvidenceCoding.v1), and only where the app can run (the task sandbox). Each look is bounded by the capture's own run limit and the full check budget; the tool caps the number of looks, which is what bounds their total.
   const lookTool = lookAtPageToolFor(invocation.payload, {
-    repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies, fallbackDocker: fileToolsDocker,
+    repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), rootPath: canonicalRoot,
+    // The base runners of the run (scoped to its repositories), not the check round's wrappers: a look never touches the general fakes' or the model helper's round state.
+    runners: scopeChecks(baseCheckRunners), sandboxName: sandbox?.name, dependencies, fallbackDocker: fileToolsDocker, keepAgentTree: keepingAgentTree,
     signal: verificationStop.signal, budgetMs: () => checkBudgetMs(), note: (message) => { void events.append("progress", { message }).catch(() => undefined); },
   });
   // The session's options are the same whether the conversation is new or reopened; a reopened one also names its session file.

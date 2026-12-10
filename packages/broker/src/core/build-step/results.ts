@@ -333,7 +333,11 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
       }
     }
     if (results.length === 0 && !reviewOnly) { failure = WORKFLOW_BLOCK_REASONS.noCheckResults; throw new Error("there are no selected check results"); }
-    if (mode === "IMPLEMENT" && await queueApplicationChecks(deps, task, workflow, candidate, expectedBase, now)) return;
+    if (mode === "IMPLEMENT" && await queueApplicationChecks(deps, task, workflow, candidate, expectedBase, now)) {
+      // The code is not final until its application checks pass, so no evidence is kept for it now; the run's browser-evidence hand-off is dropped instead of left to expire.
+      await deps.keepEvidence?.({ task, operation, workflow, candidateDigest: candidate.digest, checks: checks.data.checks, dropBrowserUploadOnly: true }).catch(() => undefined);
+      return;
+    }
     next = recordWorkflowVerification(verifying, {
       candidate,
       checks: { candidateDigest: candidate.digest, producer: "agentx-worker-checks", environmentId: task.workspaceId, recordedAt: now, results, ...reviewOnlyMarks(reviewOnly, checks.data) },

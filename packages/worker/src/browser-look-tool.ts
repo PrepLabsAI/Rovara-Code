@@ -8,7 +8,10 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { isBrowserEvidenceRoute, type BrowserEvidenceRecipe } from "@agentx/contracts";
-import { lookAtPage, type LookAtPageInput, type LookAtPageResult } from "./browser-evidence-run.js";
+import { lookAtPage, type AgentTreeKeeper, type LookAtPageInput, type LookAtPageResult } from "./browser-evidence-run.js";
+import { RunnerKillUnconfirmedError } from "./collected-process.js";
+import { isWorkspaceUnsafe } from "./verification/original-code.js";
+import { currentWorkspaceSafety } from "./workspace-safety.js";
 
 export const LOOK_AT_PAGE_TOOL = "look_at_page";
 export const LOOK_AT_PAGE_CALLS_MAX = 6;
@@ -19,6 +22,7 @@ export const LOOK_AT_PAGE_WORDS = {
   limit: `Not looked at. This run has used its ${String(LOOK_AT_PAGE_CALLS_MAX)} looks at the running app.`,
   stopped: "Not looked at. The run is being stopped.",
   unavailable: "Not looked at. The running app cannot be photographed here (no sandbox, no browser image, or the project's setup does not allow it). Go on with the tests.",
+  port_in_use: (port: number) => `Not looked at. Something is already listening on port ${String(port)}; stop it and look again.`,
   app_did_not_start: "Not looked at. The app did not start with the project's start command, or did not stay up. Check that it starts, then look again.",
   time_limit: "Not looked at. The look ran out of time.",
   page_did_not_load: "Not looked at. The page did not load, so there is no picture.",
@@ -35,6 +39,8 @@ export function createLookAtPageTool(input: {
   budgetMs: () => number;
   /** A line for the task's timeline (fixed words, no route echoed beyond the path the model gave). */
   note?: ((message: string) => void) | undefined;
+  /** Puts the agent's files back after a look (the app may write to them while it runs): `keepingAgentTree`. Absent: no restore (tests with no repository on disk). */
+  keepAgentTree?: AgentTreeKeeper | undefined;
   /** Test seam: default `lookAtPage`. */
   look?: ((input: LookAtPageInput) => Promise<LookAtPageResult>) | undefined;
 }): LookAtPageTool {
@@ -68,9 +74,14 @@ export function createLookAtPageTool(input: {
         // A stop that arrived while this look waited for its turn is not looked at.
         if (input.signal.aborted) return reply(LOOK_AT_PAGE_WORDS.stopped);
         input.note?.(`Rovara is looking at ${route} in the running app for the coding agent (look ${String(number)} of ${String(LOOK_AT_PAGE_CALLS_MAX)}).`);
-        result = await (input.look ?? lookAtPage)({ ...input.base, recipe: input.recipe, route, signal: input.signal, budgetMs: input.budgetMs() });
+        const look = () => (input.look ?? lookAtPage)({ ...input.base, recipe: input.recipe, route, signal: input.signal, budgetMs: input.budgetMs() });
+        result = input.keepAgentTree === undefined ? await look() : await input.keepAgentTree(input.base.repositories.map((repository) => repository.directory), look);
+      } catch (error) {
+        // The agent's files are not back (or a stopped command is not confirmed stopped): Pi would turn this throw into a tool result and the run would go on, so the task's latch records it for the run to end on.
+        if (isWorkspaceUnsafe(error) && !(error instanceof RunnerKillUnconfirmedError)) currentWorkspaceSafety()?.markUnsafe({ kind: "local" }, error as Error);
+        throw error;
       } finally { release(); }
-      if (!result.ok) return reply(LOOK_AT_PAGE_WORDS[result.reason]);
+      if (!result.ok) return reply(result.reason === "port_in_use" ? LOOK_AT_PAGE_WORDS.port_in_use(input.recipe.port) : LOOK_AT_PAGE_WORDS[result.reason]);
       return reply(`Picture of ${route} on your current code. The page printed ${String(result.consoleErrors)} console error${result.consoleErrors === 1 ? "" : "s"}.`, result.jpeg);
     },
   });
@@ -82,6 +93,7 @@ export type LookAtPageRun = Readonly<{
   repositories: LookAtPageInput["repositories"]; rootPath: string; runners: LookAtPageInput["runners"]; sandboxName: string | undefined;
   dependencies: Readonly<{ docker?: LookAtPageInput["docker"] | undefined; browserEvidenceExecutorImage?: string | undefined; lookAtPage?: ((input: LookAtPageInput) => Promise<LookAtPageResult>) | undefined }>;
   fallbackDocker: LookAtPageInput["docker"];
+  keepAgentTree?: AgentTreeKeeper | undefined;
   signal: AbortSignal; budgetMs: () => number; note: (message: string) => void;
 }>;
 
@@ -89,7 +101,7 @@ export type LookAtPageRun = Readonly<{
 export function lookAtPageToolFor(payload: { workflowMode?: string | undefined; evidenceCapture?: true | undefined; browserEvidence?: BrowserEvidenceRecipe | undefined; agentStep?: unknown }, run: LookAtPageRun): LookAtPageTool | undefined {
   if (payload.workflowMode !== "IMPLEMENT" || payload.evidenceCapture !== true || payload.browserEvidence === undefined || payload.agentStep !== undefined) return undefined;
   return createLookAtPageTool({
-    recipe: payload.browserEvidence, signal: run.signal, budgetMs: run.budgetMs, note: run.note, look: run.dependencies.lookAtPage,
+    recipe: payload.browserEvidence, signal: run.signal, budgetMs: run.budgetMs, note: run.note, look: run.dependencies.lookAtPage, keepAgentTree: run.keepAgentTree,
     base: { repositories: run.repositories, rootPath: run.rootPath, runners: run.runners, sandboxName: run.sandboxName, docker: run.dependencies.docker ?? run.fallbackDocker, executorImage: run.dependencies.browserEvidenceExecutorImage ?? process.env["EXECUTOR_IMAGE"] },
   });
 }

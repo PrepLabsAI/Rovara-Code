@@ -5,7 +5,7 @@ import { saveBrowserEvidence, type BrowserEvidenceWorkInput } from "./browser-ev
 import type { DockerCli } from "./docker-cli.js";
 import type { TaskInvocationDependencies } from "./run-task.js";
 import type { CheckRunners } from "./verification/checks.js";
-import { beforeOriginalRuns, gitOriginalCode } from "./verification/original-code.js";
+import { beforeOriginalRuns, gitOriginalCode, keepingAgentTree } from "./verification/original-code.js";
 
 export type StageBrowserEvidenceInput = Readonly<{
   recipe: BrowserEvidenceWorkInput["recipe"];
@@ -29,7 +29,7 @@ export function saveStageBrowserEvidence(input: StageBrowserEvidenceInput): Prom
   const { dependencies } = input;
   return saveBrowserEvidence({
     recipe: input.recipe, repositories: input.repositories, candidateTrees: new Map(input.candidate.map((entry) => [entry.repositoryId, entry.treeSha])), rootPath: input.rootPath, runners: input.runners, sandboxName: input.sandboxName,
-    originalCode: beforeOriginalRuns(dependencies.testProofOriginalCode ?? gitOriginalCode, input.discardReports), docker: input.docker, executorImage: dependencies.browserEvidenceExecutorImage ?? process.env["EXECUTOR_IMAGE"], signal: input.signal,
+    originalCode: beforeOriginalRuns(dependencies.testProofOriginalCode ?? gitOriginalCode, input.discardReports), keepAgentTree: keepingAgentTree, docker: input.docker, executorImage: dependencies.browserEvidenceExecutorImage ?? process.env["EXECUTOR_IMAGE"], signal: input.signal,
     budgetMs: input.budgetMs, sink: dependencies.browserEvidenceSink, signIn: dependencies.browserEvidenceSignIn, progress: async (message) => { await input.progress(message); },
     ...(dependencies.collectBrowserEvidence === undefined ? {} : { collect: dependencies.collectBrowserEvidence }),
   });

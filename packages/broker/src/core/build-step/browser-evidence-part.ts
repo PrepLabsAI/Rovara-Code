@@ -26,8 +26,8 @@ export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence
   const capture = deps.keepEvidence !== undefined;
   // Read fail-closed by the seam; a fault is no recipe.
   const recipe = capture ? await deps.browserEvidence?.recipe(task).catch(() => undefined) : undefined;
-  // A coding run has no sign-in: a recipe that asks for one counts as NO recipe for it, so no saved sign-in value is ever read or handed to a coding run's sandbox (the laptop included), and no sign-in action is named for it.
-  if (mode === "IMPLEMENT" && (recipe === undefined || recipe.signIn !== undefined)) return { payload: {}, requires: [], extraActions: [], capture };
+  // A coding run has no sign-in and no video: a recipe that asks for either counts as NO recipe for it, so no saved sign-in value is ever read or handed to a coding run's sandbox (the laptop included), no sign-in action is named for it, and no recording is made of it.
+  if (mode === "IMPLEMENT" && (recipe === undefined || recipe.signIn !== undefined || recipe.video !== undefined)) return { payload: {}, requires: [], extraActions: [], capture };
   return {
     capture,
     payload: { ...(capture ? { evidenceCapture: true as const } : {}), ...(recipe === undefined ? {} : { browserEvidence: recipe }) },
