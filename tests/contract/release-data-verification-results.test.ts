@@ -5,10 +5,11 @@ import { Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { CONTEXT_ENV } from "aws-cdk-lib/cx-api";
 import { beforeAll, describe, expect, it } from "vitest";
-import { RELEASE_MODEL_REGISTER, TEST_SERVICE_IMAGES_PARAMETER_VALUES, isCoreAgentModelId } from "@agentx/contracts";
+import { RELEASE_ENVIRONMENT_VARIABLE as CONTRACT_RELEASE_ENVIRONMENT_VARIABLE, RELEASE_MODEL_REGISTER, TEST_SERVICE_IMAGES_PARAMETER_VALUES, isCoreAgentModelId } from "@agentx/contracts";
 import { buildAgentXApp } from "../../infra/lib/app.js";
+import { RELEASE_ENVIRONMENT_CONTEXT_KEY, RELEASE_ENVIRONMENT_VARIABLE, releaseEnvironmentFromContext } from "../../infra/lib/release-environment.js";
 import { VERIFICATION_RESULTS_CONTEXT_KEY, VERIFICATION_RESULTS_VARIABLE, verificationResultsFromContext } from "../../infra/lib/verification-results.js";
-import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, RELEASE_ENVIRONMENTS, controlPlaneContextArguments, controlPlaneParameterArguments, releaseEnvironmentFor } from "../../scripts/release-data/control-plane.js";
+import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, RELEASE_ENVIRONMENTS, controlPlaneContextArguments, controlPlaneParameterArguments, parameterChangeLines, releaseEnvironmentFor } from "../../scripts/release-data/control-plane.js";
 import { verificationResultsEnabled } from "../../packages/broker/src/core/test-env/known-failing.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
 
@@ -66,6 +67,33 @@ describe("the verification results switch through infra", () => {
   });
 });
 
+describe("the release environment through infra", () => {
+  const withEnvironment = (template: { Resources: Resources }): Array<[string, unknown]> =>
+    Object.entries(template.Resources).flatMap(([id, r]) => (r.Type === "AWS::Lambda::Function" && r.Properties?.Environment?.Variables?.[RELEASE_ENVIRONMENT_VARIABLE] !== undefined ? [[id.replace(/[0-9A-F]{8}$/u, ""), r.Properties.Environment.Variables[RELEASE_ENVIRONMENT_VARIABLE]] as [string, unknown]] : []));
+
+  it("the variable the stack sets is the one contracts and the broker read, and the context names only beta or production", () => {
+    expect(RELEASE_ENVIRONMENT_VARIABLE).toBe(CONTRACT_RELEASE_ENVIRONMENT_VARIABLE);
+    expect([releaseEnvironmentFromContext("beta"), releaseEnvironmentFromContext("production"), releaseEnvironmentFromContext(undefined)]).toEqual(["beta", "production", undefined]);
+    for (const bad of ["prod", "", "staging", 1, true]) expect(() => releaseEnvironmentFromContext(bad)).toThrow(/must be beta or production/u);
+  });
+
+  it("a self-hosted deploy (no context) carries no variable anywhere: the template is the one it was", () => {
+    expect(withEnvironment(controlPlane({}))).toEqual([]);
+  });
+
+  it.each([["beta"], ["production"]])("%s: exactly the broker and the dispatcher carry its name, and nothing else changes", (name) => {
+    const off = controlPlane({});
+    const on = controlPlane({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: name });
+    const found = withEnvironment(on);
+    expect(found).toHaveLength(2);
+    expect(found.every(([, value]) => value === name)).toBe(true);
+    expect(found.some(([id]) => /^Broker/u.test(id))).toBe(true);
+    expect(found.some(([id]) => /Dispatcher/u.test(id))).toBe(true);
+    const stripped = JSON.parse(JSON.stringify(on).replace(new RegExp(`"${RELEASE_ENVIRONMENT_VARIABLE}":"${name}",?`, "gu"), "").replace(/,\}/gu, "}")) as unknown;
+    expect(stripped).toEqual(off);
+  });
+});
+
 describe("the release data the control plane deploy carries", () => {
   it("TestServiceImages is mirrored on beta AND production, and is a value the stack accepts", () => {
     for (const env of RELEASE_ENVIRONMENTS) {
@@ -87,11 +115,11 @@ describe("the release data the control plane deploy carries", () => {
     for (const env of RELEASE_ENVIRONMENTS) for (const name of Object.keys(CONTROL_PLANE_RELEASE_PARAMETERS[env])) expect(declared).toContain(name);
   });
 
-  it("the verification results context is beta's alone, and its key is the infra's", () => {
-    expect(CONTROL_PLANE_RELEASE_CONTEXT.beta).toEqual({ [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
-    expect(CONTROL_PLANE_RELEASE_CONTEXT.production).toEqual({});
-    expect(controlPlaneContextArguments("beta")).toEqual(["-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]);
-    expect(controlPlaneContextArguments("production")).toEqual([]);
+  it("the verification results context is beta's alone, and its key is the infra's; each environment names itself", () => {
+    expect(CONTROL_PLANE_RELEASE_CONTEXT.beta).toEqual({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "beta", [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
+    expect(CONTROL_PLANE_RELEASE_CONTEXT.production).toEqual({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "production" });
+    expect(controlPlaneContextArguments("beta")).toEqual(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=beta`, "-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]);
+    expect(controlPlaneContextArguments("production")).toEqual(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=production`]);
   });
 
   it("decides the environment by account, never by profile name: beta only in the beta account", () => {
@@ -100,12 +128,25 @@ describe("the release data the control plane deploy carries", () => {
     expect(releaseEnvironmentFor("111111111111", undefined)).toBe("production");
   });
 
-  it("the production release script puts both into the control plane deploy", () => {
+  it("says was and now for each install parameter the release changes, and nothing for one that already holds its value", () => {
+    const deployed: Record<string, string> = { CoreAgentModel: "claude-haiku-5-5", TestServiceImages: "none" };
+    expect(parameterChangeLines("production", (name) => deployed[name])).toEqual([
+      "  CoreAgentModel: was claude-haiku-5-5, now claude-sonnet-5-5",
+      "  TestServiceImages: was none, now mirrored",
+    ]);
+    expect(parameterChangeLines("beta", () => "")).toEqual(["  CoreAgentModel: was (not set), now claude-sonnet-5-5", "  TestServiceImages: was (not set), now mirrored"]);
+    expect(parameterChangeLines("beta", () => undefined)).toHaveLength(2);
+    expect(parameterChangeLines("beta", (name) => CONTROL_PLANE_RELEASE_PARAMETERS.beta[name])).toEqual([]);
+  });
+
+  it("the production release script puts both into the control plane deploy and prints the was/now lines before it deploys", () => {
     const source = readFileSync("scripts/release-production.ts", "utf8");
     const deploy = source.slice(source.indexOf("function deployControlPlane("));
     const body = deploy.slice(0, deploy.indexOf("\n}\n"));
     expect(body).toContain("...data.controlPlaneContextArguments(environment),");
     expect(body).toContain("...data.controlPlaneParameterArguments(environment, CONTROL_PLANE_STACK),");
+    expect(body).toContain("data.parameterChangeLines(environment,");
+    expect(body.indexOf("data.parameterChangeLines(")).toBeLessThan(body.indexOf('runner.run("npx"'));
     expect(body).toContain("const environment = data.releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env));");
     // Loaded after the build, never at the top (tests/contract/release-fresh-checkout.test.ts keeps the static closure free of packages/).
     expect(source).toContain('releaseData = await import("./release-data/control-plane.js");');

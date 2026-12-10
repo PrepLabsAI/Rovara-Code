@@ -41,6 +41,7 @@ interface ReleaseDataApi {
   releaseEnvironmentFor(account: string, betaAccount: string | undefined): "beta" | "production";
   controlPlaneContextArguments(env: "beta" | "production"): string[];
   controlPlaneParameterArguments(env: "beta" | "production", stack: string): string[];
+  parameterChangeLines(env: "beta" | "production", deployed: (name: string) => string | undefined): string[];
 }
 let releaseData: ReleaseDataApi | undefined;
 const loadedReleaseData = (): ReleaseDataApi => {
@@ -771,6 +772,10 @@ function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation:
   // The release data (scripts/release-data/control-plane.ts): the parameters and context this environment's release carries, TestServiceImages=mirrored on both.
   const data = loadedReleaseData();
   const environment = data.releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env));
+  // Each install parameter this release changes, as "was" and "now", before anything is deployed (what the owner approves).
+  const deployed = describeIfExists(runner, options.region, CONTROL_PLANE_STACK);
+  const changes = data.parameterChangeLines(environment, (name) => (deployed === undefined ? undefined : stackParameter(deployed, name)));
+  process.stdout.write(`\nInstall parameters this release changes on ${CONTROL_PLANE_STACK} (${environment}):\n${changes.length === 0 ? "  none: every parameter already holds its release value\n" : `${changes.join("\n")}\n`}`);
   runner.run("npx", [
     "cdk",
     "deploy",

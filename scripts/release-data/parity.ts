@@ -16,7 +16,7 @@ import { REGISTER_STEPS, heldModelList, loadModelRegister, offeredModelIds, type
 export const ALLOWLIST_PATH = fileURLToPath(new URL("./parity-allowlist.json", import.meta.url));
 const NONE = "(not set)";
 /** Context keys that only say which environment or build this is: the name itself and the commit. They differ by construction and are not settings. */
-const IDENTITY_KEYS: ReadonlySet<string> = new Set(["rovaraModelGateway", "rovaraCodeSha"]);
+const IDENTITY_KEYS: ReadonlySet<string> = new Set(["rovaraModelGateway", "rovaraCodeSha", "agentxReleaseEnvironment"]);
 const BETA_ACCOUNT = "beta-account";
 const PRODUCTION_ACCOUNT = "production-account";
 
@@ -35,7 +35,7 @@ export interface ParityResult {
 export function releaseDataFor(env: ReleaseEnvironment, register: ModelRegister = loadModelRegister()): ReleaseData {
   const data: Record<string, string> = {};
   for (const [name, value] of Object.entries(CONTROL_PLANE_RELEASE_PARAMETERS[env])) data[`controlPlane.parameter.${name}`] = value;
-  for (const [key, value] of Object.entries(CONTROL_PLANE_RELEASE_CONTEXT[env])) data[`controlPlane.context.${key}`] = value;
+  for (const [key, value] of Object.entries(CONTROL_PLANE_RELEASE_CONTEXT[env])) if (!IDENTITY_KEYS.has(key)) data[`controlPlane.context.${key}`] = value;
   // The sign-in page label comes from the release script's own function, so the check sees what the release really passes.
   const label = signInEnvLabelContext(env === "beta" ? BETA_ACCOUNT : PRODUCTION_ACCOUNT, BETA_ACCOUNT);
   data["controlPlane.context.agentxSigninEnvLabel"] = label[1]?.split("=")[1] ?? NONE;

@@ -21,11 +21,12 @@ export const CONTROL_PLANE_RELEASE_PARAMETERS: Readonly<Record<ReleaseEnvironmen
 
 /**
  * CDK context the release passes (`-c <key>=<value>`) beyond the ones scripts/release-production.ts already derives (the firewall, the open phase, the sign-in label).
+ * agentxReleaseEnvironment names the environment (infra/lib/release-environment.ts): the model register acts only where a Rovara release says so, never on a self-hosted install.
  * agentxVerificationResults=1 on beta only: known-failing and verification results (ROVARA_VERIFICATION_RESULTS) have never run on a hosted environment (plan 6.1, M6a); beta first, production on the owner's go.
  */
 export const CONTROL_PLANE_RELEASE_CONTEXT: Readonly<Record<ReleaseEnvironment, Readonly<Record<string, string>>>> = Object.freeze({
-  beta: Object.freeze({ agentxVerificationResults: "1" }),
-  production: Object.freeze({}),
+  beta: Object.freeze({ agentxReleaseEnvironment: "beta", agentxVerificationResults: "1" }),
+  production: Object.freeze({ agentxReleaseEnvironment: "production" }),
 });
 
 /** Beta in the beta account the release already knows (by account, as the canary lock and the sign-in label do, never by profile name); production everywhere else. */
@@ -36,6 +37,17 @@ export function releaseEnvironmentFor(account: string, betaAccount: string | und
 /** The `--parameters` arguments for the control plane deploy of `stack`, in a fixed order. */
 export function controlPlaneParameterArguments(env: ReleaseEnvironment, stack: string): string[] {
   return Object.entries(CONTROL_PLANE_RELEASE_PARAMETERS[env]).sort(([a], [b]) => a.localeCompare(b)).flatMap(([name, value]) => ["--parameters", `${stack}:${name}=${value}`]);
+}
+
+/**
+ * One line for each install parameter this release changes, "was" the deployed stack's value and "now" the release's, so a change (CoreAgentModel Haiku to Sonnet, TestServiceImages none to mirrored) is seen before the
+ * owner approves. `deployed` reads the live stack (undefined: the stack, or the parameter, is not there). A parameter that already holds the value is not listed.
+ */
+export function parameterChangeLines(env: ReleaseEnvironment, deployed: (name: string) => string | undefined): string[] {
+  return Object.entries(CONTROL_PLANE_RELEASE_PARAMETERS[env]).sort(([a], [b]) => a.localeCompare(b)).flatMap(([name, now]) => {
+    const was = deployed(name);
+    return was === now ? [] : [`  ${name}: was ${was === undefined || was === "" ? "(not set)" : was}, now ${now}`];
+  });
 }
 
 /** The `-c` arguments for the control plane deploy, in a fixed order. */
