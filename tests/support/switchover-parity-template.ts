@@ -22,12 +22,29 @@ export function withoutDnsFirewall(template: unknown): unknown {
   return template;
 }
 
-/** Control plane: the four evidence and nightly-map expiry rules after the screenshot rule, and the broker's fixed role and function names. */
-export function withoutSwitchoverControlPlaneParity(template: unknown): unknown {
+/**
+ * Control plane (Rule D, TE-H1): the two browser-evidence expiry rules (`ExpireBrowserEvidenceHandoff`, `ExpireBrowserEvidenceStaging`), the last two rules of the artifact bucket, asserted in full and taken out, so the older
+ * full-template pins hold as they were recorded before them. They are checked against the synthesized template and the live rules in switchover-parity-infrastructure.test.ts and artifact-retention-infrastructure.test.ts.
+ */
+export function withoutBrowserEvidenceExpiry<T>(template: T): T {
+  const synthesized = template as unknown as Template;
+  const bucketId = Object.keys(synthesized.Resources).find((id) => /^Artifacts[0-9A-F]{8}$/.test(id))!;
+  const rules = (synthesized.Resources[bucketId]!.Properties.LifecycleConfiguration as { Rules: Array<Record<string, unknown>> }).Rules;
+  expect(rules.slice(-2)).toEqual([
+    { Id: "ExpireBrowserEvidenceHandoff", Prefix: "browser-evidence/", ExpirationInDays: 14, Status: "Enabled" },
+    { Id: "ExpireBrowserEvidenceStaging", Prefix: "browser-evidence-staging/", ExpirationInDays: 1, Status: "Enabled" },
+  ]);
+  rules.splice(-2);
+  return template;
+}
+
+/** Control plane: the four evidence and nightly-map expiry rules and the two TE-H1 browser-evidence expiry rules (not on the live staging bucket) after the screenshot rule, and the broker's fixed role and function names. */
+export function withoutSwitchoverControlPlaneParity(template: unknown, options: { browserEvidenceExpiryOut?: boolean } = {}): unknown {
   const synthesized = template as Template;
   const bucketId = Object.keys(synthesized.Resources).find((id) => /^Artifacts[0-9A-F]{8}$/.test(id))!;
   const rules = (synthesized.Resources[bucketId]!.Properties.LifecycleConfiguration as { Rules: Array<{ Id: string }> }).Rules;
-  expect(rules.map((rule) => rule.Id)).toEqual(["ExpireE2EScreenshots", "ExpireEvidenceShort", "ExpireEvidenceStd", "ExpireEvidenceRecord", "ExpireNightlyMaps"]);
+  // `browserEvidenceExpiryOut`: a pin chain that already took the two browser-evidence rules out (withoutBrowserEvidenceExpiry) first.
+  expect(rules.map((rule) => rule.Id)).toEqual(["ExpireE2EScreenshots", "ExpireEvidenceShort", "ExpireEvidenceStd", "ExpireEvidenceRecord", "ExpireNightlyMaps", ...(options.browserEvidenceExpiryOut === true ? [] : ["ExpireBrowserEvidenceHandoff", "ExpireBrowserEvidenceStaging"])]);
   rules.splice(1);
   const roleId = Object.keys(synthesized.Resources).find((id) => /^BrokerServiceRole[0-9A-F]{8}$/.test(id))!;
   const functionId = Object.keys(synthesized.Resources).find((id) => /^Broker[0-9A-F]{8}$/.test(id) && synthesized.Resources[id]!.Type === "AWS::Lambda::Function")!;

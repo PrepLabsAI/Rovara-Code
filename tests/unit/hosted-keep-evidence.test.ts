@@ -168,6 +168,22 @@ describe("one company's evidence is never another's", () => {
     expect(await loadEvidencePack(hostedEvidenceBlobs({ blobs: w.blobs, store: w.fake.store, companyId: OTHER }), { ownerKey: a.record.ownerKey, workspaceId: a.record.workspaceId, taskId: a.taskId }, DIGEST)).toBeUndefined();
   });
 
+  it("a browser-evidence hand-off object that cannot be read through the company's own handle is refused, and the refusal is told through the same `refused` callback as the evidence store's", async () => {
+    const w = await world();
+    const a = await w.taskOf(w.person(OWNER_ID, FAKE_COMPANY), FAKE_COMPANY);
+    const forged = { record: { ...a.record, companyId: OTHER } as TaskRecord, operation: a.operation };
+    expect(await w.keep(forged, OTHER)).toEqual({ kept: false, reason: "fault" });
+    // Without an upload row the hand-off handle is never reached: nothing is told in its words.
+    expect(w.refused).not.toContain("not_browser_upload_key");
+    // A complete upload row for the operation, naming a hand-off object of a shape the handle does not serve (the harness's workspace ids are not the uploads' UUIDs): company B's keeper reads it through B's own handle.
+    const digest = sha("hand-off");
+    const operation = a.operation as unknown as { pk: string; id: string; workspaceId: string };
+    await w.fake.store.put({ item: { pk: operation.pk, sk: `BROWSER_EVIDENCE_UPLOAD#${operation.id}`, entityType: "BROWSER_EVIDENCE_UPLOAD", status: "COMPLETE", operationId: operation.id, workspaceId: operation.workspaceId, sha256: digest,
+      objectKey: `browser-evidence/${operation.workspaceId}/${operation.id}/${digest}` } });
+    await w.keep(forged, OTHER);
+    expect(w.refused).toContain("not_browser_upload_key");
+  });
+
   it("the raw file is read only through this company's own ARTIFACT row: another workspace's raw file is never kept for this task", async () => {
     const w = await world();
     const ownerA = w.person(OWNER_ID, FAKE_COMPANY);
