@@ -133,12 +133,12 @@ async function stoppedByPersonOf(deps: Pick<TaskFlowDeps, "store" | "companyId">
 }
 
 /** The facts of a task that waits in its person's queue: it holds nothing and has done nothing, so only its place in line is read. */
-async function queuedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<StandingFacts> {
+async function queuedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "limits">>, task: TaskRecord): Promise<StandingFacts> {
   const place = await queuePlaceOf(deps, task);
-  return { workflow: undefined, closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, queued: { position: place?.position ?? 1 } };
+  return { workflow: undefined, closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, queued: { position: place?.position ?? 1, ...(place === undefined ? {} : { reason: place.why.reason }) } };
 }
 
-export async function standingFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord, extra: ExtraFacts = {}): Promise<StandingFacts> {
+export async function standingFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "limits">>, task: TaskRecord, extra: ExtraFacts = {}): Promise<StandingFacts> {
   return isWaitingInQueue(task) ? queuedFactsOf(deps, task) : startedFactsOf(deps, task, extra);
 }
 

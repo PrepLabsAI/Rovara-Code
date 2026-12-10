@@ -569,16 +569,20 @@ async function listRowStatus(deps: DeveloperTaskRouteDependencies, caller: Devel
  * A core task's cost and limit are the core's (its owner round's money read), asked as this caller. A money read that FAILED is the retryable 503 (membership-read.ts): money is never hidden as "not allowed" nor shown.
  */
 async function listRowReads(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: DeveloperTaskRecord, listedStatus: DeveloperTaskStatus, withStanding: boolean, asksReadable: boolean) {
-  const [moneyRead, readableRead, startupRead, statusRead] = await Promise.allSettled([
+  const [moneyRead, readableRead, startupRead, statusRead, queueRead] = await Promise.allSettled([
     Promise.resolve(deps.coreTasks?.taskMoney?.(caller, task.taskId)).catch(orIfNotMembershipFailure(undefined)),
     asksReadable ? Promise.resolve(deps.coreTasks?.taskReadable?.(caller, task.taskId)).catch(orIfNotMembershipFailure(false)) : Promise.resolve(false),
     listStartupView(deps, caller, task, listedStatus).catch(() => ({})),
     withStanding ? listRowStatus(deps, caller, task.taskId) : Promise.resolve({}),
+    // A task that waits for a place (a start that waits, or a resumed run that waits for one) carries its queue block whether or not the row asks for its standing; every other row costs no read.
+    waitsForPlace(task) ? Promise.resolve(deps.coreTasks?.taskQueue?.(caller, task.taskId)).catch(orIfNotMembershipFailure(undefined)) : Promise.resolve(undefined),
   ]);
   if (moneyRead.status === "rejected") throw moneyRead.reason;
   if (readableRead.status === "rejected") throw readableRead.reason;
   if (statusRead.status === "rejected") throw statusRead.reason;
-  return { money: moneyRead.value, readable: readableRead.value === true, startup: startupRead.status === "fulfilled" ? startupRead.value : {}, status: statusRead.value };
+  // A queue block that does not read is left out (a reader then falls back on the status line); a membership read that FAILED is the retryable 503, as for the others.
+  if (queueRead.status === "rejected") throw queueRead.reason;
+  return { money: moneyRead.value, readable: readableRead.value === true, startup: startupRead.status === "fulfilled" ? startupRead.value : {}, status: statusRead.value, queue: queueRead.value };
 }
 
 /**
@@ -591,7 +595,7 @@ async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: Devel
   const pulls = (task.workflow?.pullRequests ?? []).slice(0, 32).map((pull) => ({ repository: pull.repositoryId, number: pull.number, url: pull.url, state: pull.state }));
   // Understand's round is built from the workflow the list already has, and shown only when the core's own task read would show this caller the task.
   const asked = understandRoundOf(workflow);
-  const { money, readable, startup, status } = await listRowReads(deps, caller, task, listedStatus, withStanding, asked !== undefined);
+  const { money, readable, startup, status, queue } = await listRowReads(deps, caller, task, listedStatus, withStanding, asked !== undefined);
   const spent = money?.costUsd;
   const round = asked !== undefined && readable ? asked : undefined;
   const detail: DeveloperTaskListDetail = {
@@ -606,11 +610,18 @@ async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: Devel
     // The lowered-limit line of a task that started from the queue under a limit lowered while it waited: with its amount only where the caller's money read was allowed, else without any.
     ...((lowered) => (lowered === undefined ? {} : { limitLoweredWhileQueued: limitLoweredFor(lowered, money?.money !== undefined) }))((task as DeveloperTaskRecord & QueueRecordFields).limitLoweredWhileQueued),
     ...status,
+    ...(queue === undefined ? {} : { queue }),
   };
   // Only a detail the contract holds goes out (a stored value outside it is left out whole, never cut).
   const parsed = DeveloperTaskListDetailSchema.safeParse(detail);
   return parsed.success ? parsed.data : {};
 }
+
+/** Whether the task waits for an open-task place: a start that waits in line, or a resumed run that waits for a place after its task waited on a person. */
+const waitsForPlace = (task: DeveloperTaskRecord): boolean => {
+  const queued = task as DeveloperTaskRecord & QueueRecordFields & { placeWaiting?: unknown; closedAt?: string };
+  return (queued.queued !== undefined || queued.placeWaiting !== undefined) && queued.closedAt === undefined;
+};
 
 /** A task's mark could not be read because the read failed (not because the mark is garbage). */
 class MarkReadFailed extends Error {}

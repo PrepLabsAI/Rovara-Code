@@ -1,7 +1,7 @@
 // Lane L9-wire: the task as the clients read it (`DeveloperTaskView`, which the MCP tools and the CLI parse), over the task flow's own smaller view (L6a's `TaskView`). Only what the records
 // hold is filled; the optional parts (events, summary, proof, evidence, testing, run limits) are left out until their lanes are wired.
 import { shareView } from "../../developer/task-records.js";
-import { withRedactedBlockReason, type TaskMoneyV1, type ObjectStorage } from "@agentx/contracts";
+import { queuedWords, withRedactedBlockReason, type TaskMoneyV1, type ObjectStorage } from "@agentx/contracts";
 import type { DeveloperTaskListItem } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "../../core/build-step/plan-input.js";
@@ -29,7 +29,24 @@ function taskPullRequestsView(view: TaskView) {
  * The place in line as THIS reader may see it: the titles ahead are the starter's own other waiting tasks (any project, shared or not), so only the person whose line it is reads them; anyone else sees the place alone.
  */
 export function queueForReader(queue: TaskView["queue"], readerIsStarter: boolean): TaskView["queue"] {
-  return queue === undefined || readerIsStarter ? queue : { position: queue.position, ...(queue.words === undefined ? {} : { words: queue.words }), aheadOf: [] };
+  if (queue === undefined || readerIsStarter) return queue;
+  // Another reader is told the cause in words that say nothing of the owner's own tasks (`queuedWords`, others), never the owner's sentence.
+  const words = queue.reason === undefined ? queue.words : queuedWords(queue.position, { reason: queue.reason }, true);
+  return { position: queue.position, ...(words === undefined ? {} : { words }), ...(queue.reason === undefined ? {} : { reason: queue.reason }), aheadOf: [] };
+}
+
+/**
+ * A queued task's fields on the task read. `queue` keeps the shape released clients parse strictly (place, words, tasks ahead, and the holders without their session); the cause and the holders with their session are fields of their own
+ * (`queueReason`, `queueHolders`), which a client that does not know them ignores.
+ */
+export function queueFields(queue: TaskView["queue"]): { queue?: Record<string, unknown>; queueReason?: string; queueHolders?: unknown[] } {
+  if (queue === undefined) return {};
+  const holding = queue.holding?.map(({ taskId, title, needsPerson }) => ({ taskId, title, needsPerson }));
+  return {
+    queue: { position: queue.position, ...(queue.words === undefined ? {} : { words: queue.words }), aheadOf: queue.aheadOf, ...(holding === undefined ? {} : { holding }) },
+    ...(queue.reason === undefined ? {} : { queueReason: queue.reason }),
+    ...(queue.holding === undefined ? {} : { queueHolders: queue.holding }),
+  };
 }
 
 /** Whether this reader is the person whose queue the task waits in (the task's starter: the queue is theirs). */
@@ -60,7 +77,7 @@ export async function developerTaskView(task: TaskRecord, view: TaskView, blobs:
     startupReason: view.startupReason,
     ...(view.feature === undefined ? {} : { feature: view.feature }),
     ...(view.closing ? { closing: true } : {}),
-    queue: queueForReader(view.queue, readerIsStarter), queuedStart: view.queuedStart,
+    ...queueFields(queueForReader(view.queue, readerIsStarter)), queuedStart: view.queuedStart,
     ...queueMoneyFields(view, revealMoney),
     createdAt: task.createdAt, updatedAt: task.updatedAt, events: [],
     ...(workflow === undefined ? {} : { workflow: withRedactedBlockReason({ ...withoutDesignReviewMoney(workflow, revealMoney), ...(planContent === undefined ? {} : { planContent }) }) }),

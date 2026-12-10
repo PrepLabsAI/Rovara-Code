@@ -1,6 +1,7 @@
 import { MEMBERSHIP_READ_FAILED_WORDS, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import type { ActionOffer, TaskMoneyV1 } from "@agentx/contracts";
 import type { StandingOptions, TaskStanding } from "../core/task-view/index.js";
+import type { QueueBlock } from "../core/task-flow/task-queue-read.js";
 import type { TaskActionAnswer, TaskActionInput } from "../core-host/task-action-routes.js";
 import { logWorkspacePointerIntegrity } from "../core/task-flow/workspace-pointer.js";
 // Core boundary (D1-2c; was the engine boundary of migration plan v3.2 lane E2, step 6 part): every AWS entry point that reads or acts on an EXISTING task asks whether the task is the core's, by the
@@ -226,6 +227,11 @@ export interface CoreTaskEntry {
    */
   taskStanding?(caller: CoreEntryCaller, taskId: string, options?: StandingOptions): Promise<TaskStanding | undefined>;
   /**
+   * The queue block of one core task that waits for a place, for the task list's detail (`GET /v1/dev/tasks?detail=1`, `queue`), in process: its place in line, why it waits and the tasks that hold the person's places. Asked for the
+   * caller's own task only. `undefined` for a task that does not wait, anything that is not theirs and a read that fails: the row then carries no block. Absent: the deployment gives the list no block (a reader falls back on `statusView`).
+   */
+  taskQueue?(caller: CoreEntryCaller, taskId: string): Promise<QueueBlock | undefined>;
+  /**
    * HW5b: a press of Approve (or the words typed for Request changes) on the plan card a core task's chat thread was given, as a request to the company's approval gate (`core-host/chat-decision.ts`): the caller is the person the broker
    * resolved from the chat account, and the core checks the account, the workspace, the card, the risk and the person's authority again. A refusal writes nothing and is an answer, not a throw; a throw means nothing was decided (the chat
    * may try again). Absent: the deployment takes no decision from a chat (the card is the sign-in card).
@@ -280,7 +286,7 @@ const isStart = (request: BrokerRequest): boolean => request.method === "POST" &
  * routes take it from membership.
  */
 export function coreTaskEntryFrom(
-  routes: { route(request: BrokerRequest, caller: DeployedCaller): Promise<BrokerResponse | undefined>; taskMoney?(caller: DeployedCaller, taskId: string): Promise<{ costUsd?: number; runLimitUsd: number; money?: TaskMoneyV1 } | undefined>; taskReadable?(caller: DeployedCaller, taskId: string): Promise<boolean>; taskStanding?(caller: DeployedCaller, taskId: string, options?: StandingOptions): Promise<TaskStanding | undefined>;
+  routes: { route(request: BrokerRequest, caller: DeployedCaller): Promise<BrokerResponse | undefined>; taskMoney?(caller: DeployedCaller, taskId: string): Promise<{ costUsd?: number; runLimitUsd: number; money?: TaskMoneyV1 } | undefined>; taskReadable?(caller: DeployedCaller, taskId: string): Promise<boolean>; taskStanding?(caller: DeployedCaller, taskId: string, options?: StandingOptions): Promise<TaskStanding | undefined>; taskQueue?(caller: DeployedCaller, taskId: string): Promise<QueueBlock | undefined>;
     /** S1: the task action registry (core-host/task-action-routes.ts). */ taskActions?(caller: DeployedCaller, taskId: string): Promise<ActionOffer[] | undefined>; taskAction?(caller: DeployedCaller, input: TaskActionInput): Promise<TaskActionAnswer> },
   deployedCallerOf: (caller: CoreEntryCaller) => Promise<DeployedCaller | undefined>,
   /** L4-U5b: the deployment's thread recording, asked with the caller as the core knows them (`deployedCallerOf`). Absent: the entry has no `recordThread`. */
@@ -295,6 +301,7 @@ export function coreTaskEntryFrom(
   const taskMoney = routes.taskMoney?.bind(routes);
   const taskReadable = routes.taskReadable?.bind(routes);
   const taskStanding = routes.taskStanding?.bind(routes);
+  const taskQueue = routes.taskQueue?.bind(routes);
   const taskActions = routes.taskActions?.bind(routes);
   const taskAction = routes.taskAction?.bind(routes);
   return {
@@ -324,6 +331,14 @@ export function coreTaskEntryFrom(
         try { deployed = await deployedCallerOf(caller); } catch (error) { rethrowMembershipReadFailure(error); return false; }
         if (deployed === undefined) return false;
         try { return (await taskReadable(deployed, taskId)) === true; } catch (error) { rethrowMembershipReadFailure(error); return false; }
+      },
+    }),
+    ...(taskQueue === undefined ? {} : {
+      async taskQueue(caller: CoreEntryCaller, taskId: string) {
+        let deployed: DeployedCaller | undefined;
+        try { deployed = await deployedCallerOf(caller); } catch (error) { rethrowMembershipReadFailure(error); return undefined; }
+        if (deployed === undefined) return undefined;
+        try { return await taskQueue(deployed, taskId); } catch (error) { rethrowMembershipReadFailure(error); return undefined; }
       },
     }),
     ...(taskStanding === undefined ? {} : {

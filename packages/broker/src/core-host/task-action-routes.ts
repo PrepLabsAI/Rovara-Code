@@ -19,6 +19,8 @@ import { describeAction, performRegistryAction, type ActionCaller, type ActionEn
 import { refusal } from "../core/task-actions/judge.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
+import { queueBlockOf, type QueueBlock } from "../core/task-flow/task-queue-read.js";
+import { readsOwnQueue } from "./app/task-view.js";
 import { taskStandingFor, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { ChatThreads } from "./chat-threads.js";
@@ -238,6 +240,19 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
       const target = await options.mount(membership.companyId);
       const task = await readTask(target.runtime.flow.deps, taskId);
       return task === undefined || task.companyId !== membership.companyId ? undefined : standingOf(target, membership, deployed, task, standingOptions);
+    },
+
+    /**
+     * The queue block of one task that waits for a place, for its owner's list row (`GET /v1/dev/tasks?detail=1`, `queue`): its place in line, why it waits and who holds the person's places. `undefined` for a task that does not wait, a task of
+     * another company or another person (the block names the person's own tasks: only the owner reads it) and a deployment that has no company for the caller.
+     */
+    async taskQueue(deployed: DeployedCaller, taskId: string): Promise<QueueBlock | undefined> {
+      const membership = await membershipOf(deployed);
+      if (membership === undefined) return undefined;
+      const target = await options.mount(membership.companyId);
+      const task = await readTask(target.runtime.flow.deps, taskId);
+      if (task === undefined || task.companyId !== membership.companyId || !readsOwnQueue(task, deployed.principal)) return undefined;
+      return queueBlockOf(target.runtime.flow.deps, task);
     },
 
     /** F2-B: the same, for a task a route has already read, with the membership it already resolved (the web task read serves it with every answer). */

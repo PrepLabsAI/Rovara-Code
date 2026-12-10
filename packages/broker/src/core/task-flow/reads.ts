@@ -1,6 +1,6 @@
-import { locateWorkspace, type WorkspaceLocation } from "./workspace-location.js"; import { limitLoweredCardWords, limitLoweredWords, queuePlaceOf } from "./task-queue-read.js";
+import { locateWorkspace, type WorkspaceLocation } from "./workspace-location.js"; import { limitLoweredCardWords, limitLoweredWords, queuePlaceOf, type QueuedPlace } from "./task-queue-read.js";
 // Lane L6a, task flow core: reading a task. A task of someone else reads as "not found" (no leak).
-import { PullRequestSummarySchema, redactBlockReason, workflowStopOf, OrgIdSchema, agentXError, type DeveloperTaskFailure, type DeveloperTaskView, type DeveloperTaskStatus, type SetupFailureView, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
+import { PullRequestSummarySchema, redactBlockReason, workflowStopOf, OrgIdSchema, agentXError, type DeveloperTaskFailure, type QueueReason, type DeveloperTaskView, type DeveloperTaskStatus, type SetupFailureView, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { taskStartupView, deriveTaskStatus, taskIndexKey, type DeveloperTaskIndexRecord } from "../../developer/task-records.js";
 import { taskOwnerView, type TaskOwnerView } from "../../developer/task-owner-view.js";
 import { taskNotFound } from "./access.js";
@@ -197,7 +197,7 @@ async function publicationSummaries(deps: TaskFlowDeps, location: WorkspaceLocat
 /** What the task view says of the queue (after the view, so the view's own lines stay where they are). */
 export interface QueueViewFields {
   /** The task waits in its person's queue: its place in line and the titles ahead of it. */
-  queue?: { position: number; words?: string; aheadOf: string[]; holding?: { taskId: string; title: string; needsPerson: boolean }[] };
+  queue?: { position: number; words?: string; reason?: QueueReason; aheadOf: string[]; holding?: { taskId: string; sessionId?: string; title: string; needsPerson: boolean }[] };
   /** The task started from the queue (the notice "Your queued task started"). */
   queuedStart?: { queuedAt: string };
   /** A queued task stopped instead of started, with the reason. */
@@ -206,11 +206,14 @@ export interface QueueViewFields {
   limitLoweredWhileQueued?: { at: string; limitMicros?: number; words: string; cardWords: string };
 }
 
+/** What the task view carries of a place in line: the place, the sentence for the person whose line it is, the cause (`QueueReason`; a reader who is not the owner is told the cause's own sentence from it), who is ahead and who holds the places. */
+export const queueOfPlace = (place: QueuedPlace): NonNullable<QueueViewFields["queue"]> => ({ position: place.position, words: place.words, reason: place.why.reason, aheadOf: place.aheadOf, ...(place.holding === undefined ? {} : { holding: place.holding }) });
+
 /** Where a waiting task stands, that a task started from the queue, or why a queued task was stopped. */
 async function queueFieldsOf(deps: TaskFlowDeps, task: TaskRecord): Promise<QueueViewFields> {
   const place = await queuePlaceOf(deps, task);
   return {
-    ...(place === undefined ? {} : { queue: place }),
+    ...(place === undefined ? {} : { queue: queueOfPlace(place) }),
     ...(task.queuedFrom === undefined ? {} : { queuedStart: { queuedAt: task.queuedFrom.at } }),
     ...(task.queueStopped === undefined ? {} : { queueStopped: task.queueStopped }),
     ...(task.limitLoweredWhileQueued === undefined ? {} : { limitLoweredWhileQueued: { ...task.limitLoweredWhileQueued, words: limitLoweredWords(task.limitLoweredWhileQueued.limitMicros), cardWords: limitLoweredCardWords(task.limitLoweredWhileQueued.limitMicros) } }),

@@ -60,7 +60,7 @@ describe("a start made while every place is taken waits in line", () => {
     await start(h, "second");
     const third = await start(h, "third");
     const facts = await standingFactsOf(h.deps, (await readTask(h.deps, third.task.taskId))!);
-    expect(taskStatusText(stateOf(facts).status)).toBe("Queued: starts when one of your tasks finishes (2nd in line)");
+    expect(taskStatusText(stateOf(facts).status)).toBe("Queued: 2nd in line. Starts when one of the owner's running tasks finishes");
   });
 
   it("answers a repeat of the same request with the same queued task", async () => {
@@ -404,8 +404,8 @@ describe("the queue under races and re-checks", () => {
     const view = await taskViewOf(h.deps, record);
     expect(view.queue).toMatchObject({ position: 2, aheadOf: ["private elsewhere"] });
     const blobs = {} as never;
-    expect((await developerTaskView(record, view, blobs))["queue"]).toEqual({ position: 2, words: "Waiting for a free run slot (2nd in line). Starts automatically.", aheadOf: [] });
-    expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 2, words: "Waiting for a free run slot (2nd in line). Starts automatically.", aheadOf: [] });
+    expect((await developerTaskView(record, view, blobs))["queue"]).toEqual({ position: 2, words: "Queued (2nd in line). Waiting for one of the task owner's running tasks to finish.", aheadOf: [] });
+    expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 2, words: "Queued (2nd in line). Waiting for one of the task owner's running tasks to finish.", aheadOf: [] });
     expect((await developerTaskView(record, view, blobs, undefined, undefined, false, readsOwnQueue(record, h.owner.principal)))["queue"]).toMatchObject({ position: 2, aheadOf: ["private elsewhere"] });
   });
 });

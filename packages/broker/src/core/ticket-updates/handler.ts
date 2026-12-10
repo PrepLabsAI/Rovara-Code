@@ -25,7 +25,7 @@ import { noteWriteAccessMissing, noteWriteAccessOk, readTicketUpdates } from "./
 import { noteStatusAnswer } from "./status-answer.js";
 import { KEPT_SECONDS, claim, scopeCoversCompany, countWithin, giveBack, hourOf, isFinal, refusalOf, release, settle } from "./claims.js";
 import { inertTicketTitle, plainHttpsLink } from "./text.js";
-import { TICKET_QUEUED_WORDS, TICKET_QUEUE_STOPPED_PREFIX, queueStoppedSharedWords } from "./moments.js";
+import { TICKET_QUEUE_STOPPED_PREFIX, isTicketQueuedWords, queueStoppedSharedWords } from "./moments.js";
 import { LIMIT_CHANGED_PLAIN } from "../task-flow/task-queue-read.js";
 import { effectiveLevel, refreshThreadOfTask, sendThreadMilestone, type ThreadOutcome } from "./thread.js";
 
@@ -101,7 +101,7 @@ export async function originTicketOf(
 /** A `started` milestone that says its task waits in its person's queue, or was stopped at the re-check: its own sentence (the queued line, or the stopped line with Code's reason), one comment, no status move. */
 function queueVariantOf(milestone: CodeMilestone): { kind: "queued" | "stopped"; text: string } | undefined {
   if (milestone.kind !== "started") return undefined;
-  if (milestone.text === TICKET_QUEUED_WORDS) return { kind: "queued", text: TICKET_QUEUED_WORDS };
+  if (typeof milestone.text === "string" && isTicketQueuedWords(milestone.text)) return { kind: "queued", text: milestone.text };
   if (typeof milestone.text === "string" && milestone.text.startsWith(TICKET_QUEUE_STOPPED_PREFIX)) return { kind: "stopped", text: milestone.text };
   return undefined;
 }

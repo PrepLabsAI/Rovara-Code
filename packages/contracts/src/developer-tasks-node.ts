@@ -7,6 +7,7 @@ import { DeveloperShareModeSchema } from "./project.js";
 import { Buffer } from "node:buffer";
 import { AgentIdSchema } from "./agent.js";
 import { WorkflowPathSchema, WorkflowSnapshotShapeSchema } from "./task-workflow.js";
+import { QUEUE_REASONS } from "./task-words.js";
 import { INTENT_QUESTIONS_MAX, UNDERSTAND_ROUNDS_MAX, type WorkflowIntent } from "./rovara-code.js";
 import { RunInputSchema } from "./agent-run.js";
 import { OperationStatusSchema } from "./operation.js";
@@ -371,6 +372,19 @@ export function understandRoundOf(workflow: { stage: string; intent?: WorkflowIn
   };
 }
 
+/**
+ * A queued task's block on a list row: where it stands in its person's line (1 is next), why it waits (`reason`: `QUEUE_REASONS`), the one sentence to show for it (`words`, "Queued (2nd in line). ..." for the owner, who is the only
+ * reader of a row's detail) and the tasks that hold the person's places (at most 20, those that wait on a person first; the same cap as the task read's `holding`). Present for a task that waits for a place, whether it waits to start
+ * or is a resumed run waiting for a place, and present even when `standing=0` leaves the status out. Absent on every other row and from a Code that predates it (a reader then falls back on `statusView`).
+ */
+export const DeveloperTaskListQueueSchema = z.object({
+  position: z.number().int().positive(),
+  reason: z.enum(QUEUE_REASONS),
+  words: z.string().max(200),
+  holders: z.array(z.object({ taskId: z.string().min(1).max(100), sessionId: z.string().min(1).max(100).optional(), title: z.string().max(320), needsPerson: z.boolean() }).strict()).max(20),
+}).strict();
+export type DeveloperTaskListQueue = z.infer<typeof DeveloperTaskListQueueSchema>;
+
 export const DeveloperTaskListDetailSchema = z.object({
   startupReason: DeveloperTaskViewSchema.shape.startupReason,
   money: TaskMoneyV1Schema.optional(),
@@ -386,6 +400,8 @@ export const DeveloperTaskListDetailSchema = z.object({
   standing: TaskRowStandingSchema.optional(),
   /** M1 STATUS: the person-free status line of the same rule (`taskStatusText` says it), as the task read's `statusView`. */
   statusView: TaskStatusSchema.optional(),
+  /** The block of a task that waits for a place: its place in line, why, and who holds the places (`DeveloperTaskListQueueSchema`). */
+  queue: DeveloperTaskListQueueSchema.optional(),
   /** A task that started from the queue under a per-task limit lowered while it waited, as the task read serves it: for a reader who may see the task's money the limit and the card's line with the amount, for any other reader the same line without amounts. Absent on every other task. */
   limitLoweredWhileQueued: DeveloperTaskViewSchema.shape.limitLoweredWhileQueued,
 }).strict();
