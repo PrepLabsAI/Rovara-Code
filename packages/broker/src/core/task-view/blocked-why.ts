@@ -1,8 +1,8 @@
 // Why a task is Blocked ("Needs a person"), in plain words, for the task read's `blocked` member (G1205-215, G1205-220): the failed check's name and the last lines of its output (secrets removed), a missing project secret as its own
 // reason, and the next action. Pure: the route reads the evidence pack and the output tail and hands them in. Nothing here is stored, and the stored block reason is unchanged (other readers compare it).
 import {
-  BLOCKED_FINDINGS_MAX, KEEP_GOING_UNREADABLE, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, redactText, reviewCleared, rovaraWords,
-  spentOfLimitWords, storedPlanUnreadableCategory, withoutRestatedFindings, workflowCheckResultBroken, workflowSelectedChecks, workflowStopOf, legacyWorkflowStopOf, type EvidencePack, type KeepGoingAnswererNow, type WorkflowSnapshot,
+  BLOCKED_FINDINGS_MAX, KEEP_GOING_UNREADABLE, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, typedStopOf, stopOf, redactText, reviewCleared, rovaraWords,
+  spentOfLimitWords, storedPlanUnreadableCategory, withoutRestatedFindings, workflowCheckResultBroken, workflowSelectedChecks, workflowStopOf, legacyWorkflowStopOf, type EvidencePack, type KeepGoingAnswererNow, type TypedStop, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { autoFixAskReasonSentence, type AutoFixAsk } from "../../developer/autofix-messages.js";
 import { workflowDocumentName } from "../../developer/workflow-messages.js";
@@ -50,6 +50,8 @@ export interface BlockedWhy {
   /** A review block: who can accept the findings (a sentence), so the card says it. */
   acceptBy?: string;
   moreFindings?: number;
+  /** The typed stop (code, cause, who can fix it, action) of a block that was an unplanned failure, carried unchanged from where it was written (the workflow's `blockStop`). Absent for a planned gate (a limit pause, findings to accept) and for a block older than the typed stop. */
+  stop?: TypedStop;
 }
 
 /** The last lines of an output, redacted, without control characters (a tab stays a space), cut to the limits. */
@@ -118,13 +120,13 @@ function reviewBlockWhy(workflow: WorkflowSnapshot): BlockedWhy | undefined {
 }
 
 /** The first failed (or broken) check result of the code the task holds now, with its plain name. */
-function failedCheckOf(workflow: WorkflowSnapshot): { checkId: string; name: string; broken: boolean } | undefined {
+function failedCheckOf(workflow: WorkflowSnapshot): { checkId: string; name: string; broken: boolean; missingSecrets: readonly string[] } | undefined {
   const verification = workflow.verification;
   if (verification === undefined || workflow.candidate === undefined || verification.candidateDigest !== workflow.candidate.digest) return undefined;
   const labels = new Map(workflowSelectedChecks(workflow.checkPolicy).map((check) => [check.id, check.label]));
   const result = verification.results.find((entry) => entry.status === "FAILED") ?? verification.results.find((entry) => entry.status === "UNKNOWN");
   if (result === undefined) return undefined;
-  return { checkId: result.checkId, name: redactText(labels.get(result.checkId) ?? "A check").replace(/\s+/gu, " ").trim().slice(0, 120), broken: workflowCheckResultBroken(result) };
+  return { checkId: result.checkId, name: redactText(labels.get(result.checkId) ?? "A check").replace(/\s+/gu, " ").trim().slice(0, 120), broken: workflowCheckResultBroken(result), missingSecrets: result.missingSecrets ?? [] };
 }
 
 /** The pack's output tail reference for a recorded result (the worker numbers its checks `readiness:<index>` in the order of the recorded results). */
@@ -142,9 +144,17 @@ const failedCheckMember = (failed: Failed, output: string | undefined): { failed
   return { failedCheck: { name: failed.name, ...shown }, detail: [{ label: failed.name, ...shown }] };
 };
 
+/** The secrets a blocked task is missing: the failed check's own typed names first, then the ones the check output or the setup output says. */
+function secretNamesOf(failed: Failed | undefined, output: string | undefined, setupTail: string | undefined): string[] {
+  const fromSetup = setupTail === undefined ? undefined : outputTailLines(setupTail);
+  return [...new Set([...(failed?.missingSecrets ?? []), ...missingSecretsIn(output, fromSetup)])].slice(0, 8);
+}
+
 /** The reason for a task blocked on a missing project secret: its names only, never a value. */
 function missingSecretWhy(missing: readonly string[], failed: Failed | undefined, output: string | undefined): BlockedWhy {
-  return { kind: "setup", reason: cut(`Missing project secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")}`), next: "Add it as a project secret, then retry this step.", actions: ["secret.add", "step.retry"], primary: "secret.add", missingSecrets: [...missing],
+  // Typed where the names were read (the check result's own `missingSecrets`, or the output's "project secret" sentence): who can fix it, and the action that does.
+  const stop = stopOf("SECRET_MISSING", { name: missing.join(", "), ...(failed === undefined ? {} : { check: failed.name }) });
+  return { kind: "setup", reason: cut(`Missing project secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")}`), next: "Add it as a project secret, then retry this step.", actions: ["secret.add", "step.retry"], primary: "secret.add", missingSecrets: [...missing], stop,
     ...(failed === undefined ? {} : failedCheckMember(failed, output)) };
 }
 
@@ -197,7 +207,7 @@ export type KeepGoingFacts = "no_room" | "unknown" | { answerer: KeepGoingAnswer
  * The stop record of a blocked task, or undefined when the task is not blocked (or waits for money other than its own limit, which has its own words). `tail` is the failed check's output as the store holds it; `setupTail` the end of
  * the task's own setup output; `planUnreadable` the task's record of why its plan could not be read; `autofixAsk` Rovara's record of why it asked a person instead of fixing; `keepGoing` whether and by whom a paused task can be answered; `showMoney` whether the reader may see money (the dollar figures of a pause are left out for everyone else).
  */
-export function blockedWhyOf(input: { workflow: WorkflowSnapshot | undefined; taskId?: string | undefined; tail?: string | undefined; setupTail?: string | undefined; planUnreadable?: PlanUnreadableFacts | undefined; autofixAsk?: AutoFixAsk | undefined; keepGoing?: KeepGoingFacts | undefined; showMoney?: boolean | undefined }): BlockedWhy | undefined {
+function blockedWhyBase(input: { workflow: WorkflowSnapshot | undefined; taskId?: string | undefined; tail?: string | undefined; setupTail?: string | undefined; planUnreadable?: PlanUnreadableFacts | undefined; autofixAsk?: AutoFixAsk | undefined; keepGoing?: KeepGoingFacts | undefined; showMoney?: boolean | undefined }): BlockedWhy | undefined {
   const { workflow } = input;
   if (workflow === undefined || workflow.state !== "BLOCKED") return undefined;
   // A task held at its own limit is paused, never failed: it is answered by "Keep going", and says so.
@@ -208,7 +218,7 @@ export function blockedWhyOf(input: { workflow: WorkflowSnapshot | undefined; ta
   if (workflow.stage === "PLAN" && isPlanUnreadableBlockReason(workflow.blockReason)) return planFormatWhy(workflow, input.planUnreadable);
   const failed = failedCheckOf(workflow);
   const output = input.tail === undefined ? undefined : outputTailLines(input.tail);
-  const missing = missingSecretsIn(output, input.setupTail === undefined ? undefined : outputTailLines(input.setupTail));
+  const missing = secretNamesOf(failed, output, input.setupTail);
   if (missing.length > 0) return missingSecretWhy(missing, failed, output);
   if (failed === undefined) return storedReasonWhy(workflow);
   const ask = input.autofixAsk !== undefined && input.autofixAsk.workflowRevision === workflow.revision ? input.autofixAsk : undefined;
@@ -216,4 +226,13 @@ export function blockedWhyOf(input: { workflow: WorkflowSnapshot | undefined; ta
   // Why Rovara asked a person instead of fixing it by itself (its record, for this blocked revision), in the card's own words.
   const asked = ask === undefined ? "" : ` ${autoFixAskReasonSentence(ask.reason, ask.capUsd)}`;
   return { kind: "checks_failed", reason: cut(`${why}${asked}`), ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions], ...failedCheckMember(failed, output) };
+}
+
+/** The stop record of a blocked task, with its typed stop (read from the workflow, unchanged) when the block was an unplanned failure. */
+export function blockedWhyOf(input: Parameters<typeof blockedWhyBase>[0]): BlockedWhy | undefined {
+  const why = blockedWhyBase(input);
+  const stop = why === undefined || why.kind === "paused_at_limit" || why.stop !== undefined || input.workflow === undefined ? undefined : typedStopOf(input.workflow);
+  if (why === undefined || stop === undefined) return why;
+  // A block that only says "this step stopped" is told with the stop's own cause, so the page, the card and the stop say one thing; a block with its own words (failed checks, a missing secret, the plan format) keeps them, and so does a last-resort PLATFORM_ERROR, whose generic cause would say less than the stored reason.
+  return { ...why, ...(why.kind === "step_failed" && stop.code !== "PLATFORM_ERROR" ? { reason: cut(stop.cause) } : {}), stop };
 }

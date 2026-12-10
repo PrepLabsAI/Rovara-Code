@@ -6,5 +6,19 @@
     "step.retry",
     "plan.change"
   ],
-  "primary": "step.retry"
+  "primary": "step.retry",
+  "stop": {
+    "code": "PLATFORM_ERROR",
+    "params": {
+      "step": "plan"
+    },
+    "cause": "Something failed on Rovara's side (ref <ref>). We have been alerted.",
+    "fixer": "rovara",
+    "action": {
+      "id": "step.retry",
+      "label": "Retry now",
+      "allowed": true
+    },
+    "incidentRef": "<ref>"
+  }
 }

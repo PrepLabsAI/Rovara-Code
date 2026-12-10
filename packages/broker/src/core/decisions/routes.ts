@@ -13,7 +13,7 @@ import {
 } from "@agentx/contracts";
 import { StatusReply } from "./status-reply.js";
 import { decisionMadeMeasure, type DecisionMeasure } from "./measures.js";
-import { projectDecisionCards, type DecisionItem, type Projection, type Subject } from "./project.js";
+import { logDecisionOmissions, projectDecisionCards, type DecisionItem, type Projection, type Subject } from "./project.js";
 import type { DecisionLocks } from "./risk-tier.js";
 import type { DecisionRecord, DecisionStore } from "./store.js";
 
@@ -133,7 +133,9 @@ export const DECISION_REFUSALS: Record<DecisionRefusalReason, { code: "FORBIDDEN
 async function project<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C, also?: ReadonlySet<string>, only?: { subjectId: string }): Promise<Projection> {
   const [items, locks] = await Promise.all([deps.sources.list(caller, also, only), deps.sources.locks(caller)]);
   const later: readonly string[] = DECISION_KINDS_LATER;
-  return projectDecisionCards(also === undefined ? items : items.filter((item) => !later.includes(item.kind) || also.has(item.kind)), { locks });
+  const projection = projectDecisionCards(also === undefined ? items : items.filter((item) => !later.includes(item.kind) || also.has(item.kind)), { locks });
+  logDecisionOmissions(projection);
+  return projection;
 }
 
 /** Every `also` parameter, each a comma list (`?also=a,b` and `?also=a&also=b` both name a and b). */

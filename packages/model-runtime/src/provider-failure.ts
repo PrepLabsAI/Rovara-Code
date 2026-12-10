@@ -1,4 +1,4 @@
-import { E2E_MODEL_FAILURE_SIGNAL_PATTERN, GATEWAY_STOPS, PROVIDER_REFUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_REASON, MODEL_NOT_ENABLED_CODE, gatewayStopOfAnswer, type GatewayStopCode, type E2EModelFailure, type E2EModelFailureClass, type ModelProvider } from "@agentx/contracts";
+import { E2E_MODEL_FAILURE_SIGNAL_PATTERN, GATEWAY_STOPS, PROVIDER_REFUSED_MESSAGE, PROVIDER_REFUSED_SIGNAL, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_REASON, RUN_PRICE_ROSE_SIGNAL, MODEL_NOT_ENABLED_CODE, gatewayStopOfAnswer, stopOf, type GatewayStopCode, type E2EModelFailure, type E2EModelFailureClass, type ModelProvider, type TypedStop } from "@agentx/contracts";
 
 /**
  * Provider-neutral failure classes (M1.4 Task 4.10B, plan D-5). One pure function from what a failed provider call showed (an HTTP status, the error's own name or code, a network
@@ -121,9 +121,18 @@ export async function runPriceRefusalOf(response: Response, hosted: boolean): Pr
   return response.status === 409 && hosted ? runPriceRefusalWords(409, (await response.clone().text().catch(() => "")).slice(0, 65_536)) : undefined;
 }
 
+/** The typed code of a run price refusal (the decision is made on the gateway's structured answer, never on a sentence): `RUN_PRICE_ROSE` when the gateway says the price rose, else `RUN_PRICE_REFUSED`; undefined when the answer is not the refusal. */
+export type RunPriceRefusalCode = "RUN_PRICE_REFUSED" | "RUN_PRICE_ROSE";
+export const runPriceRefusalCodeOf = (status: number, body: string): RunPriceRefusalCode | undefined =>
+  !runPriceRefusedBody(status, body) ? undefined : runPriceRoseBody(status, body) ? "RUN_PRICE_ROSE" : "RUN_PRICE_REFUSED";
+/** The sentence a typed refusal code is worded as. */
+export const RUN_PRICE_REFUSAL_WORDS: Record<RunPriceRefusalCode, string> = { RUN_PRICE_ROSE: RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_REFUSED: RUN_PRICE_REFUSED_MESSAGE };
+
 /** The sentence a run price refusal ends the step with: the price-rise one when the gateway says the price rose, else the general one; undefined when the answer is not the refusal. */
-export const runPriceRefusalWords = (status: number, body: string): string | undefined =>
-  !runPriceRefusedBody(status, body) ? undefined : runPriceRoseBody(status, body) ? RUN_PRICE_ROSE_MESSAGE : RUN_PRICE_REFUSED_MESSAGE;
+export const runPriceRefusalWords = (status: number, body: string): string | undefined => {
+  const code = runPriceRefusalCodeOf(status, body);
+  return code === undefined ? undefined : RUN_PRICE_REFUSAL_WORDS[code];
+};
 
 /**
  * Whether a gateway answer is the run price refusal: HTTP 409 and `{ error: { type | code: "run_price_authorization_required" } }` (the gateway's default body and its Bedrock-shaped body both carry the
@@ -202,4 +211,32 @@ export function gatewayProviderRefusedBody(body: string): boolean {
   if (error === null || typeof error !== "object") return false;
   const { type, code, message } = error as { type?: unknown; code?: unknown; message?: unknown };
   return (type === "provider_error" || code === "provider_error") && message === PROVIDER_REFUSED_MESSAGE;
+}
+
+// ---- the typed stop of a failed model call
+
+/** What a failed model call showed, as the worker's model-call monitor records it: the class, the allow-listed signal token and the status. No text. */
+export interface ModelCallStopFacts { class: string; signal?: string | null | undefined; status?: number | undefined; model?: string | undefined; attempts?: number | undefined }
+
+/**
+ * The typed stop (code, cause, who can fix it, action) of a failed model call, decided on the monitor's class and signal token and nothing else. Rovara's own stops come first by their signals (a missing company limit, an AI source
+ * not chosen, a model the account or gateway does not offer, the quota); then the provider-neutral class decides. A cause is never taken from a provider's words, and the action always changes the outcome or says whose move it is.
+ */
+export function modelCallStopOf(facts: ModelCallStopFacts): TypedStop {
+  const extras = facts.attempts === undefined ? {} : { attempts: facts.attempts };
+  const model = facts.model === undefined ? {} : { model: facts.model };
+  const signal = facts.signal ?? undefined;
+  if (signal === GATEWAY_STOPS.company_limit_not_set.signal) return stopOf("COMPANY_LIMIT_REACHED", { state: "not_set" }, extras);
+  if (signal === GATEWAY_STOPS.rovara_ai_not_confirmed.signal) return stopOf("AI_NOT_SET_UP", undefined, extras);
+  if (signal === MODEL_NOT_ENABLED_SIGNAL || signal === MODEL_NOT_OFFERED_SIGNAL) return stopOf("MODEL_UNAVAILABLE", model, extras);
+  if (signal === MODEL_QUOTA_SIGNAL) return stopOf("MODEL_UNAVAILABLE", { ...model, reason: "quota" }, extras);
+  if (signal === RUN_PRICE_REFUSED_SIGNAL || signal === RUN_PRICE_ROSE_SIGNAL || signal === PROVIDER_REFUSED_SIGNAL) return stopOf("PROVIDER_ERROR", { reason: signal }, extras);
+  switch (facts.class) {
+    case "limit-or-rate-limited": return stopOf("RATE_LIMITED", model, extras);
+    case "key-rejected": case "model-not-found": case "not-in-catalog": return stopOf("MODEL_UNAVAILABLE", model, extras);
+    case "secret-unreadable": return stopOf("AI_NOT_SET_UP", undefined, extras);
+    case "request-rejected": case "provider-outage": case "unreachable": return stopOf("PROVIDER_ERROR", { class: facts.class }, extras);
+    case "did-not-finish": return stopOf("PROVIDER_ERROR", { reason: "no_answer" }, extras);
+    default: return stopOf("PROVIDER_ERROR", undefined, extras);
+  }
 }
