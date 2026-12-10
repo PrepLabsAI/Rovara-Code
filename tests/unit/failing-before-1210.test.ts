@@ -11,11 +11,11 @@ const ADD = "tests/test_calc.py::test_known_broken_addition";
 const MUL = "tests/test_calc.py::test_known_broken_multiplication";
 const NEW = "tests/test_durations.py::test_new_feature";
 const pytest = (ids: string[]): string => ["tests/test_calc.py::test_add PASSED", ...ids.map((id) => `FAILED ${id} - AssertionError: 2 != 3`), `== ${String(ids.length)} failed, 1 passed in 0.05s ==`].join("\n");
-const entry = (output: string, before: CheckEntry["before"] = "failed"): CheckEntry => ({ id: "readiness:0", label: "pytest unit tests", source: "project", before, after: "failed", class: "regression", output, durationMs: 5 });
+const entry = (output: string, before: CheckEntry["before"] = "failed", klass: CheckEntry["class"] = "already_failing"): CheckEntry => ({ id: "readiness:0", label: "pytest unit tests", source: "project", before, after: "failed", class: klass, output, durationMs: 5 });
 const failed: RecordedCheckResult = { checkId: "pytest", status: "FAILED" };
 const marks: KnownFailingEntry[] = [{ name: ADD, checkId: "pytest" }, { name: MUL, checkId: "pytest" }];
-const run = (output: string, baseline: readonly KnownFailingEntry[] = marks, over: { before?: CheckEntry["before"]; mustFail?: boolean } = {}): RecordedCheckResult | undefined =>
-  withFailingBeforeUnchanged([failed], [entry(output, over.before)], baseline, new Set(over.mustFail === true ? ["pytest"] : []))[0];
+const run = (output: string, baseline: readonly KnownFailingEntry[] = marks, over: { before?: CheckEntry["before"]; mustFail?: boolean; klass?: CheckEntry["class"] } = {}): RecordedCheckResult | undefined =>
+  withFailingBeforeUnchanged([failed], [entry(output, over.before, over.klass)], baseline, new Set(over.mustFail === true ? ["pytest"] : []))[0];
 
 describe("failing before, unchanged", () => {
   it("fails with exactly the stored baseline's two ids and failed on the unchanged code too: not this change's failure, so the task is not stopped", () => {
@@ -39,6 +39,21 @@ describe("failing before, unchanged", () => {
     expect(run(pytest([ADD, MUL]), marks, { before: "unknown" })!.alreadyFailing).toBeUndefined();
     expect(run(pytest([ADD, MUL]), marks, { before: "passed" })!.alreadyFailing).toBeUndefined();
     expect(run(pytest([ADD, MUL]), marks, { mustFail: true })!.alreadyFailing).toBeUndefined();
+  });
+  it("a check the worker read as a regression (or with no before) is never excused by the baseline", () => {
+    for (const klass of ["regression", "failing_no_before", "passing", "fixed", "not_rerun"] as const) expect(run(pytest([ADD, MUL]), marks, { klass })!.alreadyFailing, klass).toBeUndefined();
+  });
+  it("an output with a line the id reader cannot account for excuses nothing (an id with a space, a collection error, a run stopped by -x, a second runner)", () => {
+    const base = pytest([ADD, MUL]);
+    const cases: Record<string, string> = {
+      "an id with a space": `${base}\nFAILED tests/test_calc.py::test_params[a b] - assert 1 == 2`,
+      "a collection error from a new file": `${base}\nERROR tests/test_new.py - ImportError: cannot import name x`,
+      "a pytest -x run that stopped early": `${base}\n!!!!!!!!!! stopping after 2 failures !!!!!!!!!!`,
+      "jest after pytest in the same command": `${base}\nFAIL src/a.test.ts\nTests:       1 failed, 3 passed, 4 total`,
+      "a count that is not the summary's": base.replace("2 failed", "3 failed"),
+      "no summary line": base.split("\n").filter((line) => !line.startsWith("==")).join("\n"),
+    };
+    for (const [name, output] of Object.entries(cases)) expect(run(output)!.alreadyFailing, name).toBeUndefined();
   });
   it("a mark is for the check it was made for; the nightly's failing tests count for every check", () => {
     expect(run(pytest([ADD, MUL]), [{ name: ADD, checkId: "lint" }, { name: MUL, checkId: "lint" }])!.alreadyFailing).toBeUndefined();

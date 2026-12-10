@@ -20,6 +20,7 @@ import { reviewGateEntries } from "./review-model-lines.js";
 import { setupDrawerSummary, setupFailureBlock, setupSectionLines } from "./setup-section.js";
 import type { ProofParts } from "./proof-section.js";
 import { proofCheckResults } from "./proof-section.js";
+import { buildProofSummary } from "./proof-summary.js";
 import { allAlreadyFailing } from "./proof-table.js";
 import { commandFieldsOf, plainText, testingTableLines } from "./testing-section.js";
 import { skippedFactsOf } from "./test-result-items.js";
@@ -251,7 +252,8 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     ...((): Pick<PrVerdictInput, "browser"> => { const summary = browserSummary(context.browserEvidenceLines); return summary === undefined ? {} : { browser: summary }; })(),
     ...((): Pick<PrVerdictInput, "used"> => { const used = context.lessonsUsed; return used === undefined || used.count <= 0 ? {} : { used: { lessons: used.count, wikiPages: 0 } }; })(),
   };
-  return prVerdictOf(verdictInput);
+  // ONE-PLAN 1210 (PLAN.md 5.5): the description's Proven line ends with the proof record's checks sentence, the words the task page, Slack and Linear say.
+  return prVerdictOf({ ...verdictInput, ...(parts === undefined ? {} : { proof: buildProofSummary({ table: parts.table, criteria: parts.criteria, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: context.proof?.scenarioRows, pictures: parts.pictures }) }) });
 }
 
 // ---- drawers

@@ -1,0 +1,48 @@
+// ONE-PLAN 1210 (M4, PLAN.md 5.5): the surfaces say the proof record's words. The description's Proven line ends with the record's checks sentence (so a check that failed before the change reads the same as on the task page), and
+// the merge box's line is the record's merge-box words: "Ready to merge" never stands alone beside a proof that is not complete.
+import { describe, expect, it } from "vitest";
+import { prVerdictOf, type PrVerdictInput, type ProofSummary } from "@agentx/contracts";
+import { mergeBoxProofLine } from "../../packages/broker/src/core-host/app/attention.js";
+
+const NOW = "2026-12-10T12:00:00.000Z";
+const base: PrVerdictInput = {
+  asOf: NOW, checks: [{ label: "pytest unit tests", status: "passed" }], risk: { level: "low", reasons: [], judged: true },
+  reviews: { code: "passed", security: "passed", accepted: [], partialDiff: false, sameModel: false },
+  requirements: [{ id: "1", text: "Adds two numbers", result: "not_tested" }, { id: "2", text: "Multiplies", result: "not_tested" }],
+};
+const record = (over: Partial<ProofSummary> = {}): ProofSummary => ({
+  level: "not_proven", requirements: [
+    { id: "1", text: "Adds two numbers", status: "not_checked", evidence: [] }, { id: "2", text: "Multiplies", status: "not_checked", evidence: [] },
+  ], checks: [{ name: "pytest unit tests", result: "failing_before", link: "" }, { name: "lint", result: "pass", link: "" }], pictures: [], notChecked: [], ...over,
+});
+
+describe("the description's Proven line carries the record's checks sentence", () => {
+  it("a check that failed before the change is said the way the task page says it, beside a count that is never 'passed, 0 proven'", () => {
+    const verdict = prVerdictOf({ ...base, proof: record() });
+    expect(verdict.lines.proven).toContain("Checks: 1 passed, 1 already failing before this change.");
+    expect(verdict.lines.proven).toContain("0 of 2 requirements proven");
+    expect(verdict.result).not.toMatch(/passed · 0 of/u);
+  });
+  it("without a record the line is what it was", () => {
+    expect(prVerdictOf(base).lines.proven).not.toContain("Checks:");
+    expect(prVerdictOf({ ...base, proof: record({ checks: [] }) }).lines.proven).not.toContain("Checks:");
+  });
+});
+
+describe("the merge box's proof line", () => {
+  it("proven: the plain count, no choices", () => {
+    const proven = record({ level: "proven", requirements: [{ id: "1", text: "Adds", status: "proven", evidence: [{ kind: "check", label: "pytest unit tests", link: "" }] }], checks: [{ name: "pytest unit tests", result: "pass", link: "" }] });
+    expect(mergeBoxProofLine(proven)).toBe("Proof: Proven 1 of 1. Checks: 1 passed.");
+  });
+  it("not proven: the sentence, the two choices, and the checks, never 'Proven 0 of 2'", () => {
+    const words = mergeBoxProofLine(record());
+    expect(words).toContain("Proof: Not proven: no check covers 2 requirements.");
+    expect(words).toContain("Ask for more checks, or mark it ready anyway.");
+    expect(words).toContain("Checks: 1 passed, 1 already failing before this change.");
+    expect(words).not.toMatch(/Proven 0 of/u);
+  });
+  it("a record that says proven with no evidence behind it is read as not proven", () => {
+    const hollow = record({ level: "proven", requirements: [{ id: "1", text: "Adds", status: "proven", evidence: [] }], checks: [{ name: "lint", result: "pass", link: "" }] });
+    expect(mergeBoxProofLine(hollow)).toContain("Not proven");
+  });
+});

@@ -4,7 +4,7 @@
 ## Code failed · High risk · 11 things to check
 
 **Changed** 300 files, +50,850 -600.
-**Proven** 1 of 40 requirements proven. 1 failed. Not proven: no check covers 36 requirements. 2 checked, not proven.
+**Proven** 1 of 40 requirements proven. 1 failed. Not proven: no check covers 36 requirements. 2 checked, not proven. Checks: 34 passed, 6 failed.
 **Tested against** Service 0 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 1 (fake written by hand, 3 made-up answers). Service 2 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 3 (fake written by hand, 3 made-up answers). Service 4 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 5 (fake written by hand, 3 made-up answers). Service 6 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 7 (fake written by hand, 3 made-up answers). Service 8 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 9 (fake written by hand, 3 made-up answers). Service 10 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 11 (fake written by hand, 3 made-up answers).
 **Reviews** Code review passed after the owner accepted its findings. Security review passed. **The owner accepted 20 review findings.** **The second review did not pass.**
 **Risk** High. Changes sensitive paths: db/migrations/001.sql.

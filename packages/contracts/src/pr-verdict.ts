@@ -23,6 +23,8 @@ import { NOT_VERIFIED_WORDS, TEST_RESULT_WORDS, skippedResultOf } from "./check-
 import { inertEvidenceText } from "./evidence-inert.js";
 import type { EvidenceDependency } from "./evidence.js";
 import { EVIDENCE_FALLBACK_REASON_WORDS, EVIDENCE_TIERS } from "./evidence.js";
+import type { ProofSummary } from "./proof-record.js";
+import { proofChecksSentence } from "./proof-words.js";
 import { TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, type TestingReason, type TestingResult, type TestingRowStatus } from "./verification-result.js";
 
 // ---- inputs
@@ -87,6 +89,11 @@ export interface VerdictNoEval { reason: NoEvalReason; /** `other` only: the eva
 export interface PrVerdictInput {
   /** The date of the pull request (ISO), for the age of a recorded fake. */
   asOf: string;
+  /**
+   * ONE-PLAN 1210 (PLAN.md 5.5): the task's proof record. The Proven line then ends with the record's own checks sentence ("Checks: 3 passed, 1 already failing before this change."), the words the task page, Slack and Linear
+   * say, so a check that failed before the change reads the same in the description as everywhere else. Absent: the line is what it was.
+   */
+  proof?: ProofSummary | undefined;
   /** The Testing view's result, when the task has one. Absent: the fixed words of a task with no classified result (rule V1). */
   testing?: { result: TestingResult; reasons?: readonly TestingReason[] | undefined } | undefined;
   checks: readonly VerdictCheckRow[];
@@ -598,6 +605,9 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
     else if (requirements === undefined || counts === undefined) parts.push(noRequirementsWords(input));
     else parts.push(...requirementWords(counts, input.notChanging));
     if (evalCheck !== undefined && evalCheck.label !== "Not run") parts.push(`${evalCheck.label}.`);
+    // Only when a check did not simply pass: a description whose checks all passed says nothing more than it did (the table below lists them).
+    const recorded = input.proof === undefined || input.proof.checks.every((check) => check.result === "pass") ? undefined : proofChecksSentence(input.proof);
+    if (recorded !== undefined && input.requirementsPending !== true) parts.push(recorded);
     return parts.filter((part) => part !== "").join(" ");
   })();
 

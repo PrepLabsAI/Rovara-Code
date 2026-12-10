@@ -1,6 +1,6 @@
 // ONE-PLAN 1210 (PLAN.md 6 and M4/M6a): a failed check that fails only on tests that already failed on the unchanged code is "failing before, unchanged": it does not stop the task, does not start auto-fix, and the proof says it proves
 // nothing (a failing check proves no requirement). The rule is exact and fails closed:
-//   - the check's own run on the unchanged code also failed (the worker's `before`),
+//   - the check's own run on the unchanged code also failed (the worker's `before`) and the worker read it as the same failure (`class: already_failing`; a `regression` is never excused here),
 //   - the runner printed the failing test ids this run (`failingTestIdsFromOutput`; no ids, no exemption),
 //   - EVERY one of those ids is in the stored baseline for this check (the nightly's failing set, or a maintainer's mark for this check): one id that is not there is a new failure and the check stops the task as it did before. A baseline
 //     id that now passes is fine (fewer failures than before),
@@ -16,9 +16,9 @@ export function baselineIdsFor(checkId: string, baseline: readonly KnownFailingE
 }
 
 /** Whether a failed check's result is the unchanged old failures of the stored baseline (see the top of the file). */
-export function failsOnlyAsBefore(result: RecordedCheckResult, entry: Pick<CheckEntry, "before" | "after" | "output"> | undefined, baseline: readonly KnownFailingEntry[], mustFailBefore: boolean): boolean {
+export function failsOnlyAsBefore(result: RecordedCheckResult, entry: Pick<CheckEntry, "before" | "after" | "class" | "output"> | undefined, baseline: readonly KnownFailingEntry[], mustFailBefore: boolean): boolean {
   if (result.status !== "FAILED" || result.alreadyFailing === true || result.broken === true || result.programNotFound === true || result.neverStarted === true || mustFailBefore) return false;
-  if (entry === undefined || entry.before !== "failed" || entry.after !== "failed" || baseline.length === 0) return false;
+  if (entry === undefined || entry.before !== "failed" || entry.after !== "failed" || entry.class !== "already_failing" || baseline.length === 0) return false;
   const ids = failingTestIdsFromOutput(entry.output);
   if (ids === undefined) return false;
   const known = baselineIdsFor(result.checkId, baseline);

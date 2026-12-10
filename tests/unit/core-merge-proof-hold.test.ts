@@ -276,6 +276,25 @@ describe("review fixes: a held draft is one decision item (M3)", () => {
   });
 });
 
+describe("ONE-PLAN 1210: the merge box says the proof record's words", () => {
+  const unproven = { level: "not_proven" as const, requirements: [{ id: "1", text: "Adds", status: "not_checked" as const, evidence: [] }], checks: [{ name: "pytest unit tests", result: "failing_before" as const, link: "" }], pictures: [], notChecked: [] };
+  it("adds the record's proof line to the merge lines; a source that fails or has no record adds nothing", async () => {
+    const { tracking, world } = await heldWorld(VACUOUS);
+    await trackPullRequest(tracking, TASK_ID);
+    const task = await world.task();
+    const shown = await attentionOf({ store: world.store, companyId: ORG, proofSummary: async () => unproven }, task as never);
+    const lines = shown.view.merge?.lines.join(" ") ?? "";
+    expect(lines).toContain("Proof: Not proven: no check covers 1 requirement.");
+    expect(lines).toContain("1 already failing before this change");
+    const plain = await attentionOf({ store: world.store, companyId: ORG }, task as never);
+    expect(plain.view.merge?.lines.join(" ")).not.toContain("Proof:");
+    const broken = await attentionOf({ store: world.store, companyId: ORG, proofSummary: async () => { throw new Error("down"); } }, task as never);
+    expect(broken.view).toEqual(plain.view);
+    const none = await attentionOf({ store: world.store, companyId: ORG, proofSummary: async () => undefined }, task as never);
+    expect(none.view).toEqual(plain.view);
+  });
+});
+
 describe("review fixes: second press and the early company guard (L6)", () => {
   it("a press after the draft went ready says it was already marked ready", async () => {
     const { tracking, world } = await heldWorld(VACUOUS);
