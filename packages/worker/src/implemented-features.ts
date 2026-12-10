@@ -72,7 +72,7 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   // Live interaction F3: a deep diagnosis, the read-only look answered with the diagnosis JSON (diagnosis.ts).
   "task.diagnosis.v1",
   // Proof and evidence (wire-proof): a CHECKS run writes evidence-raw.json when the invocation carries `evidenceCapture` (verification/evidence-raw.ts).
-  "task.evidenceCapture.v1",
+  "task.evidenceCapture.v1", "task.reviewBrowserEvidence.v1",
   // TE-H1 browser evidence (DEC 241): a CHECKS run that carries `browserEvidence` starts the app in its sandbox and photographs the changed pages in the executor image (browser-evidence-run.ts).
   "task.browserEvidence.v1",
   // TE-H1 slice 4: the same run also records each page of the candidate's side and keeps the video of a page that failed, for a recipe with `video` (the project says its app shows fixture data only; browser-evidence-chromium.ts).

@@ -1,6 +1,7 @@
 import { GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, SETUP_CARRY_OVER_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
 import { asksForApplicationPlan, asksForCodeAnchors, asksForPlanQuality, withoutApplicationPlanText, withoutCodeAnchorText, withoutPlanQualityText } from "./broker-shared.js";
 import type { Ec2OutboxRecord } from "./lambda.js";
+import { withoutReviewBrowserEvidence, withoutReviewPicturesWhenLarge } from "./ec2-review-browser-evidence.js";
 import { MACHINE_GONE_WORDS, type MachineToCheck, type MachineVerifier } from "./machine-check.js";
 import type { SessionManager } from "./sessions.js";
 
@@ -237,10 +238,12 @@ async function forWorker(
 function withoutReviewText(invocation: WorkerInvocation, features: readonly string[]): { invocation: WorkerInvocation; omitted: string[] } {
   const noteless = withoutReviewNote(invocation, features);
   const untiered = withoutSecurityTier(noteless, features);
-  const contextless = withoutReviewContext(untiered, features);
+  const unpaged = withoutReviewBrowserEvidence(untiered, features);
+  const contextless = withoutReviewContext(unpaged, features);
+  const unpictured = withoutReviewPicturesWhenLarge(contextless);
   return {
-    invocation: contextless,
-    omitted: [...(noteless === invocation ? [] : ["dispatch.review_note_omitted"]), ...(untiered === noteless ? [] : ["dispatch.security_tier_omitted"]), ...(contextless === untiered ? [] : ["dispatch.review_context_omitted"])],
+    invocation: unpictured,
+    omitted: [...(noteless === invocation ? [] : ["dispatch.review_note_omitted"]), ...(untiered === noteless ? [] : ["dispatch.security_tier_omitted"]), ...(unpaged === untiered ? [] : ["dispatch.review_browser_evidence_omitted"]), ...(contextless === unpaged ? [] : ["dispatch.review_context_omitted"]), ...(unpictured === contextless ? [] : ["dispatch.review_pictures_omitted"])],
   };
 }
 

@@ -275,6 +275,35 @@ describe("ec2-ebs delivery", () => {
       log.mockRestore();
     });
 
+    it("gives the reviewers the browser evidence only on a worker that lists it, and drops only its pictures when the invocation would be too large", async () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const workflowBase = [{ repositoryId: "demo", baseCommitSha: "e".repeat(40) }];
+      const small = { pages: [{ route: "/checkout", status: "shown", consoleErrors: { before: 0, after: 2 } }], images: [{ route: "/checkout", side: "after", jpegBase64: "/9j/AAAA" }] };
+      const base = ["task.workflowMode", "task.workflowReview", "task.workflowBase", "task.workflowReviewContext.v1"];
+      const record = taskRecord({ workflowMode: "REVIEW", workflowBase, workflowReviewContext: { request: "Fix the page", browserEvidence: small } });
+      const capable = delivery({ workerFeatures: async () => [...base, "task.reviewBrowserEvidence.v1"] });
+      expect(await capable.deliver(record, record.invocation)).toBe("DELIVERED");
+      expect(postedPayload(capable.post).workflowReviewContext).toEqual({ request: "Fix the page", browserEvidence: small });
+      // An older worker still reviews with the request; a context that held only the browser evidence goes.
+      const older = delivery({ workerFeatures: async () => base });
+      expect(await older.deliver(record, record.invocation)).toBe("DELIVERED");
+      expect(postedPayload(older.post).workflowReviewContext).toEqual({ request: "Fix the page" });
+      const only = taskRecord({ workflowMode: "REVIEW", workflowBase, workflowReviewContext: { browserEvidence: small } });
+      const olderStill = delivery({ workerFeatures: async () => base });
+      expect(await olderStill.deliver(only, only.invocation)).toBe("DELIVERED");
+      expect(postedPayload(olderStill.post)).not.toHaveProperty("workflowReviewContext");
+      // Too large with the pictures: the pages (words) stay, the pictures go, and the review is still sent.
+      const huge = { ...small, images: [{ route: "/checkout", side: "after", jpegBase64: "A".repeat(950_000) }] };
+      const large = taskRecord({ workflowMode: "REVIEW", workflowBase, workflowReviewContext: { request: "Fix the page", browserEvidence: huge } });
+      const sized = delivery({ workerFeatures: async () => [...base, "task.reviewBrowserEvidence.v1"] });
+      expect(await sized.deliver(large, large.invocation)).toBe("DELIVERED");
+      expect(postedPayload(sized.post).workflowReviewContext).toEqual({ request: "Fix the page", browserEvidence: { pages: small.pages } });
+      const events = log.mock.calls.map(([line]) => JSON.parse(String(line)) as unknown);
+      expect(events).toContainEqual(expect.objectContaining({ event: "dispatch.review_browser_evidence_omitted", reason: "worker-lacks-feature", operationId: record.operationId }));
+      expect(events).toContainEqual(expect.objectContaining({ event: "dispatch.review_pictures_omitted", operationId: large.operationId }));
+      log.mockRestore();
+    });
+
     it("tells a planning run its document kind and structured format only on a worker that lists them; an older worker plans without them", async () => {
       const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
       const record = taskRecord({ workflowMode: "PLAN", workflowPhase: "DESIGN", planFormat: "structured" });
