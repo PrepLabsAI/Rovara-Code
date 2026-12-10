@@ -1,9 +1,9 @@
 // TE-H1 stage 3: what the dispatcher does with the browser evidence part of a review's context. It goes only to a worker that parses it (its /ping lists `task.reviewBrowserEvidence.v1`; an older worker's strict schema would
-// refuse the field), and its pictures go only while the whole invocation stays well under the 1 MiB a worker takes: past that the pictures are dropped and the pages (text) stay, so a review is never refused for them.
+// refuse the field), and its pictures go only while the whole invocation stays under the size the invocation is stored at (a DynamoDB item is 400 KB; the pictures are already bounded at accept time, this is the backstop for the rest of the payload): past that the pictures are dropped and the pages (text) stay, so a review is never refused for them.
 import { REVIEW_BROWSER_EVIDENCE_FEATURE, type WorkerInvocation } from "@agentx/contracts";
 
-/** The invocation's size above which the pictures are dropped (the worker takes at most 1 MiB; the rest of a review's payload is small, this leaves room for it). */
-export const REVIEW_PICTURES_INVOCATION_MAX_BYTES = 900_000;
+/** The invocation's size above which the pictures are dropped: the same 350 000 bytes the accept-time bound keeps the stored invocation under (a DynamoDB item is 400 KB). */
+export const REVIEW_PICTURES_INVOCATION_MAX_BYTES = 350_000;
 
 const withContext = (invocation: WorkerInvocation, context: Record<string, unknown> | undefined): WorkerInvocation => {
   if (invocation.kind !== "task") return invocation;

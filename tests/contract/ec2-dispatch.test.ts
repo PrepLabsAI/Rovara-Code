@@ -293,7 +293,7 @@ describe("ec2-ebs delivery", () => {
       expect(await olderStill.deliver(only, only.invocation)).toBe("DELIVERED");
       expect(postedPayload(olderStill.post)).not.toHaveProperty("workflowReviewContext");
       // Too large with the pictures: the pages (words) stay, the pictures go, and the review is still sent.
-      const huge = { ...small, images: [{ route: "/checkout", side: "after", jpegBase64: "A".repeat(950_000) }] };
+      const huge = { ...small, images: [{ route: "/checkout", side: "after", jpegBase64: "A".repeat(400_000) }] };
       const large = taskRecord({ workflowMode: "REVIEW", workflowBase, workflowReviewContext: { request: "Fix the page", browserEvidence: huge } });
       const sized = delivery({ workerFeatures: async () => [...base, "task.reviewBrowserEvidence.v1"] });
       expect(await sized.deliver(large, large.invocation)).toBe("DELIVERED");

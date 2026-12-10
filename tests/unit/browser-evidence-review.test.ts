@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  REVIEW_BROWSER_IMAGES_MAX_BYTES, REVIEW_BROWSER_IMAGE_PAGES_MAX, ReviewBrowserEvidenceSchema, WorkflowReviewContextSchema, browserEvidenceReviewPages, type BrowserEvidenceCaptured, type CheckEntry, type EvidencePackV2,
+  REVIEW_BROWSER_IMAGES_MAX_BASE64, REVIEW_BROWSER_IMAGES_MAX_BYTES, REVIEW_BROWSER_IMAGE_PAGES_MAX, REVIEW_BROWSER_PAGES_MAX, WORKFLOW_REVIEW_CHECK_OUTPUT_MAX_CHARS, WORKFLOW_REVIEW_REQUEST_MAX_CHARS, ReviewBrowserEvidenceSchema, WorkflowReviewContextSchema, browserEvidenceReviewPages, type BrowserEvidenceCaptured, type CheckEntry, type EvidencePackV2,
 } from "../../packages/contracts/src/index.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createDocumentEvidenceBlobStore } from "../../packages/broker/src/core/proof/evidence-blob-store.js";
@@ -68,8 +68,8 @@ describe("reading the browser evidence for a review", () => {
 
   it("takes pictures of at most three pages, and never more than the room: a picture that does not fit is left out, the pages stay", async () => {
     const w = world();
-    // Five shown pages with 150 000-byte pictures: the room (360 000) holds two of them.
-    await keep(w, captured(["/a", "/b", "/c", "/d", "/e"].map((route, index) => shown(route, String(index), { before: 0, after: 0 }, 150_000))));
+    // Five shown pages with 70 000-byte pictures: the room (150 000) holds two of them.
+    await keep(w, captured(["/a", "/b", "/c", "/d", "/e"].map((route, index) => shown(route, String(index), { before: 0, after: 0 }, 70_000))));
     const evidence = await loadReviewBrowserEvidence(w.blobs, TASK, DIGEST);
     expect(evidence?.pages.map((page) => page.route)).toEqual(["/a", "/b", "/c", "/d", "/e"]);
     const taken = evidence?.images ?? [];
@@ -117,5 +117,47 @@ describe("reading the browser evidence for a review", () => {
     const view = await loadEvidencePack(w.blobs, TASK, DIGEST);
     expect(JSON.stringify(view)).not.toContain("browser_evidence");
     expect(JSON.stringify(view)).not.toContain("console errors");
+  });
+});
+
+// The invocation is stored inline in one DynamoDB item (400 KB) twice over (the outbox row and the operation's dispatch payload), and the delivery-time drop runs only after that put: so the pictures are bounded when the
+// context is accepted, not when it is sent.
+describe("the review context stays small enough to store", () => {
+  const delivered = 350_000;
+  it("the room for pictures is 150 000 raw bytes, 200 000 base64 characters", () => {
+    expect(REVIEW_BROWSER_IMAGES_MAX_BYTES).toBe(150_000);
+    expect(REVIEW_BROWSER_IMAGES_MAX_BASE64).toBe(200_000);
+  });
+
+  it("a worst-case allowed picture set with a maximal review context serialises under 350 000 bytes, and one more picture character is refused", () => {
+    const route = `/${"r".repeat(70)}`;
+    const per = REVIEW_BROWSER_IMAGES_MAX_BASE64 / (REVIEW_BROWSER_IMAGE_PAGES_MAX * 2);
+    const images = Array.from({ length: REVIEW_BROWSER_IMAGE_PAGES_MAX * 2 }, (_unused, index) => ({ route: `${route}${String(index % REVIEW_BROWSER_IMAGE_PAGES_MAX)}`, side: index < REVIEW_BROWSER_IMAGE_PAGES_MAX ? "after" as const : "before" as const, jpegBase64: "A".repeat(per) }));
+    const pages = Array.from({ length: REVIEW_BROWSER_PAGES_MAX }, (_unused, index) => ({ route: `${route}${String(index)}`, status: "not_run" as const, note: "N".repeat(160), consoleErrors: { before: 1_000_000, after: 1_000_000 } }));
+    const browserEvidence = { notRun: "R".repeat(160), pages, images };
+    const context = {
+      request: "q".repeat(WORKFLOW_REVIEW_REQUEST_MAX_CHARS), checkOutput: "c".repeat(WORKFLOW_REVIEW_CHECK_OUTPUT_MAX_CHARS),
+      earlier: Array.from({ length: 20 }, () => ({ role: "CRITIC" as const, text: "e".repeat(600), file: "f".repeat(500), line: 10_000_000 })),
+      browserEvidence,
+    };
+    const parsed = WorkflowReviewContextSchema.safeParse(context);
+    expect(parsed.success ? [] : parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`)).toEqual([]);
+    // Counted as a JSON body, twice over to be safe against the stored copies being wrapped: one copy is what must stay under the bound.
+    expect(Buffer.byteLength(JSON.stringify(context), "utf8")).toBeLessThan(delivered);
+    expect(Buffer.byteLength(JSON.stringify(context), "utf8")).toBeGreaterThan(REVIEW_BROWSER_IMAGES_MAX_BASE64);
+    const over = { ...browserEvidence, images: [...images.slice(0, -1), { ...images.at(-1)!, jpegBase64: "A".repeat(per + 4) }] };
+    expect(ReviewBrowserEvidenceSchema.safeParse(over).success).toBe(false);
+  });
+
+  it("the broker's read never takes pictures past the room, whatever the store holds", async () => {
+    const w = world();
+    await keep(w, captured(["/a", "/b", "/c"].map((route, index) => shown(route, String(index), { before: 0, after: 0 }, 60_000))));
+    const evidence = await loadReviewBrowserEvidence(w.blobs, TASK, DIGEST);
+    const raw = (evidence?.images ?? []).reduce((sum, image) => sum + Buffer.from(image.jpegBase64, "base64").byteLength, 0);
+    expect(raw).toBeLessThanOrEqual(REVIEW_BROWSER_IMAGES_MAX_BYTES);
+    expect(Buffer.byteLength(JSON.stringify(evidence), "utf8")).toBeLessThan(delivered);
+    // Two 60 000-byte pictures fit; the third does not, and its page stays listed.
+    expect(evidence?.images).toHaveLength(2);
+    expect(evidence?.pages).toHaveLength(3);
   });
 });
