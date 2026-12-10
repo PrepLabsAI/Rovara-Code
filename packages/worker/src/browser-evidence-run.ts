@@ -255,7 +255,7 @@ function lookCanRun(input: LookAtPageInput): boolean {
 /**
  * TE-H1, the coding agent's own look at a page: starts the project's app from the recipe in the task sandbox, takes ONE picture of `route` on the code the workspace holds NOW (no base code is shown, nothing is uploaded), and stops
  * the app. It is the same run as one side of `collectBrowserEvidence` (`runSide`): the app only in the sandbox, Chromium only in the executor image sharing the sandbox's network and nothing else, the recipe's masks (and the default
- * masks) painted over before the picture leaves the container, the run's byte and time limits. A recipe with a sign-in or a video, a workspace of several repositories, or a missing sandbox or executor is "unavailable". Never throws, except
+ * masks) painted over before the picture leaves the container, the run's byte and time limits. A recipe with a sign-in or a video, a repository that is none (several repositories and the recipe names none, or a name that is none of them), or a missing sandbox or executor is "unavailable". Never throws, except
  * for the fault that must stop the task (a command that was stopped could not be confirmed stopped).
  */
 export async function lookAtPage(input: LookAtPageInput): Promise<LookAtPageResult> {
@@ -263,7 +263,7 @@ export async function lookAtPage(input: LookAtPageInput): Promise<LookAtPageResu
     const { docker, sandboxName, executorImage } = input;
     if (!lookCanRun(input) || sandboxName === undefined || executorImage === undefined || docker?.execBytes === undefined) return { ok: false, reason: "unavailable" };
     const seccompProfile = seccompProfileOf(input);
-    const cwd = repositoryCwd(input);
+    const cwd = appRepository(input)?.cwd;
     if (seccompProfile === undefined || cwd === undefined) return { ok: false, reason: "unavailable" };
     const now = input.now ?? Date.now;
     const timeoutMs = Math.min(input.budgetMs, BROWSER_EVIDENCE_RUN_MS);

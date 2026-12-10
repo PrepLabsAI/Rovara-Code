@@ -74,6 +74,16 @@ describe("looking at one page of the running app", () => {
     expect(await lookAtPage(world().input({ budgetMs: 5_000 }))).toEqual({ ok: false, reason: "time_limit" });
   });
 
+  it("looks at the repository the recipe names when the workspace holds several, and at none when the name is none of them", async () => {
+    const two = [{ repositoryId: "api", directory: "/work/api", baseCommitSha: "2".repeat(40) }, { repositoryId: "demo", directory: "/work/repo/demo", baseCommitSha: "1".repeat(40) }];
+    const named = world();
+    expect(await lookAtPage(named.input({ repositories: two, recipe: { ...RECIPE, repository: "demo" } }))).toMatchObject({ ok: true });
+    expect(named.execs).toHaveLength(1);
+    const wrong = world();
+    expect(await lookAtPage(wrong.input({ repositories: two, recipe: { ...RECIPE, repository: "web" } }))).toEqual({ ok: false, reason: "unavailable" });
+    expect(wrong.execs).toEqual([]);
+  });
+
   it("is unavailable, and starts nothing, outside the task sandbox, without the executor image, for a sign-in or a video recipe, for several repositories, or for a path that is not on the app's own origin", async () => {
     const cases: Array<Partial<LookAtPageInput>> = [
       { runners: { kind: "local", runProjectCommand: async () => { throw new Error("must not run"); } } as never }, { sandboxName: undefined }, { executorImage: undefined }, { docker: undefined },
