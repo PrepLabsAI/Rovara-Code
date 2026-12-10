@@ -529,10 +529,10 @@ describe("gateway process: each company's own Bedrock from its saved choice", ()
     expect(s.g.sent).toHaveLength(1);
   });
 
-  it("no authoritative snapshot: A is refused before STS or transport; B on its own key works", async () => {
+  it("no authoritative snapshot: A's call is sent on its own Bedrock at the conservative price (D7: price doubt never refuses); B on its own key works", async () => {
     const s = await serve(true);
-    expect((await post(s.started.server, mint({ cid: cidA }))).statusCode).toBe(409);
-    expect(s.g.sessions.asked).toEqual([]); expect(s.g.sent).toEqual([]);
+    expect((await post(s.started.server, mint({ cid: cidA }))).statusCode).toBe(200);
+    expect(s.g.sessions.asked.map((a) => a.row.cid)).toEqual([cidA]); expect(s.g.sent.map((x) => x.region)).toEqual(["eu-west-1"]);
     expect((await post(s.started.server, mint({ cid: cidB }))).statusCode).toBe(200);
   });
 

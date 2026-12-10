@@ -141,5 +141,6 @@ for (const kind of ["image", "document"] as const) it(`S3 signed unsafe Bedrock 
   const result = await call(w.deps, { ...body, messages: [{ role: "user", content: [{ type: kind, source: { type: "base64", media_type: kind === "image" ? "image/png" : "application/pdf", data: "AAAA" } }] }] }, mint({ ...review, runPrice }));
   expect(result.status).toBe(422); expect(JSON.parse(result.text())).toEqual({ error: { type: "budget_exceeded", message: "Budget has been exceeded! Key=reviewer", limit: "reviewer" } });
   expect(reserve).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled(); expect(w.assumed).not.toHaveBeenCalled(); expect(w.send).not.toHaveBeenCalled();
-  expect((await call(w.deps, body, mint({ ...review, runPrice: { ...runPrice, snapshotHash: "a".repeat(64) } }))).status).toBe(409);
+  // D7: a stale price basis is price doubt, so it no longer refuses a review call (the unsafe request above still does): the call goes on at the gateway's own price.
+  expect((await call(w.deps, body, mint({ ...review, runPrice: { ...runPrice, snapshotHash: "a".repeat(64) } }))).status).toBe(200);
 });

@@ -13,7 +13,7 @@
 //
 // Absent `moneyStop` (the laptop, and any install that does not wire it), Stop, close and dispatch are exactly as before.
 import { createHash } from "node:crypto";
-import { AGENTX_PROTOCOL_VERSION, CANCEL_REASON_MAX_CHARS, INDEX_EXPIRY_ATTRIBUTE, change, readStop, stopSentence, stopWords, when, type Stop, type WorkerInvocation, type TransactItem } from "@agentx/contracts";
+import { AGENTX_PROTOCOL_VERSION, CANCEL_REASON_MAX_CHARS, INDEX_EXPIRY_ATTRIBUTE, SPEND_WARNING_PERCENTS, change, readStop, spendWarningReached, spendWarningWords, stopSentence, stopWords, when, type Stop, type WorkerInvocation, type TransactItem } from "@agentx/contracts";
 import { CallbackCapabilities } from "../../callbacks.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { workspaceKeys } from "./workspace-location.js";
@@ -256,6 +256,39 @@ export async function requestSpendStop(deps: TaskFlowDeps, operation: OperationR
   log(deps, { event: "task_flow.spend_stop_requested", code });
   await queueCancel(deps, operation);
   return true;
+}
+
+/**
+ * The spend warnings (owner decision D7, 2026-12-10): a task says so on its own activity when its spend reaches 75% and again at 90% of its limit, once each, before the hard stop at the limit. Said as a progress line
+ * (the same event the stop's own line is), so every client that shows the run's lines shows it. Called with the figures the run's usage booking read (`RunSpendReading.taskFigures`: the task's spend and the limit it is held to,
+ * the project's own when lower). Once per task and share: the line, the run's event counter and a once-marker per share go in one transaction (a booking racing another cannot say it twice), and a spend that jumps past both
+ * shares says the higher one only (the lower is marked said, a stale 75% line after a 90% is noise). A task already at its limit is the stop's, never a warning (`spendWarningReached`). Best effort: the spend is booked and the
+ * stop still holds, so a failure here is only logged.
+ */
+export async function recordSpendWarning(deps: Pick<TaskFlowDeps, "store" | "companyId" | "now" | "log">, operation: OperationRecord, figures: SpendFigures): Promise<void> {
+  const percent = spendWarningReached(figures.spentMicros, figures.limitMicros);
+  if (percent === undefined) return;
+  try {
+    const location = await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId);
+    const marker = (share: number) => location.row(`EVENTONCE#spend-warning#${String(share)}`);
+    for (let attempt = 0; attempt < STOP_LINE_ATTEMPTS; attempt += 1) {
+      if (await deps.store.get(marker(percent)) !== undefined) return;
+      const current = (await deps.store.get(location.operationKey(operation.id)))?.["eventSequence"];
+      if (typeof current !== "number") return;
+      const at = iso(deps);
+      const expiry = { [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(Date.parse(at) / 1000) + EVENT_KEEP_SECONDS };
+      const lower = SPEND_WARNING_PERCENTS.filter((share) => share < percent);
+      const written = await deps.store.transact([
+        { kind: "update", key: location.operationKey(operation.id), ops: [change.set("eventSequence", current + 1)], condition: when.eq("eventSequence", current) },
+        { kind: "put", item: { ...location.operationEventKey(operation.id, current + 1), entityType: "OPERATION_EVENT", operationId: operation.id, sequence: current + 1, ...expiry, type: "progress", timestamp: at, payload: { message: spendWarningWords(percent, figures.spentMicros, figures.limitMicros) } } },
+        { kind: "put", item: { ...marker(percent), entityType: "OPERATION_EVENT", operationId: operation.id, ...expiry }, condition: when.absent() },
+        ...lower.map((share) => ({ kind: "put" as const, item: { ...marker(share), entityType: "OPERATION_EVENT", operationId: operation.id, ...expiry } })),
+      ]);
+      if (written.applied) { log(deps, { event: "task_flow.spend_warning_recorded", percent }); return; }
+    }
+  } catch (error) {
+    log(deps, { event: "task_flow.spend_warning_not_recorded", error: error instanceof Error ? error.name : "unknown" });
+  }
 }
 
 /**

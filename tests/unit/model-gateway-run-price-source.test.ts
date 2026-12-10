@@ -1,6 +1,6 @@
 import { beforeAll, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { claims, now, setup, call, mint, MemorySink } from "./model-gateway-fixture.js";
+import { claims, now, setup, call, mint, MemorySink, containing } from "./model-gateway-fixture.js";
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import { answerRateQuote, RATE_QUOTE_AUDIENCE } from "../../packages/model-gateway/src/rate-quote.js";
 import { handleGateway } from "../../packages/model-gateway/src/server.js";
@@ -70,9 +70,9 @@ it("a non-exempt default gets a usable exact operator quote and customer receipt
   expect(settle.mock.calls[0]![0].receipt).toMatchObject({ billing: "customer", source: { kind: "rovara_ai", id: sourceId }, usage: { state: "available" } });
 });
 
-// Existing companies keep the model they chose, and a model that later loses its exact price is REFUSED, not run on a guess: the signed run price (from the exact quote) no longer matches an
-// unpriced model, so the call stops before any hold or send, with the run-price refusal (the run pauses for fresh authorization). Priced again, the same signed call is not refused for price.
-it("a chosen model whose price row is gone is refused before any reservation or provider call, never run at an estimate", async () => {
+// Existing companies keep the model they chose. A model that later loses its exact price is no longer REFUSED (D7, 2026-12-10: price doubt never refuses a call): the signed run price no longer matches the
+// unpriced model, so the gateway holds and sends the call at its conservative price (nothing is known for the model or its provider, so the price is the flat ceiling), bills it as an estimate and logs the doubt.
+it("a chosen model whose price row is gone is held and sent at the conservative price, logged, never refused (D7)", async () => {
   const w = await world();
   const grant = ((await w.quote(sourceId)).body as { runPrice: RunPrice }).runPrice;
   const unpriced = new SnapshotPriceSource({ load: async () => ({ version: 9, sources: {}, savedAt: now }) } as never, { now: () => now });
@@ -81,10 +81,14 @@ it("a chosen model whose price row is gone is refused before any reservation or 
   f.deps.agentAi = { sources: w.sources, rovara: { ...w.rovara, transport: f.deps.transport } };
   const reserve = vi.spyOn(f.meter, "reserve");
   const answer = await call(f.deps, undefined, mint({ runPrice: grant }));
-  expect(answer.status).toBe(409);
-  expect(answer.text()).toContain("run_price_authorization_required");
-  expect(reserve).not.toHaveBeenCalled();
-  expect(f.calls).toEqual([]);
+  expect(answer.status).toBe(200);
+  expect(answer.text()).not.toContain("run_price_authorization_required");
+  expect(reserve).toHaveBeenCalledOnce();
+  expect(f.calls).toHaveLength(1);
+  expect(f.logs).toContainEqual(expect.objectContaining({ event: "price_doubt_charged", reasons: containing("price_basis_missing") }));
+  // Nothing prices the model, so the price is already the flat $100-a-million ceiling: 1,800 micros for the fixture usage, billed as an estimate.
+  expect(f.logs).toContainEqual(expect.objectContaining({ event: "settled", costMicros: 1800, estimated: true }));
+  expect(f.logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([]);
   // The same signed call against the priced book still runs.
   const g = setup({ prices: w.prices, agentKeys: w.keys });
   g.deps.agentAi = { sources: w.sources, rovara: { ...w.rovara, transport: g.deps.transport } };

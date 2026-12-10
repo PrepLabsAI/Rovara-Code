@@ -3,7 +3,7 @@
 // per-run stop is wired. Two companies throughout: nothing one does reads or moves the other's money.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, spentOfLimitWords, withFigureWords, type MeterEntry, type OrgId } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, spentOfLimitWords, spendWarningWords, withFigureWords, type MeterEntry, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { companyDayKey, costPartition, estimatedTaskSpend } from "../../packages/broker/src/core/cost/ledger.js";
 import { holdKey } from "../../packages/broker/src/core/cost/holds.js";
@@ -398,7 +398,8 @@ describe("the run is stopped as its usage is booked (the broker root's wiring an
     const operation = { id: randomUUID(), workspaceId: randomUUID(), companyId: A } as unknown as OperationRecord;
     await store.put({ item: { ...taskPointerKey(operation.companyId, operation.workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId: randomUUID() } });
     const at = (n: number) => `${DAY}T10:00:0${String(n)}.000Z`;
-    expect(await money.bookUsage(operation, [{ type: "usage", timestamp: at(1), payload: telemetry(4_000_000) }])).toEqual({ booked: 1, unreadable: 0 });
+    // A run within its limit passes on what the task had spent against the limit (the 75% and 90% warnings are said from it).
+    expect(await money.bookUsage(operation, [{ type: "usage", timestamp: at(1), payload: telemetry(4_000_000) }])).toEqual({ booked: 1, unreadable: 0, spendWarningFigures: { spentMicros: 4_000_000, limitMicros: 5_000_000 } });
     expect(await money.bookUsage(operation, [{ type: "progress", timestamp: at(2), payload: {} }])).toEqual({ booked: 0, unreadable: 0 });
     expect(await money.bookUsage(operation, [{ type: "usage", timestamp: at(3), payload: telemetry(1_000_000) }])).toEqual({ booked: 1, unreadable: 0, spendStop: "task_cap", spendStopFigures: { spentMicros: 5_000_000, limitMicros: 5_000_000 } });
     // Without the caps (a root that does not wire the stop) nothing is read.
@@ -473,6 +474,94 @@ describe("the run is stopped as its usage is booked (the broker root's wiring an
     expect(await store.get(operationKey(B, b.workspaceId, b.id))).toMatchObject({ status: "RUNNING" });
     expect(queued).toHaveLength(1);
     expect(costPartition(A, "t")).not.toEqual(costPartition(B, "t"));
+  });
+});
+
+describe("spend warnings at 75% and 90% of the task's limit (D7), said once each on the task's own activity", () => {
+  const telemetry = (input: number) => ({ schemaVersion: 1, outcome: "SUCCEEDED", provider: "anthropic", modelId: "m", cacheRetention: "short", tokens: { input, output: 0, cacheRead: 0, cacheWrite: 0, total: input }, cacheReadRatio: 0, costUsd: null, checkpoint: true });
+  const LIMIT = SETTINGS.taskCapMicros;
+  const signingKey = Buffer.alloc(32, 9);
+
+  async function rig() {
+    const store = new MemoryDocumentStore();
+    const modules = hostedSecurityModules({ env: {}, identity: { membershipOf: async () => undefined, displayNameOf: async () => undefined }, runStopWired: true });
+    const registry = await buildCoreRegistry({
+      modules: [coreAdapter({ point: "storage", name: "memory", owner: "test", create: () => store }), coreAdapter({ point: "metering", name: "exact", owner: "test", create: () => exactMeter }), ...modules.filter((module) => module.point !== "metering")],
+      context: { now: () => NOW, env: {}, clients: {}, log: () => undefined }, areas: [],
+    });
+    const money = coreMoneyWiring(registry, A, () => NOW, SETTINGS);
+    const queued: unknown[] = [];
+    const flow = {
+      companyId: A, store, callbackSigningKey: signingKey, now: () => NOW, moneyStop: {} as MoneyStop,
+      outbox: { stage: (message: { id: string; companyId: string }) => { queued.push(message); return { kind: "put", item: { pk: `OUTBOX#${message.companyId}`, sk: message.id } }; }, relay: async () => ({ relayed: 1 }) },
+      machines: { async deliver() { return { duplicate: false }; } },
+    } as unknown as TaskFlowDeps;
+    const handler = createCallbackHandler({ flow, blobs: {} as never, grants: { exchange: async () => { throw new Error("unused"); }, inspect: () => { throw new Error("unused"); } }, bookUsage: money.bookUsage });
+    const workspaceId = randomUUID();
+    const taskId = randomUUID();
+    await store.put({ item: { ...workspaceKey(A, workspaceId), id: workspaceId, companyId: A, projectRevision: 1 } });
+    await store.put({ item: { ...taskPointerKey(A, workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId } });
+    const operation = async () => {
+      const id = randomUUID();
+      await store.put({ item: { ...operationKey(A, workspaceId, id), entityType: "OPERATION", id, workspaceId, companyId: A, kind: "task", status: "RUNNING", fence: 1, eventSequence: 0, machineId: "m", dispatch: { kind: "task", payload: {} } } });
+      return id;
+    };
+    /** One usage batch of `micros` from run `id`. */
+    const send = async (id: string, micros: number) => {
+      const capability = new CallbackCapabilities(signingKey).issue({ workspaceId, operationId: id, fence: 1, actions: ["events"], expiresInSeconds: 600 });
+      const answer = await handler({ method: "POST", path: `/v1/internal/workspaces/${workspaceId}/operations/${id}/events`, headers: { [CAPABILITY_HEADER]: capability }, body: JSON.stringify({ events: [{ type: "usage", timestamp: NOW.toISOString(), payload: telemetry(micros) }] }) });
+      expect(answer.statusCode).toBe(200);
+    };
+    /** Every warning line the task has said, across all its runs. */
+    const warnings = async (): Promise<string[]> => {
+      const rows = await store.query({ pk: workspaceKey(A, workspaceId).pk, sk: { op: "beginsWith", prefix: "EVENT#" } });
+      return rows.items.flatMap((row) => { const message = (row["payload"] as { message?: unknown } | null | undefined)?.message; return typeof message === "string" && message.startsWith("Heads up") ? [message] : []; });
+    };
+    return { store, workspaceId, operation, send, warnings, queued };
+  }
+
+  it("says nothing below 75%, then 75% once, then 90% once, then the hard stop at the limit says no warning of its own", async () => {
+    const w = await rig();
+    const run = await w.operation();
+    await w.send(run, 3_700_000);
+    expect(await w.warnings()).toEqual([]);
+    await w.send(run, 100_000);
+    expect(await w.warnings()).toEqual([spendWarningWords(75, 3_800_000, LIMIT)]);
+    // More spend inside the same band says nothing more.
+    await w.send(run, 300_000);
+    expect(await w.warnings()).toHaveLength(1);
+    await w.send(run, 500_000);
+    expect(await w.warnings()).toEqual([spendWarningWords(75, 3_800_000, LIMIT), spendWarningWords(90, 4_600_000, LIMIT)]);
+    await w.send(run, 100_000);
+    expect(await w.warnings()).toHaveLength(2);
+    // The hard stop is still the actual limit: the batch that reaches it asks the run to stop, and says no warning.
+    await w.send(run, 400_000);
+    expect(await w.store.get(operationKey(A, w.workspaceId, run))).toMatchObject({ status: "CANCEL_REQUESTED", stopReason: "task_cap", stopLimitMicros: LIMIT });
+    expect(await w.warnings()).toHaveLength(2);
+  });
+
+  it("a spend that jumps past both shares in one batch says the 90% line only, and the 75% line is never said after it", async () => {
+    const w = await rig();
+    const run = await w.operation();
+    await w.send(run, 4_600_000);
+    expect(await w.warnings()).toEqual([spendWarningWords(90, 4_600_000, LIMIT)]);
+    await w.send(run, 10_000);
+    expect(await w.warnings()).toHaveLength(1);
+  });
+
+  it("is once per task, not per run: a second run on the same task repeats nothing", async () => {
+    const w = await rig();
+    const first = await w.operation();
+    await w.send(first, 3_800_000);
+    const second = await w.operation();
+    await w.send(second, 100_000);
+    await w.send(second, 800_000);
+    expect(await w.warnings()).toEqual([spendWarningWords(75, 3_800_000, LIMIT), spendWarningWords(90, 4_700_000, LIMIT)]);
+  });
+
+  it("the words name the share and the figures to the nearest cent", () => {
+    expect(spendWarningWords(75, 3_800_000, LIMIT)).toBe("Heads up: this task has used 75% of its spending limit (about $3.80 spent of $5.00).");
+    expect(spendWarningWords(90, 4_600_000, 0)).toBe("Heads up: this task has used 90% of its spending limit.");
   });
 });
 
