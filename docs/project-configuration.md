@@ -392,9 +392,9 @@ problems the change introduced block. An older problem outside the changed lines
 not block. When a review finds a problem, the thread lists it with **Send back to coding**, **Retry
 reviews** and **Close task**. Send back gives the problems to the coding step, and the checks and
 reviews run again on the new code. When the checks and reviews pass, AgentX opens a pull request
-of exactly the checked code and posts the link in the thread. It starts as a draft and is marked ready for
-review once its checks settle (by Rovara, or by a person where the project's autonomy is "suggest"). People review and
-merge it on GitHub.
+of exactly the checked code and posts the link in the thread. It starts as a draft. Rovara marks it ready for
+review once its checks pass; the task page says why if it stays a draft (where the project's autonomy is "suggest" and the repository has no checks of its own, a person marks it ready;
+a hold or a failing check also keeps it a draft). People review and merge it on GitHub.
 
 #### Security notes: who can reach the push token
 

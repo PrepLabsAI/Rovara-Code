@@ -1711,7 +1711,7 @@ function pullRequestReadyStage(publication: "failed" | "retrying" | undefined): 
   // The last try to open it failed: said until the next try's result, so the page never says "opening" over a failure.
   if (publication === "failed") return { status: "The pull request didn't open", nextStep: `Retry opening the pull request or close the task ${TASK_PAGE_IN_SLACK}.` };
   if (publication === "retrying") return { status: "Trying again to open the pull request; the last try didn't open it", nextStep: "Review and merge it on GitHub once it's open." };
-  return { status: "Opening a pull request", nextStep: "It starts as a draft and is marked ready for review once its checks settle. Review and merge it on GitHub once it's open." };
+  return { status: "Opening a pull request", nextStep: "It starts as a draft. Rovara marks it ready for review once its checks pass; the task page says why if it stays a draft. Review and merge it on GitHub once it's open." };
 }
 
 function waitForMergeBlockedStage(workflow: WorkflowSnapshot): TaskPageStageView {

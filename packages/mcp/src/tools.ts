@@ -427,7 +427,7 @@ export function nextFor(shown: DeveloperTaskClientView): string {
   if (task.workflow?.stage === "PULL_REQUEST" && (task.workflow.state === "READY" || task.workflow.state === "RUNNING")) {
     return (task.workflow.pullRequests ?? []).length > 0
       ? "The checks and reviews passed, and AgentX is pushing the fix to the pull request. Check again with agentx_get_task."
-      : "The checks and reviews passed, and AgentX is opening a pull request (it starts as a draft and is marked ready for review once its checks settle). Check again with agentx_get_task.";
+      : "The checks and reviews passed, and AgentX is opening a pull request (it starts as a draft; Rovara marks it ready for review once its checks pass, and the task page says why if it stays a draft). Check again with agentx_get_task.";
   }
   if (task.workflow?.stage === "MERGED") return "The pull request is merged. This task is complete.";
   if (task.workflow !== undefined && task.workflow.state === "RUNNING" && task.status === "SUCCEEDED") return "AgentX is working on the next step. Check again with agentx_get_task.";

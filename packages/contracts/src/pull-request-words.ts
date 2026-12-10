@@ -3,7 +3,7 @@
 // minutes: the pull request people find on GitHub is usually ready for review. Every surface that says how a pull request opens says it with these words.
 
 /** Said after "Opening a pull request.": what its state is at first and when that changes. */
-export const PULL_REQUEST_STARTS_AS_DRAFT_WORDS = "It starts as a draft and is marked ready for review once its checks settle.";
+export const PULL_REQUEST_STARTS_AS_DRAFT_WORDS = "It starts as a draft. Rovara marks it ready for review once its checks pass; the task page says why if it stays a draft.";
 
 /** The same, as the second half of a sentence that says the pull request is open (the link comes first). */
-export const PULL_REQUEST_READY_LATER_WORDS = "It starts as a draft and is marked ready for review once its checks settle; then review it and merge it on GitHub.";
+export const PULL_REQUEST_READY_LATER_WORDS = "It starts as a draft. Rovara marks it ready for review once its checks pass; the task page says why if it stays a draft. Review it and merge it on GitHub.";

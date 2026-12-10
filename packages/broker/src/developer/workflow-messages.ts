@@ -660,7 +660,7 @@ function waitingForMerge(workflow: WorkflowSnapshot): string | undefined {
     }
     return required.length === 1
       ? `Pull request opened: ${name(required[0]!)}. ${PULL_REQUEST_READY_LATER_WORDS} I'll finish this task when it's merged.`
-      : `Pull requests opened: ${required.map(name).join(", ")}. They start as drafts and are marked ready for review once their checks settle; then review them and merge them on GitHub. I'll finish this task when they're all merged.`;
+      : `Pull requests opened: ${required.map(name).join(", ")}. They start as drafts. Rovara marks each ready for review once its checks pass; the task page says why if one stays a draft. Review them and merge them on GitHub. I'll finish this task when they're all merged.`;
   }
   const remaining = required.filter((pullRequest) => pullRequest.state !== "MERGED")
     .map((pullRequest) => `${name(pullRequest)} is still ${pullRequest.state === "CLOSED" ? "closed" : "open"}.`).join(" ");
