@@ -52,13 +52,18 @@ export function reviewBlockOf(workflow: WorkflowSnapshot | undefined): "findings
  * A step whose start failed and whose dispatch the sweep is still retrying (its row has failed at least once and the step is not blocked yet): the task is waiting, not stuck. Only after the last attempt does it block (and read Needs you,
  * `WORKFLOW_BLOCK_REASONS.reviewsCouldNotStart`). Undefined when no start is being retried.
  */
-async function startRetryOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<SystemWait | undefined> {
+async function startRowOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<{ retry?: SystemWait; due: boolean }> {
   const workflow = task.workflow;
-  if (workflow === undefined || task.closedAt !== undefined || workflow.state === "BLOCKED" || workflow.state === "COMPLETE") return undefined;
+  if (workflow === undefined || task.closedAt !== undefined || workflow.state === "BLOCKED" || workflow.state === "COMPLETE") return { due: false };
   const row = await deps.store.get(dispatchRowKey(deps.companyId, task.taskId, workflow.revision)).catch(() => undefined);
-  if (row === undefined || typeof row["attempts"] !== "number" || row["attempts"] < 1) return undefined;
-  return row["kind"] === "REVIEW" ? "start_reviews" : "start_step";
+  // A row still standing is a step that is due and has not started (the dispatch resolves it when the step starts): the task page shows "machine starting" until one has.
+  if (row === undefined) return { due: false };
+  if (typeof row["attempts"] !== "number" || row["attempts"] < 1) return { due: true };
+  return { due: true, retry: row["kind"] === "REVIEW" ? "start_reviews" : "start_step" };
 }
+
+/** The fact a standing carries when a step is due and has not started. */
+const stepDueFact = (row: { due: boolean }): { stepDue?: true } => (row.due ? { stepDue: true } : {});
 
 /** What merge tracking says of the task's pull requests, for the two facts that read it. Empty when the task has none. */
 async function trackedOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord) {
@@ -147,14 +152,15 @@ const isWaitingInQueue = (task: TaskRecord): boolean => task.queued !== undefine
 async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord, extra: ExtraFacts): Promise<StandingFacts> {
   const workflow = task.workflow;
   const planUsed = workflow === undefined || workflow.stage !== "PLAN" ? 0 : planRevisionsUsed(task.planSelfCheck, planDocumentKindOf(workflow), workflow.artifacts.filter((entry) => entry.type === planDocumentKindOf(workflow)).length + 1);
-  const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRetry, growthOwed] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task), startRetryOf(deps, task), growthOwedFor(deps.store, deps.companyId, task)]);
+  const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task)]);
   const reviewRound = extra.reviewRound ?? reviewRoundOf(workflow);
   const reviewBlock = reviewBlockOf(workflow);
-  const wait = extra.wait ?? startRetry;
+  const wait = extra.wait ?? startRow.retry;
   return {
     workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing && !stopped), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
     ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
     ...(reviewRound === undefined ? {} : { reviewRound }), ...(wait === undefined ? {} : { wait }), ...(extra.stoppedByPerson === true || stopped ? { stoppedByPerson: true } : {}), ...(extra.runLost === true ? { runLost: true } : {}),
+    ...stepDueFact(startRow),
     ...projectAdminAsk(workflow),
   };
 }

@@ -42,6 +42,8 @@ export interface StandingFacts {
   growthOwed?: GrowthOwed | undefined;
   /** A wait the host knows of beyond the workflow's own note. */
   wait?: SystemWait | undefined;
+  /** A step is due and has not started yet (its dispatch row still stands). With no step done before it, the task has not started its first step. */
+  stepDue?: boolean | undefined;
   /** A person pressed Stop and nothing has started the work again: the pill is `Stopped` (the work is kept, a retry resumes it). F2-B reads it from the task row's `personStop` mark (`facts.ts`), so every surface sees it; a host may also pass it. Absent: a stopped step reads as a blocked one does. */
   stoppedByPerson?: boolean | undefined;
   /** LOST-RUN-ACTUAL-SPEND: the step's last run was lost through no fault of the person (the host knows: its worker machine stopped). The status then says so and offers Retry (`STATUS_LINES.runLost`, code `RUN_LOST_CODE`). */

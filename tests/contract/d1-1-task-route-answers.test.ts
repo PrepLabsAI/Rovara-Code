@@ -194,6 +194,8 @@ describe("D1-1: the exact answers of every task route, for every kind of caller"
     // reads a 400 about it), and the colleague, the admin and the script token, who may not close the task, read what a missing task reads. They were told "not on the core engine yet". Those four rows were re-recorded; nothing else moved.
     // DECLARED CHANGE (source label, 2026-12-10): the task view gains an optional top-level `startedFrom` (the same words as `client`, for the web app to show where a task started), so the 14 rows whose answer is a 200 task
     // view were re-recorded. The field is optional in the contracts schema and a released client that does not name it ignores it. No refusal row moved and no status changed.
+    // DECLARED CHANGE (ONE-PLAN 1210 M3, the task view): the task view gains an optional `view` (stage, status, headline, move, the one action, the proof summary, the stop or wait), so the nine rows whose answer is a 200 task view
+    // (the owner, colleague, admin and script token reads of a task, and the start answers) were re-recorded. The field is optional and tolerant for a released client. No refusal row moved and no status changed.
     const OLD_ROUTE_NOT_FOUND = JSON.stringify({ error: { code: "NOT_FOUND", message: "route not found" } });
     const NEW_ROUTE_NOT_SERVED = JSON.stringify({ error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } });
     for (const [key, value] of Object.entries(golden)) if (value.body === OLD_ROUTE_NOT_FOUND) golden[key] = { ...value, body: NEW_ROUTE_NOT_SERVED };

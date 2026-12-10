@@ -15,6 +15,7 @@ import { isEnvironmentScanPath } from "../../packages/broker/src/core-host/envir
 import { isEnvironmentSessionPath } from "../../packages/broker/src/core-host/environment-session-routes.js";
 import { isTaskModelChangePath } from "../../packages/broker/src/core-host/dev-routes.js";
 import { taskScreenRoute } from "../../packages/broker/src/core-host/task-screen-routes.js";
+import { TASK_VIEW_PATH } from "../../packages/broker/src/core-host/task-view-route.js";
 import { coreTaskRuleOf } from "../../packages/broker/src/core-host/task-rule-paths.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { developerTokenVerifier } from "../../packages/broker/src/developer/verify-token.js";
@@ -32,7 +33,9 @@ const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 const CORE_ONLY_ID = "11111111-1111-4111-8111-111111111111";
 // DOC-COMMENTS: resolving a comment is served by the core's task rule routes only (the old router has no comment to resolve: its comments have no resolve of their own).
 const resolvesComment = (path: string): boolean => coreTaskRuleOf(path.replaceAll("{taskId}", CORE_ONLY_ID).replaceAll("{commentId}", CORE_ONLY_ID).replaceAll("{}", CORE_ONLY_ID), "POST")?.rest.endsWith("/resolve") === true;
-const coreOnlyRow = (path: string): boolean => resolvesComment(path) || isTaskModelChangePath(path.replaceAll("{taskId}", CORE_ONLY_ID).replaceAll("{}", CORE_ONLY_ID)) || taskScreenRoute(path.replaceAll("{taskId}", CORE_ONLY_ID).replaceAll("{}", CORE_ONLY_ID), "GET") !== undefined || isEnvironmentScanPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), "GET")
+// ONE-PLAN 1210 (M3): the task view alone (`GET .../tasks/{taskId}/view`, core-host/task-view-route.ts) is served by the core host only, like the task page's reads.
+const isTaskViewRow = (path: string): boolean => TASK_VIEW_PATH.test(path.replaceAll("{taskId}", CORE_ONLY_ID).replaceAll("{}", CORE_ONLY_ID));
+const coreOnlyRow = (path: string): boolean => isTaskViewRow(path) || resolvesComment(path) || isTaskModelChangePath(path.replaceAll("{taskId}", CORE_ONLY_ID).replaceAll("{}", CORE_ONLY_ID)) || taskScreenRoute(path.replaceAll("{taskId}", CORE_ONLY_ID).replaceAll("{}", CORE_ONLY_ID), "GET") !== undefined || isEnvironmentScanPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), "GET")
   || (["GET", "POST"] as const).some((method) => isEnvironmentSessionPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), method) || isEnvironmentBuildsPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), method))
   || (["GET", "PUT", "DELETE"] as const).some((method) => isProjectSecretsPath(path.replaceAll("{project}", "x1").replaceAll("{name}", "STRIPE_KEY").replaceAll("{}", "x1"), method));
 const sample = (path: string) => path.replaceAll("{emailHash}", "a".repeat(64)).replaceAll("{inviteId}", "a".repeat(64)).replace(/\{[A-Za-z]+\}/g, "x1");
@@ -127,7 +130,7 @@ describe("every /v1/dev route the broker registers", () => {
     expect([...found].filter((path) => !tablePaths.has(path)), "router paths with no table row").toEqual([]);
     expect([...tablePaths].filter((path) => !found.has(path) && !coreOnlyRow(path)), "table rows no router names").toEqual([]);
     // The core-only rows are exactly the task page's new reads, the environment scan, the Get ready session's four rows, SAVE's builds and SECRETS' list, save and delete (core-host/environment-scan-routes.ts, environment-session-routes.ts, environment-builds-routes.ts, project-secrets-routes.ts).
-    expect([...tablePaths].filter(coreOnlyRow).sort()).toEqual(["/v1/dev/projects/{}/environment/builds", "/v1/dev/projects/{}/environment/scan", "/v1/dev/projects/{}/environment/session", "/v1/dev/projects/{}/environment/session/journal", "/v1/dev/projects/{}/environment/session/skip", "/v1/dev/projects/{}/environment/session/stop", "/v1/dev/projects/{}/secrets", "/v1/dev/projects/{}/secrets/{}", "/v1/dev/tasks/{}/changes", "/v1/dev/tasks/{}/checks", "/v1/dev/tasks/{}/comments/{}/resolve", "/v1/dev/tasks/{}/model-change", "/v1/dev/tasks/{}/spec", "/v1/dev/tasks/{}/timeline"]);
+    expect([...tablePaths].filter(coreOnlyRow).sort()).toEqual(["/v1/dev/projects/{}/environment/builds", "/v1/dev/projects/{}/environment/scan", "/v1/dev/projects/{}/environment/session", "/v1/dev/projects/{}/environment/session/journal", "/v1/dev/projects/{}/environment/session/skip", "/v1/dev/projects/{}/environment/session/stop", "/v1/dev/projects/{}/secrets", "/v1/dev/projects/{}/secrets/{}", "/v1/dev/tasks/{}/changes", "/v1/dev/tasks/{}/checks", "/v1/dev/tasks/{}/comments/{}/resolve", "/v1/dev/tasks/{}/model-change", "/v1/dev/tasks/{}/spec", "/v1/dev/tasks/{}/timeline", "/v1/dev/tasks/{}/view"]);
   });
 
   // The task router, called directly: a method and path it serves touches its dependencies (here a trap); one it does
