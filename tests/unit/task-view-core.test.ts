@@ -12,11 +12,11 @@ const base: Omit<StandingFacts, "workflow"> = { closed: false, budgetPaused: fal
 const OWNER = { id: "dev-1", name: "Ada" };
 const offer = (id: string, label = id): ActionOffer => ({ id, label, risk: "routine", needsDialog: false, binding: { revision: 5 } }) as ActionOffer;
 
-interface Reader { needed?: boolean; offers?: string[] }
+interface Reader { needed?: boolean; offers?: string[]; owner?: boolean }
 function viewOf(facts: Partial<StandingFacts>, reader: Reader = {}): { core: TaskViewCore; pill: string } {
   const full: StandingFacts = { ...base, ...facts };
   const state = stateOf(full);
-  const core = projectTaskViewCore({ facts: full, state, needed: reader.needed ?? false, actions: (reader.offers ?? []).map((id) => offer(id)), owner: OWNER });
+  const core = projectTaskViewCore({ facts: full, state, needed: reader.needed ?? false, actions: (reader.offers ?? []).map((id) => offer(id)), owner: OWNER, readerIsOwner: reader.owner === true });
   return { core, pill: state.pill === "decision" ? (reader.needed === true ? "needs_you" : "needs_role") : state.pill };
 }
 
@@ -256,5 +256,44 @@ describe("what the Cloud task page needs of the view (Cloud #572)", () => {
     const parsed = TaskViewSchema.parse({ ...assembleTaskView({ taskId: "t", project: "p", developerId: "d", developerName: "D", title: "T", updatedAt: "x" } as never, viewOf({ workflow: wf("IMPLEMENT", "RUNNING") }).core), action: { id: "github.reconnect", label: "Reconnect GitHub", allowed: true, href: "https://github.com/apps/x/installations/new" }, secondary: [{ id: "task.stop", label: "Stop", allowed: true }] });
     expect(parsed.action?.href).toBe("https://github.com/apps/x/installations/new");
     expect(parsed.secondary[0]?.href).toBeUndefined();
+  });
+});
+
+describe("review fixes on the first build (Opus FAIL at 37187eb0e)", () => {
+  const TOKEN = ["ghp_", "Ab12".repeat(9)].join("");
+  const LEAK = `Rovara stopped while building: clone failed https://x-access-token:${TOKEN}@github.com/org/repo`;
+
+  it("a token in a stored block reason never reaches the stop's cause or the headline, for any reader", () => {
+    for (const reader of [{ owner: true, offers: ["step.retry"] }, { owner: false }, { owner: false, needed: true, offers: ["step.retry"] }]) {
+      const core = viewOf({ workflow: wf("IMPLEMENT", "BLOCKED", { blockReason: LEAK }), needsPerson: true }, reader).core;
+      expect(core.status).toBe("stopped");
+      expect(JSON.stringify(core)).not.toContain(TOKEN);
+      expect(core.stop?.cause).toContain("[REDACTED]");
+      expect(core.headline).toContain("[REDACTED]");
+    }
+  });
+
+  it("a person's Stop does not hide a decision the reader holds: the owner offered plan.approve (not step.retry) gets the plan as their move", () => {
+    const facts: Partial<StandingFacts> = { workflow: wf("PLAN_REVIEW", "WAITING"), needsPerson: true, stoppedByPerson: true };
+    const decided = viewOf(facts, { needed: true, owner: true, offers: ["plan.approve", "plan.request-changes", "task.close"] }).core;
+    expect(decided).toMatchObject({ status: "needs_you", move: { who: "you" }, action: { id: "plan.approve", allowed: true }, wait: { code: "PLAN_APPROVAL" } });
+    expect(decided.headline).toMatch(/plan is waiting for approval/u);
+    expect(decided.headline).not.toMatch(/stopped|Retry/iu);
+    // offered the retry, the person's Stop is still the gate they lift
+    expect(viewOf(facts, { needed: true, owner: true, offers: ["step.retry", "plan.approve"] }).core).toMatchObject({ status: "needs_you", action: { id: "step.retry" } });
+    // a reader with no move on it waits on the owner, as before
+    expect(viewOf(facts, { needed: false }).core.status).toBe("waiting");
+  });
+
+  it("a stop whose only way on is closing the task is labelled so, and the owner is never told only the owner can", () => {
+    const install = viewOf({ workflow: wf("IMPLEMENT", "READY"), failedPrepare: true }, { owner: false }).core;
+    expect(install.stop).toMatchObject({ code: "INSTALL_FAILED", action: { id: "task.close", label: "Close the task", allowed: false, whyNot: "Only the task owner or an admin can do this." } });
+    const mine = viewOf({ workflow: wf("IMPLEMENT", "READY"), failedPrepare: true }, { owner: true }).core;
+    expect(mine.stop?.action).toMatchObject({ id: "task.close", label: "Close the task", allowed: false });
+    expect(mine.stop?.action.whyNot).not.toMatch(/only the task owner/iu);
+    // a platform stop the owner has no retry for: the move is "you", not their own name; another reader is told who
+    const blocked: Partial<StandingFacts> = { workflow: wf("IMPLEMENT", "BLOCKED", { blockReason: "the worker crashed" }), needsPerson: true };
+    expect(viewOf(blocked, { owner: true }).core.move).toEqual({ who: "you" });
+    expect(viewOf(blocked, { owner: false }).core.move).toEqual({ who: "person", person: OWNER });
   });
 });

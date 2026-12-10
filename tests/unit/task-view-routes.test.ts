@@ -230,6 +230,25 @@ describe("a typed stop shows its action, and the page and the list say the same 
   });
 });
 
+describe("a token in a stored block reason never reaches a reader (Opus FAIL at 37187eb0e)", () => {
+  const TOKEN = ["ghp_", "Ab12".repeat(9)].join("");
+  it("not on the task read, the view route or a list row, for a member who is only involved", async () => {
+    const world = await hosted();
+    const member = world.other("a-member-person", "member");
+    await world.involve(member);
+    await world.put(wf({ stage: "IMPLEMENT", state: "BLOCKED", revision: 6, blockReason: `Rovara stopped while building: clone failed https://x-access-token:${TOKEN}@github.com/org/repo` }));
+    for (const caller of [world.own, member]) {
+      const read = await world.read(caller);
+      const route = (await world.viewRoute(caller))!;
+      expect(JSON.stringify(read["view"]), "task read view").not.toContain(TOKEN);
+      expect(route.body, "view route").not.toContain(TOKEN);
+    }
+    const row = await world.row(member);
+    expect(JSON.stringify(row["view"]), "list row").not.toContain(TOKEN);
+    expect(JSON.stringify((await world.read(member))["view"])).toContain("[REDACTED]");
+  });
+});
+
 describe("the answer still reads with the tolerant readers", () => {
   it("a task answer with a view parses with the client view schema; a view that does not read is left out, never a failure; a released reader drops it", async () => {
     const world = await hosted();

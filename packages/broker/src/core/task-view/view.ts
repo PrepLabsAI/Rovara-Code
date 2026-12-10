@@ -7,7 +7,7 @@
 // a block the engine has not typed yet is `PLATFORM_ERROR`, its cause the block's own sentence, until the typed-stop lane raises it at the source. The old pill (`standing.pill`) stays for older readers and is NOT derived from the status: a
 // blocked step the owner may retry is a "Needs you" pill there and Stopped here (an intended difference, see the tests).
 import {
-  ROLE_WORDS, STATUS_LINES, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, taskStatusFor,
+  ROLE_WORDS, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
   type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
 } from "@agentx/contracts";
@@ -21,6 +21,8 @@ export interface ViewInput {
   needed: boolean;
   actions: readonly ActionOffer[];
   owner?: PersonRef | undefined;
+  /** This reader is the task's own owner (the move is theirs: it reads "you", never their own name, and they are never told "only the owner can"). */
+  readerIsOwner?: boolean | undefined;
 }
 
 /** What a task's pull requests' checks say, in the view's four words, from the standing's facts: failing, ready (passing), still pending, or nothing read. */
@@ -124,7 +126,11 @@ function gateOf(input: ViewInput): Gate | undefined {
   // A task that waits for a place or a machine is Queued: its QUEUED_CAPACITY wait is carried on the view, but it is never an open gate (PLAN 5.3: Queued carries the capacity wait).
   if (!started(input)) return undefined;
   if (state.status.state === "paused_budget") return spendGate(input);
-  if (facts.stoppedByPerson === true || state.status.state === "finished_run") return personStopGate(input);
+  if (facts.stoppedByPerson === true || state.status.state === "finished_run") {
+    // A person's Stop is the reader's to lift when they are offered the retry; a reader who holds a decision move instead (the plan waits for them) has that decision, never a gate they cannot act on.
+    const stop = personStopGate(input);
+    return !stop.canAct && input.needed ? decisionGate(input) : stop;
+  }
   if (state.pill === "decision") return decisionGate(input);
   return facts.workflow?.stage === "WAIT_FOR_MERGE" && state.pill === "in_review" ? mergeGate(input) : undefined;
 }
@@ -142,7 +148,8 @@ function blockedCodeOf(facts: StandingFacts): StopCode {
   return "PLATFORM_ERROR";
 }
 
-const causeOf = (status: TaskStatus, blockReason: string | undefined): string => clip(sentence(blockReason === undefined ? status.reason : rovaraWords(blockReason)), VIEW_STOP_CAUSE_MAX);
+/** The stop's cause: the block's own sentence, REDACTED before it is cut (a token in a stored block reason never reaches a reader), as the task read shows a block reason. */
+const causeOf = (status: TaskStatus, blockReason: string | undefined): string => clip(sentence(blockReason === undefined ? status.reason : redactBlockReason(rovaraWords(blockReason), VIEW_STOP_CAUSE_MAX)), VIEW_STOP_CAUSE_MAX);
 
 /** The planned gates a blocked step can be: the reviewers' findings, and a grown change's reviews that found problems. Everything else blocked is a stop. */
 const blockedIsGate = (facts: StandingFacts): boolean => facts.reviewBlock === "findings" || facts.growthOwed?.state === "needs_you";
@@ -160,29 +167,40 @@ const fixerOf = (code: StopCode): StopFixer => (code === "NOT_ALLOWED" ? "admin"
 
 function typedStopOf(draft: StopDraft, input: ViewInput): { stop: TypedStop; secondary: TaskViewAction[] } {
   const own = actionsFor(GATE_MOVES[draft.moves]!, input.actions);
-  const action: TaskViewAction = own.action ?? { id: GATE_MOVES[draft.moves]!.primary[0]!, label: VIEW_WORDS.retryLabel, allowed: false, whyNot: VIEW_WORDS.notYours };
+  const id = GATE_MOVES[draft.moves]!.primary[0]!;
+  const action: TaskViewAction = own.action ?? { id, label: id === "task.close" ? VIEW_WORDS.closeLabel : VIEW_WORDS.retryLabel, allowed: false, whyNot: input.readerIsOwner === true ? VIEW_WORDS.notNow : VIEW_WORDS.notYours };
   return { stop: { code: draft.code, params: {}, cause: draft.cause, fixer: fixerOf(draft.code), action }, secondary: own.secondary };
 }
 
 // ---- who, and the words
 
-function holderOf(role: RoleKey | "ci", owner: PersonRef | undefined): TaskViewCore["move"] {
+function holderOf(role: RoleKey | "ci", input: ViewInput): TaskViewCore["move"] {
   if (role === "ci") return { who: "role", role: "CI" };
-  return role === "task_owner" && owner !== undefined ? { who: "person", person: owner } : { who: "role", role: ROLE_WORDS[role] };
+  if (role === "task_owner" && input.readerIsOwner === true) return { who: "you" };
+  return role === "task_owner" && input.owner !== undefined ? { who: "person", person: input.owner } : { who: "role", role: ROLE_WORDS[role] };
 }
 
 function moveOf(status: TaskViewStatus, input: ViewInput, holder: RoleKey | "ci", stopIsYours: boolean): TaskViewCore["move"] {
   switch (status) {
     case "done": return { who: "nobody" };
     case "needs_you": return { who: "you" };
-    case "stopped": return stopIsYours ? { who: "you" } : holderOf(holder, input.owner);
-    case "waiting": return holderOf(holder, input.owner);
+    case "stopped": return stopIsYours ? { who: "you" } : holderOf(holder, input);
+    case "waiting": return holderOf(holder, input);
     default: return { who: "rovara" };
   }
 }
 
-function headlineOf(status: TaskViewStatus, input: ViewInput, stop: StopDraft | undefined): string {
-  const line = input.state.status;
+/** What a decision gate says when a person's Stop is also on the task: the decision's own words, not the Stop's ("Retry it" would point at a button the reader does not have). */
+const DECISION_LINES: Readonly<Partial<Record<WaitCode, { reason: string; next: string; nextOthers: string }>>> = {
+  PLAN_APPROVAL: STATUS_LINES.planWaiting, QUESTION: STATUS_LINES.questionsWaiting, REVIEW_FINDINGS: STATUS_LINES.decisionWaiting,
+};
+function lineOf(input: ViewInput, gate: Gate | undefined): { reason?: string | undefined; next?: string | undefined; nextOthers?: string | undefined } {
+  const own = gate?.code === undefined || gate.moves === "STOPPED_BY_PERSON" || input.facts.stoppedByPerson !== true ? undefined : DECISION_LINES[gate.code];
+  return own ?? input.state.status;
+}
+
+function headlineOf(status: TaskViewStatus, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {
+  const line = lineOf(input, gate);
   switch (status) {
     case "stopped": return join(VIEW_WORDS.stoppedPrefix, stop?.cause);
     case "needs_you": return join(sentence(line.reason), sentence(line.next));
@@ -198,7 +216,7 @@ function headlineOf(status: TaskViewStatus, input: ViewInput, stop: StopDraft | 
 const waitOf = (gate: Gate | undefined, input: ViewInput): TaskWait | undefined => {
   if (input.facts.queued !== undefined || input.facts.wait === "no_machine") return { code: "QUEUED_CAPACITY", role: "Rovara" };
   if (gate?.code === undefined) return undefined;
-  const holder = gate.canAct ? undefined : holderOf(gate.role, input.owner);
+  const holder = gate.canAct ? undefined : holderOf(gate.role, input);
   return { code: gate.code, ...(holder?.person === undefined ? {} : { who: holder.person }), ...(holder?.role === undefined ? {} : { role: holder.role }) };
 };
 
@@ -229,7 +247,7 @@ export function projectTaskViewCore(input: ViewInput): TaskViewCore {
   const holder: RoleKey | "ci" = draft?.code === "NOT_ALLOWED" ? "project_admin" : gate?.role ?? input.state.role;
   const wait = waitOf(gate, input);
   return {
-    stage, status, headline: clip(headlineOf(status, input, draft), TASK_VIEW_HEADLINE_MAX), move: moveOf(status, input, holder, stop?.stop.action.allowed === true),
+    stage, status, headline: clip(headlineOf(status, input, draft, gate), TASK_VIEW_HEADLINE_MAX), move: moveOf(status, input, holder, stop?.stop.action.allowed === true),
     ...(action === undefined ? {} : { action }), secondary: stop === undefined ? own.secondary : stop.secondary,
     ...(stop === undefined ? {} : { stop: stop.stop }), ...(wait === undefined ? {} : { wait }), firstStepStarted: firstStepStartedOf(input),
   };
