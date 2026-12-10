@@ -15,7 +15,7 @@ import { loadEvidenceRead } from "../../packages/broker/src/core/proof/evidence-
 import { UPLOAD_CHUNK_BYTES } from "../../packages/broker/src/core/e2e/uploads-chunks.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
-import { toDocument, type OperationRecord } from "../../packages/broker/src/core/task-flow/records.js";
+import { toDocument } from "../../packages/broker/src/core/task-flow/records.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { hostedBrowserEvidence } from "../../packages/broker/src/core-host/hosted-browser-evidence.js";
@@ -81,7 +81,7 @@ async function world(options: { recipe?: boolean; features?: readonly string[] }
   /** The worker's result for this run, recorded as the broker does (`recordBuilt`): the final checks passed on this code. Returns the code's digest. */
   const built = async (): Promise<string> => {
     const candidate = createCandidateManifest([{ repositoryId: "demo", commitSha: "a".repeat(40), treeSha: "b".repeat(40), baseCommitSha: "c".repeat(40) }]);
-    const fresh = (await workspaceOperations(h.deps, task.workspaceId)).find((candidateOperation) => candidateOperation.id === operation.id)! as OperationRecord;
+    const fresh = (await workspaceOperations(h.deps, task.workspaceId)).find((candidateOperation) => candidateOperation.id === operation.id)!;
     const checks = { status: "verified", source: "project", preambleVersion: "v1", preambleSha256: "a".repeat(64), extraTry: "not_needed", agentClaim: "none",
       checks: [{ id: "readiness:0", label: "npm test", source: "project", before: "passed", after: "passed", class: "passing", output: " Test Files  1 passed (1)\n      Tests  5 passed (5)\n", durationMs: 5 }] };
     await recordBuilt(h.deps, (await readTask(h.deps, task.taskId))!, fresh, { status: "SUCCEEDED", outcome: { kind: "built", result: { checks, workflowCandidateRepositories: candidate.repositories, workflowCheckCandidateRepositories: candidate.repositories } } } as never);

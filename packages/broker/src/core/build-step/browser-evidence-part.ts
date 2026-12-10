@@ -18,6 +18,9 @@ export interface BrowserEvidencePart {
   capture: boolean;
 }
 
+/** What a worker must be able to do for the recipe: take the pictures, and the video when the recipe asks for one. */
+const recipeFeatures = (recipe: { video?: unknown } | undefined): string[] => recipe === undefined ? [] : [BROWSER_EVIDENCE_FEATURE, ...(recipe.video === undefined ? [] : [BROWSER_EVIDENCE_VIDEO_FEATURE])];
+
 export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence" | "browserEvidence">, task: TaskRecord, mode: "CHECKS" | "IMPLEMENT"): Promise<BrowserEvidencePart> {
   const capture = deps.keepEvidence !== undefined;
   // Read fail-closed by the seam; a fault is no recipe.
@@ -26,7 +29,7 @@ export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence
   return {
     capture,
     payload: { ...(capture ? { evidenceCapture: true as const } : {}), ...(recipe === undefined ? {} : { browserEvidence: recipe }) },
-    requires: mode === "IMPLEMENT" ? [] : [...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...(recipe === undefined ? [] : [BROWSER_EVIDENCE_FEATURE, ...(recipe.video === undefined ? [] : [BROWSER_EVIDENCE_VIDEO_FEATURE])])],
+    requires: mode === "IMPLEMENT" ? [] : [...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...recipeFeatures(recipe)],
     extraActions: recipe === undefined ? [] : recipe.signIn === undefined ? ["browser-evidence"] : ["browser-evidence", "browser-evidence-sign-in"],
   };
 }

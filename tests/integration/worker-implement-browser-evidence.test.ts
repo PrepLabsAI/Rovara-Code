@@ -40,6 +40,9 @@ async function workspace(): Promise<string> {
   return rootPath;
 }
 
+/** A report without the milliseconds each check took (two runs never take the same time). */
+const withoutTimings = (report: unknown): unknown => JSON.parse(JSON.stringify(report), (key, value: unknown) => (key === "durationMs" ? 0 : value));
+
 async function run(payload: Record<string, unknown>, deps: Partial<TaskInvocationDependencies> = {}, order: string[] = []) {
   const { modelRuntime, faux } = await fauxModelRuntime();
   const steps: FauxResponseStep[] = [
@@ -80,7 +83,7 @@ describe("browser evidence at the end of a coding run", () => {
     const uploads: Uint8Array[] = [];
     const order: string[] = [];
     const world = await run({ evidenceCapture: true, browserEvidence: RECIPE }, {
-      collectBrowserEvidence: async (input) => { order.push("capture"); asked.push(input as unknown as Record<string, unknown>); return NOT_RUN; },
+      collectBrowserEvidence: async (input) => { order.push("capture"); asked.push({ ...input }); return NOT_RUN; },
       browserEvidenceSink: async (bytes) => { uploads.push(bytes); },
     }, order);
     expect(world.failure).toBeUndefined();
@@ -103,13 +106,13 @@ describe("browser evidence at the end of a coding run", () => {
     const baseline = await run({}, {});
     const failing = await run({ evidenceCapture: true, browserEvidence: RECIPE }, { collectBrowserEvidence: async () => { throw new Error("chromium is missing at /opt/secret"); }, browserEvidenceSink: async () => undefined });
     expect(failing.failure).toBeUndefined();
-    expect(failing.report).toEqual(baseline.report);
+    expect(withoutTimings(failing.report)).toEqual(withoutTimings(baseline.report));
     expect(failing.result?.status).toBe("SUCCEEDED");
     expect(failing.progress.join("\n")).toContain("Rovara could not keep the screenshots of the changed pages.");
     expect(failing.progress.join("\n")).not.toContain("secret");
     const refused = await run({ evidenceCapture: true, browserEvidence: RECIPE }, { collectBrowserEvidence: async () => NOT_RUN, browserEvidenceSink: async () => { throw new Error("HTTP 409"); } });
     expect(refused.failure).toBeUndefined();
-    expect(refused.report).toEqual(baseline.report);
+    expect(withoutTimings(refused.report)).toEqual(withoutTimings(baseline.report));
     expect(refused.progress.join("\n")).toContain("Rovara could not keep the screenshots of the changed pages.");
   }, 120_000);
 
