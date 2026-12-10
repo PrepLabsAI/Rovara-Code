@@ -89,6 +89,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.42": "7718673cd159273ed9d6f9b4dc9145b15124e2193d58f9dc369eea1ee167d5a3",
   // 1.43 (TE-H1 BROWSER-EVIDENCE): the rows `project.browserEvidence.read`, `.save` and `.delete` (GET, PUT and DELETE /v1/app/projects/{project}/browser-evidence: a project's browser-evidence recipe, kept in the app; company owner or admin only; the save and the delete are the web app's own client only (`webAppOnly`, as `project.rules.save`); the save is fenced by `expectedVersion`), and the audit actions `project.browser_evidence_set` and `project.browser_evidence_cleared`. Code first: nothing existing changes; a client that does not know the rows never calls them. The task read's existing optional `evidence` member now also carries the `browser[]` rows of the TE-H1 pictures on the hosted read (no schema change).
   "1.43": "64256b8a52b4cb19888892fa50238d32c7ea022bcbc0bfcf63a7d15faee30f26",
+  // 1.44 (ONE-PLAN 1210 M3): the row `tasks.view` (GET /v1/dev/tasks/{taskId}/view), and `view` on the task read and on every task list row; `href` on an action, `questions` on a wait, `canMessage` and `firstStepStarted` on the view.
+  "1.44": "44c1eb7e72dcb9bb6e70d451b1804ef10282d054fcb112e5768b70776ad639d4",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

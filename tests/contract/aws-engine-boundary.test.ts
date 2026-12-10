@@ -630,6 +630,8 @@ describe("the AWS readers see only workflow rows", () => {
       taskId: task.taskId, title: "Core work", project: "payments", status: "RUNNING", shared: false, createdAt: row.createdAt, updatedAt: row.updatedAt,
       workflow: { stage: task.workflow!.stage, state: task.workflow!.state, revision: task.workflow!.revision, path: "QUICK" }, costUsd: 1.25, runLimitUsd: 7.5, money: projected?.money,
       standing: rowStandingOf(served.standing), statusView: served.statusView, startedFrom: "a signed-in app",
+      // ONE-PLAN 1210 (M3): the row also carries the task view's core, built by the same call as the standing (the task's id and workflow revision on top of it).
+      view: { id: task.taskId, version: task.workflow!.revision, ...served.view },
     }] });
     expect(writes).toEqual([]);
     expect(workspaceReads()).toEqual([]);
