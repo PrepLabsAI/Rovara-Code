@@ -1,0 +1,130 @@
+// ONE-PLAN 1210 (PLAN.md sections 5.2 and 5.3, Appendix A.1): the task view. Code computes it once per task and reader (`projectTaskView`, in the broker); web, Slack, Linear, the pull
+// request and the lists render it. No surface works out its own status, "needs you" or action (P1). It is a display contract, read TOLERANTLY (P4): unknown fields are ignored, a
+// malformed optional member is left out, over-long text is shortened, and the action never dies with its decoration (P2). Pure zod, browser-safe.
+import { z } from "zod";
+import { openEnum, type UNKNOWN } from "./forward-reader.js";
+import { EMPTY_PROOF, ProofSummarySchema, type ProofSummary } from "./proof-record.js";
+import { PersonRefSchema, TaskViewActionSchema, type PersonRef, type TaskViewAction } from "./task-view-action.js";
+import { maybe, listOf, shortText } from "./tolerant-read.js";
+import { TaskWaitSchema, TypedStopSchema, type TaskWait, type TypedStop } from "./typed-stop.js";
+
+export const TASK_VIEW_STAGES = ["plan", "build", "proof", "pull_request", "done"] as const;
+export type TaskViewStage = (typeof TASK_VIEW_STAGES)[number];
+/** The six status words. Stopped is an unplanned failure; a planned gate is Needs you (this reader can act) or Waiting on someone (they cannot). */
+export const TASK_VIEW_STATUSES = ["queued", "working", "needs_you", "waiting", "done", "stopped"] as const;
+export type TaskViewStatus = (typeof TASK_VIEW_STATUSES)[number];
+export const TASK_VIEW_OUTCOMES = ["merged", "answered", "closed"] as const;
+export type TaskViewOutcome = (typeof TASK_VIEW_OUTCOMES)[number];
+export const TASK_SOURCE_KINDS = ["web", "slack", "linear", "github", "api"] as const;
+export type TaskSourceKind = (typeof TASK_SOURCE_KINDS)[number];
+export const TASK_MOVE_WHO = ["you", "person", "role", "rovara", "nobody"] as const;
+export type TaskMoveWho = (typeof TASK_MOVE_WHO)[number];
+export const TASK_PR_STATES = ["draft", "open", "merged", "closed"] as const;
+export const TASK_PR_CHECKS = ["pass", "fail", "pending", "none"] as const;
+
+export const TASK_VIEW_TITLE_MAX = 80;
+export const TASK_VIEW_HEADLINE_MAX = 140;
+/** At most this many secondary actions (e.g. Request changes, Stop). */
+export const TASK_VIEW_SECONDARY_MAX = 2;
+
+export type TaskViewPullRequest = { repo: string; url: string; number: number; state: (typeof TASK_PR_STATES)[number]; checks: (typeof TASK_PR_CHECKS)[number] };
+export type TaskViewCost = { spentUsd: number; limitUsd: number; estimate?: { lowUsd: number; highUsd: number } | undefined };
+
+export type TaskView = {
+  id: string;
+  /** Rises on every change; the ETag is this number. */
+  version: number;
+  project: { id: string; name: string };
+  /** A kind a newer Code adds reads as "unknown". */
+  source: { kind: TaskSourceKind | typeof UNKNOWN; link?: string | undefined; requestedBy: PersonRef };
+  /** The request as given, never rewritten. */
+  asked: string;
+  /** The short title Rovara wrote, at most 80 characters. */
+  title: string;
+  stage: TaskViewStage;
+  status: TaskViewStatus;
+  /** Only with `done`. */
+  outcome?: TaskViewOutcome | undefined;
+  /** One sentence from the words table, at most 140 characters. */
+  headline: string;
+  move: { who: TaskMoveWho; person?: PersonRef | undefined; role?: string | undefined };
+  /** The ONE primary action for this reader, if any. */
+  action?: TaskViewAction | undefined;
+  /** At most two. */
+  secondary: TaskViewAction[];
+  /** Only when `status` is `stopped`. */
+  stop?: TypedStop | undefined;
+  /** A planned gate: only with `needs_you` or `waiting` (and `queued` for capacity). */
+  wait?: TaskWait | undefined;
+  proof: ProofSummary;
+  /** Optional in the read: a malformed cost is left out rather than taking the action with it. */
+  cost?: TaskViewCost | undefined;
+  /** One per changed repo. */
+  prs: TaskViewPullRequest[];
+  /** The capability sentence for the units this task affects ("Proof here: tests and pictures. Not CI."). */
+  proofHere: string;
+  updatedAt: string;
+};
+
+const usd = z.number().finite().nonnegative();
+const PullRequestSchema: z.ZodType<TaskViewPullRequest, unknown> = z.looseObject({
+  repo: z.string().min(1).max(256), url: z.string().max(2048), number: z.number().int().positive(), state: z.enum(TASK_PR_STATES), checks: z.enum(TASK_PR_CHECKS).catch("none"),
+});
+const CostSchema: z.ZodType<TaskViewCost, unknown> = z.looseObject({ spentUsd: usd, limitUsd: usd, estimate: maybe(z.looseObject({ lowUsd: usd, highUsd: usd })) });
+
+/**
+ * The tolerant reader of a task view. Required and validated: the id, version, project, source, the request, title, stage, the status word, headline, whose move and the time.
+ * Everything else (the action, the stop, the wait, cost, pull requests, secondary actions) is left out or dropped item by item when malformed; a proof that does not read is
+ * `EMPTY_PROOF` (nothing proven, never a false "proven").
+ */
+export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
+  id: z.string().min(1).max(256),
+  version: z.number().int().nonnegative(),
+  project: z.looseObject({ id: z.string().min(1).max(256), name: shortText(120) }),
+  source: z.looseObject({ kind: openEnum(TASK_SOURCE_KINDS), link: maybe(z.string().max(2048)), requestedBy: PersonRefSchema }),
+  asked: z.string().max(100_000),
+  title: shortText(TASK_VIEW_TITLE_MAX),
+  stage: z.enum(TASK_VIEW_STAGES),
+  status: z.enum(TASK_VIEW_STATUSES),
+  outcome: maybe(z.enum(TASK_VIEW_OUTCOMES)),
+  headline: shortText(TASK_VIEW_HEADLINE_MAX),
+  move: z.looseObject({ who: z.enum(TASK_MOVE_WHO), person: maybe(PersonRefSchema), role: maybe(shortText(80)) }),
+  action: maybe(TaskViewActionSchema),
+  secondary: listOf(TaskViewActionSchema, TASK_VIEW_SECONDARY_MAX),
+  stop: maybe(TypedStopSchema),
+  wait: maybe(TaskWaitSchema),
+  proof: ProofSummarySchema.catch(EMPTY_PROOF),
+  cost: maybe(CostSchema),
+  prs: listOf(PullRequestSchema, 20),
+  proofHere: shortText(200).catch(""),
+  updatedAt: z.string().min(1).max(64),
+});
+
+/** Reads a task view; `undefined` when its required core does not read. */
+export function parseTaskView(input: unknown): TaskView | undefined {
+  const parsed = TaskViewSchema.safeParse(input);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** The facts the status word is chosen from, for ONE reader. */
+export type TaskStatusFacts = {
+  /** The task ended: merged, answered, or closed by a person. */
+  ended: boolean;
+  /** An unplanned failure is open (a typed stop). */
+  openStop: boolean;
+  /** A planned gate is open; `readerCanAct` says whether THIS reader can act on it. */
+  openGate?: { readerCanAct: boolean } | undefined;
+  /** Work has started (not just accepted). */
+  started: boolean;
+};
+
+/**
+ * The status word, by the precedence of section 5.3 (first match wins): Done if the task ended; Stopped if an unplanned failure is open; Needs you if this reader can act on an open
+ * gate; Waiting on someone if an open gate belongs to someone else; Queued if not started; otherwise Working.
+ */
+export function taskStatusFor(facts: TaskStatusFacts): TaskViewStatus {
+  if (facts.ended) return "done";
+  if (facts.openStop) return "stopped";
+  if (facts.openGate !== undefined) return facts.openGate.readerCanAct ? "needs_you" : "waiting";
+  return facts.started ? "working" : "queued";
+}
