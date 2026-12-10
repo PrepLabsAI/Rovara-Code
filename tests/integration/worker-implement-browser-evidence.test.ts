@@ -44,6 +44,8 @@ async function workspace(): Promise<string> {
 const withoutTimings = (report: unknown): unknown => JSON.parse(JSON.stringify(report), (key, value: unknown) => (key === "durationMs" ? 0 : value));
 
 /** What the faux model was asked, per request: the system messages (they declare the tools it could use) and the other messages it saw. */
+/** A test's own step in the agent's shell (it sees each command before it answers). */
+let shellHook: ((command: string) => Promise<void>) | undefined;
 const modelRequests: Array<{ system: string; messages: Array<{ role: string; content: unknown }> }> = [];
 
 async function run(payload: Record<string, unknown>, deps: Partial<TaskInvocationDependencies> = {}, order: string[] = [], script?: FauxResponseStep[]) {
@@ -58,7 +60,7 @@ async function run(payload: Record<string, unknown>, deps: Partial<TaskInvocatio
     return typeof step === "function" ? step(context, ...rest) : step;
   }));
   const base = createDefaultPiSessionAdapter({ modelRuntime: async () => ({ runtime: modelRuntime, model: FAUX_MODEL }) });
-  const shell: BashOperations = { exec: async (_command, _cwd, options) => { options.onData(Buffer.from("ok\n")); return { exitCode: 0 }; } };
+  const shell: BashOperations = { exec: async (command, cwd, options) => { await shellHook?.(command); options.onData(Buffer.from("ok\n")); return { exitCode: 0 }; } };
   const piAdapter: PiSessionAdapter = { create: (input) => base.create({ ...input, bashOperations: shell }) };
   const rootPath = await workspace();
   const invocation: Extract<WorkerInvocation, { kind: "task" }> = {
@@ -213,6 +215,53 @@ describe("the app's own writes while a look is taken", () => {
     expect(await readFile(join(root, "app/src/page.ts"), "utf8")).toBe("export const page = 2;\n");
     const tree = execFileSync("sh", ["-c", "GIT_INDEX_FILE=$(mktemp -u) && export GIT_INDEX_FILE && git add -A && git write-tree"], { cwd: join(root, "app"), encoding: "utf8" }).trim();
     expect(tree).toBe(world.result?.workflowCandidateRepositories?.[0]?.treeSha);
+  }, 60_000);
+});
+
+describe("a look and the agent's own tool calls in one message", () => {
+  const jpegBytes = new Uint8Array(300); jpegBytes.set([0xff, 0xd8, 0xff]);
+  const pageOf = async (root: string) => (await import("node:fs/promises")).readFile(join(root, "app/src/page.ts"), "utf8");
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it.each([["look first", ["look", "shell", "write"]], ["shell first", ["shell", "look", "write"]]] as const)("run one after the other (%s): nothing runs beside the look, and the edit is never undone by its restore", async (_name, order) => {
+    const spans: Array<{ name: string; from: number; to: number }> = [];
+    const span = async (name: string, ms: number) => { const from = Date.now(); await pause(ms); spans.push({ name, from, to: Date.now() }); };
+    let root = "";
+    shellHook = async () => { await span("shell", 300); };
+    const calls = {
+      look: fauxToolCall("look_at_page", { route: "/checkout" }, { id: "look-1" }),
+      shell: fauxToolCall("bash", { command: "echo hi" }, { id: "shell-1" }),
+      write: fauxToolCall("write", { path: "app/src/page.ts", content: "export const page = 3;\n" }, { id: "write-1" }),
+    };
+    let world: Awaited<ReturnType<typeof run>>;
+    try {
+      world = await run({ evidenceCapture: true, browserEvidence: RECIPE }, {
+        lookAtPage: async (input) => { root = input.rootPath; await span("look", 300); return { ok: true, jpeg: jpegBytes, consoleErrors: 0 }; },
+        collectBrowserEvidence: async () => NOT_RUN, browserEvidenceSink: async () => undefined,
+      }, [], [fauxAssistantMessage(order.map((name) => calls[name]), { stopReason: "toolUse" }), fauxAssistantMessage(`Changed the page.\n${DONE}`)]);
+    } finally { shellHook = undefined; }
+    expect(world.failure).toBeUndefined();
+    const look = spans.find((entry) => entry.name === "look")!;
+    const shell = spans.find((entry) => entry.name === "shell")!;
+    expect(look.to <= shell.from || shell.to <= look.from).toBe(true);
+    expect(await pageOf(root)).toBe("export const page = 3;\n");
+    const tree = execFileSync("sh", ["-c", "GIT_INDEX_FILE=$(mktemp -u) && export GIT_INDEX_FILE && git add -A && git write-tree"], { cwd: join(root, "app"), encoding: "utf8" }).trim();
+    expect(tree).toBe(world.result?.workflowCandidateRepositories?.[0]?.treeSha);
+  }, 60_000);
+
+  it("a message with no look runs its tool calls side by side as before (and a run with no recipe is not touched)", async () => {
+    const spans: Array<{ from: number; to: number }> = [];
+    shellHook = async () => { const from = Date.now(); await pause(300); spans.push({ from, to: Date.now() }); };
+    try {
+      const world = await run({ evidenceCapture: true, browserEvidence: RECIPE }, { collectBrowserEvidence: async () => NOT_RUN, browserEvidenceSink: async () => undefined }, [], [
+        fauxAssistantMessage([fauxToolCall("bash", { command: "echo a" }, { id: "s1" }), fauxToolCall("bash", { command: "echo b" }, { id: "s2" }), fauxToolCall("write", { path: "app/src/page.ts", content: "export const page = 2;\n" }, { id: "w1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage(`Changed the page.\n${DONE}`),
+      ]);
+      expect(world.failure).toBeUndefined();
+    } finally { shellHook = undefined; }
+    // Two shell calls of one message with no look: the default of Pi is kept (the shell tool is not sequential), so the two overlap.
+    expect(spans).toHaveLength(2);
+    expect(spans[0]!.from < spans[1]!.to && spans[1]!.from < spans[0]!.to).toBe(true);
   }, 60_000);
 });
 
