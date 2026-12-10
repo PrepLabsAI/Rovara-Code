@@ -387,7 +387,11 @@ export async function loadEvidenceRead(blobs: Pick<EvidenceBlobStore, "get">, ta
  * writer kept. Undefined when there is none, it is for other code, it does not parse, or a v2 pack has no honest v1 form. Never throws.
  */
 export async function loadEvidencePack(blobs: Pick<EvidenceBlobStore, "get">, task: EvidenceTask, candidateDigest: string | undefined): Promise<EvidencePack | undefined> {
-  const read = await loadEvidenceRead(blobs, task, candidateDigest);
+  return evidencePackOfRead(await loadEvidenceRead(blobs, task, candidateDigest));
+}
+
+/** `loadEvidencePack` for a pack already read (`loadEvidenceRead`): its version 1 form, or undefined (see there). */
+export function evidencePackOfRead(read: EvidencePackRead | undefined): EvidencePack | undefined {
   if (read === undefined) return undefined;
   if (read.status === "v1") return read.pack;
   if (read.status !== "v2") return undefined;

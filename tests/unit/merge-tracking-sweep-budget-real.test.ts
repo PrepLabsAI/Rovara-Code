@@ -4,6 +4,7 @@ import { mergeTrackingKey, type CodeHost } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
+import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
 import { createMergeTrackingService, createMilestoneService } from "../../packages/broker/src/services/merge-tracking.js";
 import { githubRequestContext, withGithubRequestContext } from "../../packages/broker/src/plugins/code-host/github/request-context.js";
@@ -51,4 +52,39 @@ it("a rate limit of GitHub's own class inside verify is not swallowed as 'unavai
     expect(await w.h.store.get(recoveryRowKey(TASK_ID))).toMatchObject({ attempts: 1, nextAttemptAt: until });
     expect(await w.tracking.sweep({ budgetMs: 1_500 })).toEqual({ attempted: 0 });
   }
+});
+
+// Prod 2026-12-10: tasks whose pull request was closed on the host were polled every minute for days. The pass recorded the same closed state again each time, which moved the workflow revision and the pull request's
+// `observedAt`, so the sweep read it as "something changed" and reset the row's quiet count.
+it("a pass over a closed pull request the workflow already records as closed writes nothing, so the row backs off", async () => {
+  const w = await world();
+  const pr = w.world.prs[0]!;
+  pr.model.update(String(pr.number), { state: "closed" });
+  expect(await w.tracking.sweep({ budgetMs: 5_000 })).toEqual({ attempted: 1 });
+  const closed = (await w.h.store.get(taskKey(TASK_ID)))!["workflow"] as { revision: number; state: string; blockReason?: string; updatedAt: string; pullRequests: Array<{ state: string; observedAt: string }> };
+  expect(closed).toMatchObject({ state: "BLOCKED", pullRequests: [{ state: "CLOSED" }] });
+  const quiet: number[] = [];
+  const waits: number[] = [];
+  for (let pass = 0; pass < 4; pass += 1) {
+    w.clock.ms = ((await w.h.store.get(recoveryRowKey(TASK_ID)))!["nextAttemptAt"] as number) + 1_000;
+    expect(await w.tracking.sweep({ budgetMs: 5_000 })).toEqual({ attempted: 1 });
+    const row = (await w.h.store.get(recoveryRowKey(TASK_ID)))!;
+    quiet.push(row["quiet"] as number);
+    waits.push((row["nextAttemptAt"] as number) - w.clock.ms);
+    // Nothing observable changed: the task record is as it was, down to the stamps.
+    expect((await w.h.store.get(taskKey(TASK_ID)))!["workflow"]).toEqual(closed);
+  }
+  expect(quiet).toEqual([1, 2, 3, 4]);
+  expect(waits[3]!).toBeGreaterThan(waits[0]!);
+});
+
+it("a closed pull request that the host opened again is still recorded: the guard skips only an observation that changes nothing", async () => {
+  const w = await world();
+  const pr = w.world.prs[0]!;
+  pr.model.update(String(pr.number), { state: "closed" });
+  await w.tracking.sweep({ budgetMs: 5_000 });
+  pr.model.update(String(pr.number), { state: "open" });
+  w.clock.ms += 400_000;
+  await w.tracking.sweep({ budgetMs: 5_000 });
+  expect((await w.h.store.get(taskKey(TASK_ID)))!["workflow"]).toMatchObject({ state: "WAITING", pullRequests: [{ state: "OPEN" }] });
 });
