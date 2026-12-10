@@ -5,7 +5,7 @@
 // The preparation is the task's own first preparation again: the same payload (the project's repositories, its meta repository, its two phases when it had them) on a new machine and a new, empty volume. It clones the project's repositories; the
 // pull request's branch is never what it checks out, because every step that works on a pull request (a fix, a merge of the base, a feedback review) fetches the head it needs from the code host itself, and everything the task produced is
 // already on that branch. Its success removes `volumeReleasedAt` (`workspaceAfterPrepare` in install-phase.ts); its failure is a failed preparation, as for any preparation, and the workspace keeps the mark so the next try prepares it again.
-import { PREPARE_PINS_FEATURE, change, when } from "@agentx/contracts";
+import { PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PINS_FEATURE, change, when } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import { buildOperation } from "./accept.js";
 import { isInstallPhase } from "./install-phase.js";
@@ -56,7 +56,7 @@ export async function startRePrepare(deps: TaskFlowDeps, task: Pick<TaskRecord, 
   const built = buildOperation(deps, {
     workspace: { pk: workspace.pk, id: workspace.id, ownerKey: workspace.ownerKey, fence: workspace.fence + 1 },
     kind: "prepare", requestId, now, firstEvent: RE_PREPARE_STARTED_EVENT, marks: { rePrepare: true },
-    dispatch: { kind: "prepare", projectRevision: first.dispatch.projectRevision, payload, requires: [...new Set([...(first.dispatch.requires ?? []), PREPARE_PINS_FEATURE])] },
+    dispatch: { kind: "prepare", projectRevision: first.dispatch.projectRevision, payload, requires: [...new Set([...(first.dispatch.requires ?? []), PREPARE_PINS_FEATURE, PREPARE_PINNED_BEST_EFFORT_FEATURE])] },
     requester: { personId: task.developerId, provider: task.provider },
   });
   const applied = await deps.store.transact([
@@ -110,7 +110,8 @@ export async function noteRePrepareFailed(deps: TaskFlowDeps, task: Pick<TaskRec
  */
 export async function reopenFailedRePrepare(deps: TaskFlowDeps, workspace: WorkspaceRecord, stepRevision?: number): Promise<WorkspaceRecord | undefined> {
   if (!rePrepareFailed(workspace) || workspace.activeOperationId !== null) return undefined;
-  if (stepRevision !== undefined && workspace.rePrepareFailedRevision !== undefined && stepRevision <= workspace.rePrepareFailedRevision) return undefined;
+  // A step reopens it only when it is later than the failure; with no revision noted (the note failed to write) a step is never known to be later, so only a person's action opens it.
+  if (stepRevision !== undefined && (workspace.rePrepareFailedRevision === undefined || stepRevision <= workspace.rePrepareFailedRevision)) return undefined;
   const location = await workspaceKeys(deps, workspace.id);
   const now = iso(deps);
   const opened = await deps.store.update({

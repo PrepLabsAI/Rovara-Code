@@ -7,6 +7,9 @@ import { redactText } from "./redaction.js";
 /** A worker that lists this takes `setupMode: "best_effort"` on a prepare invocation. A worker that does not is sent no field and keeps today's strict preparation (an older worker, during a rollout only). */
 export const PREPARE_BEST_EFFORT_FEATURE = "prepare.bestEffort.v1" as const;
 
+/** A worker that lists this takes `pins` together with `setupMode: "best_effort"` on a prepare invocation (a task's workspace made again at the commits it started from, with its setup in best effort). A worker that lists only the two older features refuses the pair, so the broker never sends it (`re-prepare.ts`). */
+export const PREPARE_PINNED_BEST_EFFORT_FEATURE = "prepare.pinnedBestEffort.v1" as const;
+
 /** A worker that lists this takes `phase: "clone" | "install"` on a best-effort prepare invocation (START): the clone phase leaves the workspace readable with its install pending, the install phase finishes it. An older worker is sent no field and prepares in one pass. */
 export const PREPARE_PHASES_FEATURE = "prepare.phases.v1" as const;
 /**

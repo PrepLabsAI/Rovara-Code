@@ -2,7 +2,7 @@
 // all published has its machine and volume released (as a close releases them) and says so on its workspace; unpublished work is never released; nothing safe to release is logged once a day and the task is parked all the same; and the
 // next step of a released task prepares its workspace again first.
 import { describe, expect, it } from "vitest";
-import { change, type JsonValue } from "@agentx/contracts";
+import { PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PINS_FEATURE, WORKER_INVOCATION_FEATURES, change, type JsonValue } from "@agentx/contracts";
 import { rePreparing, reopenFailedRePrepare } from "../../packages/broker/src/core/task-flow/re-prepare.js";
 import { REPREPARE_FAILED_TASK, NEVER_STARTED_TASK, requireStartableWorkspace } from "../../packages/broker/src/core/task-flow/owner-round.js";
 import { locate } from "../../packages/broker/src/core/build-step/start.js";
@@ -294,8 +294,8 @@ const operationsOf = async (w: World): Promise<OperationRecord[]> => {
 };
 
 /** A task whose plan was approved, coded and published: the world's own first preparation recorded its base, and the task now waits for the merge with its pull request open. Parked, and its volume released. */
-async function releasedPullRequestTask(): Promise<World> {
-  const w = await world({ mode: "never" });
+async function releasedPullRequestTask(features?: readonly string[]): Promise<World> {
+  const w = await world({ mode: "never", ...(features === undefined ? {} : { features }) });
   await finish(w, (await nextJob(w)).operation, prepared);
   // The first step the task started (its understanding) is on the machine; the test takes the workspace as idle when that step ended.
   await nextJob(w);
@@ -338,6 +338,27 @@ describe("a released task resumes: its workspace is prepared again first, at the
     for (const field of ["volumeReleasedAt", "releasedMachineId", "rePrepareFailedRevision"]) expect(after, field).not.toHaveProperty(field);
   });
 
+  it("is sent only to a worker that takes the pins together with the best-effort setup: an older worker is refused with the plain words and the preparation is not started on it", async () => {
+    const old = await releasedPullRequestTask(WORKER_INVOCATION_FEATURES.filter((feature) => feature !== PREPARE_PINNED_BEST_EFFORT_FEATURE));
+    expect(await rePreparing(old.h.deps, await taskOf(old), await workspaceId(old))).toBe(true);
+    const asked = (await operationsOf(old)).find((operation) => operation.rePrepare === true)!;
+    expect(asked.dispatch.requires).toEqual(expect.arrayContaining([PREPARE_PINS_FEATURE, PREPARE_PINNED_BEST_EFFORT_FEATURE]));
+    // The new machine takes a few checks to be ready, as `nextJob` allows.
+    let ended = asked;
+    for (let attempt = 0; attempt < 30 && ended.status !== "FAILED"; attempt += 1) {
+      await old.h.flow.relayOnce();
+      await old.h.flow.dispatchOnce({ maxMessages: 10 });
+      ended = (await operationsOf(old)).find((operation) => operation.id === asked.id)!;
+      old.h.clock.advance(20);
+    }
+    expect(ended).toMatchObject({ status: "FAILED", error: "this worker is too old to run this step; upgrade it" });
+    const machineId = (await workspaceId(old)).machine?.machineId;
+    expect(machineId === undefined ? [] : old.h.machines.delivered(machineId).filter((job) => job.operationId === asked.id), "nothing was sent to it").toEqual([]);
+    // A worker that lists the feature is sent the preparation.
+    const current = await releasedPullRequestTask();
+    expect((await startedRePreparation(current)).invocation.kind).toBe("prepare");
+  });
+
   it("a step asked for again while the preparation runs does not start a second one", async () => {
     const w = await releasedPullRequestTask();
     await startedRePreparation(w);
@@ -374,6 +395,21 @@ describe("a preparation made again that fails is tried again by the person's nex
     await finish(w, job.operation, prepared);
     expect(await workspaceId(w)).toMatchObject({ status: "READY" });
     expect(await workspaceId(w)).not.toHaveProperty("volumeReleasedAt");
+  });
+
+  it("when the failure's revision could not be written, a waiting step never opens the workspace (it cannot be told from the step that waited); only a person's action does", async () => {
+    const { w, revision } = await failed();
+    const location = workspaceKey(w.company, w.workspaceId);
+    await w.h.store.update({ key: location, ops: [change.remove("rePrepareFailedRevision")] });
+    const workspace = await workspaceId(w);
+    expect(workspace).not.toHaveProperty("rePrepareFailedRevision");
+    expect(await reopenFailedRePrepare(w.h.deps, workspace, revision + 1)).toBeUndefined();
+    expect(await reopenFailedRePrepare(w.h.deps, workspace, revision)).toBeUndefined();
+    expect((await workspaceId(w)).status).toBe("PREPARATION_FAILED");
+    await setWorkflow(w.h, w.taskId, {});
+    expect(await locate(w.h.deps, { taskId: w.taskId, workflowRevision: (await taskOf(w)).workflow.revision }, () => true), "the step is dropped, not run on a workspace that failed").toBe("stale");
+    expect((await workspaceId(w)).status).toBe("PREPARATION_FAILED");
+    expect(await reopenFailedRePrepare(w.h.deps, workspace), "a person's action has no revision and opens it").toMatchObject({ status: "READY" });
   });
 
   it("a person's action opens it directly; the words for one that could not be opened say to try again or close, and a task that never started keeps its own words", async () => {
