@@ -91,9 +91,10 @@ import { currentWorkspaceSafety } from "./workspace-safety.js";
 import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import { assertWorkspaceReset, withWorkspaceGuard } from "./workspace-quarantine.js";
 import { assertStepMayRun } from "./install-pending.js";
-import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
-import type { collectBrowserEvidence} from "./browser-evidence-run.js";
-import { saveBrowserEvidence } from "./browser-evidence-run.js";
+import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, keepingAgentTree, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
+import type { collectBrowserEvidence, lookAtPage } from "./browser-evidence-run.js";
+import { codingRunBrowserRecipe, saveStageBrowserEvidence } from "./browser-evidence-stage.js";
+import { lookAtPageToolFor } from "./browser-look-tool.js";
 import { newTestsComparison } from "./verification/build-test-proof-run.js";
 import { runTestProof, serializeTestProof, withGeneralFakeFacts, withScriptedReplyFacts } from "./verification/test-proof.js";
 import { generalFakesFactsCollector, generalFakesPlanFor, mergeGeneralFakeFacts, withGeneralFakesRound, type GeneralFakeFacts } from "./general-fakes-round.js";
@@ -196,6 +197,8 @@ export interface TaskInvocationDependencies {
   browserEvidenceSignIn?: () => Promise<BrowserEvidenceSignInAnswer>;
   /** TE-H1: tests supply a fake for the capture; default: `collectBrowserEvidence` (the app in the task sandbox, Chromium in the executor image). */
   collectBrowserEvidence?: typeof collectBrowserEvidence;
+  /** TE-H1: tests supply a fake for the coding agent's own look at a page; default: `lookAtPage` (the same run as one side of the capture). */
+  lookAtPage?: typeof lookAtPage;
   /** TE-H1: the executor image the capture container is started from. Default: `EXECUTOR_IMAGE` of the worker's environment. */
   browserEvidenceExecutorImage?: string;
   /** Fixed worker installation root that contains the pinned public E2E CLI package. */
@@ -823,6 +826,13 @@ async function runTask(
   // The project's Rovara skills for this step (digest-checked, execution lines removed; plan and build only), offered through `read_skill` after the step's own and the meta repo's.
   const rovaraSkills = rovaraSkillFiles(invocation.payload.rovaraSkills, payloadMode);
   const knowledgePropose = createKnowledgePropose({ mode: payloadMode, emit: (proposal) => { void emit("progress", { [KNOWLEDGE_PROPOSALS_FIELD]: [proposal] }).catch(() => undefined); } });
+  // TE-H1: the coding agent may LOOK at a page of the running app while it works, as it runs tests (the recipe the broker sent; see browser-look-tool.ts). Only a coding run that was sent the recipe (so only a worker that lists task.browserEvidenceCoding.v1), and only where the app can run (the task sandbox). Each look is bounded by the capture's own run limit and the full check budget; the tool caps the number of looks, which is what bounds their total.
+  const lookTool = lookAtPageToolFor(invocation.payload, {
+    repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), rootPath: canonicalRoot,
+    // The base runners of the run (scoped to its repositories), not the check round's wrappers: a look never touches the general fakes' or the model helper's round state.
+    runners: scopeChecks(baseCheckRunners), sandboxName: sandbox?.name, dependencies, fallbackDocker: fileToolsDocker, keepAgentTree: keepingAgentTree,
+    signal: verificationStop.signal, budgetMs: () => checkBudgetMs(), note: (message) => { void events.append("progress", { message }).catch(() => undefined); },
+  });
   // The session's options are the same whether the conversation is new or reopened; a reopened one also names its session file.
   const sessionOptions = {
     rootPath: dependencies.rootPath, model: dependencies.model, workflowMode: piMode, conversationId, onDiagnostic,
@@ -836,6 +846,7 @@ async function runTask(
     ...(answerChannel === undefined ? {} : { answerTools: [answerChannel.tool] }),
     ...(knowledgeStep === undefined ? {} : { knowledgeStep }),
     ...(knowledgePropose === undefined ? {} : { proposeTool: knowledgePropose.tool }),
+    ...(lookTool === undefined ? {} : { extraTools: [lookTool.tool] }),
     ...(rovaraSkills.length === 0 ? {} : { rovaraSkills }),
     compaction,
     // Workspace memory (pi-memory.ts) for every stage but a review.
@@ -1591,10 +1602,20 @@ async function runTask(
       } else {
       assertWorkspaceSafe();
       diffAttempted = true;
+      // TE-H1 browser evidence at the end of a coding run: asked for only when the broker sent the recipe (its feature is ready on this worker, or it would not have). The same capture the CHECKS stage runs, on the final tree.
+      const codingRecipe = codingRunBrowserRecipe(invocation.payload);
+      const captureBrowserEvidence = codingRecipe === undefined ? undefined
+        : async (candidate: readonly CandidateRepository[]): Promise<void> => {
+          await saveStageBrowserEvidence({
+            recipe: codingRecipe, repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
+            discardReports: async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); },
+            docker: dependencies.docker ?? fileToolsDocker, signal: verificationStop.signal, budgetMs: checkBudgetMs(), progress: (message) => emit("progress", { message }),
+          });
+        };
       taskResult = await finishImplement({
         readReportedChecksCandidate: () => reportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks,
         verificationStop, conversationId, registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies,
-        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText), setupFilesKept: setupFilesKeptOf(finalText), disputedChecks: statedDisputesOf(finalText),
+        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText), setupFilesKept: setupFilesKeptOf(finalText), disputedChecks: statedDisputesOf(finalText), captureBrowserEvidence,
       });
       outcome = "SUCCEEDED";
       }
@@ -1904,11 +1925,9 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
         baseline: { runners, signal: stop.signal, budgetMs: roundBudgetMs - roundSpentMs - edgesSpentMs, originalCode: proofOriginalCode } });
       // TE-H1 browser evidence (DEC 241): before and after screenshots of the changed pages, only when the broker asked (its recipe, its feature). The app starts in the task sandbox and Chromium in the executor image; informational.
       if (invocation.payload.browserEvidence !== undefined && !stop.signal.aborted) {
-        await saveBrowserEvidence({
-          recipe: invocation.payload.browserEvidence, repositories, candidateTrees: new Map(candidateBefore.map((entry) => [entry.repositoryId, entry.treeSha])), rootPath: canonicalRoot, runners, sandboxName: sandbox?.name,
-          originalCode: beforeOriginalRuns(dependencies.testProofOriginalCode ?? gitOriginalCode, discardReports), docker: dependencies.docker ?? fileToolsDocker, executorImage: dependencies.browserEvidenceExecutorImage ?? process.env["EXECUTOR_IMAGE"], signal: stop.signal,
-          budgetMs: roundBudgetMs - (Date.now() - roundStarted), sink: dependencies.browserEvidenceSink, signIn: dependencies.browserEvidenceSignIn, progress: (message) => events.append("progress", { message }),
-          ...(dependencies.collectBrowserEvidence === undefined ? {} : { collect: dependencies.collectBrowserEvidence }),
+        await saveStageBrowserEvidence({
+          recipe: invocation.payload.browserEvidence, repositories, candidate: candidateBefore, rootPath: canonicalRoot, runners, sandboxName: sandbox?.name, dependencies, discardReports,
+          docker: dependencies.docker ?? fileToolsDocker, signal: stop.signal, budgetMs: roundBudgetMs - (Date.now() - roundStarted), progress: (message) => events.append("progress", { message }),
         });
       }
     }
@@ -2379,6 +2398,11 @@ interface FinishImplementContext extends FinishContext {
   setupFilesKept: readonly string[];
   /** 2.5: the checks the coder disputes (`Disputed check: <id> :: <why>` lines of its final message). Untrusted; the broker reads them again. */
   disputedChecks: readonly StatedCheckDispute[];
+  /**
+   * TE-H1: takes the before and after pictures of the changed pages of the final candidate (only when the broker sent the recipe to this run and the feature is ready; absent otherwise). Best effort: it never throws, except for the
+   * faults that must stop the task (the files could not be put back), and its time is bounded by the capture's own limits.
+   */
+  captureBrowserEvidence: ((candidate: readonly CandidateRepository[]) => Promise<void>) | undefined;
 }
 
 /**
@@ -2389,7 +2413,7 @@ interface FinishImplementContext extends FinishContext {
 async function finishImplement(stage: FinishImplementContext): Promise<TaskInvocationResult> {
   const {
     readReportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks, verificationStop, conversationId,
-    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons, setupFilesKept, disputedChecks,
+    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons, setupFilesKept, disputedChecks, captureBrowserEvidence,
   } = stage;
   // Only this ending's value: runTask's error path builds its own (UNKNOWN) one.
   let workflowDependenciesResult: WorkflowDependencyResult | undefined;
@@ -2474,6 +2498,9 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
       at: new Date().toISOString(),
     });
   }
+  // TE-H1 browser evidence: the pictures of the final candidate, after the final checks and everything that reads the code, and before the result is sent (the broker keeps the evidence when it records the result). A failing run of the checks has
+  // no evidence kept, so it is not photographed. Nothing here changes the result: a capture that fails is a progress line.
+  if (captureBrowserEvidence !== undefined && workflowCandidateRepositories !== undefined && checks.status !== "regression" && !verificationStop.signal.aborted) await captureBrowserEvidence(workflowCandidateRepositories);
   const checksCandidateAtResult = readReportedChecksCandidate();
   await emit("result", {
     status: "SUCCEEDED",

@@ -64,10 +64,15 @@ describe("the feature and the payload field", () => {
   const recipe = { startCommand: "npm run start", port: 4321, routes: [{ path: "/checkout", files: ["src/checkout/**"] }] };
   const invocation = (payload: Record<string, unknown>) => WorkerInvocationSchema.safeParse({ protocolVersion: 1, kind: "task", operationId: "00000000-0000-4000-8000-000000000001", workspaceId: "00000000-0000-4000-8000-000000000002", fence: 1, projectRevision: 1,
     callbackCapability: "c".repeat(64), payload: { conversationId: "00000000-0000-4000-8000-000000000003", prompt: "check", ...payload } }).success;
-  it("is accepted only for a verification run with the evidence capture, and only as the owner's strict recipe", () => {
+  it("is accepted only for a verification or coding run with the evidence capture, and only as the owner's strict recipe", () => {
     expect(invocation({ workflowMode: "CHECKS", evidenceCapture: true, browserEvidence: recipe, readiness: [] })).toBe(true);
     expect(invocation({ workflowMode: "CHECKS", browserEvidence: recipe })).toBe(false);
-    expect(invocation({ workflowMode: "IMPLEMENT", evidenceCapture: true, browserEvidence: recipe })).toBe(false);
+    // A coding run may carry the recipe too (its pictures are taken at the end of the run), but only with the capture flag, and the flag only with the recipe; no other mode.
+    expect(invocation({ workflowMode: "IMPLEMENT", evidenceCapture: true, browserEvidence: recipe })).toBe(true);
+    expect(invocation({ workflowMode: "IMPLEMENT", browserEvidence: recipe })).toBe(false);
+    expect(invocation({ workflowMode: "IMPLEMENT", evidenceCapture: true })).toBe(false);
+    expect(invocation({ workflowMode: "REVIEW", evidenceCapture: true, browserEvidence: recipe })).toBe(false);
+    expect(invocation({ workflowMode: "PLAN", evidenceCapture: true, browserEvidence: recipe })).toBe(false);
     expect(invocation({ workflowMode: "CHECKS", evidenceCapture: true, browserEvidence: { ...recipe, extra: 1 } })).toBe(false);
     expect(invocation({ workflowMode: "CHECKS", evidenceCapture: true, browserEvidence: { ...recipe, port: 80 } })).toBe(false);
   });

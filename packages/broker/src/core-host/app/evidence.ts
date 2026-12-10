@@ -26,7 +26,7 @@ export const EVIDENCE_KEEP_MAX_MS = 6_000;
 
 export interface LocalEvidence {
   /** Keeps the evidence of a run whose checks were just recorded. Never throws; undefined when it could not even start. */
-  keepAfterChecks(input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[] }): Promise<KeepEvidenceResult | undefined>;
+  keepAfterChecks(input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[]; dropBrowserUploadOnly?: true }): Promise<KeepEvidenceResult | undefined>;
   /** The pack kept for exactly this code of this task, or undefined. */
   packOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<EvidencePack | undefined>;
   /** TE-C1: the words of the baseline the checks of exactly this code were compared with, or undefined. */
@@ -107,6 +107,8 @@ export function createLocalEvidence(options: {
       let late = false;
       const actions = operationArtifactActions({ store: flow.store, blobs }, task, operation);
       const uploads = { store: flow.store, objects: options.uploadObjects ?? blobs };
+      // The checks of this code were not recorded (application checks were queued instead): nothing is kept, and the run's hand-off is removed now rather than left for the bucket's rule.
+      if (input.dropBrowserUploadOnly === true) { await dropBrowserEvidenceUpload(uploads, operation); return undefined; }
       const browser = await readBrowserEvidenceUpload(uploads, operation);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
