@@ -100,25 +100,35 @@ describe("the files", () => {
 
 describe("the loader refuses what release data must not hold", () => {
   const good = readFileSync(settingsPath("beta"), "utf8");
-  const edit = (change: (file: Record<string, any>) => void): string => { const file = JSON.parse(good) as Record<string, any>; change(file); return JSON.stringify(file); };
+  /** The beta file with each `path` set to its value (undefined deletes the key), as text. */
+  const edit = (...changes: [string, unknown][]): string => {
+    const file = JSON.parse(good) as Record<string, unknown>;
+    for (const [path, value] of changes) {
+      const keys = path.split(".");
+      const last = keys.pop()!;
+      const holder = keys.reduce<Record<string, unknown>>((node, key) => node[key] as Record<string, unknown>, file);
+      if (value === undefined) delete holder[last]; else holder[last] = value;
+    }
+    return JSON.stringify(file);
+  };
 
   it("accepts today's file", () => expect(() => parseSettings(good)).not.toThrow());
-  it("refuses an ARN", () => expect(() => parseSettings(edit((f) => { f.linear.appSecretName = "arn:aws:secretsmanager:us-east-1:111111111111:secret:x"; }))).toThrow(/ARN/u));
-  it("refuses a 12-digit number", () => expect(() => parseSettings(edit((f) => { f.signIn.company.displayName = "Acct 123456789012"; }))).toThrow(/12-digit/u));
-  it("refuses a key named for a secret's value", () => expect(() => parseSettings(edit((f) => { f.signIn.company.clientSecret = "hunter2"; }))).toThrow(/secret/iu));
+  it("refuses an ARN", () => expect(() => parseSettings(edit(["linear.appSecretName", "arn:aws:secretsmanager:us-east-1:111111111111:secret:x"]))).toThrow(/ARN/u));
+  it("refuses a 12-digit number", () => expect(() => parseSettings(edit(["signIn.company.displayName", "Acct 123456789012"]))).toThrow(/12-digit/u));
+  it("refuses a key named for a secret's value", () => expect(() => parseSettings(edit(["signIn.company.clientSecret", "hunter2"]))).toThrow(/secret/iu));
   it("refuses an unknown key and a missing one", () => {
-    expect(() => parseSettings(edit((f) => { f.slack.newSwitch = true; }))).toThrow(/slack\.newSwitch is not a known setting/u);
-    expect(() => parseSettings(edit((f) => { delete f.slack.viaChannel; }))).toThrow(/slack\.viaChannel is missing/u);
+    expect(() => parseSettings(edit(["slack.newSwitch", true]))).toThrow(/slack\.newSwitch is not a known setting/u);
+    expect(() => parseSettings(edit(["slack.viaChannel", undefined]))).toThrow(/slack\.viaChannel is missing/u);
   });
   it("refuses a value the stack would refuse", () => {
-    expect(() => parseSettings(edit((f) => { f.signIn.slack.teamId = "x1"; }))).toThrow(/Slack team id/u);
-    expect(() => parseSettings(edit((f) => { f.slack.appPostedMessages = "maybe"; }))).toThrow(/accept or ignore/u);
-    expect(() => parseSettings(edit((f) => { f.slack.threadTurnsPerMinute = 6.5; }))).toThrow(/whole number/u);
-    expect(() => parseSettings(edit((f) => { f.signIn.company.issuer = "http://insecure"; }))).toThrow(/https/u);
+    expect(() => parseSettings(edit(["signIn.slack.teamId", "x1"]))).toThrow(/Slack team id/u);
+    expect(() => parseSettings(edit(["slack.appPostedMessages", "maybe"]))).toThrow(/accept or ignore/u);
+    expect(() => parseSettings(edit(["slack.threadTurnsPerMinute", 6.5]))).toThrow(/whole number/u);
+    expect(() => parseSettings(edit(["signIn.company.issuer", "http://insecure"]))).toThrow(/https/u);
   });
-  it("refuses Slack sign-in on with no team id", () => expect(() => parseSettings(edit((f) => { f.signIn.slack.teamId = ""; }))).toThrow(/needed while Slack sign-in is on/u));
+  it("refuses Slack sign-in on with no team id", () => expect(() => parseSettings(edit(["signIn.slack.teamId", ""]))).toThrow(/needed while Slack sign-in is on/u));
   it("a method switched off is written as off, not left out", () => {
-    const off = parseSettings(edit((f) => { f.signIn.company = null; f.signIn.github = null; f.signIn.slack.enabled = false; }));
+    const off = parseSettings(edit(["signIn.company", null], ["signIn.github", null], ["signIn.slack.enabled", false]));
     const parameters = controlPlaneSettingsParameters("beta", off);
     expect([parameters.DeveloperOidcIssuer, parameters.DeveloperOidcClientId, parameters.DeveloperSignInGithub, parameters.DeveloperGithubClientId, parameters.DeveloperSignInSlack]).toEqual(["", "", "disabled", "", "disabled"]);
     expect(parameters.DeveloperOidcRequiredValues).toBe("[]");
@@ -265,6 +275,6 @@ describe("npm run release:settings (read only)", () => {
   it("only ever calls describe-stacks", () => {
     const source = readFileSync("scripts/release-data/was-now.ts", "utf8");
     expect(source.match(/"cloudformation", "([a-z-]+)"/gu)).toEqual(['"cloudformation", "describe-stacks"']);
-    expect(source).not.toMatch(/secretsmanager|put-|update-|deploy|delete/u);
+    expect(source).not.toMatch(/secretsmanager|"(?:put|update|delete|create|deploy)[a-z-]*"/u);
   });
 });

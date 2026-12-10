@@ -157,6 +157,14 @@ export function settingsParityData(env: SettingsEnvironment, settings: SettingsF
   });
 }
 
+/** The settings as the parity check sees them: parameters by stack (identity values as set or not set) and the settings the release cannot write. */
+export function settingsForParity(env: SettingsEnvironment): Record<string, string> {
+  const data: Record<string, string> = {};
+  for (const [name, value] of Object.entries(controlPlaneSettingsParameters(env))) data[`controlPlane.parameter.${name}`] = SETTINGS_IDENTITY_PARAMETERS.has(name) ? (value === "" ? NOT_SET : "(set)") : value;
+  for (const [name, value] of Object.entries(orchestratorSettingsParameters(env))) data[`slackOrchestrator.parameter.${name}`] = value;
+  return Object.assign(data, settingsParityData(env));
+}
+
 /** Live stack parameters by name (a missing name is a parameter the deployed template does not have). */
 export type LiveParameters = Readonly<Record<string, string | undefined>>;
 

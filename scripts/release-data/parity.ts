@@ -14,7 +14,7 @@ import { MODEL_GATEWAY_DEFAULT_REGION, modelGatewayCdkContext } from "../model-g
 import { signInEnvLabelContext } from "../release-production.js";
 import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, type ReleaseEnvironment } from "./control-plane.js";
 import { REGISTER_STEPS, heldModelList, loadModelRegister, offeredModelIds, type ModelRegister } from "./model-register.js";
-import { SETTINGS_IDENTITY_PARAMETERS, controlPlaneSettingsParameters, orchestratorSettingsParameters, settingsParityData } from "./settings.js";
+import { settingsForParity } from "./settings.js";
 
 export const ALLOWLIST_PATH = fileURLToPath(new URL("./parity-allowlist.json", import.meta.url));
 const NONE = "(not set)";
@@ -45,9 +45,7 @@ export function releaseDataFor(env: ReleaseEnvironment, register: ModelRegister 
   for (const [key, value] of Object.entries(modelGatewayCdkContext(env, MODEL_GATEWAY_DEFAULT_REGION, "0".repeat(40)))) {
     if (!IDENTITY_KEYS.has(key)) data[`gateway.context.${key}`] = value;
   }
-  for (const [name, value] of Object.entries(controlPlaneSettingsParameters(env))) data[`controlPlane.parameter.${name}`] = SETTINGS_IDENTITY_PARAMETERS.has(name) ? (value === "" ? NONE : "(set)") : value;
-  for (const [name, value] of Object.entries(orchestratorSettingsParameters(env))) data[`slackOrchestrator.parameter.${name}`] = value;
-  Object.assign(data, settingsParityData(env));
+  Object.assign(data, settingsForParity(env));
   data["models.registerVersion"] = register.version;
   data["models.offered"] = offeredModelIds(env, register).join(",");
   data["models.held"] = heldModelList(env, register) ?? NONE;
