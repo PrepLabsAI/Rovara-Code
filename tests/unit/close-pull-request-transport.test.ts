@@ -84,4 +84,16 @@ describe("the close over the routes", () => {
     expect(answered?.status).toBe(200);
     expect(w.updated).toEqual(["7:closed"]);
   });
+
+  it("a row the preview cannot list (its url past the contract's 500) is never closed: the close closes only what the person was shown", async () => {
+    const w = await fixture();
+    await w.h.store.put({ item: {
+      ...pullRequestRecordKey(workspaceKey(w.h.deps.companyId, w.task.workspaceId), "demo", 8), entityType: "PULL_REQUEST", workspaceId: w.task.workspaceId, repository: "demo", repositoryUrl: "https://examplehost/example/demo.git", number: 8,
+      url: `https://examplehost/${"x".repeat(600)}`, state: "open", headBranch: "rovara/task-7", baseBranch: "main", expectedHeadCommit: "a".repeat(40), title: "t", body: "b", createdByOperationId: randomUUID(), updatedAt: new Date(w.h.clock.now).toISOString(),
+    } });
+    const listed = await w.session("GET", "?action=close&include=pull_requests");
+    expect((listed.body?.["pullRequests"] as Array<{ number: number }>).map((entry) => entry.number)).toEqual([7]);
+    expect((await w.session("POST", "", { requestId: randomUUID(), closePullRequests: true })).status).toBe(200);
+    expect(w.updated).toEqual(["7:closed"]);
+  });
 });

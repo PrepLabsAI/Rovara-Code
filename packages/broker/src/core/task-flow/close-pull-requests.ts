@@ -19,7 +19,7 @@ export const CLOSED_WITH_TASK_COMMENT = "Rovara closed this pull request because
 /** Rovara's own, still: open on its row, not taken up by a person (`leftOpen`) and not pushed to outside Rovara (`changedOutside`). Anything else is a person's now. */
 const rovaraOwns = (record: PullRequestRecord): boolean => record.state === "open" && record.leftOpen === undefined && record.changedOutside === undefined;
 
-/** A row the preview can list: what the contract accepts (a client that validates the list refuses a whole answer for one entry it cannot read). The close step does not need the list. */
+/** A row the preview can list: what the contract accepts (a client that validates the list refuses a whole answer for one entry it cannot read). The close step closes only these too, so it never closes a pull request the person was not shown. */
 const listable = (record: PullRequestRecord): boolean => record.url.length >= 1 && record.url.length <= 500 && record.repository.length >= 1 && record.repository.length <= 200;
 
 async function pullRequestRows(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<PullRequestRecord[]> {
@@ -54,7 +54,7 @@ export async function closeRovaraPullRequests(deps: TaskFlowDeps, task: TaskReco
   const result: ClosedPullRequests = { closed: 0, left: 0, failed: 0 };
   let rows: PullRequestRecord[];
   try {
-    rows = (await pullRequestRows(deps, task)).filter(rovaraOwns);
+    rows = (await pullRequestRows(deps, task)).filter((record) => rovaraOwns(record) && listable(record));
   } catch (error) {
     log(deps, { event: "task_flow.close_pull_request_failed", taskId: task.taskId, step: "read_rows", error: error instanceof Error ? error.name : "unknown" });
     return { ...result, failed: 1 };
