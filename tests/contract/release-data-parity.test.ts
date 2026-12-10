@@ -33,6 +33,11 @@ describe("today's release data", () => {
     expect(diffReleaseData(beta, production).map((d) => d.key)).not.toContain("controlPlane.parameter.TestServiceImages");
   });
 
+  it("the install default model is the same on both and is not a difference", () => {
+    expect(beta["controlPlane.parameter.CoreAgentModel"]).toBe("claude-sonnet-5-5");
+    expect(production["controlPlane.parameter.CoreAgentModel"]).toBe("claude-sonnet-5-5");
+  });
+
   it("covers the model lists, switches and parameters it claims to", () => {
     const keys = Object.keys(beta);
     for (const prefix of ["controlPlane.parameter.", "controlPlane.context.", "gateway.context.", "models.offered", "models.held", "models.default.", "models.registerVersion"]) expect(keys.some((k) => k.startsWith(prefix))).toBe(true);
@@ -100,6 +105,6 @@ describe("the command", () => {
   });
 
   it("the release tables it reads are the ones the release uses", () => {
-    expect(Object.keys(CONTROL_PLANE_RELEASE_PARAMETERS.beta)).toEqual(["TestServiceImages"]);
+    expect(Object.keys(CONTROL_PLANE_RELEASE_PARAMETERS.beta).sort()).toEqual(["CoreAgentModel", "TestServiceImages"]);
   });
 });

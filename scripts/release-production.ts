@@ -24,7 +24,6 @@ import {
   type ReleaseOptions,
   type StackDescription,
 } from "./release-common.js";
-import { controlPlaneContextArguments, controlPlaneParameterArguments, releaseEnvironmentFor } from "./release-data/control-plane.js";
 
 // Set by releaseProduction once the build has run (see the comment at the top of this file); deployControlPlane runs only after that.
 let CONTROL_PLANE_FOUNDATION_PARAMETERS: readonly string[] = [];
@@ -37,8 +36,21 @@ let PUBLIC_API_URL_PARAMETER = "";
 let publicApiUrlChangeWarning: (current: string | undefined, proposed: string | undefined) => string | undefined = () => { throw new Error(NOT_LOADED); };
 let resolvePublicApiUrl: (input: { addressOrigin: string | undefined; proposed?: string | undefined; required?: boolean }) => string | undefined = () => { throw new Error(NOT_LOADED); };
 
-/** Loads the public API URL names and guards. Idempotent; releaseProduction calls it right after `npm run build`, a test calls it before `plannedPublicApiUrl`. */
+// The release data (scripts/release-data/control-plane.ts) reaches packages/contracts through the model register (a leaf module with no imports), so, like the contracts above, it is loaded after the build.
+interface ReleaseDataApi {
+  releaseEnvironmentFor(account: string, betaAccount: string | undefined): "beta" | "production";
+  controlPlaneContextArguments(env: "beta" | "production"): string[];
+  controlPlaneParameterArguments(env: "beta" | "production", stack: string): string[];
+}
+let releaseData: ReleaseDataApi | undefined;
+const loadedReleaseData = (): ReleaseDataApi => {
+  if (releaseData === undefined) throw new Error(NOT_LOADED);
+  return releaseData;
+};
+
+/** Loads the public API URL names and guards, and the release data. Idempotent; releaseProduction calls it right after `npm run build`, a test calls it before `plannedPublicApiUrl`. */
 export async function loadPublicApiUrlContracts(): Promise<void> {
+  releaseData = await import("./release-data/control-plane.js");
   ({ LEGACY_ADDRESS_STACK_NAME, PUBLIC_API_ORIGIN_OUTPUT } = await import("../packages/contracts/src/api-address.js"));
   ({ PUBLIC_API_URL_PARAMETER, publicApiUrlChangeWarning, resolvePublicApiUrl } = await import("../packages/contracts/src/public-api-url.js"));
 }
@@ -757,7 +769,8 @@ export function signInEnvLabelContext(account: string, betaAccount: string | und
 
 function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation: StackDescription, firewallContext: readonly string[], publicApiUrl: string | undefined, accountId: string): void {
   // The release data (scripts/release-data/control-plane.ts): the parameters and context this environment's release carries, TestServiceImages=mirrored on both.
-  const environment = releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env));
+  const data = loadedReleaseData();
+  const environment = data.releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env));
   runner.run("npx", [
     "cdk",
     "deploy",
@@ -773,10 +786,10 @@ function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation:
     `agentxRegion=${options.region}`,
     ...firewallContext,
     ...signInEnvLabelContext(accountId, betaAccountFromEnvironment(process.env)),
-    ...controlPlaneContextArguments(environment),
+    ...data.controlPlaneContextArguments(environment),
     ...profileArgs(options.profile),
     ...optionalControlPlaneParameters(),
-    ...controlPlaneParameterArguments(environment, CONTROL_PLANE_STACK),
+    ...data.controlPlaneParameterArguments(environment, CONTROL_PLANE_STACK),
     ...publicApiUrlArguments(publicApiUrl),
     ...CONTROL_PLANE_FOUNDATION_PARAMETERS.flatMap((name) => ["--parameters", `${CONTROL_PLANE_STACK}:${name}=${stackOutput(foundation, name)}`]),
     "--outputs-file",

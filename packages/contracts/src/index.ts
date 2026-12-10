@@ -580,3 +580,4 @@ export * from "./gateway-model-identity.js";
 export * from "./slack-company-tokens.js";
 export * from "./task-person-attributes.js";
 export * from "./machine-image.js";
+export * from "./release-model-register.js";

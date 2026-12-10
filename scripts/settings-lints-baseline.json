@@ -42,7 +42,7 @@
   },
   "processEnv": {
     "packages/broker/src/aws/attention-email-sender.ts": 1,
-    "packages/broker/src/aws/broker-environment-init.ts": 2,
+    "packages/broker/src/aws/broker-environment-init.ts": 1,
     "packages/broker/src/aws/broker-handler.ts": 3,
     "packages/broker/src/aws/broker-model-access.ts": 1,
     "packages/broker/src/aws/broker.ts": 74,

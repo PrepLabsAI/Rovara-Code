@@ -42,7 +42,7 @@ export const MODEL_GATEWAY_ROVARA_AI: Readonly<Record<PipelineEnv, "on" | "catal
 
 /**
  * Rovara AI models held back from agents (GATEWAY_AGENT_MODELS_DISABLED, via the CDK context key `rovaraModelGatewayRovaraAiDisabled`) per environment.
- * The value is DERIVED from the model register (scripts/release-data/model-register.json, plan M5a): a model with `offered: false` on an environment is held there, and its row names why.
+ * The value is DERIVED from the model register (packages/contracts/src/release-model-register.ts, plan M5a): a model with `offered: false` on an environment is held there, and its row names why.
  * Turning a held model on is a change to its register row (and the register's own rules), never an edit here. Today both environments hold back Claude Fable 5.2 (data-retention opt-in not
  * approved) and OpenAI's GPT 6.1 Terra, GPT 6.2 Sol and GPT 6 Luna (AWS refuses them on a Converse tool call). Their seed entries stay in the built-in list (agent-ai.ts, infra/lib/model-gateway.ts).
  * Production offers Claude Opus 5.5 and Sonnet 5.5 (owner go, 2026-12-10).
