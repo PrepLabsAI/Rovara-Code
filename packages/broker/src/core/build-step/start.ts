@@ -7,7 +7,7 @@ import { planApprovalSkipped } from "../task-flow/stage-selection.js";
 import { testChangeQuestionFor } from "./test-change-gate.js";
 import { createHash } from "node:crypto";
 import {
-  AgentXError, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVAL_PLAN_DELIVERY_ACTION, EVIDENCE_CAPTURE_FEATURE, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanNote, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
+  AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanNote, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
   WORKFLOW_PLAN_MAX_BYTES, ownerPlanInstructions, type GeneralFakesPayload, type JsonValue, type ProjectCommand, type ProjectDefinition, type PromptLocation, type WorkflowApprovedPlan, type WorkflowDependencyInvocation, type WorkflowReviewChecks, type WorkflowSnapshot, type TransactItem,
 } from "@agentx/contracts";
 import { evalRequestForChecks } from "../proof/eval-round-reader.js";
@@ -31,6 +31,7 @@ import { approvedCodingPlan, reviewPlanOf } from "./plan-input.js";
 import { reviewContextField, reviewContextFor } from "./review-context.js";
 import { securityStartFor } from "./security-review-tier.js";
 import { mutationDispatchPart } from "./mutation-check.js";
+import { browserEvidencePart } from "./browser-evidence-part.js";
 import { detectedChecksPart } from "./detected-checks.js";
 import { fakesFor } from "../plan/plan-setup.js";
 import { reopenFailedRePrepare } from "../task-flow/re-prepare.js";
@@ -264,8 +265,11 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   const mutation = await mutationDispatchPart(deps, task, workflow, readiness);
   // No check is selected and the plan did not say none applies: the test commands Rovara detected stand in when the builder's own cannot be replayed (detected-checks.ts).
   const detectedChecks = await detectedChecksPart(deps, task, workflow, readiness);
+  // TE-H1: a project with a saved recipe has its changed pages photographed at the end of the coding run too (best effort). No recipe: nothing is added. A worker without the feature is sent none of it (dispatch.ts) and still runs the task.
+  const browser = await browserEvidencePart(deps, task, "IMPLEMENT");
   const payload = jsonOf({
     ...(baselineSource ? { workflowE2EBaselineSource: true } : {}),
+    ...browser.payload,
     ...(readiness === undefined ? {} : { readiness }),
     ...detectedChecks,
     ...mutation.payload,
@@ -292,7 +296,7 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
       ...(generalFakes === undefined ? [] : [GENERAL_FAKES_FEATURE]),
       ...(baselineSource ? ["task.workflowE2EBaselineSource"] : []),
     ],
-    extraActions: ["candidate-export", "candidate-build-source", "baseline-source", ...(feedback === undefined ? [] : ["feedback-approval"])],
+    extraActions: ["candidate-export", "candidate-build-source", "baseline-source", ...(feedback === undefined ? [] : ["feedback-approval"]), ...browser.extraActions],
     ...(graph === undefined || operationId === undefined ? {} : { workflowDependencies: graph.invocation, operationId }),
     ...((row.firstEvent === undefined && graph?.note === undefined) ? {} : { firstEvent: [row.firstEvent, graph?.note].filter((line): line is string => line !== undefined).join("\n") }),
   });
@@ -359,8 +363,9 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
     updatedAt: receivedAt,
   };
   const readiness = selected.map((check) => check.command);
-  // Lane L12: a rerun of the checks also saves the raw parts of its evidence (test reports, coverage) for the pack, when this install keeps evidence.
-  const capture = deps.keepEvidence !== undefined;
+  // Lane L12: a rerun of the checks also saves the raw parts of its evidence (test reports, coverage) for the pack, when this install keeps evidence. TE-H1 browser evidence (DEC 241): and, for a project whose owner set a recipe, asks the worker
+  // to photograph the changed pages (the one function a coding run uses too); a worker without the feature is refused the step by `requires` below, never sent a field it cannot read.
+  const browser = await browserEvidencePart(deps, task, "CHECKS");
   // The task's pinned environment: a verification run whose first commands are the environment's checks is told its selection, budget and dependencies.
   const testPlan = await testPlanFor(deps, task, "CHECKS", readiness);
   if (typeof testPlan === "string") {
@@ -371,16 +376,13 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
   const evalRequest = await evalRequestForChecks(deps, task, workflow);
   const evalPromptLocations = evalRequest === undefined ? undefined : await promptLocationsFor(deps, task);
   const generalFakes = await generalFakesOf(deps, task, workflow);
-  // TE-H1 browser evidence (DEC 241): only with the evidence capture, and only for a project whose owner set a recipe (read fail-closed by the seam; a fault is no recipe). It asks the worker to photograph the changed pages; a worker without
-  // the feature is refused the step by `requires` below, never sent a field it cannot read.
-  const browserRecipe = capture ? await deps.browserEvidence?.recipe(task).catch(() => undefined) : undefined;
-  const payload = jsonOf({ ...(evalRequest === undefined ? {} : { evalRequest }), ...(evalPromptLocations === undefined ? {} : { evalPromptLocations }), ...(readiness.length === 0 ? {} : { readiness }), ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }), ...(capture ? { evidenceCapture: true } : {}), ...(generalFakes === undefined ? {} : { generalFakes }), ...(browserRecipe === undefined ? {} : { browserEvidence: browserRecipe }), ...baseOf(task, workflow) });
+  const payload = jsonOf({ ...(evalRequest === undefined ? {} : { evalRequest }), ...(evalPromptLocations === undefined ? {} : { evalPromptLocations }), ...(readiness.length === 0 ? {} : { readiness }), ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }), ...browser.payload, ...(generalFakes === undefined ? {} : { generalFakes }), ...baseOf(task, workflow) });
   const accepted = await acceptStep(deps, {
     ...byOf(row), task, workspace, requestId: manualRequestId(retry.manual, "agentx-checks", task.taskId, workflow.revision), prompt: withOwnerInstructions("Run the task's selected checks again on the current code. Do not edit files.", retry.manual), workflowMode: "CHECKS",
     workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)], payload,
-    requires: ["task.workflowMode", ...(readiness.length === 0 ? [] : ["task.readiness"]), ...(payload["workflowBase"] === undefined ? [] : ["task.workflowBase"]), ...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...(browserRecipe === undefined ? [] : [BROWSER_EVIDENCE_FEATURE, ...(browserRecipe.video === undefined ? [] : [BROWSER_EVIDENCE_VIDEO_FEATURE])]), ...(testPlan === undefined ? [] : testPlan.requires), ...(generalFakes === undefined ? [] : [GENERAL_FAKES_FEATURE])],
+    requires: ["task.workflowMode", ...(readiness.length === 0 ? [] : ["task.readiness"]), ...(payload["workflowBase"] === undefined ? [] : ["task.workflowBase"]), ...browser.requires, ...(testPlan === undefined ? [] : testPlan.requires), ...(generalFakes === undefined ? [] : [GENERAL_FAKES_FEATURE])],
     // A run the broker asked for an eval may ask for its trusted eval plan (DEC 253c `eval-plan`); no other run's capability names it.
-    ...(browserRecipe === undefined && evalRequest === undefined ? {} : { extraActions: [...(browserRecipe === undefined ? [] : browserRecipe.signIn === undefined ? ["browser-evidence"] : ["browser-evidence", "browser-evidence-sign-in"]), ...(evalRequest === undefined ? [] : [EVAL_PLAN_DELIVERY_ACTION])] }),
+    ...(browser.extraActions.length === 0 && evalRequest === undefined ? {} : { extraActions: [...browser.extraActions, ...(evalRequest === undefined ? [] : [EVAL_PLAN_DELIVERY_ACTION])] }),
   });
   return settled(deps, row, accepted.result);
 }

@@ -83,11 +83,14 @@ describe("the browser-evidence callback", () => {
     expect(await readBrowserEvidenceUpload(w.stores, { ...(await w.operation()), workspaceId, id: operationId })).toBeUndefined();
   });
 
-  it("refuses every operation that is not the live CHECKS operation the broker sent the recipe to, each for its own reason", async () => {
+  it("refuses every operation that is not the live CHECKS or coding operation the broker sent the recipe to, each for its own reason", async () => {
     // The operation is the broker's own record, as the callback layer reads it: one field is changed at a time, so each refusal is for that field alone.
     const stage = async (operation: Record<string, unknown>) => { const w = await world({ operation }); return handleBrowserEvidenceUpload(w.stores, await w.operation(), { stage: "init", totalBytes: 10, chunkCount: 1, sha256: "a".repeat(64) }); };
     await expect(stage({})).resolves.toMatchObject({ chunkCount: 1 });
-    await rejects(stage({ workflowMode: "IMPLEMENT" }), "CALLBACK_FORBIDDEN");
+    // A coding run (IMPLEMENT) that was sent the recipe takes pictures at its end (TE-H1): it may upload, under the same judgement; one that was never sent it may not.
+    await expect(stage({ workflowMode: "IMPLEMENT", dispatch: { kind: "task", payload: { workflowMode: "IMPLEMENT", evidenceCapture: true, browserEvidence: RECIPE } } })).resolves.toMatchObject({ chunkCount: 1 });
+    await rejects(stage({ workflowMode: "IMPLEMENT", dispatch: { kind: "task", payload: { workflowMode: "IMPLEMENT" } } }), "CALLBACK_FORBIDDEN");
+    await rejects(stage({ workflowMode: "PLAN" }), "CALLBACK_FORBIDDEN");
     await rejects(stage({ workflowMode: "REVIEW" }), "CALLBACK_FORBIDDEN");
     await rejects(stage({ status: "SUCCEEDED" }), "CALLBACK_FORBIDDEN");
     await rejects(stage({ status: "FAILED" }), "CALLBACK_FORBIDDEN");

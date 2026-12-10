@@ -93,7 +93,7 @@ import { assertWorkspaceReset, withWorkspaceGuard } from "./workspace-quarantine
 import { assertStepMayRun } from "./install-pending.js";
 import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
 import type { collectBrowserEvidence} from "./browser-evidence-run.js";
-import { saveBrowserEvidence } from "./browser-evidence-run.js";
+import { saveStageBrowserEvidence } from "./browser-evidence-stage.js";
 import { newTestsComparison } from "./verification/build-test-proof-run.js";
 import { runTestProof, serializeTestProof, withGeneralFakeFacts, withScriptedReplyFacts } from "./verification/test-proof.js";
 import { generalFakesFactsCollector, generalFakesPlanFor, mergeGeneralFakeFacts, withGeneralFakesRound, type GeneralFakeFacts } from "./general-fakes-round.js";
@@ -1591,10 +1591,19 @@ async function runTask(
       } else {
       assertWorkspaceSafe();
       diffAttempted = true;
+      // TE-H1 browser evidence at the end of a coding run: asked for only when the broker sent the recipe (its feature is ready on this worker, or it would not have). The same capture the CHECKS stage runs, on the final tree.
+      const captureBrowserEvidence = invocation.payload.workflowMode !== "IMPLEMENT" || invocation.payload.evidenceCapture !== true || invocation.payload.browserEvidence === undefined ? undefined
+        : async (candidate: readonly CandidateRepository[]): Promise<void> => {
+          await saveStageBrowserEvidence({
+            recipe: invocation.payload.browserEvidence!, repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
+            discardReports: async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); },
+            docker: dependencies.docker ?? fileToolsDocker, signal: verificationStop.signal, budgetMs: checkBudgetMs(), progress: (message) => emit("progress", { message }),
+          });
+        };
       taskResult = await finishImplement({
         readReportedChecksCandidate: () => reportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks,
         verificationStop, conversationId, registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies,
-        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText), setupFilesKept: setupFilesKeptOf(finalText), disputedChecks: statedDisputesOf(finalText),
+        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText), setupFilesKept: setupFilesKeptOf(finalText), disputedChecks: statedDisputesOf(finalText), captureBrowserEvidence,
       });
       outcome = "SUCCEEDED";
       }
@@ -1904,11 +1913,9 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
         baseline: { runners, signal: stop.signal, budgetMs: roundBudgetMs - roundSpentMs - edgesSpentMs, originalCode: proofOriginalCode } });
       // TE-H1 browser evidence (DEC 241): before and after screenshots of the changed pages, only when the broker asked (its recipe, its feature). The app starts in the task sandbox and Chromium in the executor image; informational.
       if (invocation.payload.browserEvidence !== undefined && !stop.signal.aborted) {
-        await saveBrowserEvidence({
-          recipe: invocation.payload.browserEvidence, repositories, candidateTrees: new Map(candidateBefore.map((entry) => [entry.repositoryId, entry.treeSha])), rootPath: canonicalRoot, runners, sandboxName: sandbox?.name,
-          originalCode: beforeOriginalRuns(dependencies.testProofOriginalCode ?? gitOriginalCode, discardReports), docker: dependencies.docker ?? fileToolsDocker, executorImage: dependencies.browserEvidenceExecutorImage ?? process.env["EXECUTOR_IMAGE"], signal: stop.signal,
-          budgetMs: roundBudgetMs - (Date.now() - roundStarted), sink: dependencies.browserEvidenceSink, signIn: dependencies.browserEvidenceSignIn, progress: (message) => events.append("progress", { message }),
-          ...(dependencies.collectBrowserEvidence === undefined ? {} : { collect: dependencies.collectBrowserEvidence }),
+        await saveStageBrowserEvidence({
+          recipe: invocation.payload.browserEvidence, repositories, candidate: candidateBefore, rootPath: canonicalRoot, runners, sandboxName: sandbox?.name, dependencies, discardReports,
+          docker: dependencies.docker ?? fileToolsDocker, signal: stop.signal, budgetMs: roundBudgetMs - (Date.now() - roundStarted), progress: (message) => events.append("progress", { message }),
         });
       }
     }
@@ -2379,6 +2386,11 @@ interface FinishImplementContext extends FinishContext {
   setupFilesKept: readonly string[];
   /** 2.5: the checks the coder disputes (`Disputed check: <id> :: <why>` lines of its final message). Untrusted; the broker reads them again. */
   disputedChecks: readonly StatedCheckDispute[];
+  /**
+   * TE-H1: takes the before and after pictures of the changed pages of the final candidate (only when the broker sent the recipe to this run and the feature is ready; absent otherwise). Best effort: it never throws, except for the
+   * faults that must stop the task (the files could not be put back), and its time is bounded by the capture's own limits.
+   */
+  captureBrowserEvidence: ((candidate: readonly CandidateRepository[]) => Promise<void>) | undefined;
 }
 
 /**
@@ -2389,7 +2401,7 @@ interface FinishImplementContext extends FinishContext {
 async function finishImplement(stage: FinishImplementContext): Promise<TaskInvocationResult> {
   const {
     readReportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks, verificationStop, conversationId,
-    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons, setupFilesKept, disputedChecks,
+    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons, setupFilesKept, disputedChecks, captureBrowserEvidence,
   } = stage;
   // Only this ending's value: runTask's error path builds its own (UNKNOWN) one.
   let workflowDependenciesResult: WorkflowDependencyResult | undefined;
@@ -2474,6 +2486,9 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
       at: new Date().toISOString(),
     });
   }
+  // TE-H1 browser evidence: the pictures of the final candidate, after the final checks and everything that reads the code, and before the result is sent (the broker keeps the evidence when it records the result). A failing run of the checks has
+  // no evidence kept, so it is not photographed. Nothing here changes the result: a capture that fails is a progress line.
+  if (captureBrowserEvidence !== undefined && workflowCandidateRepositories !== undefined && checks.status !== "regression" && !verificationStop.signal.aborted) await captureBrowserEvidence(workflowCandidateRepositories);
   const checksCandidateAtResult = readReportedChecksCandidate();
   await emit("result", {
     status: "SUCCEEDED",

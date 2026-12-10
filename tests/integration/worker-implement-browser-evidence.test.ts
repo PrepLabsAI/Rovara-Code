@@ -1,0 +1,132 @@
+// TE-H1 browser evidence at the end of a coding run (IMPLEMENT): through the real IMPLEMENT run on the worker's real Pi session (the faux model writes the files). When the broker sent the recipe, the pictures of the final code are
+// taken AFTER the final checks report and BEFORE the result, with the same capture the CHECKS stage runs; a capture or an upload that fails never changes the verdict; a run that was sent no recipe takes nothing. Offline.
+import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai";
+import type { BashOperations } from "@earendil-works/pi-coding-agent";
+import { describe, expect, it } from "vitest";
+import { CheckReportSchema, decodeBrowserEvidenceUpload, type BrowserEvidenceRecipe, type CheckReport, type ProjectCommand, type WorkerInvocation } from "../../packages/contracts/src/index.js";
+import type { WorkerArtifact } from "../../packages/worker/src/artifacts.js";
+import type { WorkerEvent } from "../../packages/worker/src/events.js";
+import { createDefaultPiSessionAdapter, type PiSessionAdapter } from "../../packages/worker/src/pi-session.js";
+import { runTaskInvocation, type TaskInvocationDependencies } from "../../packages/worker/src/run-task.js";
+import { projectCheckKey } from "../../packages/worker/src/verification/check-history.js";
+import { createFixtureDirectory } from "../fixtures/index.js";
+import { FAUX_MODEL, fauxModelRuntime } from "../support/faux-model.js";
+import { fakeTestRunner } from "../support/test-proof-fixture.js";
+
+const DONE = "Rovara result: done";
+const npmTest: ProjectCommand = { cwd: "app", executable: "npm", args: ["test"], timeoutSeconds: 60 };
+const RECIPE: BrowserEvidenceRecipe = { startCommand: "npm run start", port: 4321, routes: [{ path: "/checkout", files: ["src/**"] }] };
+const NOT_RUN = { isolation: "sandbox" as const, durationMs: 5, routes: [], notShown: [], moreNotShown: 0, notRun: "no_changed_page" as const };
+const gitIn = (directory: string, ...args: string[]): string => execFileSync("git", ["-C", directory, "-c", "user.name=AgentX Test", "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8" }).trim();
+
+async function workspace(): Promise<string> {
+  const rootPath = await createFixtureDirectory("agentx-build-browser-");
+  const repository = join(rootPath, "app");
+  await mkdir(join(rootPath, ".agentx"));
+  await mkdir(join(repository, "src"), { recursive: true });
+  await writeFile(join(repository, "src/page.ts"), "export const page = 1;\n");
+  execFileSync("git", ["init", "-q", repository]);
+  gitIn(repository, "add", ".");
+  gitIn(repository, "commit", "-qm", "fixture");
+  await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
+    schemaVersion: 2, projectName: "verify", projectRevision: 1,
+    repositories: [{ name: "app", path: "app", defaultBranch: "main", resolvedCommit: gitIn(repository, "rev-parse", "HEAD"), resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() }],
+    completedSetupSteps: [], readinessResults: [], readinessCommandKeys: [projectCheckKey(npmTest)], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString(),
+  }));
+  return rootPath;
+}
+
+async function run(payload: Record<string, unknown>, deps: Partial<TaskInvocationDependencies> = {}, order: string[] = []) {
+  const { modelRuntime, faux } = await fauxModelRuntime();
+  const steps: FauxResponseStep[] = [
+    fauxAssistantMessage([fauxToolCall("write", { path: "app/src/page.ts", content: "export const page = 2;\n" }, { id: "write-source" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage(`Changed the page.\n${DONE}`),
+  ];
+  faux.setResponses(steps);
+  const base = createDefaultPiSessionAdapter({ modelRuntime: async () => ({ runtime: modelRuntime, model: FAUX_MODEL }) });
+  const shell: BashOperations = { exec: async (_command, _cwd, options) => { options.onData(Buffer.from("ok\n")); return { exitCode: 0 }; } };
+  const piAdapter: PiSessionAdapter = { create: (input) => base.create({ ...input, bashOperations: shell }) };
+  const rootPath = await workspace();
+  const invocation: Extract<WorkerInvocation, { kind: "task" }> = {
+    protocolVersion: 1, kind: "task", operationId: randomUUID(), workspaceId: randomUUID(), fence: 1, projectRevision: 1, callbackCapability: "c".repeat(64),
+    payload: { conversationId: randomUUID(), prompt: "change the page", readiness: [npmTest], workflowMode: "IMPLEMENT", ...payload } as never,
+  };
+  const events: WorkerEvent[] = [];
+  const artifacts: WorkerArtifact[] = [];
+  let failure: unknown;
+  try {
+    await runTaskInvocation(invocation, {
+      rootPath, model: FAUX_MODEL, piAdapter, checkRunners: fakeTestRunner(rootPath), browserEvidenceExecutorImage: "executor:test", ...deps,
+      eventSink: async (batch) => { for (const event of batch) { events.push(event); if (event.type === "result") order.push("result"); } },
+      artifactSink: async (artifact) => { artifacts.push(artifact); if (artifact.name === "checks.json") order.push("checks"); },
+    });
+  } catch (error) {
+    failure = error;
+  }
+  const checks = artifacts.find((artifact) => artifact.name === "checks.json");
+  const report: CheckReport | undefined = checks === undefined ? undefined : CheckReportSchema.parse(JSON.parse(checks.content));
+  const progress = events.filter((event) => event.type === "progress").map((event) => JSON.stringify(event.payload));
+  const result = events.find((event) => event.type === "result")?.payload as { status?: string; workflowCandidateRepositories?: Array<{ repositoryId: string; treeSha: string }> } | undefined;
+  return { failure, report, progress, result };
+}
+
+describe("browser evidence at the end of a coding run", () => {
+  it("takes the pictures of the final code after the final checks report and before the result, with the same capture as the CHECKS stage, and uploads them", async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const uploads: Uint8Array[] = [];
+    const order: string[] = [];
+    const world = await run({ evidenceCapture: true, browserEvidence: RECIPE }, {
+      collectBrowserEvidence: async (input) => { order.push("capture"); asked.push(input as unknown as Record<string, unknown>); return NOT_RUN; },
+      browserEvidenceSink: async (bytes) => { uploads.push(bytes); },
+    }, order);
+    expect(world.failure).toBeUndefined();
+    expect(world.result?.status).toBe("SUCCEEDED");
+    expect(world.report).toMatchObject({ status: "verified" });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ recipe: RECIPE, executorImage: "executor:test", repositories: [{ repositoryId: "app" }] });
+    // "After" is the candidate the run reports; "before" is the base commit the repository input carries.
+    const trees = asked[0]!["candidateTrees"] as Map<string, string>;
+    expect(trees.get("app")).toBe(world.result?.workflowCandidateRepositories?.[0]?.treeSha);
+    expect((asked[0]!["repositories"] as Array<{ baseCommitSha?: string }>)[0]?.baseCommitSha).toMatch(/^[a-f0-9]{40}$/u);
+    expect(uploads).toHaveLength(1);
+    expect(decodeBrowserEvidenceUpload(uploads[0]!)).toMatchObject({ notRun: "no_changed_page" });
+    expect(world.progress.some((line) => line.includes("Rovara took no screenshots of the changed pages"))).toBe(true);
+    // The final checks report is saved, then the pictures are taken, then the result is sent.
+    expect(order).toEqual(["checks", "capture", "result"]);
+  }, 60_000);
+
+  it("never changes the verdict when the capture throws, or the broker refuses the upload: a progress line only", async () => {
+    const baseline = await run({}, {});
+    const failing = await run({ evidenceCapture: true, browserEvidence: RECIPE }, { collectBrowserEvidence: async () => { throw new Error("chromium is missing at /opt/secret"); }, browserEvidenceSink: async () => undefined });
+    expect(failing.failure).toBeUndefined();
+    expect(failing.report).toEqual(baseline.report);
+    expect(failing.result?.status).toBe("SUCCEEDED");
+    expect(failing.progress.join("\n")).toContain("Rovara could not keep the screenshots of the changed pages.");
+    expect(failing.progress.join("\n")).not.toContain("secret");
+    const refused = await run({ evidenceCapture: true, browserEvidence: RECIPE }, { collectBrowserEvidence: async () => NOT_RUN, browserEvidenceSink: async () => { throw new Error("HTTP 409"); } });
+    expect(refused.failure).toBeUndefined();
+    expect(refused.report).toEqual(baseline.report);
+    expect(refused.progress.join("\n")).toContain("Rovara could not keep the screenshots of the changed pages.");
+  }, 120_000);
+
+  it("takes nothing when the run was sent no recipe (a project without one, or a worker without the feature is sent none), and the contract refuses the capture flag without one", async () => {
+    let calls = 0;
+    const plain = await run({}, { collectBrowserEvidence: async () => { calls += 1; return NOT_RUN; }, browserEvidenceSink: async () => { calls += 1; } });
+    expect(plain.failure).toBeUndefined();
+    expect(plain.result?.status).toBe("SUCCEEDED");
+    expect(calls).toBe(0);
+    // A coding run carries `evidenceCapture` only together with the recipe.
+    expect((await run({ evidenceCapture: true })).failure).toMatchObject({ name: "ZodError" });
+  }, 120_000);
+
+  it("only a coding run takes the end-of-run pictures: the capture is the CHECKS stage's own for a verification run", async () => {
+    let calls = 0;
+    const world = await run({ workflowMode: undefined, evidenceCapture: undefined }, { collectBrowserEvidence: async () => { calls += 1; return NOT_RUN; }, browserEvidenceSink: async () => undefined });
+    expect(world.failure).toBeUndefined();
+    expect(calls).toBe(0);
+  }, 60_000);
+});

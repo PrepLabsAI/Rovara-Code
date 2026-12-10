@@ -31,11 +31,16 @@ const objectPrefix = (operation: Pick<UploadOperation, "pk" | "workspaceId" | "i
 /** Kept as long as the other short-lived evidence objects: it is only a hand-off to the keeper and expires on its own if nobody keeps it. */
 const KEPT_RETENTION = "evidence-short";
 
-/** Only the live CHECKS operation the broker sent the recipe to may upload. Anything else (another mode, an ended operation, a run that was never asked for browser evidence) is refused with one sentence. */
+/**
+ * Only the live CHECKS or coding (IMPLEMENT) operation the broker sent the recipe to may upload. Anything else (another mode, an ended operation, a run that was never asked for browser evidence) is refused with one sentence.
+ * A coding run's capability names this action only when its worker lists the feature (core/task-flow/dispatch.ts), so a worker without it cannot upload.
+ */
+export const isBrowserEvidenceMode = (mode: string | undefined): boolean => mode === "CHECKS" || mode === "IMPLEMENT";
+
 function requireAskedOperation(operation: BrowserEvidenceOperation): void {
   const payload = operation.dispatch?.payload;
   const asked = typeof payload === "object" && payload !== null && !Array.isArray(payload) && BrowserEvidencePayloadSchema.safeParse((payload as Record<string, unknown>)["browserEvidence"]).success;
-  if (operation.kind !== "task" || operation.workflowMode !== "CHECKS" || !isLiveOperation(operation.status) || !asked) throw agentXError("CALLBACK_FORBIDDEN", "browser evidence uploads require the active CHECKS operation that was asked for it");
+  if (operation.kind !== "task" || !isBrowserEvidenceMode(operation.workflowMode) || !isLiveOperation(operation.status) || !asked) throw agentXError("CALLBACK_FORBIDDEN", "browser evidence uploads require the active CHECKS or coding operation that was asked for it");
 }
 
 /** One request of the browser-evidence upload. Never keeps a byte the checks above refuse; a refused upload leaves no staged chunk. */
