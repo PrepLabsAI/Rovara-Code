@@ -21,6 +21,7 @@ import { BetaDomainStack } from "./beta-domain.js";
 import { BetaReleaseAccessStack } from "./beta-release-access.js";
 import { maybeMachineImageStack } from "./machine-image.js";
 import { SIGNIN_ENV_LABEL_CONTEXT_KEY, signInEnvLabelProps } from "./signin-env-label.js";
+import { VERIFICATION_RESULTS_CONTEXT_KEY, verificationResultsProps } from "./verification-results.js";
 import { OPEN_PHASE_CONTEXT_KEY, controlPlaneOpenPhaseProps, foundationOpenPhaseProps, openPhaseFromContext } from "./open-phase-resolver.js";
 import { WorkerSettingsStack } from "./worker-settings.js";
 import { maybeModelGateway } from "./model-gateway-app.js";
@@ -136,6 +137,8 @@ export function buildAgentXApp(context: Record<string, unknown> = {}): App {
     ...controlPlaneOpenPhaseProps(openPhase),
     // The beta release's page label (signin-env-label.ts), read from the merged context like agentxEnv above; the legacy deployment only.
     ...signInEnvLabelProps(naming.env, mergedContext[SIGNIN_ENV_LABEL_CONTEXT_KEY]),
+    // The verification results switch (verification-results.ts), from the same merged context: the beta release passes it, production's passes none.
+    ...verificationResultsProps(mergedContext[VERIFICATION_RESULTS_CONTEXT_KEY]),
     ...(naming.env === undefined ? {} : { stackName: naming.stackName("control-plane") }),
   });
   const foundationStack = new ProductionFoundationStack(app, "AgentXProductionFoundation", {
