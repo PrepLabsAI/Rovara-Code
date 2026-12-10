@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { CheckReportSchema, decodeBrowserEvidenceUpload, type BrowserEvidenceRecipe, type CheckReport, type ProjectCommand, type WorkerInvocation } from "../../packages/contracts/src/index.js";
@@ -43,13 +43,20 @@ async function workspace(): Promise<string> {
 /** A report without the milliseconds each check took (two runs never take the same time). */
 const withoutTimings = (report: unknown): unknown => JSON.parse(JSON.stringify(report), (key, value: unknown) => (key === "durationMs" ? 0 : value));
 
-async function run(payload: Record<string, unknown>, deps: Partial<TaskInvocationDependencies> = {}, order: string[] = []) {
+/** What the faux model was asked, per request: the system messages (they declare the tools it could use) and the other messages it saw. */
+const modelRequests: Array<{ system: string; messages: Array<{ role: string; content: unknown }> }> = [];
+
+async function run(payload: Record<string, unknown>, deps: Partial<TaskInvocationDependencies> = {}, order: string[] = [], script?: FauxResponseStep[]) {
   const { modelRuntime, faux } = await fauxModelRuntime();
-  const steps: FauxResponseStep[] = [
+  const steps: FauxResponseStep[] = script ?? [
     fauxAssistantMessage([fauxToolCall("write", { path: "app/src/page.ts", content: "export const page = 2;\n" }, { id: "write-source" })], { stopReason: "toolUse" }),
     fauxAssistantMessage(`Changed the page.\n${DONE}`),
   ];
-  faux.setResponses(steps);
+  modelRequests.length = 0;
+  faux.setResponses(steps.map((step): FauxResponseStep => async (context: TranscriptContext, ...rest) => {
+    modelRequests.push({ system: JSON.stringify(context.messages.filter((message) => (message as { role: string }).role === "system")), messages: JSON.parse(JSON.stringify(context.messages.filter((message) => (message as { role: string }).role !== "system"))) as never });
+    return typeof step === "function" ? step(context, ...rest) : step;
+  }));
   const base = createDefaultPiSessionAdapter({ modelRuntime: async () => ({ runtime: modelRuntime, model: FAUX_MODEL }) });
   const shell: BashOperations = { exec: async (_command, _cwd, options) => { options.onData(Buffer.from("ok\n")); return { exitCode: 0 }; } };
   const piAdapter: PiSessionAdapter = { create: (input) => base.create({ ...input, bashOperations: shell }) };
@@ -131,5 +138,52 @@ describe("browser evidence at the end of a coding run", () => {
     const world = await run({ workflowMode: undefined, evidenceCapture: undefined }, { collectBrowserEvidence: async () => { calls += 1; return NOT_RUN; }, browserEvidenceSink: async () => undefined });
     expect(world.failure).toBeUndefined();
     expect(calls).toBe(0);
+  }, 60_000);
+});
+
+describe("the coding agent's own look at a page", () => {
+  const looks = (route: string) => [
+    fauxAssistantMessage([fauxToolCall("look_at_page", { route }, { id: "look-1" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("write", { path: "app/src/page.ts", content: "export const page = 2;\n" }, { id: "write-source" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage(`Changed the page.\n${DONE}`),
+  ];
+  const jpeg = new Uint8Array(300); jpeg.set([0xff, 0xd8, 0xff]);
+
+  it("is offered only to a coding run that was sent the recipe, and returns the picture and the console errors to the model", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const world = await run({ evidenceCapture: true, browserEvidence: RECIPE }, {
+      lookAtPage: async (input) => { seen.push({ ...input }); return { ok: true, jpeg, consoleErrors: 3 }; },
+      collectBrowserEvidence: async () => NOT_RUN, browserEvidenceSink: async () => undefined,
+    }, [], looks("/checkout"));
+    expect(world.failure).toBeUndefined();
+    expect(modelRequests[0]!.system).toContain("look_at_page");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ route: "/checkout", recipe: RECIPE });
+    // The next request carries the tool's result: the text and the picture.
+    const result = modelRequests[1]!.messages.find((message) => message.role === "toolResult") as { content: Array<{ type: string; text?: string; mimeType?: string }> };
+    expect(result.content[0]).toMatchObject({ type: "text", text: "Picture of /checkout on your current code. The page printed 3 console errors." });
+    expect(result.content[1]).toMatchObject({ type: "image", mimeType: "image/jpeg" });
+    expect(world.result?.status).toBe("SUCCEEDED");
+  }, 60_000);
+
+  it("is not offered without the recipe, nor to any run but a coding run", async () => {
+    let calls = 0;
+    const deps = { lookAtPage: async () => { calls += 1; return { ok: true as const, jpeg, consoleErrors: 0 }; } };
+    const plain = await run({}, deps, [], [fauxAssistantMessage([fauxToolCall("write", { path: "app/src/page.ts", content: "export const page = 2;\n" }, { id: "write-source" })], { stopReason: "toolUse" }), fauxAssistantMessage(`Changed the page.\n${DONE}`)]);
+    expect(plain.failure).toBeUndefined();
+    expect(modelRequests[0]!.system).not.toContain("look_at_page");
+    const checks = await run({ workflowMode: undefined }, deps, [], [fauxAssistantMessage(`Looked.\n${DONE}`)]);
+    expect(checks.failure).toBeUndefined();
+    expect(modelRequests[0]!.system).not.toContain("look_at_page");
+    expect(calls).toBe(0);
+  }, 120_000);
+
+  it("a look that cannot be taken here (no sandbox in this test) says so in fixed words and the run goes on", async () => {
+    const world = await run({ evidenceCapture: true, browserEvidence: RECIPE }, { collectBrowserEvidence: async () => NOT_RUN, browserEvidenceSink: async () => undefined }, [], looks("/checkout"));
+    expect(world.failure).toBeUndefined();
+    const result = modelRequests[1]!.messages.find((message) => message.role === "toolResult") as { content: Array<{ type: string; text?: string }> };
+    expect(result.content).toHaveLength(1);
+    expect(result.content[0]?.text).toContain("Not looked at.");
+    expect(world.result?.status).toBe("SUCCEEDED");
   }, 60_000);
 });

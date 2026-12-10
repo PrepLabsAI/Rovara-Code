@@ -1,6 +1,6 @@
 // TE-H1 browser evidence: the ONE place a stage of the worker asks for the before and after pictures (the CHECKS stage and the end of a coding run, IMPLEMENT, both call it). It only gathers what the stage already holds
 // (its runners, sandbox, check-report cleanup, the executor image, the broker's upload) and hands it to `saveBrowserEvidence`; the capture itself, its limits and its fixed reasons are that file's.
-import type { CandidateRepository } from "@agentx/contracts";
+import type { BrowserEvidenceRecipe, CandidateRepository } from "@agentx/contracts";
 import { saveBrowserEvidence, type BrowserEvidenceWorkInput } from "./browser-evidence-run.js";
 import type { DockerCli } from "./docker-cli.js";
 import type { TaskInvocationDependencies } from "./run-task.js";
@@ -34,3 +34,7 @@ export function saveStageBrowserEvidence(input: StageBrowserEvidenceInput): Prom
     ...(dependencies.collectBrowserEvidence === undefined ? {} : { collect: dependencies.collectBrowserEvidence }),
   });
 }
+
+/** The recipe a coding run was sent for its own pictures: only with `evidenceCapture` (the contract allows the recipe in a coding run only together with it). Undefined for every other run. */
+export const codingRunBrowserRecipe = (payload: { workflowMode?: string | undefined; evidenceCapture?: true | undefined; browserEvidence?: BrowserEvidenceRecipe | undefined }): BrowserEvidenceRecipe | undefined =>
+  payload.workflowMode === "IMPLEMENT" && payload.evidenceCapture === true ? payload.browserEvidence : undefined;

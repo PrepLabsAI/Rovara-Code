@@ -12,7 +12,7 @@ import { randomBytes } from "node:crypto";
 import { relative } from "node:path";
 import {
   BrowserEvidenceSignInAnswerSchema, BROWSER_EVIDENCE_EXECUTOR_ENTRY, BROWSER_EVIDENCE_EXECUTOR_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_EXECUTOR_VIDEO_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_RUN_MS, BROWSER_EVIDENCE_SIGN_IN_ENV, BrowserEvidenceExecutorLineSchema, ProjectCommandSchema, encodeBrowserEvidenceExecutorPlan, encodeBrowserEvidenceSignInEnv,
-  browserEvidenceVideoWanted, encodeBrowserEvidenceUpload, pickChangedRoutes, recipeMaskSelectors,
+  browserEvidenceVideoWanted, encodeBrowserEvidenceUpload, isBrowserEvidenceRoute, pickChangedRoutes, recipeMaskSelectors, BROWSER_EVIDENCE_SCREENSHOT_MAX_BYTES,
   type BrowserEvidenceCaptured, type BrowserEvidenceExecutorLine, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type BrowserEvidenceSignInAnswer, type BrowserEvidenceSignInValues,
 } from "@agentx/contracts";
 import { executorContainerArgs, runBrowserEvidence, verifyExecutorSeccompProfile, type BrowserEvidenceCaptureAnswer, type BrowserEvidenceDriver, type BrowserEvidenceSide } from "@agentx/verifier";
@@ -200,13 +200,78 @@ export async function collectBrowserEvidence(input: BrowserEvidenceWorkInput): P
   }
 }
 
+/** Why a look at one page gave no picture: fixed words for the model (nothing of the app's own output is passed on). */
+export type LookAtPageResult =
+  | { ok: true; jpeg: Uint8Array; consoleErrors: number }
+  | { ok: false; reason: "unavailable" | "app_did_not_start" | "time_limit" | "page_did_not_load" };
+
+export type LookAtPageInput = Readonly<{
+  recipe: BrowserEvidenceRecipe;
+  /** The task's repositories: the one repository's directory is where the app's command starts (a workspace of several repositories is not looked at). */
+  repositories: BrowserEvidenceWorkInput["repositories"];
+  rootPath: string;
+  runners: BrowserEvidenceWorkInput["runners"];
+  sandboxName: string | undefined;
+  docker: BrowserEvidenceWorkInput["docker"];
+  executorImage: string | undefined;
+  signal: AbortSignal;
+  /** What is left of the time this look may take; the capture's own run limit also holds. */
+  budgetMs: number;
+  /** One page: a path on the app's own origin (`isBrowserEvidenceRoute`). */
+  route: string;
+  seccompProfile?: (() => string) | undefined;
+  newName?: (() => string) | undefined;
+  now?: (() => number) | undefined;
+}>;
+
+/** The executor's seccomp profile, verified; undefined when it cannot be (no look is taken then). */
+function seccompProfileOf(input: Pick<LookAtPageInput, "seccompProfile">): string | undefined {
+  try { return (input.seccompProfile ?? verifyExecutorSeccompProfile)(); } catch { return undefined; }
+}
+
+/** The check every picture of the evidence meets: a JPEG within the cap. */
+const isJpegWithinCap = (bytes: Uint8Array): boolean => bytes.byteLength > 0 && bytes.byteLength <= BROWSER_EVIDENCE_SCREENSHOT_MAX_BYTES && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+
+/** Where and for what a look can run: the task sandbox, an executor image, a recipe without a sign-in or a video, and a path on the app's own origin. */
+function lookCanRun(input: LookAtPageInput): boolean {
+  return input.runners.kind === "sandbox" && input.sandboxName !== undefined && CONTAINER_NAME.test(input.sandboxName) && input.executorImage !== undefined && IMAGE_REFERENCE.test(input.executorImage)
+    && input.recipe.signIn === undefined && !browserEvidenceVideoWanted(input.recipe) && isBrowserEvidenceRoute(input.route);
+}
+
+/**
+ * TE-H1, the coding agent's own look at a page: starts the project's app from the recipe in the task sandbox, takes ONE picture of `route` on the code the workspace holds NOW (no base code is shown, nothing is uploaded), and stops
+ * the app. It is the same run as one side of `collectBrowserEvidence` (`runSide`): the app only in the sandbox, Chromium only in the executor image sharing the sandbox's network and nothing else, the recipe's masks (and the default
+ * masks) painted over before the picture leaves the container, the run's byte and time limits. A recipe with a sign-in or a video, a workspace of several repositories, or a missing sandbox or executor is "unavailable". Never throws, except
+ * for the fault that must stop the task (a command that was stopped could not be confirmed stopped).
+ */
+export async function lookAtPage(input: LookAtPageInput): Promise<LookAtPageResult> {
+  try {
+    const { docker, sandboxName, executorImage } = input;
+    if (!lookCanRun(input) || sandboxName === undefined || executorImage === undefined || docker?.execBytes === undefined) return { ok: false, reason: "unavailable" };
+    const seccompProfile = seccompProfileOf(input);
+    const cwd = repositoryCwd(input);
+    if (seccompProfile === undefined || cwd === undefined) return { ok: false, reason: "unavailable" };
+    const now = input.now ?? Date.now;
+    const timeoutMs = Math.min(input.budgetMs, BROWSER_EVIDENCE_RUN_MS);
+    if (timeoutMs < CLEANUP_RESERVE_MS + START_MARGIN_MS + 1_000) return { ok: false, reason: "time_limit" };
+    const answer = await runSide({ recipe: input.recipe, signal: input.signal, runners: input.runners, ...(input.newName === undefined ? {} : { newName: input.newName }), docker: docker as Required<Pick<DockerCli, "run" | "execBytes">>, sandboxName, executorImage,
+      seccompPath: seccompProfile, cwd, routes: [input.route], timeoutMs, now, signInValues: undefined, video: false });
+    if (typeof answer === "string") return { ok: false, reason: answer === "time_limit" ? "time_limit" : "app_did_not_start" };
+    const shot = answer.get(input.route);
+    return shot !== undefined && shot.ok && isJpegWithinCap(shot.bytes) ? { ok: true, jpeg: shot.bytes, consoleErrors: shot.consoleErrors } : { ok: false, reason: "page_did_not_load" };
+  } catch (error) {
+    if (isWorkspaceUnsafe(error)) throw error;
+    return { ok: false, reason: "unavailable" };
+  }
+}
+
 /** What a capture line says about the page's recording: the bytes (base64 in the line, checked again by the runner), or the fixed reason there are none. */
 function videoOf(shot: { videoBase64?: string | undefined; videoNotKept?: "over_size_cap" | "withheld" | "not_recorded" | "not_stored" | undefined }): { video?: Uint8Array; videoNotKept?: "over_size_cap" | "withheld" | "not_recorded" } {
   if (shot.videoBase64 !== undefined) return { video: new Uint8Array(Buffer.from(shot.videoBase64, "base64")) };
   return shot.videoNotKept === "over_size_cap" || shot.videoNotKept === "withheld" ? { videoNotKept: shot.videoNotKept } : shot.videoNotKept === undefined ? {} : { videoNotKept: "not_recorded" };
 }
 
-type SideInput = BrowserEvidenceWorkInput & { docker: Required<Pick<DockerCli, "run" | "execBytes">>; sandboxName: string; executorImage: string; seccompPath: string; cwd: string; routes: readonly string[]; timeoutMs: number; now: () => number; signInValues: BrowserEvidenceSignInValues | undefined; video: boolean };
+type SideInput = Pick<BrowserEvidenceWorkInput, "recipe" | "signal" | "runners" | "newName"> & { docker: Required<Pick<DockerCli, "run" | "execBytes">>; sandboxName: string; executorImage: string; seccompPath: string; cwd: string; routes: readonly string[]; timeoutMs: number; now: () => number; signInValues: BrowserEvidenceSignInValues | undefined; video: boolean };
 
 /** One side: start the app in the sandbox, take every page in one capture container, stop the app. Everything the app and the container leave behind is removed before this returns. */
 async function runSide(input: SideInput): Promise<Map<string, BrowserEvidenceCaptureAnswer> | "app_did_not_start" | "time_limit" | "sign_in_failed"> {
