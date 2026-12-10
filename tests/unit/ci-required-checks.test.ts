@@ -54,7 +54,7 @@ describe("the app a required check names", () => {
 });
 
 describe("a required check whose job was skipped", () => {
-  const skipped = (source?: string) => [{ name: "unit", ...(source === undefined ? {} : { source }), state: "completed", conclusion: "skipped" }];
+  const skipped = (source?: string, conclusion = "skipped") => [{ name: "unit", ...(source === undefined ? {} : { source }), state: "completed", conclusion }];
   it("is not marked, as GitHub counts it as passed; a check still running or red stays marked", () => {
     const required = [{ name: "unit", source: "15368" }, { name: "lint" }];
     expect(settingsWithRequiredMarked(undefined, true, required, skipped("15368"))?.markedChecks.map((m) => m.name)).toEqual(["lint"]);
@@ -63,6 +63,14 @@ describe("a required check whose job was skipped", () => {
     expect(settingsWithRequiredMarked(undefined, true, [{ name: "unit" }], [{ name: "unit", state: "in_progress" }])?.markedChecks).toHaveLength(1);
     // A skip from another app does not stand for the required app's check.
     expect(settingsWithRequiredMarked(undefined, true, [{ name: "unit", source: "15368" }], skipped("666"))?.markedChecks).toHaveLength(1);
+  });
+  it("a neutral required check is read as passed too, as GitHub counts it; a mix of skipped and neutral reports as well", () => {
+    expect(settingsWithRequiredMarked(undefined, true, [{ name: "unit" }], skipped(undefined, "neutral"))).toBeUndefined();
+    expect(settingsWithRequiredMarked(undefined, true, [{ name: "unit" }], [...skipped(undefined, "neutral"), ...skipped()])).toBeUndefined();
+    // One report that ran and failed, beside a neutral one, keeps the mark.
+    expect(settingsWithRequiredMarked(undefined, true, [{ name: "unit" }], [...skipped(undefined, "neutral"), { name: "unit", state: "completed", conclusion: "failure" }])?.markedChecks).toHaveLength(1);
+    // Not a conclusion GitHub counts as passed without a run.
+    for (const conclusion of ["cancelled", "timed_out", "action_required", "stale"]) expect(settingsWithRequiredMarked(undefined, true, [{ name: "unit" }], skipped(undefined, conclusion))?.markedChecks, conclusion).toHaveLength(1);
   });
   it("the customer's own mark keeps its reading: a skip is not run, never a pass", () => {
     expect(settingsWithRequiredMarked(mine, true, [{ name: "e2e-real" }], [{ name: "e2e-real", state: "completed", conclusion: "skipped" }])).toBe(mine);
@@ -119,6 +127,22 @@ describe("in a tracking pass", () => {
     const stored = (await w.trackingOf(w.prs[0]!)) as { ci: string; ciMarked?: unknown };
     expect(stored.ci).toBe("passing");
     expect(stored.ciMarked).toBeUndefined();
+  });
+  it("a hosted pass reads a neutral required check as passing, as GitHub does", async () => {
+    const w: MergeWorld = await mergeWorld();
+    w.prs[0]!.model.requiredChecks = ["unit"];
+    w.prs[0]!.model.setChecks(w.prs[0]!.head, [{ name: "unit", state: "completed", conclusion: "neutral", required: true, url: "", runId: "11" }]);
+    await trackTask({ ...w.tracking, autonomy: () => "run", ciEvidence: () => undefined }, TASK_ID);
+    const stored = (await w.trackingOf(w.prs[0]!)) as { ci: string; ciMarked?: unknown };
+    expect(stored.ci).toBe("passing");
+    expect(stored.ciMarked).toBeUndefined();
+  });
+  it("the customer's own mark that was neutral stays pending too", async () => {
+    const w: MergeWorld = await mergeWorld();
+    w.prs[0]!.model.requiredChecks = ["e2e-real"];
+    w.prs[0]!.model.setChecks(w.prs[0]!.head, [{ name: "e2e-real", state: "completed", conclusion: "neutral", required: true, url: "", runId: "11" }]);
+    await trackTask({ ...w.tracking, autonomy: () => "run", ciEvidence: () => mine }, TASK_ID);
+    expect(((await w.trackingOf(w.prs[0]!)) as { ci: string }).ci).toBe("pending");
   });
   it("the customer's own mark that was skipped stays pending (a skip is not a pass)", async () => {
     const w: MergeWorld = await mergeWorld();

@@ -123,6 +123,8 @@ export const PIPELINE_VARIABLE_MODEL_GATEWAY_DIGEST = "MODEL_GATEWAY_DIGEST";
 export const MODEL_GATEWAY_DIGEST_NONE = "none";
 /** Exported by each stage's CodePreflight: the stage's previously released Code commit. */
 export const CODE_LIVE_SHA_VARIABLE = "CODE_LIVE_SHA";
+/** The production preflight's was/now of every install parameter the release sets (scripts/release-was-now.ts), shown in the approval summary before the gate. */
+export const RELEASE_PARAMETER_CHANGES_VARIABLE = "RELEASE_PARAMETER_CHANGES";
 export const CODE_PREFLIGHT_NAMESPACE = { beta: "BetaCodePreflight", production: "ProductionCodePreflight" } as const;
 export const MODEL_GATEWAY_ENV_VARIABLE = "GATEWAY_STAGE_ENV";
 export const MODEL_GATEWAY_STEP_VARIABLE = "GATEWAY_STAGE_STEP";
@@ -237,6 +239,8 @@ export class ReleasePipelineStack extends Stack {
       ...releaseProjectSettings(logGroup),
       buildSpec: releaseBuildSpec({
         historyParameter: CODE_HISTORY_PARAMETER.production,
+        // The production release says which account is beta (never the beta role ARN, which only the beta project holds): the release data is chosen by it, and a release that knows no beta account refuses (scripts/release-production.ts).
+        variables: { BETA_ACCOUNT_ID: betaAccountId.valueAsString },
         release: 'npm run release:prod -- --region "$AWS_REGION" --reuse-unchanged-worker --require-existing-foundation $RELEASE_CHECKS',
         afterRelease: [recordReleasedCode(CODE_RELEASED_PARAMETER.production, CODE_HISTORY_PARAMETER.production)],
       }),
@@ -292,6 +296,7 @@ export class ReleasePipelineStack extends Stack {
       portGuardNames: portGuardNames.valueAsString, portGuardKey: portGuardKey.valueAsString,
       releasedCodeArn: releasedCodeArn("production"), codeHistoryArn: codeHistoryArn("production"),
       pipelineArn, connectionArn: connectionArn.valueAsString, useConnection,
+      controlPlaneStackArn: scoped("cloudformation", `stack/${AGENTX_RELEASE_STACKS[0]}/*`),
     });
 
     const betaGateway = createModelGatewayProject(this, {
@@ -422,6 +427,7 @@ export class ReleasePipelineStack extends Stack {
       `Approve THIS run only: pipeline execution #{codepipeline.PipelineExecutionId}.`,
       `Production releases Code commit ${source.variables.commitId} and its model gateway (using Beta's exact image digest).`,
       `Code release ${codeRelease.reference()}, mode ${pipelineMode.reference()}, rollback target ${rollbackTarget.reference()}, gateway digest ${gatewayDigest.reference()}.`,
+      `Install parameters this release sets on production (was / now / same): #{${CODE_PREFLIGHT_NAMESPACE.production}.${RELEASE_PARAMETER_CHANGES_VARIABLE}}.`,
       "Check Beta's logs before you approve. Reject any run that is not the one you meant to release.",
     ].join(" ");
     const productionApproval = new actions.ManualApprovalAction({
@@ -580,6 +586,8 @@ interface PreflightProjectArgs {
   pipelineArn: string;
   connectionArn: string;
   useConnection: iam.PolicyStatement;
+  /** The control plane stack the production preflight reads (DescribeStacks only) to show the install parameters' was/now before the approval. */
+  controlPlaneStackArn?: string;
 }
 
 function createPreflightProject(stack: Stack, args: PreflightProjectArgs): codebuild.PipelineProject {
@@ -602,6 +610,9 @@ function createPreflightProject(stack: Stack, args: PreflightProjectArgs): codeb
       args.closesGate ? CODE_HISTORY_PARAMETER.production : CODE_HISTORY_PARAMETER.beta,
     ),
   });
+  if (args.closesGate && args.controlPlaneStackArn !== undefined) {
+    preflight.addToRolePolicy(new iam.PolicyStatement({ sid: "ReadControlPlaneParameters", actions: ["cloudformation:DescribeStacks"], resources: [args.controlPlaneStackArn] }));
+  }
   if (args.closesGate) {
     preflight.addToRolePolicy(new iam.PolicyStatement({
       sid: "ClosePromotionGate",
@@ -866,8 +877,8 @@ export function codePreflightBuildSpec(closesGate: boolean, namesParameter: stri
     version: "0.2",
     env: {
       shell: "bash",
-      variables: { PIPELINE_MODE: PIPELINE_MODE_DEFAULT, [PIPELINE_VARIABLE_ROLLBACK_TARGET]: ROLLBACK_TARGET_NONE, ...RELEASE_TOOL_VARIABLES, ...portGuardStepVariables(namesParameter) },
-      "exported-variables": [CODE_LIVE_SHA_VARIABLE],
+      variables: { PIPELINE_MODE: PIPELINE_MODE_DEFAULT, [PIPELINE_VARIABLE_ROLLBACK_TARGET]: ROLLBACK_TARGET_NONE, ...RELEASE_TOOL_VARIABLES, ...portGuardStepVariables(namesParameter), ...(closesGate ? { [RELEASE_PARAMETER_CHANGES_VARIABLE]: "not compared" } : {}) },
+      "exported-variables": [CODE_LIVE_SHA_VARIABLE, ...(closesGate ? [RELEASE_PARAMETER_CHANGES_VARIABLE] : [])],
     },
     phases: {
       install: {
@@ -881,6 +892,7 @@ export function codePreflightBuildSpec(closesGate: boolean, namesParameter: stri
       pre_build: { commands: [PIPELINE_MODE_NOTE, ROLLBACK_TARGET_CHECK] },
       build: {
         commands: [
+          ...(closesGate ? releaseParameterChangesCommands() : []),
           `RELEASED_SHA="$(aws ssm get-parameter --name ${releasedParameter} --query Parameter.Value --output text)" || ${refuse("the last released Code commit could not be read")}`,
           `[[ "$RELEASED_SHA" =~ ^[0-9a-f]{40}$ ]] || ${refuse("the last released Code commit is not recorded")}`,
           `git cat-file -e "$RELEASED_SHA^{commit}" || ${refuse("the last released Code commit is not in this clone")}`,
@@ -904,6 +916,18 @@ export function codePreflightBuildSpec(closesGate: boolean, namesParameter: stri
       },
     },
   });
+}
+
+/**
+ * Production only, before the approval gate: the was / now / same of every install parameter the release sets (scripts/release-was-now.ts), printed to the build log and exported for the approval summary.
+ * It changes nothing and never fails the preflight: when the dependencies or the live stack cannot be read, the summary says "could not be compared" and the approver decides with that in front of them.
+ */
+export function releaseParameterChangesCommands(): string[] {
+  return [
+    'npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 || echo "NOTE: dependencies could not be installed; the install parameters cannot be compared" >&2',
+    `${RELEASE_PARAMETER_CHANGES_VARIABLE}="$(npx tsx scripts/release-was-now.ts --environment production --region "$AWS_REGION" --summary)" || ${RELEASE_PARAMETER_CHANGES_VARIABLE}="could not be compared: the report did not run"`,
+    `export ${RELEASE_PARAMETER_CHANGES_VARIABLE}`,
+  ];
 }
 
 export const PIPELINE_MODE_NOTE =

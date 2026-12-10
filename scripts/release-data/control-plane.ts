@@ -29,9 +29,13 @@ export const CONTROL_PLANE_RELEASE_CONTEXT: Readonly<Record<ReleaseEnvironment, 
   production: Object.freeze({ agentxReleaseEnvironment: "production" }),
 });
 
-/** Beta in the beta account the release already knows (by account, as the canary lock and the sign-in label do, never by profile name); production everywhere else. */
+/**
+ * Beta in the beta account the release knows (by account, as the canary lock and the sign-in label do, never by profile name); production in any other account. With no beta account known it refuses: a missing beta
+ * account must never fall back to production, which would write production's install parameters into a beta stack (or the reverse).
+ */
 export function releaseEnvironmentFor(account: string, betaAccount: string | undefined): ReleaseEnvironment {
-  return betaAccount !== undefined && account === betaAccount ? "beta" : "production";
+  if (betaAccount === undefined) throw new Error("the release cannot tell beta from production: no beta account is known (BETA_RELEASE_ROLE_ARN or BETA_ACCOUNT_ID)");
+  return account === betaAccount ? "beta" : "production";
 }
 
 /** The `--parameters` arguments for the control plane deploy of `stack`, in a fixed order. */
@@ -40,13 +44,13 @@ export function controlPlaneParameterArguments(env: ReleaseEnvironment, stack: s
 }
 
 /**
- * One line for each install parameter this release changes, "was" the deployed stack's value and "now" the release's, so a change (CoreAgentModel Haiku to Sonnet, TestServiceImages none to mirrored) is seen before the
- * owner approves. `deployed` reads the live stack (undefined: the stack, or the parameter, is not there). A parameter that already holds the value is not listed.
+ * One line for EVERY install parameter this release sets, "was" the deployed stack's value and "now" the release's, or "same" when the stack already holds it, so the whole picture (CoreAgentModel Haiku to Sonnet,
+ * TestServiceImages none to mirrored) is in front of the approver before the gate. `deployed` reads the live stack (undefined: the stack, or the parameter, is not there).
  */
-export function parameterChangeLines(env: ReleaseEnvironment, deployed: (name: string) => string | undefined): string[] {
-  return Object.entries(CONTROL_PLANE_RELEASE_PARAMETERS[env]).sort(([a], [b]) => a.localeCompare(b)).flatMap(([name, now]) => {
+export function parameterWasNowLines(env: ReleaseEnvironment, deployed: (name: string) => string | undefined): string[] {
+  return Object.entries(CONTROL_PLANE_RELEASE_PARAMETERS[env]).sort(([a], [b]) => a.localeCompare(b)).map(([name, now]) => {
     const was = deployed(name);
-    return was === now ? [] : [`  ${name}: was ${was === undefined || was === "" ? "(not set)" : was}, now ${now}`];
+    return was === now ? `  ${name}: same (${now})` : `  ${name}: was ${was === undefined || was === "" ? "(not set)" : was}, now ${now}`;
   });
 }
 

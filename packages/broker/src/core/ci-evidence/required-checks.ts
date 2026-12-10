@@ -30,15 +30,18 @@ export function markedFromRequired(required: ReadonlyArray<RequiredEntry>): Mark
   return marks.slice(0, CI_EVIDENCE_LIMITS.markedChecksMax);
 }
 
-/** Whether every report of this required check on the head is a completed, skipped one. GitHub counts a skipped required check as passed, so a mark that stands for one is not held for it. */
+/** What GitHub counts as passed for a required check without it having run: skipped and neutral. */
+const PASSED_WITHOUT_RUNNING: ReadonlySet<string> = new Set(["skipped", "neutral"]);
+
+/** Whether every report of this required check on the head is a completed one that GitHub counts as passed without it having run (skipped or neutral), so a mark that stands for it is not held for it. */
 const skippedOnHead = (entry: RequiredEntry, checks: ReadonlyArray<ReportedCheck>): boolean => {
   const reports = checks.filter((check) => check.name === entry.name && (entry.source === undefined || check.source === entry.source));
-  return reports.length > 0 && reports.every((check) => check.state === "completed" && check.conclusion === "skipped");
+  return reports.length > 0 && reports.every((check) => check.state === "completed" && check.conclusion !== undefined && PASSED_WITHOUT_RUNNING.has(check.conclusion));
 };
 
 /**
  * The settings a pass works with: the customer's own when they marked any (or when this host supplies no settings port), else the settings with the required checks marked. A host with a port and a
- * branch that requires nothing is unchanged: no settings at all stays no settings. A required check whose job was skipped on this head is not marked (GitHub counts it as passed; a customer's own mark keeps
+ * branch that requires nothing is unchanged: no settings at all stays no settings. A required check whose job was skipped or neutral on this head is not marked (GitHub counts it as passed; a customer's own mark keeps
  * its own reading, a skip is "not run"). `reported` is the head's checks.
  */
 export function settingsWithRequiredMarked(read: CiEvidenceSettings | undefined, hostSuppliesSettings: boolean, required: ReadonlyArray<RequiredEntry>, reported: ReadonlyArray<ReportedCheck> = []): CiEvidenceSettings | undefined {
