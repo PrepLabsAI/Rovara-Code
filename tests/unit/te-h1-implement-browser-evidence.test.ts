@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  BROWSER_EVIDENCE_FEATURE, EVIDENCE_CAPTURE_FEATURE, WORKER_INVOCATION_FEATURES, change, createCandidateManifest, encodeBrowserEvidenceUpload, workflowSelectedChecks,
+  BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, EVIDENCE_CAPTURE_FEATURE, WORKER_INVOCATION_FEATURES, change, createCandidateManifest, encodeBrowserEvidenceUpload, workflowSelectedChecks,
   type BrowserEvidenceCaptured, type OrgId,
 } from "@agentx/contracts";
 import { CAPABILITY_HEADER, createCallbackHandler } from "../../packages/broker/src/services/callbacks.js";
@@ -20,6 +20,7 @@ import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-ma
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { hostedBrowserEvidence } from "../../packages/broker/src/core-host/hosted-browser-evidence.js";
 import { hostedKeepEvidence } from "../../packages/broker/src/core-host/hosted-evidence.js";
+import { browserEvidencePart } from "../../packages/broker/src/core/build-step/browser-evidence-part.js";
 import { createHarness, newRequestId } from "../support/task-flow-harness.js";
 
 const COMPANY: OrgId = "org_bbbbbbbbbbbbbbbbbbbb";
@@ -31,6 +32,8 @@ const shot = (seed: string) => ({ bytes: jpeg(seed), sha256: sha(jpeg(seed)) });
 const captured = (): BrowserEvidenceCaptured => ({ isolation: "sandbox", durationMs: 3_000, notShown: [], moreNotShown: 0,
   routes: [{ route: "/checkout", status: "shown", before: shot("a"), after: shot("b"), consoleErrors: { before: 0, after: 0 } }] });
 const withoutFeature = WORKER_INVOCATION_FEATURES.filter((feature) => feature !== BROWSER_EVIDENCE_FEATURE);
+// A previous-release worker: it lists the browser evidence and evidence capture features (its CHECKS stage takes pictures) but not the coding one, and its strict schema refuses both fields on a coding run.
+const previousRelease = WORKER_INVOCATION_FEATURES.filter((feature) => feature !== BROWSER_EVIDENCE_CODING_FEATURE);
 
 async function world(options: { recipe?: boolean; features?: readonly string[] } = {}) {
   const h = createHarness({ companyId: COMPANY, understandFirst: false, machines: { startingChecks: 0, features: options.features ?? WORKER_INVOCATION_FEATURES } });
@@ -147,6 +150,42 @@ describe("a coding run of a project with a saved recipe", () => {
     await w.built();
     const workflow = (await readTask(w.h.deps, w.task.taskId))!.workflow!;
     expect(workflow.stage).not.toBe("IMPLEMENT");
+  });
+});
+
+describe("a coding run on a previous-release worker (rolling upgrade)", () => {
+  it("is sent without the recipe, the flag and the upload action when the worker lists only the two older features, and the task still dispatches and records", async () => {
+    expect(previousRelease).toContain(BROWSER_EVIDENCE_FEATURE);
+    expect(previousRelease).toContain(EVIDENCE_CAPTURE_FEATURE);
+    expect(previousRelease).not.toContain(BROWSER_EVIDENCE_CODING_FEATURE);
+    const w = await world({ features: previousRelease });
+    expect(w.job.payload).toMatchObject({ workflowMode: "IMPLEMENT" });
+    expect(w.job.payload).not.toHaveProperty("browserEvidence");
+    expect(w.job.payload).not.toHaveProperty("evidenceCapture");
+    expect(w.actionsOf(w.job.callbackCapability)).not.toContain("browser-evidence");
+    await w.built();
+    expect((await readTask(w.h.deps, w.task.taskId))!.workflow!.stage).not.toBe("IMPLEMENT");
+  });
+
+  it("is sent the recipe and the flag by a worker that lists the coding feature", async () => {
+    const w = await world();
+    expect(WORKER_INVOCATION_FEATURES).toContain(BROWSER_EVIDENCE_CODING_FEATURE);
+    expect(w.job.payload).toMatchObject({ evidenceCapture: true, browserEvidence: RECIPE });
+    expect(w.actionsOf(w.job.callbackCapability)).toContain("browser-evidence");
+  });
+});
+
+describe("a project whose recipe asks for a sign-in", () => {
+  it("counts as no recipe for a coding run: nothing of it is sent, no sign-in action is named, and nothing is required", async () => {
+    const signIn = { path: "/login", usernameSelector: "#user", passwordSelector: "#pass", submitSelector: "#go", successPath: "/home", credentialRef: "be-demo-signin" };
+    const deps = { keepEvidence: async () => undefined, browserEvidence: { recipe: async () => ({ ...RECIPE, signIn }) } } as never;
+    const task = { taskId: "t1" } as never;
+    expect(await browserEvidencePart(deps, task, "IMPLEMENT")).toEqual({ payload: {}, requires: [], extraActions: [], capture: true });
+    // A verification run keeps it: it is sent with the sign-in action, and it requires the features.
+    const checks = await browserEvidencePart(deps, task, "CHECKS");
+    expect(checks.payload).toMatchObject({ evidenceCapture: true, browserEvidence: { signIn } });
+    expect(checks.extraActions).toEqual(["browser-evidence", "browser-evidence-sign-in"]);
+    expect(checks.requires).toContain(BROWSER_EVIDENCE_FEATURE);
   });
 });
 

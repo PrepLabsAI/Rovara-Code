@@ -72,11 +72,15 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   // Live interaction F3: a deep diagnosis, the read-only look answered with the diagnosis JSON (diagnosis.ts).
   "task.diagnosis.v1",
   // Proof and evidence (wire-proof): a CHECKS run writes evidence-raw.json when the invocation carries `evidenceCapture` (verification/evidence-raw.ts).
-  "task.evidenceCapture.v1", "task.reviewBrowserEvidence.v1",
+  "task.evidenceCapture.v1",
   // TE-H1 browser evidence (DEC 241): a CHECKS run that carries `browserEvidence` starts the app in its sandbox and photographs the changed pages in the executor image (browser-evidence-run.ts).
   "task.browserEvidence.v1",
+  // TE-H1: a coding run may carry `browserEvidence` with `evidenceCapture` too: it takes the pictures of the final tree after its final checks and may `look_at_page` while it works (browser-evidence-stage.ts, browser-look-tool.ts). A worker that lists only the two features above refuses both fields on a coding run, so this one is its own.
+  "task.browserEvidenceCoding.v1",
   // TE-H1 slice 4: the same run also records each page of the candidate's side and keeps the video of a page that failed, for a recipe with `video` (the project says its app shows fixture data only; browser-evidence-chromium.ts).
   "task.browserEvidenceVideo.v1",
+  // TE-H1 stage 3: a review's context may carry the browser evidence of the changed pages (per page: before and after taken or why not, console errors) and a few masked pictures (review.ts, browser-evidence-review.ts).
+  "task.reviewBrowserEvidence.v1",
   // Learning v2 (L4): approved lessons arrive as `learnedContext`, are re-checked against the base commit and framed as inert advice (learned-run.ts, learned-context.ts).
   "task.learnedContext.v1",
   // Lead 4 A1: the project wiki as read-only files outside the repositories, with an index in the step's context and a report of the pages read (wiki-agent.ts).

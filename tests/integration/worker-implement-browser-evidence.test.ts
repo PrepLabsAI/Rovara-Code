@@ -187,3 +187,34 @@ describe("the coding agent's own look at a page", () => {
     expect(world.result?.status).toBe("SUCCEEDED");
   }, 60_000);
 });
+
+describe("pre-review additions: the faults that must stop the task, and the code the capture leaves behind", () => {
+  it("a capture that cannot put the agent's files back fails the run (no result is sent), unlike every other capture fault", async () => {
+    const { AgentFilesRestoreError } = await import("../../packages/worker/src/verification/original-code.js");
+    const world = await run({ evidenceCapture: true, browserEvidence: RECIPE }, { collectBrowserEvidence: async () => { throw new AgentFilesRestoreError("could not restore"); }, browserEvidenceSink: async () => undefined });
+    expect(world.failure).toBeInstanceOf(AgentFilesRestoreError);
+    expect(world.result).toBeUndefined();
+  }, 60_000);
+
+  it("with the real base-code swap, the base code is shown while the capture runs and the workspace is exactly the candidate the result names afterwards", async () => {
+    const { gitOriginalCode } = await import("../../packages/worker/src/verification/original-code.js");
+    const { readFile } = await import("node:fs/promises");
+    const seen: string[] = [];
+    let root = "";
+    const world = await run({ evidenceCapture: true, browserEvidence: RECIPE }, {
+      collectBrowserEvidence: async (input) => {
+        root = input.rootPath;
+        const repos = input.repositories.map((repository) => ({ directory: repository.directory, commit: repository.baseCommitSha ?? "" }));
+        await gitOriginalCode(repos).run(async () => { seen.push(await readFile(join(input.rootPath, "app/src/page.ts"), "utf8")); });
+        return NOT_RUN;
+      },
+      browserEvidenceSink: async () => undefined,
+    });
+    expect(world.failure).toBeUndefined();
+    expect(seen).toEqual(["export const page = 1;\n"]);
+    expect(await readFile(join(root, "app/src/page.ts"), "utf8")).toBe("export const page = 2;\n");
+    // The reported candidate is the tree of the working files now: add them in a throwaway index and compare.
+    const tree = execFileSync("sh", ["-c", "GIT_INDEX_FILE=$(mktemp -u) && export GIT_INDEX_FILE && git add -A && git write-tree"], { cwd: join(root, "app"), encoding: "utf8" }).trim();
+    expect(tree).toBe(world.result?.workflowCandidateRepositories?.[0]?.treeSha);
+  }, 60_000);
+});
