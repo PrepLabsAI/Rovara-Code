@@ -6,6 +6,8 @@ import { codeHostForRecord } from "../plugins/routing.js";
 import { autoSaveEnvironment, type AutoSaveRow } from "../core/environment/auto-save.js";
 import { scanRepositoryOf, type ScanRepositoryHandle } from "../core/environment/scan.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
+import { recordRunInProfile, type ProfileRow } from "../core/environment/profile-run.js";
+import { effectiveState, readProjectSecretRows } from "../core/project-secrets/store.js";
 import type { RunScope } from "../core/environment/keys.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 
@@ -85,5 +87,21 @@ export function sessionAutoSave(input: { companyId: OrgId; store: DocumentStore;
     } catch (error) {
       input.log?.({ event: "environment.auto_save", outcome: "failed", error: error instanceof Error ? error.name : "unknown" });
     }
+  };
+}
+
+/**
+ * ONE-PLAN 1210 M6b: what a stored repository row of a Get ready run proved is folded into the project's profile (profile-run.ts), with the run as evidence. The names of the project's stored secrets are read (names and
+ * states only, never a value) so an app that needs a secret nobody stored reads "needs STRIPE_KEY" and not "unknown". Best effort and never throws into the report.
+ */
+export function sessionProfile(input: { companyId: OrgId; store: DocumentStore; now: () => number; repositories: SessionRepositories }): (run: RunScope, row: Record<string, unknown>, scan: ScanRepo | undefined) => Promise<void> {
+  return async (run, row, scan) => {
+    const found = await input.repositories(input.companyId, run.project);
+    const repo = typeof row["repo"] === "string" ? row["repo"] : "";
+    const handle = found?.handles.find((candidate) => candidate.name === repo);
+    if (found === undefined || handle === undefined) return;
+    const secretsStored = async (project: string): Promise<ReadonlySet<string>> =>
+      new Set((await readProjectSecretRows(input.store, input.companyId, project)).filter((secret) => effectiveState(secret, input.now()) === "set").map((secret) => secret.name));
+    await recordRunInProfile({ store: input.store, now: input.now, secretsStored }, { orgId: input.companyId, project: run.project, taskId: run.taskId, handle, row: row as unknown as ProfileRow, scan, repositoryCount: found.handles.length });
   };
 }

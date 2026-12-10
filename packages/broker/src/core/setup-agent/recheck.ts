@@ -36,6 +36,7 @@ import {
   type DriftTaskRow, type RecheckRow, type RecheckState, type RepairNoticeRow, type SetupRepairCard,
 } from "./recheck-rows.js";
 import { expiryAfter } from "../environment/keys.js";
+import { markProfileStaleOnDrift } from "../environment/profile-store.js";
 import { recordSystemRunUsage } from "../system-runs/usage.js";
 import { commitsOf, readCurrentSetupFiles, readSetupSnapshot, snapshotItem, takeSetupSnapshot, allowedHostsOf } from "../environment/snapshot.js";
 
@@ -109,6 +110,8 @@ async function driftAtStart(deps: TaskFlowDeps, input: { project: string; taskId
   if (read.status === "not_checked") { log(deps, { event: "setup_drift.not_checked", taskId }); return stored === undefined ? [] : [uncheckedLink(deps, project, taskId, [])]; }
   const drift = compareSetupSnapshot(stored, read.repositories, allowedHostsOf(definition));
   if (drift.drift === "none") { log(deps, { event: "setup_drift.none", taskId }); return []; }
+  // ONE-PLAN 1210 M6b: the kinds of file that moved put the capabilities they can break in doubt in the project's profile (flagged stale; the re-check or the next run proves them again). Never blocks the start.
+  await markProfileStaleOnDrift({ store: deps.store, now: () => (deps.now?.() ?? new Date()).getTime() }, { orgId, project, drift });
   // DEC 254zzl: with the company's system runs OFF (hosted default) Rovara starts nothing by itself. The comparison above only read names, so it still says quietly that the setup may be out of date; the task starts
   // normally, and a person starts "Re-check setup". The laptop has no such switch (absent: on).
   if (await systemRunsAreOff(deps)) {
