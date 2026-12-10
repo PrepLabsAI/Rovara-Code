@@ -1,5 +1,5 @@
 import { whole } from "./model-gateway-token.js";
-import { maxPrice, maxEffectivePrice, samePrice as equal, lowerPrice as lower, completePrice, copyRates, uncertainComponents } from "./price-tiers.js";
+import { maxPrice, maxEffectivePrice, samePrice as equal, lowerPrice as lower, completePrice, copyRates, pricedFlat, uncertainComponents } from "./price-tiers.js";
 export { maxPrice } from "./price-tiers.js";
 import { FETCH_DEADLINE_MS, FLAT_CEILING_MICROS_PER_MTOK, MAX_ENTRIES_PER_SOURCE } from "./price-constants.js";
 import { unknownModelRate } from "@preplabsai/rovara-gateway-client/pricing";
@@ -110,7 +110,8 @@ export function effectivePrices(sources: PriceSnapshot["sources"], previous: rea
   }
   // Complete only from this identity; provider maxima are exclusively for wholly unknown identities.
   for (const [key, next] of candidates) {
-    check(); candidates.set(key, { ...next, ...completePrice(next) });
+    // A flat-priced model (price-tiers FLAT_CONTEXT_PRICED_MODELS) whose sources state every base rate and no band, cleanly (not raised by an uncertain row), gets no invented long band.
+    check(); candidates.set(key, { ...next, ...completePrice(next.knownTokenPrice === true && !next.estimated && pricedFlat(next.provider, next.model, next) ? { ...next, flatContext: true } : next) });
   }
   const result: EffectiveIdentity[] = [];
   for (const [key, next] of candidates) {
@@ -156,7 +157,7 @@ export function typedResolvedPrice(rates: { inputMicrosPerMTok: number; outputMi
   return { ...completePrice({ inputMicrosPerMTok: rates.inputMicrosPerMTok, outputMicrosPerMTok: rates.outputMicrosPerMTok }), estimated: false, knownTokenPrice: true };
 }
 export function resolved(p: ResolvedPrice): ResolvedPrice {
-  return { ...copyRates(p) as Price, ...(p.derived === undefined ? {} : { derived: structuredClone(p.derived) }), ...(p.uncertain === undefined ? {} : { uncertain: structuredClone(p.uncertain) }), ...(p.longContext === undefined ? {} : { longContext: p.longContext.map((t) => ({ aboveTokens: t.aboveTokens, ...copyRates(t) })) }), ...(p.operatorReview ? { operatorReview: true } : {}), estimated: p.estimated, ...(p.knownTokenPrice ? { knownTokenPrice: true } : {}) };
+  return { ...copyRates(p) as Price, ...(p.derived === undefined ? {} : { derived: structuredClone(p.derived) }), ...(p.uncertain === undefined ? {} : { uncertain: structuredClone(p.uncertain) }), ...(p.longContext === undefined ? {} : { longContext: p.longContext.map((t) => ({ aboveTokens: t.aboveTokens, ...copyRates(t) })) }), ...(p.operatorReview ? { operatorReview: true } : {}), ...(p.flatContext === true ? { flatContext: true as const } : {}), estimated: p.estimated, ...(p.knownTokenPrice ? { knownTokenPrice: true } : {}) };
 }
 /** Build once; requests use maps only. The same candidate policy reads legacy snapshots without rewriting them. */
 export function priceBook(snapshot: PriceSnapshot | undefined, overrides: Array<PriceEntry & { origin: PriceOrigin; expiresAt: number }> = []): { identities: EffectiveIdentity[]; index: Map<string, EffectiveIdentity>; maxima: Map<string, Price>; unknown: Set<string>; redundantOverrides: number; expiresAt: number } {

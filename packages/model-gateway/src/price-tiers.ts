@@ -1,4 +1,5 @@
 import { UNKNOWN_READ_FACTOR, UNKNOWN_WRITE_FACTOR, UNKNOWN_LONG_FACTOR, UNKNOWN_LONG_THRESHOLD } from "./price-constants.js";
+import { FLAT_CONTEXT_PRICED_MODELS } from "./flat-priced-models.js";
 import type { TokenUsage } from "./usage.js";
 import type { Price, TokenRates } from "./price.js";
 export const RATE_KEYS = ["inputMicrosPerMTok", "outputMicrosPerMTok", "cacheReadMicrosPerMTok", "cacheWrite5mMicrosPerMTok", "cacheWrite1hMicrosPerMTok", "cacheWriteMicrosPerMTok"] as const;
@@ -10,6 +11,15 @@ export type RateKey = typeof RATE_KEYS[number];
 export const CONTEXT_THRESHOLDS = [32_000, 100_000, 128_000, 200_000, 256_000, 272_000, 512_000] as const;
 /** LiteLLM's band suffix, for exactly the bands above: `_above_100k_tokens` is the band above 100,000 prompt tokens. */
 export const BAND_SUFFIX = new RegExp(`_above_(${CONTEXT_THRESHOLDS.map((t) => t / 1000).join("|")})k_tokens`, "u");
+/** The base rates a source must state for a flat-priced model: input, output, cache read, and a cache write for each duration (a generic write counts for both). */
+export function statesEveryBaseRate(p: Partial<TokenRates>): boolean {
+  return p.inputMicrosPerMTok !== undefined && p.outputMicrosPerMTok !== undefined && p.cacheReadMicrosPerMTok !== undefined
+    && (p.cacheWrite5mMicrosPerMTok !== undefined || p.cacheWriteMicrosPerMTok !== undefined) && (p.cacheWrite1hMicrosPerMTok !== undefined || p.cacheWriteMicrosPerMTok !== undefined);
+}
+/** Whether a model priced from a source that gave every base rate and no band is priced flat. Never true for a model absent from FLAT_CONTEXT_PRICED_MODELS (flat-priced-models.ts). */
+export function pricedFlat(provider: string, model: string, p: Price): boolean {
+  return FLAT_CONTEXT_PRICED_MODELS.get(provider)?.has(model) === true && !p.longContext?.length && p.operatorReview !== true && statesEveryBaseRate(p);
+}
 export function copyRates(p: Partial<TokenRates>): Partial<TokenRates> {
   const result: Partial<TokenRates> = {};
   for (const key of RATE_KEYS) if (p[key] !== undefined) result[key] = p[key];
@@ -28,6 +38,7 @@ export function knownLongRates(p: Price, threshold: number): Partial<TokenRates>
 export function maxPrice(a: Price, b: Price): Price {
   const thresholds = [...new Set([...(a.longContext ?? []), ...(b.longContext ?? [])].map((t) => t.aboveTokens))].sort((x, y) => x - y);
   return { ...maxRates(a, b) as TokenRates,
+    ...(a.flatContext === true && b.flatContext === true && thresholds.length === 0 ? { flatContext: true as const } : {}),
     ...(thresholds.length ? { longContext: thresholds.map((aboveTokens) => ({ aboveTokens, ...maxRates(knownLongRates(a, aboveTokens), knownLongRates(b, aboveTokens)) })) } : {}),
     ...((a.operatorReview || b.operatorReview) ? { operatorReview: true } : {}) };
 }
@@ -56,9 +67,11 @@ export function completePrice(p: Price): Price {
     return rates as TokenRates;
   };
   const base = complete(p, 0);
-  const thresholds = p.longContext?.length ? p.longContext.map((t) => t.aboveTokens) : "knownTokenPrice" in p && p.knownTokenPrice === true ? [UNKNOWN_LONG_THRESHOLD] : [];
+  // A stated band always wins; a flat-priced price (see FLAT_CONTEXT_PRICED_MODELS) has no band to derive; everything else known keeps the derived 200k band.
+  const flat = p.flatContext === true && !p.longContext?.length;
+  const thresholds = p.longContext?.length ? p.longContext.map((t) => t.aboveTokens) : !flat && "knownTokenPrice" in p && p.knownTokenPrice === true ? [UNKNOWN_LONG_THRESHOLD] : [];
   const longContext = thresholds.map((aboveTokens) => ({ aboveTokens, ...complete(knownLongRates(p, aboveTokens), aboveTokens, base) }));
-  return { ...base, ...(longContext.length ? { longContext } : {}), ...(derived.length && (p.derived !== undefined || "knownTokenPrice" in p) ? { derived } : {}), ...(overflow ? { operatorReview: true } : {}) };
+  return { ...base, ...(longContext.length ? { longContext } : flat ? { flatContext: true as const } : {}), ...(derived.length && (p.derived !== undefined || "knownTokenPrice" in p) ? { derived } : {}), ...(overflow ? { operatorReview: true } : {}) };
 }
 /** Only tiers actually consumed keep a settled call eligible for correction. */
 export function usageEstimated(p: Price & { estimated?: boolean }, usage: TokenUsage): boolean {
