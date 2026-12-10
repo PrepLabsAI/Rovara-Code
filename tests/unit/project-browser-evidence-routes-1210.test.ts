@@ -59,6 +59,13 @@ describe("the paths and the table", () => {
     for (const [path, method] of [[PATH, "POST"], [PATH, "PATCH"], [`${PATH}/x`, "GET"], ["/v1/app/projects/payments/browser", "GET"], ["/v1/app/projects//browser-evidence", "GET"], ["/v1/dev/projects/payments/browser-evidence", "GET"]] as const) expect(isProjectBrowserEvidencePath(path, method), `${method} ${path}`).toBe(false);
   });
 
+  it("the writes are the web app's own client only (webAppOnly, as project.rules.save); the read is not", () => {
+    const flag = (id: string) => ROUTES.find((route) => route.id === id)!.webAppOnly;
+    expect(flag("project.rules.save")).toBe(true);
+    expect([flag("project.browserEvidence.save"), flag("project.browserEvidence.delete")]).toEqual([true, true]);
+    expect(flag("project.browserEvidence.read")).not.toBe(true);
+  });
+
   it("the examples in the table parse with their own schemas, and the recipe in the example is one the contract accepts", () => {
     const save = ROUTES.find((route) => route.id === "project.browserEvidence.save")!;
     const example = save.example as unknown as { request: unknown; response: unknown };

@@ -832,13 +832,14 @@ async function handleInboxOrSessionRoute(ctx: RouteContext): Promise<RouteOutcom
 
 /**
  * TE-H1: the task read's `evidence` (the pictures are code-derived, so the SAME rule as the evidence file route that serves them: its read, `evidenceFile`, and its `codeDetails` decided for this reader on this request). Never for a script token
- * (the file route is not its own), never for a task with no checked code, and never a failure of the task read: a refusal or a fault leaves it out.
+ * (the file route is not its own), never for a task with no checked code, and never a failure of the task read: a refusal or a fault leaves it out. The web app polls this read, so the cheap fact comes first: the pack for the current code is read
+ * (one object read, as the testing view already does) and the access decision is asked only once that pack is known to hold pictures; a task without any pays no access lookup here. Fail closed: a decision that throws shows nothing.
  */
 async function taskBrowserEvidence(ctx: RouteContext, record: TaskRecord): Promise<EvidenceView | undefined> {
   if (ctx.caller.scriptToken !== undefined || record.workflow?.candidate?.digest === undefined) return undefined;
   try {
-    const decision = await decideRead(ctx.target, ctx.caller, ctx.membership.role, { read: "evidenceFile", task: record });
-    return decision.codeDetails ? await taskEvidenceViewOf(ctx.target.runtime.flow.deps, ctx.target.blobs, record) : undefined;
+    const mayShow = async (): Promise<boolean> => (await decideRead(ctx.target, ctx.caller, ctx.membership.role, { read: "evidenceFile", task: record })).codeDetails;
+    return await taskEvidenceViewOf(ctx.target.runtime.flow.deps, ctx.target.blobs, record, mayShow);
   } catch {
     return undefined;
   }

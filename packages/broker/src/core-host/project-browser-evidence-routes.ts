@@ -7,6 +7,7 @@
 // Rules:
 //   - Only a live company owner or admin (the row `project.browser_testing`: the recipe makes Rovara run the project's own start command in a sandbox). A member who may read the project is told 403 in fixed words; anyone with
 //     no role on the project, another company's caller and a missing project all answer the same 404. A script token never reaches this route (the dev routes refuse it before any lookup).
+//   - PUT and DELETE are the Rovara web app's own client only (the route table's `webAppOnly`, enforced where the caller is authenticated, aws/developer-routes.ts `authenticateCaller`; as `project.rules.save`), so this file does not re-check it.
 //   - The company and the role are the caller's LIVE membership (the dev routes' `companyOf`), the project grant is read live for this request; never a header, query, body or token claim.
 //   - The recipe is checked whole by its schema (strict) and its sign-in must name this project's own saved sign-in. `repository` must be one of the project's repositories, and is required when the project has more than one:
 //     the run never guesses the app's repository among several.
@@ -84,7 +85,12 @@ async function admit(input: ProjectBrowserEvidenceRouteInput, project: string): 
   return registered;
 }
 
-type Recorder = (action: CodeAuditAction, requestId: string, details: JsonObject) => Promise<void>;
+/**
+ * Writes the audit record BEFORE the change (audit first: no record means no change). `recipe` is the recipe the act is about (the new one for a save, the one removed for a removal): its digest is part of the event id, with the person, so the
+ * deduping audit sink keeps one record per act and never drops a different person's or a different recipe's under a reused request id (as eval-check-routes.ts does). A write that then loses a concurrent race (the store's version fence) leaves
+ * an ATTEMPTED record with no change behind it: that is the cost of audit-first, accepted on purpose (the record says what was asked and by whom; the saved version and its time are the proof of what applied). It carries no outcome field.
+ */
+type Recorder = (action: CodeAuditAction, requestId: string, recipe: unknown, details: JsonObject) => Promise<void>;
 interface Ctx { input: ProjectBrowserEvidenceRouteInput; project: string; registered: Registered; record: Recorder }
 
 /** The recipe a PUT carries, checked whole (strictly) against the contract and the project: its repository, its sign-in. Refused before anything is recorded. */
@@ -110,7 +116,7 @@ async function putRecipe({ input, project, registered, record }: Ctx): Promise<B
   // A retry of a save that was applied (the same recipe now at the next version) answers what it answered, and writes nothing twice.
   if (current !== undefined && current.version === expected + 1 && digestOf(current.recipe) === digestOf(recipe)) return json(viewOf(current));
   if ((current?.version ?? 0) !== expected) throw agentXError("CHANGE_STALE", WORDS.stale);
-  await record("project.browser_evidence_set", body.data.requestId, {
+  await record("project.browser_evidence_set", body.data.requestId, recipe, {
     basis: basisOf(input.role), previousVersion: expected, pages: recipe.routes.length, port: recipe.port, ...(recipe.repository === undefined ? {} : { repository: recipe.repository }),
     signIn: recipe.signIn !== undefined, video: recipe.video !== undefined, recipeSha256: digestOf(recipe),
   });
@@ -125,7 +131,7 @@ async function deleteRecipe({ input, project, record }: Ctx): Promise<BrokerResp
   // Nothing saved: already gone (a retry of an applied removal reads the same).
   if (current === undefined) return json({ version: 0 });
   if (current.version !== body.data.expectedVersion) throw agentXError("CHANGE_STALE", WORDS.stale);
-  await record("project.browser_evidence_cleared", body.data.requestId, { basis: basisOf(input.role), previousVersion: current.version, recipeSha256: digestOf(current.recipe) });
+  await record("project.browser_evidence_cleared", body.data.requestId, current.recipe, { basis: basisOf(input.role), previousVersion: current.version, recipeSha256: digestOf(current.recipe) });
   const removed = await input.flow.store.delete({ key: projectBrowserEvidenceRecipeKey(input.companyId, project), condition: when.and(when.eq("version", current.version), when.eq("orgId", input.companyId), when.eq("project", project)) });
   if (!removed.applied) throw agentXError("CHANGE_STALE", WORDS.stale);
   return json({ version: 0 });
@@ -137,9 +143,9 @@ export async function routeProjectBrowserEvidence(input: ProjectBrowserEvidenceR
   if (match === null) throw routeNotServed();
   const project = decodeURIComponent(match[1]!);
   const registered = await admit(input, project);
-  const record: Recorder = async (action, requestId, details) => {
+  const record: Recorder = async (action, requestId, recipe, details) => {
     const event: AuditEvent = {
-      eventId: `${action}:${input.companyId}:${project}:${requestId}`, companyId: input.companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: input.principal.personId },
+      eventId: `${action}:${input.companyId}:${project}:${input.principal.personId}:${requestId}:${digestOf(recipe).slice(0, 16)}`, companyId: input.companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: input.principal.personId },
       action, subject: { type: "project", id: project }, details,
     };
     try { await input.audit.record(event); } catch { throw unavailable(); }
