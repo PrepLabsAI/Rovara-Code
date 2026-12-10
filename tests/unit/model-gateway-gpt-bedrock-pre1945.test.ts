@@ -23,7 +23,7 @@ import { resolvePrice, type PriceSource } from "../../packages/model-gateway/src
 import { offeredModelPrice, offeredModelsFor, parseDisabledAgentModels } from "../../packages/model-gateway/src/offered-models.js";
 import { GATEWAY_OFFERED_EXTRA_PRICES, listPricesPerMillion } from "../../packages/model-runtime/src/catalog.js";
 import { MODEL_GATEWAY_ROVARA_AI_DISABLED, modelGatewayCdkContext } from "../../scripts/model-gateway-release/context.js";
-import { call, claims, mint, setup } from "./model-gateway-fixture.js";
+import { call, claims, mint, setup, containing } from "./model-gateway-fixture.js";
 import { converseEvent } from "./model-gateway-converse-fixture.js";
 
 const IDS = ["us.openai.gpt-6.1-terra", "us.openai.gpt-6.2-sol", "us.openai.gpt-6-luna"] as const;
@@ -197,12 +197,18 @@ const answer = (usage: Record<string, unknown>) => Buffer.concat([converseEvent(
 const body = (model: string) => ({ model, max_tokens: 32_000, stream: true, messages: [{ role: "user", content: "hi" }] });
 
 describe("the call path", () => {
-  it.each(IDS)("%s: with no exact US row the call is refused, nothing is sent to Bedrock and nothing is billed", async (id) => {
-    const g = gateway([answer({ inputTokens: 1, outputTokens: 1 })], `${id}=${id}`, await pricesFrom({ [GLOBAL_OF(id)]: row(GL[id]!) }));
+  it.each(IDS)("%s: with no exact US row the call is no longer refused (D7): it is sent and billed as an estimate at the family's dearest known row raised by the unknown-price caution, never at the Global row's own price", async (id) => {
+    const g = gateway([answer({ inputTokens: 1_000_000, outputTokens: 1_000_000 })], `${id}=${id}`, await pricesFrom({ [GLOBAL_OF(id)]: row(GL[id]!) }));
     const r = await call(g.deps, body(id), mint({ mdl: [id] }));
-    expect(r.status).toBeGreaterThanOrEqual(400);
-    expect(g.bedrock.sent).toHaveLength(0);
-    expect(g.meter.billedCalls(claims.iss, cid)).toEqual([]);
+    expect(r.status).toBe(200);
+    expect(g.bedrock.sent).toHaveLength(1);
+    expect(g.logs).toContainEqual({ event: "price_doubt_charged", reasons: containing("price_operator_review"), charge: "family_highest" });
+    // The only known row is the Global one, so the doubt charge is that row raised by the unknown-price caution (x1.5), which is above the real US rate (x1.1): 1M input + 1M output tokens.
+    const global = micros(GL[id]![0] + GL[id]![1]);
+    const billed = g.meter.billedCalls(claims.iss, cid);
+    expect(billed).toHaveLength(1);
+    expect(billed[0]!.settledMicros).toBe(global * 1.5);
+    expect(billed[0]!.settledMicros).toBeGreaterThan(micros(US[id]![0] + US[id]![1]));
   });
   const settle = async (id: string, usage: Record<string, unknown>) => {
     const g = gateway([answer(usage)], `${id}=${id}`, await pricesFrom(bothRows()));

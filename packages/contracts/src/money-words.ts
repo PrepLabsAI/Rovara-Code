@@ -47,6 +47,25 @@ const nearestCentWords = (micros: number): string => {
 export const spentOfLimitWords = (spentMicros: unknown, limitMicros: unknown): string | undefined =>
   isMoneyMicros(spentMicros) && isMoneyMicros(limitMicros) && limitMicros > 0 ? `about ${nearestCentWords(spentMicros)} spent of ${nearestCentWords(limitMicros)}` : undefined;
 
+/** The shares of a task's own spending limit that are warned about, once each, on the way to the stop (owner decision D7, 2026-12-10). Ascending. */
+export const SPEND_WARNING_PERCENTS = [75, 90] as const;
+export type SpendWarningPercent = (typeof SPEND_WARNING_PERCENTS)[number];
+/**
+ * The highest warning share a task's spend has reached, or undefined below the first (or when a figure is not believable, or the limit is $0). A task AT its limit is the stop's, not a warning: the share
+ * must be under 100%, so the stop's own words are the only ones said there.
+ */
+export const spendWarningReached = (spentMicros: unknown, limitMicros: unknown): SpendWarningPercent | undefined => {
+  if (!isMoneyMicros(spentMicros) || !isMoneyMicros(limitMicros) || limitMicros <= 0 || spentMicros >= limitMicros) return undefined;
+  let reached: SpendWarningPercent | undefined;
+  for (const percent of SPEND_WARNING_PERCENTS) if (spentMicros * 100 >= limitMicros * percent) reached = percent;
+  return reached;
+};
+/** The line a task says when its spend reaches a warning share: the share, and the figures to the nearest cent. */
+export const spendWarningWords = (percent: SpendWarningPercent, spentMicros: unknown, limitMicros: unknown): string => {
+  const figure = spentOfLimitWords(spentMicros, limitMicros);
+  return `Heads up: this task has used ${String(percent)}% of its spending limit${figure === undefined ? "" : ` (${figure})`}.`;
+};
+
 /** Puts a phrase in brackets after the first sentence of a stop's words ("Stopped: this task reached its own spending limit ($4.98 spent of $5.00). A project admin..."). Words with no later sentence take it at the end. */
 export const withFigureWords = (words: string, figure: string | undefined): string => {
   if (figure === undefined) return words;

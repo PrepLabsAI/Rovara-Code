@@ -25,7 +25,7 @@ import { handleGateway } from "../../packages/model-gateway/src/server.js";
 import { closeReviewSession, companyRoomMicros, DynamoReviewerGrants, InMemoryReviewerGrants, REVIEW_SESSION_CLOSE_GRACE_MS, REVIEW_SESSION_SECONDS, REVIEWER_GRANT_KEEP_SECONDS, type NewReviewSession, type ReviewerGrantStore } from "../../packages/model-gateway/src/reviewer-grants.js";
 import { agentRoute, REVIEWER_CEILING_REFUSED, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { createSignedTokenVerifier, createTaskTokenVerifier } from "../../packages/model-gateway/src/token.js";
-import { answer, call, claims, jwk, keys, kid, mint, MemorySink, now, requestBody, scope, setup } from "./model-gateway-fixture.js";
+import { answer, call, claims, jwk, keys, kid, mint, MemorySink, now, requestBody, scope, setup, containing } from "./model-gateway-fixture.js";
 import { companyPartition } from "../../packages/model-gateway/src/dynamo-meter.js";
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import { answerRateQuote, RATE_QUOTE_AUDIENCE } from "../../packages/model-gateway/src/rate-quote.js";
@@ -248,11 +248,14 @@ describe("(b) inside the task's dollar limit and the company's cap", () => {
     // Nothing was claimed either.
     expect(spy.claimed).toEqual([]);
   });
-  it("refused when the price is only an estimate (the hold would not be exact)", async () => {
+  it("D7: a price that is only an estimate no longer refuses the review: it is held at the conservative price, sent, logged, and its settle stays inside the grant's ceiling", async () => {
     const g = gateway({ overrides: { prices: { priceFor: () => ({ inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000, estimated: true, operatorReview: false }) as never } } });
     const sink = await call(g.deps, requestBody, grant());
-    expect(sink.status).toBe(422);
-    expect(g.keySent).toEqual([]);
+    expect(sink.status).toBe(200);
+    expect(g.keySent).toHaveLength(1);
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "price_doubt_charged", reasons: containing("price_estimated") }));
+    // The whole-ceiling hold still bounds it: the review's settle never goes above the grant's ceiling ($1).
+    expect((await rows(g.meter)).every((row) => row.spent <= 1_000_000)).toBe(true);
   });
 });
 
@@ -396,7 +399,7 @@ describe("(c) short-lived, one task, one kind, single use", () => {
     expect(g.keySent).toEqual([]);
     await nothingHeld(g.meter);
   });
-  it("REVIEW-1 M1: refused (nothing held, nothing claimed) on a source that reports its own cost, on a partly derived or uncertain price, and on unbounded input", async () => {
+  it("REVIEW-1 M1: refused (nothing held, nothing claimed) on a source that reports its own cost", async () => {
     const spy = spyStore();
     const g = gateway({ grants: spy.store });
     g.choices.saved.set(cidA, "openrouter_key");
@@ -404,19 +407,25 @@ describe("(c) short-lived, one task, one kind, single use", () => {
     g.deps.agentAi = { ...g.deps.agentAi!, switchedOn: new Set(["openrouter"]), openrouter: { transport: async (request) => { sentRouter.push(request); return { status: 200, body: answer() }; } } };
     expect((await call(g.deps, requestBody, grant())).status).toBe(422);
     expect((await call(g.deps, requestBody, grant({ runPrice: { companyId: cidA, model: MODEL, provider: "openrouter", sourceId: "router", connectionRevision: "r1", catalogModel: MODEL, snapshotHash: "a".repeat(64), snapshotVersion: 1, expiresAt: now + 60000, inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 1 } }))).status).toBe(422);
-    g.choices.saved.delete(cidA);
-    const priced = (extra: Record<string, unknown>) => ({ priceFor: () => ({ inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000, ...extra }) as never });
-    for (const extra of [{ derived: [{ aboveTokens: 0, keys: ["outputMicrosPerMTok"] }] }, { uncertain: [{ aboveTokens: 0, keys: ["outputMicrosPerMTok"] }] }, { operatorReview: true }]) {
-      g.deps.prices = priced(extra);
-      expect((await call(g.deps, requestBody, grant())).status).toBe(422);
-    }
-    g.deps.prices = priced({});
-    const cached = { ...requestBody, messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }] };
-    expect((await call(g.deps, cached, grant())).status).toBe(422);
     expect(spy.claimed).toEqual([]);
     expect([g.keySent, sentRouter]).toEqual([[], []]);
     await nothingHeld(g.meter);
+    g.choices.saved.delete(cidA);
     expect((await call(g.deps, requestBody, grant())).status).toBe(200);
+  });
+  it("D7: a partly derived, uncertain or review-held price, and a cached call with no signed price, no longer refuse a review: held at the conservative price, sent and logged", async () => {
+    const priced = (extra: Record<string, unknown>) => ({ priceFor: () => ({ inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000, ...extra }) as never });
+    const cached = { ...requestBody, messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }] };
+    // One gateway per call: a price in doubt makes the call overrun-capable, and the meter lets one such call hold the company's marker until its session ends (the next answers busy, never a refusal).
+    for (const [extra, request] of [[{ derived: [{ aboveTokens: 0, keys: ["outputMicrosPerMTok"] }] }, requestBody], [{ uncertain: [{ aboveTokens: 0, keys: ["outputMicrosPerMTok"] }] }, requestBody], [{ operatorReview: true }, requestBody], [{}, cached]] as const) {
+      const g = gateway({ overrides: { prices: priced(extra) } });
+      expect((await call(g.deps, request, grant())).status).toBe(200);
+      expect(g.keySent).toHaveLength(1);
+      // A cached call with no signed price is overrun-capable (counted, held at the dearest write rate) but its price is not in doubt, so only the other three log a doubt.
+      expect(g.logs.filter((line) => (line as { event?: unknown }).event === "price_doubt_charged")).toHaveLength(request === cached ? 0 : 1);
+      // The review's settle stays inside its grant's ceiling ($1), whatever the price doubt.
+      expect((await rows(g.meter)).every((row) => row.spent <= 1_000_000)).toBe(true);
+    }
   });
   it("a grant for an ended task is refused before anything is held or claimed", async () => {
     const spy = spyStore();
