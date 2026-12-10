@@ -3,7 +3,8 @@
 import { describe, expect, it } from "vitest";
 import { DeveloperTaskResponseSchema, DeveloperTaskViewSchema } from "@agentx/contracts";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
-import { ROVARA_PULL_REQUEST_CLOSING } from "../../packages/broker/src/core/proof/pull-request-body.js";
+import { ROVARA_PULL_REQUEST_CLOSING, ROVARA_STATUS_END, ROVARA_STATUS_START, withEvalCiLine } from "../../packages/broker/src/core/proof/pull-request-body.js";
+import { withScopeBanner } from "../../packages/broker/src/core/build-step/scope-question.js";
 import { developerFooter } from "../../packages/broker/src/developer/task-records.js";
 import { developerTaskView } from "../../packages/broker/src/core-host/app/task-view.js";
 import { SCENARIO_PLAN_TEXT, SCENARIO_SESSION, SCENARIO_TASK, greenScenario } from "../support/pr-body-scenarios.js";
@@ -39,6 +40,34 @@ describe("the requested-by line of a hosted pull request", () => {
     expect(plain.endsWith(ROVARA_PULL_REQUEST_CLOSING)).toBe(true);
     const withLine = bodyFor({ developerName: "Ada", client: "Slack" });
     expect(withLine.startsWith(plain)).toBe(true);
+  });
+
+  it("writes the line once however many times the description is rebuilt, and Rovara's in-place edits keep it once", () => {
+    const task = { developerName: "Ada Lovelace", client: "Slack" };
+    const first = bodyFor(task);
+    // Every rewrite builds the description from the task again (never from the text on the code host), so a second build is the same text.
+    expect(bodyFor(task)).toBe(first);
+    expect(first.split("started from Slack").length - 1).toBe(1);
+    expect(first.split("\n---\nRequested by").length - 1).toBe(1);
+    // The edits Rovara makes to an existing description (the scope banner, the eval line) work on their own markers and leave the closing line and the requested-by line as they are.
+    const bannered = withScopeBanner(withScopeBanner(first, "<!-- a -->\n"), "<!-- a -->\n");
+    expect(bannered.endsWith(`\n---\n${developerFooter("Ada Lovelace", "Slack")}`)).toBe(true);
+    expect(bannered.split("via Rovara, started from").length - 1).toBe(1);
+    const evalEdit = withEvalCiLine(first, "Eval CI: passed");
+    if (evalEdit.kind === "changed") {
+      expect(evalEdit.body.endsWith(`\n---\n${developerFooter("Ada Lovelace", "Slack")}`)).toBe(true);
+      expect(evalEdit.body.split("via Rovara, started from").length - 1).toBe(1);
+    }
+    expect(first).toContain(ROVARA_STATUS_START);
+    expect(first).toContain(ROVARA_STATUS_END);
+  });
+
+  it("never puts an address or a Slack ID in the line", () => {
+    for (const name of ["Slack user U0ABC123", "", "   ", "ada@example.com"]) {
+      const line = bodyFor({ developerName: name, client: "Slack" }).split("\n").at(-1)!;
+      expect(line).not.toMatch(/U0ABC123|@example\.com/u);
+      expect(line).toMatch(/^Requested by (the task owner|`[^`]*`) via Rovara, started from Slack$/u);
+    }
   });
 
   it("keeps the whole description within 32 KB with the line", () => {
