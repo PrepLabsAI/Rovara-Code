@@ -5,7 +5,7 @@
 //     limits, and only when nobody waits ahead of it; otherwise its run joins the line (an entry with `resume` set, and `placeWaiting` on the task, in one transaction) and its message is acknowledged.
 //   - `grantResume` is the pump's step for the head of the line when it is a resume: the entry leaves the line, the place is taken (counters conditioned on room) and the run's dispatch message is sent again through the outbox,
 //     all in one transaction, so two places freed at once, or a close at the same moment, can never start a run twice or over the limit.
-//   - A resume entry holds no count of `QUEUE_PER_PERSON_MAX` (a resume is never refused); how many a person can have is bounded by their parked tasks (`PARKED_PER_PERSON_MAX`).
+//   - A resume entry holds no count of `QUEUE_PER_PERSON_MAX` (a resume is never refused); each parked task has at most one entry, and no cap limits how many tasks a person may have parked (the volumes they keep are bounded instead: `parked-volumes.ts`).
 import { change, when, type TransactItem } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import type { DispatchMessage } from "./accept.js";

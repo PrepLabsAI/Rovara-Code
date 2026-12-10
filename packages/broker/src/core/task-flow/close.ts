@@ -83,7 +83,8 @@ export async function finishClose(deps: TaskFlowDeps, task: TaskRecord, parts: P
   await deps.store.update({ key: taskIndexKey(task.developerId, task.createdAt, task.taskId), ops: [change.set("status", "CLOSED"), change.set("updatedAt", now)], condition: when.present() });
   // The workspace is read again once it is closed: a dispatch may have recorded a machine after the first read, and nothing records one on a closed workspace.
   const closed = await readWorkspace(deps, task.workspaceId);
-  await stopMachines(deps, [workspace?.machine?.machineId, closed?.machine?.machineId], [workspace?.machineReservationId, closed?.machineReservationId, task.admissionReservationId]);
+  // A workspace whose volume was released while the task waited has no machine, but its session is still marked resumable: ending that machine's session for good is what a close does for it.
+  await stopMachines(deps, [workspace?.machine?.machineId, closed?.machine?.machineId, closed?.releasedMachineId], [workspace?.machineReservationId, closed?.machineReservationId, task.admissionReservationId]);
   // The host is told once: a task a merge already ended is not announced again by its close (`task-end.ts`).
   await announceTaskEnd(deps, task.taskId, "closed");
   // The place this close gave back goes to the oldest task the person has waiting.

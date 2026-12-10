@@ -26,7 +26,8 @@ import { admit, releaseAdmission } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { KEEP_GOING_REFUSED_WORDS, pausedAtLimit, waitsForKeepGoing } from "./keep-going.js";
 import { loadOwnedTask, readTask } from "./reads.js";
-import type { TaskRecord } from "./records.js";
+import type { TaskRecord, WorkspaceRecord } from "./records.js";
+import { reopenFailedRePrepare } from "./re-prepare.js";
 import { newId } from "./support.js";
 
 /** The `Admission` action name of one more round of work on a task a person asked for. Cloud's adapter answers it; Code's default allows it. */
@@ -34,6 +35,17 @@ export const OWNER_ROUND_ADMISSION_ACTION = "task.round";
 
 export const CLOSED_TASK = "This task is closed. Start a new one.";
 export const NEVER_STARTED_TASK = "This task never started and its workspace was released. Start a new task, and close this one.";
+/** A task whose workspace could not be set up again after it was released while the task waited for you (it has its work on a pull request). */
+export const REPREPARE_FAILED_TASK = "Rovara couldn't set up this task's workspace again. Try again, or close the task.";
+
+/**
+ * The workspace a person's action may start work on. One whose preparation made again failed (`re-prepare.ts`) is opened again, so the action prepares it again; a workspace that never started is refused in words that say so, and
+ * one that could not be opened (it changed meanwhile) in words that say to try again.
+ */
+export async function requireStartableWorkspace(deps: TaskFlowDeps, workspace: WorkspaceRecord): Promise<void> {
+  if (workspace.status !== "PREPARATION_FAILED" || await reopenFailedRePrepare(deps, workspace) !== undefined) return;
+  throw agentXError("CONFIG_INVALID", workspace.volumeReleasedAt === undefined ? NEVER_STARTED_TASK : REPREPARE_FAILED_TASK);
+}
 /** What a free-form turn on a workflow task is refused with (Cloud's words): its steps are moved by its approvals, a send back or its findings. */
 export const GATED_TASK_TURN_REFUSAL = "This task is waiting on its own approval steps. Use its approval buttons or the task's decision tool instead of sending more instructions.";
 export const WAITING_FOR_SPEND = "This task is waiting for more spend to be approved. Sending it on cannot skip that approval.";

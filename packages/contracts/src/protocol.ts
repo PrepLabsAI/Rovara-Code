@@ -469,8 +469,8 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
        */
       testServices: z.object({ dependencies: z.array(TaskDependencyPlanSchema).min(1).max(TASK_DEPENDENCY_PLAN_MAX) }).strict().optional(),
     }).strict().superRefine((payload, context) => {
-      if (payload.setupMode !== undefined && (payload.readOnly === true || payload.pins !== undefined || payload.checkout !== undefined || payload.savedEnvBuild !== undefined || payload.setupProve !== undefined || payload.evalHealth !== undefined || payload.testServices !== undefined)) {
-        context.addIssue({ code: "custom", path: ["setupMode"], message: "best effort is for a task's own preparation, which runs the project's setup; a read-only or pinned preparation never does" });
+      if (payload.setupMode !== undefined && (payload.readOnly === true || payload.checkout !== undefined || payload.savedEnvBuild !== undefined || payload.setupProve !== undefined || payload.evalHealth !== undefined || payload.testServices !== undefined)) {
+        context.addIssue({ code: "custom", path: ["setupMode"], message: "best effort is for a task's own preparation, which runs the project's setup; a read-only preparation never does" });
       }
       if (payload.phase !== undefined && (payload.setupMode === undefined || payload.savedEnv !== undefined)) {
         context.addIssue({ code: "custom", path: ["phase"], message: "the two phases are for a task's own best-effort start, which does not use a saved environment" });

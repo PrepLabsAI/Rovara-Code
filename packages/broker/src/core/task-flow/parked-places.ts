@@ -16,8 +16,9 @@ import { hasRoom, releaseItems } from "./limits.js";
 import { workflowEnded } from "./finished-slots.js";
 import { PARKED_PREFIX, boundParkedVolumes, parkedRowKey } from "./parked-volumes.js";
 import { personWaitOf, waitsOnPerson } from "./waits-on-person.js";
-import { fromDocument, type TaskRecord } from "./records.js";
+import { fromDocument, type TaskRecord, type WorkspaceRecord } from "./records.js";
 import { iso, log } from "./support.js";
+import { locateWorkspace } from "./workspace-location.js";
 
 export { PARKED_VOLUMES_MAX, parkedRowKey } from "./parked-volumes.js";
 
@@ -30,13 +31,16 @@ async function parkOne(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean> {
   if (workflow === undefined || !stillOpen(task, deps.companyId) || task.placeParkedAt !== undefined || task.placeFreedAt !== undefined || !waitsOnPerson(workflow)) return false;
   if (await deps.store.get(chargeMarkerKey(task.charge, task.taskId)) === undefined) return false;
   const at = iso(deps);
+  // A task re-parked after a resume whose workspace was released and not prepared again holds no volume: its row says so, so the bound does not count it.
+  const workspace = fromDocument<WorkspaceRecord>((await locateWorkspace(deps, task.workspaceId))?.workspace);
+  const holdsNoVolume = workspace?.volumeReleasedAt !== undefined && workspace.machine === undefined;
   const result = await deps.store.transact([
     {
       kind: "update", key: taskKey(task.taskId), ops: [change.set("placeParkedAt", at)],
       condition: when.and(when.eq("companyId", deps.companyId), when.notExists("closedAt"), when.notExists("closeOperationId"), when.notExists("queued"), when.notExists("placeParkedAt"), when.notExists("placeFreedAt"), when.eq(["workflow", "revision"], workflow.revision), when.eq(["workflow", "state"], workflow.state)),
     },
     ...releaseItems(task.charge, task.taskId),
-    { kind: "put", item: { ...parkedRowKey(task.charge, task.taskId), entityType: "DEVELOPER_LIMIT_TASK", taskId: task.taskId, memberSk: task.charge.member.sk, parkedAt: at }, condition: when.absent() },
+    { kind: "put", item: { ...parkedRowKey(task.charge, task.taskId), entityType: "DEVELOPER_LIMIT_TASK", taskId: task.taskId, memberSk: task.charge.member.sk, parkedAt: at, ...(holdsNoVolume ? { volumeReleasedAt: workspace.volumeReleasedAt } : {}) }, condition: when.absent() },
   ]);
   if (result.applied) log(deps, { event: "task_flow.park", taskId: task.taskId, reason: personWaitOf(workflow) });
   return result.applied;

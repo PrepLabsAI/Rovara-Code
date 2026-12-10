@@ -33,6 +33,7 @@ import { securityStartFor } from "./security-review-tier.js";
 import { mutationDispatchPart } from "./mutation-check.js";
 import { detectedChecksPart } from "./detected-checks.js";
 import { fakesFor } from "../plan/plan-setup.js";
+import { reopenFailedRePrepare } from "../task-flow/re-prepare.js";
 import {
   AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands,
   sendBackPrompt, sendBackProblemsPromptSection,
@@ -62,8 +63,11 @@ export async function locate(deps: TaskFlowDeps, row: RowRef, where: (workflow: 
   const task = await readTask(deps, row.taskId);
   const workflow = task?.workflow;
   if (task === undefined || task.closedAt !== undefined || workflow === undefined || workflow.revision !== row.workflowRevision || !where(workflow)) return "stale";
-  const workspace = await readWorkspace(deps, task.workspaceId);
-  if (workspace === undefined || workspace.status === "CLOSED" || workspace.status === "PREPARATION_FAILED") return "stale";
+  const read = await readWorkspace(deps, task.workspaceId);
+  if (read === undefined || read.status === "CLOSED") return "stale";
+  // A workspace whose preparation made again failed (`re-prepare.ts`) is opened for a step asked for after the failure, so it prepares again; the step that waited for the failed one is dropped, as for any failed preparation.
+  const workspace = read.status === "PREPARATION_FAILED" ? await reopenFailedRePrepare(deps, read, row.workflowRevision) : read;
+  if (workspace === undefined) return "stale";
   if (workspace.status === "PREPARING") return "waiting";
   return { task: task as Located["task"], workspace };
 }

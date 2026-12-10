@@ -170,6 +170,10 @@ export interface WorkspaceRecord {
    * first (`re-prepare.ts`), from the project's repositories and the pull request's branch, and the preparation's success removes this. Set before the volume is destroyed, so a step never reaches an empty volume.
    */
   volumeReleasedAt?: string;
+  /** The id of the machine whose volume was released, so a close of the task can end that machine's session for good (`close.ts`). Removed with `volumeReleasedAt`. */
+  releasedMachineId?: string;
+  /** The workflow revision at which a preparation made again failed. A step asked for at a later revision (a person's next action) opens the workspace to try again; the step that was waiting at this one is dropped. Removed with `volumeReleasedAt`. */
+  rePrepareFailedRevision?: number;
   /** The sparse by-project index keys (WORKSPACE_PROJECT_INDEX). */
   workspaceProject: string;
   workspaceCreatedAt: string;

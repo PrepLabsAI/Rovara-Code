@@ -2,16 +2,19 @@
 // all published has its machine and volume released (as a close releases them) and says so on its workspace; unpublished work is never released; nothing safe to release is logged once a day and the task is parked all the same; and the
 // next step of a released task prepares its workspace again first.
 import { describe, expect, it } from "vitest";
-import { change, decideWorkflow, type JsonValue } from "@agentx/contracts";
+import { change, type JsonValue } from "@agentx/contracts";
+import { rePreparing, reopenFailedRePrepare } from "../../packages/broker/src/core/task-flow/re-prepare.js";
+import { REPREPARE_FAILED_TASK, NEVER_STARTED_TASK, requireStartableWorkspace } from "../../packages/broker/src/core/task-flow/owner-round.js";
+import { locate } from "../../packages/broker/src/core/build-step/start.js";
+import { retakeItems } from "../../packages/broker/src/core/task-flow/parked-places.js";
+import { iso } from "../../packages/broker/src/core/task-flow/support.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { OPERATION_SK_PREFIX, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { PARKED_VOLUMES_MAX, boundParkedVolumes, parkedRowKey, releaseParkedVolume, releaseReasonOf } from "../../packages/broker/src/core/task-flow/parked-volumes.js";
 import { syncParkedPlaces } from "../../packages/broker/src/core/task-flow/parked-places.js";
 import { fromDocument, type OperationRecord, type WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
-import { BASE, NOW, finish, nextJob, plannedStructured, taskOf, world, type World } from "../support/design-review-flow-world.js";
-import { planDocument } from "../support/plan-documents.js";
+import { BASE, finish, nextJob, taskOf, world, type World } from "../support/design-review-flow-world.js";
 
 const DIGEST = "d".repeat(64);
 const MEMBER = { pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" };
@@ -38,9 +41,11 @@ async function idleWithMachine(h: Harness, taskId: string): Promise<string> {
   return handle.machineId;
 }
 /** Starts a task, leaves it waiting on a person with a machine, and parks it. Time moves on so the parked order is the start order. */
-async function parked(h: Harness, label: string, workflow: Record<string, unknown>): Promise<{ taskId: string; machineId: string }> {
+async function parked(h: Harness, label: string, workflow: Record<string, unknown>, options: { base?: false } = {}): Promise<{ taskId: string; machineId: string }> {
   const { task } = await start(h, label);
   const machineId = await idleWithMachine(h, task.taskId);
+  // The commit the task started from (the first preparation reports it once); a re-prepare is pinned to it.
+  if (options.base !== false) await h.store.update({ key: taskKey(task.taskId), ops: [change.set("preparedBase", [{ repositoryId: "demo", baseCommitSha: BASE }] as JsonValue)] });
   await setWorkflow(h, task.taskId, workflow);
   h.clock.advance(1);
   await syncParkedPlaces(h.deps, (await readTask(h.deps, task.taskId))!.charge);
@@ -55,11 +60,12 @@ const eventsOf = (lines: Array<Record<string, unknown>>, event: string) => lines
 
 describe("which parked work is all published", () => {
   const wf = (patch: Record<string, unknown>) => ({ stage: "PLAN_REVIEW", state: "WAITING", ...patch }) as never;
-  it("is a pull request open with exactly the reviewed code, or a task that built nothing", () => {
+  it("is a pull request open with exactly the reviewed code, and nothing else: a task that is still planning built nothing, and its plan is made against a base a later preparation would not give back", () => {
     expect(releaseReasonOf(wf(published))).toBe("work_published");
-    expect(releaseReasonOf(wf(planWaiting))).toBe("nothing_to_publish");
-    expect(releaseReasonOf(wf({ stage: "UNDERSTAND", state: "WAITING" }))).toBe("nothing_to_publish");
-    expect(releaseReasonOf(wf({ stage: "PLAN", state: "BLOCKED" }))).toBe("nothing_to_publish");
+    expect(releaseReasonOf(wf(planWaiting))).toBeUndefined();
+    expect(releaseReasonOf(wf({ stage: "UNDERSTAND", state: "WAITING" }))).toBeUndefined();
+    expect(releaseReasonOf(wf({ stage: "PLAN", state: "BLOCKED" }))).toBeUndefined();
+    expect(releaseReasonOf(wf({ stage: "PLAN_CRITIQUE", state: "WAITING" }))).toBeUndefined();
   });
 
   it("is never code that was built and is not on an open pull request holding exactly it", () => {
@@ -97,7 +103,7 @@ describe("the bound on the volumes parked tasks hold", () => {
     expect(h.machines.released, "at the bound nothing is released").toEqual([]);
     const before = await counter(h);
     tasks.push(await parked(h, "the 26th", published));
-    tasks.push(await parked(h, "the 27th", planWaiting));
+    tasks.push(await parked(h, "the 27th", published));
     // The two oldest went, in the order they were parked; nobody else was touched.
     expect(h.machines.released).toEqual([tasks[0]!.machineId, tasks[1]!.machineId]);
     for (const [index, entry] of tasks.entries()) {
@@ -169,6 +175,34 @@ describe("the bound on the volumes parked tasks hold", () => {
     await parked(h, "another one", unpublished);
     expect(eventsOf(lines, "task_flow.parked_over_bound")).toHaveLength(2);
     expect(await counter(h)).toBe(0);
+  });
+
+  it("a task that is still planning is never released, however many are parked: past the bound the person is logged and every one is parked all the same", async () => {
+    const h = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
+    await h.registerProject();
+    const lines = logsOf(h);
+    const ids: string[] = [];
+    for (let n = 0; n < PARKED_VOLUMES_MAX + 2; n += 1) ids.push((await parked(h, `plan ${String(n)}`, n % 2 === 0 ? planWaiting : { stage: "UNDERSTAND", state: "WAITING" })).taskId);
+    expect(h.machines.released, "a plan waiting for its owner keeps its volume").toEqual([]);
+    for (const id of ids) {
+      const task = (await readTask(h.deps, id))!;
+      expect((await workspaceOf(h, task.workspaceId)).volumeReleasedAt, id).toBeUndefined();
+      expect(task.placeParkedAt, id).toBeDefined();
+    }
+    expect(await counter(h)).toBe(0);
+    expect(eventsOf(lines, "task_flow.parked_over_bound")).toHaveLength(1);
+    expect(eventsOf(lines, "task_flow.parked_volume_released")).toEqual([]);
+  });
+
+  it("a task with no recorded base, or with more than one, is never released: the preparation made again has no one commit to be pinned to", async () => {
+    const h = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
+    await h.registerProject();
+    const none = await parked(h, "no base", published, { base: false });
+    expect(await releaseParkedVolume(h.deps, (await readTask(h.deps, none.taskId))!)).toBe(false);
+    const two = await parked(h, "two repositories", published);
+    await h.store.update({ key: taskKey(two.taskId), ops: [change.set("preparedBase", [{ repositoryId: "demo", baseCommitSha: BASE }, { repositoryId: "other", baseCommitSha: BASE }] as JsonValue)] });
+    expect(await releaseParkedVolume(h.deps, (await readTask(h.deps, two.taskId))!)).toBe(false);
+    expect(h.machines.released).toEqual([]);
   });
 
   it("an adapter that cannot release a volume of an open task releases nothing: the same as nothing safe", async () => {
@@ -259,75 +293,131 @@ const operationsOf = async (w: World): Promise<OperationRecord[]> => {
   return page.items.map((item) => fromDocument<OperationRecord>(item)!).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
 };
 
-/** Understand, the Quick plan and its check: the plan now waits for its owner. */
-async function toPlanForOwner(w: World): Promise<void> {
+/** A task whose plan was approved, coded and published: the world's own first preparation recorded its base, and the task now waits for the merge with its pull request open. Parked, and its volume released. */
+async function releasedPullRequestTask(): Promise<World> {
+  const w = await world({ mode: "never" });
   await finish(w, (await nextJob(w)).operation, prepared);
-  const understand = await nextJob(w);
-  await finish(w, understand.operation, { kind: "understood", assessment: { kind: "ready", path: "QUICK", restatement: "Add refunds.", assumptions: [] } });
-  const planning = await nextJob(w);
-  await finish(w, planning.operation, plannedStructured(w, planning.operation, planDocument({ claims: [{ id: "1", text: "Small.", evidence: [{ kind: "code", path: "src/a.ts", startLine: 1, endLine: 2 }] }] }), 1));
-  await finish(w, (await nextJob(w)).operation, { kind: "ended" });
-  expect((await taskOf(w)).workflow).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING" });
-}
-async function approvePlan(w: World): Promise<void> {
-  const waiting = (await taskOf(w)).workflow;
-  const after = decideWorkflow(waiting, { requestId: newRequestId(), expectedRevision: waiting.revision, decision: "APPROVE", artifactDigest: waiting.artifacts.at(-1)!.sha256, reason: "ok" }, { actorId: waiting.ownerId, role: "TASK_OWNER" }, { now: NOW, allowedSkipStages: [] });
-  const written = await w.h.store.transact([
-    { kind: "update", key: taskKey(w.taskId), ops: [{ op: "set", path: ["workflow"], value: JSON.parse(JSON.stringify(after)) as never }], condition: { op: "eq", path: ["workflow", "revision"], value: waiting.revision } },
-    dispatchRowItem(w.h.deps, w.taskId, after.revision, "IMPLEMENT", NOW),
-  ]);
-  expect(written.applied).toBe(true);
+  // The first step the task started (its understanding) is on the machine; the test takes the workspace as idle when that step ended.
+  await nextJob(w);
+  await setWorkflow(w.h, w.taskId, published);
+  await syncParkedPlaces(w.h.deps, (await taskOf(w)).charge);
+  expect((await taskOf(w)).placeParkedAt, "waiting for the merge gave its place back").toBeDefined();
+  expect((await taskOf(w)).preparedBase).toEqual([{ repositoryId: "demo", baseCommitSha: BASE }]);
+  // The first preparation ended with the workspace idle: a machine for the later steps.
+  await idleWithMachine(w.h, w.taskId);
+  expect(await releaseParkedVolume(w.h.deps, await taskOf(w))).toBe(true);
+  expect(await workspaceId(w)).toMatchObject({ status: "READY", activeOperationId: null, volumeReleasedAt: expect.any(String) as string });
+  return w;
 }
 
-describe("a released task resumes: its workspace is prepared again first", () => {
-  it("the plan is approved after the volume was released: a preparation runs on a new machine, then the coding step, and the task never ran on an empty volume", async () => {
-    const w = await world({ mode: "never" });
-    await toPlanForOwner(w);
-    const first = (await operationsOf(w)).find((operation) => operation.kind === "prepare")!;
-    const firstMachine = (await workspaceId(w)).machine!.machineId;
-    const charge = (await taskOf(w)).charge;
-    // The plan waits for its owner: the task is parked, and (nothing was built) its volume is released.
-    await syncParkedPlaces(w.h.deps, charge);
-    expect((await taskOf(w)).placeParkedAt, "the waiting plan gave its place back").toBeDefined();
-    expect(await releaseParkedVolume(w.h.deps, await taskOf(w))).toBe(true);
-    expect(await workspaceId(w)).toMatchObject({ status: "READY", activeOperationId: null, volumeReleasedAt: expect.any(String) as string });
-    expect((await workspaceId(w)).machine).toBeUndefined();
-    expect(w.h.machines.released).toEqual([firstMachine]);
+/** The step gate for the task's next step: starts the preparation again and hands its job to the (new) machine. */
+async function startedRePreparation(w: World) {
+  expect(await rePreparing(w.h.deps, await taskOf(w), await workspaceId(w))).toBe(true);
+  return nextJob(w);
+}
 
-    await approvePlan(w);
-    await w.h.flow.sweepOnce();
-    // The coding step did not start: the workspace is held by a new preparation, made from the task's own first one.
-    const again = (await operationsOf(w)).filter((operation) => operation.kind === "prepare" && operation.rePrepare === true);
-    expect(again).toHaveLength(1);
-    expect(again[0]!.dispatch.payload).toEqual(first.dispatch.payload);
-    expect((await operationsOf(w)).filter((operation) => operation.workflowMode === "IMPLEMENT"), "no coding on a released workspace").toEqual([]);
-    expect(await workspaceId(w)).toMatchObject({ status: "BUSY", activeOperationId: again[0]!.id });
-
-    const job = await nextJob(w);
-    expect(job.invocation).toMatchObject({ kind: "prepare" });
-    expect(job.operation.id).toBe(again[0]!.id);
-    const secondMachine = (await workspaceId(w)).machine!.machineId;
-    expect(secondMachine, "a new machine with a new volume").not.toBe(firstMachine);
-    await finish(w, job.operation, prepared);
-    // The preparation's success clears the mark, and the coding step that waited starts on the new machine.
-    expect((await workspaceId(w)).volumeReleasedAt).toBeUndefined();
-    const coding = await nextJob(w);
-    expect(coding.invocation).toMatchObject({ kind: "task", payload: { workflowMode: "IMPLEMENT" } });
-    expect((await workspaceId(w)).machine!.machineId).toBe(secondMachine);
-    // The task holds its place again, once.
-    expect((await w.h.store.get({ pk: MEMBER.pk, sk: "MEMBER" }))?.["count"]).toBe(1);
-    expect((await taskOf(w)).placeParkedAt).toBeUndefined();
+describe("a released task resumes: its workspace is prepared again first, at the commit the task started from", () => {
+  it("the preparation made again is pinned to the recorded base (the first one was not), runs on a new machine, and its success clears the mark without moving the base", async () => {
+    const w = await releasedPullRequestTask();
+    const first = (await operationsOf(w)).find((operation) => operation.kind === "prepare" && operation.rePrepare !== true)!;
+    expect(first.dispatch.payload).not.toHaveProperty("pins");
+    const releasedMachine = (await workspaceId(w)).releasedMachineId;
+    expect(releasedMachine, "the id of the machine whose volume went is kept for a close").toBeDefined();
+    const job = await startedRePreparation(w);
+    // The preparation is the first one's own payload plus the pins: the worker prepares each repository AT the pin, so the files, the "before" checks and the candidate's base are the ones the pull request was made against.
+    expect(job.invocation.kind).toBe("prepare");
+    expect(job.invocation.payload).toMatchObject({ setupMode: "best_effort", pins: [{ repository: "demo", commit: BASE }] });
+    expect(job.operation.rePrepare).toBe(true);
+    expect((await workspaceId(w)).machine!.machineId, "a new machine with a new volume").not.toBe(releasedMachine);
+    expect((await operationsOf(w)).filter((operation) => operation.kind === "prepare" && operation.rePrepare === true)).toHaveLength(1);
+    // Main moved on while the task waited: a worker that could not pin would report today's head. The base the task keeps is still the recorded one.
+    await finish(w, job.operation, { kind: "prepared", base: [{ repositoryId: "demo", baseCommitSha: "c".repeat(40) }] });
+    expect((await taskOf(w)).preparedBase).toEqual([{ repositoryId: "demo", baseCommitSha: BASE }]);
+    const after = await workspaceId(w);
+    expect(after).toMatchObject({ status: "READY", activeOperationId: null });
+    for (const field of ["volumeReleasedAt", "releasedMachineId", "rePrepareFailedRevision"]) expect(after, field).not.toHaveProperty(field);
   });
 
-  it("a step that is asked for again while the preparation runs does not start a second one", async () => {
-    const w = await world({ mode: "never" });
-    await toPlanForOwner(w);
-    await syncParkedPlaces(w.h.deps, (await taskOf(w)).charge);
-    expect(await releaseParkedVolume(w.h.deps, await taskOf(w))).toBe(true);
-    await approvePlan(w);
-    await w.h.flow.sweepOnce();
-    await w.h.flow.sweepOnce();
-    await w.h.flow.sweepOnce();
+  it("a step asked for again while the preparation runs does not start a second one", async () => {
+    const w = await releasedPullRequestTask();
+    await startedRePreparation(w);
+    expect(await rePreparing(w.h.deps, await taskOf(w), await workspaceId(w))).toBe(true);
     expect((await operationsOf(w)).filter((operation) => operation.rePrepare === true)).toHaveLength(1);
+  });
+});
+
+describe("a preparation made again that fails is tried again by the person's next action", () => {
+  async function failed(): Promise<{ w: World; revision: number }> {
+    const w = await releasedPullRequestTask();
+    const job = await startedRePreparation(w);
+    await finish(w, job.operation, undefined, "FAILED", "the worker could not clone the repository");
+    const workspace = await workspaceId(w);
+    const revision = (await taskOf(w)).workflow.revision;
+    expect(workspace).toMatchObject({ status: "PREPARATION_FAILED", volumeReleasedAt: expect.any(String) as string, rePrepareFailedRevision: revision });
+    return { w, revision };
+  }
+
+  it("the step that waited for the failed preparation is dropped (nothing retries it by itself), and a step asked for after the failure opens the workspace so it prepares again and then runs", async () => {
+    const { w, revision } = await failed();
+    expect(await locate(w.h.deps, { taskId: w.taskId, workflowRevision: revision }, () => true), "the old step is dropped as a failed preparation's step is").toBe("stale");
+    expect((await workspaceId(w)).status).toBe("PREPARATION_FAILED");
+    // The person acts (a fix, a retry, a send back): the workflow moves on, and its step finds the workspace opened.
+    await setWorkflow(w.h, w.taskId, {});
+    const next = (await taskOf(w)).workflow.revision;
+    const found = await locate(w.h.deps, { taskId: w.taskId, workflowRevision: next }, () => true);
+    expect(found).not.toBe("stale");
+    expect(found).not.toBe("waiting");
+    expect((await workspaceId(w)).status).toBe("READY");
+    const job = await startedRePreparation(w);
+    expect(job.operation.rePrepare).toBe(true);
+    expect((await operationsOf(w)).filter((operation) => operation.rePrepare === true), "a new preparation, not the failed one").toHaveLength(2);
+    await finish(w, job.operation, prepared);
+    expect(await workspaceId(w)).toMatchObject({ status: "READY" });
+    expect(await workspaceId(w)).not.toHaveProperty("volumeReleasedAt");
+  });
+
+  it("a person's action opens it directly; the words for one that could not be opened say to try again or close, and a task that never started keeps its own words", async () => {
+    const { w } = await failed();
+    const workspace = await workspaceId(w);
+    // Changed meanwhile (an older read): not opened, and the words are the re-preparation's.
+    await expect(requireStartableWorkspace(w.h.deps, { ...workspace, fence: workspace.fence - 1 })).rejects.toThrow(REPREPARE_FAILED_TASK);
+    expect(REPREPARE_FAILED_TASK).toBe("Rovara couldn't set up this task's workspace again. Try again, or close the task.");
+    await expect(requireStartableWorkspace(w.h.deps, { ...workspace, volumeReleasedAt: undefined } as unknown as WorkspaceRecord)).rejects.toThrow(NEVER_STARTED_TASK);
+    await requireStartableWorkspace(w.h.deps, workspace);
+    expect((await workspaceId(w)).status).toBe("READY");
+    // Opening it again changes nothing: it is not failed any more.
+    expect(await reopenFailedRePrepare(w.h.deps, await workspaceId(w))).toBeUndefined();
+  });
+});
+
+describe("what a released workspace leaves behind", () => {
+  it("a close of the task ends the released machine's session for good (so the session is no longer resumable)", async () => {
+    const h = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
+    await h.registerProject();
+    const one = await parked(h, "published", published);
+    expect(await releaseParkedVolume(h.deps, (await readTask(h.deps, one.taskId))!)).toBe(true);
+    const terminated: string[] = [];
+    const terminate = h.machines.terminate.bind(h.machines);
+    h.machines.terminate = async (id: string) => { terminated.push(id); await terminate(id); };
+    await h.flow.close(h.owner, one.taskId);
+    expect(terminated).toContain(one.machineId);
+  });
+
+  it("a task parked again after a resume whose workspace is still released says it holds no volume, so the bound does not count it; one that holds a volume says nothing", async () => {
+    const h = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
+    await h.registerProject();
+    const one = await parked(h, "published", published);
+    expect(await releaseParkedVolume(h.deps, (await readTask(h.deps, one.taskId))!)).toBe(true);
+    const task = (await readTask(h.deps, one.taskId))!;
+    expect((await h.store.get(parkedRowKey(task.charge, one.taskId)))?.["volumeReleasedAt"]).toBeDefined();
+    // The person resumes it (the place is taken again and the row goes), and it waits again before the workspace was prepared.
+    expect((await h.store.transact(retakeItems(task, iso(h.deps)))).applied).toBe(true);
+    expect((await h.store.get(parkedRowKey(task.charge, one.taskId)))).toBeUndefined();
+    await syncParkedPlaces(h.deps, task.charge);
+    expect((await h.store.get(parkedRowKey(task.charge, one.taskId)))?.["volumeReleasedAt"], "no volume is held").toBeDefined();
+    // The same with a workspace that holds one: counted.
+    const held = await parked(h, "holds a volume", published);
+    const heldTask = (await readTask(h.deps, held.taskId))!;
+    expect((await h.store.get(parkedRowKey(heldTask.charge, held.taskId)))?.["volumeReleasedAt"]).toBeUndefined();
   });
 });

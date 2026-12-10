@@ -15,7 +15,7 @@ import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { pressedRowItem } from "./dispatch-rows.js";
 import { ownerNoteItem, ownerRoundPlaceOf } from "./owner-note.js";
 import { resetReviewerCallsByPerson } from "../build-step/tier-review-budget.js";
-import { CLOSED_TASK, NEVER_STARTED_TASK, WAITING_FOR_SPEND, admitRound, loadTaskAsOwner, ownerWords, parseBody, waitingForSpend, type TaskActionsOptions } from "./owner-round.js";
+import { CLOSED_TASK, WAITING_FOR_SPEND, admitRound, requireStartableWorkspace, loadTaskAsOwner, ownerWords, parseBody, waitingForSpend, type TaskActionsOptions } from "./owner-round.js";
 import { readTask, taskViewOf, type TaskView } from "./reads.js";
 import { readWorkspace, commitWorkflow, runDispatchRow } from "./stage-machine.js";
 import { tellLessons } from "./lessons-tell.js";
@@ -44,7 +44,7 @@ export async function sendBackToCoding(deps: TaskFlowDeps, options: TaskActionsO
   if (!workflowSendBackOffered(workflow)) throw agentXError("CONFIG_INVALID", NO_SEND_BACK_FOR_NOW);
   const workspace = await readWorkspace(deps, task.workspaceId);
   if (workspace === undefined || workspace.status === "CLOSED") throw agentXError("CONFIG_INVALID", CLOSED_TASK);
-  if (workspace.status === "PREPARATION_FAILED") throw agentXError("CONFIG_INVALID", NEVER_STARTED_TASK);
+  await requireStartableWorkspace(deps, workspace);
   const now = iso(deps);
   let returned: WorkflowSnapshot;
   try {

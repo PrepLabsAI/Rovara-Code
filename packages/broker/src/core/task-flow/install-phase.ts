@@ -50,7 +50,7 @@ export function workspaceAfterPrepare(operation: Pick<OperationRecord, "kind" | 
   const released = status === "SUCCEEDED" || (install && status === "CANCELLED");
   const installMark = status !== "SUCCEEDED" ? [] : install ? [change.remove("installPending")] : outcome?.kind === "prepared" && outcome.installPending === true ? [change.set("installPending", true)] : [];
   // A preparation made again for a released volume (`re-prepare.ts`) has put the repositories on the new volume: the release mark goes with its success.
-  const ops = status === "SUCCEEDED" && operation.rePrepare === true ? [...installMark, change.remove("volumeReleasedAt")] : installMark;
+  const ops = status === "SUCCEEDED" && operation.rePrepare === true ? [...installMark, change.remove("volumeReleasedAt"), change.remove("releasedMachineId"), change.remove("rePrepareFailedRevision")] : installMark;
   return { status: released ? "READY" : "PREPARATION_FAILED", ops };
 }
 

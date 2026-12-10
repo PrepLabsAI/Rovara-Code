@@ -65,7 +65,7 @@ import { blockStoppedStep } from "./stopped-step.js";
 import { keepGoingStopOf } from "./keep-going.js";
 import { planningEndedOps } from "./task-limit.js";
 import { startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
-import { rePreparing } from "./re-prepare.js";
+import { noteRePrepareFailed, rePreparing } from "./re-prepare.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import { DEFAULT_PROMPTS, iso, log } from "./support.js";
 import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js"; import { decisionIndexSteps, decisionIndexStepsOfStep, notWrittenBy, peopleFenceMoved } from "./decision-index.js";
@@ -779,7 +779,7 @@ async function handleSpecialPurposeEnd(deps: TaskFlowDeps, task: TaskRecord, ope
 }
 
 async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer: TaskPointerRecord, operation: OperationRecord, ended: EndedOperation): Promise<void> {
-  if (ended.status !== "SUCCEEDED") return;
+  if (ended.status !== "SUCCEEDED") return noteRePrepareFailed(deps, task, operation);
   // The meta repository's commit is the one the broker chose for this preparation, kept only when the worker reports exactly it (a worker or an old manifest never decides it).
   if (ended.outcome?.kind === "prepared" && task.knowledgeCommit === undefined) {
     const chosen = (operation.dispatch.payload["meta"] as { commit?: unknown } | undefined)?.commit;

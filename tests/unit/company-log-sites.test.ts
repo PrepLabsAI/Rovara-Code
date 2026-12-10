@@ -150,13 +150,13 @@ it("a parked task and a released volume each log one line with the consumer comp
     const machine = await h.machines.start({ machineKey: task.workspaceId, companyId: own });
     await h.store.update({ key: workspaceKey(own, task.workspaceId), ops: [change.set("status", "READY"), change.set("activeOperationId", null), change.set("machine", { machineId: machine.machineId, machineKey: machine.machineKey })] });
     const stored = (await readTask(h.deps, task.taskId))!;
-    await h.store.update({ key: taskKey(task.taskId), ops: [change.set("workflow", { ...stored.workflow!, revision: stored.workflow!.revision + 1, stage: "PLAN_REVIEW", state: "WAITING" } as unknown as JsonValue)] });
+    await h.store.update({ key: taskKey(task.taskId), ops: [change.set("workflow", { ...stored.workflow!, revision: stored.workflow!.revision + 1, stage: "WAIT_FOR_MERGE", state: "WAITING", candidate: { digest: "d".repeat(64), repositories: [{ repositoryId: "demo" }] }, pullRequests: [{ repositoryId: "demo", number: 1, url: "https://examplehost/example/demo/pull/1", headSha: "a".repeat(40), candidateDigest: "d".repeat(64), required: true, state: "OPEN" }] } as unknown as JsonValue), change.set("preparedBase", [{ repositoryId: "demo", baseCommitSha: "b".repeat(40) }] as JsonValue)] });
     lines.length = 0;
     await syncParkedPlaces(h.deps, stored.charge);
     expect(await releaseParkedVolume(h.deps, (await readTask(h.deps, task.taskId))!)).toBe(true);
     expect(lines).toEqual([
-      { companyId: own, component: "task-flow", event: "task_flow.park", taskId: task.taskId, reason: "plan_review" },
-      { companyId: own, component: "task-flow", event: "task_flow.parked_volume_released", taskId: task.taskId, reason: "nothing_to_publish" },
+      { companyId: own, component: "task-flow", event: "task_flow.park", taskId: task.taskId, reason: "pull_request" },
+      { companyId: own, component: "task-flow", event: "task_flow.parked_volume_released", taskId: task.taskId, reason: "work_published" },
     ]);
     expect(JSON.stringify(lines)).not.toContain(other);
   }

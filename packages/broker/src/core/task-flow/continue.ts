@@ -10,7 +10,7 @@ import { ContinueDeveloperTaskRequestSchema, agentXError, when, type TransactIte
 import { stageAudit } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { workspaceKeys } from "./workspace-location.js";
-import { CLOSED_TASK, GATED_TASK_TURN_REFUSAL, NEVER_STARTED_TASK, admitRound, loadTaskAsOwner, parseBody, type TaskActionsOptions } from "./owner-round.js";
+import { CLOSED_TASK, GATED_TASK_TURN_REFUSAL, admitRound, requireStartableWorkspace, loadTaskAsOwner, parseBody, type TaskActionsOptions } from "./owner-round.js";
 import { readTask, taskViewOf, type TaskView } from "./reads.js";
 import { fromDocument, type TaskPointerRecord } from "./records.js";
 import { acceptStep, readWorkspace } from "./stage-machine.js";
@@ -39,7 +39,7 @@ export async function continueTask(deps: TaskFlowDeps, options: TaskActionsOptio
   if (task.workflow !== undefined) throw agentXError("WORKSPACE_BUSY", GATED_TASK_TURN_REFUSAL);
   const workspace = await readWorkspace(deps, task.workspaceId);
   if (workspace === undefined || workspace.status === "CLOSED") throw agentXError("CONFIG_INVALID", CLOSED_TASK);
-  if (workspace.status === "PREPARATION_FAILED") throw agentXError("CONFIG_INVALID", NEVER_STARTED_TASK);
+  await requireStartableWorkspace(deps, workspace);
   // A task whose first instructions have not run yet is still starting: they are its first round, and this is not. A task still working holds its workspace; any other state that cannot take a round is the step's own WAITING, below.
   const pointer = fromDocument<TaskPointerRecord>(await deps.store.get((await workspaceKeys({ store: deps.store, companyId: task.companyId }, task.workspaceId)).taskPointerKey()));
   if (pointer?.pendingPrompt !== undefined || workspace.activeOperationId !== null) throw agentXError("TASK_BUSY", STILL_WORKING);

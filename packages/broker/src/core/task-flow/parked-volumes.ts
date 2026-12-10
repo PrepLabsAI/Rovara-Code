@@ -1,7 +1,8 @@
 // A task that waits on a person always gives its open-task place back (`parked-places.ts`); there is no cap on how many may. What is bounded is what idle parked tasks keep: their workspace volumes. When a person has more than
-// `PARKED_VOLUMES_MAX` parked tasks that still hold a volume, the OLDEST parked task whose work is all published (its pull request is open with everything pushed, or it has nothing to publish) has its machine and volume released, the
+// `PARKED_VOLUMES_MAX` parked tasks that still hold a volume, the OLDEST parked task whose work is all published (its one pull request is open with everything pushed) has its machine and volume released, the
 // same way a close releases them (`WorkerMachines.releaseVolume`: destroy the machine and its volume; the allowance held for the machine and its machine slot go back). The task stays open, parked and waiting; its workspace record says
-// the volume was released (`volumeReleasedAt`), and the next step that runs on it prepares it again first (`re-prepare.ts`).
+// the volume was released (`volumeReleasedAt`), and the next step that runs on it prepares it again first, at the commit the task started from (`re-prepare.ts`). A task that is only planning is never released: nothing of it is
+// published, and a plan is made against the base it started on, which a preparation made later could not give back.
 //
 // Never lose work: a task with anything unpublished (code not yet on a pull request, a step that stopped part way, a pull request being changed) is never released. When no parked task is safe to release the task is parked anyway and the person's
 // count of held volumes is logged once a day (`task_flow.parked_over_bound`); a place is never kept for it.
@@ -12,7 +13,6 @@ import { chargeRowKey, chargeRowPages } from "./charge-rows.js";
 import { taskKey, type WorkspaceCharge } from "./keys.js";
 import { workflowEnded } from "./finished-slots.js";
 import { firstPreparationOf } from "./re-prepare.js";
-import { workspaceOperations } from "./reads.js";
 import { fromDocument, type TaskRecord, type WorkspaceRecord } from "./records.js";
 import { iso, log } from "./support.js";
 import { personWaitOf } from "./waits-on-person.js";
@@ -28,25 +28,18 @@ const OVER_BOUND_ROW = "PARKED_OVER_BOUND";
 
 export const parkedRowKey = (charge: WorkspaceCharge, taskId: string) => chargeRowKey(charge, `${PARKED_PREFIX}${taskId}`);
 
-/** Why a parked task's volume may be released: its pull request is open and holds everything, or nothing was ever built. */
-export type ReleaseReason = "work_published" | "nothing_to_publish";
+/** Why a parked task's volume may be released: its one pull request is open and holds everything. */
+export type ReleaseReason = "work_published";
 
 type Workflow = NonNullable<TaskRecord["workflow"]>;
-/** Where a workflow has produced no code: planning and understanding only read. */
-const READ_ONLY_STAGES: ReadonlySet<string> = new Set(["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "PLAN_REVIEW"]);
 
 /**
- * Whether the workflow's work is all published, read from what the workflow recorded. Undefined (not safe) for anything else: code that was built and has no open pull request holding exactly it, a fix or a merge of the base being made, a
- * pull request that is not open, a stop at any step that edits.
+ * Whether the workflow's work is all published, read from what the workflow recorded. Undefined (not safe) for anything else: code that was built and has no open pull request holding exactly it, a fix or a merge of the base being made,
+ * a pull request that is not open, a stop at any step that edits, and every task still planning (nothing of it is published, and its plan was made against a base a later preparation would not reproduce).
  */
 export function releaseReasonOf(workflow: Workflow): ReleaseReason | undefined {
-  if (READ_ONLY_STAGES.has(workflow.stage)) return builtNothing(workflow) ? "nothing_to_publish" : undefined;
   return onePullRequestHoldsAll(workflow) ? "work_published" : undefined;
 }
-
-/** Planning only: no candidate, pull request, check, review, fix or merge of the base was ever recorded. */
-const builtNothing = (workflow: Workflow): boolean => workflow.candidate === undefined && (workflow.pullRequests ?? []).length === 0 && workflow.verification === undefined && (workflow.reviews ?? []).length === 0
-  && workflow.fixSource === undefined && workflow.branchSync === undefined;
 
 /**
  * Waiting for the merge with nothing being changed, and ONE open pull request holding exactly the reviewed code of a ONE-repository workspace. A re-prepared workspace is a fresh clone of the default branch, and the worker puts a fix back
@@ -60,11 +53,6 @@ function onePullRequestHoldsAll(workflow: Workflow): boolean {
   if (candidate === undefined || candidate.repositories?.length !== 1 || requests.length !== 1) return false;
   const only = requests[0]!;
   return only.state === "OPEN" && only.headSha !== undefined && only.candidateDigest === candidate.digest;
-}
-
-/** A coding, publishing or maintaining run of the workspace: nothing but planning may have run on a workspace released as having nothing to publish. */
-async function builtAnything(deps: TaskFlowDeps, workspaceId: string): Promise<boolean> {
-  return (await workspaceOperations(deps, workspaceId)).some((operation) => operation.kind === "publish" || operation.kind === "maintain" || (operation.kind === "task" && operation.workflowMode !== undefined && !["UNDERSTAND", "PLAN", "PLAN_CRITIQUE"].includes(operation.workflowMode) && operation.workflowMode !== "REVIEW" && operation.workflowMode !== "FEEDBACK_REVIEW"));
 }
 
 /** Whether the workspace is still idle, released and at the fence it was claimed at. */
@@ -90,14 +78,14 @@ async function releasableOf(deps: TaskFlowDeps, task: TaskRecord): Promise<{ wor
   const workflow = task.workflow;
   if (workflow === undefined || task.companyId !== deps.companyId || task.closedAt !== undefined || task.closeOperationId !== undefined || task.queued !== undefined || task.placeParkedAt === undefined || personWaitOf(workflow) === undefined) return undefined;
   const reason = releaseReasonOf(workflow);
-  if (reason === undefined) return undefined;
+  // The preparation made again is pinned to the commit the task started from (`re-prepare.ts`): a task with no recorded base, or with more than one repository (a fix is put back on the pull request's head only for one), is not released.
+  if (reason === undefined || task.preparedBase?.length !== 1) return undefined;
   const workspace = fromDocument<WorkspaceRecord>((await locateWorkspace(deps, task.workspaceId))?.workspace);
   if (workspace === undefined || workspace.companyId !== deps.companyId || workspace.status !== "READY" || workspace.activeOperationId !== null) return undefined;
   // Released already: nothing is left to destroy.
   if (workspace.volumeReleasedAt !== undefined && workspace.machine === undefined) return undefined;
   // A workspace nothing can prepare again is never released: the step that waits for it would never run.
   if (await firstPreparationOf(deps, workspace.id) === undefined) return undefined;
-  if (reason === "nothing_to_publish" && await builtAnything(deps, workspace.id)) return undefined;
   return { workflow, workspace, reason };
 }
 
@@ -126,7 +114,7 @@ export async function releaseParkedVolume(deps: TaskFlowDeps, task: TaskRecord):
   if (machineId !== undefined && !(await destroyed(deps, release, workspace, machineId, task.taskId))) return false;
   // 3. Forget the machine and say so on the parked row (so the person's count of held volumes goes down). Fenced on the workspace as it was claimed: a step that started since has its own machine to keep.
   const done = await deps.store.transact([
-    { kind: "update", key: location.workspaceKey, ops: [change.remove("machine"), change.remove("machineReservationId"), change.set("updatedAt", at)], condition: when.and(when.exists("volumeReleasedAt"), when.eq("activeOperationId", null), when.eq("fence", workspace.fence), machineId === undefined ? when.notExists("machine") : when.eq(["machine", "machineId"], machineId)) },
+    { kind: "update", key: location.workspaceKey, ops: [change.remove("machine"), change.remove("machineReservationId"), ...(machineId === undefined ? [] : [change.set("releasedMachineId", machineId)]), change.set("updatedAt", at)], condition: when.and(when.exists("volumeReleasedAt"), when.eq("activeOperationId", null), when.eq("fence", workspace.fence), machineId === undefined ? when.notExists("machine") : when.eq(["machine", "machineId"], machineId)) },
     { kind: "update", key: parkedRowKey(task.charge, task.taskId), ops: [change.set("volumeReleasedAt", at)], condition: when.present() },
   ]);
   if (!done.applied) return false;
