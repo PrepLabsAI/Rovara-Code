@@ -3,7 +3,7 @@ import { MEMBERSHIP_READ_FAILED_WORDS, orIfNotMembershipFailure, rethrowMembersh
 import { feedbackOwner, mayRetryPrFeedback } from "../core/pr-feedback/decide.js";
 import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-routes.js";
 import { committedResponse } from "../core/task-flow/committed-response.js";
-import type { WorkflowDecisionRequest } from "@agentx/contracts";
+import type { EvidenceView, WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
@@ -830,25 +830,39 @@ async function handleInboxOrSessionRoute(ctx: RouteContext): Promise<RouteOutcom
   return UNMATCHED;
 }
 
+/**
+ * TE-H1: the task read's `evidence` (the pictures are code-derived, so the SAME rule as the evidence file route that serves them: its read, `evidenceFile`, and its `codeDetails` decided for this reader on this request). Never for a script token
+ * (the file route is not its own), never for a task with no checked code, and never a failure of the task read: a refusal or a fault leaves it out.
+ */
+async function taskBrowserEvidence(ctx: RouteContext, record: TaskRecord): Promise<EvidenceView | undefined> {
+  if (ctx.caller.scriptToken !== undefined || record.workflow?.candidate?.digest === undefined) return undefined;
+  try {
+    const decision = await decideRead(ctx.target, ctx.caller, ctx.membership.role, { read: "evidenceFile", task: record });
+    return decision.codeDetails ? await taskEvidenceViewOf(ctx.target.runtime.flow.deps, ctx.target.blobs, record) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<BrokerResponse | undefined> {
   if (ctx.request.method !== "GET") return undefined;
   const { timer, target } = ctx;
   // Another company's task, or none, answers the same "not found" (the rule checks the company first). A person's own read also lets the People list's commenters and viewers read it (C6, the same
   // live rule) and someone the owner shared the task with (spec 067); a script token reads exactly as before (its own closed list), never through People.
-  const { task: record, codeDetails } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId }));
+  const { task: record } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId }));
   // The three parts below read different records and write none the others read: the testing view needs the block's observation written first (so those two stay in order); the task view and the e2e projection wait for nobody. All three finish before the answer, and a failure answers as the first of them in this order (allInOrder).
-  const [testing, view, e2e] = await allInOrder([
+  const [testing, view, e2e, evidence] = await allInOrder([
     timed(timer, "testing", async () => {
       await observeHostedBlockedTask(target.runtime.flow.deps, record, target.wiring.testEnvironment?.env);
       return hostedTestingView(target.runtime.flow.deps, target.blobs, record, target.wiring.testEnvironment?.env);
     }),
     timed(timer, "task_view", () => taskViewFor(target, record, ctx.caller, ctx.membership, timer)),
     timed(timer, "e2e", () => applicationReadProjection(target.runtime, record, ctx.caller.principal.personId)),
+    // TE-H1: the before and after pictures of the current code, as `evidence.browser` rows (optional: left out when there are none; it never fails the read).
+    timed(timer, "evidence", () => taskBrowserEvidence(ctx, record)),
   ]);
   // Blocked says why and what to do next (the failed check and the end of its output, or a missing project secret); nothing for a task that is not blocked.
   const blocked = await hostedBlockedWhy(target.runtime.flow.deps, target.blobs, record, maySeeTaskMoney(target, record, ctx.caller, ctx.membership)).catch(() => undefined);
-  // TE-H1: the before and after pictures of the current code, as `evidence.browser` rows. Code-derived, so only for a reader of the code details, and never for a script token (the file route is not its own). Optional: left out when there are none.
-  const evidence = codeDetails && ctx.caller.scriptToken === undefined ? await timed(timer, "evidence", () => taskEvidenceViewOf(target.runtime.flow.deps, target.blobs, record)) : undefined;
   return json(200, { task: { ...view, ...(testing === undefined ? {} : { testing }), ...(blocked === undefined ? {} : { blocked }), ...(evidence === undefined ? {} : { evidence }), ...e2e } });
 }
 

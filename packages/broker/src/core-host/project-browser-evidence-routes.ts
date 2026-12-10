@@ -63,75 +63,98 @@ const basisOf = (role: OrgRole): "company-owner" | "company-admin" => (role === 
 
 const digestOf = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+type Registered = NonNullable<Awaited<ReturnType<TaskFlowDeps["projects"]["latest"]>>>;
+const hasCode = (error: unknown): boolean => error instanceof Error && typeof (error as { code?: unknown }).code === "string";
+
+/** The project, for a person who may read it, and who is a company owner or admin; a refusal is thrown (see the rules at the top). */
+async function admit(input: ProjectBrowserEvidenceRouteInput, project: string): Promise<Registered> {
+  if (input.principal.companyId !== input.companyId || input.members === undefined) throw notFound();
+  const who = { companyId: input.companyId, developerId: developerIdOf(input.principal), principal: input.principal };
+  let registered: Registered | undefined;
+  let mayRead: boolean;
+  try {
+    const grant = await input.members.projectGrant(who, project);
+    registered = await input.flow.projects.latest(project);
+    mayRead = roleMay(input.role, "project.read", { name: project, role: grant });
+  } catch { throw unavailable(); }
+  // No role on the project, another company's project and a missing one read the same.
+  if (registered === undefined || !mayRead) throw notFound();
+  // A person who may read the project but is no company owner or admin is told so, in fixed words, for the read as well as the changes.
+  if (!roleMay(input.role, "project.browser_testing")) throw agentXError("FORBIDDEN", WORDS.notAllowed);
+  return registered;
+}
+
+type Recorder = (action: CodeAuditAction, requestId: string, details: JsonObject) => Promise<void>;
+interface Ctx { input: ProjectBrowserEvidenceRouteInput; project: string; registered: Registered; record: Recorder }
+
+/** The recipe a PUT carries, checked whole (strictly) against the contract and the project: its repository, its sign-in. Refused before anything is recorded. */
+function recipeOf(registered: Registered, body: { recipe: unknown }) {
+  const recipe = BrowserEvidenceRecipeSchema.safeParse(body.recipe);
+  if (!recipe.success) throw agentXError("CONFIG_INVALID", problemOf("recipe", recipe.error.issues[0]!));
+  // The app lives in ONE repository. Counted over every repository of the project (a meta repository is in the workspace too), chosen only among the ones that hold code.
+  const everyName = (registered.definition.repositories as ReadonlyArray<{ name: string }>).map((repository) => repository.name);
+  const codeNames = environmentRepositoriesOf(registered.definition.repositories).map((repository) => repository.name);
+  if (recipe.data.repository === undefined && everyName.length > 1) throw agentXError("CONFIG_INVALID", WORDS.repositoryRequired);
+  if (recipe.data.repository !== undefined && !codeNames.includes(recipe.data.repository)) throw agentXError("CONFIG_INVALID", WORDS.unknownRepository);
+  return recipe.data;
+}
+
+async function putRecipe({ input, project, registered, record }: Ctx): Promise<BrokerResponse> {
+  const body = ProjectBrowserEvidenceSaveRequestSchema.safeParse(bodyOf(input.request));
+  if (!body.success) throw agentXError("CONFIG_INVALID", problemOf("", body.error.issues[0]!));
+  const recipe = recipeOf(registered, body.data);
+  // A sign-in must name this project's own saved sign-in: refused here, before any record is written (the save checks it again).
+  if (!recipeFitsProject(project, recipe)) throw agentXError("CONFIG_INVALID", RECIPE_WORDS.badSignIn);
+  const expected = body.data.expectedVersion;
+  const current = await readStoredRecipe(input.flow.store, input.companyId, project);
+  // A retry of a save that was applied (the same recipe now at the next version) answers what it answered, and writes nothing twice.
+  if (current !== undefined && current.version === expected + 1 && digestOf(current.recipe) === digestOf(recipe)) return json(viewOf(current));
+  if ((current?.version ?? 0) !== expected) throw agentXError("CHANGE_STALE", WORDS.stale);
+  await record("project.browser_evidence_set", body.data.requestId, {
+    basis: basisOf(input.role), previousVersion: expected, pages: recipe.routes.length, port: recipe.port, ...(recipe.repository === undefined ? {} : { repository: recipe.repository }),
+    signIn: recipe.signIn !== undefined, video: recipe.video !== undefined, recipeSha256: digestOf(recipe),
+  });
+  await saveStoredRecipe(input.flow.store, input.companyId, project, recipe, { expectedVersion: expected === 0 ? undefined : expected, now: input.now });
+  return json(viewOf(await readStoredRecipe(input.flow.store, input.companyId, project)));
+}
+
+async function deleteRecipe({ input, project, record }: Ctx): Promise<BrokerResponse> {
+  const body = ProjectBrowserEvidenceDeleteRequestSchema.safeParse(bodyOf(input.request));
+  if (!body.success) throw agentXError("CONFIG_INVALID", problemOf("", body.error.issues[0]!));
+  const current = await readStoredRecipe(input.flow.store, input.companyId, project);
+  // Nothing saved: already gone (a retry of an applied removal reads the same).
+  if (current === undefined) return json({ version: 0 });
+  if (current.version !== body.data.expectedVersion) throw agentXError("CHANGE_STALE", WORDS.stale);
+  await record("project.browser_evidence_cleared", body.data.requestId, { basis: basisOf(input.role), previousVersion: current.version, recipeSha256: digestOf(current.recipe) });
+  const removed = await input.flow.store.delete({ key: projectBrowserEvidenceRecipeKey(input.companyId, project), condition: when.and(when.eq("version", current.version), when.eq("orgId", input.companyId), when.eq("project", project)) });
+  if (!removed.applied) throw agentXError("CHANGE_STALE", WORDS.stale);
+  return json({ version: 0 });
+}
+
 /** One request on a project's browser-evidence path, after the dev routes checked the company from membership. A refusal is thrown (the dev routes answer it). */
 export async function routeProjectBrowserEvidence(input: ProjectBrowserEvidenceRouteInput): Promise<BrokerResponse> {
   const match = PATH.exec(input.path);
   if (match === null) throw routeNotServed();
   const project = decodeURIComponent(match[1]!);
-  if (input.principal.companyId !== input.companyId || input.members === undefined) throw notFound();
-  const who = { companyId: input.companyId, developerId: developerIdOf(input.principal), principal: input.principal };
-  let registered;
-  try {
-    const grant = await input.members.projectGrant(who, project);
-    registered = await input.flow.projects.latest(project);
-    // No role on the project, another company's project and a missing one read the same.
-    if (registered === undefined || !roleMay(input.role, "project.read", { name: project, role: grant })) throw notFound();
-  } catch (error) {
-    if (error instanceof Error && "code" in error && (error as { code?: unknown }).code === "NOT_FOUND") throw error;
-    throw unavailable();
-  }
-  // A person who may read the project but is no company owner or admin is told so, in fixed words, for the read as well as the changes.
-  if (!roleMay(input.role, "project.browser_testing")) throw agentXError("FORBIDDEN", WORDS.notAllowed);
-  const store = input.flow.store;
-  const key = projectBrowserEvidenceRecipeKey(input.companyId, project);
-  const record = async (action: CodeAuditAction, requestId: string, details: JsonObject): Promise<void> => {
+  const registered = await admit(input, project);
+  const record: Recorder = async (action, requestId, details) => {
     const event: AuditEvent = {
       eventId: `${action}:${input.companyId}:${project}:${requestId}`, companyId: input.companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: input.principal.personId },
       action, subject: { type: "project", id: project }, details,
     };
     try { await input.audit.record(event); } catch { throw unavailable(); }
   };
+  const ctx: Ctx = { input, project, registered, record };
   try {
-    if (input.request.method === "GET") return json(viewOf(await readStoredRecipe(store, input.companyId, project)));
-    if (input.request.method === "PUT") {
-      const body = ProjectBrowserEvidenceSaveRequestSchema.safeParse(bodyOf(input.request));
-      if (!body.success) throw agentXError("CONFIG_INVALID", problemOf("", body.error.issues[0]!));
-      const recipe = BrowserEvidenceRecipeSchema.safeParse(body.data.recipe);
-      if (!recipe.success) throw agentXError("CONFIG_INVALID", problemOf("recipe", recipe.error.issues[0]!));
-      // The app lives in ONE repository. Counted over every repository of the project (a meta repository is in the workspace too), chosen only among the ones that hold code.
-      const everyName = (registered.definition.repositories as ReadonlyArray<{ name: string }>).map((repository) => repository.name);
-      const codeNames = environmentRepositoriesOf(registered.definition.repositories).map((repository) => repository.name);
-      if (recipe.data.repository === undefined && everyName.length > 1) throw agentXError("CONFIG_INVALID", WORDS.repositoryRequired);
-      if (recipe.data.repository !== undefined && !codeNames.includes(recipe.data.repository)) throw agentXError("CONFIG_INVALID", WORDS.unknownRepository);
-      // A sign-in must name this project's own saved sign-in: refused here, before any record is written (the save checks it again).
-      if (!recipeFitsProject(project, recipe.data)) throw agentXError("CONFIG_INVALID", RECIPE_WORDS.badSignIn);
-      const current = await readStoredRecipe(store, input.companyId, project);
-      // A retry of a save that was applied (the same recipe now at the next version) answers what it answered, and writes nothing twice.
-      if (current !== undefined && current.version === body.data.expectedVersion + 1 && digestOf(current.recipe) === digestOf(recipe.data)) return json(viewOf(current));
-      if ((current?.version ?? 0) !== body.data.expectedVersion) throw agentXError("CHANGE_STALE", WORDS.stale);
-      await record("project.browser_evidence_set", body.data.requestId, {
-        basis: basisOf(input.role), previousVersion: body.data.expectedVersion, pages: recipe.data.routes.length, port: recipe.data.port, ...(recipe.data.repository === undefined ? {} : { repository: recipe.data.repository }),
-        signIn: recipe.data.signIn !== undefined, video: recipe.data.video !== undefined, recipeSha256: digestOf(recipe.data),
-      });
-      await saveStoredRecipe(store, input.companyId, project, recipe.data, { expectedVersion: body.data.expectedVersion === 0 ? undefined : body.data.expectedVersion, now: input.now });
-      return json(viewOf(await readStoredRecipe(store, input.companyId, project)));
+    switch (input.request.method) {
+      case "GET": return json(viewOf(await readStoredRecipe(input.flow.store, input.companyId, project)));
+      case "PUT": return await putRecipe(ctx);
+      case "DELETE": return await deleteRecipe(ctx);
+      default: throw routeNotServed();
     }
-    if (input.request.method === "DELETE") {
-      const body = ProjectBrowserEvidenceDeleteRequestSchema.safeParse(bodyOf(input.request));
-      if (!body.success) throw agentXError("CONFIG_INVALID", problemOf("", body.error.issues[0]!));
-      const current = await readStoredRecipe(store, input.companyId, project);
-      // Nothing saved: already gone (a retry of an applied removal reads the same).
-      if (current === undefined) return json({ version: 0 });
-      if (current.version !== body.data.expectedVersion) throw agentXError("CHANGE_STALE", WORDS.stale);
-      await record("project.browser_evidence_cleared", body.data.requestId, { basis: basisOf(input.role), previousVersion: current.version, recipeSha256: digestOf(current.recipe) });
-      const removed = await store.delete({ key, condition: when.and(when.eq("version", current.version), when.eq("orgId", input.companyId), when.eq("project", project)) });
-      if (!removed.applied) throw agentXError("CHANGE_STALE", WORDS.stale);
-      return json({ version: 0 });
-    }
-    throw routeNotServed();
   } catch (error) {
     // The refusals above are fixed words; anything else (a store that cannot answer) is one retryable sentence, never the store's own text.
-    if (error instanceof Error && "code" in error && typeof (error as { code?: unknown }).code === "string") throw error;
+    if (hasCode(error)) throw error;
     throw unavailable();
   }
 }

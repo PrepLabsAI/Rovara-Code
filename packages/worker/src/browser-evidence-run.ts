@@ -104,12 +104,12 @@ function chosenRepository(input: Pick<BrowserEvidenceWorkInput, "repositories" |
   return input.repositories.length === 1 ? only : undefined;
 }
 
-/** Where the project's commands start: the chosen repository's directory relative to the workspace root, in the plain form a project command's `cwd` takes. Undefined when no repository is chosen, or its directory is not a plain folder below the root. */
-function repositoryCwd(input: Pick<BrowserEvidenceWorkInput, "repositories" | "rootPath" | "recipe">): string | undefined {
-  const chosen = chosenRepository(input);
-  if (chosen === undefined) return undefined;
-  const path = relative(input.rootPath, chosen.directory);
-  return path !== "" && ProjectCommandSchema.shape.cwd.safeParse(path).success ? path : undefined;
+/** The repository the app lives in (`chosenRepository`) and where the project's commands start: its directory relative to the workspace root, in the plain form a project command's `cwd` takes. Undefined when no repository is chosen, or its directory is not a plain folder below the root. */
+function appRepository(input: Pick<BrowserEvidenceWorkInput, "repositories" | "rootPath" | "recipe">): { repository: BrowserEvidenceWorkInput["repositories"][number]; cwd: string } | undefined {
+  const repository = chosenRepository(input);
+  if (repository === undefined) return undefined;
+  const path = relative(input.rootPath, repository.directory);
+  return path !== "" && ProjectCommandSchema.shape.cwd.safeParse(path).success ? { repository, cwd: path } : undefined;
 }
 
 /** The changed files of every repository, from its start commit to its checked tree (names only, bounded by the picker). Undefined when any cannot be read, so the pick is "changes unreadable" and never from part of the change. */
@@ -143,11 +143,11 @@ export async function collectBrowserEvidence(input: BrowserEvidenceWorkInput): P
     let seccompProfile: string;
     try { seccompProfile = (input.seccompProfile ?? verifyExecutorSeccompProfile)(); } catch { return notRun("capture_failed"); }
     // The app lives in ONE repository: the recipe's `repository`, or (no name) the workspace's only one. Several repositories and no name, or a name that is none of them, is a run that does not happen (never a guess among several).
-    const chosen = chosenRepository(input);
-    const cwd = repositoryCwd(input);
-    if (chosen === undefined || cwd === undefined) return notRun("capture_failed");
+    const app = appRepository(input);
+    if (app === undefined) return notRun("capture_failed");
+    const { cwd } = app;
     // The pages' globs are written relative to that repository, so only ITS changed files are matched: a file of another repository can never match them by its look-alike path, and a change there picks no page.
-    const scoped = [chosen];
+    const scoped = [app.repository];
     const files = await (input.changedFilesOf?.(scoped) ?? changedFilesOfRepositories(scoped, input.candidateTrees));
     const picked = pickChangedRoutes({ changedFiles: files, recipe: input.recipe });
     if (picked.status === "not_run") return notRun(picked.reason);

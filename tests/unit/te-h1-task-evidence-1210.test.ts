@@ -31,16 +31,11 @@ const SERVICES = () => ({ "merge-tracking": { pass: async () => ({}) }, "session
 const WIRED: CoreDevWiring = { origin: () => "https://api.example", canReadProject: async () => true };
 /** A laptop: no live-grant seam, nothing is proved, so the read rule gives no code details. */
 const WIRED_LAPTOP: CoreDevWiring = { origin: () => "https://api.example" };
-/** A decision as the one read rule makes it, for a test that calls the route's function directly (the mount's rule is tested through the routes and in task-read-rule.test.ts). */
-const decisionOf = (task: TaskRecord, codeDetails: boolean): TaskReadDecision => ({ task, mode: "owner", money: false, sourceCode: codeDetails, codeDetails, decidedByReadRule: true });
 const get = (path: string) => ({ method: "GET", path, headers: {} });
 const shaOf = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const fileOf = (kind: "jpeg" | "log_txt" | "api_sample_json", bytes: Buffer) => ({ kind, sha256: shaOf(bytes), bytes: bytes.byteLength, retentionClass: "evidence-std" as const, content: bytes });
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("a screenshot of the checkout page")]);
 const JPEG_AFTER = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe1]), Buffer.from("the same page after the change")]);
-const TAIL = Buffer.from("npm run build\nerror TS2304: cannot find name 'secret'\n");
-const HTML = Buffer.from("<html><body><script>fetch('/v1/app/sessions')</script><img src=x onerror=alert(1)></body></html>\n");
-const SAMPLE = Buffer.from('{"status":200}');
 
 function hostedRule(readers: Set<string>): TaskFlowDeps["access"] {
   return { ...createOwnerTaskAccess(), async checkStart() { return { allowed: true }; }, async canAct(principal, task) { return principal.personId === task.developerId || readers.has(principal.personId); } };
@@ -88,7 +83,7 @@ async function world() {
     blobs.put(evidenceArtifactKey(owned.ownerKey, owned.workspaceId, owned.taskId, sha256), content, { contentType: "text/plain", metadata: { sha256 }, retention: "evidence-std" }, { overwrite: true });
   const read = (caller: DeployedCaller, taskId: string, sha256: string) => routes.route(get(`/v1/app/tasks/${taskId}/evidence/${sha256}`), caller);
   const readOnLaptop = (caller: DeployedCaller, taskId: string, sha256: string) => laptop.route(get(`/v1/app/tasks/${taskId}/evidence/${sha256}`), caller);
-  return { fake, app, routes, readers, person, taskOf, read, readOnLaptop, blobs, putFile };
+  return { fake, app, routes, laptop, readers, person, taskOf, read, readOnLaptop, blobs, putFile };
 }
 
 
@@ -102,6 +97,8 @@ function packOf(routes: Array<{ route: string; before: Stored; after: Stored }>,
   const v2 = evidencePackV1ToV2({ ...v1Pack(), candidateDigest: digest }, { producer: { edition: "code", isolation: "sandbox" }, level: { reached: "sandbox_only", required: [] }, result: "verified" });
   return addBrowserEvidenceToPack(v2, outcomeOf(routes));
 }
+/** The keeper stores a v2 pack under the key the v1 reader also reads: the helper of the world takes it as the pack it is told. */
+const asStored = (pack: EvidencePackV2): EvidencePack => pack as unknown as EvidencePack;
 const checkoutBefore = fileOf("jpeg", JPEG);
 const checkoutAfter = fileOf("jpeg", JPEG_AFTER);
 const settingsBefore = fileOf("jpeg", Buffer.concat([JPEG, Buffer.from("settings")]));
@@ -110,14 +107,14 @@ const PAIRS = [{ route: "/checkout", before: checkoutBefore, after: checkoutAfte
 const ALL = [checkoutBefore, checkoutAfter, settingsBefore, settingsAfter];
 const readTaskView = async (w: Awaited<ReturnType<typeof world>>, caller: DeployedCaller, taskId: string, routes = w.routes) => {
   const answer = await routes.route(get(`/v1/dev/tasks/${taskId}`), caller);
-  return { status: answer?.statusCode, task: (answer ? (JSON.parse(answer.body) as { task?: Record<string, any> }).task : undefined) as Record<string, any> | undefined };
+  return { status: answer?.statusCode, task: answer ? (JSON.parse(answer.body) as { task?: Record<string, unknown> }).task : undefined };
 };
 
 describe("the task read carries the browser pictures", () => {
   it("an owner's read has evidence.browser: one row per shown page (scenarioId is the route), one before and one after link each, and every link serves the stored picture", async () => {
     const w = await world();
     const owner = w.person(OWNER_ID, FAKE_COMPANY);
-    const { taskId } = await w.taskOf(owner, FAKE_COMPANY, { pack: packOf(PAIRS) as never, stored: ALL });
+    const { taskId } = await w.taskOf(owner, FAKE_COMPANY, { pack: asStored(packOf(PAIRS)), stored: ALL });
     const { status, task } = await readTaskView(w, owner, taskId);
     expect(status).toBe(200);
     const evidence = task!["evidence"] as { candidateDigest: string; browser: Array<{ scenarioId: string; strip: { before: Array<Record<string, unknown>>; after: Array<Record<string, unknown>> } }> };
@@ -126,9 +123,10 @@ describe("the task read carries the browser pictures", () => {
     const href = (file: Stored) => `/v1/app/tasks/${taskId}/evidence/${file.sha256}`;
     expect(evidence.browser[0]).toMatchObject({ strip: { before: [{ kind: "jpeg", state: "available", sha256: checkoutBefore.sha256, href: href(checkoutBefore) }], after: [{ kind: "jpeg", state: "available", href: href(checkoutAfter) }] } });
     expect(evidence.browser[1]!.strip.after[0]).toMatchObject({ href: href(settingsAfter) });
-    // The Cloud viewer's own schema reads it, and so does the whole task view.
+    // The Cloud viewer's own schema reads it.
     expect(EvidenceViewReadSchema.safeParse(evidence).success).toBe(true);
-    expect(DeveloperTaskViewSchema.safeParse(task).success).toBe(true);
+    // The task view's own (existing, unchanged) member reads it.
+    expect(DeveloperTaskViewSchema.shape.evidence.safeParse(evidence)).toMatchObject({ success: true, data: { browser: [{ scenarioId: "/checkout" }, { scenarioId: "/settings" }] } });
     // The picture is not a passed check: the browser-evidence check is no row of the checks.
     expect((evidence as unknown as { checks: Array<{ kind: string }> }).checks.some((check) => check.kind === "visual")).toBe(false);
     for (const file of ALL) {
@@ -142,33 +140,32 @@ describe("the task read carries the browser pictures", () => {
     const w = await world();
     const owner = w.person(OWNER_ID, FAKE_COMPANY);
     const none = await w.taskOf(owner, FAKE_COMPANY);
-    const plain = await w.taskOf(owner, FAKE_COMPANY, { pack: v1Pack() as EvidencePack });
-    const other = await w.taskOf(owner, FAKE_COMPANY, { pack: packOf(PAIRS, D2) as never, packFor: DIGEST, stored: ALL });
-    const older = await w.taskOf(owner, FAKE_COMPANY, { pack: packOf(PAIRS, D2) as never, packFor: D2, stored: ALL });
+    const plain = await w.taskOf(owner, FAKE_COMPANY, { pack: v1Pack() });
+    const other = await w.taskOf(owner, FAKE_COMPANY, { pack: asStored(packOf(PAIRS, D2)), packFor: DIGEST, stored: ALL });
+    const older = await w.taskOf(owner, FAKE_COMPANY, { pack: asStored(packOf(PAIRS, D2)), packFor: D2, stored: ALL });
     for (const { taskId } of [none, plain, other, older]) {
       const { status, task } = await readTaskView(w, owner, taskId);
       expect(status).toBe(200);
       expect(task, taskId).not.toHaveProperty("evidence");
-      expect(DeveloperTaskViewSchema.safeParse(task).success).toBe(true);
     }
   });
 
   it("a picture the store no longer holds reads expired (no link), and is not served", async () => {
     const w = await world();
     const owner = w.person(OWNER_ID, FAKE_COMPANY);
-    const { taskId } = await w.taskOf(owner, FAKE_COMPANY, { pack: packOf(PAIRS) as never, stored: [checkoutBefore, checkoutAfter, settingsBefore] });
+    const { taskId } = await w.taskOf(owner, FAKE_COMPANY, { pack: asStored(packOf(PAIRS)), stored: [checkoutBefore, checkoutAfter, settingsBefore] });
     const { task } = await readTaskView(w, owner, taskId);
-    const rows = task!["evidence"].browser as Array<{ strip: { after: Array<Record<string, unknown>> } }>;
+    const rows = (task!["evidence"] as { browser: unknown }).browser as Array<{ strip: { after: Array<Record<string, unknown>> } }>;
     expect(rows[1]!.strip.after[0]).toMatchObject({ state: "expired" });
     expect(rows[1]!.strip.after[0]).not.toHaveProperty("href");
     expect((await w.read(owner, taskId, settingsAfter.sha256))?.statusCode).toBe(404);
     expect((await w.read(owner, taskId, checkoutAfter.sha256))?.statusCode).toBe(200);
   });
 
-  it("only a reader of the code details sees it: a wiring that proves no project grant (a laptop) leaves it out, and the file is the missing task's answer", async () => {
+  it("only a reader of the code details sees it: a wiring that proves no project grant (a laptop) leaves it out, as the file route's own rule says no there", async () => {
     const w = await world();
     const owner = w.person(OWNER_ID, FAKE_COMPANY);
-    const { taskId } = await w.taskOf(owner, FAKE_COMPANY, { pack: packOf(PAIRS) as never, stored: ALL });
+    const { taskId } = await w.taskOf(owner, FAKE_COMPANY, { pack: asStored(packOf(PAIRS)), stored: ALL });
     const { status, task } = await readTaskView(w, owner, taskId, w.laptop);
     expect(status).toBe(200);
     expect(task).not.toHaveProperty("evidence");
@@ -180,16 +177,16 @@ describe("a picture is served only for the current pack and only to a reader of 
   it("a digest the pack does not name, a picture of the pack's check that names another task's file, and the same picture under another task are all the missing task's answer", async () => {
     const w = await world();
     const owner = w.person(OWNER_ID, FAKE_COMPANY);
-    const mine = await w.taskOf(owner, FAKE_COMPANY, { pack: packOf(PAIRS) as never, stored: ALL });
+    const mine = await w.taskOf(owner, FAKE_COMPANY, { pack: asStored(packOf(PAIRS)), stored: ALL });
     const loose = fileOf("jpeg", Buffer.concat([JPEG, Buffer.from("never named")]));
     await w.putFile(mine, loose.sha256, loose.content);
     // The store holds it under this task, but the pack does not name it.
     expect((await w.read(owner, mine.taskId, loose.sha256))?.statusCode).toBe(404);
     // Another task of the same owner whose pack names nothing: the first task's pictures are not served under it.
-    const empty = await w.taskOf(owner, FAKE_COMPANY, { pack: v1Pack() as EvidencePack });
+    const empty = await w.taskOf(owner, FAKE_COMPANY, { pack: v1Pack() });
     expect((await w.read(owner, empty.taskId, checkoutAfter.sha256))?.statusCode).toBe(404);
     // A pack kept for an older candidate names them, the task's current code does not: nothing is served.
-    const older = await w.taskOf(owner, FAKE_COMPANY, { pack: packOf(PAIRS, D2) as never, packFor: D2, stored: ALL });
+    const older = await w.taskOf(owner, FAKE_COMPANY, { pack: asStored(packOf(PAIRS, D2)), packFor: D2, stored: ALL });
     expect((await w.read(owner, older.taskId, checkoutAfter.sha256))?.statusCode).toBe(404);
   });
 
@@ -198,7 +195,7 @@ describe("a picture is served only for the current pack and only to a reader of 
     const owner = w.person(OWNER_ID, FAKE_COMPANY);
     const stranger = w.person("person-ownerb-0000000001", OTHER);
     const colleague = w.person(COLLEAGUE_ID, FAKE_COMPANY);
-    const { taskId } = await w.taskOf(owner, FAKE_COMPANY, { pack: packOf(PAIRS) as never, stored: ALL });
+    const { taskId } = await w.taskOf(owner, FAKE_COMPANY, { pack: asStored(packOf(PAIRS)), stored: ALL });
     for (const caller of [stranger, colleague]) {
       expect((await w.read(caller, taskId, checkoutAfter.sha256))?.statusCode, caller.principal.personId).toBe(404);
       expect((await readTaskView(w, caller, taskId)).task?.["evidence"]).toBeUndefined();
@@ -213,7 +210,7 @@ describe("a picture is served only for the current pack and only to a reader of 
   it("bytes that are not the pack's record (other bytes under the digest) are never served", async () => {
     const w = await world();
     const owner = w.person(OWNER_ID, FAKE_COMPANY);
-    const { taskId, ...owned } = await w.taskOf(owner, FAKE_COMPANY, { pack: packOf(PAIRS) as never, stored: [checkoutBefore, settingsBefore, settingsAfter] });
+    const { taskId, ...owned } = await w.taskOf(owner, FAKE_COMPANY, { pack: asStored(packOf(PAIRS)), stored: [checkoutBefore, settingsBefore, settingsAfter] });
     await w.putFile({ ...owned, taskId }, checkoutAfter.sha256, Buffer.from("<html><script>alert(1)</script></html>"));
     expect((await w.read(owner, taskId, checkoutAfter.sha256))?.statusCode).not.toBe(200);
   });

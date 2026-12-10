@@ -36,7 +36,7 @@ function world(options: { repositories?: string[]; project?: boolean; auditFails
     const members: SessionMembers = { companyRole: () => who.role, projectGrant: () => who.grant };
     try {
       const answer = await routeProjectBrowserEvidence({
-        flow: { store, projects } as never, principal: { personId: PERSON, provider: "oidc", companyId: who.company ?? COMPANY_A } as never, companyId: COMPANY_A, role: who.role ?? "owner", members,
+        flow: { store, projects }, principal: { personId: PERSON, provider: "oidc", companyId: who.company ?? COMPANY_A } as never, companyId: COMPANY_A, role: who.role ?? "owner", members,
         path, request: { method, path, headers: {}, body: body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body) }, audit, now: () => T0 + calls * 1000,
       });
       return { status: answer.statusCode, body: JSON.parse(answer.body) as Body };
@@ -201,7 +201,7 @@ describe("the recipe is checked whole and strictly", () => {
   it("refuses a body that is not JSON, not the contract, or over the size limit, in fixed words", async () => {
     const w = world();
     for (const body of ["{not json", { requestId: "short", expectedVersion: 0, recipe: RECIPE }, { ...save(1, 0), extra: true }, { requestId: REQ(1), recipe: RECIPE }, { requestId: REQ(1), expectedVersion: -1, recipe: RECIPE }, "x".repeat(70_000)]) {
-      expect(await w.call("PUT", PATH, body), String(body).slice(0, 40)).toMatchObject({ code: "CONFIG_INVALID" });
+      expect(await w.call("PUT", PATH, body), (typeof body === "string" ? body : JSON.stringify(body)).slice(0, 40)).toMatchObject({ code: "CONFIG_INVALID" });
     }
     expect(await w.call("DELETE", PATH, { requestId: REQ(1), expectedVersion: 0 })).toMatchObject({ code: "CONFIG_INVALID" });
     expect(w.audits()).toHaveLength(0);
@@ -241,9 +241,9 @@ describe("the project's repositories", () => {
   it("a code repository next to a meta repository still counts as several: the app's repository must be named", async () => {
     const store = new MemoryDocumentStore();
     const meta = { ...repo("docs"), role: "meta" };
-    const projects = { latest: async () => ({ definition: { ...definition("web"), repositories: [repo("web"), meta] } as unknown as ProjectDefinition }), revision: async () => undefined };
+    const projects = { latest: async () => ({ definition: { ...definition("web"), repositories: [repo("web"), meta] } }), revision: async () => undefined };
     const run = (body: unknown) => routeProjectBrowserEvidence({
-      flow: { store, projects } as never, principal: { personId: PERSON, provider: "oidc", companyId: COMPANY_A } as never, companyId: COMPANY_A, role: "owner", members: { companyRole: () => "owner", projectGrant: () => undefined },
+      flow: { store, projects }, principal: { personId: PERSON, provider: "oidc", companyId: COMPANY_A } as never, companyId: COMPANY_A, role: "owner", members: { companyRole: () => "owner", projectGrant: () => undefined },
       path: PATH, request: { method: "PUT", path: PATH, headers: {}, body: JSON.stringify(body) }, audit: { record: async () => undefined }, now: () => T0,
     }).then((answer) => ({ status: answer.statusCode }), (error: unknown) => ({ code: (error as { code?: string }).code }));
     expect(await run(save(1, 0))).toMatchObject({ code: "CONFIG_INVALID" });
