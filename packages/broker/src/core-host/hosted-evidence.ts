@@ -55,6 +55,12 @@ export function hostedReviewEvidence(options: HostedEvidenceOptions): NonNullabl
   return (task, candidateDigest) => evidence.packOf(task, candidateDigest);
 }
 
+/** TE-H1 stage 3: the flow's `reviewBrowserEvidence` seam for one company: the browser evidence of exactly the code under review (pages, console errors, a few masked pictures). Read only; a fault is nothing. */
+export function hostedReviewBrowserEvidence(options: HostedEvidenceOptions): NonNullable<TaskFlowDeps["reviewBrowserEvidence"]> {
+  const evidence = createHostedEvidence(options);
+  return (task, candidateDigest) => evidence.reviewBrowserEvidenceOf(task, candidateDigest);
+}
+
 /** The flow's `keepEvidence` seam for one company (the laptop's `keepEvidence: (input) => evidence.keepAfterChecks(input)`). */
 export function hostedKeepEvidence(options: HostedEvidenceOptions): NonNullable<TaskFlowDeps["keepEvidence"]> {
   const evidence = createHostedEvidence(options);

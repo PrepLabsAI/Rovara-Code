@@ -79,6 +79,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   "task.browserEvidenceCoding.v1",
   // TE-H1 slice 4: the same run also records each page of the candidate's side and keeps the video of a page that failed, for a recipe with `video` (the project says its app shows fixture data only; browser-evidence-chromium.ts).
   "task.browserEvidenceVideo.v1",
+  // TE-H1 stage 3: a review's context may carry the browser evidence of the changed pages (per page: before and after taken or why not, console errors) and a few masked pictures (review.ts, browser-evidence-review.ts).
+  "task.reviewBrowserEvidence.v1",
   // Learning v2 (L4): approved lessons arrive as `learnedContext`, are re-checked against the base commit and framed as inert advice (learned-run.ts, learned-context.ts).
   "task.learnedContext.v1",
   // Lead 4 A1: the project wiki as read-only files outside the repositories, with an index in the step's context and a report of the pages read (wiki-agent.ts).

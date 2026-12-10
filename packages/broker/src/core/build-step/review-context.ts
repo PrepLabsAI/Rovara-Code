@@ -2,7 +2,7 @@
 // Both are text a reviewer reads as untrusted data; this file only shapes them and bounds their size. Generic: nothing here knows a language, a repository or a customer.
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
-import { redactText, workflowSelectedChecks, WORKFLOW_REVIEW_CHECK_OUTPUT_MAX_CHARS, WORKFLOW_REVIEW_REQUEST_MAX_CHARS, type EvidencePack, type SecurityReviewTier, type WorkflowReviewContext, type WorkflowSnapshot } from "@agentx/contracts";
+import { redactText, workflowSelectedChecks, WORKFLOW_REVIEW_CHECK_OUTPUT_MAX_CHARS, WORKFLOW_REVIEW_REQUEST_MAX_CHARS, type EvidencePack, type ReviewBrowserEvidence, type SecurityReviewTier, type WorkflowReviewContext, type WorkflowSnapshot } from "@agentx/contracts";
 
 /** How many failing test names and new test names one check's line lists. */
 const NAMES_LISTED = 8;
@@ -45,14 +45,31 @@ export function reviewCheckOutputOf(workflow: Pick<WorkflowSnapshot, "verificati
 }
 
 /** The whole context, or undefined when it holds nothing (so no field is sent). */
-export function reviewContextOf(input: { request?: string | undefined; checkOutput?: string | undefined; earlier?: WorkflowSnapshot["earlierReview"] | undefined; securityTier?: SecurityReviewTier | undefined }): WorkflowReviewContext | undefined {
+export function reviewContextOf(input: { request?: string | undefined; checkOutput?: string | undefined; earlier?: WorkflowSnapshot["earlierReview"] | undefined; securityTier?: SecurityReviewTier | undefined; browserEvidence?: ReviewBrowserEvidence | undefined }): WorkflowReviewContext | undefined {
   const context: WorkflowReviewContext = {
     ...(input.request === undefined ? {} : { request: input.request }),
     ...(input.checkOutput === undefined ? {} : { checkOutput: input.checkOutput }),
     ...(input.earlier === undefined ? {} : { earlier: input.earlier.findings }),
     ...(input.securityTier === undefined ? {} : { securityTier: input.securityTier }),
+    ...(input.browserEvidence === undefined ? {} : { browserEvidence: input.browserEvidence }),
   };
   return Object.keys(context).length === 0 ? undefined : context;
+}
+
+/**
+ * The size of the review operation's dispatch (its prompt and its payload, as JSON) above which the browser evidence's pictures are left out of the context when the operation is accepted. The operation row holds the dispatch
+ * inline in one DynamoDB item (400 KB) and an item over the limit is never stored, so the review would retry for ever: the plan, the approved feedback, the note, the checks and the pictures at their own maxima together
+ * pass it. The pages (words and counts) stay.
+ */
+export const REVIEW_DISPATCH_PICTURES_MAX_BYTES = 300_000;
+
+/** The context without the browser evidence's pictures (its pages stay); the same context when it has none. */
+export function reviewContextWithoutPictures(context: WorkflowReviewContext): WorkflowReviewContext {
+  const evidence = context.browserEvidence;
+  if (evidence?.images === undefined) return context;
+  const { images: _images, ...pages } = evidence;
+  void _images;
+  return { ...context, browserEvidence: pages };
 }
 
 /** The payload member that carries the context: nothing when there is none. */
@@ -66,6 +83,8 @@ export function reviewContextField(context: WorkflowReviewContext | undefined): 
  */
 export async function reviewContextFor(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string, securityTier?: SecurityReviewTier): Promise<WorkflowReviewContext | undefined> {
   const pack = await Promise.resolve().then(() => deps.reviewEvidence?.(task, candidateDigest)).catch(() => undefined);
+  // TE-H1 stage 3: the browser evidence of exactly this code, read deliberately (the pack summary above leaves the `visual` check out). Best effort, like the pack.
+  const browserEvidence = await Promise.resolve().then(() => deps.reviewBrowserEvidence?.(task, candidateDigest)).catch(() => undefined);
   const labels = new Map(workflowSelectedChecks(workflow.checkPolicy).map((check) => [check.id, check.label]));
-  return reviewContextOf({ request: reviewRequestOf(task.requestText), checkOutput: reviewCheckOutputOf(workflow, pack, (id) => labels.get(id) ?? id), earlier: workflow.earlierReview, securityTier });
+  return reviewContextOf({ request: reviewRequestOf(task.requestText), checkOutput: reviewCheckOutputOf(workflow, pack, (id) => labels.get(id) ?? id), earlier: workflow.earlierReview, securityTier, browserEvidence });
 }

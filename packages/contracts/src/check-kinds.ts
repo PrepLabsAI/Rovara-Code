@@ -39,7 +39,7 @@ const REGISTRY_ROWS: CheckKindInfo[] = [
   { id: "build", words: "Build", parts: V1_PARTS, countsTowardProof: false },
   { id: "smoke", words: "Smoke test", parts: [...V1_PARTS, "pairs"], countsTowardProof: false },
   { id: "benchmark", words: "Benchmark", parts: ["measures"], countsTowardProof: false },
-  { id: "visual", words: "Visual check", parts: ["pairs"], countsTowardProof: false },
+  { id: "visual", words: "Visual check", parts: ["pairs", "measures"], countsTowardProof: false },
   // TE-F10: old vs new prompt answers on the same inputs, judged by an independent judge. It shows a difference; it never proves that a change works.
   { id: "prompt_side_by_side", words: "Old vs new prompt", parts: ["pairs"], countsTowardProof: false },
   { id: "other", words: "Check", parts: ALL_PARTS, countsTowardProof: false },

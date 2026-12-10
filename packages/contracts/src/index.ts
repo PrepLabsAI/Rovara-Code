@@ -285,6 +285,7 @@ export * from "./outcomes.js";
 export * from "./check-kinds.js";
 export * from "./browser-evidence.js";
 export * from "./browser-evidence-wire.js";
+export * from "./browser-evidence-review.js";
 export * from "./device-evidence.js";
 export * from "./device-evidence-android.js";
 export * from "./evidence.js";

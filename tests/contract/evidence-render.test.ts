@@ -147,3 +147,29 @@ describe("inert text", () => {
 
 });
 
+
+// TE-H1 stage 3: the browser-evidence check carries the console errors Rovara's own browser counted, for the review. The pack's text must not call them the project runner's, nor cut their unit.
+describe("the browser-evidence check's console error counts", () => {
+  const artifact = (seed: string) => ({ sha256: seed.repeat(64).slice(0, 64), bytes: 10, kind: "jpeg" });
+  const withBrowserCheck = (): EvidencePackV2 => {
+    const pack = clone(v2Pack());
+    pack.checks.push({
+      id: "browser_evidence", kind: "visual", label: "Screenshots of the changed pages", stage: "sandbox", before: "passed", after: "passed", class: "not_rerun", runBy: "rovara", durationMs: 3_000,
+      pairs: [{ id: "/checkout", before: artifact("1"), after: artifact("2") }],
+      measures: [{ name: "/checkout", unit: "console errors", base: 1, head: 3, direction: "down_good" }],
+    } as never);
+    return pack;
+  };
+
+  it("lists the pairs on the check's line, with no measure and no 'reported by the project's test runner' source line for it", () => {
+    const pack = withBrowserCheck();
+    const text = renderEvidence(pack).text;
+    expect(text).toContain("- Visual check: Screenshots of the changed pages: passed, 1 before and after pair");
+    expect(text).not.toMatch(/console err/u);
+    expect(text).not.toContain("3 console e");
+    // The benchmark of the same pack is still the project runner's, and still says so.
+    expect(text).toContain("Measures: reported by the project's test runner, not measured by Rovara");
+    pack.checks = pack.checks.filter((check) => check.kind !== "benchmark");
+    expect(renderEvidence(pack).text).not.toContain("Measures: reported by");
+  });
+});

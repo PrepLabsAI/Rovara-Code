@@ -2,6 +2,7 @@
 // come from here, so both editions say the same thing in the same words. It is PURE (a pack in, text out; no clock, no network, no storage) and its callers are the broker's pull request description (TE-A2b, only for a v2 pack and a v2 writer) and, in Cloud, the TE-A2-cl mirror; the writer is v1 unless a caller says v2.
 // Every word that a repository, a person or an agent wrote (a check label, a dependency name, a not-tested reason) is made inert here (no hidden characters, mention, link, image, issue reference, closing key or HTML), and every
 // list and line is bounded, with the rest counted ("and 52 more checks"), so the block stays inside a pull request description however large the pack is. Browser-safe: nothing here imports a Node module.
+import { BROWSER_EVIDENCE_CHECK_ID } from "./browser-evidence.js";
 import { EVIDENCE_TRUST_CLASSES, EVIDENCE_TRUST_CLASS_WORDS, PROOF_BASES, SCRIPTED_AI_PROOF_WORDS, checkKindWords, trustLabelWords, type ProofBasis, type EvidenceTrustClass } from "./check-kinds.js";
 import { inertEvidenceText } from "./evidence-inert.js";
 import { FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, failureCauseWords } from "./failure-causes.js";
@@ -105,6 +106,14 @@ function dayWords(day: string): string {
 type Check = EvidencePackV2Read["checks"][number];
 type Dependency = NonNullable<EvidencePackV2Read["dependencies"]>[number];
 
+/**
+ * The measures a check's line lists and the "reported by the project's test runner" source line covers. The browser-evidence check's `measures` are the console errors Rovara's own browser counted per page: they are there for the
+ * review (browser-evidence-review.ts), they are not the project runner's numbers and are not a result, so the pack's text leaves them out; the pair count on the check's line says what was taken.
+ */
+function listedMeasures(check: Check): NonNullable<Check["measures"]> {
+  return check.id === BROWSER_EVIDENCE_CHECK_ID && check.kind === "visual" ? [] : (check.measures ?? []);
+}
+
 function checkLine(check: Check): string {
   const kind = typeof check.kind === "string" ? check.kind : "";
   const words = checkKindWords(kind);
@@ -116,11 +125,12 @@ function checkLine(check: Check): string {
     if (tests.failed + tests.errored > 0) details.push(`${number(tests.failed + tests.errored)} failed`);
   }
   if (check.coverage !== undefined && check.coverage.linesChanged > 0) details.push(`${number(Math.round((check.coverage.linesCovered / check.coverage.linesChanged) * 100))}% of changed lines covered`);
-  for (const measure of (check.measures ?? []).slice(0, EVIDENCE_RENDER_LIMITS.measuresListed)) {
+  const measures = listedMeasures(check);
+  for (const measure of measures.slice(0, EVIDENCE_RENDER_LIMITS.measuresListed)) {
     const round = (value: number) => (typeof value === "number" && Number.isFinite(value) ? String(Number(value.toFixed(2))) : "?");
     details.push(`${inert(measure.name, 40)} ${round(measure.head)} ${inert(measure.unit, 10)} (was ${round(measure.base)} ${inert(measure.unit, 10)})`);
   }
-  if ((check.measures?.length ?? 0) > EVIDENCE_RENDER_LIMITS.measuresListed) details.push(`and ${number(check.measures!.length - EVIDENCE_RENDER_LIMITS.measuresListed)} more measures`);
+  if (measures.length > EVIDENCE_RENDER_LIMITS.measuresListed) details.push(`and ${number(measures.length - EVIDENCE_RENDER_LIMITS.measuresListed)} more measures`);
   if (check.pairs !== undefined && check.pairs.length > 0) details.push(plural(check.pairs.length, "before and after pair"));
   const basis = (PROOF_BASES as readonly string[]).includes(check.proofBasis as string) ? (check.proofBasis as ProofBasis) : undefined;
   const trust = (EVIDENCE_TRUST_CLASSES as readonly string[]).includes(check.trust as string) ? (check.trust as EvidenceTrustClass) : undefined;
@@ -154,7 +164,7 @@ function checksLines(checks: readonly Check[]): string[] {
   if (other > 0) counts.push(`${number(other)} ${NEWER_EVIDENCE_WORDS.toLowerCase()}`);
   const budget = { left: EVIDENCE_RENDER_LIMITS.failureCausesListed, more: 0 };
   const listed = checks.slice(0, EVIDENCE_RENDER_LIMITS.checksListed).flatMap((check) => [checkLine(check), ...failureCauseLines(check, budget)]);
-  const measuresSource = checks.slice(0, EVIDENCE_RENDER_LIMITS.checksListed).some((check) => (check.measures?.length ?? 0) > 0)
+  const measuresSource = checks.slice(0, EVIDENCE_RENDER_LIMITS.checksListed).some((check) => listedMeasures(check).length > 0)
     ? ["Measures: reported by the project's test runner, not measured by Rovara"] : [];
   const more = checks.length - Math.min(checks.length, EVIDENCE_RENDER_LIMITS.checksListed);
   const unlisted = budget.more > 0 ? [bullet(`and ${plural(budget.more, "more failing test")} with a cause not listed`)] : [];

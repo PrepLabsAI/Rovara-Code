@@ -147,7 +147,7 @@ import type { RegistryTaskFlowOptions, TaskFlow } from "../core/task-flow/flow.j
 import { warmInstallScans } from "../core/environment/detected-install.js";
 import { workspaceKeys } from "../core/task-flow/workspace-location.js";
 import { createCompanyArtifactReader } from "../core-host/company-artifact-reader.js";
-import { hostedEvidencePackOf, hostedKeepEvidence, hostedReviewEvidence } from "../core-host/hosted-evidence.js";
+import { hostedEvidencePackOf, hostedKeepEvidence, hostedReviewBrowserEvidence, hostedReviewEvidence } from "../core-host/hosted-evidence.js";
 import { hostedBrowserEvidence } from "../core-host/hosted-browser-evidence.js";
 import { hostedPlanEvidence } from "../core-host/hosted-plan-evidence.js";
 import { sessionBindingsOf } from "../core/sessions/bindings.js";
@@ -1150,6 +1150,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       browserEvidence: hostedBrowserEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, webAppOrigin: originOf, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       // The reviewers' summary of what the checks showed reads the same pack back (read only).
       reviewEvidence: hostedReviewEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
+      reviewBrowserEvidence: hostedReviewBrowserEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       // Plan-checked test changes: the pack just kept, read to see which tests ran before and are gone.
       evidencePackOf: hostedEvidencePackOf({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       autonomy: hostedAutonomy({ store: registry.require("storage"), companyId }),

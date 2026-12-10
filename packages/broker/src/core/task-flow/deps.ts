@@ -19,6 +19,7 @@ import type {
   BrowserEvidenceRecipe,
   CheckEntry,
   EvidencePack,
+  ReviewBrowserEvidence,
   DocumentStore,
   OrgId,
   ObjectStorage,
@@ -447,6 +448,11 @@ export interface TaskFlowDeps {
    * told the checks' names and outcomes the workflow recorded instead.
    */
   reviewEvidence?: (task: TaskRecord, candidateDigest: string) => Promise<EvidencePack | undefined>;
+  /**
+   * TE-H1 stage 3: the browser evidence Rovara took of the changed pages of exactly this code (per page: before and after taken or why not, console errors before and after, and a few masked pictures), for the review. A deliberate
+   * read of the pack's `visual` check, which the summary above leaves out; evidence of how a page looked, never a check or proof. Read only, best effort: absent, or none taken, and the review is given nothing about pages.
+   */
+  reviewBrowserEvidence?: (task: TaskRecord, candidateDigest: string) => Promise<ReviewBrowserEvidence | undefined>;
   /**
    * Plan-checked test changes: the evidence pack kept for a task's code (its tests' ids before and after), read right after `keepEvidence`. A test that ran before and is not in the new report is a change to an existing test. Informational:
    * a fault or an absent pack leaves the judgement to the diff alone. Absent: no pack is read.

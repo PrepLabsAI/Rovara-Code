@@ -28,7 +28,7 @@ import { firstGraphInvocation, restartedGraphInvocation, resumeGraphInvocation, 
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { approvedCodingPlan, reviewPlanOf } from "./plan-input.js";
-import { reviewContextField, reviewContextFor } from "./review-context.js";
+import { REVIEW_DISPATCH_PICTURES_MAX_BYTES, reviewContextField, reviewContextFor, reviewContextWithoutPictures } from "./review-context.js";
 import { securityStartFor } from "./security-review-tier.js";
 import { mutationDispatchPart } from "./mutation-check.js";
 import { browserEvidencePart } from "./browser-evidence-part.js";
@@ -494,18 +494,25 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   const second = deps.secondReview === undefined ? {} : await deps.secondReview.prepare({ task, reviewers: roles });
   const request = reviewRequest(task, workflow, options);
   const note = request.note;
-  const payload = jsonOf({
+  const payloadWith = (context: typeof reviewContext) => jsonOf({
     workflowReviewNote: note, ...baseOf(task, workflow),
     ...(reviewFeedback === undefined ? {} : { workflowReviewFeedback: reviewFeedback }),
-    ...reviewContextField(reviewContext),
+    ...reviewContextField(context),
     ...(checks === undefined ? {} : { workflowReviewChecks: checks }),
     ...(plan === undefined ? {} : { workflowReviewPlan: plan }),
     ...(workflow.definitionVersion === "1.1.0" ? { workflowReviewRisk: true } : {}),
     ...(roles.length === 2 ? {} : { workflowReviewers: roles }),
     ...(second.field === undefined ? {} : { workflowSecondReviewer: jsonOf(second.field) }),
   });
+  const prompt = reviewPrompt({ candidateDigest: candidate.digest, roles, testChangeQuestion, outsidePlanNote: outsidePlanNote(workflow.flow) });
+  let payload = payloadWith(reviewContext);
+  // The operation row stores prompt and payload inline (one DynamoDB item): when the pictures would take it past the bound, they are left out here, before it is accepted, and the pages stay.
+  if (reviewContext?.browserEvidence?.images !== undefined && Buffer.byteLength(JSON.stringify({ prompt, payload }), "utf8") > REVIEW_DISPATCH_PICTURES_MAX_BYTES) {
+    payload = payloadWith(reviewContextWithoutPictures(reviewContext));
+    log(deps, { event: "task_flow.review_pictures_omitted_at_accept", taskId: task.taskId });
+  }
   const accepted = await acceptStep(deps, {
-    ...byOf(row), task, workspace, requestId: request.requestId, prompt: reviewPrompt({ candidateDigest: candidate.digest, roles, testChangeQuestion, outsidePlanNote: outsidePlanNote(workflow.flow) }), workflowMode: "REVIEW",
+    ...byOf(row), task, workspace, requestId: request.requestId, prompt, workflowMode: "REVIEW",
     workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, row.workflowRevision), ...request.extra], payload, ...(second.record === undefined ? {} : { secondReviewPlan: second.record }), ...(second.firstEvent === undefined ? {} : { firstEvent: second.firstEvent }),
     requires: ["task.workflowMode", "task.workflowReview", ...(checks === undefined ? [] : ["task.workflowReviewChecks"]), ...(plan === undefined ? [] : ["task.workflowReviewPlan"]), ...(payload["workflowReviewRisk"] === undefined ? [] : ["task.workflowReviewRisk"]), ...(roles.length === 2 ? [] : ["task.workflowReviewers"])],
   }).catch(async (error: unknown) => {

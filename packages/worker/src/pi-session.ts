@@ -96,7 +96,8 @@ export interface WorkspaceModelConfiguration {
 export interface PiSessionHandle {
   conversationId: string;
   sessionFile: string;
-  prompt(text: string): Promise<void>;
+  /** `images` (TE-H1 stage 3, a review's masked pictures of the changed pages) go with the message; a model that takes no images is told so by Pi, in words, and the review goes on. */
+  prompt(text: string, options?: { images?: ReadonlyArray<{ type: "image"; data: string; mimeType: string }> }): Promise<void>;
   /** Queues a message the model reads before its next call, while a prompt runs. */
   steer?(text: string): Promise<void>;
   /** Whether pi is streaming a prompt now. A message queued on an idle session is used only by the next prompt (or lost when the session ends), so live steer gives one only while this is true. */
@@ -761,10 +762,10 @@ async function createDefaultSession(
     return {
       conversationId: conversationId ?? session.sessionId,
       sessionFile,
-      prompt: async (text) => {
+      prompt: async (text, options) => {
         answerRefusals = 0;
         try {
-          const run = () => session.prompt(text, { expandPromptTemplates: false });
+          const run = () => session.prompt(text, { expandPromptTemplates: false, ...(options?.images === undefined ? {} : { images: options.images.map((image) => ({ ...image })) }) });
           if (sourceMcp === undefined) await run();
           else {
             await promptWithSources(sourceMcp.watch, run, () => stopped, mcpReady);

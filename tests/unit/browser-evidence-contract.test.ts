@@ -120,7 +120,9 @@ describe("the evidence-pack check", () => {
   it("is a `visual` check run by Rovara in the sandbox, with one before/after pair per shown route, and a not-tested row for every route not shown", () => {
     const { check, notTested } = browserEvidenceCheck(shown);
     expect(check).toEqual({ id: BROWSER_EVIDENCE_CHECK_ID, kind: "visual", label: "Browser evidence", stage: "sandbox", runBy: "rovara", before: "passed", after: "passed", class: "not_rerun", durationMs: 4_200,
-      pairs: [{ id: "/checkout", before: jpeg("a"), after: jpeg("b") }] });
+      pairs: [{ id: "/checkout", before: jpeg("a"), after: jpeg("b") }],
+      // Stage 3: the console errors of each shown page, so a review can be told them (the check stays neutral).
+      measures: [{ name: "/checkout", unit: "console errors", base: 0, head: 2, direction: "down_good" }] });
     expect(notTested).toEqual([
       { what: "Browser evidence: /settings", reason: "Not run: the page did not load" },
       { what: "Browser evidence: /orders/[id]", reason: "Not shown: needs a route in the recipe" },
