@@ -68,7 +68,8 @@ describe("startedFrom on the task read", () => {
     expect(older.safeParse(read).success).toBe(true);
     expect(older.parse(read)).not.toHaveProperty("startedFrom");
     // An older Code sends none, and a value that is not words does not make the whole task unreadable.
-    const { startedFrom: _drop, ...without } = read;
+    const without = { ...read };
+    delete without["startedFrom"];
     expect(DeveloperTaskViewSchema.parse(without).startedFrom).toBeUndefined();
     expect(DeveloperTaskViewSchema.parse({ ...read, startedFrom: 7 }).startedFrom).toBeUndefined();
   });

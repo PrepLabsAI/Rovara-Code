@@ -192,6 +192,8 @@ describe("D1-1: the exact answers of every task route, for every kind of caller"
     // answer is a 200 task view (the owner, colleague, admin, stranger and script token reads and starts, in this test world whose client names nothing) were re-recorded. No refusal row moved.
     // DECLARED CHANGE (hosted Close preview, 2026-12-10): `GET /v1/dev/tasks/<id>/close` is now served (the close preview Cloud's Close dialog reads), with the close's own rule: the task's owner is answered (this table sends no `action`, so the owner
     // reads a 400 about it), and the colleague, the admin and the script token, who may not close the task, read what a missing task reads. They were told "not on the core engine yet". Those four rows were re-recorded; nothing else moved.
+    // DECLARED CHANGE (source label, 2026-12-10): the task view gains an optional top-level `startedFrom` (the same words as `client`, for the web app to show where a task started), so the 14 rows whose answer is a 200 task
+    // view were re-recorded. The field is optional in the contracts schema and a released client that does not name it ignores it. No refusal row moved and no status changed.
     const OLD_ROUTE_NOT_FOUND = JSON.stringify({ error: { code: "NOT_FOUND", message: "route not found" } });
     const NEW_ROUTE_NOT_SERVED = JSON.stringify({ error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } });
     for (const [key, value] of Object.entries(golden)) if (value.body === OLD_ROUTE_NOT_FOUND) golden[key] = { ...value, body: NEW_ROUTE_NOT_SERVED };
