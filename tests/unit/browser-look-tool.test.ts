@@ -151,3 +151,15 @@ describe("the look_at_page tool", () => {
     expect(calls).toBe(0);
   });
 });
+
+describe("the look tool's place in a message with other tool calls", () => {
+  it("is a sequential tool (Pi then runs every call of its message one after another), and is not offered at all to a run with no recipe", async () => {
+    const { lookAtPageToolFor } = await import("../../packages/worker/src/browser-look-tool.js");
+    const run = { repositories: [], rootPath: "/work", runners: {} as never, sandboxName: undefined, dependencies: {}, fallbackDocker: undefined, signal: new AbortController().signal, budgetMs: () => 1000, note: () => undefined };
+    const offered = lookAtPageToolFor({ workflowMode: "IMPLEMENT", evidenceCapture: true, browserEvidence: RECIPE }, run);
+    expect(offered?.tool.executionMode).toBe("sequential");
+    // No recipe (or no capture flag): nothing is offered, so nothing about the session's tools changes.
+    expect(lookAtPageToolFor({ workflowMode: "IMPLEMENT" }, run)).toBeUndefined();
+    expect(lookAtPageToolFor({ workflowMode: "IMPLEMENT", evidenceCapture: true }, run)).toBeUndefined();
+  });
+});

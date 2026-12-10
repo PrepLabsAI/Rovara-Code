@@ -53,6 +53,8 @@ export function createLookAtPageTool(input: {
   });
   const tool = defineTool({
     name: LOOK_AT_PAGE_TOOL,
+    // A message that holds a look runs ALL its tool calls one after another (Pi's rule for a sequential tool): a look puts the agent's files back after the app ran, so an edit or a shell command running beside it could be undone. A message with no look runs as it always did.
+    executionMode: "sequential",
     label: "Look at a page",
     description: `Look at one page of the project's running app, on the code as it is now: Rovara starts the app in the task's sandbox, takes a picture of the page and stops the app. You get the picture and the number of errors the page printed in the browser console. Use it after you change something a person sees, to check the page shows what you meant (not blank, no error box, nothing broken), and fix what you see. Sensitive fields are painted over. It starts the whole app, so use it sparingly: at most ${String(LOOK_AT_PAGE_CALLS_MAX)} looks per run. The page is a path on the app's own origin, such as /checkout.`,
     promptSnippet: "Look at a page of the running app (a picture and its console errors).",
