@@ -33,13 +33,16 @@ export type BrowserTrace = {
 const CONTROL = /[\p{Cc}\p{Cf}]/gu;
 const QUERY_IN_URL = /(https?:\/\/[^\s?#"'`)<>]+)[?#][^\s"'`)<>]*/gu;
 const ID_SEGMENT = /^(?:\d{3,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|[A-Za-z0-9_-]{24,})$/u;
+const PATH_PARAMETERS = /;.*$/u;
+/** An email address: the redactor does not know addresses of people, and a path or a message of the app can carry one. */
+const EMAIL = /[^\s/@"'`<>()]+@[^\s/@"'`<>()]+\.[^\s/@"'`<>()]+/gu;
 const METHOD = /^[A-Z]{3,10}$/u;
 
 /** Console text made fit to keep: one line, no control or format character, no query string or fragment in an address, redacted, cut. Never throws. */
 export function safeTraceText(text: unknown, max: number = BROWSER_TRACE_LIMITS.text): string {
   if (typeof text !== "string") return "";
   const flat = text.replace(CONTROL, " ").replace(/\s+/gu, " ").trim().replace(QUERY_IN_URL, "$1");
-  const redacted = redactText(flat);
+  const redacted = redactText(flat).replace(EMAIL, "[email]");
   const chars = [...redacted];
   return chars.length <= max ? redacted : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
 }
@@ -50,7 +53,10 @@ export function safeTracePath(address: unknown): string {
   if (typeof address === "string") {
     try { pathname = new URL(address, "http://app.invalid").pathname; } catch { pathname = "/"; }
   }
-  const cleaned = pathname.split("/").map((piece) => (ID_SEGMENT.test(piece) ? ":id" : piece.replace(CONTROL, ""))).join("/");
+  // A path parameter (`;jsessionid=...`) is a session or a tracker, never a page: dropped from every piece. Id-like pieces become `:id` first; then the whole path goes through the redactor, so a token the id rule does not match
+  // (a JWT: its dots stop the id match; a short token) is redacted too, and an email address is replaced.
+  const pieces = pathname.split("/").map((piece) => piece.replace(CONTROL, "").replace(PATH_PARAMETERS, ""));
+  const cleaned = redactText(pieces.map((piece) => (ID_SEGMENT.test(piece) ? ":id" : piece)).join("/")).replace(EMAIL, ":email");
   const chars = [...(cleaned === "" ? "/" : cleaned)];
   return chars.length <= BROWSER_TRACE_LIMITS.path ? chars.join("") : `${chars.slice(0, BROWSER_TRACE_LIMITS.path - 1).join("")}…`;
 }

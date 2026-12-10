@@ -51,6 +51,30 @@ describe("the trace recorder", () => {
     expect(safeTracePath(`/${"a".repeat(500)}`).length).toBeLessThanOrEqual(BROWSER_TRACE_LIMITS.path);
   });
 
+  describe("a secret in a path is redacted (review of #2060)", () => {
+    // Built at run time: no secret-shaped literal sits in the file.
+    const JWT = [btoa('{"alg":"HS256","typ":"JWT"}'), btoa('{"sub":"1234567890","name":"Jane"}'), "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"].map((part) => part.replace(/=+$/u, "")).join(".");
+    const STRIPE = ["sk", "live", "4eC39HqLyjWDarjtT1zdp7dc"].join("_");
+    it.each([
+      ["a JWT (its dots stop the id match)", `/api/session/${JWT}/refresh`, JWT],
+      ["an email address", "/api/users/jane.doe@example.com/profile", "jane.doe@example.com"],
+      ["a session id as a path parameter", "/app/home;jsessionid=A1B2C3D4E5F6A7B8C9D0", "A1B2C3D4E5F6A7B8C9D0"],
+      ["a bearer-like token piece", `/hooks/${STRIPE}/notify`, STRIPE],
+      ["a short vendor token", "/callback/ghp_abcdefghijklmnopqrstuvwxyz0123456789", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"],
+      ["a key in an address on the app's origin", "http://127.0.0.1:3000/files/AKIAIOSFODNN7EXAMPLE/download", "AKIAIOSFODNN7EXAMPLE"],
+    ])("%s", (_name, address, secret) => {
+      const path = safeTracePath(address);
+      expect(path).not.toContain(secret);
+      expect(path.startsWith("/")).toBe(true);
+      // The same path through the schema (a producer that forgot) and through the recorder is just as clean.
+      const parsed = BrowserTraceSchema.parse({ console: [], requests: [{ method: "GET", path: address, status: 500, count: 1 }], consoleErrors: 0, consoleWarnings: 0, failedRequests: 1, truncated: false });
+      expect(parsed.requests[0]!.path).not.toContain(secret);
+      const recorder = createBrowserTraceRecorder();
+      recorder.request("GET", address, 500);
+      expect(JSON.stringify(recorder.trace())).not.toContain(secret);
+    });
+  });
+
   it("makes console text safe: one line, no control characters, no query string in an address, redacted, cut", () => {
     expect(safeTraceText("boom\n\tat x‮")).toBe("boom at x");
     expect(safeTraceText("failed https://app.test/api/orders/1?token=abcd1234&x=1 now")).toBe("failed https://app.test/api/orders/1 now");
