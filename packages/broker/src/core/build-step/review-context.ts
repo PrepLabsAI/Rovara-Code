@@ -56,6 +56,22 @@ export function reviewContextOf(input: { request?: string | undefined; checkOutp
   return Object.keys(context).length === 0 ? undefined : context;
 }
 
+/**
+ * The size of the review operation's dispatch (its prompt and its payload, as JSON) above which the browser evidence's pictures are left out of the context when the operation is accepted. The operation row holds the dispatch
+ * inline in one DynamoDB item (400 KB) and an item over the limit is never stored, so the review would retry for ever: the plan, the approved feedback, the note, the checks and the pictures at their own maxima together
+ * pass it. The pages (words and counts) stay.
+ */
+export const REVIEW_DISPATCH_PICTURES_MAX_BYTES = 300_000;
+
+/** The context without the browser evidence's pictures (its pages stay); the same context when it has none. */
+export function reviewContextWithoutPictures(context: WorkflowReviewContext): WorkflowReviewContext {
+  const evidence = context.browserEvidence;
+  if (evidence?.images === undefined) return context;
+  const { images: _images, ...pages } = evidence;
+  void _images;
+  return { ...context, browserEvidence: pages };
+}
+
 /** The payload member that carries the context: nothing when there is none. */
 export function reviewContextField(context: WorkflowReviewContext | undefined): { workflowReviewContext?: WorkflowReviewContext } {
   return context === undefined ? {} : { workflowReviewContext: context };

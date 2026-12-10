@@ -10,8 +10,8 @@ import type { ArtifactRef } from "./evidence.js";
 /** The worker feature that reads the `browserEvidence` part of a review's context. The broker sends the part only to a worker whose /ping lists it (an older worker's strict schema refuses the field): an older worker is sent the review without it. */
 export const REVIEW_BROWSER_EVIDENCE_FEATURE = "task.reviewBrowserEvidence.v1" as const;
 
-/** The most pages listed, the most pages with pictures, and the room the pictures may take together: raw bytes, and so base64 characters. The invocation is stored inline in one DynamoDB item (400 KB: the outbox row and the operation's dispatch
- * payload, see protocol.ts), so the room is small: 150 000 raw bytes are 200 000 base64 characters, and with the rest of a review's context (a few tens of KB at most) the part stays well under 350 000 bytes at accept time. */
+/** The most pages listed, the most pages with pictures, and the room the pictures may take together: raw bytes, and so base64 characters. The operation row holds the review's dispatch (prompt and payload) inline in one DynamoDB item (400 KB, see protocol.ts), so the room is small: 150 000 raw bytes are 200 000 base64 characters.
+ * The broker also leaves the pictures out when the whole dispatch would pass 300 000 bytes (build-step/review-context.ts). */
 export const REVIEW_BROWSER_PAGES_MAX = 8;
 export const REVIEW_BROWSER_IMAGE_PAGES_MAX = 3;
 export const REVIEW_BROWSER_IMAGES_MAX_BYTES = 150_000;

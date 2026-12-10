@@ -120,8 +120,8 @@ describe("reading the browser evidence for a review", () => {
   });
 });
 
-// The invocation is stored inline in one DynamoDB item (400 KB) twice over (the outbox row and the operation's dispatch payload), and the delivery-time drop runs only after that put: so the pictures are bounded when the
-// context is accepted, not when it is sent.
+// The review's dispatch (prompt and payload) is stored inline in the operation row, one DynamoDB item (400 KB), and the delivery-time drop runs only after that put: so the pictures are bounded when the context is accepted, not
+// when it is sent (the whole dispatch is bounded in start.ts, see review-browser-evidence-accept-1210.test.ts).
 describe("the review context stays small enough to store", () => {
   const delivered = 350_000;
   it("the room for pictures is 150 000 raw bytes, 200 000 base64 characters", () => {
