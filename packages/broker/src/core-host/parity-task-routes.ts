@@ -1,13 +1,14 @@
 import { z } from "zod";
 // CORE-PARITY: the retired dev paths, with their existing wire schemas, over the core flows.
 import {
-  DeveloperTaskCloseRequestSchema, WorkflowDecisionRequestSchema, agentXError, type ObjectStorage,
+  DeveloperTaskCloseRequestSchema, TaskCloseActionSchema, WorkflowDecisionRequestSchema, agentXError, type ObjectStorage,
 } from "@agentx/contracts";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
 import type { TaskCaller } from "../core/task-flow/deps.js";
 import type { TaskFlow } from "../core/task-flow/flow.js";
 import { loadTaskAsOwner, parseBody } from "../core/task-flow/owner-round.js";
+import { wantsPullRequestsListed } from "../core/task-flow/close-pull-requests.js";
 import { loadOwnedTask } from "../core/task-flow/reads.js";
 import type { TaskReadDecision } from "../core/task-flow/read-rule.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
@@ -18,9 +19,12 @@ import { runParityTaskAction } from "./parity-task-actions.js";
 // D-CORE owns the additive preview contract and acceptance fence; the legacy close fields keep their existing validation.
 const CloseRequest = DeveloperTaskCloseRequestSchema.extend({ expectedPreviewDigest: z.string().regex(/^[a-f0-9]{64}$/u).optional() });
 const PATH = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})\/(plan|close|workflow\/(?:decision|retry|publish-retry))$/u;
+/** `GET .../close` is the close PREVIEW (action `close-preview`); `POST .../close` is the close. `plan` is the other read. */
 export function parityTaskRoute(path: string, method: string): { taskId: string; action: string } | undefined {
   const match = PATH.exec(path);
-  if (match === null || method !== (match[2] === "plan" ? "GET" : "POST")) return undefined;
+  if (match === null) return undefined;
+  if (method === "GET" && match[2] === "close") return { taskId: match[1]!, action: "close-preview" };
+  if (method !== (match[2] === "plan" ? "GET" : "POST")) return undefined;
   return { taskId: match[1]!, action: match[2]! };
 }
 
@@ -47,6 +51,17 @@ async function plan(context: Context, record: TaskRecord, request: BrokerRequest
   return json({ plan: await readTaskPlanDocument(record, textReaderOf(context.blobs), { document: query.get("document"), ...(version === null ? {} : { version: Number(version) }) }) });
 }
 
+/**
+ * The close preview, for the owner who may close (the same rule as the close). This install keeps no live inspection of a workspace (no `closeInspection`), so the answer is the contract's own "no preview":
+ * `{ preview: null, unavailable: "inspection_required" }`, never a digest and never a claim that the workspace was checked. With `?include=pull_requests` it also lists the open pull requests Rovara opened for the task
+ * (from its own rows), so the dialog can offer to close them with the task.
+ */
+async function closePreview(flow: TaskFlow, caller: TaskCaller, taskId: string, request: BrokerRequest): Promise<BrokerResponse> {
+  const query = new URL(request.path, "http://core").searchParams;
+  const action = parseBody(TaskCloseActionSchema, query.get("action"));
+  return json(await flow.previewClose(caller, taskId, action, { pullRequests: wantsPullRequestsListed(query) }));
+}
+
 /** An unreadable task is refused before its body, query, document or PR can reveal it. */
 export async function routeParityTask(context: Context, route: { taskId: string; action: string }, request: BrokerRequest): Promise<BrokerResponse | undefined> {
   const { flow, caller, wiring } = context;
@@ -56,6 +71,7 @@ export async function routeParityTask(context: Context, route: { taskId: string;
   await loadOwnedTask(flow.deps, caller, taskId);
   if (flow.deps.access.ownerActing === undefined) return undefined;
   await loadTaskAsOwner(flow.deps, caller, taskId);
+  if (action === "close-preview") return closePreview(flow, caller, taskId, request);
   const body = bodyOf(request);
   if (action === "close") {
     parseBody(CloseRequest, body);
