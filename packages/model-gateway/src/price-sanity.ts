@@ -122,7 +122,10 @@ export function effectivePrices(sources: PriceSnapshot["sources"], previous: rea
       const success = [...required].every((source) => successful.has(source));
       if (!success || old.pendingLower === undefined || !equal(next, old.pendingLower)) {
         const amount = maxEffectivePrice(old, next);
-        result.push({ ...next, ...amount, ...((old.tokenPrice ?? next.tokenPrice) === undefined ? {} : { tokenPrice: maxPrice(old.tokenPrice ?? next.tokenPrice!, next.tokenPrice ?? old.tokenPrice!) }), sources: [...required], estimated: true, ...((old.knownTokenPrice || next.knownTokenPrice) ? { knownTokenPrice: true } : {}), ...(success ? { pendingLower: resolved(next) } : {}) });
+        // The held price is the dearer of old and new: it is flat only if `amount` is (never the marker beside the old derived band, which validPrice rejects and which would fail the whole save).
+        const heldEntry: EffectiveIdentity = { ...next, ...amount, ...((old.tokenPrice ?? next.tokenPrice) === undefined ? {} : { tokenPrice: maxPrice(old.tokenPrice ?? next.tokenPrice!, next.tokenPrice ?? old.tokenPrice!) }), sources: [...required], estimated: true, ...((old.knownTokenPrice || next.knownTokenPrice) ? { knownTokenPrice: true } : {}), ...(success ? { pendingLower: resolved(next) } : {}) };
+        if (amount.flatContext !== true) delete heldEntry.flatContext;
+        result.push(heldEntry);
         held(); continue;
       }
     }

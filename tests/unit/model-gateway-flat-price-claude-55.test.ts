@@ -117,6 +117,54 @@ describe("the price snapshot's long-context band", () => {
   });
 });
 
+describe("a refresh that moves a stored price (the safe-lowering hold) still saves a valid snapshot", () => {
+  const runs = (store: InMemoryPriceSnapshotStore, prices: SnapshotPriceSource, aws: Parameters<typeof offer>[0], at: number) => new PriceRefresher({ store, prices,
+    litellm: (previous) => fetchLiteLLM(transport(litellm), { previous, now: at, minModels: 1 }),
+    aws: (previous) => fetchAWS(transport(offer(aws)), { previous, now: at, minModels: 1, regions: ["us-west-2"] }),
+  }).run(at);
+  const opus = async (store: InMemoryPriceSnapshotStore) => (await store.load())!.effective!.find((e) => e.model === "claude-opus-5-5")!;
+  it("Opus 5.5 stored with the old derived 200k band: refresh 1 saves with the band held and pendingLower set, refresh 2 saves flat", async () => {
+    const { prices, store } = await refreshed(AWS_ROWS);
+    // Seed the snapshot the previous release stored: the same rates with the derived band and no marker.
+    const seeded = (await store.load())!;
+    const flat = seeded.effective!.find((e) => e.model === "claude-opus-5-5")!;
+    const { flatContext: _marker, ...unmarked } = flat; void _marker;
+    const banded = completePrice({ ...unmarked, knownTokenPrice: true } as Price);
+    expect(banded.longContext).toHaveLength(1);
+    seeded.effective = seeded.effective!.map((e) => e.model === "claude-opus-5-5" ? { ...unmarked, ...banded } : e);
+    seeded.version += 1;
+    expect(validSnapshot(seeded)).toBe(true);
+    expect(await store.save(seeded, seeded.version - 1)).toBe(true);
+    await prices.reload();
+    expect((await resolvePrice(prices, "bedrock", OPUS)).longContext).toHaveLength(1);
+
+    expect((await runs(store, prices, AWS_ROWS, now + 1000)).ok).toBe(true);
+    const held = await opus(store);
+    expect(validSnapshot(await store.load())).toBe(true);
+    expect([held.flatContext, held.longContext?.[0]?.aboveTokens, held.estimated, held.pendingLower !== undefined]).toEqual([undefined, 200_000, true, true]);
+    expect(held.pendingLower!.flatContext).toBe(true);
+    expect((await resolvePrice(prices, "bedrock", OPUS)).longContext).toHaveLength(1);
+
+    expect((await runs(store, prices, AWS_ROWS, now + 2000)).ok).toBe(true);
+    const settled = await opus(store);
+    expect([settled.flatContext, settled.longContext, settled.estimated, settled.pendingLower]).toEqual([true, undefined, false, undefined]);
+    const p = await resolvePrice(prices, "bedrock", OPUS);
+    expect([p.flatContext, p.longContext]).toEqual([true, undefined]);
+  });
+  it("the whole snapshot validates and saves when any one entry is held: a banded, a flat and a non-listed model each dropped in price", async () => {
+    for (const held of ["Claude Opus 5.5", "Claude Haiku 5.5", "Claude Fable 5.2"]) {
+      const { prices, store } = await refreshed(AWS_ROWS);
+      const dropped = AWS_ROWS.map((r) => r.name !== held ? r : { ...r, base: full(0.0123 + (r.name === "Claude Fable 5.2" ? 1 : 0)), ...(r.long === undefined ? {} : { long: full(0.04) }) });
+      expect([held, (await runs(store, prices, dropped, now + 1000)).ok]).toEqual([held, true]);
+      const saved = (await store.load())!;
+      expect([held, validSnapshot(saved)]).toEqual([held, true]);
+      const entry = saved.effective!.find((e) => e.model === held.toLowerCase().replace(/[^a-z0-9]+/gu, "-"))!;
+      expect([held, entry.pendingLower !== undefined, entry.estimated]).toEqual([held, true, true]);
+      for (const e of saved.effective!) expect([e.model, e.flatContext === true && (e.longContext?.length ?? 0) > 0]).toEqual([e.model, false]);
+    }
+  });
+});
+
 describe("completePrice and the flat rule", () => {
   const rates = { inputMicrosPerMTok: 5, outputMicrosPerMTok: 25, cacheReadMicrosPerMTok: 1, cacheWrite5mMicrosPerMTok: 6, cacheWrite1hMicrosPerMTok: 10 };
   it("the list is exactly Opus 5.5 and Sonnet 5.5 on bedrock and anthropic", () => {
