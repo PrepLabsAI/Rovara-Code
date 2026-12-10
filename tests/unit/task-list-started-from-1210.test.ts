@@ -13,7 +13,7 @@ const at = "2026-12-03T12:00:00.000Z";
 function listWith(stored: Record<string, unknown>) {
   const f = pageTask({ shared: false });
   const task = { ...(f.db.get(`DEVTASK#${f.taskId}`, "META") as unknown as DeveloperTaskRecord), ...stored };
-  f.db.set(task as never);
+  f.db.set(task);
   f.db.set({ ...task, pk: `DEVELOPER#${PRIYA.developerId}`, sk: `TASK#${at}#${task.taskId}`, entityType: "DEVELOPER_TASK_INDEX", status: "RUNNING" });
   f.db.set({ ...coreTaskMarkKey(f.taskId), coreEngine: { engine: "core", areas: { flow: "core", build: "core", merge: "core" }, flags: "all", stampedAt: at } });
   f.deps.coreTasks = { route: vi.fn(async () => ({ statusCode: 404, headers: {}, body: "{}" })) };
