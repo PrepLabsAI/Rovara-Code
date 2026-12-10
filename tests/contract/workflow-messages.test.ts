@@ -3,6 +3,9 @@ import { PULL_REQUEST_STARTS_AS_DRAFT_WORDS, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAG
 import { WORKFLOW_ACTION_IDS, documentSummaryLines, plainBlockReason, planReviewLink, workflowMessage, workflowMessageKey } from "../../packages/broker/src/developer/workflow-messages.js";
 import { WORKFLOW_ACTION_IDS as INTERACTIVITY_ACTION_IDS } from "../../packages/broker/src/aws/slack-interactivity.js";
 import { taskPageStage } from "../../packages/broker/src/aws/developer-tasks.js";
+import { workflowChoiceMessage } from "../../packages/broker/src/aws/slack-workflow-choice.js";
+import { GATED_TASK_PULL_REQUEST_REFUSAL } from "../../packages/broker/src/aws/broker-shared.js";
+import { smallTalkReply } from "@agentx/contracts";
 import { StrictSlackWeb, visibleSlackText } from "../support/strict-slack.js";
 
 const taskId = "11111111-1111-4111-8111-111111111111";
@@ -386,6 +389,12 @@ describe("workflow Slack messages", () => {
     expect(taskPageStage(snapshot("REVIEW", "RUNNING"), false, true).nextStep).toBe("A pull request opens when both pass.");
     // Failing to open it does not say what kind it would have been.
     expect(workflowMessage({ taskId, workflow: snapshot("PULL_REQUEST", "BLOCKED", { blockReason: WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE }) })!.text).not.toMatch(/draft/iu);
+  });
+
+  it("the Slack choice card, the Slack help and the gated-task refusal do not call the pull request a draft either", () => {
+    const choice = JSON.stringify(workflowChoiceMessage({ choiceId: "c1", requesterId: "U1" }));
+    for (const said of [choice, smallTalkReply("help"), GATED_TASK_PULL_REQUEST_REFUSAL]) expect(said).not.toMatch(/draft (pull request|PR)/iu);
+    expect(choice).toContain("open a pull request");
   });
 
   it("says a task with no check that ran is not verified, never that checks passed", () => {

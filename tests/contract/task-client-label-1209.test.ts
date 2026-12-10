@@ -55,6 +55,8 @@ describe("the words themselves", () => {
     // Free text that only contains a surface's word is still "an AI tool": the footer text is never a client's own.
     expect(["slack-bot-9000", "my cli tool", "@everyone slack"].map(cleanClientName)).toEqual(["an AI tool", "an AI tool", "an AI tool"]);
     expect(cleanClientName(undefined)).toBe("an AI tool");
+    // Cleaning a name a task already kept gives the same words back (a wiki build started again from its task passes the task's client on).
+    expect(["Slack", "the web app", "the CLI", "Linear", "Jira", "GitHub", "Claude Code", "Codex", "Cursor", "an AI tool"].map(cleanClientName)).toEqual(["Slack", "the web app", "the CLI", "Linear", "Jira", "GitHub", "Claude Code", "Codex", "Cursor", "an AI tool"]);
   });
   it("names a tracker, or says it is a ticket tracker", () => {
     expect(["linear", "Jira", " github "].map(trackerClientName)).toEqual(["Linear", "Jira", "GitHub"]);

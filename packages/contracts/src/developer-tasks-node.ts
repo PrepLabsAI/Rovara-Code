@@ -453,10 +453,11 @@ const KNOWN_CLIENTS: ReadonlyArray<readonly [RegExp, string]> = [
 export const SLACK_CLIENT_NAME = "Slack";
 export const WEB_APP_CLIENT_NAME = "the web app";
 export const CLI_CLIENT_NAME = "the CLI";
+// The words these give ("the web app", "the CLI") are matched too, so cleaning a name a task already kept (a wiki build started again from its task) gives the same words back.
 const SURFACE_CLIENTS: ReadonlyArray<readonly [RegExp, string]> = [
   [/^slack$/i, SLACK_CLIENT_NAME],
-  [/^(rovara cloud|rovara web|web|web app|app)$/i, WEB_APP_CLIENT_NAME],
-  [/^(agentx-cli|rovara-cli|cli)$/i, CLI_CLIENT_NAME],
+  [/^(the )?(rovara cloud|rovara web|web|web app|app)$/i, WEB_APP_CLIENT_NAME],
+  [/^(the )?(agentx-cli|rovara-cli|cli)$/i, CLI_CLIENT_NAME],
   [/^linear$/i, "Linear"],
   [/^jira$/i, "Jira"],
   [/^(github|github[-_ ]?issues?)$/i, "GitHub"],

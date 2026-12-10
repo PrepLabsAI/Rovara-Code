@@ -95,7 +95,7 @@ export function parseWorkflowStartRequest(text: string): WorkflowStartRequest {
 }
 
 const QUESTION_TEXT = "How should I handle this?\n"
-  + "• *Quick*: I write a short coding plan for you to approve, then code it, run the checks and reviews, and open a draft PR.\n"
+  + "• *Quick*: I write a short coding plan for you to approve, then code it, run the checks and reviews, and open a pull request.\n"
   + "• *Full*: I write requirements, then a design, then a coding plan, and you approve each one before any code changes.";
 const CHOICE_TEXT = `${QUESTION_TEXT}\nPick a button, or reply \`quick\` or \`full\`.`;
 
