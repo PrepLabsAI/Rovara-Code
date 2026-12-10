@@ -23,8 +23,9 @@ const marked = ROUTES.filter((route) => route.webAppOnly === true);
 const reads = ROUTES.filter((route) => route.path.startsWith("/v1/app/org/") && route.method === "GET" && route.id?.startsWith("company."));
 
 describe("webAppOnly rows", () => {
-  it("there are rows marked, and they are the company-records writes", () => {
-    expect(marked.flatMap((route) => route.id === undefined ? [] : [route.id]).sort()).toEqual(["company.ai_source.save", "company.learning_switch.save", "company.limits.save", "company.rules.save", "project.rules.save"]);
+  it("there are rows marked, and they are the company-records writes, the project rules write and the browser-evidence writes", () => {
+    expect(marked.flatMap((route) => route.id === undefined ? [] : [route.id]).sort()).toEqual(["company.ai_source.save", "company.learning_switch.save", "company.limits.save", "company.rules.save", "project.browserEvidence.delete", "project.browserEvidence.save", "project.rules.save"]);
+    // Code API 1.43 (TE-H1): a project's browser-evidence recipe is written only by the web app's own client (its start command runs in a sandbox), so its save and delete carry the mark too; its read does not.
     // Code API 1.31: the app's own Slack link routes and the People confirmation answer one person acting for themselves (or an owner or admin), so they carry the mark too; they have no typed rows.
     expect(marked.filter((route) => route.id === undefined).map((route) => `${route.method} ${route.path}`).sort()).toEqual([
       "DELETE /v1/dev/company/slack/people/{personId}", "DELETE /v1/dev/me/slack-links/{teamId}/{linkId}", "GET /v1/dev/company/slack/people", "GET /v1/dev/me/people-confirm/{token}",

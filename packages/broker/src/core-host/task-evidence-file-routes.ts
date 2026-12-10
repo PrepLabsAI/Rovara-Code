@@ -16,7 +16,8 @@
 import { randomUUID } from "node:crypto";
 import { agentXError, servableEvidenceArtifact, type AuditEvent, type AuditSink, type EvidenceArtifactKind, type ObjectStorage } from "@agentx/contracts";
 import { evidenceArtifactKey, readEvidenceArtifact } from "../core/proof/evidence-artifacts.js";
-import { loadEvidencePack } from "../core/proof/evidence-keep.js";
+import { loadEvidenceRead } from "../core/proof/evidence-keep.js";
+import { packWithBrowserPairs } from "../core/proof/browser-evidence-view.js";
 import { evidenceViewOf } from "../core/proof/evidence-pack.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import type { TaskCaller } from "../core/task-flow/deps.js";
@@ -81,7 +82,8 @@ export async function readTaskEvidenceFile(context: EvidenceFileContext): Promis
   const evidence = hostedEvidenceBlobs({ blobs, store: flow.deps.store, companyId: flow.deps.companyId });
   const owner = { ownerKey: record.ownerKey, workspaceId: record.workspaceId, taskId: record.taskId };
   const candidateDigest = record.workflow?.candidate?.digest;
-  const pack = await loadEvidencePack(evidence, owner, candidateDigest);
+  // The pack's own links, and (TE-H1) the before and after pictures its browser-evidence check names for exactly this code: a picture is served only while the CURRENT pack names it.
+  const pack = packWithBrowserPairs(await loadEvidenceRead(evidence, owner, candidateDigest), candidateDigest)?.pack;
   const view = pack === undefined ? undefined : evidenceViewOf(pack, record.taskId, () => "available");
   const link = servableEvidenceArtifact(view, candidateDigest, sha256);
   const served = link === undefined ? undefined : SERVED[link.kind];
