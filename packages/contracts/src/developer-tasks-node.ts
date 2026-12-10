@@ -261,7 +261,8 @@ export const DeveloperTaskActionRequestSchema = z.object({ requestId: RequestIdS
 
 export type DeveloperTaskActionRequest = z.infer<typeof DeveloperTaskActionRequestSchema>;
 
-export const DeveloperTaskCloseRequestSchema = z.object({ requestId: RequestIdSchema, discard_unpublished: z.boolean().optional() }).strict();
+/** `closePullRequests`: after the task closes, also close the open pull requests Rovara itself opened for it (the branch stays, so a pull request can be reopened). Absent or false: the pull requests are left as they are. */
+export const DeveloperTaskCloseRequestSchema = z.object({ requestId: RequestIdSchema, discard_unpublished: z.boolean().optional(), closePullRequests: z.boolean().optional() }).strict();
 
 export type DeveloperTaskCloseRequest = z.infer<typeof DeveloperTaskCloseRequestSchema>;
 

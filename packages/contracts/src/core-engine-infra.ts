@@ -34,6 +34,8 @@ export const CORE_JOB_SCHEDULES: readonly CoreJobSchedule[] = [
   { job: "after-merge", rate: "rate(1 minute)" },
   // L4-P1 (owner DEC 254zzl): the upkeep night, hourly (core-host/jobs.ts). ENABLED only while the `CoreSystemRuns` flag is not off (infra/lib/core-engine.ts): merging this changes nothing until an operator turns it on.
   { job: "upkeep-night", rate: "rate(1 hour)" },
+  // Tasks that wait on a person for days: the reminders at 1 and 3 days and the close at 14 days (core-host/jobs.ts `stale-waits`, core/stale-wait).
+  { job: "stale-waits", rate: "rate(15 minutes)" },
 ];
 
 /**

@@ -14,6 +14,8 @@ export interface CloseAcceptance {
   intentHash: string;
   expectedPreviewDigest: string;
   discardUnpublished: boolean;
+  /** After the task closes, the open pull requests Rovara opened for it are closed too (`close-pull-requests.ts`). Absent on a close that did not ask, and on every close accepted before this field. */
+  closePullRequests?: true;
   actorId: string;
   taskId: string;
   acceptedAt: string;
@@ -35,7 +37,7 @@ export const closeOperationId = (companyId: string, taskId: string, requestId: s
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 };
 
-export function acceptedCloseRecord(deps: TaskFlowDeps, snapshot: CloseSnapshot, intent: { requestId: string; expectedPreviewDigest: string; discard_unpublished?: boolean | undefined }, actorId: string, intentHash: string): OperationRecord {
+export function acceptedCloseRecord(deps: TaskFlowDeps, snapshot: CloseSnapshot, intent: { requestId: string; expectedPreviewDigest: string; discard_unpublished?: boolean | undefined; closePullRequests?: boolean | undefined }, actorId: string, intentHash: string): OperationRecord {
   const at = iso(deps), id = closeOperationId(deps.companyId, snapshot.task.taskId, intent.requestId);
   const run = currentOperation(snapshot.operations) as OperationRecord | undefined;
   return {
@@ -46,7 +48,7 @@ export function acceptedCloseRecord(deps: TaskFlowDeps, snapshot: CloseSnapshot,
     dispatch: { kind: "task", projectRevision: snapshot.workspace.projectRevision, payload: {} },
     closeAcceptance: {
       schemaVersion: 1, phase: "accepted", intentHash, expectedPreviewDigest: intent.expectedPreviewDigest,
-      discardUnpublished: intent.discard_unpublished === true, actorId, taskId: snapshot.task.taskId, acceptedAt: at,
+      discardUnpublished: intent.discard_unpublished === true, ...(intent.closePullRequests === true ? { closePullRequests: true as const } : {}), actorId, taskId: snapshot.task.taskId, acceptedAt: at,
       flushDeadline: new Date(Date.parse(at) + (deps.moneyStop?.flushWaitMs ?? USAGE_FLUSH_WAIT_MS)).toISOString(),
       preview: snapshot.preview, inspection: snapshot.inspection,
       original: { workspace: snapshot.workspace, ...(run === undefined ? {} : { run }), ...(snapshot.task.admissionReservationId === undefined ? {} : { admissionReservationId: snapshot.task.admissionReservationId }) },

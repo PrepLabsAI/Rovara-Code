@@ -9,6 +9,7 @@ import { readOperation } from "./results.js";
 import { readWorkspace } from "./stage-machine.js";
 import { workspaceKeys } from "./workspace-location.js";
 import { toDocument } from "./records.js";
+import { openRovaraPullRequests } from "./close-pull-requests.js";
 
 /** Internal approved retained-inspection port. A journal high-water barrier alone cannot implement this contract. */
 export interface CloseInspectionIdentity { workspaceId: string; operationId: string; fence: number }
@@ -82,11 +83,17 @@ export async function readCloseSnapshot(deps: TaskFlowDeps, caller: TaskCaller, 
 }
 export type CloseSnapshot = NonNullable<Awaited<ReturnType<typeof readCloseSnapshot>>>;
 
-/** Read-only projection for GET. Missing proof never becomes an empty unpublished list or a usable digest. */
-export async function previewTaskClose(deps: TaskFlowDeps, caller: TaskCaller, taskId: string, action: TaskCloseAction): Promise<TaskClosePreviewResponse> {
+/**
+ * Read-only projection for GET. Missing proof never becomes an empty unpublished list or a usable digest.
+ * `pullRequests` (the reader asked for them: `?include=pull_requests`): the open pull requests Rovara opened for the task are listed beside the preview, in either answer, and only when there are some. They are not
+ * part of the digest: they say what a close can also tidy up, not whether it is safe.
+ */
+export async function previewTaskClose(deps: TaskFlowDeps, caller: TaskCaller, taskId: string, action: TaskCloseAction, options: { pullRequests?: boolean } = {}): Promise<TaskClosePreviewResponse> {
   const task = await loadOwnedTask(deps, caller, taskId);
+  const open = options.pullRequests === true ? await openRovaraPullRequests(deps, task) : [];
+  const listed = open.length === 0 ? {} : { pullRequests: open };
   try {
     const snapshot = await readCloseSnapshot(deps, caller, task, action);
-    return snapshot === undefined ? unavailable() : { preview: snapshot.preview };
-  } catch { return unavailable(); }
+    return snapshot === undefined ? { ...unavailable(), ...listed } : { preview: snapshot.preview, ...listed };
+  } catch { return { ...unavailable(), ...listed }; }
 }

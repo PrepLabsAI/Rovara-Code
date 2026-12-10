@@ -1,7 +1,7 @@
 {
   "sites": {
     "packages/broker/src/aws/dispatcher.ts": 1,
-    "packages/broker/src/core/notify/attention.ts": 2,
+    "packages/broker/src/core/notify/attention.ts": 3,
     "packages/broker/src/core/notify/inbox-rows.ts": 1,
     "packages/broker/src/core/sessions/control.ts": 1,
     "packages/broker/src/core/sessions/projector.ts": 1,
@@ -13,7 +13,7 @@
   },
   "reasons": {
     "packages/broker/src/aws/dispatcher.ts": "dispatch.stale_address: the sessionId is the worker-address key `<workspaceId>#<generation>` built in logStaleAddress, not a sign-in session and not a UUID, so it can never be a cookie",
-    "packages/broker/src/core/notify/attention.ts": "attention.people_failed and attention.queue_failed log change.sessionId from the session change feed: the id is an agent/task session id (`ses_` plus 20 characters, or a chain run `crn_`; contracts SessionIdSchema), never a sign-in session UUID, so the cookie path (developer-routes.ts authenticateDeveloperSessionId, a UUID read) refuses it",
+    "packages/broker/src/core/notify/attention.ts": "attention.people_failed, attention.queue_failed and attention.stale_wait_queue_failed log change.sessionId from the session change feed: the id is an agent/task session id (`ses_` plus 20 characters, or a chain run `crn_`; contracts SessionIdSchema), never a sign-in session UUID, so the cookie path (developer-routes.ts authenticateDeveloperSessionId, a UUID read) refuses it",
     "packages/broker/src/core/notify/inbox-rows.ts": "attention.inbox_failed: putInboxRow has one caller (attention.ts) and it passes change.sessionId from the session change feed: the id is an agent/task session id (`ses_` plus 20 characters, or a chain run `crn_`; contracts SessionIdSchema), never a sign-in session UUID, so the cookie path (developer-routes.ts authenticateDeveloperSessionId, a UUID read) refuses it",
     "packages/broker/src/core/sessions/control.ts": "agent_session.refresh_after_control_failed logs session.sessionId (SessionId): the id is an agent/task session id (`ses_` plus 20 characters, or a chain run `crn_`; contracts SessionIdSchema), never a sign-in session UUID, so the cookie path (developer-routes.ts authenticateDeveloperSessionId, a UUID read) refuses it",
     "packages/broker/src/core/sessions/projector.ts": "agent_session.projector_refresh_failed logs target.sessionId (SessionId): the id is an agent/task session id (`ses_` plus 20 characters, or a chain run `crn_`; contracts SessionIdSchema), never a sign-in session UUID, so the cookie path (developer-routes.ts authenticateDeveloperSessionId, a UUID read) refuses it",

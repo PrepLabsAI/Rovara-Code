@@ -20,10 +20,29 @@ import { iso, log } from "./support.js";
 import { flushBeforeClose } from "./money-stop.js";
 import { closeSlotItems } from "../machine-queue/queue.js";
 import { announceTaskEnd } from "./task-end.js";
+import { closeRovaraPullRequestsWhen, forgetPullRequestsToClose, pullRequestsToCloseItems } from "./close-pull-request-retry.js";
 import { DocumentStoreError } from "@agentx/contracts";
 
 const CLOSE_ATTEMPTS = 3;
 type ChangeOp = ReturnType<typeof change.set>;
+
+/**
+ * What a close may also do. `closePullRequests`: after the task closes, close the open pull requests Rovara itself opened for it (close-pull-requests.ts). Off unless asked.
+ * `onlyIdleAtRevision`: an automatic close judged at this workflow revision with an idle workspace (core/stale-wait). The close commits only while BOTH still hold, in its own transaction; a person who resumed the task in between
+ * keeps it (`TASK_MOVED` is thrown, nothing is written, and a running step is never interrupted).
+ */
+export interface CloseOptions { closePullRequests?: boolean; onlyIdleAtRevision?: number }
+const moved = () => agentXError("CHANGE_STALE", "the task moved on before the close; it was not closed");
+/** A step that started on the workspace (anything but the retained close inspection that holds it) is a person's resume. */
+const stepRunning = (parts: Pick<CloseParts, "workspace" | "active">): boolean => parts.workspace?.activeOperationId != null && (parts.active === undefined || (parts.active.kind as string) !== "close");
+/** An automatic close (`onlyIdleAtRevision`) goes on only at the revision it judged and with no step started since: a person who resumed keeps the task. */
+function assertStillJudged(task: TaskRecord, parts: Pick<CloseParts, "workspace" | "active"> | undefined, guard: number | undefined): void {
+  // A task already closed has nothing left to judge (the close is idempotent).
+  if (guard === undefined || task.closedAt !== undefined) return;
+  if (task.workflow?.revision !== guard || (parts !== undefined && stepRunning(parts))) throw moved();
+}
+/** Whether a close request asks for the task's pull requests to be closed too (exactly `true`; anything else is off). */
+export const wantsPullRequestsClosed = (input: unknown): boolean => typeof input === "object" && input !== null && (input as { closePullRequests?: unknown }).closePullRequests === true;
 
 /** Who closes the task, for the audit record. */
 export type CloseActor = { type: "person" | "system"; id: string };
@@ -102,23 +121,39 @@ export async function closeTask(deps: TaskFlowDeps, caller: TaskCaller, taskId: 
     if (task === undefined) throw agentXError("TASK_NOT_FOUND", "no such task");
     return taskViewOf(deps, task);
   }
-  return closeLoadedTask(deps, await loadOwnedTask(deps, caller, taskId), caller.principal.personId);
+  return closeLoadedTask(deps, await loadOwnedTask(deps, caller, taskId), caller.principal.personId, "person", { closePullRequests: wantsPullRequestsClosed(input) });
 }
 
 /**
  * Closes a task the flow itself is finished with (a setup run that ended: its workspace, its machine and its slot are given back). `actorId` is who the audit names; the task's own person is
  * the one the start named. It does the same as `closeTask`, with no caller to check: the flow has just read the task's own record.
  */
-export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, actorId: string, actorType: CloseActor["type"] = "person"): Promise<TaskView> {
+/** The close's one transaction. The pull-request marker is written WITH the close (close-pull-request-retry.ts): a process that dies after it is picked up by the next stale-wait pass, and a close that never committed leaves none. */
+function closeItems(deps: TaskFlowDeps, task: TaskRecord, parts: CloseParts, options: CloseOptions): TransactItem[] {
+  const guard = options.onlyIdleAtRevision;
+  const taskCondition = when.and(when.notExists("closedAt"), when.notExists("closeOperationId"), ...(guard === undefined ? [] : [when.eq(["workflow", "revision"], guard)]));
+  return [{ kind: "update", key: taskKey(task.taskId), ops: parts.taskOps, condition: taskCondition }, ...parts.items, ...pullRequestsToCloseItems(deps, task, options.closePullRequests)];
+}
+
+/** After this call's close committed: the usual finish, and a pull-request marker some other try left goes when this close did not ask for it. */
+async function finishCommittedClose(deps: TaskFlowDeps, task: TaskRecord, parts: CloseParts, now: string, options: CloseOptions): Promise<void> {
+  await finishClose(deps, task, parts, now);
+  if (options.closePullRequests !== true) await forgetPullRequestsToClose(deps, task.taskId);
+}
+
+export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, actorId: string, actorType: CloseActor["type"] = "person", options: CloseOptions = {}): Promise<TaskView> {
   assertLegacyClose(loaded);
   const taskId = loaded.taskId;
   let task = loaded;
+  const guard = options.onlyIdleAtRevision;
+  assertStillJudged(task, undefined, guard);
   // A deployed install (money-stop.ts): a model run still going sends its usage before the close ends it. Without `moneyStop` nothing is read or written here.
   if (task.closedAt === undefined && deps.moneyStop !== undefined) await flushBeforeClose(deps, await readWorkspace(deps, task.workspaceId));
   for (let attempt = 1; task.closedAt === undefined && attempt <= CLOSE_ATTEMPTS; attempt += 1) {
     const now = iso(deps);
     const parts = await closeParts(deps, task, now, { type: actorType, id: actorId });
-    const items: TransactItem[] = [{ kind: "update", key: taskKey(task.taskId), ops: parts.taskOps, condition: when.and(when.notExists("closedAt"), when.notExists("closeOperationId")) }, ...parts.items];
+    assertStillJudged(task, parts, guard);
+    const items = closeItems(deps, task, parts, options);
     let applied;
     try {
       applied = await deps.store.transact(items);
@@ -126,7 +161,7 @@ export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, ac
       if (error instanceof DocumentStoreError && error.code === "conflict") throw agentXError("WORKSPACE_BUSY", "Rovara could not close the task just now; try again");
       throw error;
     }
-    if (applied.applied) await finishClose(deps, task, parts, now);
+    if (applied.applied) await finishCommittedClose(deps, task, parts, now, options);
     const fresh = await readTask(deps, taskId);
     if (fresh === undefined) throw agentXError("TASK_NOT_FOUND", "no such task");
     assertLegacyClose(fresh);
@@ -134,6 +169,8 @@ export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, ac
   }
   if (task.closedAt === undefined) throw agentXError("WORKSPACE_BUSY", "Rovara could not close the task just now; try again");
   await syncTaskIndex(deps, task.workspaceId);
+  // The pull requests go after the task is closed, and a failure there never undoes the close (it is logged by the step itself).
+  await closeRovaraPullRequestsWhen(deps, task, options.closePullRequests);
   return taskViewOf(deps, task);
 }
 

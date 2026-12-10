@@ -6,6 +6,7 @@
 // Per-company isolation: each company runs in its own try/catch, so one company's failure never skips the others, and the order rotates by the run's own time (`rotationAt`: no counter in memory, because a
 // deployed run is usually a cold or different function instance) so a time budget never defers the same tail companies every time.
 import { CORE_JOB_EVENT_SOURCE, EVENT_STREAM_RELAY_LIMIT, UPKEEP_NIGHT_JOB } from "@agentx/contracts";
+import { sweepStaleWaits } from "../core/stale-wait/sweep.js";
 import type { CoreRuntime, CoreServiceName } from "./core-runtime.js";
 
 export type JobTrigger = { kind: "schedule"; rate: string } | { kind: "stream"; on: "outbox-insert" };
@@ -55,6 +56,9 @@ export const CORE_JOBS: readonly CoreJob[] = [
   // L4-P1 (owner DEC 254zzl 6): the upkeep night. Each hour it starts the projects that are due (their hash hour inside 07:00-11:00 UTC, upkeep on, not claimed today) through the system starter. Optional service: wired only
   // where the company's `ROVARA_CORE_SYSTEM_RUNS` flag covers it, so a runtime without one skips this job (`service_not_wired`) and the schedule is enabled only with that flag (infra/lib/core-engine.ts).
   { name: UPKEEP_NIGHT_JOB, trigger: { kind: "schedule", rate: "rate(1 hour)" }, run: service("upkeep") },
+  // Tasks that wait on a person for days (core/stale-wait): reminders at 1 and 3 days, a notice a day before, and the close at 14 days (with the task's open Rovara pull request, and never a task whose work may not be published).
+  // Each pass reads pages of the company's open sessions until its time budget or 20 pages (2,000 sessions) are used (the place is kept in the store), so a long list is covered over a few passes; every 15 minutes is far inside the one-day granularity of what it does.
+  { name: "stale-waits", trigger: { kind: "schedule", rate: "rate(15 minutes)" }, run: async (runtime, budgetMs) => ({ ...(await sweepStaleWaits({ flow: runtime.flow.deps, budgetMs })) }) },
 ];
 
 /** The `source` of the event a core job schedule sends to the broker: `{ source: "agentx.core-job", job: <name> }`. */

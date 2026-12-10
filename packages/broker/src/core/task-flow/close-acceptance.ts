@@ -14,7 +14,7 @@ import { taskKey } from "./keys.js";
 import { toDocument, type OperationRecord, type TaskRecord } from "./records.js";
 import { dispatchQueueName, hashJson, log } from "./support.js";
 
-const CloseIntentSchema = z.object({ requestId: z.string().uuid(), expectedPreviewDigest: TaskCloseDigestSchema, discard_unpublished: z.boolean().optional() }).strict();
+const CloseIntentSchema = z.object({ requestId: z.string().uuid(), expectedPreviewDigest: TaskCloseDigestSchema, discard_unpublished: z.boolean().optional(), closePullRequests: z.boolean().optional() }).strict();
 export type CloseIntent = z.infer<typeof CloseIntentSchema>;
 const stale = () => agentXError("CHANGE_STALE", "the close preview has changed; review it again");
 
@@ -70,7 +70,7 @@ export async function prepareTaskCloseAcceptance(deps: TaskFlowDeps, caller: Tas
   const intent = parseCloseIntent(input);
   const { task, acting } = await authorizedTask(deps, caller, taskId);
   if (sessionId !== undefined && task.sessionId !== sessionId) throw stale();
-  const intentHash = hashJson({ companyId: deps.companyId, actorId: caller.principal.personId, taskId, requestId: intent.requestId, expectedPreviewDigest: intent.expectedPreviewDigest, discard_unpublished: intent.discard_unpublished === true });
+  const intentHash = hashJson({ companyId: deps.companyId, actorId: caller.principal.personId, taskId, requestId: intent.requestId, expectedPreviewDigest: intent.expectedPreviewDigest, discard_unpublished: intent.discard_unpublished === true, ...(intent.closePullRequests === true ? { closePullRequests: true } : {}) });
   const id = closeOperationId(deps.companyId, taskId, intent.requestId);
   const prior = replay(await readOperation(deps, task.workspaceId, id), intentHash);
   if (prior !== undefined) return preparedAcceptance(deps, prior, [], true, intentHash);
