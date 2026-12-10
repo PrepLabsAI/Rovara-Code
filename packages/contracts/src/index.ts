@@ -580,4 +580,13 @@ export * from "./gateway-model-identity.js";
 export * from "./slack-company-tokens.js";
 export * from "./task-person-attributes.js";
 export * from "./machine-image.js";
+
+// ONE-PLAN 1210 contracts (PLAN.md Appendix A): the task view, the typed stop and wait, the proof record, the project profile and the model register.
+export * from "./tolerant-read.js";
+export * from "./task-view-action.js";
+export * from "./typed-stop.js";
+export * from "./proof-record.js";
+export * from "./task-view.js";
+export * from "./project-profile.js";
+export * from "./model-register.js";
 export * from "./release-model-register.js";

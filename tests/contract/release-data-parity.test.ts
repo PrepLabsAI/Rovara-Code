@@ -55,7 +55,7 @@ describe("the check fails when it should", () => {
     const result = checkParity(beta, drifted, allow);
     expect(parityOk(result)).toBe(false);
     expect(result.failures).toEqual([{ key: "controlPlane.parameter.TestServiceImages", beta: "mirrored", production: "none" }]);
-    expect(renderParity(result)).toContain("DIFFERENCES NOT ON THE ALLOW-LIST (1)");
+    expect(renderParity(result)).toContain("DIFFERENCES NOT ON THE ALLOW-LIST, OR WITH VALUES THE ROW DOES NOT ALLOW (1)");
   });
 
   it("a model held on one environment only fails", () => {
@@ -73,6 +73,32 @@ describe("the check fails when it should", () => {
     const result = checkParity(beta, caughtUp, allow);
     expect(result.staleAllowRows).toEqual(["gateway.context.rovaraModelGatewayRovaraAi"]);
     expect(parityOk(result)).toBe(false);
+  });
+
+  it("each row pins the beta and production values it allows, and today's are those", () => {
+    const pins = Object.fromEntries(allow.map((r) => [r.key, [r.beta, r.production]]));
+    expect(pins).toEqual({
+      "gateway.context.rovaraModelGatewayRovaraAi": ["catalog", "on"],
+      "gateway.context.rovaraAiSourceKinds": ["openai,bedrock,openrouter", "openai,openrouter"],
+      "controlPlane.context.agentxVerificationResults": ["1", "(not set)"],
+      "controlPlane.context.agentxSigninEnvLabel": ["beta", "(not set)"],
+    });
+  });
+
+  it("an allowed key with any other value fails: production ahead of beta, or a beta value nobody approved", () => {
+    const ahead = checkParity(beta, { ...production, "controlPlane.context.agentxVerificationResults": "1", "gateway.context.rovaraModelGatewayRovaraAi": "catalog-live" }, allow);
+    expect(parityOk(ahead)).toBe(false);
+    expect(ahead.failures).toContainEqual({ key: "gateway.context.rovaraModelGatewayRovaraAi", beta: "catalog", production: "catalog-live" });
+    // The verification-results row is now a real match no more: both sides say 1, so the row is stale.
+    expect(ahead.staleAllowRows).toEqual(["controlPlane.context.agentxVerificationResults"]);
+    const otherBeta = checkParity({ ...beta, "gateway.context.rovaraAiSourceKinds": "openai,bedrock,openrouter,extra" }, production, allow);
+    expect(otherBeta.failures).toEqual([{ key: "gateway.context.rovaraAiSourceKinds", beta: "openai,bedrock,openrouter,extra", production: "openai,openrouter" }]);
+    expect(otherBeta.allowed.map((d) => d.key)).not.toContain("gateway.context.rovaraAiSourceKinds");
+  });
+
+  it("a row without a pinned value fails as a bad row", () => {
+    const rows = allow.map((r) => (r.key === "gateway.context.rovaraAiSourceKinds" ? { ...r, production: "" } : r));
+    expect(checkParity(beta, production, rows).badAllowRows).toEqual(["gateway.context.rovaraAiSourceKinds"]);
   });
 
   it("a row without a reason, owner or until fails", () => {

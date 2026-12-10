@@ -2,14 +2,15 @@
 // left alone; nothing set stays nothing.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CORE_AGENT_MODEL_VARIABLE, RELEASE_MODEL_REGISTER, installDefaultReplacement, type ReleaseModelRegister } from "@agentx/contracts";
-import { INSTALL_DEFAULT_REPLACED, applyRegisterInstallDefault } from "../../packages/broker/src/aws/install-default-model.js";
+import { CORE_AGENT_MODEL_VARIABLE, RELEASE_ENVIRONMENT_VARIABLE, RELEASE_MODEL_REGISTER, hostedReleaseEnvironment, installDefaultReplacement, type ReleaseModelRegister } from "@agentx/contracts";
+import { INSTALL_DEFAULT_KEPT, INSTALL_DEFAULT_REPLACED, applyRegisterInstallDefault } from "../../packages/broker/src/aws/install-default-model.js";
 
 const VAR = CORE_AGENT_MODEL_VARIABLE;
-const apply = (value: string | undefined): { env: Record<string, string | undefined>; result: ReturnType<typeof applyRegisterInstallDefault>; logs: string[] } => {
-  const env: Record<string, string | undefined> = value === undefined ? {} : { [VAR]: value };
+const HOSTED = { [RELEASE_ENVIRONMENT_VARIABLE]: "production" };
+const apply = (value: string | undefined, extra: Record<string, string> = HOSTED, register?: ReleaseModelRegister): { env: Record<string, string | undefined>; result: ReturnType<typeof applyRegisterInstallDefault>; logs: string[] } => {
+  const env: Record<string, string | undefined> = value === undefined ? { ...extra } : { ...extra, [VAR]: value };
   const logs: string[] = [];
-  return { env, result: applyRegisterInstallDefault(env, (line) => logs.push(line)), logs };
+  return { env, result: applyRegisterInstallDefault(env, (line) => logs.push(line), register), logs };
 };
 
 describe("the install default against the register", () => {
@@ -45,7 +46,7 @@ describe("the install default against the register", () => {
 
   it("does nothing when no default is set", () => {
     for (const value of [undefined, "", "  "]) expect(apply(value).result).toBeUndefined();
-    expect(apply(undefined).env).toEqual({});
+    expect(apply(undefined).env).toEqual(HOSTED);
   });
 
   it("a qualified model with a real run may be the default; a provisional one with unchecked prices may not", () => {
@@ -61,6 +62,40 @@ describe("the install default against the register", () => {
     const edited = structuredClone(RELEASE_MODEL_REGISTER) as unknown as { defaults: Record<string, Record<string, string>> };
     edited.defaults.beta!.build = "claude-haiku-5-5";
     expect(() => installDefaultReplacement("claude-opus-5-5", edited as unknown as ReleaseModelRegister)).toThrow(/different defaults/u);
+  });
+});
+
+describe("only Rovara's own hosted environments", () => {
+  it.each([["beta"], ["production"]])("runs on %s", (environment) => {
+    const { env, result } = apply("claude-opus-5-5", { [RELEASE_ENVIRONMENT_VARIABLE]: environment });
+    expect(result).toEqual({ replaced: "claude-opus-5-5", by: "claude-sonnet-5-5" });
+    expect(env[VAR]).toBe("claude-sonnet-5-5");
+  });
+  it.each([["no release environment", {}], ["an unknown one", { [RELEASE_ENVIRONMENT_VARIABLE]: "staging" }], ["an empty one", { [RELEASE_ENVIRONMENT_VARIABLE]: "" }]])("leaves a self-hosted operator's model untouched: %s", (_label, extra) => {
+    for (const model of ["claude-opus-5-5", "claude-fable-5-2", "zai.glm-5"]) {
+      const { env, result, logs } = apply(model, extra);
+      expect(result).toBeUndefined();
+      expect(env[VAR]).toBe(model);
+      expect(logs).toEqual([]);
+    }
+  });
+  it("reads the release environment from the variable the release sets", () => {
+    expect(hostedReleaseEnvironment({ [RELEASE_ENVIRONMENT_VARIABLE]: "beta" })).toBe("beta");
+    expect(hostedReleaseEnvironment({})).toBeUndefined();
+    expect(hostedReleaseEnvironment({ [RELEASE_ENVIRONMENT_VARIABLE]: "prod" })).toBeUndefined();
+  });
+});
+
+describe("start-up never fails", () => {
+  it("keeps the current value and logs when the register's environments name different defaults", () => {
+    const edited = structuredClone(RELEASE_MODEL_REGISTER) as unknown as { defaults: Record<string, Record<string, string>> };
+    edited.defaults.beta!.build = "claude-haiku-5-5";
+    const { env, result, logs } = apply("claude-opus-5-5", HOSTED, edited as unknown as ReleaseModelRegister);
+    expect(result).toBeUndefined();
+    expect(env[VAR]).toBe("claude-opus-5-5");
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain(INSTALL_DEFAULT_KEPT);
+    expect(logs[0]).toMatch(/different defaults/u);
   });
 });
 

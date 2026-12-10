@@ -41,6 +41,7 @@ interface ReleaseDataApi {
   releaseEnvironmentFor(account: string, betaAccount: string | undefined): "beta" | "production";
   controlPlaneContextArguments(env: "beta" | "production"): string[];
   controlPlaneParameterArguments(env: "beta" | "production", stack: string): string[];
+  parameterWasNowLines(env: "beta" | "production", deployed: (name: string) => string | undefined): string[];
 }
 let releaseData: ReleaseDataApi | undefined;
 const loadedReleaseData = (): ReleaseDataApi => {
@@ -276,6 +277,20 @@ export function betaAccountFromEnvironment(environment: NodeJS.ProcessEnv): stri
 }
 
 /**
+ * The beta account the release data is decided against: the beta release role's account (the beta project), else the BETA_ACCOUNT_ID the production release project is given. Undefined when neither is set to a valid
+ * value: the release then cannot tell beta from production, and `assertReleaseEnvironmentKnown` refuses (the release data, the install parameters and the model default, must never be chosen by a fallback to production).
+ */
+export function knownBetaAccount(environment: NodeJS.ProcessEnv): string | undefined {
+  return betaAccountFromEnvironment(environment) ?? /^([0-9]{12})$/u.exec(environment.BETA_ACCOUNT_ID ?? "")?.[1];
+}
+
+/** Refuses, before anything is built, pushed or deployed, a release that cannot tell which environment it is: no beta account is known (BETA_RELEASE_ROLE_ARN in the beta project, BETA_ACCOUNT_ID in the production project). */
+export function assertReleaseEnvironmentKnown(environment: NodeJS.ProcessEnv): void {
+  if (knownBetaAccount(environment) !== undefined) return;
+  throw new Error("this release cannot tell beta from production: neither BETA_RELEASE_ROLE_ARN (the beta release project) nor BETA_ACCOUNT_ID (a 12-digit account id, the production release project) is set. The install parameters and the model default depend on it, so nothing was changed. For a production release run by hand, set BETA_ACCOUNT_ID to the beta account id.");
+}
+
+/**
  * CANARY-SESSION, the production lock (arch ruling 2026-11-25 condition 2; THE SECOND LOCK, the first being the template's condition): refuses, before anything is built or deployed, (1) a release whose
  * own parameter set names a CanarySession* parameter (a release never places the function: a hand change set does, in beta), and (2) any release that does not run IN the beta account when the live
  * control plane holds a non-empty CanarySession* parameter. "In the beta account" is decided by the caller identity's ACCOUNT against the beta account the release already knows
@@ -482,6 +497,8 @@ export async function releaseProduction(
     runner.aws(["sts", "get-caller-identity", "--output", "json"]).stdout,
   ) as { Account?: string };
   if (!identity.Account) throw new Error("AWS did not return an account ID");
+  // The release data depends on knowing beta from production: refused before anything is built, pushed or deployed when no beta account is known (no fallback to production).
+  assertReleaseEnvironmentKnown(process.env);
   // CANARY-SESSION: decided before anything is built, pushed or deployed, so a refusal leaves AWS as it was.
   assertNoCanaryPlacement({ account: identity.Account, betaAccount: betaAccountFromEnvironment(process.env), controlPlane: describeIfExists(runner, options.region, CONTROL_PLANE_STACK), planned: optionalControlPlaneParameters() });
   const repositoryUri = `${identity.Account}.dkr.ecr.${options.region}.amazonaws.com/${options.repository}`;
@@ -770,7 +787,11 @@ export function signInEnvLabelContext(account: string, betaAccount: string | und
 function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation: StackDescription, firewallContext: readonly string[], publicApiUrl: string | undefined, accountId: string): void {
   // The release data (scripts/release-data/control-plane.ts): the parameters and context this environment's release carries, TestServiceImages=mirrored on both.
   const data = loadedReleaseData();
-  const environment = data.releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env));
+  const environment = data.releaseEnvironmentFor(accountId, knownBetaAccount(process.env));
+  // Every install parameter this release sets, as "was", "now" or "same", printed before anything is deployed (the same lines the pipeline's production preflight put in the approval summary: scripts/release-was-now.ts).
+  const deployed = describeIfExists(runner, options.region, CONTROL_PLANE_STACK);
+  const lines = data.parameterWasNowLines(environment, (name) => (deployed === undefined ? undefined : stackParameter(deployed, name)));
+  process.stdout.write(`\nInstall parameters this release sets on ${CONTROL_PLANE_STACK} (${environment}):\n${lines.join("\n")}\n`);
   runner.run("npx", [
     "cdk",
     "deploy",

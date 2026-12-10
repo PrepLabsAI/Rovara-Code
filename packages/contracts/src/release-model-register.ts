@@ -13,6 +13,14 @@
 
 export const RELEASE_ENVIRONMENTS = ["beta", "production"] as const;
 export type ReleaseRegisterEnv = (typeof RELEASE_ENVIRONMENTS)[number];
+/** The variable Rovara's own release (beta or production) sets on the broker and the dispatcher: the one thing that says "this is a Rovara hosted environment". A self-hosted install of public Code never carries it. */
+export const RELEASE_ENVIRONMENT_VARIABLE = "ROVARA_RELEASE_ENVIRONMENT";
+
+/** The Rovara release environment the hosted function runs in (beta or production), or undefined on a self-hosted install, where the register has no say. Any other value is read as none. */
+export function hostedReleaseEnvironment(env: Record<string, string | undefined>): ReleaseRegisterEnv | undefined {
+  const value = env[RELEASE_ENVIRONMENT_VARIABLE];
+  return RELEASE_ENVIRONMENTS.find((name) => name === value);
+}
 export const RELEASE_STEPS = ["plan", "build", "security_review", "plan_check", "code_review"] as const;
 export type ReleaseRegisterStep = (typeof RELEASE_STEPS)[number];
 export const RELEASE_PRICE_STATUSES = ["complete", "flat", "unchecked"] as const;
@@ -150,6 +158,32 @@ export const RELEASE_MODEL_REGISTER: ReleaseModelRegister = {
   ],
 };
 
+/** The rules one model breaks on its own, in words: its statuses, its qualification run, and a hold reason where it is not offered. */
+function modelProblems(model: ReleaseRegisterModel): string[] {
+  const problems: string[] = [];
+  if (!(RELEASE_PRICE_STATUSES as readonly string[]).includes(model.price.status)) problems.push(`${model.id}: price.status ${model.price.status} is not one of ${RELEASE_PRICE_STATUSES.join(", ")}`);
+  if (!(RELEASE_QUALIFICATION_STATUSES as readonly string[]).includes(model.qualification.status)) problems.push(`${model.id}: qualification.status ${model.qualification.status} is not one of ${RELEASE_QUALIFICATION_STATUSES.join(", ")}`);
+  if (model.qualification.status === "qualified" && (model.qualification.runId ?? "") === "") problems.push(`${model.id}: qualified needs the runId of the run that qualified it`);
+  if (model.qualification.status === "held" && RELEASE_ENVIRONMENTS.some((env) => model.environments[env].offered)) problems.push(`${model.id}: held, yet offered`);
+  for (const env of RELEASE_ENVIRONMENTS) {
+    const row = model.environments[env];
+    if (!row.offered && (row.hold ?? "").trim() === "") problems.push(`${model.id}: not offered on ${env} without a hold reason`);
+    if (row.offered && row.hold !== undefined) problems.push(`${model.id}: offered on ${env} but carries a hold reason`);
+  }
+  return problems;
+}
+
+/** The rules one default (an environment and a step) breaks: the model must be in the register, offered there, and allowed to be a default. */
+function defaultProblems(env: ReleaseRegisterEnv, step: ReleaseRegisterStep, id: string | undefined, byId: ReadonlyMap<string, ReleaseRegisterModel>): string[] {
+  const model = id === undefined ? undefined : byId.get(id);
+  if (model === undefined) return [`default ${env}/${step}: ${String(id)} is not in the register`];
+  const problems: string[] = [];
+  if (!model.environments[env].offered) problems.push(`default ${env}/${step}: ${model.id} is not offered on ${env}`);
+  const refusal = defaultRefusal(model);
+  if (refusal !== undefined) problems.push(`default ${env}/${step}: ${model.id} ${refusal}`);
+  return problems;
+}
+
 /** Every way a register can break its own rules, in words; empty when it holds. */
 export function releaseRegisterProblems(register: ReleaseModelRegister = RELEASE_MODEL_REGISTER): string[] {
   const problems: string[] = [];
@@ -157,26 +191,9 @@ export function releaseRegisterProblems(register: ReleaseModelRegister = RELEASE
   for (const model of register.models) {
     if (byId.has(model.id)) problems.push(`${model.id} is listed twice`);
     byId.set(model.id, model);
-    if (!(RELEASE_PRICE_STATUSES as readonly string[]).includes(model.price.status)) problems.push(`${model.id}: price.status ${model.price.status} is not one of ${RELEASE_PRICE_STATUSES.join(", ")}`);
-    if (!(RELEASE_QUALIFICATION_STATUSES as readonly string[]).includes(model.qualification.status)) problems.push(`${model.id}: qualification.status ${model.qualification.status} is not one of ${RELEASE_QUALIFICATION_STATUSES.join(", ")}`);
-    if (model.qualification.status === "qualified" && (model.qualification.runId ?? "") === "") problems.push(`${model.id}: qualified needs the runId of the run that qualified it`);
-    if (model.qualification.status === "held" && RELEASE_ENVIRONMENTS.some((env) => model.environments[env].offered)) problems.push(`${model.id}: held, yet offered`);
-    for (const env of RELEASE_ENVIRONMENTS) {
-      const row = model.environments[env];
-      if (!row.offered && (row.hold ?? "").trim() === "") problems.push(`${model.id}: not offered on ${env} without a hold reason`);
-      if (row.offered && row.hold !== undefined) problems.push(`${model.id}: offered on ${env} but carries a hold reason`);
-    }
+    problems.push(...modelProblems(model));
   }
-  for (const env of RELEASE_ENVIRONMENTS) {
-    for (const step of RELEASE_STEPS) {
-      const id = register.defaults[env]?.[step];
-      const model = id === undefined ? undefined : byId.get(id);
-      if (model === undefined) { problems.push(`default ${env}/${step}: ${String(id)} is not in the register`); continue; }
-      if (!model.environments[env].offered) problems.push(`default ${env}/${step}: ${model.id} is not offered on ${env}`);
-      const refusal = defaultRefusal(model);
-      if (refusal !== undefined) problems.push(`default ${env}/${step}: ${model.id} ${refusal}`);
-    }
-  }
+  for (const env of RELEASE_ENVIRONMENTS) for (const step of RELEASE_STEPS) problems.push(...defaultProblems(env, step, register.defaults[env]?.[step], byId));
   return problems;
 }
 

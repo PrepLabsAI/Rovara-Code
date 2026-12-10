@@ -124,7 +124,7 @@ describe("every Production deploy waits for its own approval", () => {
     const granted = own.flatMap((policy) => (policy.Properties.PolicyDocument as { Statement: Statement[] }).Statement).flatMap((statement) => asList(statement.Action));
     expect(granted.length).toBeGreaterThan(0);
     for (const action of granted) {
-      expect(action, "a role that runs before the approval may only read, log, report or close the gate").toMatch(/^(codepipeline:DisableStageTransition|logs:(CreateLogGroup|CreateLogStream|PutLogEvents)|codebuild:(CreateReportGroup|CreateReport|UpdateReport|BatchPutTestCases|BatchPutCodeCoverages)|ssm:GetParameter|kms:Decrypt|(codeconnections|codestar-connections):UseConnection|s3:(GetObject\*|GetBucket\*|List\*))$/u);
+      expect(action, "a role that runs before the approval may only read, log, report or close the gate").toMatch(/^(codepipeline:DisableStageTransition|logs:(CreateLogGroup|CreateLogStream|PutLogEvents)|codebuild:(CreateReportGroup|CreateReport|UpdateReport|BatchPutTestCases|BatchPutCodeCoverages)|ssm:GetParameter|cloudformation:DescribeStacks|kms:Decrypt|(codeconnections|codestar-connections):UseConnection|s3:(GetObject\*|GetBucket\*|List\*))$/u);
     }
   });
 
@@ -154,7 +154,7 @@ describe("every Production deploy waits for its own approval", () => {
     expect(text).not.toContain("CLOUD_PROD");
     for (const name of ["CODE_RELEASE", "PIPELINE_MODE", "CODE_ROLLBACK_TARGET", "MODEL_GATEWAY_DIGEST"]) expect(text).toContain(`#{variables.${name}}`);
     for (const reference of text.match(/#\{[^}]+\}/gu) ?? []) {
-      expect(reference).toMatch(/^#\{(codepipeline\.PipelineExecutionId|CodeSource\.CommitId|variables\.(CODE_RELEASE|PIPELINE_MODE|CODE_ROLLBACK_TARGET|MODEL_GATEWAY_DIGEST))\}$/u);
+      expect(reference).toMatch(/^#\{(codepipeline\.PipelineExecutionId|CodeSource\.CommitId|variables\.(CODE_RELEASE|PIPELINE_MODE|CODE_ROLLBACK_TARGET|MODEL_GATEWAY_DIGEST)|ProductionCodePreflight\.RELEASE_PARAMETER_CHANGES)\}$/u);
     }
     const resolved = text
       .replace("#{codepipeline.PipelineExecutionId}", "00000000-0000-0000-0000-000000000000")
