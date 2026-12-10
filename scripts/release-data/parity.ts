@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MODEL_GATEWAY_DEFAULT_REGION, modelGatewayCdkContext } from "../model-gateway-release/context.js";
 import { signInEnvLabelContext } from "../release-production.js";
-import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, type ReleaseEnvironment } from "./control-plane.js";
+import { CONTROL_PLANE_IDENTITY_PARAMETERS, CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, type ReleaseEnvironment } from "./control-plane.js";
 import { REGISTER_STEPS, heldModelList, loadModelRegister, offeredModelIds, type ModelRegister } from "./model-register.js";
 
 export const ALLOWLIST_PATH = fileURLToPath(new URL("./parity-allowlist.json", import.meta.url));
@@ -34,7 +34,7 @@ export interface ParityResult {
 /** One environment's release data as flat `key -> value` text, rendered from the same functions and tables the release uses. */
 export function releaseDataFor(env: ReleaseEnvironment, register: ModelRegister = loadModelRegister()): ReleaseData {
   const data: Record<string, string> = {};
-  for (const [name, value] of Object.entries(CONTROL_PLANE_RELEASE_PARAMETERS[env])) data[`controlPlane.parameter.${name}`] = value;
+  for (const [name, value] of Object.entries(CONTROL_PLANE_RELEASE_PARAMETERS[env])) data[`controlPlane.parameter.${name}`] = CONTROL_PLANE_IDENTITY_PARAMETERS.has(name) ? (value === "" ? NONE : "(set)") : value;
   for (const [key, value] of Object.entries(CONTROL_PLANE_RELEASE_CONTEXT[env])) data[`controlPlane.context.${key}`] = value;
   // The sign-in page label comes from the release script's own function, so the check sees what the release really passes.
   const label = signInEnvLabelContext(env === "beta" ? BETA_ACCOUNT : PRODUCTION_ACCOUNT, BETA_ACCOUNT);

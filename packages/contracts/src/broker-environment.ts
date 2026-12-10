@@ -127,7 +127,7 @@ export interface BrokerNameSpec {
 }
 
 /**
- * Two-letter codes, each used once and never given a second meaning: a retired code is not reused.
+ * Two-letter codes, each used once and never given a second meaning: a retired code is not reused. Retired: `pe` (PLAN_EVIDENCE_FUNCTION_NAME, never filled or read; flag audit 2026-12-10).
  */
 export const BROKER_NAMES = {
   stateTable: { code: "ts", variable: "STATE_TABLE_NAME", kind: "name" },
@@ -136,7 +136,6 @@ export const BROKER_NAMES = {
   identityFunction: { code: "id", variable: "DEVELOPER_IDENTITY_FUNCTION_ARN", kind: "lambdaFunctionArn" },
   slackThreadsTable: { code: "sl", variable: "SLACK_THREADS_TABLE_NAME", kind: "name" },
   turnRecordsTable: { code: "tr", variable: "TURN_RECORDS_TABLE_NAME", kind: "name" },
-  planEvidenceFunction: { code: "pe", variable: "PLAN_EVIDENCE_FUNCTION_NAME", kind: "name" },
   slackRequestQueue: { code: "sq", variable: "SLACK_REQUEST_QUEUE_URL", kind: "queueUrl" },
   slackOrchestratorRole: { code: "so", variable: "SLACK_ORCHESTRATOR_ROLE_ARN", kind: "roleArn" },
   companySecretsRole: { code: "cs", variable: "COMPANY_SECRETS_ROLE_ARN", kind: "roleArn" },

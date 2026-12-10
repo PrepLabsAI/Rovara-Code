@@ -18,7 +18,6 @@ const NAMES = {
   identityFunction: "agentx-staging-control-DeveloperSignInFunction10B62B05-1A2B3C4D5E",
   slackThreadsTable: "agentx-staging-control-plane-SlackThreads36E14C1E-1A2B3C4D5E6F7",
   turnRecordsTable: "agentx-staging-control-plane-TurnRecords69ECFCD9-1A2B3C4D5E6F7",
-  planEvidenceFunction: "agentx-staging-control-plane-PlanEvidence3615C4CB-1A2B3C4D5E6F7",
   slackRequestQueue: "agentx-staging-control-plane-SlackRequestQueueCC82C864-1A2B3C4D5E6F7",
   slackOrchestratorRole: "agentx-staging-control-SlackOrchestratorTaskRole2372FE40-1A2B3C4D5",
   companySecretsRole: "agentx-staging-control-plane-CompanySecretsRole63E074C9-1A2B3C4D5E",

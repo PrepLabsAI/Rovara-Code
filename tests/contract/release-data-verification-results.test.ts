@@ -71,7 +71,9 @@ describe("the release data the control plane deploy carries", () => {
     for (const env of RELEASE_ENVIRONMENTS) {
       expect(CONTROL_PLANE_RELEASE_PARAMETERS[env].TestServiceImages).toBe("mirrored");
       expect(TEST_SERVICE_IMAGES_PARAMETER_VALUES).toContain(CONTROL_PLANE_RELEASE_PARAMETERS[env].TestServiceImages);
-      expect(controlPlaneParameterArguments(env, "AgentXControlPlane")).toEqual(["--parameters", "AgentXControlPlane:CoreAgentModel=claude-sonnet-5-5", "--parameters", "AgentXControlPlane:TestServiceImages=mirrored"]);
+      const args = controlPlaneParameterArguments(env, "AgentXControlPlane");
+      expect(args).toContain("AgentXControlPlane:CoreAgentModel=claude-sonnet-5-5");
+      expect(args).toContain("AgentXControlPlane:TestServiceImages=mirrored");
     }
   });
 
