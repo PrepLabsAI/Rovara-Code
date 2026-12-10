@@ -9,7 +9,7 @@ const withContext = (invocation: WorkerInvocation, context: Record<string, unkno
   if (invocation.kind !== "task") return invocation;
   const payload = { ...invocation.payload };
   if (context === undefined || Object.keys(context).length === 0) delete payload.workflowReviewContext;
-  else payload.workflowReviewContext = context as typeof payload.workflowReviewContext;
+  else payload.workflowReviewContext = context;
   return { ...invocation, payload };
 };
 

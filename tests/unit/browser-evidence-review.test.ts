@@ -48,7 +48,7 @@ describe("reading the browser evidence for a review", () => {
     expect(evidence?.pages).toEqual([
       { route: "/checkout", status: "shown", consoleErrors: { before: 1, after: 3 } },
       { route: "/settings", status: "not_run", note: "Not run: the page did not load" },
-      { route: "/orders/[id]", status: "not_run", note: expect.stringMatching(/^Not shown: /u) },
+      { route: "/orders/[id]", status: "not_run", note: expect.stringMatching(/^Not shown: /u) as string },
     ]);
     expect(evidence?.images?.map((image) => `${image.route} ${image.side}`)).toEqual(["/checkout after", "/checkout before"]);
     // The pictures are the stored bytes themselves (the masks were applied before they were stored), as base64.
