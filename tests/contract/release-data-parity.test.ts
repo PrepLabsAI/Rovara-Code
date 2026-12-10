@@ -24,6 +24,8 @@ describe("today's release data", () => {
       "gateway.context.rovaraAiSourceKinds",
       "controlPlane.context.agentxVerificationResults",
       "controlPlane.context.agentxSigninEnvLabel",
+      "slack.app.slashCommands",
+      "slackOrchestrator.parameter.GateClassifierModelId",
     ]);
   });
 
@@ -40,7 +42,7 @@ describe("today's release data", () => {
 
   it("covers the model lists, switches and parameters it claims to", () => {
     const keys = Object.keys(beta);
-    for (const prefix of ["controlPlane.parameter.", "controlPlane.context.", "gateway.context.", "models.offered", "models.held", "models.default.", "models.registerVersion"]) expect(keys.some((k) => k.startsWith(prefix))).toBe(true);
+    for (const prefix of ["controlPlane.parameter.", "controlPlane.context.", "gateway.context.", "models.offered", "models.held", "models.default.", "models.registerVersion", "slackOrchestrator.parameter.", "signIn.", "slack.", "linear."]) expect(keys.some((k) => k.startsWith(prefix))).toBe(true);
     expect(Object.keys(production).sort()).toEqual(keys.filter((k) => k !== "controlPlane.context.agentxVerificationResults").sort());
   });
 
@@ -80,12 +82,14 @@ describe("the check fails when it should", () => {
     expect(checkParity(beta, production, rows).badAllowRows).toEqual(["controlPlane.context.agentxSigninEnvLabel"]);
   });
 
-  it("an empty allow-list fails today, naming the four known differences", () => {
+  it("an empty allow-list fails today, naming the six known differences", () => {
     expect(checkParity(beta, production, []).failures.map((d) => d.key)).toEqual([
       "controlPlane.context.agentxSigninEnvLabel",
       "controlPlane.context.agentxVerificationResults",
       "gateway.context.rovaraAiSourceKinds",
       "gateway.context.rovaraModelGatewayRovaraAi",
+      "slack.app.slashCommands",
+      "slackOrchestrator.parameter.GateClassifierModelId",
     ]);
   });
 });

@@ -36,6 +36,7 @@
     "complexity:check": "node scripts/complexity.ts check",
     "complexity:update": "node scripts/complexity.ts update",
     "release:parity": "tsx scripts/release-data/parity.ts",
+    "release:settings": "tsx scripts/release-data/was-now.ts",
     "release:prod": "tsx scripts/release-production.ts",
     "session:e2e": "tsx scripts/session-e2e.ts",
     "release:build": "tsx scripts/release/build.ts",

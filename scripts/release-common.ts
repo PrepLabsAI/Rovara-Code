@@ -591,8 +591,9 @@ function parseJson<T>(value: string): T {
   return JSON.parse(value) as T;
 }
 
-function formatCommand(command: string, args: readonly string[]): string {
-  const sensitive = new Set(["CallbackSigningKey"]);
+export function formatCommand(command: string, args: readonly string[]): string {
+  // The release runs in public CI: a secret, and every id the sign-in settings carry (a pool, an audience, a client id: scripts/release-data/settings.ts), is logged as <redacted>.
+  const sensitive = new Set(["CallbackSigningKey", "OidcIssuer", "OidcAudience", "DeveloperOidcIssuer", "DeveloperOidcClientId", "DeveloperGithubClientId"]);
   return [command, ...args].map((argument) => {
     const parameter = [...sensitive].find((name) => argument.includes(`:${name}=`));
     if (parameter) return `${argument.slice(0, argument.indexOf("=") + 1)}<redacted>`;

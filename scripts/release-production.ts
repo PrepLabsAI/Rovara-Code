@@ -37,11 +37,19 @@ let publicApiUrlChangeWarning: (current: string | undefined, proposed: string | 
 let resolvePublicApiUrl: (input: { addressOrigin: string | undefined; proposed?: string | undefined; required?: boolean }) => string | undefined = () => { throw new Error(NOT_LOADED); };
 
 // The release data (scripts/release-data/control-plane.ts) reaches packages/contracts through the model register (a leaf module with no imports), so, like the contracts above, it is loaded after the build.
+/** What scripts/release-data/settings.ts plans for the whole release (see ReleasePlan there). */
+interface SettingsPlanApi { controlPlaneArguments: string[]; orchestratorArguments: string[]; suppliedNames: readonly string[]; signInChanges: readonly string[]; report: string }
 interface ReleaseDataApi {
   releaseEnvironmentFor(account: string, betaAccount: string | undefined): "beta" | "production";
   controlPlaneContextArguments(env: "beta" | "production"): string[];
   controlPlaneParameterArguments(env: "beta" | "production", stack: string): string[];
   parameterChangeLines(env: "beta" | "production", deployed: (name: string) => string | undefined): string[];
+  releaseSettingsPlan(input: {
+    env: "beta" | "production"; controlPlaneStack: string; orchestratorStack: string; controlPlane: StackDescription | undefined; orchestrator: StackDescription | undefined;
+    environment: NodeJS.ProcessEnv; nowMs: number;
+  }): SettingsPlanApi;
+  assertSignInConfirmed(plan: SettingsPlanApi, confirmed: boolean): void;
+  withoutParameters(args: readonly string[], stack: string, names: readonly string[]): string[];
 }
 let releaseData: ReleaseDataApi | undefined;
 const loadedReleaseData = (): ReleaseDataApi => {
@@ -75,7 +83,7 @@ const EGRESS_ALLOW_DOMAINS_OUTPUT = "EgressAllowDomains";
 const OPEN_PHASE_CONTEXT_KEY = "agentxOpenPhase";
 const OPEN_PHASE_OUTPUT = "OpenPhase";
 // CODE-PUBLIC-URL: --require-public-api-address refuses a release that has no address stack to take the permanent address from; --confirm-public-api-url-change names the issuer change a first or changed address is.
-const PRODUCTION_FLAGS = ["--reuse-unchanged-worker", "--require-existing-foundation", "--create-slack-orchestrator", "--require-public-api-address", "--confirm-public-api-url-change"];
+const PRODUCTION_FLAGS = ["--reuse-unchanged-worker", "--require-existing-foundation", "--create-slack-orchestrator", "--require-public-api-address", "--confirm-public-api-url-change", "--confirm-sign-in-change"];
 // CANARY-SESSION (arch ruling 2026-11-25): the beta canary's session function is placed by hand, in beta only. Not imported from packages/ or infra (this script loads before the build):
 // tests/contract/canary-session-production.test.ts keeps these in step with packages/contracts/src/canary-session-placement.ts and infra/lib/release-pipeline.ts (the beta project's BETA_RELEASE_ROLE_ARN variable).
 const CANARY_PLACEMENT_PREFIX = "CanarySession";
@@ -175,6 +183,8 @@ export interface ProductionReleaseOptions extends ReleaseOptions {
   requirePublicApiAddress: boolean;
   /** CODE-PUBLIC-URL: the operator confirms that a first or changed PublicApiUrl is an issuer change (Cloud's CodeUrl moves in the same window). */
   confirmPublicApiUrlChange: boolean;
+  /** M5b: the operator has read the was/now lines and confirms that a sign-in setting differing from the live stack (a pool, an audience, an admin claim, a Slack team, a client, a method on or off) is meant. */
+  confirmSignInChange: boolean;
 }
 
 export interface ProductionReleaseManifest extends ReleaseManifest {
@@ -206,6 +216,7 @@ export function parseProductionReleaseArgs(
     createSlackOrchestrator: argv.includes("--create-slack-orchestrator"),
     requirePublicApiAddress: argv.includes("--require-public-api-address"),
     confirmPublicApiUrlChange: argv.includes("--confirm-public-api-url-change"),
+    confirmSignInChange: argv.includes("--confirm-sign-in-change"),
   };
 }
 
@@ -516,6 +527,8 @@ export async function releaseProduction(
 
   // CODE-PUBLIC-URL: decided before anything is deployed, so a refusal leaves AWS as it was.
   const publicApiUrl = plannedPublicApiUrl(readPublicApiInputs(runner, options));
+  // M5b: every setting this release would change, as one was/now report for both stacks, before anything is deployed; a sign-in difference stops here unless confirmed.
+  const settings = planReleaseSettings(runner, options, identity.Account);
 
   let firewallContext: string[] = [];
   if (!stackExists(runner, options.region, FOUNDATION_STACK)) {
@@ -572,8 +585,8 @@ export async function releaseProduction(
   // field an older worker image does not know about fails the task. Publishing the image first
   // means every worker booted after this point is the tolerant side of the window; a worker
   // already running keeps its image until the idle reaper stops it.
-  deployControlPlane(runner, options, foundation, firewallContext, publicApiUrl, identity.Account);
-  const slackOrchestratorImage = await releaseSlackOrchestrator(runner, options, identity.Account, revision, foundation, firewallContext, publicApiUrl);
+  deployControlPlane(runner, options, foundation, firewallContext, publicApiUrl, identity.Account, settings);
+  const slackOrchestratorImage = await releaseSlackOrchestrator(runner, options, identity.Account, revision, foundation, firewallContext, publicApiUrl, settings);
 
   const manifest: ProductionReleaseManifest = {
     releasedAt: new Date().toISOString(),
@@ -606,6 +619,7 @@ async function releaseSlackOrchestrator(
   foundation: StackDescription,
   firewallContext: readonly string[],
   publicApiUrl: string | undefined,
+  settings: SettingsPlanApi,
 ): Promise<string | undefined> {
   const exists = stackExists(runner, options.region, SLACK_ORCHESTRATOR_STACK);
   if (!exists && !options.createSlackOrchestrator) {
@@ -673,6 +687,7 @@ async function releaseSlackOrchestrator(
     }),
     ...parameter("VpcId", stackOutput(foundation, "VpcId")),
     ...parameter("PrivateSubnetIds", stackOutput(foundation, "PrivateSubnetIds")),
+    ...settings.orchestratorArguments,
     "--outputs-file",
     "cdk.out/agentx-slack-orchestrator-outputs.json",
   ]);
@@ -768,7 +783,19 @@ export function signInEnvLabelContext(account: string, betaAccount: string | und
   return betaAccount !== undefined && account === betaAccount ? ["-c", `${SIGNIN_ENV_LABEL_CONTEXT_KEY}=beta`] : [];
 }
 
-function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation: StackDescription, firewallContext: readonly string[], publicApiUrl: string | undefined, accountId: string): void {
+/** The release's settings plan, printed as one report before any deploy (control plane and Slack orchestrator), and refused for a sign-in difference the operator did not confirm. */
+export function planReleaseSettings(runner: Runner, options: ProductionReleaseOptions, accountId: string): SettingsPlanApi {
+  const data = loadedReleaseData();
+  const plan = data.releaseSettingsPlan({
+    env: data.releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env)), controlPlaneStack: CONTROL_PLANE_STACK, orchestratorStack: SLACK_ORCHESTRATOR_STACK,
+    controlPlane: describeIfExists(runner, options.region, CONTROL_PLANE_STACK), orchestrator: describeIfExists(runner, options.region, SLACK_ORCHESTRATOR_STACK), environment: process.env, nowMs: Date.now(),
+  });
+  process.stdout.write(`\n${plan.report}`);
+  data.assertSignInConfirmed(plan, options.confirmSignInChange);
+  return plan;
+}
+
+function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation: StackDescription, firewallContext: readonly string[], publicApiUrl: string | undefined, accountId: string, settings: SettingsPlanApi): void {
   // The release data (scripts/release-data/control-plane.ts): the parameters and context this environment's release carries, TestServiceImages=mirrored on both.
   const data = loadedReleaseData();
   const environment = data.releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env));
@@ -793,8 +820,9 @@ function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation:
     ...signInEnvLabelContext(accountId, betaAccountFromEnvironment(process.env)),
     ...data.controlPlaneContextArguments(environment),
     ...profileArgs(options.profile),
-    ...optionalControlPlaneParameters(),
+    ...data.withoutParameters(optionalControlPlaneParameters(), CONTROL_PLANE_STACK, settings.suppliedNames),
     ...data.controlPlaneParameterArguments(environment, CONTROL_PLANE_STACK),
+    ...settings.controlPlaneArguments,
     ...publicApiUrlArguments(publicApiUrl),
     ...CONTROL_PLANE_FOUNDATION_PARAMETERS.flatMap((name) => ["--parameters", `${CONTROL_PLANE_STACK}:${name}=${stackOutput(foundation, name)}`]),
     "--outputs-file",
@@ -814,6 +842,7 @@ function usage(): string {
     `  --create-slack-orchestrator    Create AgentXSlackOrchestrator if it does not exist (first release only)\n` +
     `  --require-public-api-address   Refuse unless AgentXApiAddress exists: its PublicApiOrigin is the only PublicApiUrl a release may carry (AGENTX_PUBLIC_API_URL, if set, must equal it)\n` +
     `  --confirm-public-api-url-change  Confirm that a first or changed PublicApiUrl changes the token issuer (Cloud's CodeUrl moves in the same window)\n` +
+    `  --confirm-sign-in-change   Confirm that a sign-in setting differing from the live stack (see the was/now report) is meant; without it such a difference stops the release before anything is deployed\n` +
     `  --allow-dirty              Explicitly allow releasing an uncommitted checkout\n` +
     `  --skip-checks              Skip typecheck, lint, and tests\n` +
     `  --dry-run                  Print the release stages without changing AWS\n` +
