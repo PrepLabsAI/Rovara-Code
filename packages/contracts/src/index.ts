@@ -589,3 +589,4 @@ export * from "./proof-record.js";
 export * from "./task-view.js";
 export * from "./project-profile.js";
 export * from "./model-register.js";
+export * from "./release-model-register.js";

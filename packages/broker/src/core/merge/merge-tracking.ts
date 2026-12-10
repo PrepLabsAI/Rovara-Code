@@ -60,6 +60,7 @@ import { failureClassOf, type PassFailureClass } from "./failure-class.js";
 import { orderHoldsReady, providersWaitingFor } from "./order-watch.js";
 import { requireRepositoryKey } from "./repository-key.js";
 import { SETTINGS_UNKNOWN, ciEvidencePass, readEvidenceSettings } from "../ci-evidence/tracking.js";
+import { settingsWithRequiredMarked } from "../ci-evidence/required-checks.js";
 import { evalCiPass, writeEvalDescription } from "../ci-evidence/eval-ci.js";
 import type { CodeMilestones, CodeSettingsReader, HumanEditSink, LinkedChangeRequestFinder, MergePassHooks, MergeTask, SessionTimeline } from "./seams.js";
 import type { MergePeople } from "./people.js";
@@ -878,7 +879,8 @@ async function trackOne(
   const read = await readEvidenceSettings(deps, task);
   // Settings that could not be read are not "nothing marked": the pass is tried again rather than run as if no check were the customer's real one.
   if (read === SETTINGS_UNKNOWN) throw agentXError("RUNTIME_UNAVAILABLE", "the project's CI evidence settings could not be read");
-  const evidence = read;
+  // Hosted: the base branch's required checks are the ones to follow when the customer marked none (ci-evidence/required-checks.ts).
+  const evidence = settingsWithRequiredMarked(read, deps.ciEvidence !== undefined, status.requiredChecks);
   const marked = evidence === undefined || evidence.markedChecks.length === 0 ? undefined : evidence.markedChecks;
   const reviewsOf = (reviews: ReviewReading) => deriveTrackingFields({ task, pullRequest, status, prior, recordedHead, reviews, now, ...(marked === undefined ? {} : { marked }), ...(openedAt === undefined ? {} : { openedAt }) });
   // What does not depend on the reviews comes first: whether to mark ready needs only the checks and the head. The effects come before the reviews' permission lookups so

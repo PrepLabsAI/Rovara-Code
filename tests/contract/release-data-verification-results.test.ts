@@ -5,7 +5,7 @@ import { Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { CONTEXT_ENV } from "aws-cdk-lib/cx-api";
 import { beforeAll, describe, expect, it } from "vitest";
-import { TEST_SERVICE_IMAGES_PARAMETER_VALUES } from "@agentx/contracts";
+import { RELEASE_MODEL_REGISTER, TEST_SERVICE_IMAGES_PARAMETER_VALUES, isCoreAgentModelId } from "@agentx/contracts";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { VERIFICATION_RESULTS_CONTEXT_KEY, VERIFICATION_RESULTS_VARIABLE, verificationResultsFromContext } from "../../infra/lib/verification-results.js";
 import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, RELEASE_ENVIRONMENTS, controlPlaneContextArguments, controlPlaneParameterArguments, releaseEnvironmentFor } from "../../scripts/release-data/control-plane.js";
@@ -71,7 +71,14 @@ describe("the release data the control plane deploy carries", () => {
     for (const env of RELEASE_ENVIRONMENTS) {
       expect(CONTROL_PLANE_RELEASE_PARAMETERS[env].TestServiceImages).toBe("mirrored");
       expect(TEST_SERVICE_IMAGES_PARAMETER_VALUES).toContain(CONTROL_PLANE_RELEASE_PARAMETERS[env].TestServiceImages);
-      expect(controlPlaneParameterArguments(env, "AgentXControlPlane")).toEqual(["--parameters", "AgentXControlPlane:TestServiceImages=mirrored"]);
+      expect(controlPlaneParameterArguments(env, "AgentXControlPlane")).toEqual(["--parameters", "AgentXControlPlane:CoreAgentModel=claude-sonnet-5-5", "--parameters", "AgentXControlPlane:TestServiceImages=mirrored"]);
+    }
+  });
+
+  it("the install default model is the register's build default on both environments, and a value the stack accepts", () => {
+    for (const env of RELEASE_ENVIRONMENTS) {
+      expect(CONTROL_PLANE_RELEASE_PARAMETERS[env].CoreAgentModel).toBe(RELEASE_MODEL_REGISTER.defaults[env].build);
+      expect(isCoreAgentModelId(CONTROL_PLANE_RELEASE_PARAMETERS[env].CoreAgentModel!)).toBe(true);
     }
   });
 
@@ -97,8 +104,11 @@ describe("the release data the control plane deploy carries", () => {
     const source = readFileSync("scripts/release-production.ts", "utf8");
     const deploy = source.slice(source.indexOf("function deployControlPlane("));
     const body = deploy.slice(0, deploy.indexOf("\n}\n"));
-    expect(body).toContain("...controlPlaneContextArguments(environment),");
-    expect(body).toContain("...controlPlaneParameterArguments(environment, CONTROL_PLANE_STACK),");
-    expect(body).toContain("const environment = releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env));");
+    expect(body).toContain("...data.controlPlaneContextArguments(environment),");
+    expect(body).toContain("...data.controlPlaneParameterArguments(environment, CONTROL_PLANE_STACK),");
+    expect(body).toContain("const environment = data.releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env));");
+    // Loaded after the build, never at the top (tests/contract/release-fresh-checkout.test.ts keeps the static closure free of packages/).
+    expect(source).toContain('releaseData = await import("./release-data/control-plane.js");');
+    expect(source).not.toMatch(/^import .* from "\.\/release-data\//mu);
   });
 });

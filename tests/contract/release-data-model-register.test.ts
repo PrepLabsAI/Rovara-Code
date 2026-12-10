@@ -1,17 +1,17 @@
 // The model register (plan 8.6, 12; M5a): the data file equals the gateway's built-in lists, keeps its own rules, seeds from today's hold list and the flat-price list (#2052), and is what
 // scripts/model-gateway-release/context.ts sends as the disabled list.
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS } from "../../infra/lib/model-gateway.js";
 import { FLAT_CONTEXT_PRICED_MODELS } from "../../packages/model-gateway/src/flat-priced-models.js";
 import { MODEL_GATEWAY_ROVARA_AI_DISABLED, modelGatewayCdkContext } from "../../scripts/model-gateway-release/context.js";
-import { MODEL_REGISTER_PATH, REGISTER_ENVIRONMENTS, REGISTER_STEPS, heldModelList, loadModelRegister, offeredModelIds, registerProblems, type ModelRegister } from "../../scripts/release-data/model-register.js";
+import { RELEASE_MODEL_REGISTER } from "../../packages/contracts/src/release-model-register.js";
+import { REGISTER_ENVIRONMENTS, REGISTER_STEPS, heldModelList, loadModelRegister, offeredModelIds, registerProblems, type ModelRegister } from "../../scripts/release-data/model-register.js";
 
 const register = loadModelRegister();
 interface Row { id: string; price: { status: string }; qualification: { status: string; runId?: string }; environments: Record<string, { offered: boolean; hold?: string }> }
 interface Editable { models: Row[]; defaults: Record<string, Record<string, string>> }
 const edit = (change: (r: Editable) => void): string[] => {
-  const copy = JSON.parse(readFileSync(MODEL_REGISTER_PATH, "utf8")) as Editable;
+  const copy = structuredClone(RELEASE_MODEL_REGISTER) as unknown as Editable;
   change(copy);
   return registerProblems(copy as unknown as ModelRegister);
 };

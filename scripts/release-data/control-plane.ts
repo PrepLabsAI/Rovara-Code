@@ -1,6 +1,8 @@
 // Release data for the control plane (plan section 12, M5a; decision D16): what each environment's release passes to `cdk deploy AgentXControlPlane`, written once, as data, so it rides the release
-// and the parity check (parity.ts) can diff beta against production. Not imported from packages/ or infra/: scripts/release-production.ts loads before the build, and
+// and the parity check (parity.ts) can diff beta against production. Imports only the register (a leaf module with no imports of its own): scripts/release-production.ts loads before the build, and
 // tests/contract/release-data-verification-results.test.ts keeps the names below in step with infra/lib/verification-results.ts and packages/contracts (TestServiceImages).
+import { installDefaultModel } from "./model-register.js";
+
 export type ReleaseEnvironment = "beta" | "production";
 export const RELEASE_ENVIRONMENTS: readonly ReleaseEnvironment[] = ["beta", "production"];
 
@@ -9,10 +11,12 @@ export const RELEASE_ENVIRONMENTS: readonly ReleaseEnvironment[] = ["beta", "pro
  * TestServiceImages=mirrored on BOTH environments: Code's workers run test services only when the install's five starter image copies are in its ECR repositories
  * (scripts/test-services-mirror.ts --verify). The code default stays `none` (contracts broker-environment.ts). Beta was `mirrored` by hand and production `none`, so a database app could pass on one and
  * fail on the other (plan D16). BEFORE a production release first carries this, run the mirror's --verify against production's registry: a release that says `mirrored` where the copies are missing leaves test services failing at boot.
+ * CoreAgentModel is the install default model (ROVARA_CORE_AGENT_MODEL), written from the model register's `build` default on every release, so the hand-set value (production's was set by hand to Haiku 5.5) is
+ * overwritten, and the register's own rules refuse an unqualified model as the default (the broker also replaces a hand-set one: packages/broker/src/aws/install-default-model.ts).
  */
 export const CONTROL_PLANE_RELEASE_PARAMETERS: Readonly<Record<ReleaseEnvironment, Readonly<Record<string, string>>>> = Object.freeze({
-  beta: Object.freeze({ TestServiceImages: "mirrored" }),
-  production: Object.freeze({ TestServiceImages: "mirrored" }),
+  beta: Object.freeze({ CoreAgentModel: installDefaultModel("beta"), TestServiceImages: "mirrored" }),
+  production: Object.freeze({ CoreAgentModel: installDefaultModel("production"), TestServiceImages: "mirrored" }),
 });
 
 /**
