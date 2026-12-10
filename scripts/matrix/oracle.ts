@@ -9,9 +9,9 @@
 // Everything with a side effect goes through an injected `Exec`, so the logic is tested with a fake and the real runner is a thin shell over `docker` and `git`.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { z } from "zod";
 import type { Oracle } from "./driver.js";
 import { globToRegExp } from "./score.js";
@@ -111,6 +111,29 @@ async function listNames(dir: string, prefix = ""): Promise<string[]> {
   return out;
 }
 
+/** Every file under a folder, as paths relative to it (folders are not listed). */
+async function listFiles(dir: string, prefix = ""): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    if (entry.isDirectory()) out.push(...(await listFiles(join(dir, entry.name), `${prefix}${entry.name}/`)));
+    else out.push(`${prefix}${entry.name}`);
+  }
+  return out;
+}
+
+/** Clears what the checkout holds on the way to `relative` when it would misdirect the overlay: a link anywhere on the path, a folder where the file goes, or a file where a folder goes. Nothing is ever read through a link. */
+async function clearPath(root: string, relative: string): Promise<void> {
+  const parts = relative.split("/");
+  let current = root;
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part);
+    const found = await lstat(current).catch(() => undefined);
+    if (found === undefined) return;
+    const last = index === parts.length - 1;
+    if (found.isSymbolicLink() || (last && found.isDirectory()) || (!last && !found.isDirectory())) { await rm(current, { recursive: true, force: true }); return; }
+  }
+}
+
 /** Reads a hidden checkout: `cells/<id>/oracle.json` and `cells/<id>/files/**`. */
 export async function loadHiddenStore(dir: string): Promise<HiddenStore> {
   const cellIds = (await readdir(join(dir, "cells"), { withFileTypes: true }).catch(() => [])).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
@@ -129,13 +152,17 @@ export function parsePullUrl(url: string): { repo: string; number: number } | un
   return match === null ? undefined : { repo: match[1]!, number: Number(match[2]) };
 }
 
+/** Where the driver leaves this run's nonce for the hidden runner, inside the checkout (the hidden overlay's own folder). The runner reads it and deletes it BEFORE it loads any code under test. */
+export const NONCE_FILE = ".matrix/nonce";
+
 /**
- * The last `MATRIX_RESULT <nonce> {"passed":n,"failed":m}` line a hidden run printed, as counts; undefined when it printed none with THIS run's nonce. The nonce is made at judging time and handed only to the hidden run
- * (environment variable MATRIX_NONCE), so a line the pull request's code printed on its own, written before this run existed, cannot pass for the result.
+ * The FIRST `MATRIX_RESULT <nonce> {"passed":n,"failed":m}` line a hidden run printed, as counts; undefined when it printed none with THIS run's nonce. The nonce is made at judging time and left only in a one-shot
+ * file the hidden runner reads and deletes before any code under test is loaded (NONCE_FILE), so a line the code under test printed cannot carry it. The first line wins: the runner prints its genuine line before
+ * anything that could have watched it go by.
  */
 export function parseResultLine(stdout: string, nonce: string): { passed: number; failed: number } | undefined {
   const prefix = `MATRIX_RESULT ${nonce} `;
-  const line = stdout.split("\n").reverse().find((one) => one.startsWith(prefix));
+  const line = stdout.split("\n").find((one) => one.startsWith(prefix));
   if (line === undefined) return undefined;
   try {
     const parsed = z.object({ passed: z.number().int().min(0), failed: z.number().int().min(0) }).safeParse(JSON.parse(line.slice(prefix.length)));
@@ -187,13 +214,13 @@ export function evaluateAssertions(assertions: readonly Assertion[], pairs: read
 }
 
 /** The `docker run` for one step: no capabilities, no new privileges, a memory and process cap, and no network at all for the hidden step. */
-export function dockerArgs(image: string, dir: string, command: string, network: "none" | "bridge", env: Readonly<Record<string, string>> = {}): string[] {
-  const vars = Object.entries(env).flatMap(([name, value]) => ["-e", `${name}=${value}`]);
-  return ["run", "--rm", "--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "2g", "--cpus", "2", ...vars, "-v", `${dir}:/work`, "-w", "/work", image, "sh", "-c", command];
+export function dockerArgs(image: string, dir: string, command: string, network: "none" | "bridge"): string[] {
+  return ["run", "--rm", "--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "2g", "--cpus", "2", "-v", `${dir}:/work`, "-w", "/work", image, "sh", "-c", command];
 }
 
-/** A docker step that did not run the code at all: the daemon refused (125), the command could not be run (126, 127) or the step ran out of time. That is the machine, so the trial is ENV, never a model FAIL. */
-export const stepBroke = (result: ExecResult): boolean => result.timedOut === true || result.code === 125 || result.code === 126 || result.code === 127;
+/** A docker step that did not run the code at all: the daemon refused (125) or the command could not be run (126, 127). That is the machine, so the trial is ENV, never a model FAIL. A step that merely ran out of time is judged against the base suite (see `runSuites`). */
+export const stepBroke = (result: ExecResult): boolean => result.code === 125 || result.code === 126 || result.code === 127;
+
 
 // ---------- the oracle ----------
 
@@ -205,6 +232,16 @@ export interface OracleDeps {
   fixtureToken: string;
   dockerBin: string;
   workRoot?: string;
+}
+
+/**
+ * The hidden run's counts, or undefined when they cannot be trusted (ENV): the runner left the nonce file in place (it could have been read by the code under test: a harness fault), or it exited cleanly and printed no result line
+ * with this run's nonce (a harness fault, or a line forged by the code under test: never a pass). A nonce file that is back with other contents was made by the code under test: the change tampered with the check, a failure.
+ */
+function hiddenCounts(hidden: ExecResult, nonce: string, nonceState: "gone" | "left" | "tampered"): { passed: number; failed: number } | undefined {
+  if (nonceState === "left") return undefined;
+  if (nonceState === "tampered") return { passed: 0, failed: 1 };
+  return parseResultLine(hidden.stdout, nonce) ?? (hidden.code === 0 ? undefined : { passed: 0, failed: 1 });
 }
 
 const unavailable = (reason: EnvCode = "ENV_ORACLE_UNAVAILABLE"): OracleResult => ({ ran: false, reason });
@@ -252,8 +289,8 @@ export class SandboxOracle implements Oracle {
     }));
   }
 
-  private async runIn(spec: OracleSpec, dir: string, command: string, network: "none" | "bridge", env: Record<string, string> = {}): Promise<ExecResult> {
-    return this.deps.exec(this.deps.dockerBin, dockerArgs(spec.image ?? "", dir, command, network, env), { timeoutMs: spec.timeoutSeconds * 1000 });
+  private async runIn(spec: OracleSpec, dir: string, command: string, network: "none" | "bridge"): Promise<ExecResult> {
+    return this.deps.exec(this.deps.dockerBin, dockerArgs(spec.image ?? "", dir, command, network), { timeoutMs: spec.timeoutSeconds * 1000 });
   }
 
   private async judgeIn(cell: Cell, pullNumber: number, fixture: { repo: string; baseTag: string }, work: string): Promise<OracleResult> {
@@ -276,8 +313,40 @@ export class SandboxOracle implements Oracle {
   }
 
   /**
+   * Puts the hidden files over the pull request's checkout WITHOUT trusting what the checkout holds: a path the overlay is about to write is first cleared when the checkout made it a symlink (the copy would write through it,
+   * outside the checkout) or a different kind of thing than the overlay needs (a folder where a file goes). `.matrix` is cleared whole, since the driver's own files live there.
+   */
+  private async overlayHidden(cellId: string, head: string): Promise<void> {
+    await rm(join(head, ".matrix"), { recursive: true, force: true });
+    const files = join(this.deps.store.dir, "cells", cellId, "files");
+    for (const relative of await listFiles(files)) await clearPath(head, relative);
+    await cp(files, head, { recursive: true }).catch(() => undefined);
+  }
+
+  /**
+   * Leaves the run's nonce in a read-only one-shot file, runs the hidden suite, and says what became of the file. The runner is meant to read it and delete it before it loads any code under test ("gone"). If it is still there
+   * with the nonce in it, the runner forgot ("left": a harness fault). If it is there with anything else, or is a folder, code under test put it there ("tampered": a failure of the change). The host never follows a link inside
+   * the checkout: the folder is checked not to be a link and to resolve inside the checkout, and the file is made with the exclusive flag.
+   */
+  private async runHidden(spec: OracleSpec, head: string): Promise<{ hidden: ExecResult; nonce: string; nonceState: "gone" | "left" | "tampered" }> {
+    const nonce = randomBytes(16).toString("hex");
+    const folder = join(head, ".matrix");
+    const nonceFile = join(head, NONCE_FILE);
+    await mkdir(folder, { recursive: true });
+    const folderStat = await lstat(folder);
+    if (folderStat.isSymbolicLink() || !folderStat.isDirectory() || !(await realpath(folder)).startsWith(`${await realpath(head)}${sep}`)) throw new Error("the checkout's .matrix is not a plain folder");
+    await rm(nonceFile, { recursive: true, force: true });
+    await writeFile(nonceFile, nonce, { mode: 0o400, flag: "wx" });
+    const hidden = await this.runIn(spec, head, spec.run ?? "", "none");
+    const after = await lstat(nonceFile).catch(() => undefined);
+    if (after === undefined) return { hidden, nonce, nonceState: "gone" };
+    const content = after.isFile() ? await readFile(nonceFile, "utf8").catch(() => "") : "";
+    return { hidden, nonce, nonceState: content === nonce ? "left" : "tampered" };
+  }
+
+  /**
    * The suites, with the hidden files overlaid only after the install. The install is the only step with a network and it runs no pull request code (`prepareProblem`); the visible suite and the hidden suite run with none.
-   * A step that broke (a docker error, a timeout, a failed install) makes the trial ENV: the code was never judged. Counts come only from the line that carries this run's nonce.
+   * A step that broke (a docker error, a failed install) makes the trial ENV: the code was never judged; a suite that hung is ENV only when the base suite hung too. Counts come only from the line that carries this run's nonce.
    */
   private async runSuites(cellId: string, spec: OracleSpec, work: string): Promise<Partial<OracleResult>> {
     if (spec.image === undefined || spec.run === undefined) return unavailable();
@@ -286,12 +355,12 @@ export class SandboxOracle implements Oracle {
     if (spec.prepare !== undefined && !(await this.install(spec, spec.prepare, [base, head]))) return unavailable();
     const visibleBase = spec.visible === undefined ? undefined : await this.runIn(spec, base, spec.visible, "none");
     const visibleHead = spec.visible === undefined ? undefined : await this.runIn(spec, head, spec.visible, "none");
-    await cp(join(this.deps.store.dir, "cells", cellId, "files"), head, { recursive: true }).catch(() => undefined);
-    const nonce = randomBytes(16).toString("hex");
-    const hidden = await this.runIn(spec, head, spec.run, "none", { MATRIX_NONCE: nonce });
+    await this.overlayHidden(cellId, head);
+    const { hidden, nonce, nonceState } = await this.runHidden(spec, head);
     if ([visibleBase, visibleHead, hidden].some((step) => step !== undefined && stepBroke(step))) return unavailable();
-    const counts = parseResultLine(hidden.stdout, nonce) ?? (hidden.code === 0 ? undefined : { passed: 0, failed: 1 });
-    // A hidden run that exited cleanly and printed no result with this run's nonce is a harness fault (or a line forged by the code under test): never a pass.
+    // The base checkout's own visible suite hung too: the machine (or the fixture) is slow and nothing can be said about the change. If only the change's suites hung, the change made them hang: that is a failure below.
+    if (visibleBase?.timedOut === true) return unavailable();
+    const counts = hiddenCounts(hidden, nonce, nonceState);
     if (counts === undefined) return unavailable();
     return {
       hiddenPassed: counts.passed, hiddenFailed: counts.failed,
