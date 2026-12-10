@@ -34,6 +34,8 @@ vi.mock("../../packages/broker/src/developer/plan-document-reader.js", async (or
   loadWorkflowDocument: async () => ({ format: "markdown", markdown: "This change edits src/checkout.ts." }),
 }));
 
+/** Any state but BLOCKED: the review that follows may already be running. */
+const NOT_BLOCKED: unknown = expect.not.stringMatching(/^BLOCKED$/u);
 const COMPANY: OrgId = "org_bbbbbbbbbbbbbbbbbbbb";
 const ORIGIN = "https://app.example.test";
 const RECIPE = { startCommand: "npm run start", port: 4321, routes: [{ path: "/checkout", files: ["src/checkout/**"] }] };
@@ -144,7 +146,7 @@ describe("the first check of a project with a saved recipe", () => {
     await w.finishChecks(run);
     const workflow = (await w.now()).workflow!;
     // The verdict is the CHECKS run's own, and it is the one the same code gets without pictures.
-    expect(workflow).toMatchObject({ stage: "REVIEW", state: expect.not.stringMatching(/^BLOCKED$/u), candidate: { digest: CANDIDATE.digest } });
+    expect(workflow).toMatchObject({ stage: "REVIEW", state: NOT_BLOCKED, candidate: { digest: CANDIDATE.digest } });
     expect(workflow.verification?.results).toEqual(control.workflow.verification?.results);
     expect({ stage: workflow.stage, state: workflow.state, blockReason: workflow.blockReason }).toEqual({ stage: control.workflow.stage, state: control.workflow.state, blockReason: control.workflow.blockReason });
     // The v2 pack has the browser check with its pairs.
@@ -170,7 +172,7 @@ describe("the first check of a project with a saved recipe", () => {
     const run = (await w.checksRun())!;
     await w.finishChecks(run);
     const workflow = (await w.now()).workflow!;
-    expect(workflow).toMatchObject({ stage: "REVIEW", state: expect.not.stringMatching(/^BLOCKED$/u) });
+    expect(workflow).toMatchObject({ stage: "REVIEW", state: NOT_BLOCKED });
     expect(workflow.testStrength).toEqual(STRENGTH);
     expect(workflow.testChanges).toMatchObject({ candidateDigest: CANDIDATE.digest, planned: [{ test: "tests/checkout.test.ts" }] });
     expect(outsidePlanNote(workflow.flow)).toBe("Changed 1 file the plan did not name: src/extra.ts.");
@@ -182,7 +184,7 @@ describe("the first check of a project with a saved recipe", () => {
     answers.judged = { record: { turnGiven: true, candidateDigest: CANDIDATE.digest, basis: "plan", turn: [{ test: "tests/checkout.test.ts", change: "remove" }] }, turn: true };
     const w = await world();
     await w.implemented();
-    expect((await w.now()).workflow).toMatchObject({ stage: "IMPLEMENT", state: expect.not.stringMatching(/^BLOCKED$/u) });
+    expect((await w.now()).workflow).toMatchObject({ stage: "IMPLEMENT", state: NOT_BLOCKED });
     expect(await w.checksRun()).toBeUndefined();
   });
 
@@ -211,7 +213,7 @@ describe("the first check of a project with a saved recipe", () => {
     await w.h.store.update({ key: taskKey(task.taskId), ops: [change.set("workflow", toDocument({ ...task.workflow!, candidate: createCandidateManifest([{ repositoryId: "demo", commitSha: "d".repeat(40), treeSha: "e".repeat(40), baseCommitSha: "c".repeat(40) }]) }))] });
     await w.implemented();
     expect(await w.checksRun()).toBeUndefined();
-    expect((await w.now()).workflow).toMatchObject({ stage: "REVIEW", state: expect.not.stringMatching(/^BLOCKED$/u) });
+    expect((await w.now()).workflow).toMatchObject({ stage: "REVIEW", state: NOT_BLOCKED });
   });
 });
 
@@ -219,7 +221,7 @@ describe("a project with no usable recipe is recorded exactly as before", () => 
   it("no recipe: the coding run's verification is recorded at once, no CHECKS run, and the facts are as they were", async () => {
     answers.files = { complete: true, files: [{ path: "src/checkout.ts" }, { path: "src/extra.ts" }] };
     const { w, workflow } = await withoutRecipe();
-    expect(workflow).toMatchObject({ stage: "REVIEW", state: expect.not.stringMatching(/^BLOCKED$/u), candidate: { digest: CANDIDATE.digest } });
+    expect(workflow).toMatchObject({ stage: "REVIEW", state: NOT_BLOCKED, candidate: { digest: CANDIDATE.digest } });
     expect(workflow.verification?.results).toEqual([{ checkId: "unit", status: "PASS" }]);
     expect(workflow.testStrength).toEqual(STRENGTH);
     expect(workflow.flow?.outsidePlanFiles).toEqual(["src/extra.ts"]);
@@ -230,12 +232,12 @@ describe("a project with no usable recipe is recorded exactly as before", () => 
   it("a hosted company with no evidence seams (or a recipe it cannot use) takes the same path", async () => {
     const bare = await world({ hosted: false });
     await bare.implemented();
-    expect((await bare.now()).workflow).toMatchObject({ stage: "REVIEW", state: expect.not.stringMatching(/^BLOCKED$/u) });
+    expect((await bare.now()).workflow).toMatchObject({ stage: "REVIEW", state: NOT_BLOCKED });
     expect(await bare.checksRun()).toBeUndefined();
     const signIn = await world({ recipe: false });
     await saveStoredRecipe(signIn.h.store, COMPANY, "payments", { ...RECIPE, signIn: { path: "/login", usernameSelector: "#u", passwordSelector: "#p", submitSelector: "#go", successPath: "/home", credentialRef: "be-payments-signin" } }, { expectedVersion: undefined, now: () => signIn.h.clock.now });
     await signIn.implemented();
-    expect((await signIn.now()).workflow).toMatchObject({ stage: "REVIEW", state: expect.not.stringMatching(/^BLOCKED$/u) });
+    expect((await signIn.now()).workflow).toMatchObject({ stage: "REVIEW", state: NOT_BLOCKED });
     expect(await signIn.checksRun()).toBeUndefined();
   });
 });
@@ -251,7 +253,7 @@ describe("the pictures never stop the task", () => {
     expect(w.actionsOf(run.job!.callbackCapability)).not.toContain("browser-evidence");
     expect((await w.upload(run, shown())).body).toContain("CALLBACK_FORBIDDEN");
     await w.finishChecks(run);
-    expect((await w.now()).workflow).toMatchObject({ stage: "REVIEW", state: expect.not.stringMatching(/^BLOCKED$/u) });
+    expect((await w.now()).workflow).toMatchObject({ stage: "REVIEW", state: NOT_BLOCKED });
     expect((await w.pack())?.status).toBe("v1");
   });
 
@@ -272,14 +274,14 @@ describe("the pictures never stop the task", () => {
     const none = await world();
     await none.implemented();
     await none.finishChecks((await none.checksRun())!);
-    expect((await none.now()).workflow).toMatchObject({ stage: "REVIEW", state: expect.not.stringMatching(/^BLOCKED$/u) });
+    expect((await none.now()).workflow).toMatchObject({ stage: "REVIEW", state: NOT_BLOCKED });
     const failed = await world();
     await failed.implemented();
     const run = (await failed.checksRun())!;
     expect((await failed.upload(run, notShown())).statusCode).toBe(200);
     await failed.finishChecks(run);
     const workflow = (await failed.now()).workflow!;
-    expect(workflow).toMatchObject({ stage: "REVIEW", state: expect.not.stringMatching(/^BLOCKED$/u) });
+    expect(workflow).toMatchObject({ stage: "REVIEW", state: NOT_BLOCKED });
     expect(workflow.blockReason).toBeUndefined();
     const read = await failed.pack();
     expect(read?.status).toBe("v2");
