@@ -7,6 +7,7 @@ import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { createFakeWorld } from "../support/core-host-fakes.js";
+import { saveStoredRecipe } from "../../packages/broker/src/core/proof/browser-evidence-recipe.js";
 import { makeKey, signerOf } from "./policy-hook-fixture.js";
 
 const adapters = vi.hoisted(() => ({ modules: [] as unknown[] }));
@@ -29,7 +30,7 @@ async function world() {
     services: (companyId, flow, registry, wiring) => createBrokerCoreServices({ companyId, flow, registry, ciMode: wiring.ciMode!, now: () => new Date(w.clock.now), taskPeople: { documentClient: { send: async () => ({}) }, tableName: "state" } }),
   });
   const workspace = (companyId: OrgId, id: string, ownerKey: string) => w.store.put({ item: { ...workspaceKey(companyId, id), entityType: "WORKSPACE", id, companyId, orgId: companyId, ownerKey, projectName: "payments" } });
-  return { root, workspace, logs };
+  return { root, workspace, logs, store: w.store };
 }
 
 describe("the broker's core root keeps evidence for each company's flow", () => {
@@ -56,3 +57,24 @@ describe("the broker's core root keeps evidence for each company's flow", () => 
     expect(JSON.stringify(logs)).not.toContain("owner-a/ws-a");
   });
 });
+
+describe("the broker's core root gives each company's flow its browser evidence seam", () => {
+  const RECIPE = { startCommand: "npm run start", port: 4321, routes: [{ path: "/checkout", files: ["src/checkout/**"] }] };
+  const task = (companyId: OrgId) => ({ companyId, workspaceId: "ws-a", ownerKey: "owner-a", taskId: "task-1", project: "payments" }) as never;
+
+  it("asks for nothing until the company saved a recipe for the project, and reads only the company's own recipe", async () => {
+    const { root, store } = await world();
+    const a = (await root.app.runtimeFor(A)).flow.deps, b = (await root.app.runtimeFor(B)).flow.deps;
+    expect(a.browserEvidence).toBeDefined();
+    expect(await a.browserEvidence!.recipe(task(A))).toBeUndefined();
+    await saveStoredRecipe(store, A, "payments", RECIPE, { expectedVersion: undefined, now: () => 1 });
+    expect(await a.browserEvidence!.recipe(task(A))).toEqual(RECIPE);
+    // Company B has saved nothing: A's recipe is not B's, and a task naming another company is never answered with a recipe.
+    expect(await b.browserEvidence!.recipe(task(B))).toBeUndefined();
+    expect(await a.browserEvidence!.recipe(task(B))).toBeUndefined();
+    // A recipe a hosted company cannot run yet (a sign-in) is no recipe.
+    await saveStoredRecipe(store, B, "payments", { ...RECIPE, signIn: { path: "/login", usernameSelector: "#u", passwordSelector: "#p", submitSelector: "#s", successPath: "/home", credentialRef: "be-payments-signin" } }, { expectedVersion: undefined, now: () => 1 });
+    expect(await b.browserEvidence!.recipe(task(B))).toBeUndefined();
+  });
+});
+

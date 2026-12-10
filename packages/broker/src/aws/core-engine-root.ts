@@ -148,6 +148,7 @@ import { warmInstallScans } from "../core/environment/detected-install.js";
 import { workspaceKeys } from "../core/task-flow/workspace-location.js";
 import { createCompanyArtifactReader } from "../core-host/company-artifact-reader.js";
 import { hostedEvidencePackOf, hostedKeepEvidence, hostedReviewEvidence } from "../core-host/hosted-evidence.js";
+import { hostedBrowserEvidence } from "../core-host/hosted-browser-evidence.js";
 import { hostedPlanEvidence } from "../core-host/hosted-plan-evidence.js";
 import { sessionBindingsOf } from "../core/sessions/bindings.js";
 import { createLocalAfterMerge } from "../core-host/app/after-merge.js";
@@ -1145,6 +1146,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // L4-HW4 (the laptop's `evidence.keepAfterChecks`): when a run's checks are recorded for a candidate, the evidence of that run (per-check output, the failing tests with the change that most likely broke each, the baseline words) is
       // kept for the Proof route, in the company-bound object store (only this company's own workspaces; the same data guard and caps as the laptop). A rerun of the checks also asks the worker to save the raw parts (`evidenceCapture`).
       keepEvidence: hostedKeepEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
+      // TE-H1 browser evidence (DEC 241): a project's saved recipe is the switch (none saved: nothing is asked and nothing changes); its pictures ride the pack kept above, and the pull request description gets text lines about them.
+      browserEvidence: hostedBrowserEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, webAppOrigin: originOf, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       // The reviewers' summary of what the checks showed reads the same pack back (read only).
       reviewEvidence: hostedReviewEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       // Plan-checked test changes: the pack just kept, read to see which tests ran before and are gone.

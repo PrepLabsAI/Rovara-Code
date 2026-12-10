@@ -79,6 +79,8 @@ export function createLocalEvidence(options: {
   testEnv?: Pick<TestEnvDeps, "store" | "now" | "env"> | undefined;
   /** FIX-0518: whether the owner let this project's sandboxes reach the model hosts. Absent: the deny stands and the pack says nothing about it. */
   sandboxModelHostsAllowed?: ((project: string) => boolean) | undefined;
+  /** TE-H1: where the browser-evidence upload's hand-off object is read from and dropped (a hosted company's evidence store refuses keys outside the evidence folders). Absent: `blobs`, as on a laptop. */
+  uploadObjects?: ObjectStorage | undefined;
   /** FIX-0518 (L2): the state the task's worker machine was created with. Read first; the config setting above is only the answer when the machine cannot say (gone, Docker not answering, no machine on the record). */
   sandboxModelHostsOf?: ((machineId: string) => Promise<"denied" | "allowed" | undefined>) | undefined;
 }): LocalEvidence {
@@ -104,30 +106,32 @@ export function createLocalEvidence(options: {
       const { task, operation } = input;
       let late = false;
       const actions = operationArtifactActions({ store: flow.store, blobs }, task, operation);
-      const browser = await readBrowserEvidenceUpload({ store: flow.store, objects: blobs }, operation);
-      // An approved environment the task did not use says which words apply (the pin's), instead of the generic "No approved test environment".
-      const environmentNote = await unusedEnvironmentNote({ store: flow.store }, task.companyId, task.project, task.taskId);
-      const run = keepEvidence({
-        scan: scanText, store: { blobs }, late: () => late, log,
-        actions,
-      }, {
-        orgId: task.companyId, task: { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, operationId: operation.id, candidateDigest: input.candidateDigest,
-        checks: input.checks.filter((entry) => entry.source === "project"), policyKinds: policyKindsOf(workflowSelectedChecks(input.workflow.checkPolicy)),
-        ...(await modelHostsAllowed(task) ? { extraNotTested: [MODEL_HOSTS_ALLOWED_ITEM] } : {}),
-        ...(environmentNote === undefined ? {} : { environmentNote }),
-        // TE-C1: the candidates THIS operation's plan carried (read from the plan the broker stored with the operation, never from the worker), when the switch is on.
-        ...baselineInput(options.testEnv, task.companyId, task.project, task.taskId, () => operation.dispatch.payload["testEnvironment"]),
-        // TE-H1: what this operation's browser-evidence upload held (none unless the run was asked for it and uploaded), read with the operation's own workspace and id.
-        ...(browser === undefined ? {} : { browserEvidence: browser }),
-      });
+      const uploads = { store: flow.store, objects: options.uploadObjects ?? blobs };
+      const browser = await readBrowserEvidenceUpload(uploads, operation);
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(() => { late = true; resolve(undefined); }, EVIDENCE_KEEP_MAX_MS); timer.unref(); });
       try {
-        const result = await Promise.race([run, timeout]);
-        // What the upload held is in the store now (or was refused): the hand-off object is not needed any more.
-        if (browser !== undefined) await dropBrowserEvidenceUpload({ store: flow.store, objects: blobs }, operation);
-        return result;
-      } finally { clearTimeout(timer); }
+        // An approved environment the task did not use says which words apply (the pin's), instead of the generic "No approved test environment".
+        const environmentNote = await unusedEnvironmentNote({ store: flow.store }, task.companyId, task.project, task.taskId);
+        const run = keepEvidence({
+          scan: scanText, store: { blobs }, late: () => late, log,
+          actions,
+        }, {
+          orgId: task.companyId, task: { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, operationId: operation.id, candidateDigest: input.candidateDigest,
+          checks: input.checks.filter((entry) => entry.source === "project"), policyKinds: policyKindsOf(workflowSelectedChecks(input.workflow.checkPolicy)),
+          ...(await modelHostsAllowed(task) ? { extraNotTested: [MODEL_HOSTS_ALLOWED_ITEM] } : {}),
+          ...(environmentNote === undefined ? {} : { environmentNote }),
+          // TE-C1: the candidates THIS operation's plan carried (read from the plan the broker stored with the operation, never from the worker), when the switch is on.
+          ...baselineInput(options.testEnv, task.companyId, task.project, task.taskId, () => operation.dispatch.payload["testEnvironment"]),
+          // TE-H1: what this operation's browser-evidence upload held (none unless the run was asked for it and uploaded), read with the operation's own workspace and id.
+          ...(browser === undefined ? {} : { browserEvidence: browser }),
+        });
+        const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(() => { late = true; resolve(undefined); }, EVIDENCE_KEEP_MAX_MS); timer.unref(); });
+        return await Promise.race([run, timeout]);
+      } finally {
+        clearTimeout(timer);
+        // The pictures were decoded into memory before anything above ran, so the hand-off object is not needed whatever happened (the keeper stored them, refused them, or something before it threw). Best effort: the drop never throws.
+        if (browser !== undefined) await dropBrowserEvidenceUpload(uploads, operation);
+      }
     },
     packOf: (task, candidateDigest) => loadEvidencePack(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest),
     baselineOf: (task, candidateDigest) => loadEvidenceBaseline(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest),

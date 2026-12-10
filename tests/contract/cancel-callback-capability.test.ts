@@ -117,6 +117,20 @@ describe("cancel-only callback verification (#201 Release A)", () => {
     await denied(fixture, fixture.invocation.callbackCapability, "eval-plan");
   });
 
+  it("refuses browser-evidence on this host even with a root capability that names it, before any read (TE-H1: only the core callback layer serves it), and never serves the sign-in route", async () => {
+    const fixture = await cancellation();
+    const named = (actions: string[]) => { const body = Buffer.from(JSON.stringify({ workspaceId: fixture.workspaceId, operationId: fixture.operationId, fence: fixture.invocation.fence, actions, expiresAt: Math.floor(Date.now() / 1000) + 60 })).toString("base64url"); return `${body}.${createHmac("sha256", ROOT).update(body).digest("base64url")}`; };
+    const before = structuredClone([...fixture.db.items]);
+    expect(await callback(fixture, named(["browser-evidence"]), "browser-evidence")).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND" } } });
+    expect([...fixture.db.items]).toEqual(before);
+    // The capability check comes first: a capability that does not name the action, or no capability at all, is the capability refusal.
+    await denied(fixture, fixture.invocation.callbackCapability, "browser-evidence");
+    await denied(fixture, named(["events"]), "browser-evidence");
+    // The saved sign-in callback is not a route here at all, whatever the capability names.
+    expect((await callback(fixture, named(["browser-evidence-sign-in"]), "browser-evidence-sign-in")).status).toBeGreaterThanOrEqual(400);
+    expect([...fixture.db.items]).toEqual(before);
+  });
+
 
 
 

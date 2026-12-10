@@ -133,14 +133,28 @@ describe("the staging foundation keeps the live DNS firewall and egress alarms",
 
 describe("the staging artifact bucket keeps the live evidence expiry", () => {
   const bucket = () => stagingStacks.controlPlane.Resources.Artifacts82DD59A1!;
+  // TE-H1 (declared addition, not on the live staging bucket): the hosted browser-evidence hand-off and its upload chunks sit outside `private/` and carry no retention tag, so each gets a prefix-only rule.
+  // The only rules in the template beyond the live ones; each is purely additive, and no live rule changes.
+  const browserEvidenceRules = [
+    { ExpirationInDays: 14, Id: "ExpireBrowserEvidenceHandoff", Prefix: "browser-evidence/", Status: "Enabled" },
+    { ExpirationInDays: 1, Id: "ExpireBrowserEvidenceStaging", Prefix: "browser-evidence-staging/", Status: "Enabled" },
+  ];
 
-  it("has exactly the live lifecycle rules, so the change set shows no lifecycle change", () => {
-    expect((bucket().Properties.LifecycleConfiguration as { Rules: unknown[] }).Rules).toStrictEqual(liveLifecycle);
+  it("has exactly the live lifecycle rules plus the two declared browser-evidence rules, so the change set shows no change to a live rule", () => {
+    expect((bucket().Properties.LifecycleConfiguration as { Rules: unknown[] }).Rules).toStrictEqual([...liveLifecycle, ...browserEvidenceRules]);
+  });
+
+  it("matches each browser-evidence key with one rule only (literal prefixes, neither a prefix of the other)", () => {
+    const [handoff, staging] = browserEvidenceRules.map((rule) => rule.Prefix);
+    expect(handoff!.startsWith(staging!)).toBe(false);
+    expect(staging!.startsWith(handoff!)).toBe(false);
+    expect(liveLifecycle.some((rule) => typeof rule.Prefix === "string" && (handoff!.startsWith(rule.Prefix) || staging!.startsWith(rule.Prefix)))).toBe(false);
   });
 
   it("has no rule shorter than the live rule with the same id", () => {
     const live = new Map(liveLifecycle.map((rule) => [rule.Id, rule.ExpirationInDays as number]));
     for (const rule of (bucket().Properties.LifecycleConfiguration as { Rules: Array<{ Id: string; ExpirationInDays: number }> }).Rules) {
+      if (browserEvidenceRules.some((added) => added.Id === rule.Id)) continue;
       expect(live.has(rule.Id), rule.Id).toBe(true);
       expect(rule.ExpirationInDays, rule.Id).toBeGreaterThanOrEqual(live.get(rule.Id)!);
     }
@@ -150,7 +164,7 @@ describe("the staging artifact bucket keeps the live evidence expiry", () => {
     const app = new App({ context: { evidenceRetentionDays: JSON.stringify({ "evidence-short": 1, "evidence-std": 7 }) } });
     const template = Template.fromStack(new ControlPlaneStack(app, "ContextControlPlane", { naming: environmentNaming("staging") }));
     const [artifacts] = Object.entries(resourcesOf(template, "AWS::S3::Bucket")).filter(([id]) => /^Artifacts[0-9A-F]{8}$/.test(id)).map(([, resource]) => resource);
-    expect((artifacts!.Properties.LifecycleConfiguration as { Rules: unknown[] }).Rules).toStrictEqual(liveLifecycle);
+    expect((artifacts!.Properties.LifecycleConfiguration as { Rules: unknown[] }).Rules).toStrictEqual([...liveLifecycle, ...browserEvidenceRules]);
   });
 });
 

@@ -220,6 +220,10 @@ export class ControlPlaneStack extends Stack {
         { id: "ExpireEvidenceRecord", expiration: Duration.days(EVIDENCE_RECORD_RETENTION_DAYS), prefix: "private/", tagFilters: { [E2E_ARTIFACT_RETENTION_TAG_KEY]: "evidence-record" } },
         // The nightly run's coverage maps (`nightly-maps/<company>/<project>/<digest>.json`, NIGHTLY_MAPS_PREFIX) expire after 30 days; selection reads a map no older than 7 days.
         { id: "ExpireNightlyMaps", prefix: "nightly-maps/", expiration: Duration.days(30) },
+        // TE-H1 hosted browser evidence: the hand-off object (a run's before and after screenshots, which are customer screenshots) and the upload's chunks are written outside `private/` and carry no retention tag, so the tagged
+        // rules above never match them. By prefix alone, with literal prefixes so neither rule matches the other's keys: the hand-off keeps as long as short-lived evidence, the staged chunks go after a day.
+        { id: "ExpireBrowserEvidenceHandoff", prefix: "browser-evidence/", expiration: Duration.days(EVIDENCE_RETENTION_DAYS["evidence-short"].default) },
+        { id: "ExpireBrowserEvidenceStaging", prefix: "browser-evidence-staging/", expiration: Duration.days(1) },
       ] }),
       // Retained: the broker's operation artifacts must outlive a stack deletion.
       removalPolicy: RemovalPolicy.RETAIN,
