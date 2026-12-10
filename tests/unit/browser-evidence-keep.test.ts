@@ -72,6 +72,22 @@ describe("keeping browser evidence", () => {
     expect(pack.result).toBe("verified");
   });
 
+  it("no raw file (a repository with no test command, a run that saved none): the browser upload still gives a kept pack with the visual check and its pairs", async () => {
+    const w = world();
+    const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    // No `evidence-raw.json` (the actions list nothing) and the run's own checks as the broker knows them: the pack holds those, the not-captured line, and the pictures.
+    expect(await keepEvidence({ ...w.deps, log: (event, fields) => logs.push({ event, fields }) }, input({ browserEvidence: captured() }))).toMatchObject({ kept: true });
+    expect(logs.map((entry) => entry.event)).toContain("evidence.not_captured");
+    const pack = await storedPack(w.blobs);
+    expect(pack.schemaVersion).toBe(2);
+    expect(pack.checks.find((entry) => entry.id === "browser_evidence")?.pairs?.map((pair) => pair.id)).toEqual(["/checkout"]);
+    expect(await held(w.blobs, "a")).toBeDefined();
+    // No project check at all (nothing the broker ran): the pictures still ride a pack.
+    const bare = world();
+    expect(await keepEvidence(bare.deps, input({ checks: [], browserEvidence: captured() }))).toMatchObject({ kept: true });
+    expect((await storedPack(bare.blobs)).checks.find((entry) => entry.id === "browser_evidence")?.pairs).toHaveLength(1);
+  });
+
   it("is read as the outcome the pull request's lines come from, and the v1 view never shows a picture as a passed check", async () => {
     const w = world();
     await keepEvidence(w.deps, input({ browserEvidence: captured() }));
@@ -196,7 +212,8 @@ describe("the local evidence reads", () => {
 });
 
 
-it("keeps H1 evidence for the task's own company and follows its thin workspace pointer", async () => {
+/** A company whose CHECKS operation has finished its browser-evidence upload: the hand-off object is in place and the keeper has not run. */
+async function uploadedRun() {
   const companyId = "org_bbbbbbbbbbbbbbbbbbbb";
   const h = createHarness({ companyId });
   await h.registerProject();
@@ -215,6 +232,13 @@ it("keeps H1 evidence for the task's own company and follows its thin workspace 
   const init = await handleBrowserEvidenceUpload(stores, operation, { stage: "init", totalBytes: bytes.length, chunkCount: 1, sha256: digest });
   await handleBrowserEvidenceUpload(stores, operation, { stage: "chunk", uploadId: init["uploadId"], index: 0, bytesBase64: bytes.toString("base64"), sha256: digest });
   await handleBrowserEvidenceUpload(stores, operation, { stage: "finalize", uploadId: init["uploadId"], sha256: digest });
+  const handoffKey = `browser-evidence/${task.workspaceId}/${operation.id}/${digest}`;
+  expect(await blobs.get(handoffKey, 4_194_304), "the hand-off object is there before the keeper runs").toBeDefined();
+  return { h, task, operation, blobs, handoffKey };
+}
+
+it("keeps H1 evidence for the task's own company and follows its thin workspace pointer", async () => {
+  const { h, task, operation, blobs, handoffKey } = await uploadedRun();
   const sandboxModelHostsOf = vi.fn(async () => "allowed" as const);
   const evidence = createLocalEvidence({ flow: { store: h.store, companyId: IMPLICIT_COMPANY_ID }, blobs, sandboxModelHostsOf });
   expect(await evidence.keepAfterChecks({ task, operation, workflow: createWorkflowSnapshot({ taskId: task.taskId, ownerId: "a".repeat(64), now: new Date().toISOString() }), candidateDigest: DIGEST, checks: [entry("readiness:0", "pytest -q")] })).toMatchObject({ kept: true });
@@ -223,4 +247,13 @@ it("keeps H1 evidence for the task's own company and follows its thin workspace 
   expect(read?.status).toBe("v2");
   expect(JSON.stringify(read)).toContain(MODEL_HOSTS_ALLOWED_BY_SETTING_SENTENCE);
   expect((await evidence.browserEvidencePanelOf(task, DIGEST))?.pairs[0]).toMatchObject({ route: "/checkout" });
+  expect(await blobs.get(handoffKey, 4_194_304), "the hand-off object is dropped once kept").toBeUndefined();
+});
+
+it("drops the hand-off object when anything between reading it and the keeper's answer throws (the pictures were decoded before; the drop is best effort)", async () => {
+  const { h, task, operation, blobs, handoffKey } = await uploadedRun();
+  const evidence = createLocalEvidence({ flow: { store: h.store, companyId: IMPLICIT_COMPANY_ID }, blobs });
+  // Checks that are not a list make the keeper's input fail to build, after the upload was read and before the keeper ran.
+  await expect(evidence.keepAfterChecks({ task, operation, workflow: createWorkflowSnapshot({ taskId: task.taskId, ownerId: "a".repeat(64), now: new Date().toISOString() }), candidateDigest: DIGEST, checks: undefined as never })).rejects.toThrow();
+  expect(await blobs.get(handoffKey, 4_194_304), "the hand-off object is gone").toBeUndefined();
 });
