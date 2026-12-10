@@ -1,14 +1,16 @@
 // 2026-12-10 prod failure (G1207-290, plan 6.4): the project's install created an untracked package-lock.json. The candidate the review was handed hid it (the install record), but the review's own re-reads of the
 // candidate did not, so its digest differed and both reviews stopped with "candidate changed before review". Setup output must never be part of the agent's change, in any read of the candidate.
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { execFile as execFileCallback } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { createCandidateManifest, WorkflowFeedbackBundleSchema, type WorkflowFeedbackBundle, type WorkflowFeedbackBundleRef } from "../../packages/contracts/src/index.js";
 import { recordInstallBaseline } from "../../packages/worker/src/install-baseline-record.js";
 import { commitCandidateWorktree, readCandidateRepositories } from "../../packages/worker/src/verification/candidate.js";
-import { runWorkflowReviews } from "../../packages/worker/src/verification/review.js";
+import { runWorkflowFeedbackReview, runWorkflowReviews } from "../../packages/worker/src/verification/review.js";
 import type { PiSessionAdapter } from "../../packages/worker/src/pi-session.js";
 
 const execFile = promisify(execFileCallback);
@@ -100,5 +102,34 @@ describe("setup output is never the agent's change (setup base)", () => {
     expect(reports.map((report) => report.status)).toEqual(["PASS", "PASS"]);
     await commitCandidateWorktree([{ repositoryId: "orders", directory: p.directory, baseCommitSha: p.baseCommitSha, installBaselineRoot: p.rootPath }]);
     expect((await p.git("diff", "--name-only", p.baseCommitSha, "HEAD")).split("\n").filter(Boolean)).toEqual(["package-lock.json", "package.json"]);
+  });
+
+  // The PR-feedback review re-reads the candidate twice (before and after its session) through the same rebuilt inputs.
+  it("the PR-feedback review is not blocked by the lock file setup wrote", async () => {
+    const p = await project(false);
+    await writeFile(join(p.directory, "package-lock.json"), LOCK_V3);
+    await recordInstallBaseline(p.rootPath, ["repo/orders"]);
+    await writeFile(join(p.directory, "app.ts"), "export const value = 2;\n");
+    const repositories = [{ repositoryId: "orders", directory: p.directory, baseCommitSha: p.baseCommitSha, installBaselineRoot: p.rootPath }];
+    const candidate = await readCandidateRepositories(repositories);
+    const body = "Handle the empty case.";
+    const comment = { id: "review-comment-1", threadId: "thread-1", kind: "REVIEW_COMMENT" as const, url: "https://github.com/acme/app/pull/42#discussion_r1", author: "reviewer", updatedAt: now,
+      bodyDigest: createHash("sha256").update(body).digest("hex"), bodyBytes: Buffer.byteLength(body), path: "app.ts", line: 1 };
+    const bundle: WorkflowFeedbackBundle = WorkflowFeedbackBundleSchema.parse({
+      schemaVersion: 1, taskId: randomUUID(), repositoryId: "orders", number: 42, headSha: "b".repeat(40), headTreeSha: candidate[0]!.treeSha, candidateDigest: createCandidateManifest(candidate).digest,
+      commentSetDigest: createHash("sha256").update(JSON.stringify([{ ...comment, body }]), "utf8").digest("hex"), producer: "agentx-github-reconciler", version: "1", recordedAt: now,
+      comments: [{ ...comment, body }], sourceDeliveryIds: ["delivery-1"],
+    });
+    const bytes = JSON.stringify(bundle);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const { sourceDeliveryIds, comments, ...metadata } = bundle;
+    void sourceDeliveryIds; void comments;
+    const ref: WorkflowFeedbackBundleRef = { ...metadata, sha256, objectKey: `feedback/${sha256}.json`, comments: [comment] };
+    const result = await runWorkflowFeedbackReview({
+      ruleFileBaseCommits: [{ repositoryId: "orders", baseCommitSha: p.baseCommitSha }], operationId: randomUUID(), taskId: bundle.taskId, workflowRevision: 7, taskRequirements: "Handle the empty case.",
+      candidateDigest: bundle.candidateDigest, rootPath: p.rootPath, model: { provider: "test", modelId: "review-v1" }, candidate, repositories, bundles: [{ ref, bytes }],
+      piAdapter: adapter(JSON.stringify({ findings: [] })), artifactSink: async () => undefined, now: () => now,
+    });
+    expect(JSON.stringify(result)).not.toContain("candidate changed");
   });
 });
