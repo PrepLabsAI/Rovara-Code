@@ -22,7 +22,7 @@ import { readTask } from "../task-flow/reads.js";
 import type { StepTestPlan } from "../test-env/seam.js";
 import { baseOf, toDocument, type TaskRecord, type WorkspaceRecord } from "../task-flow/records.js";
 import { SETUP_NEEDS_REPAIR_WARNING, setupGateBeforeBuild } from "../setup-agent/recheck.js";
-import { acceptStep, acceptStepWithNotes, commitWorkflow, readWorkspace, type StepStart } from "../task-flow/stage-machine.js";
+import { acceptStep, acceptStepWithNotes, blockTaskWorkflow, commitWorkflow, readWorkspace, type StepInput, type StepStart } from "../task-flow/stage-machine.js";
 import { iso, log, newId } from "../task-flow/support.js";
 import { firstGraphInvocation, restartedGraphInvocation, resumeGraphInvocation, workflowWithCurrentGraphOperation } from "../work-breakdown/invocation.js";
 import { codeHostForRecord } from "../../plugins/routing.js";
@@ -358,31 +358,79 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
     ...(retry.automaticDecision === undefined ? {} : { decisions: [...workflow.decisions, retry.automaticDecision] }),
     updatedAt: receivedAt,
   };
+  const inputs = await checksStepInputs(deps, task, workflow, selected);
+  if (typeof inputs === "string") {
+    // The block keeps the retry's record, so a replay of this request id is recognised as a replay (the refusal wrote a block and no operation).
+    await commitWorkflow(deps, task, { ...blockWorkflow(workflow, inputs, receivedAt), verificationRetries: next.verificationRetries });
+    return settled(deps, row, "STALE");
+  }
+  const accepted = await acceptStep(deps, {
+    ...byOf(row), task, workspace, requestId: manualRequestId(retry.manual, "agentx-checks", task.taskId, workflow.revision), prompt: withOwnerInstructions("Run the task's selected checks again on the current code. Do not edit files.", retry.manual), workflowMode: "CHECKS",
+    workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)], ...inputs,
+  });
+  return settled(deps, row, accepted.result);
+}
+
+/**
+ * The payload, the features it needs and the extra callbacks of a run of a task's selected checks: shared by a rerun of the checks and by the first check after a coding run (`startFirstChecks`). A string is the sentence that
+ * refuses the step (a dependency that cannot be pinned, a dev container). `first` is true for the first check of a coding run: it never asks for the paid eval round (it was not going to run there before) and never makes a worker feature a condition (a worker without one runs the checks without pictures).
+ */
+export async function checksStepInputs(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnapshot }, workflow: WorkflowSnapshot, selected: ReturnType<typeof workflowSelectedChecks>, first = false): Promise<string | Pick<StepInput, "payload" | "requires" | "extraActions">> {
   const readiness = selected.map((check) => check.command);
   // Lane L12: a rerun of the checks also saves the raw parts of its evidence (test reports, coverage) for the pack, when this install keeps evidence.
   const capture = deps.keepEvidence !== undefined;
   // The task's pinned environment: a verification run whose first commands are the environment's checks is told its selection, budget and dependencies.
   const testPlan = await testPlanFor(deps, task, "CHECKS", readiness);
-  if (typeof testPlan === "string") {
-    // The block keeps the retry's record, so a replay of this request id is recognised as a replay (the refusal wrote a block and no operation).
-    await commitWorkflow(deps, task, { ...blockWorkflow(workflow, testPlan, receivedAt), verificationRetries: next.verificationRetries });
-    return settled(deps, row, "STALE");
-  }
-  const evalRequest = await evalRequestForChecks(deps, task, workflow);
+  if (typeof testPlan === "string") return testPlan;
+  const evalRequest = first ? undefined : await evalRequestForChecks(deps, task, workflow);
   const evalPromptLocations = evalRequest === undefined ? undefined : await promptLocationsFor(deps, task);
   const generalFakes = await generalFakesOf(deps, task, workflow);
-  // TE-H1 browser evidence (DEC 241): only with the evidence capture, and only for a project whose owner set a recipe (read fail-closed by the seam; a fault is no recipe). It asks the worker to photograph the changed pages; a worker without
-  // the feature is refused the step by `requires` below, never sent a field it cannot read.
+  // TE-H1 browser evidence (DEC 241): only with the evidence capture, and only for a project whose owner set a recipe (read fail-closed by the seam; a fault is no recipe). It asks the worker to photograph the changed pages. A worker
+  // without the feature is not refused: the dispatcher drops the request (and the callback's capability) for it, so the checks run and no pictures are taken (`withoutUnsupportedBrowserEvidence`). A video needs its own feature.
   const browserRecipe = capture ? await deps.browserEvidence?.recipe(task).catch(() => undefined) : undefined;
   const payload = jsonOf({ ...(evalRequest === undefined ? {} : { evalRequest }), ...(evalPromptLocations === undefined ? {} : { evalPromptLocations }), ...(readiness.length === 0 ? {} : { readiness }), ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }), ...(capture ? { evidenceCapture: true } : {}), ...(generalFakes === undefined ? {} : { generalFakes }), ...(browserRecipe === undefined ? {} : { browserEvidence: browserRecipe }), ...baseOf(task, workflow) });
-  const accepted = await acceptStep(deps, {
-    ...byOf(row), task, workspace, requestId: manualRequestId(retry.manual, "agentx-checks", task.taskId, workflow.revision), prompt: withOwnerInstructions("Run the task's selected checks again on the current code. Do not edit files.", retry.manual), workflowMode: "CHECKS",
-    workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)], payload,
-    requires: ["task.workflowMode", ...(readiness.length === 0 ? [] : ["task.readiness"]), ...(payload["workflowBase"] === undefined ? [] : ["task.workflowBase"]), ...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...(browserRecipe === undefined ? [] : [BROWSER_EVIDENCE_FEATURE, ...(browserRecipe.video === undefined ? [] : [BROWSER_EVIDENCE_VIDEO_FEATURE])]), ...(testPlan === undefined ? [] : testPlan.requires), ...(generalFakes === undefined ? [] : [GENERAL_FAKES_FEATURE])],
+  return {
+    payload,
+    requires: ["task.workflowMode", ...(readiness.length === 0 ? [] : ["task.readiness"]), ...(payload["workflowBase"] === undefined ? [] : ["task.workflowBase"]), ...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...(browserRecipe?.video === undefined || first ? [] : [BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE]), ...(testPlan === undefined ? [] : testPlan.requires), ...(generalFakes === undefined ? [] : [GENERAL_FAKES_FEATURE])],
     // A run the broker asked for an eval may ask for its trusted eval plan (DEC 253c `eval-plan`); no other run's capability names it.
     ...(browserRecipe === undefined && evalRequest === undefined ? {} : { extraActions: [...(browserRecipe === undefined ? [] : browserRecipe.signIn === undefined ? ["browser-evidence"] : ["browser-evidence", "browser-evidence-sign-in"]), ...(evalRequest === undefined ? [] : [EVAL_PLAN_DELIVERY_ACTION])] }),
+  };
+}
+
+/**
+ * The first check of a coding run's code for a project with a browser recipe (`queueFirstChecks`, results.ts): the task waits at VERIFY with the candidate and its base recorded, and this starts the CHECKS run that checks the
+ * code again and photographs the changed pages. It is the rerun's run without the retry's record (no one asked for it). A task that is not at that position is stale (the row is resolved).
+ */
+export async function startFirstChecks(deps: TaskFlowDeps, row: RowRef): Promise<StepStart> {
+  const found = await locate(deps, row, (workflow) => workflow.stage === "VERIFY" && workflow.state === "WAITING" && workflow.e2e?.required !== true);
+  if (found === "stale") return settled(deps, row, await firstChecksNotStarted(deps, row));
+  if (found === "waiting") return "WAITING";
+  const { task, workspace } = found;
+  const { workflow } = task;
+  if (workflow.checkPolicy === undefined) return settled(deps, row, await firstChecksNotStarted(deps, row));
+  const receivedAt = iso(deps);
+  const inputs = await checksStepInputs(deps, task, workflow, workflowSelectedChecks(workflow.checkPolicy), true);
+  if (typeof inputs === "string") {
+    await commitWorkflow(deps, task, blockWorkflow(workflow, inputs, receivedAt));
+    return settled(deps, row, "STALE");
+  }
+  const next: WorkflowSnapshot = { ...workflow, revision: workflow.revision + 1, state: "RUNNING", updatedAt: receivedAt };
+  const accepted = await acceptStep(deps, {
+    ...byOf(row), task, workspace, requestId: workflowRequestId("agentx-checks", task.taskId, workflow.revision), prompt: "Run the task's selected checks on the code just written. Do not edit files.", workflowMode: "CHECKS",
+    workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)], ...inputs,
   });
   return settled(deps, row, accepted.result);
+}
+
+/** The words of a task whose first check could not be started (its workspace is gone or closed, or the checks are unknown): a person is told, and Retry runs the checks. */
+export const FIRST_CHECKS_NOT_STARTED_REASON = "Rovara could not start the checks on the code just written. Retry the checks.";
+
+/** A first check that cannot start never leaves the task waiting: if the task is still at this row's revision, it is blocked with the plain sentence. Always answers STALE (the row is resolved). */
+async function firstChecksNotStarted(deps: TaskFlowDeps, row: RowRef): Promise<"STALE"> {
+  const task = await readTask(deps, row.taskId);
+  const workflow = task?.workflow;
+  if (workflow?.revision === row.workflowRevision && workflow.stage === "VERIFY" && workflow.state === "WAITING") await blockTaskWorkflow(deps, row.taskId, row.workflowRevision, FIRST_CHECKS_NOT_STARTED_REASON);
+  return "STALE";
 }
 
 /** The test plan of a step, or the sentence that refuses it (a dependency that cannot be pinned, a dev container): never a plan with the dependencies left out, which would only fail the tests in a confusing way. */

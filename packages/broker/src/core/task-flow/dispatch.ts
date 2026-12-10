@@ -1,4 +1,5 @@
 import { withoutUnsupportedDetectedChecks } from "./detected-checks-feature.js";
+import { BROWSER_EVIDENCE_ACTIONS, browserEvidenceUnsupported, withoutUnsupportedBrowserEvidence } from "./browser-evidence-feature.js";
 import { validateFeedbackApproval } from "../pr-feedback/fix-context.js";
 import { workspaceKeys } from "./workspace-location.js";
 import { acceptedCloseForRun, closeDeliveryReceipt, readAcceptedClose, retireCloseDelivery } from "./close-recovery-state.js";
@@ -643,9 +644,11 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   const healthAccess = spec.kind === "prepare" && spec.payload["evalHealth"] !== undefined && await deps.modelAccess?.route() !== undefined;
   // A worker that cannot run the eval is sent no `evalRequest` (below), so its capability does not name the eval plan's action either.
   const evalDropped = spec.kind === "task" && spec.payload["evalRequest"] !== undefined && !features.includes(EVAL_ROUND_FEATURE);
+  // TE-H1: a worker that cannot take the browser-evidence request is sent none, so its capability does not name the upload's actions either (the checks run without pictures).
+  const browserDropped = browserEvidenceUnsupported(spec.kind, spec.payload, features);
   const capability = new CallbackCapabilities(secret).issue({
     workspaceId: workspace.id, operationId: operation.id, fence: operation.fence,
-    actions: [...BASE_ACCESS_ACTIONS, ...(spec.kind === "prepare" && spec.payload["savedEnv"] !== undefined ? ["saved-env-login", "saved-env-fallback"] : []), ...(spec.extraActions ?? []).filter((action) => !evalDropped || action !== EVAL_PLAN_DELIVERY_ACTION), ...(modelRoute === undefined && !healthAccess ? [] : ["model-access"])] as CallbackAction[], expiresInSeconds: CAPABILITY_SECONDS,
+    actions: [...BASE_ACCESS_ACTIONS, ...(spec.kind === "prepare" && spec.payload["savedEnv"] !== undefined ? ["saved-env-login", "saved-env-fallback"] : []), ...(spec.extraActions ?? []).filter((action) => (!evalDropped || action !== EVAL_PLAN_DELIVERY_ACTION) && (!browserDropped || !BROWSER_EVIDENCE_ACTIONS.includes(action))), ...(modelRoute === undefined && !healthAccess ? [] : ["model-access"])] as CallbackAction[], expiresInSeconds: CAPABILITY_SECONDS,
   });
   let payload: Record<string, unknown> = { ...payloadWithNewTestsFlag(spec, features), ...(spec.kind === "task" && deps.moneyStop !== undefined ? { usageCheckpoints: true } : {}), ...(modelRoute === undefined ? {} : { modelRoute }), ...(standing === undefined ? {} : { standingInstructions: standing }), ...(stepModel?.selection.thinkingLevel === undefined ? {} : { model: stepModel.selection }) };
   if (spec.kind === "task" && payload["evalRequest"] !== undefined && !features.includes(EVAL_ROUND_FEATURE)) {
@@ -660,6 +663,7 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
     delete payload["evalPromptLocations"];
     log(deps, { event: "eval_prompt_locations_dropped_unsupported_worker" });
   }
+  withoutUnsupportedBrowserEvidence(browserDropped, payload, features, (entry) => log(deps, entry));
   // W-PREP: the task's own preparation in best effort goes only to a worker that lists the feature.
   withoutUnsupportedSetupMode(spec.kind, payload, features, (entry) => log(deps, entry));
   // START: the clone phase goes only to a worker that lists the phases (an older one prepares in one pass).

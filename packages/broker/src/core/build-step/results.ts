@@ -14,7 +14,7 @@ import {
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
   REVIEW_GATE_MARKER, ungatedBlockingFindings, change, reviewFindingBlocks, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
-  flakyHoldFactOf, branchConflictStopMessage, type WorkflowTestChanges,
+  flakyHoldFactOf, branchConflictStopMessage, type WorkflowTestChanges, workflowCheckResultCleared,
 } from "@agentx/contracts";
 import { testStrengthFact } from "./mutation-check.js";
 import { failedChecksStop, noteConflictFixFailed } from "../branch-sync/conflict-progress.js";
@@ -32,6 +32,7 @@ import { iso, log } from "../task-flow/support.js";
 import { approvedCodingPlan } from "./plan-input.js";
 import { DETECTED_CHECK_ID, recordDetectedChecks } from "./detected-checks.js";
 import { excusableProposedIds, regressedCheckLabels, reviewOnlyMarks, verificationResultsOf, withDisputedChecks } from "./check-results.js";
+import { checksStepInputs } from "./start.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
 import { withBuildOutsidePlanNote } from "./tier-checks.js";
 import { reportedDiffRead } from "./changed-files.js";
@@ -86,7 +87,8 @@ export function causeOfEnd(ended: Ended): "run-lost" | "dispatch-exhausted" | un
  * the result was read changes nothing.
  */
 export async function commitAndContinue(deps: TaskFlowDeps, task: TaskRecord, next: WorkflowSnapshot, now: string, cause?: "run-lost" | "dispatch-exhausted", taskOps: readonly UpdateOp[] = [], fences: readonly TransactItem[] = []): Promise<void> {
-  const following = next.stage === "VERIFY" && next.state === "WAITING" && next.e2e?.required === true ? [dispatchRowItem(deps, task.taskId, next.revision, "CHECKS", now)]
+  // A queued CHECKS row: a required application round, or the first check of a coding run (its candidate is recorded and nothing is verified yet).
+  const following = next.stage === "VERIFY" && next.state === "WAITING" && (next.e2e?.required === true || next.candidate !== undefined && next.verification === undefined) ? [dispatchRowItem(deps, task.taskId, next.revision, "CHECKS", now)]
     : next.stage === "REVIEW" && next.state === "WAITING" ? [dispatchRowItem(deps, task.taskId, next.revision, "REVIEW", now)]
     : next.stage === "PULL_REQUEST" && next.state === "READY" ? [dispatchRowItem(deps, task.taskId, next.revision, "PUBLISH", now)]
     : autofixRowFor(deps, task.taskId, next, now, cause);
@@ -141,12 +143,46 @@ function requiredApplicationVerifierAvailable(deps: TaskFlowDeps, workflow: Work
   return workflow.e2e?.required !== true || (deps.e2e !== undefined && deps.applicationE2E !== undefined);
 }
 
-async function queueApplicationChecks(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidate: ReturnType<typeof createCandidateManifest>, reviewBase: NonNullable<WorkflowSnapshot["reviewBase"]>, now: string): Promise<boolean> {
-  if (workflow.e2e?.required !== true) return false;
+/** What a coding run's result holds when its verification is about to be recorded: the second step of the first check (`queueFirstChecks`) reads it. */
+interface BuiltRun { workflow: WorkflowSnapshot; policied: WorkflowSnapshot; operation: OperationRecord; reported: Record<string, unknown>; results: readonly Parameters<typeof workflowCheckResultCleared>[0][]; ordered: boolean; devcontainer: boolean }
+
+async function queueApplicationChecks(deps: TaskFlowDeps, task: TaskRecord, run: BuiltRun, candidate: ReturnType<typeof createCandidateManifest>, reviewBase: NonNullable<WorkflowSnapshot["reviewBase"]>, now: string): Promise<boolean> {
+  const { workflow } = run;
+  // A task with no required application checks may still be given the first check that takes the pictures of a project's browser recipe.
+  if (workflow.e2e?.required !== true) return queueFirstChecks(deps, task, run, candidate, reviewBase, now);
   const { qualifiedRound: _qualified, failedRound: _failed, displayRef: _display, currentRoundId: _round, ...e2e } = workflow.e2e;
   void _qualified; void _failed; void _display; void _round;
   const next = WorkflowSnapshotSchema.parse({ ...workflow, revision: workflow.revision + 1, stage: "VERIFY", state: "WAITING", updatedAt: now,
     candidate, reviewBase, e2e: { ...e2e, currentGroupRunIds: [] } });
+  await commitAndContinue(deps, task, next, now);
+  return true;
+}
+
+/**
+ * TE-H1 pictures on the first check: a project whose owner saved a browser recipe (and that this install can use, with no dev container: its fresh start rewrites files and could stop the checks) has its first coding run's checks run once more as a real CHECKS run, which is the one that photographs the
+ * changed pages and merges them into the evidence pack. Only the first candidate of a plain workflow, and only for a build whose own checks passed, so nothing that could block or send back is changed: every other case
+ * (no recipe, no evidence capture, a fix round, a program, ordered work, a later candidate, a plan-unnamed test change) returns false and the caller records the verification exactly as it always did. What only the coding
+ * run knows is recorded now on the workflow the CHECKS run starts from (`recordWorkflowVerification` keeps the "test strength" of the same code; the plan-checked test changes, the detected and disputed checks and the
+ * unplanned-files note are written here); the verification itself is recorded on the CHECKS result.
+ */
+async function queueFirstChecks(deps: TaskFlowDeps, task: TaskRecord, run: BuiltRun, candidate: ReturnType<typeof createCandidateManifest>, reviewBase: NonNullable<WorkflowSnapshot["reviewBase"]>, now: string): Promise<boolean> {
+  const { workflow, policied, operation, reported } = run;
+  if (deps.browserEvidence === undefined || deps.keepEvidence === undefined || run.ordered || run.devcontainer || !run.results.every(workflowCheckResultCleared)) return false;
+  if (workflow.program !== undefined || workflow.fixSource !== undefined || workflow.candidate !== undefined || policied.checkPolicy === undefined) return false;
+  // A recipe this install cannot use (or one that cannot be read) is no recipe: the first check is recorded as before.
+  if (await deps.browserEvidence.recipe(task).catch(() => undefined) === undefined) return false;
+  // A change to existing tests the plan did not name blocks as a code fault on the ordinary path: it is left to that path, which judges it again.
+  const judged = await builtTestChanges(deps, task, workflow, candidate.digest, reported);
+  if (judged?.turn === true) return false;
+  // The CHECKS run must be startable: a step its test plan refuses (or that cannot be read) is never diverted to, so the pictures cost the task nothing. The inputs are read here only to learn that; `startFirstChecks` reads them
+  // again when the run starts (they are never stored), so a refusal that appears in between blocks the task with Retry there.
+  const inputs = await checksStepInputs(deps, task as TaskRecord & { workflow: WorkflowSnapshot }, workflow, workflowSelectedChecks(policied.checkPolicy), true).catch(() => undefined);
+  if (inputs === undefined || typeof inputs === "string") return false;
+  let next = WorkflowSnapshotSchema.parse({ ...policied, revision: workflow.revision + 1, stage: "VERIFY", state: "WAITING", updatedAt: now, candidate, reviewBase });
+  next = { ...next, ...testStrengthFact("IMPLEMENT", reported, candidate.digest, operation.mutationUnsupported === true) };
+  next = withTestChanges(next, judged?.record);
+  next = await withBuildOutsidePlanNote(deps, task, next, await reportedDiffRead(deps, task.workspaceId).catch(() => undefined));
+  log(deps, { event: "build_step.first_checks_queued", taskId: task.taskId, operationId: operation.id });
   await commitAndContinue(deps, task, next, now);
   return true;
 }
@@ -333,7 +369,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
       }
     }
     if (results.length === 0 && !reviewOnly) { failure = WORKFLOW_BLOCK_REASONS.noCheckResults; throw new Error("there are no selected check results"); }
-    if (mode === "IMPLEMENT" && await queueApplicationChecks(deps, task, workflow, candidate, expectedBase, now)) return;
+    if (mode === "IMPLEMENT" && await queueApplicationChecks(deps, task, { workflow, policied, operation, reported, results, ordered: judged?.binding !== undefined, devcontainer: project.definition.devcontainer !== undefined }, candidate, expectedBase, now)) return;
     next = recordWorkflowVerification(verifying, {
       candidate,
       checks: { candidateDigest: candidate.digest, producer: "agentx-worker-checks", environmentId: task.workspaceId, recordedAt: now, results, ...reviewOnlyMarks(reviewOnly, checks.data) },
