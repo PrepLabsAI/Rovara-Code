@@ -32,14 +32,6 @@ describe("the cells", () => {
     for (const id of ["W1", "W2", "W3", "W4", "S2", ...CELLS.slice(12).map((cell) => cell.id)]) expect(CELLS.find((cell) => cell.id === id)!.instructions).toMatch(/`[^`]+`/u);
   });
 
-  it("leave a cell the driver cannot play yet out of a default or group run, and refuse it by name", () => {
-    const blocked = CELLS.filter((cell) => cell.blockedOn !== undefined);
-    expect(blocked.map((cell) => cell.id)).toEqual(["W9"]);
-    expect(selectCells(CELLS, []).some((cell) => cell.id === "W9")).toBe(false);
-    expect(selectCells(CELLS, ["group:B"]).some((cell) => cell.id === "W9")).toBe(false);
-    expect(() => selectCells(CELLS, ["W9"])).toThrow("W9 cannot run yet: the driver has no follow-up step yet");
-  });
-
   it("give the follow-up cell a second request, and nothing else has one", () => {
     expect(CELLS.filter((cell) => cell.followUp !== undefined).map((cell) => cell.id)).toEqual(["W9"]);
     expect(cellProblems([{ ...CELLS.find((cell) => cell.id === "W9")!, followUp: "Now make the hidden tests pass." }])).toEqual(["W9: its words point at the hidden side"]);
@@ -53,7 +45,7 @@ describe("the cells", () => {
   });
 
   it("select by id or by group, and refuse an unknown name", () => {
-    expect(selectCells(CELLS, [])).toHaveLength(22);
+    expect(selectCells(CELLS, [])).toHaveLength(23);
     expect(selectCells(CELLS, ["W1", "S2"]).map((cell) => cell.id)).toEqual(["W1", "S2"]);
     expect(selectCells(CELLS, ["group:C"]).map((cell) => cell.id)).toEqual(["S2", "S3", "S6", "W6", "W7", "W8"]);
     expect(selectCells(CELLS, ["W1", "group:A"]).filter((cell) => cell.id === "W1")).toHaveLength(1);

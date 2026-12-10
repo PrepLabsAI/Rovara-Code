@@ -38,8 +38,6 @@ export interface Cell {
   group: "A" | "B" | "C";
   /** A second request the driver sends once the first pull request is open (W9: changes asked for on an open pull request). The cell's oracle judges the pull request after both. */
   followUp?: string;
-  /** Set while the driver cannot play the cell yet (the reason, in words). Such a cell is left out of a default run and refused when named. */
-  blockedOn?: string;
 }
 
 // ---------- what a read of a task says, from either wire ----------
@@ -104,6 +102,15 @@ export interface OracleResult {
 export type StartResult = { kind: "started"; taskId: string } | { kind: "refused"; httpStatus: number } | { kind: "error"; httpStatus: number };
 
 /** Everything the driver saw in one trial. The scorer reads this and nothing else, so it is testable without a network. */
+export interface FollowUpRecord {
+  sentAtMs: number;
+  /** The last answer to the send: 2xx is accepted; anything else is the product's own refusal (or no answer, 0). */
+  httpStatus: number;
+  accepted: boolean;
+  /** The task was read working again (or changed) after the send, so the second ending is a new one, not the first read twice. */
+  restarted: boolean;
+}
+
 export interface Observation {
   cellId: string;
   trial: number;
@@ -120,6 +127,8 @@ export interface Observation {
   gates: GateEvent[];
   timedOut: boolean;
   oracle?: OracleResult;
+  /** The follow-up step of a cell that has one (W9): what the driver sent once the first pull request was open, what the product answered, and whether the task was then seen working again. */
+  followUp?: FollowUpRecord;
   /** An ENV fault the driver itself hit (a 5xx, a reset that failed, a hidden repo preflight that refused). */
   env?: EnvCode;
 }

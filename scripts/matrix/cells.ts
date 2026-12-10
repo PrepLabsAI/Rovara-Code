@@ -92,7 +92,6 @@ export const CELLS: readonly Cell[] = [
     id: "W9", title: "Follow-up: changes asked for on an open pull request", kind: "follow_up", wave: "fixture", repo: "node-small", expectPlanGate: false, oracle: "suite", group: "B",
     instructions: "Add a function `titleCase(text)` to this package and export it from the package entry. It capitalises the first letter of every word and lowercases the rest, so `hello wORLD` becomes `Hello World`. Add a test for it.",
     followUp: "Two changes before this can merge. Words from this list stay lowercase unless they are the first word: a, an, and, as, at, but, by, for, in, of, on, or, the, to. And a word joined with hyphens has each part capitalised, so `well-known` becomes `Well-Known`. Keep it in the same pull request and update the tests.",
-    blockedOn: "the driver has no follow-up step yet: it must send `followUp` once the first pull request is open and judge the pull request after the second ending",
     allowedPaths: [...SOURCES, ...TESTS, "README.md"], costCeilingUsd: 3, timeLimitMinutes: 45,
   }),
   cell({
@@ -154,18 +153,15 @@ export function cellProblems(cells: readonly Cell[], hiddenNames: readonly strin
   return problems;
 }
 
-/** The cells a run asked for: all of them, or those named (`W1,S2`) or in a group (`group:A`). An unknown name is an error, not a skip. A cell the driver cannot play yet (`blockedOn`) is left out of a default or group run and refused by name. */
+/** The cells a run asked for: all of them, or those named (`W1,S2`) or in a group (`group:A`). An unknown name is an error, not a skip. */
 export function selectCells(all: readonly Cell[], names: readonly string[]): Cell[] {
-  if (names.length === 0) return all.filter((one) => one.blockedOn === undefined);
+  if (names.length === 0) return [...all];
   const chosen = new Map<string, Cell>();
   for (const name of names) {
     const group = /^group:([ABC])$/u.exec(name)?.[1];
     const found = group === undefined ? all.filter((one) => one.id === name) : all.filter((one) => one.group === group);
     if (found.length === 0) throw new Error(`no cell or group is named ${name}`);
-    for (const one of found) {
-      if (one.blockedOn !== undefined && group === undefined) throw new Error(`${one.id} cannot run yet: ${one.blockedOn}`);
-      if (one.blockedOn === undefined) chosen.set(one.id, one);
-    }
+    for (const one of found) chosen.set(one.id, one);
   }
   return [...chosen.values()];
 }
