@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCandidateManifest, WorkflowFeedbackBundleSchema, type WorkflowFeedbackBundle, type WorkflowFeedbackBundleRef } from "../../packages/contracts/src/index.js";
+import { prepareWorkspace, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
 import { recordInstallBaseline } from "../../packages/worker/src/install-baseline-record.js";
 import { commitCandidateWorktree, readCandidateRepositories } from "../../packages/worker/src/verification/candidate.js";
 import { runWorkflowFeedbackReview, runWorkflowReviews } from "../../packages/worker/src/verification/review.js";
@@ -131,5 +132,25 @@ describe("setup output is never the agent's change (setup base)", () => {
       piAdapter: adapter(JSON.stringify({ findings: [] })), artifactSink: async () => undefined, now: () => now,
     });
     expect(JSON.stringify(result)).not.toContain("candidate changed");
+  });
+
+  // A review run whose workspace is prepared again from a fresh clone (the old record is cleared with the old workspace): its own install runs, its own record is made, and the reviews run.
+  it("a review run that re-prepares a fresh workspace records its own install's lock file, and the reviews run", async () => {
+    const source = await project(false);
+    const rootPath = await realpath(await mkdtemp(join(tmpdir(), "rovara-setup-base-fresh-")));
+    roots.push(rootPath);
+    const materializer: RepositoryMaterializer = async (_repository, destination) => { await execFile("git", ["clone", "--quiet", source.directory, destination]); };
+    const manifest = await prepareWorkspace({
+      rootPath, materializer, bestEffort: {},
+      project: { name: "orders", revision: 1, repositories: [{ name: "orders", url: "http://127.0.0.1/orders.git", path: "repo/orders", defaultBranch: await source.git("rev-parse", "--abbrev-ref", "HEAD"), credentialRef: "orders-readwrite" }],
+        setup: [{ cwd: "repo/orders", executable: "npm", args: ["install"], timeoutSeconds: 600 }], readiness: [], orchestratorInstructions: "Delegate all code changes to the remote worker." },
+      commandRunner: async (command) => { await writeFile(join(rootPath, command.cwd, "package-lock.json"), LOCK_V3); return { exitCode: 0, stdout: "", stderr: "" }; },
+    });
+    expect(manifest.complete).toBe(true);
+    const directory = join(rootPath, "repo", "orders");
+    await writeFile(join(directory, "app.ts"), "export const value = 2;\n");
+    const fresh = { rootPath, directory, baseCommitSha: manifest.repositories[0]!.resolvedCommit, git: source.git };
+    const reports = await reviewOf(fresh);
+    expect(reports.map((report) => [report.role, report.status])).toEqual([["CRITIC", "PASS"], ["SECURITY", "PASS"]]);
   });
 });
