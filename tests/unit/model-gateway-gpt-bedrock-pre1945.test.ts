@@ -266,7 +266,7 @@ describe("beta AND production hold all three GPT models back until a real two-tu
     const gptOff = (v: string | undefined) => (v ?? "").split(",").filter((m) => !m.includes("gpt-6")).join(",");
     expect(gptOff(MODEL_GATEWAY_ROVARA_AI_DISABLED.beta)).toBe("claude-fable-5-2");
   });
-  const held: Array<[string, string]> = [["beta", IDS[0]], ["beta", IDS[1]], ["beta", IDS[2]], ["production", IDS[0]], ["production", IDS[1]], ["production", IDS[2]], ["production", "claude-sonnet-5-5"], ["production", "claude-opus-5-5"], ["beta", "claude-fable-5-2"], ["production", "claude-fable-5-2"]];
+  const held: Array<[string, string]> = [["beta", IDS[0]], ["beta", IDS[1]], ["beta", IDS[2]], ["production", IDS[0]], ["production", IDS[1]], ["production", IDS[2]], ["beta", "claude-fable-5-2"], ["production", "claude-fable-5-2"]];
   it.each(held)("%s: a call for %s is refused whatever the token names, with no fallback saved: nothing is sent and nothing is billed", async (env, id) => {
     const g = gateway([answer({ inputTokens: 1, outputTokens: 1 })], ALL, await pricesFrom(bothRows()), HELD[env as "beta" | "production"]);
     const r = await call(g.deps, body(id), mint({ mdl: [id] }));

@@ -191,9 +191,11 @@ describe("the release pipeline turns the catalog on for beta only", () => {
   });
   const GPT_HELD = "us.openai.gpt-6.1-terra,us.openai.gpt-6.2-sol,us.openai.gpt-6-luna";
   const BETA_HELD = `claude-fable-5-2,${GPT_HELD}`;
-  const PROD_HELD = `claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2,${GPT_HELD}`;
-  it("beta holds back Claude Fable 5.2 and the three GPT-6 Bedrock models; production holds back the three Marketplace-gated Claude models and the same three GPT-6 models, written out (no typed default in the gateway)", () => {
+  const PROD_HELD = BETA_HELD;
+  it("beta holds back Claude Fable 5.2 and the three GPT-6 Bedrock models; production holds back the same models as beta (Claude Opus 5.5 and Sonnet 5.5 are offered there since the owner go of 2026-12-10), written out (no typed default in the gateway)", () => {
     expect(MODEL_GATEWAY_ROVARA_AI_DISABLED).toEqual({ beta: BETA_HELD, production: PROD_HELD });
+    for (const id of ["claude-sonnet-5-5", "claude-opus-5-5"]) expect(MODEL_GATEWAY_ROVARA_AI_DISABLED.production?.split(",")).not.toContain(id);
+    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED.production?.split(",")).toContain("claude-fable-5-2");
     expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY]).toBe(BETA_HELD);
     expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY]).toBe(PROD_HELD);
     expect(taskEnv(pipelineSynth("beta"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBe(BETA_HELD);
@@ -215,14 +217,15 @@ describe("the release pipeline turns the catalog on for beta only", () => {
       if (env === "beta") for (const name of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "us.amazon.ergo-1.0", "us.moonshotai.kimi-k3.1"]) expect(names).toContain(name);
     }
   });
-  // PROD MUST NOT CHANGE: what production's gateway offers a company on Rovara's AI, from the settings the release pipeline gives it (the built-in lists, no catalog), is today's list: same names, same order.
+  // What production's gateway offers a company on Rovara's AI, from the settings the release pipeline gives it (the built-in lists, no catalog), is pinned: same names, same order.
+  // Changed 2026-12-10 by owner go: Claude Sonnet 5.5 and Opus 5.5 are now offered (the production account shows both AUTHORIZED with agreement AVAILABLE); Fable 5.2 and the GPT-6 models stay held.
   // (Prices come from the price snapshot, not from this code; the order and the names are what the lists and the hold decide.)
-  it("production's offered list for a Rovara AI company is pinned to today's: two Claude models, then the Bedrock coding models, none of the three held-back ones", () => {
+  it("production's offered list for a Rovara AI company is pinned: four Claude models (Haiku 4.5 and 5.5, Sonnet 5.5, Opus 5.5), then the Bedrock coding models, none of the held-back ones (Fable 5.2, the GPT-6 models)", () => {
     const env = taskEnv(pipelineSynth("production"), "ServeTask");
     const resolved = parseRovaraAiModels(String(env[GATEWAY_ENV.rovaraAiModels]), "us-east-1");
     const offered = offeredModelsFor("rovara", { models: resolved }, parseDisabledAgentModels(String(env[GATEWAY_ENV.agentModelsDisabled])));
     expect(offered.ok && offered.models).toEqual([
-      "claude-haiku-4-5", "claude-haiku-5-5",
+      "claude-haiku-4-5", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
       "qwen.qwen3-coder-480b-a35b-v1:0", "qwen.qwen3-coder-30b-a3b-v1:0", "qwen.qwen3-235b-a22b-2507-v1:0", "mistral.devstral-2-123b", "mistral.mistral-large-3-675b-instruct", "deepseek.v3-v1:0",
       "moonshotai.kimi-k2.5", "zai.glm-5", "zai.glm-4.7", "us.amazon.nova-2-lite-v1:0", "openai.gpt-oss-120b-1:0", "openai.gpt-oss-20b-1:0", "us.amazon.nova-pro-v1:0", "moonshot.kimi-k2-thinking",
       "minimax.minimax-m2.5", "us.moonshotai.kimi-k3", "us.moonshotai.kimi-k3.1", "us.amazon.ergo-1.0",

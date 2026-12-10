@@ -45,12 +45,12 @@ export const MODEL_GATEWAY_ROVARA_AI: Readonly<Record<PipelineEnv, "on" | "catal
  * Their seed entries stay in the built-in list (agent-ai.ts, infra/lib/model-gateway.ts), so turning them on later is a one-line change here: take the three ids out of beta's value after a passing two-turn Converse tool call on beta.
  * Beta also holds back Claude Fable 5.2 (owner, 2026-12-07): it needs an account-wide data-retention opt-in that is not approved. Everything else the built-in lists name is offered where it passes its probe:
  * Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5, Amazon Ergo 1.0 and Kimi K3.1.
- * Production also holds back the three Marketplace-gated Claude models, written out here: the gateway no longer carries a typed default list (a model its account cannot call fails its probe and is
- * not offered where the catalog runs), and production runs `on` with no catalog, so nothing else would hold them. Until the same agreements are accepted there and the owner says go, production offers exactly what it offered before.
+ * Production now offers Claude Opus 5.5 and Sonnet 5.5 (owner go, 2026-12-10), after `aws bedrock get-foundation-model-availability` on the production account showed both models AUTHORIZED with agreement AVAILABLE.
+ * Production holds back the same models as beta, so its value matches beta's: Claude Fable 5.2 stays held until the data-retention opt-in is approved, and the three GPT-6 models stay held until a passing two-turn Converse tool call.
  */
 export const MODEL_GATEWAY_ROVARA_AI_DISABLED: Readonly<Record<PipelineEnv, string | undefined>> = Object.freeze({
   beta: "claude-fable-5-2,us.openai.gpt-6.1-terra,us.openai.gpt-6.2-sol,us.openai.gpt-6-luna",
-  production: "claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2,us.openai.gpt-6.1-terra,us.openai.gpt-6.2-sol,us.openai.gpt-6-luna",
+  production: "claude-fable-5-2,us.openai.gpt-6.1-terra,us.openai.gpt-6.2-sol,us.openai.gpt-6-luna",
 });
 
 export function modelGatewayCdkContext(env: PipelineEnv, region: string, codeSha: string): Record<string, string> {
