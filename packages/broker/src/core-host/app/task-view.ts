@@ -35,6 +35,20 @@ export function queueForReader(queue: TaskView["queue"], readerIsStarter: boolea
   return { position: queue.position, ...(words === undefined ? {} : { words }), ...(queue.reason === undefined ? {} : { reason: queue.reason }), aheadOf: [] };
 }
 
+/**
+ * A queued task's fields on the task read. `queue` keeps the shape released clients parse strictly (place, words, tasks ahead, and the holders without their session); the cause and the holders with their session are fields of their own
+ * (`queueReason`, `queueHolders`), which a client that does not know them ignores.
+ */
+export function queueFields(queue: TaskView["queue"]): { queue?: Record<string, unknown>; queueReason?: string; queueHolders?: unknown[] } {
+  if (queue === undefined) return {};
+  const holding = queue.holding?.map(({ taskId, title, needsPerson }) => ({ taskId, title, needsPerson }));
+  return {
+    queue: { position: queue.position, ...(queue.words === undefined ? {} : { words: queue.words }), aheadOf: queue.aheadOf, ...(holding === undefined ? {} : { holding }) },
+    ...(queue.reason === undefined ? {} : { queueReason: queue.reason }),
+    ...(queue.holding === undefined ? {} : { queueHolders: queue.holding }),
+  };
+}
+
 /** Whether this reader is the person whose queue the task waits in (the task's starter: the queue is theirs). */
 export const readsOwnQueue = (task: Pick<TaskRecord, "developerId" | "provider">, principal: { personId: string; provider: string }): boolean =>
   task.developerId === principal.personId && task.provider === principal.provider;
@@ -63,7 +77,7 @@ export async function developerTaskView(task: TaskRecord, view: TaskView, blobs:
     startupReason: view.startupReason,
     ...(view.feature === undefined ? {} : { feature: view.feature }),
     ...(view.closing ? { closing: true } : {}),
-    queue: queueForReader(view.queue, readerIsStarter), queuedStart: view.queuedStart,
+    ...queueFields(queueForReader(view.queue, readerIsStarter)), queuedStart: view.queuedStart,
     ...queueMoneyFields(view, revealMoney),
     createdAt: task.createdAt, updatedAt: task.updatedAt, events: [],
     ...(workflow === undefined ? {} : { workflow: withRedactedBlockReason({ ...withoutDesignReviewMoney(workflow, revealMoney), ...(planContent === undefined ? {} : { planContent }) }) }),

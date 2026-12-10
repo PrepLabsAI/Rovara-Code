@@ -9,6 +9,7 @@ import { placeForResume } from "../../packages/broker/src/core/task-flow/resume-
 import { readOperation } from "../../packages/broker/src/core/task-flow/results.js";
 import type { OperationRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { blockTaskWorkflow, readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
+import { queueFields } from "../../packages/broker/src/core-host/app/task-view.js";
 import { listQueue, ordinal, waitingWords } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
 import { QUEUE_FULL_WORDS } from "../../packages/broker/src/core/task-flow/task-queue.js";
 
@@ -269,7 +270,8 @@ describe("a long line", () => {
     const { h, parked } = await lineOf(23);
     const read = await h.flow.get(h.owner, parked[22]!);
     expect(read.queue).toMatchObject({ position: 23 });
-    expect(DeveloperTaskViewSchema.shape.queue.safeParse(read.queue).error?.issues ?? []).toEqual([]);
+    // What the task read serves (`queueFields`): `queue` in the shape released clients parse strictly, the cause and the holders in fields of their own.
+    expect(DeveloperTaskViewSchema.shape.queue.safeParse(queueFields(read.queue).queue).error?.issues ?? []).toEqual([]);
     expect(read.queue?.aheadOf).toHaveLength(20);
     // The titles kept are the ones nearest the task.
     expect(read.queue?.aheadOf.at(-1)).toBe("will resume 21");

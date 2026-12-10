@@ -404,8 +404,8 @@ describe("the queue under races and re-checks", () => {
     const view = await taskViewOf(h.deps, record);
     expect(view.queue).toMatchObject({ position: 2, aheadOf: ["private elsewhere"] });
     const blobs = {} as never;
-    expect((await developerTaskView(record, view, blobs))["queue"]).toEqual({ position: 2, reason: "some_running", words: "Queued (2nd in line). Waiting for one of the task owner's running tasks to finish.", aheadOf: [] });
-    expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 2, reason: "some_running", words: "Queued (2nd in line). Waiting for one of the task owner's running tasks to finish.", aheadOf: [] });
+    expect((await developerTaskView(record, view, blobs))["queue"]).toEqual({ position: 2, words: "Queued (2nd in line). Waiting for one of the task owner's running tasks to finish.", aheadOf: [] });
+    expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 2, words: "Queued (2nd in line). Waiting for one of the task owner's running tasks to finish.", aheadOf: [] });
     expect((await developerTaskView(record, view, blobs, undefined, undefined, false, readsOwnQueue(record, h.owner.principal)))["queue"]).toMatchObject({ position: 2, aheadOf: ["private elsewhere"] });
   });
 });

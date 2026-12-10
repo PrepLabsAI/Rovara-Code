@@ -187,8 +187,18 @@ export const DeveloperTaskViewSchema = z.object({
   client: z.string(),
   shared: z.boolean(),
   closing: z.boolean().optional(),
-  /** The task waits in its person's queue (every open-task place was taken, or the company's limit is full): its place in line (1 is next), `words` (the plain status a client shows as sent, for the reader: "Queued (2nd in line). Your 20 open tasks are all waiting on you. Approve, merge or close one and this starts."), `reason` (why it waits: `QUEUE_REASONS`; absent from an older Code, whose `words` say "Waiting for a free run slot"), the titles of the tasks ahead of it, and `holding`: the tasks that hold the person's places now (id, title, and whether each waits on a person), only for the person whose line it is. It holds no workspace and has spent nothing. Absent on every other task. */
-  queue: z.object({ position: z.number().int().positive(), words: z.string().max(200).optional(), reason: z.enum(QUEUE_REASONS).optional(), aheadOf: z.array(z.string().max(320)).max(20), holding: z.array(z.object({ taskId: z.string().min(1).max(100), sessionId: z.string().min(1).max(100).optional(), title: z.string().max(320), needsPerson: z.boolean() }).strict()).max(20).optional() }).strict().optional(),
+  /** The task waits in its person's queue (every open-task place was taken): its place in line (1 is next), `words` (the plain status a client shows as sent: "Waiting for a free run slot (2nd in line). Starts automatically."), the titles of the tasks ahead of it, and `holding`: the tasks that hold the person's places now (id, title, and whether each waits on a person), only for the person whose line it is. It holds no workspace and has spent nothing. Absent on every other task. */
+  queue: z.object({ position: z.number().int().positive(), words: z.string().max(200).optional(), aheadOf: z.array(z.string().max(320)).max(20), holding: z.array(z.object({ taskId: z.string().min(1).max(100), title: z.string().max(320), needsPerson: z.boolean() }).strict()).max(20).optional() }).strict().optional(),
+  /**
+   * Why a queued task waits (`QUEUE_REASONS`): every place the person has is held by a task that waits on them, some of their tasks are running, the company's limit is full, or the cause is not known. A top-level field of its own, so
+   * `queue` keeps the shape released clients parse strictly. Absent on a task that does not wait and from a Code that predates it.
+   */
+  queueReason: z.enum(QUEUE_REASONS).optional(),
+  /**
+   * The tasks that hold a queued task's person's places (at most 20, those that wait on a person first), each with the id of its session (its page in the web app is `/app/sessions/<sessionId>`), only for the person whose line it
+   * is. The same tasks as `queue.holding`, with the session. Absent from a Code that predates it.
+   */
+  queueHolders: z.array(z.object({ taskId: z.string().min(1).max(100), sessionId: z.string().min(1).max(100).optional(), title: z.string().max(320), needsPerson: z.boolean() }).strict()).max(20).optional(),
   /** The task started from the queue (the notice "Your queued task started"): when it queued. Absent on a task that never queued. */
   queuedStart: z.object({ queuedAt: z.string().max(40) }).strict().optional(),
   /** A queued task that was stopped instead of started: the reason in plain words (a limit or a setting changed while it waited). */

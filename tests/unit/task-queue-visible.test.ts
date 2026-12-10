@@ -71,6 +71,20 @@ describe("a start that waits for the person's own places", () => {
     const block = (await blockOf(h, waiting.task.taskId))!;
     expect(block.holders).toHaveLength(PLACE_HOLDERS_MAX);
     expect(DeveloperTaskListQueueSchema.safeParse(block).success).toBe(true);
+    // The words count every place the person holds, not the holders listed.
+    expect(block.words).toBe("Queued (1st in line). Starts when one of your 22 running tasks finishes.");
+  });
+
+  it("counts every open task from the counter when the limit is over the holders listed, and says all wait on the person", async () => {
+    const total = PLACE_HOLDERS_MAX + 5;
+    const h = createHarness({ limits: { member: total, organization: 200 }, understandFirst: true });
+    await h.registerProject();
+    for (let n = 0; n < total; n += 1) await needsYou(h, (await start(h, `stuck ${String(n)}`)).task.taskId);
+    const waiting = await start(h, "has to wait");
+    const block = (await blockOf(h, waiting.task.taskId))!;
+    expect(block).toMatchObject({ reason: "all_need_you", words: "Queued (1st in line). Your 25 open tasks are all waiting on you. Approve, merge or close one and this starts." });
+    expect(block.holders).toHaveLength(PLACE_HOLDERS_MAX);
+    expect(block.holders.every((holder) => holder.needsPerson)).toBe(true);
   });
 });
 
@@ -130,10 +144,17 @@ describe("the task read", () => {
     const view = await taskViewOf(h.deps, record);
     expect(view.queue).toMatchObject({ position: 1, reason: "all_need_you", words: "Queued (1st in line). Your 2 open tasks are all waiting on you. Approve, merge or close one and this starts." });
     const blobs = {} as never;
-    const owner = (await developerTaskView(record, view, blobs, undefined, undefined, false, readsOwnQueue(record, h.owner.principal)))["queue"];
-    expect(owner).toMatchObject({ reason: "all_need_you", words: view.queue?.words, holding: [{ needsPerson: true }, { needsPerson: true }] });
-    const other = (await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"];
-    expect(other).toEqual({ position: 1, reason: "all_need_you", words: "Queued (1st in line). The task owner's open tasks are all waiting on them.", aheadOf: [] });
+    const ownerView = await developerTaskView(record, view, blobs, undefined, undefined, false, readsOwnQueue(record, h.owner.principal));
+    // `queue` keeps the shape released clients parse strictly: no cause and no session in it. The cause and the holders with their sessions are fields of their own.
+    expect(ownerView["queue"]).toMatchObject({ position: 1, words: view.queue?.words, holding: [{ needsPerson: true }, { needsPerson: true }] });
+    expect(ownerView["queue"]).not.toHaveProperty("reason");
+    expect((ownerView["queue"] as { holding: Array<Record<string, unknown>> }).holding.every((holder) => !("sessionId" in holder))).toBe(true);
+    expect(ownerView["queueReason"]).toBe("all_need_you");
+    expect(ownerView["queueHolders"]).toMatchObject([{ needsPerson: true, sessionId: expect.stringMatching(/^ses_[0-9a-f]{20}$/u) as unknown }, { needsPerson: true }]);
+    const otherView = await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider }));
+    expect(otherView["queue"]).toEqual({ position: 1, words: "Queued (1st in line). The task owner's open tasks are all waiting on them.", aheadOf: [] });
+    expect(otherView["queueReason"]).toBe("all_need_you");
+    expect(otherView).not.toHaveProperty("queueHolders");
   });
 
   it("puts the cause in the status line anyone reads", async () => {

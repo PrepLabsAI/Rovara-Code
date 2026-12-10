@@ -3,7 +3,7 @@ import { companyScoped, queuedWords, type DocumentKey, type JsonValue, type Queu
 import type { TaskFlowDeps } from "./deps.js";
 import type { WorkspaceCharge } from "./keys.js";
 import type { TaskRecord } from "./records.js";
-import { PLACE_HOLDERS_MAX, placeHoldersOf, type PlaceHolder } from "./place-holders.js";
+import { PLACE_HOLDERS_MAX, placeCountOf, placeHoldingOf, type PlaceHolder } from "./place-holders.js";
 import { limitsOf } from "./support.js";
 
 /** The most tasks one person has waiting. A start beyond it is refused with `QUEUE_FULL_WORDS`. */
@@ -114,25 +114,20 @@ export async function queueBlockOf(deps: Pick<TaskFlowDeps, "store" | "companyId
   return place === undefined ? undefined : { position: place.position, reason: place.why.reason, words: place.words, holders: (place.holding ?? []).slice(0, PLACE_HOLDERS_MAX) };
 }
 
-/** The counter's count (none is zero). */
-const countOf = async (deps: Pick<TaskFlowDeps, "store">, key: DocumentKey): Promise<number> => {
-  const item = await deps.store.get(key);
-  return typeof item?.["count"] === "number" ? item["count"] : 0;
-};
-
 /**
  * Why a task waits, from what holds the person's places now. The company's own limit is the cause only when the person has room and the company has none; a person at their limit waits on their own tasks (all of them waiting on
  * the person, or some running). Without the limits (a caller that has only the store) the cause is read from the holders alone, and nothing is said of the company. No holders and no full counter: not known (`waiting`).
  */
-export async function queuedWhyOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "limits">>, charge: WorkspaceCharge | undefined, holders: readonly PlaceHolder[]): Promise<QueuedWhy> {
+export async function queuedWhyOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "limits">>, charge: WorkspaceCharge | undefined, holders: readonly PlaceHolder[], open = holders.length): Promise<QueuedWhy> {
   if (charge !== undefined && deps.limits !== undefined) {
     const limits = await limitsOf({ limits: deps.limits });
-    const [member, company] = await Promise.all([countOf(deps, charge.member), countOf(deps, charge.organization)]);
+    const [member, company] = await Promise.all([placeCountOf(deps, charge.member), placeCountOf(deps, charge.organization)]);
     if (member < limits.member && company >= limits.organization) return { reason: "company_full", companyLimit: limits.organization };
   }
   if (holders.length === 0) return { reason: "waiting" };
-  const needYou = holders.filter((holder) => holder.needsPerson).length;
-  return needYou === holders.length ? { reason: "all_need_you", open: holders.length } : { reason: "some_running", running: holders.length - needYou, needYou };
+  // The count is the person's places in all (the counter), which can be more than the tasks read.
+  const total = Math.max(open, holders.length), needYou = holders.filter((holder) => holder.needsPerson).length;
+  return needYou === holders.length ? { reason: "all_need_you", open: total } : { reason: "some_running", running: total - needYou, needYou };
 }
 
 /** The person's queue, oldest first. */
@@ -141,14 +136,34 @@ export async function listQueue(deps: Pick<TaskFlowDeps, "store" | "companyId">,
   return page.items.filter((item) => item["companyId"] === deps.companyId) as QueueEntry[];
 }
 
+/** The entries one page of a place read looks at, and the most pages it follows (a line of 5 starts and every parked task's resumed run can be long; a place past the pages is not told). */
+export const LINE_PAGE_MAX = 100;
+export const LINE_PAGES_MAX = 20;
+
+/** The person's queue, oldest first, read page after page until `taskId`'s entry (included) or the end of the line: the entries up to it, and whether it was found. Bounded by `LINE_PAGES_MAX` pages. */
+export async function listQueueUntil(deps: Pick<TaskFlowDeps, "store" | "companyId">, developerId: string, taskId: string): Promise<{ line: QueueEntry[]; found: boolean }> {
+  const line: QueueEntry[] = [];
+  let cursor: string | undefined;
+  for (let pages = 0; pages < LINE_PAGES_MAX; pages += 1) {
+    const page = await deps.store.query({ pk: queuePartition(deps.companyId, developerId), sk: { op: "beginsWith", prefix: "QUEUED#" }, limit: LINE_PAGE_MAX, ...(cursor === undefined ? {} : { cursor }) });
+    line.push(...(page.items.filter((item) => item["companyId"] === deps.companyId) as QueueEntry[]));
+    if (line.some((entry) => entry.taskId === taskId)) return { line, found: true };
+    cursor = page.cursor;
+    if (cursor === undefined) break;
+  }
+  return { line, found: false };
+}
+
 /** Where a queued task stands in its person's line (1 is next) and the titles of the tasks ahead of it. Absent when it is not waiting. */
 export async function queuePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "limits">>, task: Pick<TaskRecord, "taskId" | "developerId" | "queued" | "closedAt"> & Partial<Pick<TaskRecord, "charge" | "placeWaiting">>): Promise<QueuedPlace | undefined> {
   if ((task.queued === undefined && task.placeWaiting === undefined) || task.closedAt !== undefined) return undefined;
-  const line = await listQueue(deps, task.developerId);
+  // Read page by page up to its entry, so a place past the first page is still told right.
+  const { line } = await listQueueUntil(deps, task.developerId, task.taskId);
   const at = line.findIndex((entry) => entry.taskId === task.taskId);
   if (at < 0) return undefined;
-  const holding = task.charge === undefined ? [] : await placeHoldersOf(deps, task.charge).catch(() => []);
-  const why = await queuedWhyOf(deps, task.charge, holding);
+  const held = task.charge === undefined ? undefined : await placeHoldingOf(deps, task.charge).catch(() => undefined);
+  const why = await queuedWhyOf(deps, task.charge, held?.holders ?? [], held?.open);
+  const holding = (held?.holders ?? []).slice(0, PLACE_HOLDERS_MAX);
   return { position: at + 1, words: waitingWords(at + 1, why), why, aheadOf: line.slice(Math.max(0, at - AHEAD_TITLES_MAX), at).map((entry) => entry.title), ...(holding.length === 0 ? {} : { holding }) };
 }
 
