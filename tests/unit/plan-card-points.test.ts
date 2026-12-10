@@ -82,3 +82,56 @@ describe("the plan card's who-may-approve member", () => {
     expect(DecisionCardSchema.safeParse({ ...card, kind: "approve_requirements", id: "approve_requirements:plan1" }).success).toBe(false);
   });
 });
+
+describe("a plan card is never lost to its points", () => {
+  const sentenceOfWords = (count: number): string => Array.from({ length: count }, (_, index) => `word${String(index)}`).join(" ");
+  const doubtedEntry = (text: string) => ({ checkId: "proposed-1", label: "README names the packages folder", text });
+  const doubtPoint = { id: "p1", severity: "blocking" as const, text: "The check may pass whatever the file says.", checkId: "proposed-1" };
+  const approveOf = (projection: ReturnType<typeof projectDecisionCards>) => projection.cards.find((card) => card.kind === "approve_plan")!;
+
+  it("a 500-character doubt is cut inside the one sentence, so the point fits the card and the plan keeps its Approve button", () => {
+    const longDoubt = sentenceOfWords(100).slice(0, 500);
+    expect(longDoubt).toHaveLength(500);
+    const points = planCheckPointsOf(critique([doubtPoint]), plan, { doubted: [doubtedEntry(longDoubt)] });
+    expect(points).toHaveLength(1);
+    expect([...points[0]!.text].length).toBeLessThanOrEqual(300);
+    // The frame reads in full, and the full words are kept behind details.
+    expect(points[0]!.text).toContain("It still runs, but it does not count as proof unless you trust it.");
+    expect(points[0]!.details).toBe(longDoubt);
+    const projection = projectDecisionCards([item({ planPoints: points })]);
+    expect(projection.dropped).toBe(0);
+    const card = approveOf(projection);
+    expect(DecisionCardSchema.safeParse(card).success).toBe(true);
+    expect(card.actions.some((action) => action.kind === "approve")).toBe(true);
+    expect([...card.planPoints![0]!.text].length).toBeLessThanOrEqual(300);
+  });
+  it("a trusted doubt with a long label and a 500-character doubt fits too", () => {
+    const entry = { checkId: "proposed-1", label: "L".repeat(80), text: sentenceOfWords(100).slice(0, 500) };
+    const points = planCheckPointsOf(critique([doubtPoint]), plan, { doubted: [entry], trustedDoubtedIds: ["proposed-1"] });
+    expect([...points[0]!.text].length).toBeLessThanOrEqual(300);
+    expect(points[0]!.text).toContain("You trusted this check, so it counts as proof.");
+  });
+  it("a short doubt is said in full with nothing behind details, as before", () => {
+    const points = planCheckPointsOf(critique([doubtPoint]), plan, { doubted: [doubtedEntry("The END block overrides the exit status.")] });
+    expect(points[0]!.text).toContain("The END block overrides the exit status.");
+    expect(points[0]!).not.toHaveProperty("details");
+  });
+  it("one point over the card's limits is clipped, one that cannot be read is dropped, and the card and its Approve button stay", () => {
+    const tooLong = { text: sentenceOfWords(200), severity: "blocking" as const };
+    const fine = { text: "No runnable command for this claim.", severity: "note" as const };
+    const unreadable = { text: "\u0000\u0001", severity: "blocking" as const };
+    const projection = projectDecisionCards([item({ planPoints: [tooLong, unreadable, fine] })]);
+    expect(projection.dropped).toBe(0);
+    const card = approveOf(projection);
+    expect(DecisionCardSchema.safeParse(card).success).toBe(true);
+    expect(card.actions.some((action) => action.kind === "approve")).toBe(true);
+    expect(card.planPoints).toHaveLength(2);
+    expect([...card.planPoints![0]!.text].length).toBeLessThanOrEqual(300);
+    expect(card.planPoints![1]).toEqual(fine);
+  });
+  it("a bad claim id is left off the point, not the card", () => {
+    const projection = projectDecisionCards([item({ planPoints: [{ text: "Wrong.", severity: "blocking", claimId: "not a claim id", claim: "A claim" }] })]);
+    const card = approveOf(projection);
+    expect(card.planPoints).toEqual([{ text: "Wrong.", severity: "blocking" }]);
+  });
+});

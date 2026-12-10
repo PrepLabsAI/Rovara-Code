@@ -965,10 +965,15 @@ export function untrustedDoubtedCheckIds(policy: Pick<WorkflowCheckPolicy, "doub
 
 /**
  * The words every surface says of a doubted check (web, Slack, Linear read this one sentence). Fixed frame; the check's label and the plan check's point are cut and on one line.
+ * `maxChars` bounds the WHOLE sentence (a plan card's point holds 300 characters): the plan check's point gives up its own characters first, so the frame always reads in full. Without it the sentence is as it always was.
  */
-export function doubtedCheckSentence(entry: Pick<WorkflowDoubtedCheck, "label" | "text">, trusted: boolean): string {
-  const oneLine = (value: string, max: number): string => { const flat = Array.from(value.replace(/\s+/gu, " ").trim()); return flat.length <= max ? flat.join("") : `${flat.slice(0, max - 1).join("")}…`; };
-  return `The plan check doubted the check "${oneLine(entry.label, 60)}": ${oneLine(entry.text, 300)} ${trusted ? "You trusted this check, so it counts as proof." : "It still runs, but it does not count as proof unless you trust it."}`;
+export function doubtedCheckSentence(entry: Pick<WorkflowDoubtedCheck, "label" | "text">, trusted: boolean, maxChars?: number): string {
+  const oneLine = (value: string, max: number): string => { const flat = Array.from(value.replace(/\s+/gu, " ").trim()); return flat.length <= max ? flat.join("") : `${flat.slice(0, Math.max(1, max - 1)).join("")}…`; };
+  const around = (point: string): string => `The plan check doubted the check "${oneLine(entry.label, 60)}": ${point} ${trusted ? "You trusted this check, so it counts as proof." : "It still runs, but it does not count as proof unless you trust it."}`;
+  if (maxChars === undefined) return around(oneLine(entry.text, 300));
+  // The frame is the sentence around an empty point; the point gets what is left (at most its usual 300).
+  const room = maxChars - Array.from(around("")).length;
+  return Array.from(around(oneLine(entry.text, Math.min(300, Math.max(1, room))))).slice(0, maxChars).join("");
 }
 
 /**
