@@ -228,6 +228,7 @@ export const AGENT_NONE_WORDS: Readonly<Record<NoneWhy, string>> = {
   unknown_outcome: "Rovara did not start work and could not say why. Delegate the issue again; if it happens twice, ask an admin to check Rovara.",
 };
 export const AGENT_SKIP_NO_ISSUE = "Rovara could not tell which issue this session is on, so it did not start work. Delegate the issue to Rovara again from the issue itself.";
+export const AGENT_SKIP_NO_ASK = "Rovara did not start work: this issue is not delegated or assigned to Rovara and does not carry the rovara label. Delegate it to Rovara, or add the label, then ask again.";
 export const AGENT_SKIP_NO_PICK = "Rovara did not start work: no team is picked for this project in Rovara yet. Pick a team in Rovara setup, then ask again.";
 export const AGENT_SKIP_OTHER_TEAM = "Rovara did not start work: this issue is in a team that is not picked for this project in Rovara. Pick that team in Rovara setup, or move the issue to the picked team.";
 export const AGENT_SKIP_BEFORE_PICK = "Rovara did not start work: this request was made before the team was picked for this project in Rovara. Ask again now.";
@@ -260,9 +261,10 @@ export function agentLinksOf(app: Pick<LinearAppSettings, "redirectUri"> | undef
 const withLink = (words: string, label: string, url: string | undefined): string => (url === undefined ? words : `${words} ${label} ${url}`);
 
 /** Why nothing started, in plain words for the session: what Linear's data did not show, and what a person can do. Anything else is the generic sentence. */
-function skippedWords(reason: string, why: string | undefined): string {
+export function skippedWords(reason: string, why: string | undefined): string {
   switch (reason) {
     case "no_team_pick": return AGENT_SKIP_NO_PICK;
+    case "no_ask": return AGENT_SKIP_NO_ASK;
     case "other_team": return AGENT_SKIP_OTHER_TEAM;
     case "act_before_pick": return AGENT_SKIP_BEFORE_PICK;
     case "issue_not_found": return AGENT_SKIP_NOT_FOUND;

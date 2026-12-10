@@ -20,7 +20,7 @@ import { companyMembershipFromDynamo, membershipKey } from "../../packages/broke
 import { LinearConnections, linearConnectionKey, linearTeamKey, linearWorkspaceKey, type LinearAppSettings } from "../../packages/broker/src/aws/linear-connections.js";
 import { handleLinearAppWebhook } from "../../packages/broker/src/aws/linear-app-webhook.js";
 import { STOP_NOT_YOURS } from "../../packages/broker/src/core/task-flow/stop-request.js";
-import { AGENT_COULD_NOT, AGENT_NONE_WORDS, AGENT_ALREADY, AGENT_FOLLOW_UPS, AGENT_LINK_ACCOUNT, AGENT_LOOKING, AGENT_OPEN_TASK, AGENT_PROMPT_HAVE, AGENT_PROMPT_NO_TASK, AGENT_PROMPT_NOT_LINKED, AGENT_PROMPT_NOTHING_RUNNING, AGENT_PROMPT_STOPPED, AGENT_SKIP_BEFORE_PICK, AGENT_SKIP_ENDED, AGENT_SKIP_HISTORY, AGENT_SKIP_NO_PICK, AGENT_SKIP_NOT_ATTRIBUTABLE, AGENT_SKIP_OTHER_TEAM, AGENT_SKIP_SESSION, AGENT_SKIP_UNPROVEN, AGENT_STARTED, agentActivityIdOf, agentLinksOf, linearAppIntakeDeliver, linearCompanyTracker, LINEAR_OTHER_COMPANY } from "../../packages/broker/src/aws/linear-app-intake.js";
+import { AGENT_COULD_NOT, AGENT_NONE_WORDS, AGENT_SKIP_NO_ASK, skippedWords, AGENT_ALREADY, AGENT_FOLLOW_UPS, AGENT_LINK_ACCOUNT, AGENT_LOOKING, AGENT_OPEN_TASK, AGENT_PROMPT_HAVE, AGENT_PROMPT_NO_TASK, AGENT_PROMPT_NOT_LINKED, AGENT_PROMPT_NOTHING_RUNNING, AGENT_PROMPT_STOPPED, AGENT_SKIP_BEFORE_PICK, AGENT_SKIP_ENDED, AGENT_SKIP_HISTORY, AGENT_SKIP_NO_PICK, AGENT_SKIP_NOT_ATTRIBUTABLE, AGENT_SKIP_OTHER_TEAM, AGENT_SKIP_SESSION, AGENT_SKIP_UNPROVEN, AGENT_STARTED, agentActivityIdOf, agentLinksOf, linearAppIntakeDeliver, linearCompanyTracker, LINEAR_OTHER_COMPANY } from "../../packages/broker/src/aws/linear-app-intake.js";
 import { linearActOf } from "../../packages/broker/src/plugins/tracker/linear/api.js";
 import { INTAKE_WAIT_REASON_WORDS } from "@agentx/contracts";
 import type { IntakePorts } from "../../packages/broker/src/core/intake/engine.js";
@@ -1109,6 +1109,13 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(await w.appHook({ ...sessionBody(id), webhookId: "wh-retry" })).toEqual(OK);
     expect(said(w).filter(([type]) => type === "error")).toHaveLength(1);
     expect(w.intake.started).toHaveLength(1);
+  });
+
+  it("S-15 every skip reason the engine can name says why and what to do, `no_ask` included; only a reason nobody names falls back to the generic sentence", () => {
+    for (const reason of ["no_team_pick", "other_team", "act_before_pick", "issue_not_found", "act_unproven", "no_ask"]) expect(skippedWords(reason, undefined), reason).not.toBe(AGENT_COULD_NOT);
+    expect(skippedWords("no_ask", undefined)).toBe(AGENT_SKIP_NO_ASK);
+    expect(AGENT_SKIP_NO_ASK).toMatch(/Delegate it to Rovara, or add the label/);
+    expect(skippedWords("something_new", undefined)).toBe(AGENT_COULD_NOT);
   });
 
   it("S-13 every reason a ring came to nothing has its own words and a next step; none is the old bare `could not start`", () => {

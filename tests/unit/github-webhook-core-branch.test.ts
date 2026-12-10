@@ -735,7 +735,7 @@ describe("PR-SYNC-1: only a person's delivery is a touch of the pull request", (
 describe("a review comment on a Rovara pull request becomes a request (lane sources)", () => {
   const reviewComment = (overrides: Record<string, unknown> = {}, commentOverrides: Record<string, unknown> = {}) => ({
     action: "created", installation: { id: 77 }, repository: { id: 42, full_name: "example/demo" }, pull_request: { number: 7 }, sender: { type: "User" },
-    comment: { id: 555, body: "Please rename this helper", user: { login: "maya", id: 9, type: "User" }, path: "src/a.ts", line: 12, ...commentOverrides }, ...overrides,
+    comment: { id: 555, body: "@rovara Please rename this helper", user: { login: "maya", id: 9, type: "User" }, path: "src/a.ts", line: 12, ...commentOverrides }, ...overrides,
   });
 
   it("an inline review comment wakes the sweep AND is handed on once, with the task and company the delivery mapped to (not the body's say-so)", async () => {
@@ -743,7 +743,7 @@ describe("a review comment on a Rovara pull request becomes a request (lane sour
     const w = await world({ onReviewRequest: async (companyId, event) => { seen.push({ companyId, event }); return { outcome: "requested" }; } });
     const answer = await w.post("pull_request_review_comment", reviewComment());
     expect(answer).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
-    expect(seen).toEqual([{ companyId: ORG_A, event: { taskId: TASK_A, repositoryUrl: "https://github.com/example/demo", number: 7, kind: "review_comment", commentId: "555", body: "Please rename this helper",
+    expect(seen).toEqual([{ companyId: ORG_A, event: { taskId: TASK_A, repositoryUrl: "https://github.com/example/demo", number: 7, kind: "review_comment", commentId: "555", body: "@rovara Please rename this helper",
       author: { login: "maya", id: "9", type: "User" }, path: "src/a.ts", line: 12 } }]);
     expect(w.row().feedbackDueAt).toBeDefined();
     expect(w.logs).toContainEqual(expect.objectContaining({ event: "github_webhook.review_request", outcome: "requested", kind: "review_comment" }));
@@ -789,7 +789,36 @@ describe("a review comment on a Rovara pull request becomes a request (lane sour
     await w.post("pull_request_review", review("submitted", "approved", "Looks good", 701));
     await w.post("pull_request_review", review("submitted", "changes_requested", null, 702));
     await w.post("pull_request_review", review("edited", "changes_requested", "edit", 703));
-    expect(calls).toEqual([["review", "700"]]);
+    await w.post("pull_request_review", review("submitted", "commented", "Just thinking aloud", 704));
+    await w.post("pull_request_review", review("submitted", "commented", "@rovara can you also cover 404?", 705));
+    expect(calls).toEqual([["review", "700"], ["review", "705"]]);
+  });
+
+  it("chatter is not a request: an unmentioned comment and a thread reply without a mention do nothing (the sweep still collects them); a mention counts, in a reply too", async () => {
+    const calls: Array<[string, string]> = [];
+    const w = await world({ onReviewRequest: async (_company, event) => { calls.push([event.commentId, event.body]); return undefined; } });
+    const post = (id: number, body: string, extra: Record<string, unknown> = {}) => w.post("pull_request_review_comment", reviewComment({}, { id, body, ...extra }));
+    expect((await post(600, "Nit: rename this")).status).toBe(200);
+    expect((await post(601, "Agreed, thanks", { in_reply_to_id: 600 })).status).toBe(200);
+    expect((await post(602, "mail me at ops@rovara.example")).status).toBe(200);
+    expect((await post(603, "ask @rovaraxyz instead")).status).toBe(200);
+    expect(calls).toEqual([]);
+    expect(w.row().feedbackDueAt).toBeDefined();
+    await post(604, "@rovara please fix this", { in_reply_to_id: 600 });
+    await post(605, "hey @Rovara-Beta, rename it");
+    await post(606, "(@rovara[bot]) over to you");
+    expect(calls.map(([id]) => id)).toEqual(["604", "605", "606"]);
+  });
+
+  it("a throttled delivery does not drop a person's explicit request: it is handed on (and answered) while the wake is the only thing dropped; chatter in it is dropped", async () => {
+    const calls: string[] = [];
+    const w = await world({ perMinute: 1, onReviewRequest: async (_company, event) => { calls.push(event.commentId); return undefined; } });
+    expect((await w.post("pull_request_review_comment", reviewComment({}, { id: 700, body: "@rovara first" }))).status).toBe(200);
+    const throttled = await w.post("pull_request_review_comment", reviewComment({}, { id: 701, body: "@rovara second" }));
+    expect(throttled.body).toMatchObject({ delivery: "THROTTLED" });
+    const chatter = await w.post("pull_request_review_comment", reviewComment({}, { id: 702, body: "no mention" }));
+    expect(chatter.body).toMatchObject({ delivery: "THROTTLED" });
+    expect(calls).toEqual(["700", "701"]);
   });
 
   it("without the hook (an install that does not wire it) the delivery is the same as before: accepted and woken", async () => {

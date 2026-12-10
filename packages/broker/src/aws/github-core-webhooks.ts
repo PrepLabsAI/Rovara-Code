@@ -64,6 +64,8 @@ export interface GithubCoreWebhookInput {
    * comment or a submitted review that has words, with what the delivery names; the company's own runtime judges who wrote it from live reads. Absent: the comment is only collected by the sweep, as before. A throw is logged, never the delivery's failure.
    */
   onReviewRequest?: ((companyId: string, event: ReviewCommentEvent) => Promise<ReviewRequestResult | undefined>) | undefined;
+  /** The names a comment mentions to speak to Rovara; default `ROVARA_MENTION_NAMES`. */
+  mentionNames?: readonly string[] | undefined;
 }
 
 const Positive = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -325,35 +327,66 @@ export async function hintTrackingRow(input: Pick<GithubCoreWebhookInput, "docum
 // ---- a review comment as a request (ONE-PLAN 1210)
 
 const Author = z.object({ login: z.string().min(1).max(100), id: Positive, type: z.string().max(40) }).passthrough();
-const REVIEW_STATES = new Set(["changes_requested", "commented"]);
+/** The names a person writes to speak to Rovara (`@rovara`, and the beta app's own, `@rovara-beta`): a comment is a request only when it mentions one, or is a review that asks for changes (PLAN C.7). */
+export const ROVARA_MENTION_NAMES: readonly string[] = ["rovara", "rovara-beta"];
+const mentionsRovara = (body: string, names: readonly string[]): boolean =>
+  names.some((name) => new RegExp(`(?:^|[^A-Za-z0-9_\\-])@${name.replace(/[^A-Za-z0-9-]/gu, "")}(?:\\[bot\\])?(?![A-Za-z0-9_-])`, "iu").test(body));
 /** At most this many characters of a comment are handed on (the message path refuses a longer one in plain words; a comment longer than that is cut, never refused here). */
 const REVIEW_TEXT_MAX = 4_000;
 
-/** The comment a delivery names, when it is a person's new inline review comment or a submitted review with words; the rest of the events only wake the sweep. Pure. */
-export function reviewCommentOf(event: GithubCoreEvent, payload: ParsedPayload, taskId: string): ReviewCommentEvent | undefined {
+/**
+ * The comment a delivery names, when it is a person's explicit request: a new inline review comment or a submitted review that MENTIONS Rovara, or a submitted review that asks for changes. Chatter between people (an
+ * unmentioned comment, a thread reply that does not mention Rovara, a plain review comment) is not a request and is not answered; the sweep still collects it as feedback. Pure.
+ */
+export function reviewCommentOf(event: GithubCoreEvent, payload: ParsedPayload, taskId: string, names: readonly string[] = ROVARA_MENTION_NAMES): ReviewCommentEvent | undefined {
   const number = payload.pull_request?.number;
-  if (number === undefined) return undefined;
-  const inline = event === "pull_request_review_comment" && payload.action === "created" ? payload.comment : undefined;
-  const summary = event === "pull_request_review" && payload.action === "submitted" && REVIEW_STATES.has(String(payload.review?.state ?? "").toLowerCase()) ? payload.review : undefined;
-  const named = inline ?? summary;
-  const author = Author.safeParse(named?.user);
-  const body = named?.body;
-  if (named === undefined || named === null || !author.success || typeof body !== "string" || body.trim() === "") return undefined;
+  const named = namedComment(event, payload);
+  if (number === undefined || named === undefined) return undefined;
+  const author = Author.safeParse(named.comment.user);
+  const body = named.comment.body;
+  if (!author.success || typeof body !== "string" || body.trim() === "") return undefined;
+  const asksForChanges = !named.inline && String(payload.review?.state ?? "").toLowerCase() === "changes_requested";
+  if (!asksForChanges && !mentionsRovara(body, names)) return undefined;
   return {
-    taskId, repositoryUrl: `https://github.com/${payload.repository.full_name}`, number, kind: inline === undefined ? "review" : "review_comment", commentId: reviewCommentIdOf(named.id), body: body.slice(0, REVIEW_TEXT_MAX),
-    author: { login: author.data.login, id: String(author.data.id), type: author.data.type },
-    ...(inline?.path === undefined || inline.path === null ? {} : { path: inline.path.slice(0, 300) }), ...(inline?.line === undefined || inline.line === null ? {} : { line: inline.line }),
+    taskId, repositoryUrl: `https://github.com/${payload.repository.full_name}`, number, kind: named.inline ? "review_comment" : "review", commentId: reviewCommentIdOf(named.comment.id), body: body.slice(0, REVIEW_TEXT_MAX),
+    author: { login: author.data.login, id: String(author.data.id), type: author.data.type }, ...placeOf(named.comment),
   };
+}
+
+/** The comment or review text a delivery names: a NEW inline review comment, or a SUBMITTED review. Anything else (an edit, a delete, another event) names none. */
+function namedComment(event: GithubCoreEvent, payload: ParsedPayload): { comment: NonNullable<ParsedPayload["comment"]> | NonNullable<ParsedPayload["review"]>; inline: boolean } | undefined {
+  if (payload.action === "created" && event === "pull_request_review_comment" && payload.comment != null) return { comment: payload.comment, inline: true };
+  if (payload.action === "submitted" && event === "pull_request_review" && payload.review != null) return { comment: payload.review, inline: false };
+  return undefined;
+}
+
+/** Where an inline comment sits (the file and line), when it says; absent keys, never nulls. */
+function placeOf(comment: Readonly<Record<string, unknown>>): { path?: string; line?: number } {
+  return { ...(typeof comment.path === "string" ? { path: comment.path.slice(0, 300) } : {}), ...(typeof comment.line === "number" ? { line: comment.line } : {}) };
 }
 
 /** Hands the comment to the company's runtime as a request. Everything that can go wrong is a log line with fixed words (never the comment): the wake already happened and the sweep still collects the comment. */
 async function tellReviewRequest(input: GithubCoreWebhookInput, mapped: Mapped, payload: ParsedPayload): Promise<void> {
   if (input.onReviewRequest === undefined) return;
   try {
-    const event = reviewCommentOf(input.eventName, payload, mapped.taskId);
+    const event = reviewCommentOf(input.eventName, payload, mapped.taskId, input.mentionNames);
     if (event === undefined) return;
     const result = await input.onReviewRequest(mapped.companyId, event);
     input.log({ event: "github_webhook.review_request", outcome: result?.outcome ?? "not_served", kind: event.kind });
+  } catch (error) {
+    input.log({ event: "github_webhook.review_request_failed", error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
+/**
+ * A throttled delivery is answered THROTTLED and GitHub does not send it again, so a person's explicit request in it (a mention, or a review that asks for changes: rare, signed, and bounded by the message path's own hourly
+ * limit) is still handed on, and answered in the thread; only the wake is dropped (the sweep reads the pull request anyway). The task is mapped here when the throttle came before the mapping.
+ */
+async function rescueRequest(input: GithubCoreWebhookInput, payload: ParsedPayload, hit: Hit, known?: Mapped): Promise<void> {
+  if (input.onReviewRequest === undefined || reviewCommentOf(input.eventName, payload, "-", input.mentionNames) === undefined) return;
+  try {
+    const mapped = known ?? await map(input, payload, hit);
+    if (typeof mapped !== "string") await tellReviewRequest(input, mapped, payload);
   } catch (error) {
     input.log({ event: "github_webhook.review_request_failed", error: error instanceof Error ? error.name : "unknown" });
   }
@@ -376,10 +409,10 @@ export async function receiveCoreGithubWebhook(input: GithubCoreWebhookInput): P
   if (hit === "malformed") return refuse(input.log, "malformed", input.eventName);
   if (hit === undefined) return refuse(input.log, "unsupported_action", input.eventName);
   const limit = input.perMinute ?? GITHUB_WEBHOOK_PER_MINUTE;
-  if (overMemoryLimit(parsed.data.installation.id, input.now(), limit)) { input.log({ event: "github_webhook.rate_limited", where: "memory" }); return { kind: "throttled" }; }
+  if (overMemoryLimit(parsed.data.installation.id, input.now(), limit)) { input.log({ event: "github_webhook.rate_limited", where: "memory" }); await rescueRequest(input, parsed.data, hit); return { kind: "throttled" }; }
   const mapped = await map(input, parsed.data, hit);
   if (typeof mapped === "string") return refuse(input.log, mapped, input.eventName);
-  if (await overDurableLimit(input, mapped.installationId, limit)) { input.log({ event: "github_webhook.rate_limited", where: "table" }); return { kind: "throttled" }; }
+  if (await overDurableLimit(input, mapped.installationId, limit)) { input.log({ event: "github_webhook.rate_limited", where: "table" }); await rescueRequest(input, parsed.data, hit, mapped); return { kind: "throttled" }; }
   // GitHub signs the body, not X-GitHub-Event: the event name is bound into the replay identity, so a body signed for one event cannot be replayed as another.
   const eventHash = createHash("sha256").update(input.eventName, "utf8").update("\0").update(input.rawBody, "utf8").digest("hex");
   if (await reserve(input, mapped, eventHash) === "duplicate") {
