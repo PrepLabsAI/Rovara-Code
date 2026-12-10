@@ -245,6 +245,11 @@ describe("failing before: a stored baseline if there is one, else the task's own
       expect(recordWith([BROKEN_ADDITION, BROKEN_MULTIPLICATION, "tests/test_calc.py::test_new_subtraction"]).checks[0]!.result).toBe("fail");
       expect(recordWith(["tests/test_calc.py::test_new_subtraction"]).checks[0]!.result).toBe("fail");
     });
+    it("a failure the task's own run on the original code showed stays failing before when no ids are known; a new id wins over it", () => {
+      const own = { ...pytest, alreadyFailing: true as const };
+      expect(buildProofSummary({ table, checkResults: [own], baseline: { knownFailingCheckIds: new Set() } }).checks[0]!.result).toBe("failing_before");
+      expect(buildProofSummary({ table, checkResults: [own], baseline, failingTests: new Map([["pytest", [BROKEN_ADDITION, "tests/test_calc.py::test_new_subtraction"]]]) }).checks[0]!.result).toBe("fail");
+    });
     it("without the baseline stored it says it cannot tell (M6a stores it)", () => {
       const record = buildProofSummary({ table, checkResults: [pytest], failingTests: new Map([["pytest", [BROKEN_ADDITION, BROKEN_MULTIPLICATION]]]) });
       expect(record.checks).toMatchObject([{ result: "fail", reason: NOT_TOLD_APART_WORDS }]);

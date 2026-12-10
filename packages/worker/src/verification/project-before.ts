@@ -15,7 +15,7 @@
 import { constants } from "node:fs";
 import { lstat, open, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { classifyCheck, type CheckEntry, type CheckOutcome, type ProjectCommand } from "@agentx/contracts";
+import { classifyCheck, failingTestIdsFromOutput, type CheckEntry, type CheckOutcome, type ProjectCommand } from "@agentx/contracts";
 import { declaredReportPaths } from "./check-report-paths.js";
 import { projectCheckKey } from "./check-history.js";
 import { readCheckTests } from "./check-tests.js";
@@ -30,7 +30,11 @@ export const PROJECT_BEFORE_BUDGET_SHARE = 0.5;
 const SAVED_REPORT_MAX_BYTES = 64 * 1024 * 1024;
 
 /** What the original code answered for one command: the outcome (the check's `before`), whether the command could not run at all, the tests that failed (undefined: no readable report), and its output's failure lines. */
-export interface MeasuredBefore { outcome: CheckOutcome; couldNotRun: boolean; failing?: readonly string[] | undefined; signature?: readonly string[] | undefined }
+export interface MeasuredBefore {
+  outcome: CheckOutcome; couldNotRun: boolean; failing?: readonly string[] | undefined; signature?: readonly string[] | undefined;
+  /** The failing test ids the runner printed on the original code (`failingTestIdsFromOutput`); undefined when it named none (a runner that prints no ids, or no report). */
+  outputIds?: readonly string[] | undefined;
+}
 
 /** A line of check output that reads as a failure (a test runner's FAIL or ×, a compiler's or linter's error, a missing program or setting). */
 const FAILURE_LINE = /\b(?:fail(?:s|ed|ing|ure|ures)?|errors?|exception|panic(?:ked)?|not ok|missing|not set|not found|not defined|assert(?:ion)?)\b|[×✕✗✖]/iu;
@@ -49,6 +53,15 @@ export function failureSignatureOf(output: string): string[] {
     if (lines.size >= SIGNATURE_LINES_MAX) break;
   }
   return [...lines];
+}
+
+/** A verbose runner's line for a test that passed (`tests/test_x.py::test_rejects_bad_input_error PASSED`): its NAME may hold a word that reads as a failure ("error", "fail"), and a test the change added is no difference between two runs. */
+const PASSED_TEST_LINE = /\b(?:PASSED|XPASS)\b|^\s*(?:ok\b|✓|✔)|\.\.\. ok\s*$/u;
+/** The runner's own lines that name a failing test (`FAILED path::name - why`, `FAIL: name (dotted.path)`): compared by test id, not as text, so a changed reason or another number never reads as another failure. */
+const TEST_ID_LINE = /^\s*(?:(?:FAILED|ERROR)\s+\S+::\S+|(?:FAIL|ERROR): \S+ \([A-Za-z_][\w.]*\))/u;
+/** The failure lines of an output that are neither a failing test named by id (those are compared by id) nor a passed test's line: what a non-test failure (an import error, a missing file) looks like in both runs. */
+function otherFailureLinesOf(output: string): string[] {
+  return failureSignatureOf(output.split(/\r?\n/u).filter((line) => !TEST_ID_LINE.test(line) && !PASSED_TEST_LINE.test(line)).join("\n"));
 }
 
 const FAILED = (outcome: CheckOutcome): boolean => outcome === "failed" || outcome === "timed_out";
@@ -118,17 +131,26 @@ async function restoreReports(saved: readonly SavedReport[]): Promise<void> {
   }
 }
 
+/**
+ * No report to read the tests from. When the runner printed the failing tests by id on both sides, a test that fails now and did not fail before is the change's; the same ids, or fewer, are the old failures. Any failure line that is
+ * not a test (a missing import, a missing file) must still be one the original code's output had (fail closed when the before's lines were not kept). Without ids, the failure lines decide, as before.
+ */
+function sameFailuresWithoutReport(entry: CheckEntry, measured: MeasuredBefore): boolean {
+  if (measured.signature === undefined) return false;
+  const knownLines = new Set(measured.signature);
+  if (otherFailureLinesOf(entry.output).some((line) => !knownLines.has(line))) return false;
+  const afterIds = failingTestIdsFromOutput(entry.output);
+  if (afterIds === undefined || measured.outputIds === undefined) return true;
+  const beforeIds = new Set(measured.outputIds);
+  return afterIds.every((id) => beforeIds.has(id));
+}
+
 /** The class of a failing check once its before is measured: the one rule, then a different failure (could not run on one side only, or a test that did not fail before) is the change's. */
 function classOfMeasured(entry: CheckEntry, measured: MeasuredBefore, afterFailing: readonly string[] | undefined): CheckEntry["class"] {
   const base = classifyCheck(measured.outcome, entry.after);
   if (base !== "already_failing") return base;
   if (measured.couldNotRun !== couldNotRunBy(entry)) return "regression";
-  if (afterFailing === undefined || afterFailing.length === 0) {
-    // No test to name: the failure lines decide. One the original code's output did not have is the change's (fail closed when the before's lines were not kept).
-    if (measured.signature === undefined) return "regression";
-    const before = new Set(measured.signature);
-    return failureSignatureOf(entry.output).some((line) => !before.has(line)) ? "regression" : base;
-  }
+  if (afterFailing === undefined || afterFailing.length === 0) return sameFailuresWithoutReport(entry, measured) ? base : "regression";
   if (measured.failing === undefined) return "regression";
   const before = new Set(measured.failing);
   return afterFailing.some((name) => !before.has(name)) ? "regression" : base;
@@ -181,7 +203,7 @@ async function measureOnOriginal(input: Parameters<typeof measureProjectBefore>[
         const round = await runChecks({ source: "project", readiness: [command], projectBefore: ["unknown"] }, input.runners, { budgetMs: Math.max(0, allowed - (began - started)), signal: input.signal });
         const entry = round.entries[0];
         if (entry === undefined || entry.after === "not_run" || entry.after === "unknown") continue;
-        input.measured.set(projectCheckKey(command), { outcome: entry.after, couldNotRun: couldNotRunBy(entry), failing: FAILED(entry.after) ? await failingTestsOf(root, command, began) : undefined, signature: failureSignatureOf(entry.output) });
+        input.measured.set(projectCheckKey(command), { outcome: entry.after, couldNotRun: couldNotRunBy(entry), failing: FAILED(entry.after) ? await failingTestsOf(root, command, began) : undefined, signature: otherFailureLinesOf(entry.output), outputIds: failingTestIdsFromOutput(entry.output) });
       }
     });
   } catch (error) {

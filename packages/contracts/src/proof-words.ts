@@ -60,11 +60,16 @@ export function proofRequirementsSentence(proof: ProofSummary): string {
   if (counts.total === 0) return "Not proven: the plan names no requirement to prove.";
   if (consistent.level === "proven") return `Proven: ${counts.proven} of ${counts.total} ${noun(counts.total)}.`;
   // "Partly proven" names the count it is partly of; "Not proven" (nothing proven) goes straight to what is missing, so the words never say "Not proven: 0 of 2 ... Not proven: no check covers 2".
-  const parts: string[] = consistent.level === "partly_proven" ? [`Partly proven: ${counts.proven} of ${counts.total} ${noun(counts.total)}.`] : [];
-  const lead = "Not proven: ";
-  if (counts.notChecked > 0) parts.push(`${lead}no check covers ${counts.notChecked} ${noun(counts.notChecked)}.`);
+  const lead = consistent.level === "partly_proven" ? [`Partly proven: ${counts.proven} of ${counts.total} ${noun(counts.total)}.`] : [];
+  return [...lead, ...missingWords(counts)].join(" ");
+}
+
+/** What is missing, in words: the requirements no check covers, then the ones a check ran for and did not prove. */
+function missingWords(counts: ProofCounts): string[] {
+  const parts: string[] = [];
+  if (counts.notChecked > 0) parts.push(`Not proven: no check covers ${counts.notChecked} ${noun(counts.notChecked)}.`);
   if (counts.notProven > 0) parts.push(counts.notChecked > 0 ? `${counts.notProven} ${noun(counts.notProven)} ${counts.notProven === 1 ? "was" : "were"} checked but not proven.` : `Not proven: ${counts.notProven} ${noun(counts.notProven)} ${counts.notProven === 1 ? "was" : "were"} checked but not proven.`);
-  return parts.join(" ");
+  return parts;
 }
 
 /** The one-line summary of the checks: "Checks: 4 passed, 1 failing before this change, 1 failed, 1 couldn't run." Nothing for a record with no check. */

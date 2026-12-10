@@ -128,14 +128,25 @@ function failedBeforeBy(baseline: ProofBaseline, checkId: string, failing: reado
   return baseline.knownFailingCheckIds.has(checkId) ? "failing_before" : "fail";
 }
 
+/**
+ * Whether a failed check failed before the change. Test ids on both sides decide first (a new failing id is a new failure, whatever else was recorded); else the task's own run on the original code (`alreadyFailing`); else the
+ * baseline's check ids; else it cannot tell (undefined).
+ */
+function failedBefore(result: ProofCheckResult, input: ProofSummaryInput): CheckResult | undefined {
+  const { baseline } = input;
+  const failing = input.failingTests?.get(result.checkId);
+  if (baseline?.failingTestsByCheck?.get(result.checkId) !== undefined && failing !== undefined && failing.length > 0) return failedBeforeBy(baseline, result.checkId, failing);
+  if (result.alreadyFailing === true) return "failing_before";
+  return baseline === undefined ? undefined : failedBeforeBy(baseline, result.checkId, undefined);
+}
+
 /** A check's result in the record: a failure is `failing_before` when the baseline (or this task's own run on the original code) says it failed before, else `fail` with the "not told apart" reason while no baseline is stored. */
 function checkOf(result: ProofCheckResult, input: ProofSummaryInput): ProofCheck {
   const name = clean(result.label ?? result.checkId, NAME_MAX);
   const link = input.proofLink ?? "";
   if (result.status === "PASS") return { name, result: "pass", link };
   if (result.couldNotRun === true || result.status === "UNKNOWN") return { name, result: "could_not_run", ...(result.reason === undefined ? {} : { reason: clean(result.reason, 300) }), link };
-  const baseline = input.baseline;
-  const before: CheckResult | undefined = baseline !== undefined ? failedBeforeBy(baseline, result.checkId, input.failingTests?.get(result.checkId)) : result.alreadyFailing === true ? "failing_before" : undefined;
+  const before = failedBefore(result, input);
   if (before !== undefined) return { name, result: before, ...(before === "failing_before" ? { reason: "it fails the same way on the code before this change" } : {}), link };
   return { name, result: "fail", reason: NOT_TOLD_APART_WORDS, link };
 }

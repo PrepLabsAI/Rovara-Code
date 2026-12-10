@@ -5,7 +5,8 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { requirementsOf } from "../proof/pull-request-layout.js";
 import { proofCheckResults, proofParts, type ProofContext } from "../proof/proof-section.js";
-import { readableFailingTests } from "../proof/verification-result.js";
+import { alreadyFailingForResults, readableFailingTests } from "../proof/verification-result.js";
+import { baselineIdsFor } from "./failing-before.js";
 import { buildProofSummary, type ProofBaseline } from "../proof/proof-summary.js";
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { verifiedChangedFiles } from "./changed-files.js";
@@ -87,6 +88,14 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
   });
 }
 
+/** The stored baseline (the nightly's failing tests and a maintainer's marks, while the four results are on) as the record compares it: each failed check's baseline ids. Undefined when there is none: the record then says it cannot tell. */
+async function storedBaselineOf(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<ProofBaseline | undefined> {
+  const failed = proofCheckResults(workflow).filter((result) => result.status === "FAILED").map((result) => result.checkId);
+  if (failed.length === 0) return undefined;
+  const entries = await alreadyFailingForResults({ store: deps.store, now: () => (deps.now?.() ?? new Date()).getTime(), env: process.env }, { companyId: deps.companyId, project: task.project, taskId: task.taskId });
+  return entries.length === 0 ? undefined : { knownFailingCheckIds: new Set(), failingTestsByCheck: new Map(failed.map((checkId) => [checkId, baselineIdsFor(checkId, entries)])) };
+}
+
 /** The proof record of the task's current code; undefined (not a version 2 task, no candidate, or a read that failed). Never throws. */
 export async function proofSummaryOfTask(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot | undefined, extra: Parameters<typeof proofSummaryOfParts>[4] = {}): Promise<ProofSummary | undefined> {
   try {
@@ -95,7 +104,8 @@ export async function proofSummaryOfTask(deps: TaskFlowDeps, task: TaskRecord, w
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
     const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan);
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
-    return proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, extra);
+    const baseline = extra.baseline ?? await storedBaselineOf(deps, task, workflow);
+    return proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { ...extra, baseline });
   } catch {
     return undefined;
   }

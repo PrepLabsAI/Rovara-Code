@@ -77,7 +77,7 @@ function blockedDisplay(task: TaskRecord, workflow: WorkflowSnapshot, current: N
   if (why !== undefined) return { state: "needs_you", reason: cut(why.reason, TASK_STATUS_REASON_MAX), next: cut(why.next, TASK_STATUS_NEXT_MAX) };
   return {
     state: "needs_you",
-    reason: current === undefined ? "the task is blocked" : autoFixAskReasonSentence(current.reason, current.capUsd),
+    reason: current === undefined ? "the task is blocked" : autoFixAskReasonSentence(current.reason, current.capUsd, true, current.codes),
     next: retryableBlock(workflow) ? "Retry the step from the task page, or ask for changes." : "Look at the task page.",
   };
 }
@@ -96,7 +96,7 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
     const current = ask.success && ask.data.workflowRevision === workflow.revision ? ask.data : undefined;
     const lines = [
       ...(workflow.blockReason === undefined ? [] : [blockReasonSentence(line(rovaraWords(workflow.blockReason), 400))]),
-      ...(current === undefined ? [] : [`Why I'm asking you: ${autoFixAskReasonSentence(current.reason, current.capUsd)}`, ...disputedCheckLines(workflow, current.reason), ...current.codes.slice(0, 5).map((code) => autoFixCodeSentence(code))]),
+      ...(current === undefined ? [] : [`Why I'm asking you: ${autoFixAskReasonSentence(current.reason, current.capUsd, true, current.codes)}`, ...disputedCheckLines(workflow, current.reason), ...current.codes.slice(0, 5).map((code) => autoFixCodeSentence(code))]),
     ];
     if (lines.length > 0) view.ask = { lines, retry: retryableBlock(workflow) };
     display = blockedDisplay(task, workflow, current, await keepGoingFactsOf(deps, task));
