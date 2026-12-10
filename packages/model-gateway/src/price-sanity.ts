@@ -1,5 +1,5 @@
 import { whole } from "./model-gateway-token.js";
-import { maxPrice, maxEffectivePrice, samePrice as equal, lowerPrice as lower, completePrice, copyRates, uncertainComponents } from "./price-tiers.js";
+import { maxPrice, maxEffectivePrice, samePrice as equal, lowerPrice as lower, completePrice, copyRates, pricedFlat, uncertainComponents } from "./price-tiers.js";
 export { maxPrice } from "./price-tiers.js";
 import { FETCH_DEADLINE_MS, FLAT_CEILING_MICROS_PER_MTOK, MAX_ENTRIES_PER_SOURCE } from "./price-constants.js";
 import { unknownModelRate } from "@preplabsai/rovara-gateway-client/pricing";
@@ -21,6 +21,21 @@ function candidatePrice(clean: Price | undefined, uncertain: Price | undefined, 
 interface Pool {
   provider: string; model: string; kind?: PriceKind; aliases: Set<string>; sources: Set<Source>; origin: PriceOrigin;
   clean?: Price; uncertain?: Price; perRequest: boolean;
+}
+/**
+ * Completes a candidate's price. A flat-priced model (price-tiers FLAT_CONTEXT_PRICED_MODELS) whose sources state every base rate and no band, cleanly
+ * (not raised by an uncertain row), gets no invented long band.
+ */
+function completeCandidate(next: EffectiveIdentity): Price {
+  return completePrice(next.knownTokenPrice === true && !next.estimated && pricedFlat(next.provider, next.model, next) ? { ...next, flatContext: true } : next);
+}
+/** The held entry of a price that fell: the dearer of old and new, estimated until a second refresh confirms the fall. */
+function heldIdentity(old: EffectiveIdentity, next: EffectiveIdentity, amount: Price, required: ReadonlySet<Source>, success: boolean): EffectiveIdentity {
+  const tokenPrice = (old.tokenPrice ?? next.tokenPrice) === undefined ? {} : { tokenPrice: maxPrice(old.tokenPrice ?? next.tokenPrice!, next.tokenPrice ?? old.tokenPrice!) };
+  const entry: EffectiveIdentity = { ...next, ...amount, ...tokenPrice, sources: [...required], estimated: true, ...((old.knownTokenPrice || next.knownTokenPrice) ? { knownTokenPrice: true } : {}), ...(success ? { pendingLower: resolved(next) } : {}) };
+  // Flat only if the held amount is (never the marker beside the old derived band: validPrice rejects it and the whole save would fail).
+  if (amount.flatContext !== true) delete entry.flatContext;
+  return entry;
 }
 /** One pricing model: normalize, pool every observation, apply policy once, then confirm the effective price. */
 export function effectivePrices(sources: PriceSnapshot["sources"], previous: readonly EffectiveIdentity[] = [], successful: ReadonlySet<Source> = new Set(names), deadline = performance.now() + FETCH_DEADLINE_MS, held: () => void = () => undefined, deprecatedUsed: (identities: number) => void = () => undefined): EffectiveIdentity[] {
@@ -110,7 +125,7 @@ export function effectivePrices(sources: PriceSnapshot["sources"], previous: rea
   }
   // Complete only from this identity; provider maxima are exclusively for wholly unknown identities.
   for (const [key, next] of candidates) {
-    check(); candidates.set(key, { ...next, ...completePrice(next) });
+    check(); candidates.set(key, { ...next, ...completeCandidate(next) });
   }
   const result: EffectiveIdentity[] = [];
   for (const [key, next] of candidates) {
@@ -121,7 +136,7 @@ export function effectivePrices(sources: PriceSnapshot["sources"], previous: rea
       const success = [...required].every((source) => successful.has(source));
       if (!success || old.pendingLower === undefined || !equal(next, old.pendingLower)) {
         const amount = maxEffectivePrice(old, next);
-        result.push({ ...next, ...amount, ...((old.tokenPrice ?? next.tokenPrice) === undefined ? {} : { tokenPrice: maxPrice(old.tokenPrice ?? next.tokenPrice!, next.tokenPrice ?? old.tokenPrice!) }), sources: [...required], estimated: true, ...((old.knownTokenPrice || next.knownTokenPrice) ? { knownTokenPrice: true } : {}), ...(success ? { pendingLower: resolved(next) } : {}) });
+        result.push(heldIdentity(old, next, amount, required, success));
         held(); continue;
       }
     }
@@ -156,7 +171,7 @@ export function typedResolvedPrice(rates: { inputMicrosPerMTok: number; outputMi
   return { ...completePrice({ inputMicrosPerMTok: rates.inputMicrosPerMTok, outputMicrosPerMTok: rates.outputMicrosPerMTok }), estimated: false, knownTokenPrice: true };
 }
 export function resolved(p: ResolvedPrice): ResolvedPrice {
-  return { ...copyRates(p) as Price, ...(p.derived === undefined ? {} : { derived: structuredClone(p.derived) }), ...(p.uncertain === undefined ? {} : { uncertain: structuredClone(p.uncertain) }), ...(p.longContext === undefined ? {} : { longContext: p.longContext.map((t) => ({ aboveTokens: t.aboveTokens, ...copyRates(t) })) }), ...(p.operatorReview ? { operatorReview: true } : {}), estimated: p.estimated, ...(p.knownTokenPrice ? { knownTokenPrice: true } : {}) };
+  return { ...copyRates(p) as Price, ...(p.derived === undefined ? {} : { derived: structuredClone(p.derived) }), ...(p.uncertain === undefined ? {} : { uncertain: structuredClone(p.uncertain) }), ...(p.longContext === undefined ? {} : { longContext: p.longContext.map((t) => ({ aboveTokens: t.aboveTokens, ...copyRates(t) })) }), ...(p.operatorReview ? { operatorReview: true } : {}), ...(p.flatContext === true ? { flatContext: true as const } : {}), estimated: p.estimated, ...(p.knownTokenPrice ? { knownTokenPrice: true } : {}) };
 }
 /** Build once; requests use maps only. The same candidate policy reads legacy snapshots without rewriting them. */
 export function priceBook(snapshot: PriceSnapshot | undefined, overrides: Array<PriceEntry & { origin: PriceOrigin; expiresAt: number }> = []): { identities: EffectiveIdentity[]; index: Map<string, EffectiveIdentity>; maxima: Map<string, Price>; unknown: Set<string>; redundantOverrides: number; expiresAt: number } {

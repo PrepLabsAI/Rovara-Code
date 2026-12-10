@@ -8,7 +8,9 @@ export interface TokenRates { inputMicrosPerMTok: number; outputMicrosPerMTok: n
 export interface Price extends TokenRates {
   /** The model's audio/video rates, attached per call by a route (never stored in a snapshot price). */
   media?: MediaRates;
-  longContext?: Array<Partial<TokenRates> & { aboveTokens: number }>; operatorReview?: true; derived?: Array<{ aboveTokens: number; keys: RateKey[] }>; uncertain?: Array<{ aboveTokens: number; keys: RateKey[] }> }
+  longContext?: Array<Partial<TokenRates> & { aboveTokens: number }>;
+  /** Set only by `completePrice`, for a model on `FLAT_CONTEXT_PRICED_MODELS` whose source stated every base rate and no long-context band: the base rates apply to the whole context window, so no band is derived. */
+  flatContext?: true; operatorReview?: true; derived?: Array<{ aboveTokens: number; keys: RateKey[] }>; uncertain?: Array<{ aboveTokens: number; keys: RateKey[] }> }
 export type PriceKind = "chat" | "embedding";
 export interface PriceOrigin { source: "litellm" | "aws" | "override"; fetchedAt: number }
 export interface ResolvedPrice extends Price { estimated: boolean; priceVersion?: number; knownTokenPrice?: true }
@@ -29,7 +31,7 @@ export const UnknownPriceSource: PriceSource = { priceFor: () => undefined };
 export { validRate };
 export function validPrice(v: unknown, max = PRICE_MAX): v is Price {
   const p = record(v);
-  return p !== undefined && validDerived(p.derived) && validDerived(p.uncertain) && p.estimated !== true && (p.operatorReview === undefined || p.operatorReview === true) && validRate(p.inputMicrosPerMTok, max) && validRate(p.outputMicrosPerMTok, max) && RATE_KEYS.slice(2).every((k) => p[k] === undefined || (whole(p[k]) && p[k] <= max && (k !== "cacheWriteMicrosPerMTok" || p[k] > 0))) && (p.longContext === undefined || (Array.isArray(p.longContext) && p.longContext.length <= CONTEXT_THRESHOLDS.length && p.longContext.every((t: unknown, i: number, all: unknown[]) => {
+  return p !== undefined && validDerived(p.derived) && validDerived(p.uncertain) && p.estimated !== true && (p.flatContext === undefined || (p.flatContext === true && !(Array.isArray(p.longContext) && p.longContext.length > 0))) && (p.operatorReview === undefined || p.operatorReview === true) && validRate(p.inputMicrosPerMTok, max) && validRate(p.outputMicrosPerMTok, max) && RATE_KEYS.slice(2).every((k) => p[k] === undefined || (whole(p[k]) && p[k] <= max && (k !== "cacheWriteMicrosPerMTok" || p[k] > 0))) && (p.longContext === undefined || (Array.isArray(p.longContext) && p.longContext.length <= CONTEXT_THRESHOLDS.length && p.longContext.every((t: unknown, i: number, all: unknown[]) => {
     const tier = record(t); const previous = record(all[i - 1]);
     return tier !== undefined && CONTEXT_THRESHOLDS.some((n) => n === tier.aboveTokens) && (i === 0 || Number(previous?.aboveTokens) < Number(tier.aboveTokens)) && Object.keys(tier).every((k) => k === "aboveTokens" || RATE_KEYS.some((r) => r === k)) && RATE_KEYS.every((k) => tier[k] === undefined || (whole(tier[k]) && tier[k] <= max));
   })));
