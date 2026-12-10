@@ -277,7 +277,7 @@ export function workflowChoiceQuestionUpdate(thread: SlackThread, choiceId: stri
     ExpressionAttributeValues: { ":ts": messageTs, ":choiceId": choiceId } };
 }
 
-const QUICK_LINE = "*Quick*: I write a short coding plan for you to approve, then code it, run the checks and reviews, and open a draft PR.";
+const QUICK_LINE = "*Quick*: I write a short coding plan for you to approve, then code it, run the checks and reviews, and open a pull request.";
 const FULL_LINE = "*Full*: I write requirements, then a design, then a coding plan, and you approve each one before any code changes.";
 
 /**
@@ -287,7 +287,7 @@ const FULL_LINE = "*Full*: I write requirements, then a design, then a coding pl
  * so and recommends nothing.
  */
 export function suggestionCardText(suggestion: RequestSuggestion): string {
-  if (suggestion === "small_change") return "This looks like a small, clear change, so I'll do it as a quick change: plan → code → checks → draft PR.\nYou approve the plan before any code changes.";
+  if (suggestion === "small_change") return "This looks like a small, clear change, so I'll do it as a quick change: plan → code → checks → pull request.\nYou approve the plan before any code changes.";
   if (suggestion === "large_change") return "This looks like a bigger change (a feature, several parts, or decisions to make first), so I suggest Full: requirements → design → coding plan.\nYou approve each one before any code changes.";
   if (isUnchecked(suggestion)) return `I couldn't check this request${UNCHECKED_REASON[suggestion]}. Choose how to handle it.\n• *Just answer*: I reply here and change no code.\n• ${QUICK_LINE}\n• ${FULL_LINE}`;
   return `How should I handle this? I couldn't tell whether you want an answer or a code change. I suggest *Just answer*: it changes no code, and you can ask for a change after.\n• *Just answer*: I reply here and change no code.\n• ${QUICK_LINE}\n• ${FULL_LINE}`;
@@ -365,7 +365,7 @@ export type QuickAutoStartResult = z.infer<typeof QuickAutoStartResultSchema>;
 
 /** What the thread hears when a clear small change started on its own: what started, and how to stop it. */
 export function quickAutoStartedMessage(input: { requesterId: string; taskId: string }): { text: string; blocks: Array<Record<string, unknown>> } {
-  const text = "This looks like a small, clear change, so I started it as a quick change: plan → code → checks → draft PR.\n"
+  const text = "This looks like a small, clear change, so I started it as a quick change: plan → code → checks → pull request.\n"
     + "The plan comes first, here in this thread. Press Stop to cancel it before its pull request opens: nothing it planned or wrote is kept.";
   return {
     text,

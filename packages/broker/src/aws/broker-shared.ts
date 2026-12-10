@@ -49,7 +49,7 @@ export const SHARED_WORKSPACE_REREAD = "Other people also change this workspace 
 /** Refuses an ordinary write-capable turn on a gated task (gap 10a); user-facing, so it avoids internal terms. */
 export const GATED_TASK_TURN_REFUSAL = "This task is waiting on its own approval steps. Use its approval buttons or the task's decision tool instead of sending more instructions.";
 /** Refuses a pull request anyone asks for on a gated task (ruling A): AgentX opens its draft itself. User-facing. */
-export const GATED_TASK_PULL_REQUEST_REFUSAL = "Rovara opens the draft pull request for this task itself once checks and reviews pass";
+export const GATED_TASK_PULL_REQUEST_REFUSAL = "Rovara opens the pull request for this task itself once checks and reviews pass";
 /** Refuses a pull request change through AgentX on a gated task (ruling A); humans change and merge it on GitHub. */
 export const GATED_TASK_PULL_REQUEST_ACTION_REFUSAL = "Rovara does not change this task's pull request on request. Change or merge it on GitHub.";
 

@@ -872,12 +872,12 @@ describe("Slack native workflow review controls", () => {
       const both = setup(twoCode);
       await both.handlers.handleAction(press(valueOf(twoCode)));
       await both.handlers.handleSubmission(submission(both.opened[0]!, [{ action: "ACCEPT", note: "Known." }, { action: "ACCEPT", note: "Also known." }]));
-      expect(both.acks).toEqual([{ url, text: "Accepted 2 findings; the change goes on to its draft pull request." }]);
+      expect(both.acks).toEqual([{ url, text: "Accepted 2 findings; the change goes on to its pull request." }]);
       const single = blockedOn([PARSER]);
       const one = setup(single);
       await one.handlers.handleAction(press(valueOf(single)));
       await one.handlers.handleSubmission(submission(one.opened[0]!, [{ action: "ACCEPT", note: "Known." }]));
-      expect(one.acks.map((entry) => entry.text)).toEqual(["Accepted 1 finding; the change goes on to its draft pull request."]);
+      expect(one.acks.map((entry) => entry.text)).toEqual(["Accepted 1 finding; the change goes on to its pull request."]);
       // Nothing is said when the answers were refused (a form error, or the step moved on).
       const refused = setup(blocked);
       await refused.handlers.handleAction(press(valueOf(blocked)));
@@ -1272,7 +1272,7 @@ describe("Slack native workflow review controls", () => {
         verification: { candidateDigest: candidate.digest, producer: "agentx-broker", environmentId: "test", recordedAt: at, results: [{ checkId: "required-1", status: "PASS" }] },
         reviews: ["CRITIC", "SECURITY"].map((role) => ({ operationId: "33333333-3333-4333-8333-333333333333", candidateDigest: candidate.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: at })) }) };
       await handlers.handleAction(press("agentx_workflow_retry_publish", 11));
-      expect(respondEphemeral).toHaveBeenLastCalledWith(expect.any(String), "Opening the draft pull request again.");
+      expect(respondEphemeral).toHaveBeenLastCalledWith(expect.any(String), "Opening the pull request again.");
       expect(handed).toEqual(["coding", "send back", "publish"]);
     });
   });
@@ -1367,8 +1367,8 @@ describe("Slack native workflow review controls", () => {
 
     it("says plainly when no automated check applies, and approves with no check chosen as review only", async () => {
       for (const [noneReason, sentence] of [
-        ["Only the README changes.", "No automated checks apply: Only the README changes. If you approve without choosing a check, this change is checked by review only and the draft PR will say so."],
-        [undefined, "No automated checks apply. If you approve without choosing a check, this change is checked by review only and the draft PR will say so."],
+        ["Only the README changes.", "No automated checks apply: Only the README changes. If you approve without choosing a check, this change is checked by review only and the pull request will say so."],
+        [undefined, "No automated checks apply. If you approve without choosing a check, this change is checked by review only and the pull request will say so."],
       ] as const) {
         const snapshot = planned({ optional: [check("lint", "Lint")] }, { proposed: [], ...(noneReason === undefined ? {} : { noneReason }) });
         let opened: Record<string, unknown> | undefined;

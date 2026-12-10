@@ -20,7 +20,7 @@ causes, both in the routing step:
 | 1. Prefix | `chat:`, `quick:`, `full:` (and `workflow ...:`) choose for the person, as before. | none |
 | 2. Small talk | The whole message is a greeting, thanks or "what can you do?" (fixed vocabulary, at most 80 characters). A fixed friendly reply says what the assistant can do. No card, nothing queued, nothing started. | none |
 | 3. Classifier | `question` (now also greetings, thanks, small talk, reviews, summaries) goes to the answer service. | one small call |
-| 4. Small change | Clear and low risk: Quick starts on its own (owner decision 134) and the thread hears "I started it as a quick change: plan → code → checks → draft PR", with a Stop button. Otherwise the card with Start as the primary button; `full` and `answer` are one reply away. | (same call) |
+| 4. Small change | Clear and low risk: Quick starts on its own (owner decision 134) and the thread hears "I started it as a quick change: plan → code → checks → pull request", with a Stop button. Otherwise the card with Start as the primary button; `full` and `answer` are one reply away. | (same call) |
 | 5. Large change | Card: suggests Full with a fixed reason (a feature, several parts, or decisions first). | (same call) |
 | 6. Unclear or failed | The three-choice card, now with a recommendation: *Just answer*, because it changes no code. This is also the fallback whenever the classifier fails. | (same call) |
 

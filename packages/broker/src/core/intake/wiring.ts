@@ -3,7 +3,7 @@
 // (`TaskAccess.checkStart`). The start is the task flow's own `start` as that person, so the project, the company's rules, the admission and the run limits are the ones that already exist: nothing here
 // decides money or access, and a ticket NEVER approves anything. The plan still waits for the owner's page.
 import {
-  AgentXError, FeatureTrackerLinkSchema, agentXError, agentSessionKey, change, cleanClientName, when, type DocumentStore, type ExternalAccountRef, type IdentityProvider, type OrgId, type Principal, type RunInput, type SessionBinding,
+  AgentXError, FeatureTrackerLinkSchema, agentXError, agentSessionKey, change, trackerClientName, when, type DocumentStore, type ExternalAccountRef, type IdentityProvider, type OrgId, type Principal, type RunInput, type SessionBinding,
 } from "@agentx/contracts";
 import type { CodeIntentRequest } from "@agentx/contracts";
 import { developerIdOf, taskSessionId } from "../sessions/create.js";
@@ -95,7 +95,7 @@ export function intakePortsOf(wiring: IntakeWiring): IntakePorts {
       if (principal === undefined) throw agentXError("FORBIDDEN", "The person this run is for isn't a member of the company.");
       if (request.input.text === undefined || request.binding?.kind !== "tracker_item") throw agentXError("CONFIG_INVALID", "A ticket's task needs the ticket's words and its link.");
       // `ticket` is how the task says its request is the ticket's: the plan credits the words to the ticket, not to the owner who started it.
-      const caller: TaskStartCaller = { principal, origin: "tracker", client: cleanClientName(request.source), ticket: { system: request.binding.system, id: request.binding.id, url: request.binding.url, ...(parent === undefined ? {} : { parent }) } };
+      const caller: TaskStartCaller = { principal, origin: "tracker", client: trackerClientName(request.binding.system), ticket: { system: request.binding.system, id: request.binding.id, url: request.binding.url, ...(parent === undefined ? {} : { parent }) } };
       const title = request.input.context?.[0]?.title;
       // The same start as any other: the task flow's own, so admission, run limits and the project's rules apply. The ticket's words ride in the request under their "information only" line; the task
       // starts as a workflow, so its plan waits for the owner's approval like every plan.

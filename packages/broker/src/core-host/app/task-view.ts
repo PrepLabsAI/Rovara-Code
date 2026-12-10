@@ -1,7 +1,7 @@
 // Lane L9-wire: the task as the clients read it (`DeveloperTaskView`, which the MCP tools and the CLI parse), over the task flow's own smaller view (L6a's `TaskView`). Only what the records
 // hold is filled; the optional parts (events, summary, proof, evidence, testing, run limits) are left out until their lanes are wired.
 import { shareView } from "../../developer/task-records.js";
-import { queuedWords, withRedactedBlockReason, type TaskMoneyV1, type ObjectStorage } from "@agentx/contracts";
+import { clientNameOfRecord, queuedWords, withRedactedBlockReason, type TaskMoneyV1, type ObjectStorage } from "@agentx/contracts";
 import type { DeveloperTaskListItem } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "../../core/build-step/plan-input.js";
@@ -73,7 +73,7 @@ export async function developerTaskView(task: TaskRecord, view: TaskView, blobs:
     if (loaded !== undefined) planContent = loaded.markdown.slice(0, PLAN_CONTENT_MAX_BYTES);
   }
   return JSON.parse(JSON.stringify({
-    taskId: task.taskId, ...(!revealMoney || money === undefined ? {} : { money }), ...(view.owner === undefined ? {} : { owner: view.owner }), ...taskPullRequestsView(view), title: task.title, project: task.project, status: view.status, startingRevision: task.startingRevision, client: task.client, ...taskSharingView(task),
+    taskId: task.taskId, ...(!revealMoney || money === undefined ? {} : { money }), ...(view.owner === undefined ? {} : { owner: view.owner }), ...taskPullRequestsView(view), title: task.title, project: task.project, status: view.status, startingRevision: task.startingRevision, client: clientNameOfRecord(task), ...taskSharingView(task),
     startupReason: view.startupReason,
     ...(view.feature === undefined ? {} : { feature: view.feature }),
     ...(view.closing ? { closing: true } : {}),

@@ -74,7 +74,7 @@ export function smallTalkOf(text: string, options: { acknowledgements?: boolean 
 
 const WHAT_I_DO = [
   "• *Ask me anything* about this project's code, a task or its status, and I'll answer here without changing any code.",
-  "• *Ask for a change* (a fix, a test, a feature) and I'll suggest Quick (plan → code → checks → draft PR) or Full (requirements and design first). Nothing changes until you say start.",
+  "• *Ask for a change* (a fix, a test, a feature) and I'll suggest Quick (plan → code → checks → pull request) or Full (requirements and design first). Nothing changes until you say start.",
   "To choose yourself, start your message with `chat:`, `quick:` or `full:`.",
 ].join("\n");
 

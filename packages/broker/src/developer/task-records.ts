@@ -2,7 +2,7 @@
 // and audit records. No I/O; aws/developer-tasks.ts and the broker's result hook call these.
 import type { StoredSecondOpinion } from "../core/second-review/store.js";
 import { createHash } from "node:crypto";
-import { inertName, customerErrorWords, operationEndedWords, type StepEndStep, AiToolTurnRecordSchema, DEVELOPER_EVENT_TEXT_MAX, DEVELOPER_FAILURE_MESSAGE_MAX, DEVELOPER_TASK_OWNER_ISSUER, TURN_TEXT_LIMIT, UNKNOWN_CLIENT_NAME, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX, aiToolTurnRecordKeys, capText, lastAssistantResponse, redactAndCap, redactText, slackThreadSubject, slackThreadUrl, type MachineReason, type AiToolTurnRecord, type DeveloperRequester, type DeveloperTaskEvent, type DeveloperTaskFailure, type DeveloperTaskFailureCategory, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type RunEstimate, type WorkflowSnapshot, type WorkflowReviewBase, type DeveloperSignInMethod, type SetupOutcome, type PlanUnreadableCategory } from "@agentx/contracts";
+import { inertName, customerErrorWords, operationEndedWords, type StepEndStep, AiToolTurnRecordSchema, DEVELOPER_EVENT_TEXT_MAX, DEVELOPER_FAILURE_MESSAGE_MAX, DEVELOPER_TASK_OWNER_ISSUER, TURN_TEXT_LIMIT, UNKNOWN_CLIENT_NAME, SLACK_CLIENT_NAME, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX, aiToolTurnRecordKeys, capText, lastAssistantResponse, redactAndCap, redactText, slackThreadSubject, slackThreadUrl, type MachineReason, type AiToolTurnRecord, type DeveloperRequester, type DeveloperTaskEvent, type DeveloperTaskFailure, type DeveloperTaskFailureCategory, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type RunEstimate, type WorkflowSnapshot, type WorkflowReviewBase, type DeveloperSignInMethod, type SetupOutcome, type PlanUnreadableCategory } from "@agentx/contracts";
 import { isHeartbeat, modelCallView } from "./model-call-view.js";
 import type { ShareDecision } from "./share.js";
 import type { PlanGroundingHold, PlanSelfCheckState } from "./plan-self-check.js";
@@ -490,7 +490,7 @@ export function aiToolTurn(input: {
 export { inertName };
 
 /** The client name a task keeps when the Slack workflow started it, so its footer can tell Slack from an AI tool. */
-export const SLACK_CLIENT_NAME = "Slack";
+export { SLACK_CLIENT_NAME };
 
 /** The session ID of the caller the Slack workflow starts tasks as (slack-workflow-caller.ts). */
 export const SLACK_WORKFLOW_SESSION_ID = "slack-workflow";

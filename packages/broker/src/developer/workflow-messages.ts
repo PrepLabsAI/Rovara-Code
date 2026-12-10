@@ -1,5 +1,5 @@
 // Gaps 5, 12 and 10g: the one place a workflow task's thread post is worded. Each (stage, state) has one brief,
-import { workflowCheckResultCleared } from "@agentx/contracts";
+import { workflowCheckResultCleared, PULL_REQUEST_STARTS_AS_DRAFT_WORDS, PULL_REQUEST_READY_LATER_WORDS } from "@agentx/contracts";
 // plain message (at most 1,200 visible characters), and every blocked step carries its ways out as buttons. Every
 // value from a record, the model or a reviewer is redacted where it is free text, cut short and escaped here.
 import {
@@ -632,7 +632,7 @@ function publishFailed(context: WorkflowMessageContext, exits: ReturnType<typeof
     return { text: "The code changed after its checks and reviews passed, so I didn't open the pull request. Send it back to coding, or run the checks again on the current code.",
       buttons: [...exits.sendBack(), ...((context.workflow.pullRequests?.length ?? 0) === 0 ? exits.retryChecks("Run checks again") : []), exits.close] };
   }
-  return { text: `Checks and reviews passed${madeChecksNote(context.workflow)}, but I couldn't open the draft pull request (${plainPublishFailure(failure.category)}). The checked code is kept.`,
+  return { text: `Checks and reviews passed${madeChecksNote(context.workflow)}, but I couldn't open the pull request (${plainPublishFailure(failure.category)}). The checked code is kept.`,
     buttons: [exits.retryPublish, exits.close] };
 }
 
@@ -659,8 +659,8 @@ function waitingForMerge(workflow: WorkflowSnapshot): string | undefined {
         : `Pushed the fix to ${pullRequestNames(required, name)}. Review them and merge them on GitHub; I'll finish this task when they're all merged.`;
     }
     return required.length === 1
-      ? `Draft pull request opened: ${name(required[0]!)}. Review it and merge it on GitHub; I'll finish this task when it's merged.`
-      : `Draft pull requests opened: ${required.map(name).join(", ")}. Review them and merge them on GitHub; I'll finish this task when they're all merged.`;
+      ? `Pull request opened: ${name(required[0]!)}. ${PULL_REQUEST_READY_LATER_WORDS} I'll finish this task when it's merged.`
+      : `Pull requests opened: ${required.map(name).join(", ")}. They start as drafts. Rovara marks each ready for review once its checks pass; the task page says why if one stays a draft. Review them and merge them on GitHub. I'll finish this task when they're all merged.`;
   }
   const remaining = required.filter((pullRequest) => pullRequest.state !== "MERGED")
     .map((pullRequest) => `${name(pullRequest)} is still ${pullRequest.state === "CLOSED" ? "closed" : "open"}.`).join(" ");
@@ -863,7 +863,7 @@ function stageCopyOf(context: WorkflowMessageContext): { text: string; buttons: 
     case "PULL_REQUEST/READY": case "PULL_REQUEST/RUNNING": {
       const pushing = pushingFixTo(workflow);
       if (pushing === undefined && workflow.state === "RUNNING") return undefined;
-      return plain(`${checksAndReviewsPassed} ${pushing === undefined ? "Opening a draft pull request." : `Pushing the fix to ${pushing}.`}${partialReviewNote(workflow)}`);
+      return plain(`${checksAndReviewsPassed} ${pushing === undefined ? `Opening a pull request. ${PULL_REQUEST_STARTS_AS_DRAFT_WORDS}` : `Pushing the fix to ${pushing}.`}${partialReviewNote(workflow)}`);
     }
     case "PULL_REQUEST/BLOCKED": return { text: `${checksAndReviewsPassed} ${plainBlockReason(workflow.blockReason)}`, buttons: [exits.retryPublish, exits.close] };
     // The owner can close the task while its pull request is open (the pull request stays on GitHub).

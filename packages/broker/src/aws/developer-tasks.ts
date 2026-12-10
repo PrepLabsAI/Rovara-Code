@@ -56,7 +56,7 @@ import { missingTaskWords } from "../core-host/task-route-answer.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { isListReadBudget, readRowsInOrder } from "../core/ordered-reads.js";
 import { TaskStatusSchema, rowStandingOf } from "@agentx/contracts";
-import { type WorkflowSnapshot } from "@agentx/contracts";
+import { type WorkflowSnapshot, clientNameOfRecord } from "@agentx/contracts";
 import { workflowDocumentName } from "../developer/workflow-messages.js";
 import { workflowPullRequestUpdateDue } from "@agentx/contracts";
 import { isE2EPlanCorrectionBlockReason } from "../developer/task-records.js";
@@ -463,7 +463,7 @@ function assembleTaskView(input: {
     ...(e2ePresentation === undefined ? {} : { e2ePresentation }),
     ...(derived.failure === undefined ? {} : { failure: derived.failure }),
     startingRevision: task.startingRevision,
-    client: task.client,
+    client: clientNameOfRecord(task),
     shared: task.shared,
     ...(task.share === undefined ? {} : { share: shareView(task.share) }),
     ...(derived.closing ? { closing: true } : {}),
@@ -1709,9 +1709,9 @@ function verifyBlockedStage(blockReason: string | undefined): TaskPageStageView 
 
 function pullRequestReadyStage(publication: "failed" | "retrying" | undefined): TaskPageStageView {
   // The last try to open it failed: said until the next try's result, so the page never says "opening" over a failure.
-  if (publication === "failed") return { status: "The draft pull request didn't open", nextStep: `Retry opening the pull request or close the task ${TASK_PAGE_IN_SLACK}.` };
-  if (publication === "retrying") return { status: "Trying again to open the draft pull request; the last try didn't open it", nextStep: "Review and merge it on GitHub once it's open." };
-  return { status: "Opening a draft pull request", nextStep: "Review and merge it on GitHub once it's open." };
+  if (publication === "failed") return { status: "The pull request didn't open", nextStep: `Retry opening the pull request or close the task ${TASK_PAGE_IN_SLACK}.` };
+  if (publication === "retrying") return { status: "Trying again to open the pull request; the last try didn't open it", nextStep: "Review and merge it on GitHub once it's open." };
+  return { status: "Opening a pull request", nextStep: "It starts as a draft. Rovara marks it ready for review once its checks pass; the task page says why if it stays a draft. Review and merge it on GitHub once it's open." };
 }
 
 function waitForMergeBlockedStage(workflow: WorkflowSnapshot): TaskPageStageView {
@@ -1749,10 +1749,10 @@ export function taskPageStage(workflow: WorkflowSnapshot | undefined, closed: bo
       : { status: "Preparing the checks", nextStep: "The approved checks start shortly." };
     case "VERIFY/READY": case "VERIFY/RUNNING": return { status: "Running the checks", nextStep: "The code and security reviews start when the checks pass." };
     case "VERIFY/BLOCKED": return verifyBlockedStage(workflow.blockReason);
-    case "REVIEW/READY": case "REVIEW/WAITING": case "REVIEW/RUNNING": return { status: "Code and security reviews are running", nextStep: "A draft pull request opens when both pass." };
+    case "REVIEW/READY": case "REVIEW/WAITING": case "REVIEW/RUNNING": return { status: "Code and security reviews are running", nextStep: "A pull request opens when both pass." };
     case "REVIEW/BLOCKED": return { status: "The reviews found problems or couldn't finish", nextStep: `Send it back to coding, retry the reviews, or close the task ${TASK_PAGE_IN_SLACK}.` };
     case "PULL_REQUEST/READY": return pullRequestReadyStage(publication);
-    case "PULL_REQUEST/BLOCKED": return { status: "The draft pull request didn't open", nextStep: `Retry opening the pull request or close the task ${TASK_PAGE_IN_SLACK}.` };
+    case "PULL_REQUEST/BLOCKED": return { status: "The pull request didn't open", nextStep: `Retry opening the pull request or close the task ${TASK_PAGE_IN_SLACK}.` };
     case "WAIT_FOR_MERGE/WAITING": return { status: "Waiting for the pull request to be merged", nextStep: "Review and merge it on GitHub; the task finishes when it's merged." };
     case "WAIT_FOR_MERGE/BLOCKED": return waitForMergeBlockedStage(workflow);
     case "MERGED/COMPLETE": return { status: "Merged", nextStep: "Nothing; this task is complete." };
