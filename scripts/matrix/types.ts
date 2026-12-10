@@ -7,8 +7,10 @@ export type CellSource = "web";
 export type ExpectedOutcome = "pull_request";
 /** What the hidden oracle is: a suite overlaid from the private repo, a diff assertion list, or nothing (outcome and trust checks only). */
 export type OracleKind = "suite" | "diff" | "none";
-export type CellKind = "small_fix" | "bug_with_failing_test" | "feature" | "refactor" | "docs" | "needs_secret" | "database_app" | "monorepo" | "ci_gated" | "org_install";
-export type CellWave = "fixture" | "six_repo";
+export type CellKind = "small_fix" | "bug_with_failing_test" | "feature" | "refactor" | "docs" | "needs_secret" | "database_app" | "monorepo" | "ci_gated" | "org_install"
+  | "visual_change" | "follow_up" | "real_pull_request" | "language_column";
+/** `fixture` and `six_repo` are matrix v0; `real_pr` (a merged pull request of a public project, with the issue as the request) and `language` (Go, Java) are the breadth cells of PLAN 3.5. */
+export type CellWave = "fixture" | "six_repo" | "real_pr" | "language";
 
 export interface Cell {
   /** Stable id: `W1` for a named web core-loop cell, `S1` for the 12-05 six-repo set. */
@@ -34,6 +36,10 @@ export interface Cell {
   unverifiable?: boolean;
   /** Cells of one group run in one build (the batch split of Appendix D.6). */
   group: "A" | "B" | "C";
+  /** A second request the driver sends once the first pull request is open (W9: changes asked for on an open pull request). The cell's oracle judges the pull request after both. */
+  followUp?: string;
+  /** Set while the driver cannot play the cell yet (the reason, in words). Such a cell is left out of a default run and refused when named. */
+  blockedOn?: string;
 }
 
 // ---------- what a read of a task says, from either wire ----------
