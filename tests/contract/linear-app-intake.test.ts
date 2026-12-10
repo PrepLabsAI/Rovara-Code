@@ -14,7 +14,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { CodeIntentRequest, OrgId } from "@agentx/contracts";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
-import { fakeLinear, linearSessionEvent, reSession, LINEAR_APP, LINEAR_REDIRECT, LINEAR_WEBHOOK_SECRET, testSealer, WORKSPACE_A, type FakeLinearHistoryEntry, type FakeWorkspace } from "../support/fake-linear-oauth.js";
+import { fakeLinear, linearSessionEvent, reSession, sessionWithNulls, LINEAR_APP, LINEAR_REDIRECT, LINEAR_WEBHOOK_SECRET, testSealer, WORKSPACE_A, type FakeLinearHistoryEntry, type FakeWorkspace } from "../support/fake-linear-oauth.js";
 import { RecordingStore } from "../support/intake-world.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { LinearConnections, linearConnectionKey, linearTeamKey, linearWorkspaceKey, type LinearAppSettings } from "../../packages/broker/src/aws/linear-connections.js";
@@ -1130,12 +1130,7 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
   it("S-14 Linear's explicit nulls on every nullable field (a null delegate and assignee in the read too) never fail the ring: acknowledged, started and said", async () => {
     const w = await world();
     const id = w.issue("ENG-71", { delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000)] });
-    const body = {
-      type: "AgentSessionEvent", action: "created", organizationId: WORKSPACE_A.id, webhookTimestamp: T, webhookId: "wh-null-s14", appUserId: ROVARA, oauthClientId: null, createdAt: iso(0),
-      agentActivity: null, guidance: null, previousComments: null, promptContext: null,
-      agentSession: { id: SESSION, appUserId: ROVARA, status: "pending", archivedAt: null, endedAt: null, startedAt: null, url: null, summary: null, sourceMetadata: null, commentId: null, comment: null, sourceCommentId: null,
-        creatorId: null, creator: { id: "user-maya", name: null }, issueId: null, issue: { id, identifier: "ENG-71", teamId: null, team: { id: "team-a-eng", key: "ENG", name: null }, title: null, url: null, description: null } },
-    };
+    const body = sessionWithNulls({ workspaceId: WORKSPACE_A.id, appUserId: ROVARA, sessionId: SESSION, webhookId: "wh-null-s14", webhookTimestamp: T, createdAt: iso(0), issue: { id, identifier: "ENG-71", teamId: "team-a-eng", teamKey: "ENG" }, creatorId: "user-maya" });
     expect(await w.appHook(body)).toEqual(OK);
     expect(skipped(w)).toEqual([]);
     expect(w.intake.started).toHaveLength(1);

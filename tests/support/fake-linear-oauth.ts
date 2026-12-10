@@ -224,6 +224,20 @@ export function reSession<T extends { agentSession: Record<string, unknown> }>(b
   return { ...body, webhookId, agentSession: { ...body.agentSession, id: sessionId } };
 }
 
+/**
+ * A session event as Linear sends it when it sets EVERY nullable field to an explicit null (the read of the issue carries nulls for its delegate and assignee too): the shape that dropped real events when a reader
+ * only tolerated absent keys. Kept here, with the shared Linear fake, so the test names what it proves and not the envelope.
+ */
+export function sessionWithNulls(event: { workspaceId: string; appUserId: string; sessionId: string; webhookId: string; webhookTimestamp: number; createdAt: string; issue: { id: string; identifier: string; teamId: string; teamKey: string }; creatorId: string }): Record<string, unknown> {
+  return {
+    type: "AgentSessionEvent", action: "created", organizationId: event.workspaceId, webhookTimestamp: event.webhookTimestamp, webhookId: event.webhookId, appUserId: event.appUserId, oauthClientId: null, createdAt: event.createdAt,
+    agentActivity: null, guidance: null, previousComments: null, promptContext: null,
+    agentSession: { id: event.sessionId, appUserId: event.appUserId, status: "pending", archivedAt: null, endedAt: null, startedAt: null, url: null, summary: null, sourceMetadata: null, commentId: null, comment: null, sourceCommentId: null,
+      creatorId: null, creator: { id: event.creatorId, name: null }, issueId: null,
+      issue: { id: event.issue.id, identifier: event.issue.identifier, teamId: null, team: { id: event.issue.teamId, key: event.issue.teamKey, name: null }, title: null, url: null, description: null } },
+  };
+}
+
 /** What the Linear webhook handler passes to the intake deliverer for an agent session created in a workspace: the routing fields of the company's project and the delivery body. */
 export function linearSessionEvent(event: { companyId: string; project: string; teamId: string; organizationId: string; body: Record<string, unknown> }) {
   return { ...event, type: "AgentSessionEvent" as const, action: "created" };

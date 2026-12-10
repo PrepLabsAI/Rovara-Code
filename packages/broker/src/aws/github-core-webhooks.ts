@@ -342,24 +342,58 @@ const Author = z.object({ login: z.string().min(1).max(100), id: Positive, type:
 /** The names a person writes to speak to Rovara (`@rovara`, and the beta app's own, `@rovara-beta`): a comment is a request only when it mentions one, or is a review that asks for changes (PLAN C.7). */
 export const ROVARA_MENTION_NAMES: readonly string[] = ["rovara", "rovara-beta"];
 /**
- * What a person wrote in their own words: quoted lines (`> ...`, a reply that quotes Rovara's own earlier comment), fenced code blocks (``` or ~~~, an unclosed one runs to the end, as GitHub shows it) and inline code
+ * What a person wrote in their own words: quoted lines (`> ...`, a reply that quotes Rovara's own earlier comment), fenced code blocks (``` or ~~~, an unclosed one runs to the end, as GitHub shows it), indented code blocks and inline code
  * are cut out, because a name inside them is shown, not spoken to. Pure.
  */
 export function proseOf(body: string): string {
-  const kept: string[] = [];
-  let fence: { char: string; size: number } | undefined;
-  for (const line of body.split(/\r?\n/u)) {
-    if (fence !== undefined) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line)?.[1];
-      if (close !== undefined && close.startsWith(fence.char) && close.length >= fence.size) fence = undefined;
-      continue;
-    }
-    const open = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/u.exec(line)?.[1];
-    if (open !== undefined) { fence = { char: open.slice(0, 1), size: open.length }; continue; }
-    if (/^ {0,3}>/u.test(line)) continue;
-    kept.push(line);
-  }
+  const state: ProseState = { fence: undefined, afterBlank: true, inCode: false, inList: false };
+  const kept = body.split(/\r?\n/u).filter((line) => !dropsLine(line, state));
   return kept.join("\n").replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu, " ");
+}
+
+/** Where the reader is in the comment: inside a fence, inside an indented code block, just after a blank line, under a list item. */
+interface ProseState { fence: { char: string; size: number } | undefined; afterBlank: boolean; inCode: boolean; inList: boolean }
+const isBlank = (line: string): boolean => line.trim() === "";
+const isIndented = (line: string): boolean => /^(?: {4}|\t)/u.test(line);
+const fenceOpening = (line: string): { char: string; size: number } | undefined => {
+  const open = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/u.exec(line)?.[1];
+  return open === undefined ? undefined : { char: open.slice(0, 1), size: open.length };
+};
+const closesFence = (line: string, fence: { char: string; size: number }): boolean => {
+  const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line)?.[1];
+  return close !== undefined && close.startsWith(fence.char) && close.length >= fence.size;
+};
+
+/** An indented code block (4 spaces or a tab) starts after a blank line or at the top, never inside a paragraph, and not under a list item (there the indent only continues the item). */
+function dropsIndentedCode(line: string, state: ProseState): boolean {
+  const blank = isBlank(line);
+  const indented = isIndented(line);
+  if (state.inCode && (blank || indented)) { state.afterBlank = blank; return true; }
+  state.inCode = false;
+  if (!indented || blank || !state.afterBlank || state.inList) return false;
+  state.inCode = true;
+  state.afterBlank = false;
+  return true;
+}
+
+/** Whether one line is not the person's own words (code or a quotation); moves the reader along. */
+function dropsLine(line: string, state: ProseState): boolean {
+  if (state.fence !== undefined) {
+    if (closesFence(line, state.fence)) state.fence = undefined;
+    return true;
+  }
+  if (dropsIndentedCode(line, state)) return true;
+  const opening = fenceOpening(line);
+  if (opening !== undefined || /^ {0,3}>/u.test(line)) {
+    state.fence = opening;
+    state.afterBlank = false;
+    return true;
+  }
+  const blank = isBlank(line);
+  if (/^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]/u.test(line)) state.inList = true;
+  else if (state.afterBlank && !blank && !isIndented(line)) state.inList = false;
+  state.afterBlank = blank;
+  return false;
 }
 /** A name is written as the App's slug or as its bot login (`slug[bot]`); both are matched as `@slug`, with an optional `[bot]`. */
 const nameOf = (name: string): string => name.replace(/\[bot\]$/iu, "").replace(/[^A-Za-z0-9-]/gu, "");

@@ -834,6 +834,9 @@ describe("a review comment on a Rovara pull request becomes a request (lane sour
       [805, "~~~sh\n@rovara fix it\n~~~\nthanks"],
       [806, "```ts\n@rovara never closed\nmore"],
       [807, "````\n```\n@rovara inside a longer fence\n```\n````"],
+      [808, "see this:\n\n    @rovara in an indented code block\n    more code\n\nthanks"],
+      [809, "    @rovara indented from the first line"],
+      [813, "\t@rovara tab indented"],
     ];
     for (const [id, body] of quiet) expect((await post(id, body)).status, body).toBe(200);
     expect(calls).toEqual([]);
@@ -841,7 +844,11 @@ describe("a review comment on a Rovara pull request becomes a request (lane sour
     await post(810, "```\ncode\n```\n@rovara after the fence");
     await post(811, "> quoted\n@rovara after the quote");
     await post(812, "`a` then @rovara");
-    expect(calls).toEqual(["810", "811", "812"]);
+    // Four spaces inside a paragraph, or under a list item, continue the text: they are not code.
+    await post(814, "first line\n    @rovara continued paragraph");
+    await post(815, "- item\n\n    @rovara under a list item");
+    await post(816, "    code\n\n@rovara after the code block");
+    expect(calls).toEqual(["810", "811", "812", "814", "815", "816"]);
   });
 
   it("the names come from the live App slug and its bot login, the defaults stand when the lookup fails, and a lookup is made only for a comment that could be a request", async () => {
