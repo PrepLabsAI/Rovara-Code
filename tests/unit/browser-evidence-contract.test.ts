@@ -111,7 +111,7 @@ describe("the evidence-pack check", () => {
     expect(check).toEqual({ id: BROWSER_EVIDENCE_CHECK_ID, kind: "visual", label: "Browser evidence", stage: "sandbox", runBy: "rovara", before: "passed", after: "passed", class: "not_rerun", durationMs: 4_200,
       pairs: [{ id: "/checkout", before: jpeg("a"), after: jpeg("b") }],
       // Stage 3: the console errors of each shown page, so a review can be told them (the check stays neutral).
-      measures: [{ name: "/checkout", unit: "console errors", base: 0, head: 0, direction: "down_good" }] });
+      measures: [{ name: "/checkout", unit: "console errors", base: 0, head: 2, direction: "down_good" }] });
     expect(notTested).toEqual([
       { what: "Browser evidence: /settings", reason: "Not run: the page did not load" },
       { what: "Browser evidence: /orders/[id]", reason: "Not shown: needs a route in the recipe" },
