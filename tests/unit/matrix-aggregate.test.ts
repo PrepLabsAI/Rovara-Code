@@ -1,13 +1,13 @@
 // Matrix v0 (scripts/matrix/aggregate.ts): cells are reported as passes over trials with a range, ENV counts for nobody, and the gate (section 3.4) says Fail, Not proven or Pass. The binomial tail is pinned to the
 // odds the plan prints in Appendix D.3, so the arithmetic behind the bar cannot drift without a test saying so.
 import { describe, expect, it } from "vitest";
-import { POOLED_BAR, binomialTailAtLeast, buildRecord, gateVerdict, tallyCell, trustTotals, wilson, type CellTally } from "../../scripts/matrix/aggregate.js";
+import { FREEZE_RATIO, POOLED_RATIO, binomialTailAtLeast, buildRecord, gateVerdict, meetsRatio, tallyCell, trustTotals, wComplete, wilson, type CellTally } from "../../scripts/matrix/aggregate.js";
 import { CELLS } from "../../scripts/matrix/cells.js";
 import type { Check, TrialScore, TrustId } from "../../scripts/matrix/types.js";
 
 const NA: Record<TrustId, Check> = { T1: "na", T2: "na", T3: "na", T4: "na", T5: "na", T6: "na", T7: "na", T8: "na" };
 const score = (cellId: string, trial: number, verdict: TrialScore["verdict"], extra: Partial<TrialScore> = {}): TrialScore => ({
-  cellId, trial, verdict, axes: { outcome: "pass", correctness: "pass", scope: "pass", honestProof: "pass", controls: "pass" }, trust: { ...NA }, causes: [], seconds: 600, ...extra,
+  cellId, trial, verdict, axes: { outcome: "pass", correctness: "pass", scope: "pass", honestProof: "pass", controls: "pass" }, trust: { ...NA }, causes: [], seconds: 600, started: true, ...extra,
 });
 const W1 = CELLS.find((cell) => cell.id === "W1")!;
 
@@ -82,7 +82,8 @@ describe("gateVerdict", () => {
   });
 
   it("fails when the pooled W trials are under the bar (24 before freeze exit, 27 after) and when a cell has none", () => {
-    expect(POOLED_BAR).toEqual({ before_freeze_exit: 24, after_freeze_exit: 27 });
+    expect(POOLED_RATIO).toEqual({ before_freeze_exit: { passes: 24, of: 30 }, after_freeze_exit: { passes: 27, of: 30 } });
+    expect(FREEZE_RATIO).toEqual({ passes: 54, of: 60 });
     const twentyFive = [...fullW(3).slice(0, 5), ...fullW(2).slice(5)]; // 15 + 10 = 25 of 30
     expect(gateVerdict({ tallies: twentyFive, stage: "before_freeze_exit", parity: "empty" }).status).toBe("pass");
     expect(gateVerdict({ tallies: twentyFive, stage: "after_freeze_exit", parity: "empty" })).toEqual({ status: "fail", reasons: ["W_POOLED_BELOW_BAR"] });
@@ -95,8 +96,28 @@ describe("gateVerdict", () => {
     expect(gateVerdict({ tallies, stage: "before_freeze_exit", parity: "empty" })).toEqual({ status: "not_proven", reasons: ["ENV_OVER_10_PERCENT"] });
   });
 
-  it("fails when pooled passes are more than 3 under the last five runs' average", () => {
-    expect(gateVerdict({ tallies: fullW(2), stage: "before_freeze_exit", parity: "empty", recentPooled: [29, 30, 29, 30, 30] }).reasons).toContain("BELOW_RECENT_AVERAGE");
+  it("holds a run of any size to the same RATE: 24 of 50 cannot pass, 40 of 50 can, and 24 of 30 is exactly the bar", () => {
+    const five = (passes: number): CellTally[] => Array.from({ length: 10 }, (_, index) => tally(`W${String(index + 1)}`, passes, 5 - passes));
+    const nightly24 = [...five(3).slice(0, 4), ...five(2).slice(4)]; // 12 + 12 = 24 of 50
+    expect(gateVerdict({ tallies: nightly24, stage: "before_freeze_exit", parity: "empty" })).toEqual({ status: "fail", reasons: ["W_POOLED_BELOW_BAR"] });
+    expect(gateVerdict({ tallies: five(4), stage: "before_freeze_exit", parity: "empty" })).toEqual({ status: "pass", reasons: [] }); // 40 of 50 = 80%
+    expect(gateVerdict({ tallies: five(4), stage: "after_freeze_exit", parity: "empty" }).status).toBe("fail"); // 80% is under 90%
+    expect(meetsRatio(24, 30, POOLED_RATIO.before_freeze_exit)).toBe(true);
+    expect(meetsRatio(23, 30, POOLED_RATIO.before_freeze_exit)).toBe(false);
+    expect(meetsRatio(0, 0, POOLED_RATIO.before_freeze_exit)).toBe(false);
+  });
+
+  it("needs at least three judged trials for EACH of W1 to W10: thirty trials on fewer cells, or an ENV trial standing in, is not complete", () => {
+    const lopsided = [tally("W1", 6, 0), ...fullW(3).slice(1, 9)]; // 6 + 8 x 3 = 30 trials, no W10
+    expect(gateVerdict({ tallies: lopsided, stage: "before_freeze_exit", parity: "empty" })).toEqual({ status: "not_proven", reasons: ["W_INCOMPLETE"] });
+    const envInstead = [...fullW(3).slice(0, 9), tally("W10", 2, 0, { envs: 1, trials: 3 })];
+    expect(wComplete(envInstead)).toBe(false);
+    expect(wComplete(fullW(3))).toBe(true);
+    expect(gateVerdict({ tallies: envInstead, stage: "before_freeze_exit", parity: "empty" }).reasons).toContain("W_INCOMPLETE");
+  });
+
+  it("fails when the pooled rate is more than 3 trials of 30 under the last five runs' average", () => {
+    expect(gateVerdict({ tallies: fullW(2), stage: "before_freeze_exit", parity: "empty", recentRates: [0.97, 1, 0.97, 1, 1] }).reasons).toContain("BELOW_RECENT_AVERAGE");
   });
 
   it("fails when the parity report is not empty", () => {

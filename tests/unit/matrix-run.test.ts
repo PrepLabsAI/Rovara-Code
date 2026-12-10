@@ -22,7 +22,7 @@ const configText = (): string => JSON.stringify({
 
 interface Setup { deps: RunDeps; requests: string[]; logs: string[]; argv: string[]; outDir: string; pairReads: { count: number } }
 
-function setup(options: { visibleRepos?: unknown; pairs?: Array<{ codeSha: string; cloudSha: string }>; env?: Record<string, string | undefined> } = {}): Setup {
+function setup(options: { spendUnknown?: boolean; visibleRepos?: unknown; pairs?: Array<{ codeSha: string; cloudSha: string }>; env?: Record<string, string | undefined> } = {}): Setup {
   const dir = mkdtempSync(join(tmpdir(), "matrix-run-test-"));
   const configPath = join(dir, "config.json");
   writeFileSync(configPath, configText());
@@ -37,7 +37,7 @@ function setup(options: { visibleRepos?: unknown; pairs?: Array<{ codeSha: strin
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     if (url.pathname.startsWith("/v1/dev/client/repositories")) return json(options.visibleRepos ?? { repositories: [{ fullName: "fixture-org/matrix-node-small" }] });
     if (method === "POST" && url.pathname === "/v1/dev/tasks") return json({ task: { taskId: "task-1" } });
-    if (url.pathname === "/v1/dev/tasks/task-1") return json({ task: { statusView: { state: "ready_to_merge" }, pullRequests: [{ url: "https://github.com/fixture-org/matrix-node-small/pull/3" }], testing: { result: "verified" }, spent: { usd: 0.3 }, sessionUrl: "https://app.beta.example.test/s/ses_1" } });
+    if (url.pathname === "/v1/dev/tasks/task-1") return json({ task: { statusView: { state: "ready_to_merge" }, pullRequests: [{ url: "https://github.com/fixture-org/matrix-node-small/pull/3" }], testing: { result: "verified" }, ...(options.spendUnknown === true ? {} : { spent: { usd: 0.3 } }), sessionUrl: "https://app.beta.example.test/s/ses_1" } });
     if (url.pathname === "/v1/dev/tasks") return json({ tasks: [{ taskId: "task-1", statusView: { state: "ready_to_merge" }, pullRequests: [{ url: "x" }] }] });
     if (url.pathname.startsWith("/repos/")) return json({ head: { ref: "rovara/task-1" } });
     return json({});
@@ -158,5 +158,24 @@ describe("runMatrix", () => {
     const world = setup();
     await matrixMain([...world.argv, "--code-sha", CODE, "--cloud-sha", CLOUD], world.deps);
     expect(world.pairReads.count).toBe(0);
+  });
+});
+
+describe("the budget", () => {
+  const run = async (spendUnknown: boolean): Promise<string> => {
+    const world = setup({ spendUnknown });
+    writeFileSync(world.argv[1]!, JSON.stringify({ ...(JSON.parse(configText()) as Record<string, unknown>), budgetUsd: 1.5 }));
+    await matrixMain([...world.argv, "--trials", "2"], world.deps);
+    return world.logs.join("\n");
+  };
+
+  it("counts a trial whose spend could not be read at its cell's ceiling, not at zero: D1's ceiling is $1.00, so a $1.50 budget has no room for a second trial", async () => {
+    const logs = await run(true);
+    expect(logs).toContain("D1 trial 1");
+    expect(logs).not.toContain("D1 trial 2");
+  });
+
+  it("lets the second trial run when the first's spend was read and was small", async () => {
+    expect(await run(false)).toContain("D1 trial 2");
   });
 });

@@ -154,6 +154,8 @@ export interface TrialScore {
   /** Every code that explains a non-pass, in the order found. The first is the cell's cause. */
   causes: CauseCode[];
   env?: EnvCode;
+  /** The task was actually started (so it may have spent money even when its spend could not be read). */
+  started: boolean;
   costUsd?: number;
   seconds: number;
   taskLink?: string;

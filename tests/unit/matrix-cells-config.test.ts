@@ -98,3 +98,19 @@ describe("the config locks", () => {
     expect(missingRepoKeys(config, ["node-small", "py-small", "py-small"])).toEqual(["py-small"]);
   });
 });
+
+describe("every cell against the names the hidden repo really holds", () => {
+  // Every file and folder name a built hidden repo carries (the layout in scripts/matrix/README.md, the runner folder, the overlay folder, a golden table and each cell id): none may appear in the words a cell gives the agent.
+  const hiddenNames = ["cells", "files", "oracle.json", ".matrix", "golden.json", "run.js", "run.py", ...CELLS.map((cell) => cell.id)];
+
+  it("passes the leak lint for all twelve cells (a title that says \"files\" once failed W4)", () => {
+    expect(CELLS).toHaveLength(12);
+    expect(cellProblems(CELLS, hiddenNames)).toEqual([]);
+    expect(cellProblems(CELLS, ["files"]).concat(cellProblems([{ ...CELLS.find((cell) => cell.id === "W4")!, title: "Feature across several files, with plan approval" }], ["files"]))).toEqual(["W4: its words hold the name of a hidden test or file"]);
+  });
+
+  it("names each fixture repo key once for the cells that share it, and keeps every allowed path relative", () => {
+    expect([...new Set(CELLS.map((cell) => cell.repo))].sort()).toEqual(["ci-gated", "db-app", "known-failing", "monorepo", "needs-secret", "node-small", "orders-web", "org-install", "py-small"]);
+    for (const cell of CELLS) for (const path of cell.allowedPaths) expect(path.startsWith("/") || path.includes("..")).toBe(false);
+  });
+});

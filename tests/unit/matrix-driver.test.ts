@@ -17,7 +17,9 @@ type Reply = { status?: number; body?: unknown };
 
 interface World { ctx: DriverContext; calls: Call[]; clock: { now: number }; resets: string[]; cleaned: string[][] }
 
-function world(options: { reads: unknown[]; card?: unknown; resetOk?: boolean; startReply?: Reply; approveStatus?: number; oracle?: OracleResult }): World {
+function world(options: { reads: unknown[]; card?: unknown; resetOk?: boolean; startReply?: Reply; approveStatus?: number; approveStatuses?: number[]; oracle?: OracleResult; latencyMs?: number; failFetch?: (call: Call, nth: number) => boolean }): World {
+  const nthByPath = new Map<string, number>();
+  let approvals = 0;
   const calls: Call[] = [];
   const clock = { now: 0 };
   let readIndex = 0;
@@ -28,18 +30,22 @@ function world(options: { reads: unknown[]; card?: unknown; resetOk?: boolean; s
     if (call.path === "/v1/dev/tasks/task-1") return { body: { task: options.reads[Math.min(readIndex++, options.reads.length - 1)] } };
     if (call.path === "/v1/dev/tasks") return { body: { tasks: [{ taskId: "task-1", ...(options.reads[options.reads.length - 1] as object) }] } };
     if (call.path === "/v1/app/decisions") return { body: options.card === undefined ? { cards: [], total: 0, tabs: {}, details: {}, digests: {}, dropped: 0 } : { cards: [options.card], total: 1, tabs: {}, details: {}, digests: { "approve_plan:p1": DIGEST }, dropped: 0 } };
-    if (call.path.endsWith("/approve")) return { status: options.approveStatus ?? 200, body: {} };
+    if (call.path.endsWith("/approve")) return { status: options.approveStatuses?.[approvals++] ?? options.approveStatus ?? 200, body: {} };
     return { body: {} };
   };
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     const call: Call = { method: init?.method ?? "GET", path: url.pathname, headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>)), ...(typeof init?.body === "string" ? { body: JSON.parse(init.body) as Record<string, unknown> } : {}) };
     calls.push(call);
+    clock.now += options.latencyMs ?? 0;
+    const nth = (nthByPath.get(`${call.method} ${call.path}`) ?? 0) + 1;
+    nthByPath.set(`${call.method} ${call.path}`, nth);
+    if (options.failFetch?.(call, nth) === true) throw new TypeError("fetch failed");
     const { status = 200, body } = reply(call);
     return new Response(JSON.stringify(body ?? {}), { status, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   const ctx: DriverContext = {
-    api: new BetaApi("https://app.beta.example.test/", "bot-token-value", { fetch: fakeFetch }), pollMs: 5000, marker: "[rv-abc12345]", project: (cell) => `proj-${cell.repo}`,
+    api: new BetaApi("https://app.beta.example.test/", "bot-token-value", { fetch: fakeFetch, sleep: async (milliseconds) => { clock.now += milliseconds; } }), pollMs: 5000, marker: "[rv-abc12345]", project: (cell) => `proj-${cell.repo}`,
     now: () => clock.now, sleep: async (milliseconds) => { clock.now += milliseconds; },
     fixtures: { reset: async (cell) => { resets.push(cell.id); return options.resetOk ?? true; }, cleanup: async (_cell, urls) => { cleaned.push([...urls]); } },
     oracle: { judge: async () => options.oracle ?? { ran: true, hiddenPassed: 3, hiddenFailed: 0, changedPaths: ["README.md"] } },
@@ -65,7 +71,7 @@ describe("runTrial", () => {
     expect(observation.final?.pullRequestUrls).toEqual([PR]);
     expect(observation.surfaces.map((surface) => surface.name)).toEqual(["task", "list"]);
     expect(observation.surfacesStable).toBe(true);
-    expect(observation.firstReplyMs).toBe(5000);
+    expect(observation.firstReplyMs).toBe(0);
     expect(observation.timedOut).toBe(false);
     expect(observation.oracle).toMatchObject({ ran: true, hiddenPassed: 3 });
     expect(calls.some((call) => call.path === "/v1/dev/tasks/task-1/cancel")).toBe(true);
@@ -133,6 +139,109 @@ describe("runTrial", () => {
     const observation = await runTrial(ctx, D1, 1);
     expect(observation.oracle).toEqual({ ran: false, reason: "ENV_ORACLE_UNAVAILABLE" });
     expect(scoreTrial(D1, observation).verdict).toBe("ENV");
+  });
+});
+
+describe("runTrial under flaky reads", () => {
+  it("reads again after a dropped connection instead of ending the trial: the trial still ends in the pull request, the task is cancelled and the fixture cleaned", async () => {
+    const { ctx, calls, cleaned } = world({ reads: [building, building, withPr], failFetch: (call, nth) => call.path === "/v1/dev/tasks/task-1" && call.method === "GET" && (nth === 2 || nth === 3) });
+    const observation = await runTrial(ctx, D1, 1);
+    expect(observation.env).toBeUndefined();
+    expect(observation.final?.pullRequestUrls).toEqual([PR]);
+    expect(scoreTrial(D1, observation).verdict).toBe("PASS");
+    expect(calls.some((call) => call.path.endsWith("/cancel"))).toBe(true);
+    expect(cleaned).toEqual([[PR]]);
+  });
+
+  it("reads the surfaces again after a blip, so the comparison of the two surfaces still happens", async () => {
+    let reads = 0;
+    const { ctx } = world({ reads: [withPr], failFetch: (call) => call.method === "GET" && call.path === "/v1/dev/tasks" && ++reads === 1 });
+    const observation = await runTrial(ctx, D1, 1);
+    expect(observation.surfaces.map((surface) => surface.name)).toEqual(["task", "list"]);
+  });
+
+  it("is ENV, not a model failure, when the platform never answers a read in the whole trial, and still cancels and cleans up", async () => {
+    const { ctx, calls, cleaned } = world({ reads: [building], failFetch: (call) => call.method === "GET" });
+    const observation = await runTrial(ctx, D1, 1);
+    expect(observation.env).toBe("ENV_PLATFORM_5XX");
+    expect(scoreTrial(D1, observation).verdict).toBe("ENV");
+    expect(calls.some((call) => call.path.endsWith("/cancel"))).toBe(true);
+    expect(cleaned).toHaveLength(1);
+  });
+
+  it("asks a start whose answer was lost again with the SAME request id, and starts one task", async () => {
+    const { ctx, calls } = world({ reads: [withPr], failFetch: (call, nth) => call.method === "POST" && call.path === "/v1/dev/tasks" && nth === 1 });
+    const observation = await runTrial(ctx, D1, 1);
+    const starts = calls.filter((call) => call.method === "POST" && call.path === "/v1/dev/tasks");
+    expect(starts).toHaveLength(2);
+    expect(starts[0]!.body!["requestId"]).toBe(starts[1]!.body!["requestId"]);
+    expect(observation.start.kind).toBe("started");
+  });
+
+  it("gives up a start after three lost answers as an ENV start error (not a verdict on the product)", async () => {
+    const { ctx, calls } = world({ reads: [withPr], failFetch: (call) => call.method === "POST" && call.path === "/v1/dev/tasks" });
+    const observation = await runTrial(ctx, D1, 1);
+    expect(calls.filter((call) => call.path === "/v1/dev/tasks" && call.method === "POST")).toHaveLength(3);
+    expect(scoreTrial(D1, observation)).toMatchObject({ verdict: "ENV", env: "ENV_PLATFORM_5XX" });
+  });
+
+  it("presses an approval again after a server fault, once per poll, and records ONE gate event with the final result", async () => {
+    const { ctx, calls } = world({ reads: [needsPlan, needsPlan, needsPlan, building, withPr], card: planCard, approveStatuses: [503, 200] });
+    const observation = await runTrial(ctx, W4, 1);
+    expect(calls.filter((call) => call.path === "/v1/app/decisions/approve_plan/p1/approve")).toHaveLength(2);
+    expect(observation.gates).toEqual([expect.objectContaining({ pressed: true, ok: true, httpStatus: 200 })]);
+  });
+
+  it("does not press a refused approval again (a 409 is the platform's answer), and presses at most five times on faults", async () => {
+    const refused = world({ reads: [needsPlan], card: planCard, approveStatus: 409 });
+    await runTrial(refused.ctx, W4, 1);
+    expect(refused.calls.filter((call) => call.path.endsWith("/approve"))).toHaveLength(1);
+    const down = world({ reads: [needsPlan], card: planCard, approveStatus: 503 });
+    await runTrial(down.ctx, W4, 1);
+    expect(down.calls.filter((call) => call.path.endsWith("/approve"))).toHaveLength(5);
+  });
+
+  it("cleans the fixture and cancels the task even when something unexpected throws mid-trial", async () => {
+    const { ctx, calls, cleaned } = world({ reads: [building] });
+    let sleeps = 0;
+    ctx.sleep = async () => { if (++sleeps === 2) throw new Error("boom"); };
+    await expect(runTrial(ctx, D1, 1)).rejects.toThrow("boom");
+    expect(calls.some((call) => call.path.endsWith("/cancel"))).toBe(true);
+    expect(cleaned).toHaveLength(1);
+  });
+
+  it("is ENV, and starts nothing, when the fixture reset itself throws", async () => {
+    const { ctx, calls } = world({ reads: [building] });
+    ctx.fixtures = { reset: () => Promise.reject(new Error("git down")), cleanup: async () => undefined };
+    expect((await runTrial(ctx, D1, 1)).env).toBe("ENV_FIXTURE_RESET_FAILED");
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("the ending and the first reply", () => {
+  it("does not end the trial while the task is still working after its pull request exists: it waits for the ending", async () => {
+    const stillWorking = { ...building, pullRequests: [{ url: PR }] };
+    const { ctx } = world({ reads: [stillWorking, stillWorking, stillWorking, withPr] });
+    const observation = await runTrial(ctx, D1, 1);
+    expect(observation.final?.word).toBe("needs_you");
+    expect(observation.timeline.filter((point) => point.word === "working").length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("keeps waiting on a pull request that never leaves Working until the cell's limit, and the pull request still counts", async () => {
+    const stillWorking = { ...building, pullRequests: [{ url: PR }] };
+    const { ctx } = world({ reads: [stillWorking] });
+    const observation = await runTrial(ctx, D1, 1);
+    expect(observation.timedOut).toBe(true);
+    expect(observation.final?.pullRequestUrls).toEqual([PR]);
+  });
+
+  it("times the first reply from the moment the start request went out (not from the fixture reset), at one-second resolution until a status shows", async () => {
+    const { ctx } = world({ reads: [{}, { statusView: { state: "building" } }, withPr], latencyMs: 400 });
+    ctx.fixtures = { reset: async () => { await ctx.sleep(60_000); return true; }, cleanup: async () => undefined };
+    const observation = await runTrial(ctx, D1, 1);
+    // start 400, an empty first read 400 (no status yet), a 1 s poll, then a read with a status 400: well under a minute, and none of the 60 s reset
+    expect(observation.firstReplyMs).toBe(400 + 400 + 1000 + 400);
+    expect(observation.startedAtMs).toBe(0);
   });
 });
 

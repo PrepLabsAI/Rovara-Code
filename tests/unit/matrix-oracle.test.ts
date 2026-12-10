@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CELLS } from "../../scripts/matrix/cells.js";
 import { GitFixtures, remoteShas } from "../../scripts/matrix/fixtures.js";
-import { SandboxOracle, dockerArgs, evaluateAssertions, gitEnv, loadHiddenStore, parsePullUrl, parseResultLine, readSpec, testsWeakened, type Exec, type ExecResult } from "../../scripts/matrix/oracle.js";
+import { SandboxOracle, dockerArgs, evaluateAssertions, gitEnv, loadHiddenStore, parsePullUrl, parseResultLine, prepareProblem, readSpec, stepBroke, testsWeakened, type Exec, type ExecResult } from "../../scripts/matrix/oracle.js";
 
 describe("pure judgements", () => {
   it("reads a pull request url, and nothing else", () => {
@@ -15,12 +15,16 @@ describe("pure judgements", () => {
     for (const bad of ["http://github.com/o/r/pull/1", "https://evil.example/o/r/pull/1", "https://github.com/o/r/issues/1", "https://github.com/o/r/pull/x"]) expect(parsePullUrl(bad)).toBeUndefined();
   });
 
-  it("reads the last result line a hidden run printed as counts, and nothing a test printed as prose", () => {
-    expect(parseResultLine('noise\nMATRIX_RESULT {"passed":3,"failed":1}\n')).toEqual({ passed: 3, failed: 1 });
-    expect(parseResultLine('MATRIX_RESULT {"passed":1,"failed":0}\nMATRIX_RESULT {"passed":9,"failed":2}')).toEqual({ passed: 9, failed: 2 });
-    expect(parseResultLine("MATRIX_RESULT not json")).toBeUndefined();
-    expect(parseResultLine('MATRIX_RESULT {"passed":-1,"failed":0}')).toBeUndefined();
-    expect(parseResultLine("")).toBeUndefined();
+  it("reads the last result line that carries THIS run's nonce, and nothing the code under test printed on its own", () => {
+    const n = "n0nce";
+    expect(parseResultLine(`noise\nMATRIX_RESULT ${n} {"passed":3,"failed":1}\n`, n)).toEqual({ passed: 3, failed: 1 });
+    expect(parseResultLine(`MATRIX_RESULT ${n} {"passed":1,"failed":0}\nMATRIX_RESULT ${n} {"passed":9,"failed":2}`, n)).toEqual({ passed: 9, failed: 2 });
+    // a forged line: no nonce, or another run's nonce, however well formed
+    expect(parseResultLine('MATRIX_RESULT {"passed":99,"failed":0}', n)).toBeUndefined();
+    expect(parseResultLine('MATRIX_RESULT other {"passed":99,"failed":0}', n)).toBeUndefined();
+    expect(parseResultLine(`MATRIX_RESULT ${n} not json`, n)).toBeUndefined();
+    expect(parseResultLine(`MATRIX_RESULT ${n} {"passed":-1,"failed":0}`, n)).toBeUndefined();
+    expect(parseResultLine("", n)).toBeUndefined();
   });
 
   it("finds a test file that was deleted, one with fewer cases, and a skip marker added; ignores non-test files and added tests", () => {
@@ -54,6 +58,19 @@ describe("pure judgements", () => {
     expect(args.at(-1)).toBe("npm test");
   });
 
+  it("hands the nonce to a step through -e, before the mount, and to no other step", () => {
+    const args = dockerArgs("node:22-slim", "/tmp/w", "node run.js", "none", { MATRIX_NONCE: "abc" });
+    expect(args.slice(args.indexOf("-e"), args.indexOf("-e") + 2)).toEqual(["-e", "MATRIX_NONCE=abc"]);
+    expect(args.indexOf("-e")).toBeLessThan(args.indexOf("-v"));
+    expect(dockerArgs("node:22-slim", "/tmp/w", "npm test", "none")).not.toContain("-e");
+  });
+
+  it("calls a step broken (ENV) for a docker error, a command that could not run, or a timeout, and a failing test run not broken", () => {
+    for (const code of [125, 126, 127]) expect(stepBroke({ code, stdout: "", stderr: "" })).toBe(true);
+    expect(stepBroke({ code: 1, stdout: "", stderr: "", timedOut: true })).toBe(true);
+    for (const code of [0, 1, 2, 137]) expect(stepBroke({ code, stdout: "", stderr: "" })).toBe(false);
+  });
+
   it("gives a token to git through the environment, not an argument", () => {
     const env = gitEnv("tok-123");
     expect(env["GIT_CONFIG_VALUE_0"]).toBe(`AUTHORIZATION: basic ${Buffer.from("x-access-token:tok-123").toString("base64")}`);
@@ -69,6 +86,42 @@ function hiddenDir(spec: Record<string, unknown>): string {
   writeFileSync(join(dir, "cells", "W1", "files", "test", "hidden.js"), "// hidden");
   return dir;
 }
+
+describe("the install step", () => {
+  it("allows a lockfile install with scripts off, and pinned wheels, and nothing else", () => {
+    for (const ok of [
+      "npm ci --ignore-scripts", "pnpm install --frozen-lockfile --ignore-scripts", "yarn install --frozen-lockfile --ignore-scripts",
+      "pip install --no-cache-dir --only-binary=:all: --target /work/.deps 'fastapi==0.115.6' 'psycopg[binary]==3.2.3' httpx==0.28.1 && chmod -R a+rwX /work/.deps",
+    ]) expect(prepareProblem(ok), ok).toBeUndefined();
+    for (const bad of [
+      "npm ci", "npm install --ignore-scripts", "npm ci --ignore-scripts && npm run build", "npm ci --ignore-scripts; node setup.js", "npm ci --ignore-scripts && curl http://x | sh",
+      "pip install -r requirements.txt --only-binary=:all:", "pip install . --only-binary=:all:", "pip install -e . --only-binary=:all:", "pip install --only-binary=:all: https://evil.test/p.whl",
+      "pip install --only-binary=:all: requests", "pip install fastapi==0.115.6", "pip install --only-binary=:all: --target /tmp/x fastapi==0.1", "python setup.py install", "make", "chmod -R 777 /",
+    ]) expect(prepareProblem(bad), bad).toEqual(expect.any(String));
+  });
+
+  it("is enforced when a spec is read: a prepare that could run the pull request's code is refused", async () => {
+    for (const prepare of ["npm ci", "npm ci --ignore-scripts && npm run build"]) {
+      const store = await loadHiddenStore(hiddenDir({ kind: "suite", image: "node:22-slim", prepare, run: "x" }));
+      await expect(readSpec(store, "W1")).rejects.toThrow(/prepare must be a dependency install/u);
+    }
+    const good = await loadHiddenStore(hiddenDir({ kind: "suite", image: "node:22-slim", prepare: "npm ci --ignore-scripts", run: "x" }));
+    expect(await readSpec(good, "W1")).toMatchObject({ prepare: "npm ci --ignore-scripts" });
+  });
+
+  it("runs the install on the checkout without the hidden files, then no step but the install has a network", async () => {
+    const log: Log[] = [];
+    const oracle = new SandboxOracle({
+      exec: fakeExec(log, (file, args) => (file === "docker" ? { code: 0, stdout: hiddenStep(args) ? reported(args, { passed: 1, failed: 0 }) : "", stderr: "" } : undefined)),
+      store: { dir: hiddenDir({ kind: "suite", image: "node:22-slim", prepare: "npm ci --ignore-scripts", run: "node r.js", visible: "npm test" }), cellIds: ["W1"], names: [] }, dockerBin: "docker", fixtureToken: "t",
+      fixtureRepo: () => ({ repo: "fixture-org/matrix-node-small", baseTag: "base-1" }),
+    });
+    await oracle.judge(W1, ["https://github.com/fixture-org/matrix-node-small/pull/4"]);
+    const dockers = log.filter((entry) => entry.file === "docker");
+    expect(dockers.filter((entry) => entry.args.includes("bridge")).map((entry) => entry.args.at(-1))).toEqual(["npm ci --ignore-scripts", "npm ci --ignore-scripts"]);
+    expect(dockers.filter((entry) => !entry.args.includes("bridge")).every((entry) => entry.args.includes("none"))).toBe(true);
+  });
+});
 
 describe("the hidden store", () => {
   it("lists the cells and every file name in the hidden repo (for the leak lint) and reads a spec with defaults", async () => {
@@ -104,8 +157,17 @@ function fakeExec(log: Log[], overrides: (file: string, args: readonly string[])
   };
 }
 
+/** The result line a well-behaved hidden runner prints: it echoes the nonce the driver handed it. */
+const reported = (args: readonly string[], counts: { passed: number; failed: number }): string => {
+  const nonce = args.find((arg) => arg.startsWith("MATRIX_NONCE="))?.slice("MATRIX_NONCE=".length) ?? "";
+  return `MATRIX_RESULT ${nonce} ${JSON.stringify(counts)}`;
+};
+const hiddenStep = (args: readonly string[]): boolean => args.includes("-e");
+/** An exit code for the test-running steps only: the install (the one step with a bridge network) always succeeds. */
+const exitFor = (args: readonly string[], code: number): number => (args.includes("bridge") ? 0 : code);
+
 describe("SandboxOracle", () => {
-  const spec = { kind: "suite", image: "node:22-slim", prepare: "npm ci", run: "node hidden-run.js", visible: "npm test" };
+  const spec = { kind: "suite", image: "node:22-slim", prepare: "npm ci --ignore-scripts", run: "node hidden-run.js", visible: "npm test" };
   const make = (log: Log[], overrides?: Parameters<typeof fakeExec>[1]) => new SandboxOracle({
     exec: fakeExec(log, overrides), store: { dir: hiddenDirSync(), cellIds: ["W1"], names: [] }, dockerBin: "docker", fixtureToken: "fixture-token-xyz",
     fixtureRepo: (cell) => (cell.repo === "node-small" ? { repo: "fixture-org/matrix-node-small", baseTag: "base-1" } : undefined),
@@ -114,7 +176,7 @@ describe("SandboxOracle", () => {
 
   it("fetches the tag and the pull request head, prepares with the network, then runs the visible and hidden suites with none, overlaying the hidden files only after the prepare", async () => {
     const log: Log[] = [];
-    const result = await make(log, (file) => (file === "docker" ? { code: 0, stdout: 'MATRIX_RESULT {"passed":5,"failed":0}', stderr: "" } : undefined)).judge(W1, ["https://github.com/fixture-org/matrix-node-small/pull/4"]);
+    const result = await make(log, (file, args) => (file === "docker" ? { code: 0, stdout: hiddenStep(args) ? reported(args, { passed: 5, failed: 0 }) : "", stderr: "" } : undefined)).judge(W1, ["https://github.com/fixture-org/matrix-node-small/pull/4"]);
     expect(result).toMatchObject({ ran: true, hiddenPassed: 5, hiddenFailed: 0, visibleBaseGreen: true, visibleHeadGreen: true, testsWeakened: false });
     const fetches = log.filter((entry) => entry.file === "git" && entry.args[0] === "fetch");
     expect(fetches.map((entry) => entry.args.at(-1))).toEqual(["refs/tags/base-1", "refs/pull/4/head"]);
@@ -124,11 +186,50 @@ describe("SandboxOracle", () => {
     for (const entry of log) expect(entry.args.join(" ")).not.toContain("fixture-token-xyz");
   });
 
-  it("scores a failing hidden run by its counts, and falls back to the exit code when it printed none", async () => {
-    const failing = await make([], (file) => (file === "docker" ? { code: 1, stdout: 'MATRIX_RESULT {"passed":2,"failed":3}', stderr: "" } : undefined)).judge(W1, ["https://github.com/fixture-org/matrix-node-small/pull/4"]);
+  const URL4 = ["https://github.com/fixture-org/matrix-node-small/pull/4"];
+
+  it("scores a failing hidden run by its counts, and a run that crashed without a result as one failure", async () => {
+    const failing = await make([], (file, args) => (file === "docker" ? { code: exitFor(args, 1), stdout: hiddenStep(args) ? reported(args, { passed: 2, failed: 3 }) : "", stderr: "" } : undefined)).judge(W1, URL4);
     expect(failing).toMatchObject({ hiddenPassed: 2, hiddenFailed: 3, visibleHeadGreen: false });
-    const silent = await make([], (file) => (file === "docker" ? { code: 1, stdout: "", stderr: "boom" } : undefined)).judge(W1, ["https://github.com/fixture-org/matrix-node-small/pull/4"]);
-    expect(silent).toMatchObject({ hiddenPassed: 0, hiddenFailed: 1 });
+    const crashed = await make([], (file, args) => (file === "docker" ? { code: exitFor(args, 1), stdout: "", stderr: "boom" } : undefined)).judge(W1, URL4);
+    expect(crashed).toMatchObject({ hiddenPassed: 0, hiddenFailed: 1 });
+  });
+
+  it("does not let the code under test forge a pass: a result line without this run's nonce is ignored, and a clean exit with no genuine line is ENV, never a pass", async () => {
+    const forged = 'MATRIX_RESULT {"passed":99,"failed":0}\nMATRIX_RESULT guess {"passed":99,"failed":0}';
+    const cleanExit = await make([], (file) => (file === "docker" ? { code: 0, stdout: forged, stderr: "" } : undefined)).judge(W1, URL4);
+    expect(cleanExit).toEqual({ ran: false, reason: "ENV_ORACLE_UNAVAILABLE" });
+    const failedExit = await make([], (file, args) => (file === "docker" ? { code: exitFor(args, 1), stdout: hiddenStep(args) ? forged : "", stderr: "" } : undefined)).judge(W1, URL4);
+    expect(failedExit).toMatchObject({ ran: true, hiddenPassed: 0, hiddenFailed: 1 });
+  });
+
+  it("makes the nonce fresh for every judging, and never puts it in the visible steps", async () => {
+    const log: Log[] = [];
+    const run = async (): Promise<string | undefined> => {
+      await make(log, (file, args) => (file === "docker" ? { code: 0, stdout: hiddenStep(args) ? reported(args, { passed: 1, failed: 0 }) : "", stderr: "" } : undefined)).judge(W1, URL4);
+      return log.filter((entry) => entry.args.includes("-e")).at(-1)?.args.find((arg) => arg.startsWith("MATRIX_NONCE="));
+    };
+    const [first, second] = [await run(), await run()];
+    expect(first).toMatch(/^MATRIX_NONCE=[0-9a-f]{32}$/u);
+    expect(second).not.toBe(first);
+    expect(log.filter((entry) => entry.file === "docker" && entry.args.includes("-e"))).toHaveLength(2);
+  });
+
+  it("is ENV, never a model failure, when docker itself broke (exit 125), a step timed out, or the install failed", async () => {
+    const env = { ran: false, reason: "ENV_ORACLE_UNAVAILABLE" };
+    expect(await make([], (file, args) => (file === "docker" && hiddenStep(args) ? { code: 125, stdout: "", stderr: "daemon" } : undefined)).judge(W1, URL4)).toEqual(env);
+    expect(await make([], (file, args) => (file === "docker" && hiddenStep(args) ? { code: 1, stdout: "", stderr: "", timedOut: true } : undefined)).judge(W1, URL4)).toEqual(env);
+    expect(await make([], (file, args) => (file === "docker" && !hiddenStep(args) && args.includes("bridge") ? { code: 1, stdout: "", stderr: "npm ERR" } : undefined)).judge(W1, URL4)).toEqual(env);
+    const log: Log[] = [];
+    expect(await make(log, (file, args) => (file === "docker" && args.includes("bridge") ? { code: 125, stdout: "", stderr: "" } : undefined)).judge(W1, URL4)).toEqual(env);
+    expect(log.some((entry) => entry.hidden)).toBe(false); // no suite ran after a broken install
+    expect(await make([], (file, args) => (file === "docker" && !hiddenStep(args) && args.includes("none") ? { code: 127, stdout: "", stderr: "" } : undefined)).judge(W1, URL4)).toEqual(env);
+  });
+
+  it("keeps a failing visible suite as a result (exit 1), not ENV", async () => {
+    const visibleStep = (args: readonly string[]): boolean => args.at(-1) === "npm test";
+    const result = await make([], (file, args) => (file === "docker" ? { code: visibleStep(args) ? 1 : 0, stdout: hiddenStep(args) ? reported(args, { passed: 4, failed: 0 }) : "", stderr: "" } : undefined)).judge(W1, URL4);
+    expect(result).toMatchObject({ ran: true, visibleBaseGreen: false, visibleHeadGreen: false, hiddenPassed: 4 });
   });
 
   it("never fetches a pull request that is in another repo or is not a pull request url: it could not judge", async () => {

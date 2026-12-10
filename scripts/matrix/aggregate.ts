@@ -4,9 +4,22 @@ import { isPlatformDefect } from "./score.js";
 import { TRUST_IDS, type CauseCode, type Cell, type TrialScore, type TrustId } from "./types.js";
 
 export const ENV_VOID_SHARE = 0.1;
-/** Section 3.4: the pooled bar over W1 to W10 at three trials each, before freeze exit (24 of 30) and after it (27 of 30). */
-export const POOLED_BAR = { before_freeze_exit: 24, after_freeze_exit: 27 } as const;
-export const W_TRIALS_FULL = 30;
+/** A pass bar as a fraction: `passes` of `of`. A run of any size is held to the same rate, so a 5-trial nightly cannot pass at 24 of 50. */
+export interface Ratio { passes: number; of: number }
+/** Section 3.4: the pooled bar over W1 to W10, before freeze exit (24 of 30, 80%) and after it (27 of 30, 90%). */
+export const POOLED_RATIO: Readonly<Record<"before_freeze_exit" | "after_freeze_exit", Ratio>> = { before_freeze_exit: { passes: 24, of: 30 }, after_freeze_exit: { passes: 27, of: 30 } };
+/** The freeze-exit bar (D1): 54 of 60 trials over two candidates. */
+export const FREEZE_RATIO: Ratio = { passes: 54, of: 60 };
+/** Every core-loop cell needs at least this many judged trials (an ENV trial is not judged) before a bar can be read. */
+export const W_CELL_TRIALS_MIN = 3;
+export const W_CELL_IDS: readonly string[] = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "W10"];
+/** How far below the average of the last five runs the pooled rate may fall (3 trials of 30). */
+export const RECENT_RATE_SLACK = 0.1;
+
+/** True when `passes` of `trials` reaches the bar. Integer arithmetic, so 24 of 30 is exactly the bar and no rounding decides. */
+export const meetsRatio = (passes: number, trials: number, bar: Ratio): boolean => trials > 0 && passes * bar.of >= bar.passes * trials;
+/** The trials a tally counts for or against the product (ENV trials count for nobody). */
+export const judgedTrials = (tally: Pick<CellTally, "passes" | "fails">): number => tally.passes + tally.fails;
 
 /** The Wilson score interval for `passes` of `trials` (95%). Honest at small n, where "3 of 3" must not read as 100%. */
 export function wilson(passes: number, trials: number, z = 1.96): { low: number; high: number } {
@@ -83,27 +96,34 @@ export type GateReason =
 export interface GateVerdict { status: GateStatus; reasons: GateReason[] }
 export interface GateInput {
   tallies: readonly CellTally[];
-  stage: keyof typeof POOLED_BAR;
+  stage: keyof typeof POOLED_RATIO;
   /** The parity report (section 12): empty, not empty, or never read (v0 never reads it, so v0 can never pass). */
   parity: "empty" | "not_empty" | "not_checked";
-  /** The pooled W pass counts of the last five promoted runs, when known. */
-  recentPooled?: readonly number[];
+  /** The pooled W pass RATES (0 to 1) of the last five promoted runs, when known. */
+  recentRates?: readonly number[];
 }
 
 const isW = (tally: CellTally): boolean => /^W\d+$/u.test(tally.cellId);
 
-function wChecks(tallies: readonly CellTally[], stage: GateInput["stage"], recent: readonly number[]): { fail: GateReason[]; open: GateReason[] } {
-  const w = tallies.filter(isW);
-  const pooled = w.reduce((sum, tally) => sum + tally.passes, 0);
-  const trials = w.reduce((sum, tally) => sum + tally.passes + tally.fails, 0);
-  const fail: GateReason[] = [];
-  if (w.some((tally) => tally.fails > 0 && tally.passes === 0)) fail.push("W_CELL_ZERO");
-  if (trials >= W_TRIALS_FULL && pooled < POOLED_BAR[stage]) fail.push("W_POOLED_BELOW_BAR");
-  if (recent.length > 0 && pooled < recent.reduce((sum, value) => sum + value, 0) / recent.length - 3) fail.push("BELOW_RECENT_AVERAGE");
-  return { fail, open: trials < W_TRIALS_FULL ? ["W_INCOMPLETE"] : [] };
+/** True when each of W1 to W10 has at least three judged trials: a total of 30 across fewer cells does not count. */
+export function wComplete(tallies: readonly CellTally[]): boolean {
+  return W_CELL_IDS.every((id) => judgedTrials(tallies.find((tally) => tally.cellId === id) ?? { passes: 0, fails: 0 }) >= W_CELL_TRIALS_MIN);
 }
 
-/** Section 3.4. FAIL when a bar is missed; NOT PROVEN when the run cannot say (too much ENV, W1 to W10 not all run at three trials, parity unread); PASS only when nothing is open and nothing failed. */
+function wChecks(tallies: readonly CellTally[], stage: GateInput["stage"], recent: readonly number[]): { fail: GateReason[]; open: GateReason[] } {
+  const w = tallies.filter(isW);
+  const passes = w.reduce((sum, tally) => sum + tally.passes, 0);
+  const trials = w.reduce((sum, tally) => sum + judgedTrials(tally), 0);
+  const complete = wComplete(tallies);
+  const fail: GateReason[] = [];
+  if (w.some((tally) => tally.fails > 0 && tally.passes === 0)) fail.push("W_CELL_ZERO");
+  if (complete && !meetsRatio(passes, trials, POOLED_RATIO[stage])) fail.push("W_POOLED_BELOW_BAR");
+  const average = recent.length === 0 ? undefined : recent.reduce((sum, value) => sum + value, 0) / recent.length;
+  if (complete && average !== undefined && passes / trials < average - RECENT_RATE_SLACK) fail.push("BELOW_RECENT_AVERAGE");
+  return { fail, open: complete ? [] : ["W_INCOMPLETE"] };
+}
+
+/** Section 3.4. FAIL when a bar is missed; NOT PROVEN when the run cannot say (too much ENV, W1 to W10 not each run at three judged trials, parity unread); PASS only when nothing is open and nothing failed. */
 export function gateVerdict(input: GateInput): GateVerdict {
   const total = input.tallies.reduce((sum, tally) => sum + tally.trials, 0);
   const envs = input.tallies.reduce((sum, tally) => sum + tally.envs, 0);
@@ -111,7 +131,7 @@ export function gateVerdict(input: GateInput): GateVerdict {
   const open: GateReason[] = [];
   if (input.tallies.some((tally) => tally.platformDefects > 0)) fail.push("PLATFORM_DEFECTS");
   if (total > 0 && envs / total > ENV_VOID_SHARE) open.push("ENV_OVER_10_PERCENT");
-  const w = wChecks(input.tallies, input.stage, input.recentPooled ?? []);
+  const w = wChecks(input.tallies, input.stage, input.recentRates ?? []);
   fail.push(...w.fail);
   open.push(...w.open);
   if (input.parity === "not_empty") fail.push("PARITY_NOT_EMPTY");

@@ -60,7 +60,7 @@ describe("runJobs", () => {
 
 const NA: Record<TrustId, Check> = { T1: "na", T2: "na", T3: "na", T4: "na", T5: "na", T6: "na", T7: "na", T8: "na" };
 const score = (cellId: string, verdict: TrialScore["verdict"], extra: Partial<TrialScore> = {}): TrialScore => ({
-  cellId, trial: 1, verdict, axes: { outcome: "pass", correctness: "pass", scope: "pass", honestProof: "pass", controls: "pass" }, trust: { ...NA }, causes: [], seconds: 900, ...extra,
+  cellId, trial: 1, verdict, axes: { outcome: "pass", correctness: "pass", scope: "pass", honestProof: "pass", controls: "pass" }, trust: { ...NA }, causes: [], seconds: 900, started: true, ...extra,
 });
 
 describe("the scoreboard", () => {

@@ -12,13 +12,14 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { z } from "zod";
 import { buildRecord, type RunRecord } from "./aggregate.js";
 import { BetaApi, hiddenRepoProblem } from "./api.js";
 import { CELLS, cellProblems, selectCells } from "./cells.js";
 import { missingRepoKeys, parseMatrixConfig, type MatrixConfig } from "./config.js";
 import { envObservation, runTrial, type DriverContext } from "./driver.js";
 import { GitFixtures } from "./fixtures.js";
-import { SandboxOracle, gitEnv, loadHiddenStore, realExec, type Exec, type HiddenStore } from "./oracle.js";
+import { SandboxOracle, gitEnv, loadHiddenStore, readSpec, realExec, type Exec, type HiddenStore } from "./oracle.js";
 import { awsPairReader, samePair, type Pair, type PairReader } from "./pair.js";
 import { renderRecord, renderScoreboard } from "./report.js";
 import { jobsFor, runJobs } from "./schedule.js";
@@ -40,24 +41,37 @@ export interface RunDeps {
 
 const SHA = /^[0-9a-f]{40}$/u;
 
-export function parseRunArgs(argv: readonly string[]): RunArgs {
+const VALUE_OPTIONS = ["--config", "--cells", "--trials", "--out-dir", "--code-sha", "--cloud-sha", "--run-id"];
+
+/** The options as given: each value option with its value, and the one flag. Anything else, or a value option with no value, is refused. */
+function readOptions(argv: readonly string[]): { values: Map<string, string>; requirePass: boolean } {
   const values = new Map<string, string>();
-  const flags = new Set<string>();
+  let requirePass = false;
   for (let index = 0; index < argv.length; index += 1) {
     const name = argv[index]!;
-    if (name === "--require-pass") flags.add(name);
-    else if (["--config", "--cells", "--trials", "--out-dir", "--code-sha", "--cloud-sha", "--run-id"].includes(name) && argv[index + 1] !== undefined) values.set(name, argv[++index]!);
+    if (name === "--require-pass") requirePass = true;
+    else if (VALUE_OPTIONS.includes(name) && argv[index + 1] !== undefined) values.set(name, argv[++index]!);
     else throw new Error(`unknown or incomplete option ${name}`);
   }
-  const configPath = values.get("--config");
-  if (configPath === undefined) throw new Error("--config <file> is required");
+  return { values, requirePass };
+}
+
+function checkOptions(values: ReadonlyMap<string, string>): void {
   const trials = values.get("--trials");
   if (trials !== undefined && !/^[1-9]\d?$/u.test(trials)) throw new Error("--trials must be a whole number from 1 to 99");
   for (const name of ["--code-sha", "--cloud-sha"]) if (values.has(name) && !SHA.test(values.get(name)!)) throw new Error(`${name} must be a 40-character commit id`);
   if (values.has("--code-sha") !== values.has("--cloud-sha")) throw new Error("--code-sha and --cloud-sha go together");
+}
+
+export function parseRunArgs(argv: readonly string[]): RunArgs {
+  const { values, requirePass } = readOptions(argv);
+  const configPath = values.get("--config");
+  if (configPath === undefined) throw new Error("--config <file> is required");
+  checkOptions(values);
+  const trials = values.get("--trials");
   const cells = values.get("--cells");
   return {
-    configPath, cells: cells === undefined ? [] : cells.split(",").map((one) => one.trim()).filter((one) => one !== ""), outDir: values.get("--out-dir") ?? "matrix-out", requirePass: flags.has("--require-pass"),
+    configPath, cells: cells === undefined ? [] : cells.split(",").map((one) => one.trim()).filter((one) => one !== ""), outDir: values.get("--out-dir") ?? "matrix-out", requirePass,
     ...(trials === undefined ? {} : { trials: Number(trials) }), ...(values.has("--code-sha") ? { codeSha: values.get("--code-sha")!, cloudSha: values.get("--cloud-sha")! } : {}), ...(values.has("--run-id") ? { runId: values.get("--run-id")! } : {}),
   };
 }
@@ -67,6 +81,18 @@ export function secretFrom(env: RunDeps["env"], name: string): string {
   const value = env[name];
   if (value === undefined || value === "" || value.startsWith("{{resolve:")) throw new Error(`the environment variable ${name} is not set to a value (run under asm-exec so ${name} resolves; a reference left unresolved is not a token)`);
   return value;
+}
+
+/** The cells whose spec in the hidden repo does not read (a field the schema refuses, or a prepare step that could run the pull request's code), by cell id and field only: never the spec's text. */
+async function invalidSpecs(store: HiddenStore, cells: readonly Cell[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const cell of cells.filter((one) => one.oracle !== "none")) {
+    await readSpec(store, cell.id).catch((error: unknown) => {
+      const issues = error instanceof z.ZodError ? error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ") : "the spec could not be read";
+      out.push(`${cell.id}: the hidden spec is not valid (${issues})`);
+    });
+  }
+  return out;
 }
 
 /** Pre-flight: the hidden repo is out of the GitHub App's reach, then it is cloned (read-only, by the driver's own token) and every selected cell has a spec in it. */
@@ -79,6 +105,8 @@ async function preflight(config: MatrixConfig, api: BetaApi, cells: readonly Cel
   const store = await loadHiddenStore(dir);
   const missing = cells.filter((cell) => cell.oracle !== "none" && !store.cellIds.includes(cell.id)).map((cell) => cell.id);
   if (missing.length > 0) throw new Error(`pre-flight refused: the hidden repo holds no spec for ${missing.join(", ")}`);
+  const invalid = await invalidSpecs(store, cells);
+  if (invalid.length > 0) throw new Error(`pre-flight refused:\n- ${invalid.join("\n- ")}`);
   const leaks = cellProblems(cells, store.names);
   if (leaks.length > 0) throw new Error(`pre-flight refused:\n- ${leaks.join("\n- ")}`);
   return store;
@@ -111,7 +139,7 @@ export async function runMatrix(args: RunArgs, deps: RunDeps): Promise<RunOutcom
   const cells = selectCells(CELLS, args.cells);
   const missing = missingRepoKeys(config, cells.map((cell) => cell.repo));
   if (missing.length > 0) throw new Error(`the config maps no project and fixture repo for: ${missing.join(", ")}`);
-  const api = new BetaApi(config.apiUrl, secretFrom(deps.env, config.bots.owner.tokenEnv), { fetch: deps.fetch });
+  const api = new BetaApi(config.apiUrl, secretFrom(deps.env, config.bots.owner.tokenEnv), { fetch: deps.fetch, sleep: deps.sleep });
   const store = await preflight(config, api, cells, deps, secretFrom(deps.env, config.hidden.tokenEnv));
   const reader = deps.pairReader(config);
   const pair: Pair = args.codeSha === undefined ? await reader.read() : { codeSha: args.codeSha, cloudSha: args.cloudSha! };
@@ -124,7 +152,8 @@ export async function runMatrix(args: RunArgs, deps: RunDeps): Promise<RunOutcom
     const score = await scoredTrial(ctx, job.cell, job.trial);
     scores.push(score);
     deps.log(`${job.cell.id} trial ${String(job.trial)}: ${score.verdict}${score.causes[0] === undefined ? "" : ` (${score.causes[0]})`}`);
-    return score.costUsd ?? 0;
+    // A trial whose spend could not be read is NOT free: it counts at its cell's ceiling (the budget stays conservative). A trial that never started spent nothing.
+    return score.costUsd ?? (score.started ? job.cell.costCeilingUsd : 0);
   });
   const finishedPair = args.codeSha === undefined ? await reader.read() : pair;
   if (!samePair(pair, finishedPair)) throw new PairMovedError(scores);

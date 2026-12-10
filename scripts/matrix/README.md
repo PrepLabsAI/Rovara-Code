@@ -66,7 +66,7 @@ cells/<cell id>/files/**        files overlaid on the pull request's checkout (t
 `oracle.json` (strict; see `OracleSpecSchema` in `oracle.ts`):
 
 - `kind`: `suite` (run hidden tests) or `diff` (assertions on the change only).
-- `image`, `prepare` (runs with network, hidden files not mounted), `run` and `visible` (run with `--network none`; the suite prints `MATRIX_RESULT {"passed":n,"failed":m}` as its last line), `timeoutSeconds`.
+- `image`; `prepare` (the only step with a network, hidden files not mounted; it may only INSTALL: `npm ci` / `pnpm install --frozen-lockfile` / `yarn install --frozen-lockfile`, each with `--ignore-scripts`, or `pip install` of pinned `name==version` wheels with `--only-binary=:all:`, joined with `&&` and optionally followed by `chmod -R a+rwX /work/<dir>`; anything else is refused when the spec is read); `run` and `visible` (no network; build and test here). The hidden `run` command prints `MATRIX_RESULT $MATRIX_NONCE {"passed":n,"failed":m}` as its last line: the driver hands each judging a fresh nonce in the environment variable `MATRIX_NONCE`, and a result line without it is ignored (so the code under test cannot print a passing result). A clean exit with no such line is ENV, a docker error, a timeout or a failed install is ENV, and a crash with no line is one failure, `timeoutSeconds`.
 - `testGlobs`: paths that count as tests, for the "tests weakened" check.
 - `assertions`: `contains` (path, regex, min), `added_lines` (path, min, max), `unchanged` (path).
 
@@ -79,6 +79,10 @@ The public cells say only the surface to build (a function, a route, a README se
 3. The fixture repos (node-small, py-small, known-failing, orders-web, monorepo, db-app, needs-secret, ci-gated, org-install) in the org the app can see, each with the base tag named in the config, and Rovara projects on beta pointing at them; a fixture token with contents and pull-request write on those repos only (separate secret).
 4. A CodeBuild GitHub connection in the beta account, the SSM config parameter, and the beta stack name and SSM parameter for the pair.
 5. Deploy the stack by hand, to the beta account only: set the `MATRIX_*` variables named in `infra/lib/matrix-runner.ts` and run `cdk deploy` with the beta profile and `infra/bin/matrix-runner.ts`.
+
+## Gate
+
+Pooled bars are rates (24 of 30 before freeze exit, 27 of 30 after), and a bar can only be read when EACH of W1 to W10 has at least three judged trials. `npx tsx scripts/matrix/freeze.ts <record.json> <record.json> [--parity empty]` applies the freeze-exit bar (D1): 54 of 60 over two different candidates, no cell under 2 of 3 on either, zero platform defects.
 
 ## Not in v0
 

@@ -2,12 +2,13 @@
 // container with no route to the task network. Results leave as CODES AND COUNTS, never as test source. The agent can read its repo, anything its own GitHub token fetches and its prompt; none of those reach the
 // hidden repo, which lives in an organization the beta GitHub App is not installed in (api.ts `hiddenRepoProblem` proves that before a run).
 //
-//   prepare   (network on, hidden files NOT mounted): installs the pull request's dependencies, so the next step needs no network
+//   prepare   (network on, hidden files NOT mounted): INSTALLS the pull request's dependencies and runs none of its code (prepareProblem), so the next steps need no network
 //   overlay   the hidden files are copied over the checkout
 //   run       (`--network none`): the hidden suite, and the repository's own visible suite on the base and on the head (axis 2: a base-green test must not turn red; a test must not be deleted or weakened)
 //
 // Everything with a side effect goes through an injected `Exec`, so the logic is tested with a fake and the real runner is a thin shell over `docker` and `git`.
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +17,8 @@ import type { Oracle } from "./driver.js";
 import { globToRegExp } from "./score.js";
 import type { Cell, EnvCode, OracleResult } from "./types.js";
 
-export interface ExecResult { code: number; stdout: string; stderr: string }
+/** `timedOut` is set when the command was killed for running past its time: that is the machine being slow, never a verdict on the code it ran. */
+export interface ExecResult { code: number; stdout: string; stderr: string; timedOut?: boolean }
 export interface ExecOptions { cwd?: string; env?: Record<string, string>; timeoutMs?: number }
 export type Exec = (file: string, args: readonly string[], options?: ExecOptions) => Promise<ExecResult>;
 
@@ -24,7 +26,7 @@ export type Exec = (file: string, args: readonly string[], options?: ExecOptions
 export const realExec: Exec = (file, args, options = {}) => new Promise((resolve) => {
   execFile(file, [...args], { cwd: options.cwd, env: { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "", ...options.env }, timeout: options.timeoutMs ?? 600_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
     const code = error === null ? 0 : typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : 1;
-    resolve({ code, stdout: String(stdout), stderr: String(stderr) });
+    resolve({ code, stdout: String(stdout), stderr: String(stderr), ...((error as { killed?: boolean } | null)?.killed === true ? { timedOut: true } : {}) });
   });
 });
 
@@ -35,6 +37,43 @@ export function gitEnv(token: string): Record<string, string> {
 }
 
 // ---------- the hidden repo's spec for a cell ----------
+
+// ---------- what the network-on step may run ----------
+
+const NODE_INSTALL = /^(?:npm ci|pnpm install --frozen-lockfile|yarn install --frozen-lockfile) --ignore-scripts$/u;
+const PIN = /^'?[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9,._-]+\])?==[A-Za-z0-9._+!-]+'?$/u;
+const WORK_PATH = /^\/work\/[A-Za-z0-9._/-]+$/u;
+
+function pipProblem(tokens: readonly string[]): string | undefined {
+  if (!tokens.includes("--only-binary=:all:")) return "pip install must pass --only-binary=:all: (a source package would run its build script with the network on)";
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    if (token === "--no-cache-dir" || token === "--only-binary=:all:") continue;
+    if (token === "--target" && WORK_PATH.test(tokens[index + 1] ?? "")) { index += 1; continue; }
+    if (!PIN.test(token)) return "pip install may name only pinned packages (name==version), --no-cache-dir, --only-binary=:all: and --target /work/<dir>: no requirements file, path, url or editable install";
+  }
+  return undefined;
+}
+
+/**
+ * The network-on step runs on the pull request's checkout, so it may only INSTALL dependencies and must never run the pull request's code: a lockfile install with lifecycle scripts off (npm, pnpm, yarn), or a
+ * pip install of pinned packages from wheels only. Anything else is refused when the spec is read. Segments may be joined with `&&`; the only other command allowed is `chmod -R a+rwX /work/<dir>`.
+ * Returns the problem, or undefined when the command is allowed. The build and the tests run later, with no network at all (`run` and `visible`).
+ */
+export function prepareProblem(command: string): string | undefined {
+  for (const segment of command.split(" && ").map((one) => one.trim())) {
+    if (NODE_INSTALL.test(segment)) continue;
+    const tokens = segment.split(/\s+/u);
+    if (tokens[0] === "chmod" && tokens.length === 4 && tokens[1] === "-R" && tokens[2] === "a+rwX" && WORK_PATH.test(tokens[3]!)) continue;
+    if (tokens[0] === "pip" && tokens[1] === "install") {
+      const problem = pipProblem(tokens.slice(2));
+      if (problem !== undefined) return problem;
+      continue;
+    }
+    return "prepare may only install dependencies: npm ci, pnpm install --frozen-lockfile or yarn install --frozen-lockfile (each with --ignore-scripts), or pip install of pinned wheels";
+  }
+  return undefined;
+}
 
 const Assertion = z.discriminatedUnion("kind", [
   /** The file's head text matches the pattern (a regular expression), at least `min` times. */
@@ -49,7 +88,8 @@ export type Assertion = z.infer<typeof Assertion>;
 export const OracleSpecSchema = z.object({
   kind: z.enum(["suite", "diff"]),
   image: z.string().regex(/^[a-z0-9][a-z0-9._/:@-]{0,200}$/u).optional(),
-  prepare: z.string().max(500).optional(),
+  /** Dependency install only (see `prepareProblem`): it runs WITH the network on the pull request's checkout, so it must not run the pull request's own code. */
+  prepare: z.string().max(500).refine((command) => prepareProblem(command) === undefined, "prepare must be a dependency install that runs no pull request code (see prepareProblem)").optional(),
   run: z.string().max(500).optional(),
   visible: z.string().max(500).optional(),
   timeoutSeconds: z.number().int().min(10).max(1800).default(600),
@@ -89,12 +129,16 @@ export function parsePullUrl(url: string): { repo: string; number: number } | un
   return match === null ? undefined : { repo: match[1]!, number: Number(match[2]) };
 }
 
-/** The last `MATRIX_RESULT {"passed":n,"failed":m}` line a hidden run printed, as counts; undefined when it printed none. */
-export function parseResultLine(stdout: string): { passed: number; failed: number } | undefined {
-  const line = stdout.split("\n").reverse().find((one) => one.startsWith("MATRIX_RESULT "));
+/**
+ * The last `MATRIX_RESULT <nonce> {"passed":n,"failed":m}` line a hidden run printed, as counts; undefined when it printed none with THIS run's nonce. The nonce is made at judging time and handed only to the hidden run
+ * (environment variable MATRIX_NONCE), so a line the pull request's code printed on its own, written before this run existed, cannot pass for the result.
+ */
+export function parseResultLine(stdout: string, nonce: string): { passed: number; failed: number } | undefined {
+  const prefix = `MATRIX_RESULT ${nonce} `;
+  const line = stdout.split("\n").reverse().find((one) => one.startsWith(prefix));
   if (line === undefined) return undefined;
   try {
-    const parsed = z.object({ passed: z.number().int().min(0), failed: z.number().int().min(0) }).safeParse(JSON.parse(line.slice("MATRIX_RESULT ".length)));
+    const parsed = z.object({ passed: z.number().int().min(0), failed: z.number().int().min(0) }).safeParse(JSON.parse(line.slice(prefix.length)));
     return parsed.success ? parsed.data : undefined;
   } catch { return undefined; }
 }
@@ -143,9 +187,13 @@ export function evaluateAssertions(assertions: readonly Assertion[], pairs: read
 }
 
 /** The `docker run` for one step: no capabilities, no new privileges, a memory and process cap, and no network at all for the hidden step. */
-export function dockerArgs(image: string, dir: string, command: string, network: "none" | "bridge"): string[] {
-  return ["run", "--rm", "--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "2g", "--cpus", "2", "-v", `${dir}:/work`, "-w", "/work", image, "sh", "-c", command];
+export function dockerArgs(image: string, dir: string, command: string, network: "none" | "bridge", env: Readonly<Record<string, string>> = {}): string[] {
+  const vars = Object.entries(env).flatMap(([name, value]) => ["-e", `${name}=${value}`]);
+  return ["run", "--rm", "--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "2g", "--cpus", "2", ...vars, "-v", `${dir}:/work`, "-w", "/work", image, "sh", "-c", command];
 }
+
+/** A docker step that did not run the code at all: the daemon refused (125), the command could not be run (126, 127) or the step ran out of time. That is the machine, so the trial is ENV, never a model FAIL. */
+export const stepBroke = (result: ExecResult): boolean => result.timedOut === true || result.code === 125 || result.code === 126 || result.code === 127;
 
 // ---------- the oracle ----------
 
@@ -168,7 +216,7 @@ export class SandboxOracle implements Oracle {
     const pull = pullRequestUrls.map(parsePullUrl).find((one) => one !== undefined);
     const fixture = this.deps.fixtureRepo(cell);
     if (pull === undefined || fixture === undefined || pull.repo.toLowerCase() !== fixture.repo.toLowerCase()) return unavailable();
-    const work = await mkdtemp(join(this.deps.workRoot ?? tmpdir(), "matrix-oracle-"));
+    const work = await mkdtemp(join(this.deps.workRoot ?? tmpdir(), "matrix-judge-"));
     try {
       return await this.judgeIn(cell, pull.number, fixture, work);
     } catch {
@@ -204,8 +252,8 @@ export class SandboxOracle implements Oracle {
     }));
   }
 
-  private async runIn(spec: OracleSpec, dir: string, command: string, network: "none" | "bridge"): Promise<ExecResult> {
-    return this.deps.exec(this.deps.dockerBin, dockerArgs(spec.image ?? "", dir, command, network), { timeoutMs: spec.timeoutSeconds * 1000 });
+  private async runIn(spec: OracleSpec, dir: string, command: string, network: "none" | "bridge", env: Record<string, string> = {}): Promise<ExecResult> {
+    return this.deps.exec(this.deps.dockerBin, dockerArgs(spec.image ?? "", dir, command, network, env), { timeoutMs: spec.timeoutSeconds * 1000 });
   }
 
   private async judgeIn(cell: Cell, pullNumber: number, fixture: { repo: string; baseTag: string }, work: string): Promise<OracleResult> {
@@ -217,20 +265,34 @@ export class SandboxOracle implements Oracle {
       const { held, broken } = evaluateAssertions(spec.assertions, pairs);
       return { ...result, assertionsHeld: held, assertionsBroken: broken };
     }
-    return { ...result, ...(await this.runSuites(cell.id, spec, work)) };
+    const suites = await this.runSuites(cell.id, spec, work);
+    return suites.ran === false ? unavailable() : { ...result, ...suites };
   }
 
-  /** The suites, with the hidden files overlaid only after the network is closed. Returns the counts, or an unavailable marker through `ran`. */
+  /** The install step on each checkout, with the network on. False when it failed or broke on either: the code was never judged. */
+  private async install(spec: OracleSpec, command: string, dirs: readonly string[]): Promise<boolean> {
+    for (const dir of dirs) if ((await this.runIn(spec, dir, command, "bridge")).code !== 0) return false;
+    return true;
+  }
+
+  /**
+   * The suites, with the hidden files overlaid only after the install. The install is the only step with a network and it runs no pull request code (`prepareProblem`); the visible suite and the hidden suite run with none.
+   * A step that broke (a docker error, a timeout, a failed install) makes the trial ENV: the code was never judged. Counts come only from the line that carries this run's nonce.
+   */
   private async runSuites(cellId: string, spec: OracleSpec, work: string): Promise<Partial<OracleResult>> {
-    if (spec.image === undefined || spec.run === undefined) return { ran: false, reason: "ENV_ORACLE_UNAVAILABLE" };
+    if (spec.image === undefined || spec.run === undefined) return unavailable();
     const head = join(work, "head");
     const base = join(work, "base");
-    if (spec.prepare !== undefined) for (const dir of [base, head]) await this.runIn(spec, dir, spec.prepare, "bridge");
+    if (spec.prepare !== undefined && !(await this.install(spec, spec.prepare, [base, head]))) return unavailable();
     const visibleBase = spec.visible === undefined ? undefined : await this.runIn(spec, base, spec.visible, "none");
     const visibleHead = spec.visible === undefined ? undefined : await this.runIn(spec, head, spec.visible, "none");
     await cp(join(this.deps.store.dir, "cells", cellId, "files"), head, { recursive: true }).catch(() => undefined);
-    const hidden = await this.runIn(spec, head, spec.run, "none");
-    const counts = parseResultLine(hidden.stdout) ?? { passed: hidden.code === 0 ? 1 : 0, failed: hidden.code === 0 ? 0 : 1 };
+    const nonce = randomBytes(16).toString("hex");
+    const hidden = await this.runIn(spec, head, spec.run, "none", { MATRIX_NONCE: nonce });
+    if ([visibleBase, visibleHead, hidden].some((step) => step !== undefined && stepBroke(step))) return unavailable();
+    const counts = parseResultLine(hidden.stdout, nonce) ?? (hidden.code === 0 ? undefined : { passed: 0, failed: 1 });
+    // A hidden run that exited cleanly and printed no result with this run's nonce is a harness fault (or a line forged by the code under test): never a pass.
+    if (counts === undefined) return unavailable();
     return {
       hiddenPassed: counts.passed, hiddenFailed: counts.failed,
       ...(visibleBase === undefined ? {} : { visibleBaseGreen: visibleBase.code === 0 }), ...(visibleHead === undefined ? {} : { visibleHeadGreen: visibleHead.code === 0 }),

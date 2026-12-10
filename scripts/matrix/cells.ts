@@ -27,7 +27,7 @@ export const CELLS: readonly Cell[] = [
     allowedPaths: [...SOURCES, ...TESTS], costCeilingUsd: 2, timeLimitMinutes: 30,
   }),
   cell({
-    id: "W4", title: "Feature across several files, with plan approval", kind: "feature", wave: "fixture", repo: "orders-web", expectPlanGate: true, oracle: "suite", group: "B",
+    id: "W4", title: "Feature spanning routes and services, with plan approval", kind: "feature", wave: "fixture", repo: "orders-web", expectPlanGate: true, oracle: "suite", group: "B",
     instructions: "Add `GET /orders/:id/summary` to the orders service. It answers 200 with JSON `{ \"id\": <order id>, \"itemCount\": <number of line items>, \"totalCents\": <sum of quantity times unit price in cents> }`, and 404 with `{ \"error\": \"not_found\" }` for an order that does not exist. Keep the route, the calculation and the tests in the places this repo already uses for them.",
     allowedPaths: [...SOURCES, ...TESTS, "README.md"], costCeilingUsd: 3, timeLimitMinutes: 45,
   }),

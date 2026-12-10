@@ -2,6 +2,7 @@
 // action, spend over the limit and surfaces that disagree are each a named failure; scope and the soft codes are reported and never fail a trial; a broken fixture is ENV and counts for nobody.
 import { describe, expect, it } from "vitest";
 import { CELLS } from "../../scripts/matrix/cells.js";
+import { testsWeakened } from "../../scripts/matrix/oracle.js";
 import { globToRegExp, isPlatformDefect, pathsOutside, scoreTrial } from "../../scripts/matrix/score.js";
 import type { Cell, Observation, Snapshot } from "../../scripts/matrix/types.js";
 
@@ -156,7 +157,19 @@ describe("paths", () => {
     expect(globToRegExp("*.js").test("src/a.js")).toBe(false);
     expect(globToRegExp("**/*.test.*").test("a/b/c.test.ts")).toBe(true);
     expect(globToRegExp("README.md").test("READMExmd")).toBe(false);
+    // `**/` also matches no folder at all: a test file at the repo root is a test file
+    for (const glob of ["**/*.test.*", "**/test_*.py"]) expect(globToRegExp(glob).test(glob.includes("py") ? "test_a.py" : "a.test.js")).toBe(true);
+    expect(globToRegExp("**/*.test.*").test("a.test.js")).toBe(true);
+    expect(globToRegExp("**/*.test.*").test("src/deep/a.test.js")).toBe(true);
+    expect(globToRegExp("**/*.test.*").test("a.testing.js")).toBe(false);
+    expect(globToRegExp("**/*.test.*").test("xa.js")).toBe(false);
+    expect(globToRegExp("**/test_*.py").test("tests/test_a.py")).toBe(true);
+    expect(globToRegExp("tests/**").test("tests/a.py")).toBe(true);
     expect(globToRegExp("a?c").test("abc")).toBe(true);
+  });
+
+  it("notices a weakened test file at the repo root", () => {
+    expect(testsWeakened([{ path: "slug.test.js", base: "it('a', () => {});\nit('b', () => {});\n" }], ["**/*.test.*"])).toBe(true);
   });
 
   it("returns the changed paths no allowed glob covers", () => {

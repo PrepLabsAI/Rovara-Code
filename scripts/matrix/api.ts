@@ -3,8 +3,13 @@
 import { randomUUID } from "node:crypto";
 import type { StartResult } from "./types.js";
 
-export interface ApiDeps { fetch: typeof fetch }
+export interface ApiDeps { fetch: typeof fetch; sleep?: (milliseconds: number) => Promise<void> }
+/** `status` 0 means the request never got an answer (a network error or a refused redirect): a blip to retry, never a verdict on the product. */
 export interface Answer { status: number; body: unknown }
+
+/** The starts that may be asked again with the same request id: no answer at all, or a gateway fault. */
+const RETRYABLE_START = (status: number): boolean => status === 0 || status === 502 || status === 503 || status === 504;
+const START_ATTEMPTS = 3;
 
 /** The starts a customer would see as a refusal (a sentence), not as a broken platform. */
 const REFUSED_STARTS = new Set([400, 403, 404, 409]);
@@ -15,18 +20,29 @@ export class BetaApi {
     this.base = base.replace(/\/+$/u, "");
   }
 
+  /** Never throws: a thrown fetch (a dropped connection, a timeout) is an answer with status 0, so the caller's loop can read again instead of ending the trial. */
   private async call(method: "GET" | "POST", path: string, body?: unknown): Promise<Answer> {
-    const response = await this.deps.fetch(`${this.base}${path}`, {
-      method, redirect: "error",
-      headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json", "x-agentx-task-view": "2" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    return { status: response.status, body: await response.json().catch(() => undefined) };
+    try {
+      const response = await this.deps.fetch(`${this.base}${path}`, {
+        method, redirect: "error",
+        headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json", "x-agentx-task-view": "2" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: response.status, body: await response.json().catch(() => undefined) };
+    } catch {
+      return { status: 0, body: undefined };
+    }
   }
 
   /** Gives work the way the web app does: `POST /v1/dev/tasks`. */
   async startTask(project: string, instructions: string): Promise<StartResult> {
-    const answer = await this.call("POST", "/v1/dev/tasks", { requestId: randomUUID(), project, instructions });
+    // One request id for every attempt: a start whose answer was lost is asked again as the SAME start, so it cannot make two tasks.
+    const requestId = randomUUID();
+    let answer = await this.call("POST", "/v1/dev/tasks", { requestId, project, instructions });
+    for (let attempt = 1; attempt < START_ATTEMPTS && RETRYABLE_START(answer.status); attempt += 1) {
+      await (this.deps.sleep ?? ((milliseconds) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds))))(1000 * attempt);
+      answer = await this.call("POST", "/v1/dev/tasks", { requestId, project, instructions });
+    }
     const taskId = ((answer.body as { task?: { taskId?: unknown } } | undefined)?.task?.taskId);
     if (answer.status >= 200 && answer.status < 300 && typeof taskId === "string") return { kind: "started", taskId };
     return { kind: REFUSED_STARTS.has(answer.status) ? "refused" : "error", httpStatus: answer.status };

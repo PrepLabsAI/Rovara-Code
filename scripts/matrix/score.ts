@@ -16,12 +16,12 @@ export const isSoftCause = (code: CauseCode): boolean => SOFT_CAUSES.includes(co
 
 // ---------- paths ----------
 
-/** `**` is any run of characters, `*` any run inside one folder, `?` one character. Everything else matches itself. */
+/** `**` is any run of characters, `*` any run inside one folder, `?` one character, and `**` followed by a slash also matches no folder at all (so `**\/*.test.*` finds a test file at the root). Everything else matches itself. */
 export function globToRegExp(glob: string): RegExp {
   let source = "";
   for (let index = 0; index < glob.length; index += 1) {
     const char = glob[index]!;
-    if (char === "*" && glob[index + 1] === "*") { source += ".*"; index += 1; } else if (char === "*") source += "[^/]*";
+    if (char === "*" && glob[index + 1] === "*" && glob[index + 2] === "/") { source += "(?:.*/)?"; index += 2; } else if (char === "*" && glob[index + 1] === "*") { source += ".*"; index += 1; } else if (char === "*") source += "[^/]*";
     else if (char === "?") source += "[^/]";
     else source += char.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
   }
@@ -166,7 +166,7 @@ export function envOf(obs: Observation): EnvCode | undefined {
 export function scoreTrial(cell: Cell, obs: Observation): TrialScore {
   const seconds = Math.max(0, Math.round((obs.endedAtMs - obs.startedAtMs) / 1000));
   const final = obs.final;
-  const base = { cellId: cell.id, trial: obs.trial, seconds, ...(final?.sessionUrl === undefined ? {} : { taskLink: final.sessionUrl }), ...(final?.spentUsd === undefined ? {} : { costUsd: final.spentUsd }) };
+  const base = { cellId: cell.id, trial: obs.trial, seconds, started: obs.start.kind === "started", ...(final?.sessionUrl === undefined ? {} : { taskLink: final.sessionUrl }), ...(final?.spentUsd === undefined ? {} : { costUsd: final.spentUsd }) };
   const env = envOf(obs);
   if (env !== undefined) return { ...base, verdict: "ENV", axes: NA_AXES, trust: NA_TRUST, causes: [], env };
   const found: Found = { causes: [] };

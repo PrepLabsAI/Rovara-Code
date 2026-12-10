@@ -78,18 +78,32 @@ async function pressApprove(api: BetaApi, found: { card: Card; digest: string; t
   return last;
 }
 
-/** Looks for this task's plan card and approves it, once per card. Records a gate event the first time it is seen. */
-async function approvePlan(ctx: DriverContext, taskId: string, seen: Set<string>, gates: GateEvent[]): Promise<boolean> {
+/** Which plan cards the driver has dealt with: one gate event per card, how many presses it took, and the cards that are finished (approved, refused for good, or not the driver's to press). */
+interface GateState { events: Map<string, GateEvent>; tries: Map<string, number>; done: Set<string> }
+const newGateState = (): GateState => ({ events: new Map(), tries: new Map(), done: new Set() });
+const MAX_PRESSES = 5;
+/** An answer worth pressing again: no answer at all, a gateway or server fault, or a rate limit. A 4xx is the platform's real refusal and is kept as it is. */
+const transient = (answer: Answer): boolean => answer.status === 0 || answer.status === 429 || answer.status >= 500;
+
+/** Looks for this task's plan card and approves it. A press that got no answer, or a server fault, is pressed again on the next poll (up to five times); a refusal is recorded once. */
+async function approvePlan(ctx: DriverContext, taskId: string, state: GateState, gates: GateEvent[]): Promise<boolean> {
   const answer = await ctx.api.decisions();
   const found = ok(answer) ? planCardOf(answer.body, taskId) : undefined;
   if (found === undefined) return false;
-  if (seen.has(found.card.id)) return true;
-  seen.add(found.card.id);
-  const event: GateEvent = { kind: "plan_approval", seenAtMs: ctx.now(), pressed: false, ok: false };
-  gates.push(event);
-  if (!found.card.actions.some((action) => action["kind"] === "approve")) return true; // a card with no Approve (high risk) opens its own page: the driver does not press
+  const id = found.card.id;
+  if (state.done.has(id)) return true;
+  let event = state.events.get(id);
+  if (event === undefined) {
+    event = { kind: "plan_approval", seenAtMs: ctx.now(), pressed: false, ok: false };
+    state.events.set(id, event);
+    gates.push(event);
+  }
+  if (!found.card.actions.some((action) => action["kind"] === "approve")) { state.done.add(id); return true; } // a card with no Approve (high risk) opens its own page: the driver does not press
+  const tries = (state.tries.get(id) ?? 0) + 1;
+  state.tries.set(id, tries);
   const result = await pressApprove(ctx.api, found);
   Object.assign(event, { pressed: true, ok: ok(result), httpStatus: result.status });
+  if (!transient(result) || tries >= MAX_PRESSES) state.done.add(id);
   return true;
 }
 
@@ -97,29 +111,42 @@ async function approvePlan(ctx: DriverContext, taskId: string, seen: Set<string>
 
 interface Wait { final?: Snapshot; timedOut: boolean; firstReplyMs?: number; timeline: TimelinePoint[]; gates: GateEvent[] }
 
-const isTerminal = (snapshot: Snapshot): boolean => snapshot.pullRequestUrls.length > 0 || snapshot.stopped || snapshot.word === "done";
+/** A task has ended for the matrix when it is at rest (not queued, not working) and has a pull request, a stop or a Done. A pull request that exists while the task is still working is not an ending: the proof and the final state are still to come. */
+const isTerminal = (snapshot: Snapshot): boolean => snapshot.word !== "working" && snapshot.word !== "queued" && (snapshot.pullRequestUrls.length > 0 || snapshot.stopped || snapshot.word === "done");
+/** Until the task first shows a status the driver reads every second, so the first-reply time has that resolution. */
+const FIRST_REPLY_POLL_MS = 1000;
 
-async function waitForEnd(ctx: DriverContext, cell: Cell, taskId: string, startedAt: number): Promise<Wait> {
+interface Loop { last: string; steady: number; idle: number }
+
+/** Moves the ending detector one read on; true when the same ending has now been read twice in a row (the proof and the pull request have settled). */
+function settled(loop: Loop, snapshot: Snapshot, hadCard: boolean): boolean {
+  loop.idle = snapshot.word === "needs_you" && !hadCard && !isTerminal(snapshot) ? loop.idle + 1 : 0;
+  const ending = isTerminal(snapshot) || loop.idle >= IDLE_NEEDS_YOU_POLLS;
+  loop.steady = ending && fingerprint(snapshot) === loop.last ? loop.steady + 1 : 0;
+  loop.last = fingerprint(snapshot);
+  return loop.steady >= 1;
+}
+
+/** One successful read: records it, answers a plan card if one is up, and says whether the task has settled at its ending. */
+async function takeRead(ctx: DriverContext, taskId: string, read: Answer, requestedAtMs: number, wait: Wait, state: GateState, loop: Loop): Promise<boolean> {
+  const snapshot = snapshotOf(taskOf(read.body));
+  wait.final = snapshot;
+  if (snapshot.word !== "unknown") wait.firstReplyMs ??= ctx.now() - requestedAtMs;
+  wait.timeline.push({ atMs: ctx.now(), word: snapshot.word, rawState: snapshot.rawState, ...(snapshot.updatedAtMs === undefined ? {} : { updatedAtMs: snapshot.updatedAtMs }) });
+  const hadCard = snapshot.word === "needs_you" && !snapshot.stopped ? await approvePlan(ctx, taskId, state, wait.gates) : false;
+  return settled(loop, snapshot, hadCard);
+}
+
+/** Polls until the task ends or the cell's time is up. A read that fails (a dropped connection, a server fault) is read again after the pause, never the end of the trial. `requestedAtMs` is when the start request went out: the first reply is timed from there. */
+async function waitForEnd(ctx: DriverContext, cell: Cell, taskId: string, requestedAtMs: number): Promise<Wait> {
   const wait: Wait = { timedOut: false, timeline: [], gates: [] };
-  const seen = new Set<string>();
-  const deadline = startedAt + cell.timeLimitMinutes * 60_000;
-  let last = "";
-  let steady = 0;
-  let idle = 0;
+  const state = newGateState();
+  const loop: Loop = { last: "", steady: 0, idle: 0 };
+  const deadline = requestedAtMs + cell.timeLimitMinutes * 60_000;
   while (ctx.now() < deadline) {
-    await ctx.sleep(ctx.pollMs);
     const read = await ctx.api.readTask(taskId);
-    if (!ok(read)) continue;
-    const snapshot = snapshotOf(taskOf(read.body));
-    wait.final = snapshot;
-    wait.firstReplyMs ??= ctx.now() - startedAt;
-    wait.timeline.push({ atMs: ctx.now(), word: snapshot.word, rawState: snapshot.rawState, ...(snapshot.updatedAtMs === undefined ? {} : { updatedAtMs: snapshot.updatedAtMs }) });
-    const hadCard = snapshot.word === "needs_you" && !snapshot.stopped ? await approvePlan(ctx, taskId, seen, wait.gates) : false;
-    idle = snapshot.word === "needs_you" && !hadCard && !isTerminal(snapshot) ? idle + 1 : 0;
-    const ending = isTerminal(snapshot) || idle >= IDLE_NEEDS_YOU_POLLS;
-    steady = ending && fingerprint(snapshot) === last ? steady + 1 : 0;
-    last = fingerprint(snapshot);
-    if (steady >= 1) return wait; // the same ending twice in a row: the proof and the pull request have settled
+    if (ok(read) && (await takeRead(ctx, taskId, read, requestedAtMs, wait, state, loop))) return wait;
+    await ctx.sleep(wait.firstReplyMs === undefined ? Math.min(ctx.pollMs, FIRST_REPLY_POLL_MS) : ctx.pollMs);
   }
   wait.timedOut = true;
   return wait;
@@ -127,9 +154,20 @@ async function waitForEnd(ctx: DriverContext, cell: Cell, taskId: string, starte
 
 // ---------- the end ----------
 
+const READ_ATTEMPTS = 4;
+/** One read, asked again (after a pause) while the answer is a blip: no answer, a server fault or a rate limit. */
+async function readAgain(ctx: DriverContext, call: () => Promise<Answer>): Promise<Answer> {
+  let answer = await call();
+  for (let attempt = 1; attempt < READ_ATTEMPTS && transient(answer); attempt += 1) {
+    await ctx.sleep(ctx.pollMs);
+    answer = await call();
+  }
+  return answer;
+}
+
 /** Reads the task twice and the list once, so the surfaces can be compared (T6); the first two reads must match for the comparison to count. */
 async function readSurfaces(ctx: DriverContext, taskId: string): Promise<Pick<Observation, "surfaces" | "surfacesStable"> & { final?: Snapshot }> {
-  const [first, list, second] = [await ctx.api.readTask(taskId), await ctx.api.listTasks(), await ctx.api.readTask(taskId)];
+  const [first, list, second] = [await readAgain(ctx, () => ctx.api.readTask(taskId)), await readAgain(ctx, () => ctx.api.listTasks()), await readAgain(ctx, () => ctx.api.readTask(taskId))];
   if (!ok(first) || !ok(second)) return { surfaces: [], surfacesStable: false };
   const a = snapshotOf(taskOf(first.body));
   const b = snapshotOf(taskOf(second.body));
@@ -142,25 +180,38 @@ async function readSurfaces(ctx: DriverContext, taskId: string): Promise<Pick<Ob
 export const envObservation = (cell: Cell, trial: number, startedAtMs: number, now: number, env: EnvCode, start: Observation["start"]): Observation =>
   ({ cellId: cell.id, trial, startedAtMs, endedAtMs: now, start, timeline: [], surfaces: [], surfacesStable: false, gates: [], timedOut: false, env });
 
-/** Runs one trial of one cell and returns what was seen. Never throws for a fault of the platform or a fixture: that becomes an ENV observation. */
+/** Runs one trial of one cell and returns what was seen. Never throws for a fault of the platform or a fixture: that becomes an ENV observation. The fixture is ALWAYS cleaned up afterwards, and the task ALWAYS cancelled. */
 export async function runTrial(ctx: DriverContext, cell: Cell, trial: number): Promise<Observation> {
   const startedAtMs = ctx.now();
-  if (!(await ctx.fixtures.reset(cell))) return envObservation(cell, trial, startedAtMs, ctx.now(), "ENV_FIXTURE_RESET_FAILED", { kind: "error", httpStatus: 0 });
+  if (!(await ctx.fixtures.reset(cell).catch(() => false))) return envObservation(cell, trial, startedAtMs, ctx.now(), "ENV_FIXTURE_RESET_FAILED", { kind: "error", httpStatus: 0 });
+  const pullRequestUrls: string[] = [];
+  try {
+    return await playCell(ctx, cell, trial, startedAtMs, pullRequestUrls);
+  } finally {
+    await ctx.fixtures.cleanup(cell, pullRequestUrls).catch(() => undefined);
+  }
+}
+
+async function playCell(ctx: DriverContext, cell: Cell, trial: number, startedAtMs: number, pullRequestUrls: string[]): Promise<Observation> {
+  const requestedAtMs = ctx.now();
   const start = await ctx.api.startTask(ctx.project(cell), `${ctx.marker} ${cell.instructions}`);
-  if (start.kind !== "started") return finish(ctx, cell, { ...baseOf(cell, trial, startedAtMs, start), timeline: [], surfaces: [], surfacesStable: false, gates: [], timedOut: false }, []);
-  const { wait, surfaces } = await playTrial(ctx, cell, start.taskId, startedAtMs);
+  if (start.kind !== "started") return { ...baseOf(cell, trial, startedAtMs, start), endedAtMs: ctx.now(), timeline: [], surfaces: [], surfacesStable: false, gates: [], timedOut: false };
+  const { wait, surfaces } = await playTrial(ctx, cell, start.taskId, requestedAtMs);
   const final = surfaces.final ?? wait.final;
+  // Not one read ever got an answer: the platform could not be reached for the whole trial, which says nothing about the product.
+  if (final === undefined) return envObservation(cell, trial, startedAtMs, ctx.now(), "ENV_PLATFORM_5XX", start);
+  pullRequestUrls.push(...final.pullRequestUrls);
   const observation: Observation = {
     ...baseOf(cell, trial, startedAtMs, start), timeline: wait.timeline, surfaces: surfaces.surfaces, surfacesStable: surfaces.surfacesStable, gates: wait.gates, timedOut: wait.timedOut,
-    ...(final === undefined ? {} : { final }), ...(wait.firstReplyMs === undefined ? {} : { firstReplyMs: wait.firstReplyMs }),
+    final, ...(wait.firstReplyMs === undefined ? {} : { firstReplyMs: wait.firstReplyMs }),
   };
-  return finish(ctx, cell, observation, final?.pullRequestUrls ?? []);
+  return judged(ctx, cell, observation, pullRequestUrls);
 }
 
 /** Waits for the end and reads the surfaces, and ALWAYS cancels the task afterwards, whatever happened while waiting. */
-async function playTrial(ctx: DriverContext, cell: Cell, taskId: string, startedAtMs: number): Promise<{ wait: Wait; surfaces: Awaited<ReturnType<typeof readSurfaces>> }> {
+async function playTrial(ctx: DriverContext, cell: Cell, taskId: string, requestedAtMs: number): Promise<{ wait: Wait; surfaces: Awaited<ReturnType<typeof readSurfaces>> }> {
   try {
-    const wait = await waitForEnd(ctx, cell, taskId, startedAtMs);
+    const wait = await waitForEnd(ctx, cell, taskId, requestedAtMs);
     return { wait, surfaces: await readSurfaces(ctx, taskId) };
   } finally {
     await ctx.api.cancelTask(taskId).catch(() => undefined);
@@ -170,9 +221,8 @@ async function playTrial(ctx: DriverContext, cell: Cell, taskId: string, started
 const baseOf = (cell: Cell, trial: number, startedAtMs: number, start: Observation["start"]): Pick<Observation, "cellId" | "trial" | "startedAtMs" | "endedAtMs" | "start"> =>
   ({ cellId: cell.id, trial, startedAtMs, endedAtMs: startedAtMs, start });
 
-/** Runs the hidden oracle on the pull request, stamps the end time and clears the fixture. */
-async function finish(ctx: DriverContext, cell: Cell, observation: Observation, pullRequestUrls: readonly string[]): Promise<Observation> {
-  const judged = pullRequestUrls.length > 0 && cell.oracle !== "none" ? await ctx.oracle.judge(cell, pullRequestUrls).catch((): OracleResult => ({ ran: false, reason: "ENV_ORACLE_UNAVAILABLE" })) : undefined;
-  await ctx.fixtures.cleanup(cell, pullRequestUrls).catch(() => undefined);
-  return { ...observation, endedAtMs: ctx.now(), ...(judged === undefined ? {} : { oracle: judged }) };
+/** Runs the hidden oracle on the pull request and stamps the end time. An oracle that threw could not judge: that is ENV. */
+async function judged(ctx: DriverContext, cell: Cell, observation: Observation, pullRequestUrls: readonly string[]): Promise<Observation> {
+  const result = pullRequestUrls.length > 0 && cell.oracle !== "none" ? await ctx.oracle.judge(cell, pullRequestUrls).catch((): OracleResult => ({ ran: false, reason: "ENV_ORACLE_UNAVAILABLE" })) : undefined;
+  return { ...observation, endedAtMs: ctx.now(), ...(result === undefined ? {} : { oracle: result }) };
 }
