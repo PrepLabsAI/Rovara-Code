@@ -82,6 +82,8 @@ import { createSessionRoutes } from "./app/session-routes.js"; import { INBOX_PA
 import { createLocalPlaybook } from "./app/playbook.js";
 import { isKnownFailingPath, routeKnownFailing } from "./known-failing-routes.js";
 import { isProjectRulesPath, routeProjectRules } from "./project-rules-routes.js";
+import { taskEvidenceViewOf } from "./task-evidence-view.js";
+import { isProjectBrowserEvidencePath, routeProjectBrowserEvidence } from "./project-browser-evidence-routes.js";
 import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js";
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
@@ -371,7 +373,7 @@ const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boo
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
   isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isAgentGuardrailsPath, isIdentityLinkingSettingPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
-  isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath, isProjectRulesPath,
+  isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath, isProjectRulesPath, isProjectBrowserEvidencePath,
 ];
 
 /** Only the methods the core's handlers serve: anything else under these paths stays the old broker's (a playbook PUT is its editor's). */
@@ -833,7 +835,7 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
   const { timer, target } = ctx;
   // Another company's task, or none, answers the same "not found" (the rule checks the company first). A person's own read also lets the People list's commenters and viewers read it (C6, the same
   // live rule) and someone the owner shared the task with (spec 067); a script token reads exactly as before (its own closed list), never through People.
-  const { task: record } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId }));
+  const { task: record, codeDetails } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId }));
   // The three parts below read different records and write none the others read: the testing view needs the block's observation written first (so those two stay in order); the task view and the e2e projection wait for nobody. All three finish before the answer, and a failure answers as the first of them in this order (allInOrder).
   const [testing, view, e2e] = await allInOrder([
     timed(timer, "testing", async () => {
@@ -845,7 +847,9 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
   ]);
   // Blocked says why and what to do next (the failed check and the end of its output, or a missing project secret); nothing for a task that is not blocked.
   const blocked = await hostedBlockedWhy(target.runtime.flow.deps, target.blobs, record, maySeeTaskMoney(target, record, ctx.caller, ctx.membership)).catch(() => undefined);
-  return json(200, { task: { ...view, ...(testing === undefined ? {} : { testing }), ...(blocked === undefined ? {} : { blocked }), ...e2e } });
+  // TE-H1: the before and after pictures of the current code, as `evidence.browser` rows. Code-derived, so only for a reader of the code details, and never for a script token (the file route is not its own). Optional: left out when there are none.
+  const evidence = codeDetails && ctx.caller.scriptToken === undefined ? await timed(timer, "evidence", () => taskEvidenceViewOf(target.runtime.flow.deps, target.blobs, record)) : undefined;
+  return json(200, { task: { ...view, ...(testing === undefined ? {} : { testing }), ...(blocked === undefined ? {} : { blocked }), ...(evidence === undefined ? {} : { evidence }), ...e2e } });
 }
 
 async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
@@ -1126,6 +1130,13 @@ async function handleProjectOpsRoute(ctx: RouteContext): Promise<RouteOutcome> {
     return await routeProjectRules({
       flow: ctx.target.runtime.flow.deps, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, members: ctx.target.wiring.members, webApp: ctx.caller.webApp === true,
       path: ctx.path, request: ctx.request, playbook: ctx.target.wiring.playbook, audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
+    });
+  }
+  if (isProjectBrowserEvidencePath(ctx.path, ctx.request.method)) {
+    // TE-H1: the project's browser-evidence recipe. The company's own runtime and store; the live company role (membership's) and the project grant are read for this request; the request's audit sink names the caller. A script token is refused before it gets here.
+    return await routeProjectBrowserEvidence({
+      flow: ctx.target.runtime.flow.deps, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, members: ctx.target.wiring.members,
+      path: ctx.path, request: ctx.request, audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
     });
   }
   if (isKnownFailingPath(ctx.path, ctx.request.method)) {

@@ -266,8 +266,8 @@ export const DeveloperTaskViewSchema = z.object({
   verificationReport: VerificationReportSchema.optional(),
   /** Playbook P3 (version 2 only, full reads only, like `verificationReport`): the proof table of the approved plan's requirements, as the pull request's Proof section has it. Absent when there is no approved plan with claims. */
   proofTable: ProofTableViewSchema.optional(),
-  /** Proof and evidence P1 (version 2 only, full reads only, like `proofTable`): the evidence of the code now on the task, with every artifact as a link behind sign-in. Absent until the broker has built one for the current candidate. */
-  evidence: EvidenceViewReadSchema.optional(),
+  /** Proof and evidence P1 (version 2 only, full reads only, like `proofTable`): the evidence of the code now on the task, with every artifact as a link behind sign-in. Absent until the broker has built one for the current candidate (the hosted read carries it when the pack holds TE-H1 browser pictures: `browser[]` rows, `scenarioId` the page's route). Read tolerantly: a view this client cannot read is left out, never a failed task. */
+  evidence: EvidenceViewReadSchema.optional().catch(undefined),
   /** Setup and test health SH19 (version 2 only, full reads only, only while the four-results switch is on): one of Verified, Code failed, Partially verified or Blocked by environment for the code now on the task, with one row per check. Absent while the switch is off or the result is not decided yet. */
   testing: TestingViewSchema.optional(),
   /** Design review (DR11, version 2 only): the Design first and Skip buttons for the person reading, decided by the broker. Absent when design review is not offered for the task. */
