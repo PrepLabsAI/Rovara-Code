@@ -262,7 +262,8 @@ async function recordEvents(deps: CallbackDeps, operation: OperationRecord, body
   // The spend warnings (money-stop.ts `recordSpendWarning`): the booking found the task within its limit and says what it had spent against it, so 75% and 90% of the limit are each said once on the task's own
   // activity. Best effort and never fails the batch; said after the booking, ahead of this batch's own lines, so the warning is in the task's lines by the time the run reports its next one.
   const warnFigures = (booked as { spendWarningFigures?: SpendFigures } | undefined)?.spendWarningFigures;
-  if (warnFigures !== undefined) await recordSpendWarning(deps.flow, operation, warnFigures);
+  const warnTask = (booked as { spendWarningTask?: unknown } | undefined)?.spendWarningTask;
+  if (warnFigures !== undefined && typeof warnTask === "string" && warnTask !== "") await recordSpendWarning(deps.flow, operation, warnTask, warnFigures);
   // The work item checkpoints of an ordered run (spec 059) are judged against the approved run and written into the task's workflow BEFORE the batch is acknowledged: the worker goes on to the next item only
   // when this returns, so what a retry resumes from is what was durably recorded. A checkpoint that does not continue the approved run is refused (the worker then fails the operation).
   await recordWorkItemProgress(deps.flow, operation, parsed);

@@ -396,10 +396,11 @@ describe("the run is stopped as its usage is booked (the broker root's wiring an
   it("answers the batch that takes the task past its cap with the stop's code, and only that one", async () => {
     const { store, money } = await root(A);
     const operation = { id: randomUUID(), workspaceId: randomUUID(), companyId: A } as unknown as OperationRecord;
-    await store.put({ item: { ...taskPointerKey(operation.companyId, operation.workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId: randomUUID() } });
+    const pointedTask = randomUUID();
+    await store.put({ item: { ...taskPointerKey(operation.companyId, operation.workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId: pointedTask } });
     const at = (n: number) => `${DAY}T10:00:0${String(n)}.000Z`;
     // A run within its limit passes on what the task had spent against the limit (the 75% and 90% warnings are said from it).
-    expect(await money.bookUsage(operation, [{ type: "usage", timestamp: at(1), payload: telemetry(4_000_000) }])).toEqual({ booked: 1, unreadable: 0, spendWarningFigures: { spentMicros: 4_000_000, limitMicros: 5_000_000 } });
+    expect(await money.bookUsage(operation, [{ type: "usage", timestamp: at(1), payload: telemetry(4_000_000) }])).toEqual({ booked: 1, unreadable: 0, spendWarningFigures: { spentMicros: 4_000_000, limitMicros: 5_000_000 }, spendWarningTask: pointedTask });
     expect(await money.bookUsage(operation, [{ type: "progress", timestamp: at(2), payload: {} }])).toEqual({ booked: 0, unreadable: 0 });
     expect(await money.bookUsage(operation, [{ type: "usage", timestamp: at(3), payload: telemetry(1_000_000) }])).toEqual({ booked: 1, unreadable: 0, spendStop: "task_cap", spendStopFigures: { spentMicros: 5_000_000, limitMicros: 5_000_000 } });
     // Without the caps (a root that does not wire the stop) nothing is read.
@@ -489,7 +490,9 @@ describe("spend warnings at 75% and 90% of the task's limit (D7), said once each
       modules: [coreAdapter({ point: "storage", name: "memory", owner: "test", create: () => store }), coreAdapter({ point: "metering", name: "exact", owner: "test", create: () => exactMeter }), ...modules.filter((module) => module.point !== "metering")],
       context: { now: () => NOW, env: {}, clients: {}, log: () => undefined }, areas: [],
     });
-    const money = coreMoneyWiring(registry, A, () => NOW, SETTINGS);
+    // The limit is read at each booking, so a test raises it (as Keep going does) by changing this object.
+    const settings: HostedAdmissionSettings = { ...SETTINGS };
+    const money = coreMoneyWiring(registry, A, () => NOW, settings);
     const queued: unknown[] = [];
     const flow = {
       companyId: A, store, callbackSigningKey: signingKey, now: () => NOW, moneyStop: {} as MoneyStop,
@@ -517,7 +520,9 @@ describe("spend warnings at 75% and 90% of the task's limit (D7), said once each
       const rows = await store.query({ pk: workspaceKey(A, workspaceId).pk, sk: { op: "beginsWith", prefix: "EVENT#" } });
       return rows.items.flatMap((row) => { const message = (row["payload"] as { message?: unknown } | null | undefined)?.message; return typeof message === "string" && message.startsWith("Heads up") ? [message] : []; });
     };
-    return { store, workspaceId, operation, send, warnings, queued };
+    /** The task the workspace's pointer names now (a workspace may come to carry another task). */
+    const pointTo = async (id: string) => { await store.put({ item: { ...taskPointerKey(A, workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId: id } }); };
+    return { store, workspaceId, operation, send, warnings, queued, settings, pointTo };
   }
 
   it("says nothing below 75%, then 75% once, then 90% once, then the hard stop at the limit says no warning of its own", async () => {
@@ -556,7 +561,37 @@ describe("spend warnings at 75% and 90% of the task's limit (D7), said once each
     const second = await w.operation();
     await w.send(second, 100_000);
     await w.send(second, 800_000);
-    expect(await w.warnings()).toEqual([spendWarningWords(75, 3_800_000, LIMIT), spendWarningWords(90, 4_700_000, LIMIT)]);
+    // Two runs: the lines sit under their own run, so their order is by run id, not by time.
+    expect([...await w.warnings()].sort()).toEqual([spendWarningWords(75, 3_800_000, LIMIT), spendWarningWords(90, 4_700_000, LIMIT)].sort());
+  });
+
+  it("is once per TASK: another task that comes to share the workspace says its own 75% and 90% lines", async () => {
+    const w = await rig();
+    const run = await w.operation();
+    await w.send(run, 3_800_000);
+    expect(await w.warnings()).toEqual([spendWarningWords(75, 3_800_000, LIMIT)]);
+    // A second task on the same workspace (its spend starts at 0): the first task's marker does not silence it.
+    await w.pointTo(randomUUID());
+    await w.send(run, 3_900_000);
+    expect(await w.warnings()).toEqual([spendWarningWords(75, 3_800_000, LIMIT), spendWarningWords(75, 3_900_000, LIMIT)]);
+  });
+
+  it("after Keep going raises the limit, 75% and 90% of the NEW limit are said again, once each", async () => {
+    const w = await rig();
+    const run = await w.operation();
+    await w.send(run, 4_600_000);
+    expect(await w.warnings()).toEqual([spendWarningWords(90, 4_600_000, LIMIT)]);
+    // Keep going: the task's limit goes from $5 to $10 (more room asked for and given).
+    w.settings.taskCapMicros = 10_000_000;
+    await w.send(run, 100_000);
+    expect(await w.warnings()).toHaveLength(1);
+    await w.send(run, 2_800_000);
+    expect(await w.warnings()).toEqual([spendWarningWords(90, 4_600_000, LIMIT), spendWarningWords(75, 7_500_000, 10_000_000)]);
+    await w.send(run, 1_500_000);
+    expect(await w.warnings()).toEqual([spendWarningWords(90, 4_600_000, LIMIT), spendWarningWords(75, 7_500_000, 10_000_000), spendWarningWords(90, 9_000_000, 10_000_000)]);
+    // The same limit never repeats a line it already said.
+    await w.send(run, 100_000);
+    expect(await w.warnings()).toHaveLength(3);
   });
 
   it("the words name the share and the figures to the nearest cent", () => {

@@ -262,15 +262,16 @@ export async function requestSpendStop(deps: TaskFlowDeps, operation: OperationR
  * The spend warnings (owner decision D7, 2026-12-10): a task says so on its own activity when its spend reaches 75% and again at 90% of its limit, once each, before the hard stop at the limit. Said as a progress line
  * (the same event the stop's own line is), so every client that shows the run's lines shows it. Called with the figures the run's usage booking read (`RunSpendReading.taskFigures`: the task's spend and the limit it is held to,
  * the project's own when lower). Once per task and share: the line, the run's event counter and a once-marker per share go in one transaction (a booking racing another cannot say it twice), and a spend that jumps past both
- * shares says the higher one only (the lower is marked said, a stale 75% line after a 90% is noise). A task already at its limit is the stop's, never a warning (`spendWarningReached`). Best effort: the spend is booked and the
+ * shares says the higher one only (the lower is marked said, a stale 75% line after a 90% is noise). The once-marker is per TASK and per LIMIT (a workspace may carry more than one task, and Keep going raises the limit): a raised limit is a new
+ * ladder, so 75% and 90% of the NEW limit are said again once the spend reaches them. A task already at its limit is the stop's, never a warning (`spendWarningReached`). Best effort: the spend is booked and the
  * stop still holds, so a failure here is only logged.
  */
-export async function recordSpendWarning(deps: Pick<TaskFlowDeps, "store" | "companyId" | "now" | "log">, operation: OperationRecord, figures: SpendFigures): Promise<void> {
+export async function recordSpendWarning(deps: Pick<TaskFlowDeps, "store" | "companyId" | "now" | "log">, operation: OperationRecord, taskId: string, figures: SpendFigures): Promise<void> {
   const percent = spendWarningReached(figures.spentMicros, figures.limitMicros);
   if (percent === undefined) return;
   try {
     const location = await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId);
-    const marker = (share: number) => location.row(`EVENTONCE#spend-warning#${String(share)}`);
+    const marker = (share: number) => location.row(`EVENTONCE#spend-warning#${taskId}#${String(figures.limitMicros)}#${String(share)}`);
     for (let attempt = 0; attempt < STOP_LINE_ATTEMPTS; attempt += 1) {
       if (await deps.store.get(marker(percent)) !== undefined) return;
       const current = (await deps.store.get(location.operationKey(operation.id)))?.["eventSequence"];

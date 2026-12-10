@@ -149,11 +149,11 @@ it("every direct check of the signed authorization names itself (unit)", () => {
   expect(runPriceDenial(parseTaskClaims({ ...claims, mdl: [pi.model] })!, "bedrock", catalog, source, price as never, now)).toBeUndefined();
 });
 
-it("D7: only the account, ledger and request-size checks still refuse; every price check is price doubt (logged, charged, never refused)", () => {
+it("D7: only the account, ledger, request-size and signed-price-required checks still refuse (an allow-list of doubt); every price check is price doubt (logged, charged, never refused)", () => {
   const all = ["company_mismatch", "model_mismatch", "token_expired", "provider_mismatch", "source_mismatch", "connection_changed", "tariff_snapshot_changed", "price_operator_review", "price_estimated", "price_version_changed", "rate_above_ceiling",
     "signed_price_missing", "rovara_signed_price_missing", "price_usage_estimated", "receipts_unavailable", "settlement_unavailable", "input_unbounded", "media_unsupported", "image_unbounded", "price_basis_missing", "snapshot_mismatch", "snapshot_version_mismatch", "cache_write_price_unknown"];
   expect(all.filter((reason) => !isPriceDoubt(reason)).sort()).toEqual([...STILL_REFUSED_REASONS].sort());
-  expect(all.filter(isPriceDoubt).sort()).toEqual(["cache_write_price_unknown", "price_basis_missing", "price_estimated", "price_operator_review", "price_usage_estimated", "price_version_changed", "rate_above_ceiling", "rovara_signed_price_missing", "signed_price_missing", "snapshot_mismatch", "snapshot_version_mismatch", "tariff_snapshot_changed", "token_expired"]);
+  expect(all.filter(isPriceDoubt).sort()).toEqual(["cache_write_price_unknown", "price_basis_missing", "price_estimated", "price_operator_review", "price_usage_estimated", "price_version_changed", "rate_above_ceiling", "rovara_signed_price_missing", "snapshot_mismatch", "snapshot_version_mismatch", "tariff_snapshot_changed", "token_expired"]);
 });
 it("every failing direct check is listed, so a price check that fails first never hides an account check that still refuses (D7)", () => {
   const base: RunPrice = { companyId: claims.cid, model: pi.model, catalogModel: catalog, provider: "bedrock", sourceId: "s", connectionRevision: "r", expiresAt: now - 1, snapshotHash: "h", snapshotVersion: 8, inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 0.25, cacheWriteUsdPerMillion: 6 };

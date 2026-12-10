@@ -745,7 +745,7 @@ export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, comp
       const taskId = (await store.get((await workspaceKeys({ store, companyId: operation.companyId }, operation.workspaceId)).taskPointerKey()))?.["taskId"];
       const reading = typeof taskId === "string" && taskId !== "" ? await runSpendReading({ store, ledger, settings, now, projectTaskCap, nextCallMicros }, companyId, taskId) : { state: "spend_unknown" as const };
       // A run within every limit passes on what the task had spent against its limit, so the callback layer can say the 75% and 90% warnings (core/task-flow/money-warning.ts).
-      return reading.state === "within" ? { ...booked, ...(reading.taskFigures === undefined ? {} : { spendWarningFigures: reading.taskFigures }) } : { ...booked, spendStop: reading.state, ...(reading.figures === undefined ? {} : { spendStopFigures: reading.figures }) };
+      return reading.state === "within" ? { ...booked, ...(reading.taskFigures === undefined || typeof taskId !== "string" ? {} : { spendWarningFigures: reading.taskFigures, spendWarningTask: taskId }) } : { ...booked, spendStop: reading.state, ...(reading.figures === undefined ? {} : { spendStopFigures: reading.figures }) };
     },
     holdSweep: createHostedHoldSweep({ store, companyId, now }),
   };
