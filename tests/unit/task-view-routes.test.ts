@@ -7,6 +7,7 @@ import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
+import { overrideItem, overrideKey } from "../../packages/broker/src/core/task-flow/overrides.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { etagMatches } from "../../packages/broker/src/core-host/task-view-route.js";
@@ -60,7 +61,7 @@ async function hosted() {
     await writeInvolvedRow({ store: world.store }, { companyId: FAKE_COMPANY, personId: caller.principal.personId, taskId: task.taskId, createdAt });
   };
   const row = async (caller: DeployedCaller) => (JSON.parse((await call(caller, "/v1/dev/tasks?involved=1"))!.body) as { tasks: Array<Record<string, unknown>> }).tasks[0]!;
-  return { world, routes, own, other, runtime, taskId: task.taskId, put, read, viewRoute, involve, row };
+  return { world, store: world.store, routes, own, other, runtime, taskId: task.taskId, put, read, viewRoute, involve, row };
 }
 
 const wf = (extra: Record<string, unknown>): WorkflowSnapshot => WorkflowSnapshotSchema.parse({ ...blockedReview(), blockReason: undefined, ...extra });
@@ -261,5 +262,50 @@ describe("the answer still reads with the tolerant readers", () => {
     const { view: _view, ...released } = task;
     void _view;
     expect(DeveloperTaskViewSchema.parse(released).view).toBeUndefined();
+  });
+});
+
+describe("the overrides on a task reach the page in the view (`overrides`)", () => {
+  const SECRET = `ghp_${"a1B2c3D4e5F6g7H8i9J0".repeat(2)}`;
+  const REASON = "The migration drop is the intended cleanup; reviewed with the data owner.";
+  const seedOverrides = async (world: Awaited<ReturnType<typeof hosted>>) => {
+    await world.store.transact([
+      overrideItem({ kind: "plan_check", taskId: world.taskId, requestId: randomUUID(), personId: "p-ada", name: "Ada", reason: REASON, at: "2026-12-11T09:00:00.000Z", revision: 4, artifactDigest: "a".repeat(64), problemCount: 2, problemsDigest: "b".repeat(64) }, new Date("2026-12-11T09:00:00.000Z")),
+      overrideItem({ kind: "login_bypass", taskId: world.taskId, requestId: randomUUID(), personId: "p-max", name: "Max", reason: "The flag is a test helper.", at: "2026-12-11T10:00:00.000Z", candidateDigest: "c".repeat(64), files: [{ path: "src/auth/session.ts", kind: "auth_skip_flag" }] }, new Date("2026-12-11T10:00:00.000Z")),
+    ]);
+  };
+  it("lists each override oldest first with its kind, who, when and reason, and nothing else (no digest, finding or person id), on the task read and the view route alike", async () => {
+    const world = await hosted();
+    await world.put(wf({ stage: "IMPLEMENT", state: "RUNNING", revision: 4 }));
+    expect(((await world.read())["view"] as Record<string, unknown>)["overrides"]).toBeUndefined();
+    await seedOverrides(world);
+    const fromRead = (await world.read())["view"] as Record<string, unknown>;
+    const fromRoute = (JSON.parse((await world.viewRoute())!.body) as { view: Record<string, unknown> }).view;
+    const expected = [{ kind: "plan_check", by: "Ada", at: "2026-12-11T09:00:00.000Z", reason: REASON }, { kind: "login_bypass", by: "Max", at: "2026-12-11T10:00:00.000Z", reason: "The flag is a test helper." }];
+    expect(fromRead["overrides"]).toEqual(expected);
+    expect(fromRoute["overrides"]).toEqual(expected);
+    expect(TaskViewSchema.parse(fromRead).overrides).toEqual(expected);
+  });
+  it("redacts the reason again when it is read (a row that holds a token never shows it)", async () => {
+    const world = await hosted();
+    await world.put(wf({ stage: "IMPLEMENT", state: "RUNNING", revision: 4 }));
+    // A row written some other way, with the text as typed.
+    await world.store.put({ item: { ...overrideKey(world.taskId, "plan_check", randomUUID()), entityType: "TASK_OVERRIDE", overrideKind: "plan_check", taskId: world.taskId, requestId: randomUUID(), personId: "p", name: "Ada", reason: `Fine. Key ${SECRET} was rotated.`, at: "2026-12-11T09:00:00.000Z" } });
+    const overrides = ((await world.read())["view"] as { overrides: Array<{ reason: string }> }).overrides;
+    expect(overrides).toHaveLength(1);
+    expect(overrides[0]!.reason).not.toContain(SECRET);
+    expect(overrides[0]!.reason).toContain("Fine.");
+  });
+  it("is never served to a reader the task read refuses", async () => {
+    const world = await hosted();
+    await world.put(wf({ stage: "IMPLEMENT", state: "RUNNING", revision: 4 }));
+    await seedOverrides(world);
+    const nobody: DeployedCaller = { ...world.own, principal: { ...world.own.principal, personId: "no-membership" } };
+    const answers = [(await world.viewRoute(nobody))!, (await world.routes.route(request("GET", `/v1/dev/tasks/${world.taskId}`), nobody))!];
+    for (const answer of answers) {
+      expect(answer.statusCode).toBeGreaterThanOrEqual(400);
+      expect(answer.body).not.toContain(REASON);
+      expect(answer.body).not.toContain("overrides");
+    }
   });
 });

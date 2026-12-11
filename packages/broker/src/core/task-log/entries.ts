@@ -1,7 +1,7 @@
 // Builders for the task log's entries (`@agentx/contracts` `task-log.ts`). Every text is made safe when it is written, once, for every surface that will draw it: credentials redacted, control characters made
 // spaces, one line, cut at the entry's bound (by characters, never in the middle of one). An entry whose text comes out empty is not written. Every builder is pure (no clock, no store), so the same event gives the
 // same entry with the same key, and a repeat of it is the same row.
-import { TICKET_QUEUE_STOPPED_PREFIX, isTicketQueuedWords } from "../ticket-updates/moments.js";
+import { TICKET_QUEUE_STOPPED_PREFIX, isTicketQueuedWords } from "../ticket-updates/queue-words.js";
 import { createHash } from "node:crypto";
 import { CHAT_METHOD_PREFIX } from "../../ports/policy-defaults.js";
 import {

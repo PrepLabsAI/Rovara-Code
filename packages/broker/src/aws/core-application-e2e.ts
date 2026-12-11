@@ -12,7 +12,6 @@ import { readAccountRegistryEntries } from "../core/e2e/account-registry.js";
 import { acceptStep } from "../core/task-flow/stage-machine.js";
 import { RENEWAL_FAILED_REASON, accountsNeedRenewal, recordSignIns, renewAfterPassedRound, renewWithSnapshot, signInOutcomes, type BrowserRenewalDeps } from "../core/browser-testing/renewal.js";
 import { readProjectProfile } from "../core/environment/profile-store.js";
-import { readPaused } from "../core/browser-testing/state.js";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { dispatchRowItem } from "../core/task-flow/dispatch-rows.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
@@ -53,7 +52,6 @@ export function wireHostedApplicationE2E(input: { flow: TaskFlowDeps; objects: O
   // Browser testing: the 90-day renewal of the project's test accounts, and the page's per-account sign-in result. Both are the flow's own rows, written best effort and never part of a verdict.
   const renewal: BrowserRenewalDeps = { store: flow.store, companyId: flow.companyId, objects, now: () => (flow.now?.() ?? new Date()).getTime(), ...(flow.log === undefined ? {} : { log: (entry) => flow.log?.(entry) }) };
   const planning = { context: createApplicationPlanningContext({
-    paused: async (task) => readPaused(flow.store, flow.companyId, task.project),
     renewAccounts: async (task, approved) => {
       const result = await renewWithSnapshot(renewal, task.project, approved.snapshot, approved.proposalSha256);
       if (result.status !== "failed") return { ok: true };

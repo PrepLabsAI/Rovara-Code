@@ -29,7 +29,7 @@ import type { SessionChange } from "../../core/sessions/summary.js";
 import type { TaskCaller } from "../../core/task-flow/deps.js";
 import type { TaskFlow } from "../../core/task-flow/flow.js";
 import { createStoreProjectSource } from "../../core/task-flow/project-source.js";
-import { readTicketUpdates, readWriteAccess, refreshTicketThread, saveTicketUpdates, ticketMomentsOnChange, ticketUpdatesHandler, type TicketUpdatesDependencies } from "../../core/ticket-updates/index.js";
+import { readTicketUpdates, readWriteAccess, saveTicketUpdates, ticketMomentsOnChange, type TicketUpdatesDependencies } from "../../core/ticket-updates/index.js";
 import { taskLogMilestoneHandler } from "../../core/task-log/milestones.js";
 import type { TaskLogHooks } from "../../core/task-log/hooks.js";
 import type { BrokerRequest, BrokerResponse } from "../../handler.js";
@@ -50,8 +50,10 @@ export interface LocalIntakeDeps {
   /** A key only this install holds (derived from its root key): a ticket's fence label is made from it. */
   fenceKey: Uint8Array;
   log?: ((entry: Record<string, unknown>) => void) | undefined;
-  /** The task log's hook: the ticket's thread is brought up to date when an answer, a decision or a question lands (`core/task-log/hooks.ts`). Absent: only a milestone updates the thread. */
+  /** The task log's hook: the one notifier is told when an answer, a decision or a question lands (`core/task-log/hooks.ts`). Absent: only a change of the task tells it. */
   taskLog?: Pick<TaskLogHooks, "subscribe"> | undefined;
+  /** The one notifier (`core/notifier`), told of a task that started from a ticket and of one whose log gained entries; what a ticket is told is its. Absent: this install writes nothing to a ticket. */
+  notify?: ((taskId: string) => Promise<unknown>) | undefined;
   /** The plan's summary for the task log (`core/task-log/plan-summary-source.ts`), read when the plan waits for review. Late-bound by the host: the decision gate it needs is made after intake. */
   planSummaryOf?: TicketUpdatesDependencies["planSummaryOf"];
 }
@@ -61,9 +63,7 @@ export interface LocalIntake {
   routes(request: BrokerRequest, caller: TaskCaller): Promise<BrokerResponse | undefined>;
   /** One pass of the poll over every source that is due (the timer calls it). */
   poll(): Promise<PollReport>;
-  /** Brings up to date the ticket threads whose root comment was edited a moment ago when something new landed (the timer calls it). */
-  flushThreads(): Promise<void>;
-  /** For `SummaryDependencies.onChange`: a ticket's task whose plan waits, or that was closed, tells its ticket. */
+  /** For `SummaryDependencies.onChange`: a ticket's task whose plan waits, or that was closed, gets that moment in the task log. */
   onSessionChange(change: SessionChange): Promise<void>;
   /** The engine's ports, for tests and for a later webhook receiver. */
   readonly ports: IntakePorts;
@@ -113,28 +113,16 @@ export function createLocalIntake(deps: LocalIntakeDeps): LocalIntake {
   const projects = createStoreProjectSource(store, companyId);
 
   const ports = intakePortsOf({
-    store, companyId, now: deps.now, log, identity: registry.require("identity"), access: flow.deps.access, flow, owner, milestones: deps.milestones, fenceKey: deps.fenceKey,
+    store, companyId, now: deps.now, log, identity: registry.require("identity"), access: flow.deps.access, flow, owner, fenceKey: deps.fenceKey,
+    ...(deps.notify === undefined ? {} : { told: async (taskId: string) => { await deps.notify!(taskId); } }),
     // A flood of tickets nobody can start is not stored past the limit: the owner is told once by a line in the log and by the list itself, which says how many wait.
     notifyWaitingFull: async (_org, project) => { log("waiting_full", { project }); },
   });
 
-  // The write-back: a milestone handler on the ticket the task started from. Registered once, before the first milestone is written.
-  // A laptop's tasks are the owner's alone (`taskShared` absent), so a thread above `status_only` is written only where the tracker can make an internal comment; and it has no address for the task's page (http), so no link.
-  const ticketDeps: TicketUpdatesDependencies = { store, now: deps.now, trackerFor, scope, log, planSummaryOf: (orgId, taskId) => (deps.planSummaryOf === undefined ? Promise.resolve(undefined) : deps.planSummaryOf(orgId, taskId)) };
-  // The task log hears the milestones first (its entries are then there when the ticket's thread is drawn), and the ticket's handler second.
+  // The task log hears the milestones (its entries are then there when a ticket's thread is drawn); what a ticket is told is the one notifier's, from the task's view.
+  const ticketDeps: Pick<TicketUpdatesDependencies, "planSummaryOf"> = { planSummaryOf: (orgId, taskId) => (deps.planSummaryOf === undefined ? Promise.resolve(undefined) : deps.planSummaryOf(orgId, taskId)) };
   deps.milestones.register(taskLogMilestoneHandler({ store, planSummaryOf: ticketDeps.planSummaryOf, log }));
-  deps.milestones.register(ticketUpdatesHandler(ticketDeps));
-  // A thread whose root was edited a moment ago is not edited again for a minute: what landed meanwhile waits here, and the timer brings it in.
-  const behind = new Set<string>();
-  const refreshThread = async (taskId: string): Promise<void> => {
-    const outcome = await refreshTicketThread(ticketDeps, taskId);
-    if (outcome === "too_soon" || outcome === "busy") behind.add(taskId);
-    else behind.delete(taskId);
-  };
-  deps.taskLog?.subscribe(refreshThread);
-  const flushThreads = async (): Promise<void> => {
-    for (const taskId of [...behind]) await refreshThread(taskId).catch(() => undefined);
-  };
+  if (deps.notify !== undefined) deps.taskLog?.subscribe(async (taskId) => { await deps.notify!(taskId); });
   const momentTable = { store, milestones: deps.milestones, now: deps.now, log };
   const onSessionChange = ticketMomentsOnChange(momentTable);
 
@@ -206,7 +194,6 @@ export function createLocalIntake(deps: LocalIntakeDeps): LocalIntake {
   return {
     ports,
     poll,
-    flushThreads,
     onSessionChange,
     async routes(request, caller) {
       const path = request.path.split("?")[0] ?? request.path;

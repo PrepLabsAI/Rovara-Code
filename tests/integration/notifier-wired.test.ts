@@ -7,6 +7,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { FAKE_CHANNEL_CAPABILITIES, FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { bindChannelSpace, recordTaskThread } from "../../packages/broker/src/core/channel/index.js";
 import { rememberLinearSession } from "../../packages/broker/src/core/notifier/index.js";
+import { overrideItem } from "../../packages/broker/src/core/task-flow/overrides.js";
 import { hostedNotifier } from "../../packages/broker/src/aws/hosted-notifier.js";
 import { sessionPageUrl } from "../../packages/broker/src/core/decisions/open-path.js";
 import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
@@ -23,7 +24,7 @@ const PAGE = sessionPageUrl("https://app.example.test", SESSION)!;
 const clock = { ms: Date.parse("2026-12-11T10:00:00.000Z") };
 
 const WORKING: TaskViewCore = { stage: "build", status: "working", headline: "Building the change.", move: { who: "rovara" }, secondary: [] } as unknown as TaskViewCore;
-const NEEDS_PLAN: TaskViewCore = { stage: "plan", status: "needs_you", headline: "The plan is ready for your approval.", move: { who: "you" }, secondary: [], action: { id: "plan.approve", label: "Approve plan", allowed: true }, wait: { code: "PLAN_APPROVAL" } } as unknown as TaskViewCore;
+const NEEDS_PLAN: TaskViewCore = { stage: "plan", status: "needs_you", headline: "The plan is ready for your approval.", move: { who: "you" }, secondary: [], action: { id: "plan.approve", label: "Approve plan", allowed: true, binding: { revision: 2, digest: "a".repeat(64) } }, card: { kind: "plan", label: "Plan to approve", title: "t", asked: "x", willDo: "x", requirements: [{ id: "R1", text: "x", proof: "test", how: "Test: x.", baseExpectation: "fails_today" }], requirementsMore: 0, requirementsTotal: 1, files: [], filesMore: 0, wontTouch: [], risk: { word: "Low", reason: "r" }, rows: { changes: "x", risk: "Low: x" }, nextStep: "x", characters: 10, fullCharacters: 10, tooBig: false, approval: { state: "needs_you" } }, wait: { code: "PLAN_APPROVAL" } } as unknown as TaskViewCore;
 const DONE: TaskViewCore = { stage: "done", status: "done", outcome: "merged", headline: "Merged: pull request #8.", move: { who: "nobody" }, secondary: [] } as unknown as TaskViewCore;
 
 async function world(options: { linear?: boolean; chat?: boolean } = {}) {
@@ -122,6 +123,9 @@ describe("failures: a retry after a failed send, and one channel's outage never 
     expect(await notifier.notify(TASK)).toMatchObject({ sent: 1, failed: 1 });
     expect(w.logs.some(([event]) => event === "notifier.sink_failed")).toBe(true);
     w.chat.fail = false;
+    // Inside its backoff the place is only owed; after it, told.
+    expect(await notifier.notify(TASK)).toMatchObject({ sent: 0, failed: 0, owed: 1 });
+    clock.ms += 61_000;
     expect(await notifier.notify(TASK)).toMatchObject({ sent: 1, failed: 0 });
     expect(w.adapter.delivered).toHaveLength(1);
     expect(w.linear.seen.size).toBe(1);
@@ -135,6 +139,7 @@ describe("failures: a retry after a failed send, and one channel's outage never 
     expect(await notifier.notify(TASK)).toMatchObject({ sent: 1, failed: 1 });
     expect(w.adapter.delivered).toHaveLength(1);
     w.linear.fail = false;
+    clock.ms += 61_000;
     expect(await notifier.notify(TASK)).toMatchObject({ sent: 1, failed: 0 });
     expect(w.linear.seen.size).toBe(1);
     expect(w.adapter.delivered).toHaveLength(1);
@@ -181,5 +186,117 @@ describe("who follows", () => {
     await w.store.update({ key: orgChannelBindingKey(ORG, { channel: CONVERSATION.channel, tenant: CONVERSATION.tenant, space: CONVERSATION.space }), ops: [change.set("pausedAt", "2026-12-11T09:00:00.000Z")] });
     expect(await w.notifier().notify(TASK)).toMatchObject({ sent: 0, failed: 0 });
     expect(w.chat.calls).toHaveLength(0);
+  });
+});
+
+describe("N6 and N2 through the real wiring: the mention is the current owner, and a change at the same revision is told", () => {
+  const SLACK: ConversationRef = { channel: "slack", tenant: "T0AAAAAAAAA", space: "C0123456789", thread: "1700000000.000100" };
+  const STARTER = "U0STARTER01";
+  const TAKER = "U0TAKER0001";
+
+  async function slackWorld() {
+    const store = new MemoryDocumentStore();
+    const adapter = new FakeChannelAdapter({ ...FAKE_CHANNEL_CAPABILITIES });
+    const calls: ChannelEvent[] = [];
+    const real = adapter.deliver.bind(adapter);
+    adapter.deliver = async (event) => { calls.push(event); await real(event); };
+    const state = { core: WORKING, revision: 1 };
+    const writeTask = async (): Promise<void> => {
+      await store.put({ item: { ...workflowTaskKey(TASK), taskId: TASK, orgId: ORG, companyId: ORG, project: "web", title: "Add a retry", sessionId: SESSION, developerId: "dev_1", developerName: "Dana", updatedAt: "2026-12-11T10:00:00.000Z", workflow: { revision: state.revision, pullRequests: [], verification: { results: [] } } } });
+    };
+    await writeTask();
+    await bindChannelSpace({ store, orgId: ORG, now: () => clock.ms }, { channel: SLACK.channel, tenant: SLACK.tenant, space: SLACK.space }, "web");
+    await recordTaskThread({ store, orgId: ORG, now: () => clock.ms }, { sessionId: SESSION, conversation: SLACK, personId: "dev_starter", actor: { channel: "slack", tenant: SLACK.tenant, userId: STARTER } });
+    const notifier = hostedNotifier({
+      companyId: ORG, store, flow: { store }, threads: { adapterFor: () => adapter, companyOf: () => ORG }, origin: () => "https://app.example.test",
+      ownerStanding: async () => ({ view: state.core, prChecks: "none", standing: {} as never, statusView: {} as never }), now: () => clock.ms, log: () => undefined,
+    });
+    return { store, calls, state, writeTask, notifier };
+  }
+  const textOf = (calls: readonly ChannelEvent[]): string => JSON.stringify(calls.map((event) => event.data));
+
+  it("a plan that waits mentions the thread starter; after the task is taken over, the new owner's own Slack account is mentioned instead", async () => {
+    const first = await slackWorld();
+    await first.notifier.notify(TASK);
+    first.state.core = NEEDS_PLAN;
+    first.state.revision = 2;
+    await first.writeTask();
+    await first.notifier.notify(TASK);
+    expect(textOf(first.calls)).toContain(`<@${STARTER}>`);
+
+    const taken = await slackWorld();
+    await taken.notifier.notify(TASK);
+    // The task was taken over by dev_taker (the People list), who has a Slack account linked in this workspace.
+    await taken.store.put({ item: { ...workflowTaskKey(TASK), sk: "PEOPLE", people: [{ developerId: "dev_taker", name: "Tess", role: "owner", method: "cloud" }] } });
+    const linkDeps = { store: taken.store, orgId: ORG, now: () => clock.ms };
+    const { issueChannelLinkCode, redeemChannelLinkCode } = await import("../../packages/broker/src/core/channel/links.js");
+    const { code } = await issueChannelLinkCode(linkDeps, { channel: "slack", tenant: SLACK.tenant, userId: TAKER });
+    await redeemChannelLinkCode(linkDeps, "dev_taker", code);
+    taken.state.core = NEEDS_PLAN;
+    taken.state.revision = 2;
+    await taken.writeTask();
+    await taken.notifier.notify(TASK);
+    expect(textOf(taken.calls)).toContain(`<@${TAKER}>`);
+    expect(textOf(taken.calls)).not.toContain(`<@${STARTER}>`);
+  });
+
+  it("a task stopped without its workflow revision moving (a budget pause, a closed queued task) is told: the thread's one status message is edited and a loud reply posted", async () => {
+    const w = await slackWorld();
+    await w.notifier.notify(TASK);
+    w.state.core = { stage: "build", status: "stopped", headline: "Paused at the spending limit.", move: { who: "you" }, secondary: [], stop: { code: "PROVIDER_ERROR", params: {}, cause: "Paused at the spending limit.", fixer: "requester", action: { id: "step.retry", label: "Retry", allowed: true } } } as unknown as TaskViewCore;
+    await w.writeTask();
+    expect(await w.notifier.notify(TASK)).toMatchObject({ sent: 2, failed: 0 });
+    expect(textOf(w.calls)).toContain("Paused at the spending limit.");
+  });
+});
+
+describe("A3: an override is said in the thread, once, through the notifier", () => {
+  it("'Approved anyway by <name>: <reason>' and 'Hold released by <name>: <reason>' are each one message in the thread, and a repeat or a redeploy says nothing more", async () => {
+    const w = await world();
+    await w.notifier().notify(TASK);
+    const before = w.chat.calls.length;
+    const put = async (kind: "plan_check" | "login_bypass", requestId: string, name: string, reason: string, extra: Record<string, unknown> = {}) => {
+      const item = overrideItem({ kind, taskId: TASK, requestId, personId: "dev_1", name, reason, at: new Date(clock.ms).toISOString(), ...extra }, new Date(clock.ms));
+      if (item.kind !== "put") throw new Error("a put");
+      await w.store.put({ item: item.item });
+    };
+    await put("plan_check", "req-1", "Dana Lee", "The check is wrong about the retry file.");
+    expect(await w.notifier().notify(TASK)).toMatchObject({ sent: 1, failed: 0 });
+    expect(chatText(w.chat.calls.slice(before))).toEqual(["Approved anyway by Dana Lee: The check is wrong about the retry file."]);
+    // Told again (or by a fresh notifier after a redeploy): nothing more.
+    await w.notifier().notify(TASK);
+    await w.notifier().notify(TASK);
+    expect(w.chat.calls.length).toBe(before + 1);
+    clock.ms += 1_000;
+    await put("login_bypass", "req-2", "Ada Admin", "The login skip is the test fixture's own.", { candidateDigest: "a".repeat(64), files: [] });
+    await w.notifier().notify(TASK);
+    expect(chatText(w.chat.calls.slice(before))).toEqual(["Approved anyway by Dana Lee: The check is wrong about the retry file.", "Hold released by Ada Admin: The login skip is the test fixture's own."]);
+    expect(w.chat.calls.length).toBe(before + 2);
+  });
+});
+
+describe("a Seen written before overrides were kept does not re-post the past ones", () => {
+  it("the overrides that exist at the first run are recorded as told without a message; a later one is said, once", async () => {
+    const w = await world();
+    await w.notifier().notify(TASK);
+    const put = async (requestId: string, name: string, reason: string) => {
+      const item = overrideItem({ kind: "plan_check", taskId: TASK, requestId, personId: "dev_1", name, reason, at: new Date(clock.ms).toISOString() }, new Date(clock.ms));
+      if (item.kind !== "put") throw new Error("a put");
+      await w.store.put({ item: item.item });
+    };
+    await put("old-1", "Dana Lee", "The check is wrong about the retry file.");
+    // A row as an older deploy wrote it: no overrides field at all.
+    const keys = (await w.store.query({ pk: `DEVTASK#${TASK}`, sk: { op: "beginsWith", prefix: "NOTIFIED#" } })).items;
+    for (const row of keys) await w.store.update({ key: { pk: String(row["pk"]), sk: String(row["sk"]) }, ops: [change.remove("seenOverrides")] });
+    const before = w.chat.calls.length;
+    await w.notifier().notify(TASK);
+    await w.notifier().notify(TASK);
+    expect(w.chat.calls.length).toBe(before);
+    clock.ms += 1_000;
+    await put("new-2", "Ada Admin", "The login skip is the fixture's own.");
+    await w.notifier().notify(TASK);
+    expect(chatText(w.chat.calls.slice(before))).toEqual(["Approved anyway by Ada Admin: The login skip is the fixture's own."]);
+    await w.notifier().notify(TASK);
+    expect(w.chat.calls.length).toBe(before + 1);
   });
 });

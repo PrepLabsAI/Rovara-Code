@@ -4,7 +4,7 @@ import {
   CodeMilestoneSchema, DEFAULT_CI_EVIDENCE_SETTINGS, EVAL_CI_LABEL, EVAL_CI_LINE_PATTERN, IMPLICIT_COMPANY_ID, TICKET_MOMENT_WORDS, evalCiLine, parseCiEvidenceSettings, type EvalCiResult,
 } from "@agentx/contracts";
 import { ROVARA_STATUS_END, ROVARA_STATUS_START, withEvalCiLine } from "../../packages/broker/src/core/proof/pull-request-body.js";
-import { ticketUpdateText } from "../../packages/broker/src/core/ticket-updates/handler.js";
+import { ticketUpdateText } from "../../packages/broker/src/core/ticket-updates/moment-text.js";
 import { EVAL_PROPOSALS_MAX, evalProposalsOf, proposeEvalChecks } from "../../packages/broker/src/core/ci-evidence/eval-check-proposal.js";
 import type { CiDefinitionReader } from "@agentx/environment";
 

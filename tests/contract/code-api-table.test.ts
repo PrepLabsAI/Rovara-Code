@@ -51,8 +51,9 @@ describe("the one route table", () => {
     // ONE-PLAN 1210 (M3): one more developer row, GET /v1/dev/tasks/{taskId}/view (the task view alone, with an ETag), 235 became 236; Code API 1.44.
     // SPEND-SPLIT (Code API 1.47): one more app row, GET /v1/app/org/report/spend (the month by AI source and by step, and the tasks started per project; company owner or admin only), 117 became 118.
     // ONE-PLAN 1210 (action door): one more developer row, POST /v1/dev/tasks/{taskId}/actions/{actionId} (the task view's one action door; tasks:act, with a request and a response schema), 236 became 237; Code API 1.46.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([237, 118]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("2319fa6bfb6f2b5ab8088f25fc8244b7ebf6f36d5d46867af6a1a6c5f771aad1");
+    // Row 141 (Code API 1.47, unreleased): one developer row, GET /v1/dev/projects/{project}/profile (the project's saved profile), after the Environment read row (237 became 238). Only its scope: no schema, no version bump.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([238, 118]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("58217ccfa8c126c0176ce632dbec71781be22f2bd675a42ee3f2fc93b8f5aa33");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("8447a5fbdef5586aff595e4d495dbdf1e859bf6033867b0a1d2e5e7f97974710");
   });
 

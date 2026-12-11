@@ -2,7 +2,7 @@ import { readTask } from "../core/task-flow/reads.js";
 import { propagatePrFeedbackDecisions } from "../core-host/pr-feedback-routes.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 // Deployed job composition. No provider or policy store lives here.
-import { OrgIdSchema, POLICY_ORIGINS, policyDataObject, createDefaultPolicySource, DEFAULT_CODE_SETTINGS, type OrgId, type AdapterRegistry, type PolicySource, type DocumentStore, type StoredDocument } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, agentSessionKey, orgScoped, POLICY_ORIGINS, policyDataObject, createDefaultPolicySource, DEFAULT_CODE_SETTINGS, type OrgId, type AdapterRegistry, type PolicySource, type DocumentStore, type StoredDocument } from "@agentx/contracts";
 import { CI_MODE_UNREADABLE_WORDS, checkedCiReporting, type CiReporting } from "../core-host/core-wiring-guard.js";
 
 import type { CoreService } from "../core-host/core-runtime.js";
@@ -139,12 +139,40 @@ function sessionMomentHooks(input: { threadMoments: boolean; ticketMoments: bool
   return [ticketMomentsOnChange({ store, milestones: input.milestones, now, ...(input.threadMoments ? { follows: threadFollows({ store }) } : {}), ticketBindings: input.ticketMoments, companyId, log })];
 }
 
-/** The session-change hook of the one notifier: a task session whose summary changed is told to it (the notifier decides whether anyone is owed anything). */
-function notifierHook(notifier: BrokerCoreServicesOptions["notifier"]): readonly SessionChangeHook[] {
-  if (notifier === undefined) return [];
-  return [async (change) => {
-    if (change.session.subject.kind === "task") await notifier.notify(change.session.subject.taskId);
-  }];
+/** Where a company's owed notices are remembered, one item per task: a task the notifier still owes something to (a send failed, a place is waiting out its backoff). Kept a week, so one nobody clears is gone. */
+const owedPartition = (orgId: OrgId): string => orgScoped(orgId, "NOTIFY_OWED");
+const OWED_KEPT_SECONDS = 7 * 86_400;
+const OWED_PASS_MAX = 20;
+const owedOf = (told: unknown): boolean => ((told as { owed?: number } | undefined)?.owed ?? (told as { failed?: number } | undefined)?.failed ?? 0) > 0;
+
+/**
+ * The one notifier's turn after EVERY refresh of a session (the sweep, the change-triggered refresh), changed or not: a task session is told to it (the notifier decides whether anyone is owed anything). When something is still owed
+ * (a send failed, or a place is waiting out its backoff) the task is written down as OWED and the refresh is NOT failed: the notices pass (`redeliverOwed`) comes back for it, with the notifier's own backoff and attempt limit, so a
+ * failed notice is retried even after the session has ended (a session that ended is no longer swept), and a refusal that never passes is dropped after its attempts and does not make the sweep re-send for ever.
+ */
+function notifierAfterRefresh(notifier: BrokerCoreServicesOptions["notifier"], store: TaskFlow["deps"]["store"], now: () => number): ((orgId: OrgId, sessionId: string) => Promise<void>) | undefined {
+  if (notifier === undefined) return undefined;
+  return async (orgId, sessionId) => {
+    const session = await store.get(agentSessionKey(orgId, sessionId, "META"));
+    const subject = session?.["subject"] as { kind?: unknown; taskId?: unknown } | undefined;
+    if (subject?.kind !== "task" || typeof subject.taskId !== "string") return;
+    if (owedOf(await notifier.notify(subject.taskId))) {
+      await store.put({ item: { pk: owedPartition(orgId), sk: subject.taskId, entityType: "NOTIFY_OWED", orgId, taskId: subject.taskId, at: new Date(now()).toISOString(), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(now() / 1000) + OWED_KEPT_SECONDS } });
+    }
+  };
+}
+
+/** The notices pass's turn for the tasks the notifier still owes something to: each is told to the notifier again (it waits out its own backoff), and forgotten once nothing is owed for it or it was given up. */
+async function redeliverOwed(notifier: NonNullable<BrokerCoreServicesOptions["notifier"]>, store: TaskFlow["deps"]["store"], orgId: OrgId): Promise<number> {
+  const page = await store.query({ pk: owedPartition(orgId), limit: OWED_PASS_MAX });
+  let told = 0;
+  for (const item of page.items) {
+    const taskId = item["sk"];
+    if (typeof taskId !== "string" || item["orgId"] !== orgId) continue;
+    told += 1;
+    if (!owedOf(await notifier.notify(taskId).catch(() => ({ owed: 1 })))) await store.delete({ key: { pk: owedPartition(orgId), sk: taskId } });
+  }
+  return told;
 }
 
 type JobServices = Record<"merge-tracking" | "session-sweep" | "session-refresh" | "notify-deliver", CoreService>;
@@ -220,9 +248,11 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     } } };
     // HW5: a session that follows a chat thread gets its `plan_ready` and `closed` moments (the thread's plan card and end line). Written in THIS pass's store; the items and the delivery are the company's milestones (handlers
     // registered). A company with no milestones (no lessons) writes none. A ticket's own moments are written here only where the ticket write-back is wired (`ticketMoments`, R1 + L1 6.2): `ticketBindings` follows it.
-    const moments = [...sessionMomentHooks({ threadMoments: options.threadMoments === true, ticketMoments: options.ticketMoments === true, milestones: deps.milestones, store, now, companyId, log }), ...notifierHook(options.notifier)];
+    const moments = [...sessionMomentHooks({ threadMoments: options.threadMoments === true, ticketMoments: options.ticketMoments === true, milestones: deps.milestones, store, now, companyId, log }) ];
+    const notifyAfter = notifierAfterRefresh(options.notifier, store, now);
     const afterRefresh: SummaryDependencies["afterRefresh"] = async (orgId, sessionId) => {
       await settleSteerDeliveriesFor({ store, now: clock, log }, orgId, sessionId);
+      await notifyAfter?.(orgId, sessionId);
     };
     return createSessionService({ store, ...summary, afterRefresh, notices: noticesFor(store), onChange: moments, now: clock, log });
   };
@@ -252,7 +282,9 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       const retirement = options.modelRetirement;
       if (retirement !== undefined) await sweepModelRetirement({ store, pinned: (company) => readCompanyEngineModel(store, company), list: (company) => offeredEngineModelList(retirement.offered, company), adminsOf: (company) => retirement.admins(company), queueAdmin: (notice) => notices.queueAdmin(notice), now, log: (entry) => options.log?.({ ...entry, companyId }) }, companyId);
       const report = await notices.deliver({ deadlineMs, companyId, resume: true, maxItems: 100 });
-      return report === undefined ? { skipped: "no_notification_transport" } : { ...report };
+      // The one notifier's owed notices (a failed send, a backoff): told again here.
+      const owedTold = options.notifier === undefined ? 0 : await redeliverOwed(options.notifier, store, companyId).catch(() => 0);
+      return report === undefined ? (owedTold > 0 ? { skipped: "no_notification_transport", owedTold } : { skipped: "no_notification_transport" }) : { ...report, ...(owedTold > 0 ? { owedTold } : {}) };
     }),
     "merge-tracking": pass(async (store, deadlineMs) => {
       let failed = 0;

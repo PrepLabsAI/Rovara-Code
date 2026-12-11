@@ -1,23 +1,18 @@
 // Lane L4-PRP (design pr-redesign.md B7): the "ready for review" line says the pull request's verdict heading, the description's own words, on the task's timeline, in the chat and in the ticket. Driven through the real
 // tracking pass over the in-memory store and the fake host. The words never stop a pull request from being marked ready.
 import { describe, expect, it } from "vitest";
-import { CodeMilestoneSchema, type ProofHoldFacts, type TestProof, type TestProofItem } from "../../packages/contracts/src/index.js";
-import { VERDICT_READ_MAX_MS, trackPullRequest, type MergeTrackingDependencies, type ProofHoldSource } from "../../packages/broker/src/core/merge/index.js";
-import { ticketUpdateText } from "../../packages/broker/src/core/ticket-updates/handler.js";
+import { CodeMilestoneSchema } from "../../packages/contracts/src/index.js";
+import { VERDICT_READ_MAX_MS, trackPullRequest, type MergeTrackingDependencies } from "../../packages/broker/src/core/merge/index.js";
+import { ticketUpdateText } from "../../packages/broker/src/core/ticket-updates/moment-text.js";
 import { TASK_ID, mergeWorld } from "../support/merge-world.js";
 
-const DIGEST = "d".repeat(64);
-const item = (verdict: TestProofItem["verdict"], reason: TestProofItem["reason"]): TestProofItem => ({ checkId: "unit", label: "unit", granularity: "check", verdict, reason });
-const proof = (items: TestProofItem[]): TestProof => ({ schemaVersion: 1, candidateDigest: DIGEST, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, items, durationMs: 1 });
-const PROVEN: ProofHoldFacts = { proof: proof([item("proves_change", "assertion_failed_on_old")]) };
-const holdSource: ProofHoldSource = { mode: () => "hold", facts: async () => PROVEN };
 const HEADING = "Verified · Low risk · nothing extra to check";
 
 async function world(verdict: MergeTrackingDependencies["verdict"]) {
   const w = await mergeWorld();
   const pr = w.prs[0]!;
   pr.model.getChangeRequest(String(pr.number)).draft = true;
-  const tracking: MergeTrackingDependencies = { ...w.tracking, proofHold: holdSource, ...(verdict === undefined ? {} : { verdict }) };
+  const tracking: MergeTrackingDependencies = { ...w.tracking, ...(verdict === undefined ? {} : { verdict }) };
   const ready = () => w.milestones.written.filter((milestone) => milestone.kind === "pr_ready");
   return { w, pr, tracking, ready };
 }

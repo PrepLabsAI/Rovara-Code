@@ -71,8 +71,13 @@ describe("the direction of a check on the unchanged code", () => {
     const plan = backwardsPlan();
     const summary = planCheckSummary(plan);
     const card = structuredExtraLines({ claims: [], claimCount: 1, decisionCount: 0, tiny: false, checkLines: summary.lines, selfCheckLines: [] }, 900).join("\n");
-    expect(card).toContain('Check "Retry is wired" runs grep -c retry src/pay.ts; proves claim 1; should pass now and after the change');
+    // Owner pick 12 (row 191): the card says the check's plain name and that it runs its own command; the command is folded on the page, never in the sentence (a harmless command was read as [REDACTED]).
+    expect(card).toContain('Check "Retry is wired" runs its own command; proves claim 1; should pass now and after the change');
+    expect(card).not.toContain("grep -c retry");
+    expect(summary.checks[0]).toMatchObject({ label: "Retry is wired", does: "runs its own command", command: "grep -c retry src/pay.ts" });
+    expect(summary.checks[0]!.line).not.toContain("grep");
     const html = await renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan, openWhatChanged: false });
+    expect(html).toContain('<details class="check-command"><summary>Command</summary><code>grep -c retry src/pay.ts</code></details>');
     expect(html).toContain("should pass now and after the change");
     expect(html).toContain("should fail now and pass after the change");
   });

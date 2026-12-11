@@ -67,7 +67,8 @@ export async function planWhen(env: ActionEnv, task: TaskRecord, caller: ActionC
  * (`takesReasons`: the web; Slack is given a link to the page). Its binding is Approve's own (the plan version the person saw); what else they saw (the list of problems) rides in the confirm's `bound`, so a press of a list that changed is stale.
  */
 export async function planApproveAnywayWhen(env: ActionEnv, task: TaskRecord, caller: ActionCaller | undefined): Promise<ActionBinding | undefined> {
-  return env.takesReasons === true && planApproveBlocked(task) ? planWhen(env, task, caller) : undefined;
+  // A plan above $25 needs an owner or admin to approve, however it is approved: a reader who is neither is not offered "Approve anyway" for a gate that would refuse it (`planApproveNeedsAdmin`, the same test as Approve's).
+  return env.takesReasons === true && planApproveBlocked(task) && !planApproveNeedsAdmin(task, caller) ? planWhen(env, task, caller) : undefined;
 }
 
 /** A limit-raising approval: the run limit approving sets is above the one the task has. */

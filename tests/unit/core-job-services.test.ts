@@ -319,3 +319,26 @@ it("the deployed broker gives the core job services a company-scoped log sink (a
   const call = /createHostedBrokerCoreServices\(\{[\s\S]*?\n {4}\}\),/u.exec(source)?.[0];
   expect(call).toContain("log: companyLog(companyId, brokerLogLine)");
 });
+
+it("a notice the one notifier still owes is remembered and told again by the notices pass, also once the session has left the sweep, and forgotten when nothing is owed", async () => {
+  const { host, ORG } = await import("../support/service-host.js");
+  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
+  const w = await host();
+  w.clock.ms = Date.now();
+  const notify = vi.fn<(taskId: string) => Promise<{ sent: number; failed: number; owed: number }>>(async () => ({ sent: 0, failed: 1, owed: 1 }));
+  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, notification: { companyOf: async () => ORG }, notifier: { notify }, now: () => new Date(w.clock.ms) });
+  await services["session-sweep"].pass({ budgetMs: 1000 });
+  expect(notify).toHaveBeenCalled();
+  // The refresh did not fail for it, and the task is written down as owed.
+  const owedPk = `ORG#${ORG}#NOTIFY_OWED`;
+  const owed = (await w.h.store.query({ pk: owedPk })).items;
+  expect(owed).toHaveLength(1);
+  // The session ends: it is no longer swept. The notices pass still comes back for the notice, and forgets it once nothing is owed.
+  for (const row of (await w.h.store.query({ pk: "OPEN_AGENT_SESSIONS" })).items) await w.h.store.delete({ key: { pk: String(row["pk"]), sk: String(row["sk"]) } });
+  notify.mockClear();
+  notify.mockResolvedValue({ sent: 1, failed: 0, owed: 0 });
+  await services["notify-deliver"].pass({ budgetMs: 1000 });
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalledWith(owed[0]!["sk"]);
+  expect((await w.h.store.query({ pk: owedPk })).items).toEqual([]);
+});

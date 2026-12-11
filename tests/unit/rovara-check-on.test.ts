@@ -103,7 +103,7 @@ describe("the hosted code host writes the Check through the company's own rules 
     const pr = w.prs[0]!;
     const passOf = async (orgId: OrgId): Promise<SummaryCheckPass> => ({
       task: { ...(await w.host.loadTask(TASK_ID))!, orgId }, pullRequest: { repositoryId: "app", number: pr.number }, codeHost: (await w.host.repository("web", 1, "app", ORG))!.codeHost, repositoryUrl: GITHUB_REPO_URL, scope: { orgId },
-      status: { headRevision: pr.head, draft: false, state: "open" }, ci: "passing", ciMode: "their_ci_fix", headByRovara: true, ready: true, proofHoldOn: false,
+      status: { headRevision: pr.head, draft: false, state: "open" }, ci: "passing", ciMode: "their_ci_fix", headByRovara: true, ready: true,
     });
     const deps = { store: w.store, now: () => w.now.value, source: rovaraCheckSource(), log: (event: string, fields: Record<string, unknown>) => { logs.push({ event, fields }); } };
     return { w, pr, api: () => api!, passOf, deps, logs };

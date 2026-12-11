@@ -27,7 +27,7 @@ type TemplateJson = { Resources: Record<string, { Type: string; Properties: Json
 
 const ACCOUNT = "123456789012";
 const WORKER_ROLE = `arn:aws:iam::${ACCOUNT}:role/AgentXProductionFoundation-Ec2WorkersInstanceRole-ABC123`;
-const STACK_PARTS = { AgentXControlPlane: "control-plane", AgentXProductionFoundation: "foundation", AgentXSlackOrchestrator: "slack" } as const;
+const STACK_PARTS = { AgentXControlPlane: "control-plane", AgentXProductionFoundation: "foundation", AgentXSlackOrchestrator: "slack", AgentXMachineImage: "machine-image" } as const;
 /** Every role of the release pipeline stack: the deployer, never bounded. */
 const PIPELINE_STACK = "AgentXReleasePipeline";
 
@@ -104,7 +104,7 @@ const changeSetArn = `arn:aws:cloudformation:us-east-1:${ACCOUNT}:changeSet/cs/0
 const cdkRole = (kind: string) => `arn:aws:iam::${ACCOUNT}:role/cdk-hnb659fds-${kind}-${ACCOUNT}-us-east-1`;
 
 describe("legacy runtime boundary: which roles carry it", () => {
-  it("is on every runtime role of the control plane, foundation and Slack orchestrator, pointing at that stack's own policy (32 roles incl. R5's Slack token reader, an in-place property, the EC2 instance state-change handler's and the canary session function's)", () => {
+  it("is on every runtime role of the control plane, foundation, Slack orchestrator and machine image stacks, pointing at that stack's own policy (32 roles incl. R5's Slack token reader, an in-place property, the EC2 instance state-change handler's and the canary session function's)", () => {
     let roles = 0;
     for (const [stackName, part] of Object.entries(STACK_PARTS)) {
       const boundary = boundaryOf(stackName);
@@ -119,8 +119,10 @@ describe("legacy runtime boundary: which roles carry it", () => {
     }
     // #1539: 28 (was 30): the eval batch tick's role and its schedule's role went with the SWE-bench harness.
     // EVENTS-2: 29 (was 28): the event collector's role, on the control plane.
-    expect(roles).toBe(29);
-    expect([rolesOf("AgentXControlPlane").length, rolesOf("AgentXProductionFoundation").length, rolesOf("AgentXSlackOrchestrator").length]).toEqual([26, 2, 1]);
+    // COLD-START (owner pick 9): 30 (was 29): the warm-up schedules' invoke role, on the control plane.
+    // MACHINE-IMAGE (owner pick 10, Opus review): 32 (was 30): the machine image stack's build role and lifecycle role, now deployed by every release.
+    expect(roles).toBe(32);
+    expect([rolesOf("AgentXControlPlane").length, rolesOf("AgentXProductionFoundation").length, rolesOf("AgentXSlackOrchestrator").length, rolesOf("AgentXMachineImage").length]).toEqual([27, 2, 1, 2]);
   });
 
   it("names the worker's instance role, the Slack task role and the Lambda roles among the bounded roles", () => {

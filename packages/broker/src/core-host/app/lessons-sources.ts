@@ -18,7 +18,7 @@ import { changeRequestRef, readChangeRequestFiles } from "../../core/merge/host-
 import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
 import { readOwnerFindingNotes } from "../../core/task-flow/owner-note.js";
 import { readTask } from "../../core/task-flow/reads.js";
-import { originTicketOf } from "../../core/ticket-updates/handler.js";
+import { originTicketOf } from "../../core/ticket-updates/origin.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
 import { looksLikeCorrection } from "../../lessons/correction-filter.js";
 import { isEvalRunMark } from "../../lessons/eval-run.js";

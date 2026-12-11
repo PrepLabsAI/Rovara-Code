@@ -67,7 +67,7 @@ export type SignedInCheckResult = Readonly<{
 const EMPTY_SIDE: SignedInSide = { app: "app_did_not_start", roles: {}, egressAttempts: 0 };
 
 /** The result of a run that ends "couldn't check" for a reason that is not a verdict of the sides: fixed words and counts, no sides. */
-export function signedInCouldntCheck(path: SessionPath, reason: "host_failed" | "output_leak" | "recipe_refused" | "session_path_not_available" | "stand_in_unavailable" | "stand_in_failed" | "egress_attempted" | "sandbox_services_missing" | "no_session_path" | "app_did_not_start" | "issued_not_registered", counts: { blocked: number; egress: number } = { blocked: 0, egress: 0 }, signIn: SignInMark = APP_SIGN_IN): SignedInCheckResult {
+export function signedInCouldntCheck(path: SessionPath, reason: "host_failed" | "output_leak" | "recipe_refused" | "session_path_not_available" | "stand_in_unavailable" | "stand_in_failed" | "egress_attempted" | "egress_unverified" | "sandbox_services_missing" | "no_session_path" | "app_did_not_start" | "issued_not_registered", counts: { blocked: number; egress: number } = { blocked: 0, egress: 0 }, signIn: SignInMark = APP_SIGN_IN): SignedInCheckResult {
   const proof: SignedInProof = { status: "couldnt_check", reason, sentence: SIGNED_IN_WORDS[reason] };
   return { proof, diagnostics: [], output: { schemaVersion: "signed-in-run/v1", ...proof, sessionPath: path, signIn, blockedBrowserRequests: counts.blocked, egressAttempts: counts.egress, sessionPathWords: SIGNED_IN_PATH_WORDS[path] } };
 }

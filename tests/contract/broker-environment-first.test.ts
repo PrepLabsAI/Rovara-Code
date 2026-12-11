@@ -55,10 +55,13 @@ describe("the broker entry module reads no packed name before it unpacks them", 
   });
 
   // ENV-ROOM 2: the Lambda's entry is broker-handler.ts, which reads the names from their SSM parameter before broker.ts loads. It must load nothing of the broker before that:
-  // its only static imports are the SDK's SSM client and the reader, which imports only the contracts (and a type).
+  // its only static imports are the SDK's SSM client, the tracing switch, the warm-up ping's words and the reader, which imports only the contracts (and a type).
   it("enters through broker-handler.ts, which loads broker.ts only after it has read the names", () => {
     const handler = readFileSync(new URL("../../packages/broker/src/aws/broker-handler.ts", import.meta.url), "utf8");
-    expect([...handler.matchAll(/^import\s(?!type\s)[^;]*?["']([^"']+)["'];/gmu)].map((match) => match[1])).toEqual(["@aws-sdk/client-ssm", "./broker-names-parameter.js", "./sdk-tracing.js"]);
+    expect([...handler.matchAll(/^import\s(?!type\s)[^;]*?["']([^"']+)["'];/gmu)].map((match) => match[1])).toEqual(["@aws-sdk/client-ssm", "./broker-names-parameter.js", "./sdk-tracing.js", "./warm-up.js"]);
+    // COLD-START: the scheduled ping's words (warm-up.ts) are static too; the module imports nothing, so it loads nothing of the broker.
+    const warmUp = readFileSync(new URL("../../packages/broker/src/aws/warm-up.ts", import.meta.url), "utf8");
+    expect([...warmUp.matchAll(/^import\s(?!type\s)[^;]*?["']([^"']+)["'];/gmu)].map((match) => match[1])).toEqual([]);
     expect([...handler.matchAll(/import\(\s*["']([^"']+)["']\s*\)/gu)].map((match) => match[1])).toEqual(["./broker.js"]);
     const reader = readFileSync(new URL("../../packages/broker/src/aws/broker-names-parameter.ts", import.meta.url), "utf8");
     expect([...reader.matchAll(/^import\s(?!type\s)[^;]*?["']([^"']+)["'];/gmu)].map((match) => match[1])).toEqual(["@agentx/contracts"]);

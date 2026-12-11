@@ -12,7 +12,7 @@
 //     merge without the company's rules. The route then says merging from Rovara is not set up (the person merges on GitHub). Asking the service for a person's press is a follow-up.
 // No CI mode reader on the runtime (an invalid or missing wiring): throws, and the route says merging is not set up.
 import type { AdapterRegistry, ApprovalRequest, AuditSink, CodeSettings, OrgId, Principal } from "@agentx/contracts";
-import { agentXError, proofShownCounts } from "@agentx/contracts";
+import { agentXError, mergeProofStandingOf } from "@agentx/contracts";
 import type { CoreRuntime } from "../core-host/core-runtime.js";
 import type { MergeDependencies } from "../core/merge/merge.js";
 import type { MergeTask } from "../core/merge/seams.js";
@@ -90,8 +90,7 @@ export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry:
       if (record === undefined || workflow === undefined || workflow.definitionVersion !== "1.1.0" || workflow.candidate === undefined) return undefined;
       const proof = await proofSummaryOfTask(flow, record, workflow);
       if (proof === undefined) throw new Error("the proof could not be read");
-      const counts = proofShownCounts(proof);
-      return { couldNotCheck: counts.couldNotCheck, failed: counts.failed };
+      return mergeProofStandingOf(proof);
     },
     repositoryEdges: createTaskRepositoryEdgesSeam({ flow, blobs: hostedEvidenceBlobs({ blobs: registry.require("object-storage"), store, companyId }), companyId }),
   };

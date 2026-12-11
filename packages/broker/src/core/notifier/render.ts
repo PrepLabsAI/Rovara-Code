@@ -7,6 +7,7 @@
 // where to go. Every shortening of a text is counted in `shortened`, so a surface can report a drop (it does not hide one).
 import { proofLineForChannels as proofWordsOf, TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
 import { approveOnPageWords } from "./plan-note-words.js";
+import type { TicketFacts } from "./ticket-facts.js";
 import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, actionWords, statusWordOf, stopRefWords } from "./words.js";
 
 const TEXT_MAX = 1_500;
@@ -25,6 +26,12 @@ export interface RenderContext {
    * states (`NotifierPorts.pageWords`), and the message adds it with the task's link. Absent: nothing to add.
    */
   pageWords?: string | undefined;
+  /** Where the plan (or the requirements, or the design) the task waits on can be read: the Slack Canvas made for it, or its page. Said only while the view carries the plan card. */
+  documentUrl?: string | undefined;
+  /** The overrides told in this task (a plan approved anyway, a hold released): one line each, said once to the chat. */
+  overrides?: Array<{ id: string; line: string }> | undefined;
+  /** A ticket's own facts (the Linear sink's comment mode): the level, the task log, the stop the workflow is blocked on. */
+  ticket?: TicketFacts | undefined;
 }
 
 export interface RenderedMessage {
@@ -86,11 +93,24 @@ function stopDetail(view: TaskView): string | undefined {
   return text === "" ? undefined : text;
 }
 
-/** One chat button for an action, or undefined when it is not one a chat presses (then `linkOrWords` carries it). */
+/**
+ * Whether a plan's Approve is decided on the Rovara page rather than by a button (the old card never offered one): a high risk plan (it asks for a line on why), a plan that leaves parts of the request out (it asks for an
+ * acceptance), one that raises the run limit, or a card that could not be read. The press the button would send has none of those inputs, so the door would refuse it. The card carries the door's own list of inputs.
+ */
+const approveNeedsPage = (view: TaskView, action: TaskViewAction): boolean => {
+  if (action.id !== "plan.approve") return false;
+  const card = view.card;
+  return card === undefined || card.risk.word === "High" || (card.notInPlan?.length ?? 0) > 0 || (card.approval.fields ?? []).some((field) => field.required);
+};
+
+/**
+ * One chat button for an action, or undefined when it is not one a chat presses (then `actionPart` carries it as a link or words). The value is what the door judges the press against: the task and the offer's own binding (its revision and
+ * digest, the registry's, as the offer was shown), never the view's version: a button without the binding would be refused as stale at every press. `n` asks the surface to show the form or the confirm first.
+ */
 function pressButton(view: TaskView, action: TaskViewAction, primary: boolean): MessageAction | undefined {
-  if (!action.allowed || !isTaskActionId(action.id) || !UUID.test(view.id)) return undefined;
-  // The value names the task and the version the person was shown; Code judges the press again for whoever presses. `n` asks the surface to show the confirm first.
-  const value = JSON.stringify({ t: view.id, r: view.version, ...(action.confirm === undefined ? {} : { n: 1 }) });
+  const { binding } = action;
+  if (!action.allowed || !isTaskActionId(action.id) || !UUID.test(view.id) || binding === undefined || approveNeedsPage(view, action)) return undefined;
+  const value = JSON.stringify({ t: view.id, r: binding.revision, ...(binding.digest === undefined ? {} : { d: binding.digest }), ...(action.needsDialog === true || action.confirm !== undefined ? { n: 1 } : {}) });
   const danger = action.id === "task.close" || action.id === "task.stop";
   return { type: "button", actionId: taskActionButtonId(action.id), value, label: action.label.slice(0, 75), ...(danger ? { style: "danger" as const } : primary ? { style: "primary" as const } : {}) };
 }
@@ -119,6 +139,15 @@ function actionsOfMessage(view: TaskView, ctx: RenderContext, counter: Counter, 
   return { buttons, said };
 }
 
+/** "The plan: <link>" (the Slack Canvas made for it, or its page) while the view carries the plan card, and only for a plain https address. */
+function documentLineOf(view: TaskView, ctx: RenderContext): string | undefined {
+  const document = view.card === undefined ? undefined : https(ctx.documentUrl);
+  return document === undefined ? undefined : `The plan: ${document}`;
+}
+
+/** The one sentence for a move that needs the page ("Approve anyway", "Release the hold"), with the task's link. */
+const pageNoteOf = (ctx: RenderContext, page: string | undefined, counter: Counter): string | undefined => (ctx.pageWords === undefined ? undefined : fit(`${ctx.pageWords}${page === undefined ? "" : ` ${page}`}`, counter, 400));
+
 /** The message for a task view, for a chat thread. */
 export function renderMessage(view: TaskView, ctx: RenderContext = {}): RenderedMessage {
   const counter: Counter = { cut: 0 };
@@ -132,13 +161,15 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   if (adminsLine !== undefined) parts.push({ type: "section", text: fit(adminsLine, counter) });
   const meta = [view.status === "stopped" ? undefined : stageLine(view), proofLine(view), prLine(view)].filter((p): p is string => p !== undefined);
   if (meta.length > 0) parts.push({ type: "context", text: fit(meta.join("\n"), counter) });
+  const documentLine = documentLineOf(view, ctx);
+  if (documentLine !== undefined) parts.push({ type: "context", text: documentLine });
   const page = https(ctx.taskUrl);
   const { buttons, said } = actionsOfMessage(view, ctx, counter, page);
   for (const words of said) parts.push({ type: "context", text: words });
   if (buttons.length > 0) parts.push({ type: "actions", actions: buttons });
-  const pageNote = ctx.pageWords === undefined ? undefined : fit(`${ctx.pageWords}${page === undefined ? "" : ` ${page}`}`, counter, 400);
+  const pageNote = pageNoteOf(ctx, page, counter);
   if (pageNote !== undefined) parts.splice(buttons.length > 0 ? parts.length - 1 : parts.length, 0, { type: "context", text: pageNote });
-  const plain = [lead, detail, adminsLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
+  const plain = [lead, detail, adminsLine, documentLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
   return { text: plain, parts, status, headline: view.headline, actionId: view.action?.id, shortened: counter.cut };
 }
 

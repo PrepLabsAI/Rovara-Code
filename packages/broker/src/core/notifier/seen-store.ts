@@ -12,7 +12,7 @@ export const SEEN_KEPT_SECONDS = 400 * 86_400;
 
 const SeenItemSchema = z.object({
   seenVersion: z.number().int().nonnegative(), seenStatus: z.enum(TASK_VIEW_STATUSES), seenStage: z.enum(TASK_VIEW_STAGES), seenHeadline: z.string().max(2_000),
-  seenCode: z.string().max(200).optional(), seenAction: z.string().max(200).optional(), seenAt: z.number().nonnegative(),
+  seenCode: z.string().max(200).optional(), seenAction: z.string().max(200).optional(), seenPrs: z.string().max(2_000).optional(), seenStop: z.string().max(200).optional(), seenOverrides: z.string().max(4_000).optional(), seenAt: z.number().nonnegative(),
 }).passthrough();
 
 const placeOf = (binding: Binding): string => createHash("sha256").update(JSON.stringify([binding.kind, binding.ref]), "utf8").digest("base64url").slice(0, 24);
@@ -24,21 +24,35 @@ export const seenKey = (taskId: string, binding: Pick<Binding, "kind" | "ref">):
  * The notifier's `SeenStore` over the document store port. A write never moves a place BACK: it is conditional on the stored version being older (or equal, for the same version told again at a later time), so two deliveries running at once, or a late
  * one, leave the newest `Seen`. A read of an item that does not parse is "never told", which sends the current state once more rather than nothing (a repeat is safe: every notice has a stable id).
  */
-export function documentSeenStore(store: Pick<DocumentStore, "get" | "put">, now: () => number): SeenStore {
+const RetryItemSchema = z.object({ retryVersion: z.number().int().nonnegative(), attempts: z.number().int().positive(), nextAt: z.number().nonnegative() }).passthrough();
+/** The item a place's retry state is kept in (beside its `Seen`): a failed delivery's version, attempts and earliest next try. It expires soon, so a state nobody clears is gone. */
+export const retryKey = (taskId: string, binding: Pick<Binding, "kind" | "ref">): DocumentKey => ({ pk: `DEVTASK#${taskId}`, sk: `NOTIFYRETRY#${binding.kind}#${placeOf(binding as Binding)}` });
+const RETRY_KEPT_SECONDS = 7 * 86_400;
+
+export function documentSeenStore(store: Pick<DocumentStore, "get" | "put" | "delete">, now: () => number): SeenStore {
   return {
     async read(taskId, binding) {
       const item = await store.get(seenKey(taskId, binding));
       const parsed = item === undefined ? undefined : SeenItemSchema.safeParse(item);
       if (parsed === undefined || !parsed.success) return undefined;
       const row = parsed.data;
-      return { version: row.seenVersion, status: row.seenStatus, stage: row.seenStage, headline: row.seenHeadline, code: row.seenCode, actionId: row.seenAction, at: row.seenAt };
+      return { version: row.seenVersion, status: row.seenStatus, stage: row.seenStage, headline: row.seenHeadline, code: row.seenCode, actionId: row.seenAction, prs: row.seenPrs, stop: row.seenStop, overrides: row.seenOverrides, at: row.seenAt };
+    },
+    async readRetry(taskId, binding) {
+      const item = await store.get(retryKey(taskId, binding));
+      const parsed = item === undefined ? undefined : RetryItemSchema.safeParse(item);
+      return parsed === undefined || !parsed.success ? undefined : { version: parsed.data.retryVersion, attempts: parsed.data.attempts, nextAt: parsed.data.nextAt };
+    },
+    async writeRetry(taskId, binding, retry) {
+      if (retry === undefined) { await store.delete({ key: retryKey(taskId, binding) }); return; }
+      await store.put({ item: { ...retryKey(taskId, binding), entityType: "TASK_NOTIFY_RETRY", taskId, retryVersion: retry.version, attempts: retry.attempts, nextAt: retry.nextAt, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(now() / 1000) + RETRY_KEPT_SECONDS } });
     },
     async write(taskId, binding, seen: Seen) {
       await store.put({
         item: {
           ...seenKey(taskId, binding), entityType: "TASK_NOTIFIED", taskId, kind: binding.kind,
           seenVersion: seen.version, seenStatus: seen.status, seenStage: seen.stage, seenHeadline: seen.headline,
-          ...(seen.code === undefined ? {} : { seenCode: seen.code }), ...(seen.actionId === undefined ? {} : { seenAction: seen.actionId }), seenAt: seen.at,
+          ...(seen.code === undefined ? {} : { seenCode: seen.code }), ...(seen.actionId === undefined ? {} : { seenAction: seen.actionId }), ...(seen.prs === undefined ? {} : { seenPrs: seen.prs }), ...(seen.stop === undefined ? {} : { seenStop: seen.stop }), ...(seen.overrides === undefined || seen.overrides === "" ? {} : { seenOverrides: seen.overrides }), seenAt: seen.at,
           [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(now() / 1000) + SEEN_KEPT_SECONDS,
         },
         condition: when.or(when.absent(), when.lte("seenVersion", seen.version)),

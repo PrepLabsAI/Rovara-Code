@@ -37,7 +37,7 @@ import {
   type ChangeRequestStatus,
   type CodeHost,
   type CodeSettings,
-  MERGE_FAILED_REASON_MAX, MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, mergeProofRefusal, redactText,
+  MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, mergeProofRefusal, redactText,
   type DocumentStore,
   type MergeProofStanding,
   type HostScope,
@@ -71,8 +71,7 @@ import { approvalReviewsOf, changeRequestRef, changedPathsOf, isHostRateLimit, t
 import { DEFAULT_CI_MODE, PERMISSION_LOOKUPS_MAX, ciAllowsMerge, ciCountsAsPassing, readBranch, readCi, tracksMerge, missingSinceOf, unreadableSinceOf, type ProjectCiMode } from "./merge-tracking.js";
 import type { MergePeople } from "./people.js";
 import { heldAfterHalfMerge, mergeOrderOf, mergeOrderStateLines, MERGE_ORDER_WORDS, type MergeOrder } from "./merge-order.js";
-import { draftStateOf, type ProofHoldFacts } from "./draft-reason.js";
-import { readProofHold } from "./proof-hold.js";
+import { draftStateOf } from "./draft-reason.js";
 import { requireRepositoryKey } from "./repository-key.js";
 import type { CodeMilestones, CodeSettingsReader, LinkedChangeRequestFinder, MergeTask, SessionTimeline } from "./seams.js";
 import { plain, readMergeTracking, taskRecordKey } from "./store.js";
@@ -390,8 +389,8 @@ const requesterNameOf = (task: MergeTask): string => requesterNameForWords(task.
 /** The press refuses a held draft in the same words as the view: the hold is the stored one, and only for the head tracking read it on. */
 const storedHoldOn = (item: MergeTrackingItem | undefined, head: string): Pick<MergePullRequestFacts, "readyHold"> => item?.readyHold === undefined || item.headSha !== head ? {} : { readyHold: item.readyHold };
 
-export function factsFromItem(item: MergeTrackingItem, behindRequired = false, proof?: ProofHoldFacts): MergePullRequestFacts {
-  const why = draftStateOf(item, proof)?.words;
+export function factsFromItem(item: MergeTrackingItem, behindRequired = false): MergePullRequestFacts {
+  const why = draftStateOf(item)?.words;
   return { repositoryId: item.repositoryId, number: item.number, headSha: item.headSha, state: item.state, draft: item.draft, baseBranch: item.baseBranch, ci: item.ci, branch: item.branch, behindRequired, ...(item.readyHold === undefined ? {} : { readyHold: item.readyHold }), ...(why === undefined ? {} : { draftWhy: why }) };
 }
 
@@ -422,17 +421,6 @@ async function presserAccountsOf(people: MergePeople, orgId: OrgId, personId: st
 const presserOf = (accounts: readonly string[] | undefined): ReadinessInput["presser"] =>
   accounts === undefined || accounts.length === 0 ? { hostUserId: undefined } : { hostUserId: accounts[0], otherHostUserIds: accounts.slice(1) };
 
-/**
- * The change proof's hold on an open draft's head, whatever its checks say now (a hold judged on this head stands while checks re-run on it, and "Mark ready for review" must not release it): the words of a held draft say
- * so where it is the reason. A read that fails says nothing (the general words stand), except with `failClosed`.
- */
-export async function proofHoldOf(deps: Pick<MergeDependencies, "store">, task: { taskId: string; orgId: OrgId }, item: MergeTrackingItem, options: { failClosed?: boolean } = {}): Promise<ProofHoldFacts | undefined> {
-  if (item.state !== "open" || !item.draft) return undefined;
-  // `failClosed`: the "Mark ready for review" offer, where a hold that could not be read must not read as no hold (the read's error goes up and nothing is offered).
-  const found = options.failClosed === true ? await readProofHold(deps.store, task, item) : await readProofHold(deps.store, task, item).catch(() => undefined);
-  return found === undefined ? undefined : { holds: found.record.holds, overridden: found.override !== undefined, reasons: found.record.reasons };
-}
-
 async function readinessFromItems(
   deps: MergeDependencies, task: MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot }, items: readonly MergeTrackingItem[], presserPersonId: string | undefined,
   options: { behindRequired?: ReadonlyMap<string, boolean> } = {},
@@ -451,7 +439,7 @@ async function readinessFromItems(
     const item = itemOf.get(key);
     // Tracking has not read this pull request yet: nothing is known of it.
     if (item === undefined) return { readiness: notReady(M.notTrackedYet), items: [...items], settings, entries };
-    facts.push(factsFromItem(item, options.behindRequired?.get(key) ?? false, await proofHoldOf(deps, task, item)));
+    facts.push(factsFromItem(item, options.behindRequired?.get(key) ?? false));
     approvals.set(key, await approvalOfItem(deps, task.orgId, item, entry, { requesters, allowSelfApproval: settings.allowSelfApproval, ciMode }));
     const base = await deps.host.recordedBase(task.workspaceId, entry.repositoryId, entry.number);
     if (base !== undefined) bases.set(key, base);
@@ -703,7 +691,8 @@ async function proofAcceptanceOf(deps: MergeDependencies, input: { taskId: strin
   const refusal = mergeProofRefusal(standing, { acceptUnchecked: input.acceptUnchecked, failedReason: input.failedReason });
   if (refusal !== undefined) throw refusal.kind === "changed" ? agentXError("MERGE_NOT_READY", refusal.words) : agentXError("TASK_ACTION_NEEDS_INPUT", refusal.words, { reason: "needs_input", writes: "none" });
   if (standing === undefined || (standing.couldNotCheck === 0 && standing.failed === 0)) return undefined;
-  const reason = standing.failed > 0 ? redactText(Array.from((input.failedReason ?? "").trim()).slice(0, MERGE_FAILED_REASON_MAX).join("")) : undefined;
+  // The whole text is redacted, never cut first (`mergeProofRefusal` refuses a reason over the limit): a token that straddled the cut would not be found.
+  const reason = standing.failed > 0 ? redactText((input.failedReason ?? "").trim()) : undefined;
   return { couldNotCheck: standing.couldNotCheck, failed: standing.failed, ...(reason === undefined ? {} : { reason }) };
 }
 

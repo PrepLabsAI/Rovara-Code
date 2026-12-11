@@ -1,5 +1,6 @@
 // One-plan 1210, wording lane: ONE sender. Every message the task machinery sends to a person in Slack or Linear leaves through `core/notifier/sender.ts`. This scans every file of the broker's source for the call shapes listed below
 // and fails when a file other than the sender, the transports and the listed non-status calls holds one, and checks that the sender passes a message, its id and its key through unchanged (so each path keeps its own thread, its edit-in-place key and its repeat-drop).
+import { LINEAR_AGENT_ACTIVITY_METHOD } from "../../packages/broker/src/plugins/tracker/linear/api.js";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -35,7 +36,7 @@ const NOT_A_STATUS_MESSAGE: Readonly<Record<string, string>> = {
 const SLACK_WEB_TRANSPORTS: readonly string[] = ["aws/slack-web.ts", "aws/slack-adapter.ts", "aws/slack-thread-channel.ts", "aws/developer-task-notifier.ts", "aws/slack-ingress.ts", "aws/session-reconciler.ts", "aws/slack-link-slack.ts"];
 const POSTS: Array<{ name: string; pattern: RegExp; allowed: (relative: string) => boolean }> = [
   { name: "a chat adapter's deliver", pattern: /\badapter\.deliver\(/u, allowed: (file) => file.startsWith("ports/") },
-  { name: "a Linear agent activity", pattern: /\.agentActivity\(/u, allowed: (file) => file.startsWith("plugins/tracker/linear/") },
+  { name: "a Linear agent activity", pattern: new RegExp(`\\.${LINEAR_AGENT_ACTIVITY_METHOD}\\(`, "u"), allowed: (file) => file.startsWith("plugins/tracker/linear/") },
   { name: "a tracker comment", pattern: /\btracker\.(comment|updateComment)!?\(/u, allowed: (file) => file.startsWith("plugins/") },
   { name: "a Slack post, edit or private note through a notifier or router dependency (deps.post, postEphemeral, postMessage, update)", pattern: /\b(?:deps|dependencies)\.(?:post|postEphemeral|postMessage|update)\??\.?\(/u, allowed: (file) => file in NOT_A_STATUS_MESSAGE },
   { name: "a Slack Web API call (chatPostMessage, chatPostEphemeral, chatUpdate)", pattern: /\bchat(?:PostMessage|PostEphemeral|Update)\(/u, allowed: (file) => SLACK_WEB_TRANSPORTS.includes(file) },
@@ -63,7 +64,7 @@ describe("no direct Slack or Linear post of the shapes above is left outside the
     const sender = code(path.join(SRC, SENDER));
     for (const call of ["adapter.deliver(", "tracker.comment(", "tracker.updateComment(", "transport.post(", "transport.update(", "transport.postMessage(", "transport.postEphemeral(", "port(input)"]) expect(sender, call).toContain(call);
     const users = files.filter((file) => /\bsend(ChatEvent|LinearActivity|TicketComment|TicketCommentEdit|SlackPost|SlackEdit|SlackThreadMessage|SlackPrivateNote)\(/u.test(code(file.full))).map((file) => file.relative);
-    for (const expected of ["core/channel/thread-notices.ts", "core/notify/attention.ts", "core/ticket-updates/handler.ts", "core/ticket-updates/thread.ts", "aws/linear-app-intake.ts", "aws/developer-task-notifier.ts", "core/notifier/notifier.ts", "aws/slack-ingress.ts", "aws/session-reconciler.ts", "aws/slack-task-actions.ts"]) {
+    for (const expected of ["core/channel/thread-notices.ts", "core/notify/attention.ts", "core/notifier/ticket-sink.ts", "aws/linear-app-intake.ts", "aws/developer-task-notifier.ts", "core/notifier/notifier.ts", "aws/slack-ingress.ts", "aws/session-reconciler.ts", "aws/slack-task-actions.ts"]) {
       expect(users, expected).toContain(expected);
     }
   });

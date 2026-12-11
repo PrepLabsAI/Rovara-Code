@@ -2,7 +2,7 @@
 // (the standing's own table, `task-standing.test.ts`), so every one of the six status words is reached, a planned gate is never a stop, a stop always carries its action, and the old pill never disagrees with the status except where the plan says it must.
 import { describe, expect, it } from "vitest";
 import {
-  TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, TASK_VIEW_STATUSES, TaskViewSchema, WORKFLOW_BLOCK_REASONS, parseTaskRowView, pillOf, taskStatusFor,
+  TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, ciFixStopMessage, TASK_VIEW_STATUSES, TaskViewSchema, WORKFLOW_BLOCK_REASONS, parseTaskRowView, pillOf, taskStatusFor,
   type ActionOffer, type TaskViewCore, type TaskViewStatus,
 } from "@agentx/contracts";
 import { projectTaskViewCore, stageOf, stateOf, assembleTaskView, taskViewEtag, viewNeedsOffers, type StandingFacts, type StandingWorkflow } from "../../packages/broker/src/core/task-view/index.js";
@@ -48,6 +48,8 @@ const ROWS: Row[] = [
   { name: "waiting: a gate that waits on a project admin names the role", facts: { ...PLAN, askedRole: "project_admin" }, reader: { needed: false }, status: "waiting", stage: "plan", who: "role", wait: "PLAN_APPROVAL" },
   { name: "waiting: a ready pull request for a reader who may not merge it", facts: { workflow: wf("WAIT_FOR_MERGE", "WAITING"), pullRequestReady: true }, status: "waiting", stage: "pull_request", wait: "READY_TO_MERGE", who: "person" },
   { name: "waiting: CI is running on the pull request", facts: { workflow: wf("WAIT_FOR_MERGE", "WAITING"), pullRequestReady: false }, reader: { offers: ["task.merge"] }, status: "waiting", stage: "pull_request", wait: "CI_RUNNING", who: "role" },
+  { name: "working: a check FAILED on the pull request is never 'Waiting on CI' (no CI_RUNNING); the headline says the checks are failing and the move is Rovara's", facts: { workflow: wf("WAIT_FOR_MERGE", "WAITING"), pullRequestReady: false, failedChecks: true }, reader: { offers: ["task.merge"] }, status: "working", stage: "pull_request", who: "rovara", headline: /checks are failing/u },
+  { name: "stopped: the CI fix gave up, so the stop says CI still fails (CI_FAILING_AFTER_FIXES), never 'a Rovara error'", facts: { workflow: wf("WAIT_FOR_MERGE", "BLOCKED", { blockReason: ciFixStopMessage("unit", "1 failed") }), needsPerson: true, failedChecks: true, pullRequestReady: false }, reader: { needed: true, offers: ["step.retry"] }, status: "stopped", stage: "pull_request", stop: "CI_FAILING_AFTER_FIXES", action: "step.retry", headline: /^Stopped\. CI still fails after 3 fixes/u },
   { name: "waiting: the limit's gate for a reader who cannot raise it", facts: { workflow: wf("IMPLEMENT", "RUNNING"), budgetPaused: true }, reader: {}, status: "waiting", stage: "build", wait: "TASK_LIMIT_REACHED", who: "person" },
   { name: "working: a grown change's higher reviews run on a waiting pull request", facts: { workflow: wf("WAIT_FOR_MERGE", "WAITING"), pullRequestReady: true, growthOwed: { level: "standard", state: "reviewing", words: "w", reason: "This change grew, so Rovara is running the standard checks", next: "n" } }, status: "working", stage: "pull_request" },
   { name: "done: merged", facts: { workflow: wf("MERGED", "COMPLETE", { outcome: "MERGED" }) }, status: "done", stage: "done", outcome: "merged", who: "nobody", headline: /^Merged\./u },

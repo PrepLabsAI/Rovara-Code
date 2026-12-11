@@ -116,7 +116,7 @@ describe("what the card and the Check say", () => {
     expect(none).not.toHaveProperty("code");
   });
   it("the Rovara Check on a no-CI head says only Rovara's own checks ran, and still does not block the merge", () => {
-    const payload = rovaraCheckOf({ proof: { kind: "proceed", warns: false, relaxed: false, provenCount: 0, reasons: [] }, ci: "none", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2 });
+    const payload = rovaraCheckOf({ proof: { kind: "proceed", provenCount: 0 }, ci: "none", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2 });
     expect(payload.conclusion).toBe("neutral");
     expect(payload.title).toContain(NO_CI_OWN_CHECKS_WORDS.replace(/\.$/u, ""));
     expect(payload.title).toContain("does not block the merge");

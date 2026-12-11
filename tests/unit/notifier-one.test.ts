@@ -12,11 +12,13 @@ const TASK = "11111111-2222-4333-8444-555555555555";
 const person = { id: "u_1", name: "Dana" };
 const base: TaskView = {
   id: TASK, version: 1, project: { id: "p_1", name: "Orders web" }, source: { kind: "slack", requestedBy: person }, asked: "add a CSV export button", title: "Add CSV export to the orders page",
-  stage: "plan", status: "working", headline: "Planning the change.", move: { who: "rovara" }, secondary: [{ id: "task.stop", label: "Stop", allowed: true }],
+  stage: "plan", status: "working", headline: "Planning the change.", move: { who: "rovara" }, secondary: [{ id: "task.stop", label: "Stop", allowed: true, binding: { revision: 1 } }],
   proof: { level: "not_proven", requirements: [], checks: [], pictures: [], notChecked: [] }, cost: { spentUsd: 0.1, limitUsd: 5, estimate: { lowUsd: 0.4, highUsd: 0.9 } }, prs: [], proofHere: "Proof here: tests and pictures. Not CI.", updatedAt: "2026-12-10T20:00:00Z",
 };
 const at = (over: Partial<TaskView>): TaskView => ({ ...base, ...over });
-const needsPlan = at({ version: 2, status: "needs_you", headline: "The plan is ready for your approval.", move: { who: "you" }, action: { id: "plan.approve", label: "Approve plan", allowed: true }, wait: { code: "PLAN_APPROVAL" } });
+/** The plan card of a low risk plan: the view's Approve is a button only with it (a plan that needs a line on why or an acceptance is decided on the page). */
+const PLAN_CARD = { kind: "plan", label: "Plan to approve", title: "Add CSV export", asked: "x", willDo: "x", requirements: [{ id: "R1", text: "x", proof: "test", how: "Test: x.", baseExpectation: "fails_today" }], requirementsMore: 0, requirementsTotal: 1, files: [], filesMore: 0, wontTouch: [], risk: { word: "Low", reason: "one file" }, rows: { changes: "x", risk: "Low: x" }, nextStep: "x", characters: 10, fullCharacters: 10, tooBig: false, approval: { state: "needs_you" } } as never;
+const needsPlan = at({ version: 2, status: "needs_you", headline: "The plan is ready for your approval.", move: { who: "you" }, action: { id: "plan.approve", label: "Approve plan", allowed: true, binding: { revision: 2, digest: "a".repeat(64) } }, card: PLAN_CARD, wait: { code: "PLAN_APPROVAL" } });
 const stopped = at({
   version: 5, stage: "build", status: "stopped", headline: "The install needs NPM_TOKEN for a private registry.", move: { who: "you" },
   stop: { code: "SECRET_MISSING", params: { secret: "NPM_TOKEN" }, cause: "The install needs NPM_TOKEN for a private registry.", fixer: "requester", action: { id: "secret.add", label: "Add it", allowed: true } },
@@ -94,7 +96,7 @@ describe("the action never dies with its decoration (P2)", () => {
     expect(actions).toBeDefined();
     const buttons = actions!.type === "actions" ? actions!.actions : [];
     expect(buttons[0]).toMatchObject({ type: "button", actionId: "rovara_task:plan.approve", label: "Approve plan", style: "primary" });
-    expect(JSON.parse((buttons[0] as { value: string }).value)).toEqual({ t: TASK, r: 2 });
+    expect(JSON.parse((buttons[0] as { value: string }).value)).toEqual({ t: TASK, r: 2, d: "a".repeat(64) });
     expect(buttons.some((b) => b.type === "link")).toBe(true);
   });
 
@@ -118,7 +120,7 @@ describe("the action never dies with its decoration (P2)", () => {
   });
 
   it("a confirm sentence on the action asks the surface to show it first (n: 1)", () => {
-    const view3 = at({ ...needsPlan, action: { id: "task.close", label: "Close", allowed: true, confirm: "This closes the task." } });
+    const view3 = at({ ...needsPlan, action: { id: "task.close", label: "Close", allowed: true, confirm: "This closes the task.", binding: { revision: 2 } } });
     const buttons = (renderMessage(view3, ctx).parts.find((p) => p.type === "actions") as { actions: Array<{ value?: string; style?: string }> }).actions;
     expect(JSON.parse(buttons[0]!.value!)).toEqual({ t: TASK, r: 2, n: 1 });
     expect(buttons[0]!.style).toBe("danger");
@@ -235,12 +237,12 @@ describe("createNotifier: one notifier decides, sends, and never goes silent abo
 
   it("a change reaches every place with the same status word and headline; a second notify of the same view sends nothing", async () => {
     const w = world([base, needsPlan]);
-    expect(await w.notifier.notify(TASK)).toEqual({ sent: 2, failed: 0, skipped: 0 });
+    expect(await w.notifier.notify(TASK)).toMatchObject({ sent: 2, failed: 0, skipped: 0 });
     expect(w.sent.map((s) => s.kind)).toEqual(["slack", "linear"]);
-    expect(await w.notifier.notify(TASK)).toEqual({ sent: 0, failed: 0, skipped: 0 });
+    expect(await w.notifier.notify(TASK)).toMatchObject({ sent: 0, failed: 0, skipped: 0 });
     w.next();
     const result = await w.notifier.notify(TASK);
-    expect(result).toEqual({ sent: 4, failed: 0, skipped: 0 });
+    expect(result).toMatchObject({ sent: 4, failed: 0, skipped: 0 });
     expect(w.sent.slice(2).map((s) => [s.kind, s.notice.mode])).toEqual([["slack", "edit"], ["slack", "post"], ["linear", "activity"], ["web", "feed"]]);
     const eventIds = w.sent.map((s) => s.eventId);
     expect(new Set(eventIds).size).toBe(eventIds.length);
@@ -250,7 +252,7 @@ describe("createNotifier: one notifier decides, sends, and never goes silent abo
     const w = world([base, needsPlan]);
     w.failing.add("linear");
     const first = await w.notifier.notify(TASK);
-    expect(first).toEqual({ sent: 1, failed: 1, skipped: 0 });
+    expect(first).toMatchObject({ sent: 1, failed: 1, skipped: 0 });
     expect(w.logs.some((l) => l.event === "notifier.sink_failed" && l.fields["target"] === "linear")).toBe(true);
     w.failing.delete("linear");
     const second = await w.notifier.notify(TASK);
@@ -260,13 +262,13 @@ describe("createNotifier: one notifier decides, sends, and never goes silent abo
 
   it("a task with no readable view says nothing", async () => {
     const notifier = createNotifier({ viewOf: async () => undefined, bindings: async () => [], seen: { read: async () => undefined, write: async () => undefined }, sinks: {}, now: () => 1, log: () => undefined });
-    expect(await notifier.notify(TASK)).toEqual({ sent: 0, failed: 0, skipped: 1 });
+    expect(await notifier.notify(TASK)).toMatchObject({ sent: 0, failed: 0, skipped: 1 });
   });
 
   it("a view that cannot be read at all is a counted failure, not an exception", async () => {
     const logs: string[] = [];
     const notifier = createNotifier({ viewOf: async () => { throw new Error("db"); }, bindings: async () => [], seen: { read: async () => undefined, write: async () => undefined }, sinks: {}, now: () => 1, log: (event) => logs.push(event) });
-    expect(await notifier.notify(TASK)).toEqual({ sent: 0, failed: 1, skipped: 0 });
+    expect(await notifier.notify(TASK)).toMatchObject({ sent: 0, failed: 1, skipped: 0 });
     expect(logs).toEqual(["notifier.read_failed"]);
   });
 
@@ -274,7 +276,7 @@ describe("createNotifier: one notifier decides, sends, and never goes silent abo
     const events: unknown[] = [];
     const sink = channelMessageSink({ deliver: async (event) => { events.push(event); } }, "slack", () => Date.parse("2026-12-10T20:00:00Z"));
     const [notice] = decideNotices({ prev: undefined, next: base, target: "slack", ctx, now: 1 });
-    await sink.send({ kind: "slack", ref: "r", conversation: { channel: "slack", tenant: "T0AAAAAAA", space: "C0AAAAAAA", thread: "1700000000.000001" } }, notice!, { eventId: "evt_abcdefghijklmnopqrstuvwx" });
+    await sink.send({ kind: "slack", ref: "r", conversation: { channel: "slack", tenant: "T0AAAAAAA", space: "C0AAAAAAA", thread: "1700000000.000001" } }, notice!, { eventId: "evt_abcdefghijklmnopqrstuvwx", taskId: "t" });
     const parsed = ChannelEventSchema.safeParse(events[0]);
     expect(parsed.success ? [] : parsed.error.issues).toEqual([]);
     expect((events[0] as { data: { key: string } }).data.key).toBe(`status:${TASK}`);

@@ -7,3 +7,8 @@ export * from "./notifier.js";
 export * from "./seen-store.js";
 export * from "./follow.js";
 export * from "./sinks.js";
+export * from "./ticket-facts.js";
+export * from "./ticket-notices.js";
+export * from "./ticket-sink.js";
+export * from "./follow-ticket.js";
+export * from "./ticket-read.js";

@@ -27,6 +27,7 @@ import { InstallCompanyStore } from "../developer/install-company.js";
 import { createCompanySignInAuditWriter } from "../developer/company-signin-audit.js";
 import { POLICY_QUESTION_KEY_PURPOSE, kmsTokenSigner } from "../developer/tokens.js";
 import type { HttpApiV2Event } from "./lambda.js";
+import { WARMED_UP, isWarmUpEvent } from "./warm-up.js";
 
 const SECRET_CACHE_MS = 5 * 60 * 1000;
 const SLACK_JWKS_URI = "https://slack.com/openid/connect/keys";
@@ -322,6 +323,8 @@ function directoryCall(secrets: SecretsManagerClient): { call?: NonNullable<Para
 export const handler = async (event: HttpApiV2Event | ChannelMembersRequest | TaskPersonProofRequest | TaskChannelPeopleRequest | ChannelInfoRequest | SlackUserByEmailRequest | SlackAuthCheckRequest | EndDeveloperSessionsRequest | ChannelByNameRequest
   | PutSignInClientRequest | RemoveSignInClientRequest | ListSignInClientsRequest | SlackInstallInvoke) => {
   built ??= identityFromEnvironment(process.env);
+  // The scheduled ping (COLD-START, warm-up.ts): the clients above are built, nothing is asked of them.
+  if (isWarmUpEvent(event)) return WARMED_UP as unknown as Awaited<ReturnType<ReturnType<typeof createDeveloperIdentityHandler>>>;
   return built(event);
 };
 

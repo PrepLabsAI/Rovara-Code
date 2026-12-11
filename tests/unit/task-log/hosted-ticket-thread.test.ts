@@ -1,15 +1,19 @@
-// L4-LP2: the task log and the ticket thread on a HOSTED company (`hostedTicketUpdates`): the company's own Linear connection behind a fake GraphQL fetch, the real handlers, the real task log and ticket updates over a
-// memory store that two companies share (keys are company-scoped). What is held: status_only is today's one-shot comment (golden, whatever the log holds); a task only its owner can see never goes above status_only,
+// L4-LP2 (ONE-PLAN 1211: the ticket is told by the one notifier): the task log and the ticket thread on a HOSTED company: the company's own Linear connection behind a fake GraphQL fetch, the real task log, followers, facts reader and
+// Linear comment sink over a memory store that two companies share (keys are company-scoped). A change of the task is a view the test sets (`send`); what the ticket is told of it is what is under test. What is held: status_only is today's one-shot comment (golden, whatever the log holds); a task only its owner can see never goes above status_only,
 // at any level; a shared task goes up to the project's level; each company writes only for its own tasks with its own token; projects choose their own level; the plan's summary appears in the log when it is supplied.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { agentSessionKey, intakeItemIdOf, ticketUpdatesSettingsKey, type CodeMilestone, type OrgId, type Principal, type TicketUpdateLevel } from "@agentx/contracts";
-import { hostedTaskShared, hostedTicketUpdates, hostedTrackerFor } from "../../../packages/broker/src/aws/hosted-intake.js";
+import { agentSessionKey, intakeItemIdOf, proofLineForChannels, ticketUpdatesSettingsKey, type CodeMilestone, type OrgId, type Principal, type TaskView, type TicketUpdateLevel } from "@agentx/contracts";
+import { hostedTaskLog, hostedTaskShared, hostedTrackerFor } from "../../../packages/broker/src/aws/hosted-intake.js";
+import { createNotifier, documentSeenStore, followersOf, linearCommentSink, ticketFactsReader } from "../../../packages/broker/src/core/notifier/index.js";
+import { viewAt } from "../../support/ticket-notifier-world.js";
+import { taskKey } from "../../../packages/broker/src/core/task-flow/keys.js";
 import { ticketSessionStartExtras } from "../../../packages/broker/src/aws/hosted-intake.js";
 import { claimIntakeItem, markIntakeStarted } from "../../../packages/broker/src/core/intake/store.js";
 import { bindSessionSurface } from "../../../packages/broker/src/core/sessions/bindings.js";
 import { createSessionStartExtras } from "../../../packages/broker/src/core-host/app/session-start.js";
-import { originTicketOf, saveTicketUpdates, ticketStartedShared, THREAD_ROOT_EDIT_GAP_MS } from "../../../packages/broker/src/core/ticket-updates/index.js";
+import { originTicketOf, saveTicketUpdates, ticketStartedShared, type TicketUpdatesDependencies } from "../../../packages/broker/src/core/ticket-updates/index.js";
+import { THREAD_ROOT_EDIT_GAP_MS } from "../../../packages/broker/src/core/notifier/ticket-sink.js";
 import { answerEntriesOf, appendTaskLog, createTaskLogHooks, questionEntriesOf, readTaskLog } from "../../../packages/broker/src/core/task-log/index.js";
 import { MemoryDocumentStore } from "../../../packages/broker/src/ports/memory-document-store.js";
 import { deployedSessionMembers } from "../../../packages/broker/src/core-host/deployed-decisions.js";
@@ -60,21 +64,38 @@ function fakeLinear() {
   return { fetch: impl, comments, writes };
 }
 
-async function world(options: { planSummary?: boolean; proof?: string } = {}) {
+async function world(options: { planSummary?: boolean; proof?: TaskView["proof"]; planSummaryOf?: TicketUpdatesDependencies["planSummaryOf"] } = {}) {
   const store = new MemoryDocumentStore();
   const linear = fakeLinear();
   const clock = { now: Date.parse("2026-11-17T12:00:00.000Z") };
+  const worldProof = options.proof;
   const logs: Array<Record<string, unknown>> = [];
   const hookTable = new Map<string, ReturnType<typeof createTaskLogHooks>>([[A, createTaskLogHooks()], [B, createTaskLogHooks()]]);
   const hook = (company: OrgId) => hookTable.get(company)!;
   const summaries: Array<[string, string]> = [];
-  const handlersOf = (company: OrgId) => hostedTicketUpdates({
-    companyId: company, store, connections: { accessToken: async (asked: string) => `tok-${asked}` }, fetch: linear.fetch, now: () => clock.now, log: (entry) => logs.push(entry), taskLog: hook(company),
-    ...(options.proof === undefined ? {} : { proofOf: async () => options.proof }),
-    ...(options.planSummary === true ? { planSummaryOf: async (org: OrgId, taskId: string) => { summaries.push([org, taskId]); return { revision: 1, needed: "Add a cap to campaigns", lines: ["Add a field", "Check it"], risk: "medium", estimate: "$4 to $10" }; } } : {}),
-  });
-  const handlerTable = new Map<string, ReturnType<typeof handlersOf>>([[A, handlersOf(A)], [B, handlersOf(B)]]);
-  const handlersFor = (company: OrgId) => handlerTable.get(company)!;
+  const planSummaryOf = options.planSummaryOf ?? (options.planSummary === true ? async (org: OrgId, taskId: string) => { summaries.push([org, taskId]); return { revision: 1, needed: "Add a cap to campaigns", lines: ["Add a field", "Check it"], risk: "medium", estimate: "$4 to $9" }; } : undefined);
+  /** What each task's view says now: the test's own, never read from anywhere. */
+  const views = new Map<string, TaskView>();
+  const reachedOf = new Map<string, number>();
+  const notifierOf = (company: OrgId) => {
+    const deps: TicketUpdatesDependencies = {
+      store, now: () => clock.now, scope: { orgId: company }, log: (event, fields) => logs.push({ event, ...fields }),
+      trackerFor: hostedTrackerFor(company, { accessToken: async (asked: string) => `tok-${asked}` }, linear.fetch),
+      taskShared: hostedTaskShared({ store, now: () => clock.now, companyId: company }), ...(planSummaryOf === undefined ? {} : { planSummaryOf }), pageOf: (task) => `https://app.example.test/tasks/${task.taskId}`,
+    };
+    const facts = ticketFactsReader({ store, companyId: company, now: () => clock.now, ...(planSummaryOf === undefined ? {} : { planSummaryOf }) });
+    return createNotifier({
+      // The notifier of company A reads no task of company B (as the hosted one: the task's own record names its company).
+      viewOf: async (taskId) => { const record = await store.get(taskKey(taskId)); return record?.["companyId"] === company ? views.get(taskId) : undefined; },
+      bindings: followersOf({ store, orgId: company, adapterFor: () => undefined, pageOf: (task) => `https://app.example.test/tasks/${task.taskId}`, tickets: deps }),
+      enrich: async (view, binding) => { if (binding.kind !== "ticket") return undefined; const ticket = await facts(view, binding); return ticket === undefined ? undefined : { ticket }; },
+      seen: documentSeenStore(store, () => clock.now), sinks: { ticket: linearCommentSink(deps) }, now: () => clock.now, log: (event, fields) => logs.push({ event, ...fields }),
+    });
+  };
+  const notifiers = new Map<string, ReturnType<typeof notifierOf>>([[A, notifierOf(A)], [B, notifierOf(B)]]);
+  const notifierFor = (company: OrgId) => notifiers.get(company)!;
+  // The task log's hook tells the notifier, as the hosted wiring does.
+  for (const company of [A, B]) hostedTaskLog({ companyId: company, store, now: () => clock.now, log: (entry) => logs.push(entry), taskLog: hook(company), notify: async (taskId) => { await notifierFor(company).notify(taskId); } });
   const at = (): string => new Date(clock.now).toISOString();
   const setLevel = (company: OrgId, project: string, level: TicketUpdateLevel | undefined) => saveTicketUpdates({ store, now: () => clock.now }, {
     orgId: company, project, requestId: randomUUID(), by: "owner", settings: { comments: true, changeStatus: false, statuses: {}, ...(level === undefined ? {} : { level }) },
@@ -110,11 +131,26 @@ async function world(options: { planSummary?: boolean; proof?: string } = {}) {
     if (options.shared === true) await store.put({ item: { ...agentSessionKey(company, sessionId, "SHARE#1"), principal: { kind: "org" }, level: "view", sharedBy: { developerId: "a".repeat(64), name: "Owner" }, sharedAt: at() } });
     const milestone = (kind: CodeMilestone["kind"], over: Partial<CodeMilestone> = {}): CodeMilestone => ({ kind, orgId: company, taskId, sessionId, at: at(), text: "x", ...over });
     const log = (entries: Parameters<typeof appendTaskLog>[1]["entries"]) => appendTaskLog(store, { orgId: company, taskId, entries });
-    const send = async (m: CodeMilestone) => { for (const handler of handlersFor(company)) await handler.on(m); };
+    // A moment of the task is a change of its view; the notifier is told, as a session's change tells it.
+    const send = async (m: CodeMilestone) => {
+      const now = views.get(taskId) ?? viewAt(taskId, { title: "Refunds fail", ...(worldProof === undefined ? {} : { proof: worldProof }) });
+      const prs = (m.pullRequests ?? []).map((pr) => ({ repo: pr.repository, number: pr.number, url: pr.url, state: "open" as const, checks: "pass" as const }));
+      const moved: Partial<TaskView> = m.kind === "plan_ready" ? { stage: "plan", status: "needs_you", headline: "The plan is ready for your approval.", wait: { code: "PLAN_APPROVAL" } as never }
+        : m.kind === "pr_ready" ? { stage: "pull_request", status: "needs_you", headline: "Ready to merge.", prs: prs.length > 0 ? prs : now.prs }
+          : m.kind === "merged" ? { stage: "done", status: "done", outcome: "merged", headline: "Merged.", prs: now.prs.map((pr) => ({ ...pr, state: "merged" as const })) }
+            : m.kind === "closed" ? { stage: "done", status: "done", outcome: "closed", headline: "Closed." } : {};
+      // A moment told again (a replay) never moves the task back: the view only goes forward.
+      const rank = { started: 0, plan_ready: 1, pr_ready: 2, merged: 3, closed: 3 } as Record<string, number>;
+      const reached = reachedOf.get(taskId) ?? -1;
+      if ((rank[m.kind] ?? 0) <= reached && views.has(taskId)) { await notifierFor(company).notify(taskId); return; }
+      reachedOf.set(taskId, Math.max(reached, rank[m.kind] ?? 0));
+      views.set(taskId, { ...now, ...moved, version: now.version + 1, updatedAt: new Date(clock.now).toISOString() });
+      await notifierFor(company).notify(taskId);
+    };
     return { taskId, sessionId, milestone, log, send, company };
   }
   const roots = (company: OrgId) => [...linear.comments.values()].filter((c) => c.company === company && c.parent === undefined);
-  return { store, linear, clock, logs, hook, handlersFor, setLevel, task, at, roots, summaries };
+  return { store, linear, clock, logs, hook, notifierFor, views, setLevel, task, at, roots, summaries };
 }
 type World = Awaited<ReturnType<typeof world>>;
 const qa = (w: World, round = 1) => [...questionEntriesOf({ round, at: w.at(), questions: QUESTIONS }), ...answerEntriesOf({ round, at: w.at(), by: "Ana Ruiz", surface: "slack", questions: QUESTIONS, answers: [{ questionId: "q1", optionId: "a" }] })];
@@ -136,9 +172,10 @@ describe("hosted: status only is today's one-shot comment, byte for byte", () =>
   });
 });
 
-describe("hosted: UX lane I, the pull request's proof line reaches the ticket from the proof record", () => {
-  it("the root and the pull request reply say the level and how it was proven (the host's proof reader), never a claim the task page contradicts", async () => {
-    const w = await world({ proof: "Not proven: no check covers 2 requirements." });
+describe("hosted: UX lane I, the pull request's proof line reaches the ticket from the task's proof record", () => {
+  it("the root and the pull request reply say the level and how it was proven (the view's own proof record, the words every channel uses), never a claim the task page contradicts", async () => {
+    const proof: TaskView["proof"] = { level: "not_proven", requirements: [{ id: "r1", text: "x", status: "not_proven", evidence: [] }, { id: "r2", text: "y", status: "not_proven", evidence: [] }], checks: [], pictures: [], notChecked: [] };
+    const w = await world({ proof });
     await w.setLevel(A, "payments", "full");
     const t = await w.task(A, "payments", "ENG-1");
     await t.send(t.milestone("started"));
@@ -146,16 +183,15 @@ describe("hosted: UX lane I, the pull request's proof line reaches the ticket fr
     await t.send(t.milestone("pr_ready", { pullRequests: [{ repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" }] }));
     await w.hook(A).changed(t.taskId);
     const bodies = [...w.linear.comments.values()].map((comment) => comment.body);
-    expect(bodies.some((body) => body.includes("Proof: Not proven: no check covers 2 requirements."))).toBe(true);
+    const line = proofLineForChannels(proof);
+    expect(line).toBeDefined();
+    expect(bodies.some((body) => body.includes(`Proof: ${line}`))).toBe(true);
     expect(bodies.join("\n")).not.toMatch(/checks passed/u);
-    // No proof reader (older host): no proof line, nothing made up.
+    // Before a pull request there is no proof line: nothing is made up.
     const bare = await world();
     await bare.setLevel(A, "payments", "full");
     const u = await bare.task(A, "payments", "ENG-1");
     await u.send(u.milestone("started"));
-    bare.clock.now += THREAD_ROOT_EDIT_GAP_MS + 1;
-    await u.send(u.milestone("pr_ready", { pullRequests: [{ repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" }] }));
-    await bare.hook(A).changed(u.taskId);
     expect([...bare.linear.comments.values()].map((comment) => comment.body).join("\n")).not.toContain("Proof:");
   });
 });
@@ -417,16 +453,12 @@ describe("hosted: a shared task goes up to the project's level", () => {
     expect(w.roots(A).map((c) => c.body).join("\n")).not.toContain("Add a cap");
   });
 
-  it("a failing plan summary leaves the other entries and the thread alone", async () => {
-    const w = await world();
-    const failing = hostedTicketUpdates({
-      companyId: A, store: w.store, connections: { accessToken: async () => `tok-${A}` }, fetch: w.linear.fetch, now: () => w.clock.now, log: (entry) => w.logs.push(entry),
-      planSummaryOf: async () => { throw new Error("boom: sk-live secret"); },
-    });
+  it("a failing plan summary leaves the thread alone and logs nothing of the failure's words", async () => {
+    const w = await world({ planSummaryOf: async () => { throw new Error("boom: sk-live secret"); } });
     await w.setLevel(A, "payments", "plan_decisions");
     const t = await w.task(A, "payments", "ENG-1", { shared: true });
-    for (const handler of failing) await handler.on(t.milestone("plan_ready"));
-    expect((await readTaskLog(w.store, A, t.taskId)).map((entry) => entry.kind)).toEqual(["status"]);
+    await t.send(t.milestone("plan_ready"));
+    expect((await readTaskLog(w.store, A, t.taskId)).map((entry) => entry.kind)).not.toContain("plan_summary");
     expect(w.roots(A)).toHaveLength(1);
     expect(JSON.stringify(w.logs)).not.toContain("sk-live");
   });
@@ -453,24 +485,26 @@ describe("hosted: two companies and two projects", () => {
     for (const comment of w.linear.comments.values()) expect(comment.issue).toBe("ENG-1");
   });
 
-  it("company A's handlers are told company B's milestone, and company A's hook is told company B's task: nothing is written, nothing is logged for B", async () => {
+  it("company A's notifier is told company B's task, and company A's hook is told company B's task: nothing is written, nothing is logged for B", async () => {
     const w = await world();
     await w.setLevel(B, "payments", "full");
     const tb = await w.task(B, "payments", "ENG-1", { shared: true });
     await tb.log(qa(w));
     const before = (await readTaskLog(w.store, B, tb.taskId)).length;
-    for (const handler of w.handlersFor(A)) await handler.on(tb.milestone("started"));
+    w.views.set(tb.taskId, viewAt(tb.taskId, {}));
+    await w.notifierFor(A).notify(tb.taskId);
     await w.hook(A).changed(tb.taskId);
     expect(w.linear.writes).toEqual([]);
     expect((await readTaskLog(w.store, B, tb.taskId)).length).toBe(before);
     expect(await w.store.get({ pk: `DEVTASK#${tb.taskId}`, sk: "TICKET_THREAD" })).toBeUndefined();
   });
 
-  it("a milestone that names company A for a task that is company B's writes nothing", async () => {
+  it("a task of company B told to company A's notifier is skipped and writes nothing", async () => {
     const w = await world();
     await w.setLevel(B, "payments", "full");
     const tb = await w.task(B, "payments", "ENG-1", { shared: true });
-    for (const handler of w.handlersFor(A)) await handler.on({ ...tb.milestone("started"), orgId: A });
+    w.views.set(tb.taskId, viewAt(tb.taskId, {}));
+    expect(await w.notifierFor(A).notify(tb.taskId)).toMatchObject({ sent: 0, skipped: 1 });
     expect(w.linear.writes).toEqual([]);
   });
 
