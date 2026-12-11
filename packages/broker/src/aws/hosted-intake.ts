@@ -212,6 +212,10 @@ export interface HostedTicketUpdatesInput {
   planSummaryOf?: TicketUpdatesDependencies["planSummaryOf"];
   /** The task log's hook (`core/task-log/hooks.ts`): the ticket's thread is brought up to date when an answer, a decision or a question is committed. Absent: only a milestone updates the thread. */
   taskLog?: Pick<TaskLogHooks, "subscribe"> | undefined;
+  /** The task's page on the web (its session's, else its project's), for the link a stop notice carries. Absent: the notice has no link. */
+  pageOf?: TicketUpdatesDependencies["pageOf"];
+  /** UX lane I: the proof in one line (level and method, never a check or file name), read when the ticket's thread is drawn, for the pull request's reply and the root. Absent: no proof line. Nothing of it is stored in the task log. */
+  proofOf?: ((orgId: OrgId, taskId: string) => Promise<string | undefined>) | undefined;
   /** The company's session-levels members reader (`deployedSessionMembers`): a `web` People entry counts toward "shared" only while this finds the person a live member with a grant on the task's project. Absent: web entries do not count. */
   members?: SessionMembers | undefined;
 }
@@ -231,7 +235,7 @@ export function hostedTaskShared(input: { store: DocumentStore; now: () => numbe
  * The ticket write-back for ONE company on a hosted install: a Linear ticket is written with the company's own OAuth connection only (`linearCompanyTracker`, which refuses any other company's scope before a token
  * is read); any other tracker has no write-back here. The handlers go on the company's milestones, the task log's first (its entries are then there when the thread is drawn) and the ticket's second, as on a laptop.
  *
- * What may leave is the project's own level (default `status_only`: unchanged for every project that exists). Above it, a task counts as shared when it was started from a ticket (`ticketStartedShared`, owner decision 254zzq:
+ * What may leave is the project's own level (default `full`; a project that saved `status_only` keeps it). Above it, a task counts as shared when it was started from a ticket (`ticketStartedShared`, owner decision 254zzq:
  * the ticket is a shared place and the project chose the level) or when the company's own session and People records say so (`taskSharedOf`; a web People entry counts only while that person's project grant is live now, `members`); a task only its owner can see that did not start from a ticket
  * stays at `status_only`: a Linear comment is seen by everyone who can see the ticket. A refresh told of a task that is not this company's is refused before anything is read or written.
  */
@@ -243,6 +247,8 @@ export function hostedTicketUpdates(input: HostedTicketUpdatesInput): CodeMilest
     store: input.store, now: input.now, scope: { orgId: companyId }, trackerFor: hostedTrackerFor(companyId, input.connections, input.fetch), log: emit,
     taskShared: hostedTaskShared({ store: input.store, now: input.now, companyId, members: input.members }),
     ...(input.planSummaryOf === undefined ? {} : { planSummaryOf: input.planSummaryOf }),
+    ...(input.pageOf === undefined ? {} : { pageOf: input.pageOf }),
+    ...(input.proofOf === undefined ? {} : { proofOf: input.proofOf }),
   };
   input.taskLog?.subscribe(async (taskId) => {
     // The hook is this company's own flow, but a task id is not company-scoped: a task of another company is not refreshed from here.

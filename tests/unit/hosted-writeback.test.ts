@@ -30,7 +30,7 @@ import { fakeLinearWrites, urlKeyOf, DEFAULT_STATES } from "../support/fake-line
 const A = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
 const B = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
 const PR = { repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" };
-const STATUS_ONLY: TicketUpdatesSettings = { comments: true, changeStatus: true, statuses: { started: "In Progress", pr_opened: "In Review", merged: "Done" } };
+const STATUS_ONLY: TicketUpdatesSettings = { comments: true, changeStatus: true, statuses: { started: "In Progress", pr_opened: "In Review", merged: "Done" }, level: "status_only" };
 
 async function world(options: { states?: typeof DEFAULT_STATES; disconnected?: boolean } = {}) {
   const store = new MemoryDocumentStore({ indexes: TASK_FLOW_INDEXES });

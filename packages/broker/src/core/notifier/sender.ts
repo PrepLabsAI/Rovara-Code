@@ -11,8 +11,14 @@ import type { ChannelAdapter, ChannelEvent, HostScope, Tracker, TrackerCommentOp
 import type { LinearAgentActivityInput } from "../../plugins/tracker/linear/api.js";
 
 /** Sends one event to its conversation through a chat adapter (Slack, or any adapter of the channel contract). Rejects when the adapter does: the caller decides whether a failure is retried, logged or ignored. */
-export function sendChatEvent(adapter: Pick<ChannelAdapter, "deliver">, event: ChannelEvent): Promise<void> {
-  return adapter.deliver(event);
+export async function sendChatEvent(adapter: Pick<ChannelAdapter, "deliver">, event: ChannelEvent): Promise<void> {
+  await adapter.deliver(event);
+}
+
+/** The same send, answering where the message landed when the adapter says (`messageId`: Slack's message time), so a card can be edited in place later (`sendSlackEdit`). */
+export async function sendChatEventAnswered(adapter: Pick<ChannelAdapter, "deliver">, event: ChannelEvent): Promise<{ messageId?: string }> {
+  const delivered = await adapter.deliver(event);
+  return delivered === undefined ? {} : delivered;
 }
 
 /** One activity into a Linear agent session. Answers whether Linear took it (false: it already had that activity id); rejects as the port does. */

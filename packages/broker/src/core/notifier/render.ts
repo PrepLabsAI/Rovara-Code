@@ -5,7 +5,8 @@
 // The action never dies with its decoration (P2): every text is shortened to fit, never dropped, and the buttons are built from the view's action and its secondary actions whatever else is long or missing. An action
 // the reader may not take is said in words with its reason (it is not a dead button); an action a chat cannot press (adding a secret, reconnecting GitHub) is a link to the task page, and with no page address the words say
 // where to go. Every shortening of a text is counted in `shortened`, so a surface can report a drop (it does not hide one).
-import { TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
+import { proofLineForChannels as proofWordsOf, TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
+import { approveOnPageWords } from "./plan-note-words.js";
 import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, actionWords, statusWordOf, stopRefWords } from "./words.js";
 
 const TEXT_MAX = 1_500;
@@ -49,18 +50,19 @@ export function stageLine(view: Pick<TaskView, "stage" | "status">): string {
   return STAGE_ORDER.map((stage, index) => `${index < at ? "✓" : index === at ? (view.status === "stopped" ? "✕" : "●") : "○"} ${STAGE_LABEL[stage]}`).join("   ");
 }
 
-/** "Proven 3 of 3 · 2 not checked": the honest line (P5). Said only once the task is at or past Proof. */
+/**
+ * The proof, from the task's proof record in the ONE set of words (contracts `proofLineForChannels`): the level (Proven, Partly proven, Not proven, Couldn't check) and how it was proven ("Proven: test"). Said only once the task is at or
+ * past Proof. The same level words the task page and the pull request say (but never a check or file name: a channel is read by everyone), so "checks passed" can never stand beside "Not proven".
+ */
 export function proofLine(view: Pick<TaskView, "proof" | "stage" | "status">): string | undefined {
   if (view.stage === "plan" || view.stage === "build") return undefined;
-  const { requirements, notChecked, level } = view.proof;
-  if (level === "could_not_run") return "Proof: could not run";
-  const proven = requirements.filter((r) => r.status === "proven").length;
-  const total = requirements.length;
-  const first = total === 0 ? "Proof: none recorded" : `Proven ${String(proven)} of ${String(total)}`;
-  return notChecked.length === 0 ? first : `${first} · ${String(notChecked.length)} not checked`;
+  return proofWordsOf(view.proof);
 }
 
-/** "$0.62 of $5". */
+/**
+ * "$0.62 of $5": the money line of a task. It is NOT drawn in a chat message or a Linear activity (UX lane I, owner 2026-12-11): a channel and a ticket are read by everyone in them, so dollar figures stay on the task page
+ * (and in the approver's own private form). Kept as the one function that words it, for the surfaces that are private to one person.
+ */
 export function costLine(view: Pick<TaskView, "cost">): string | undefined {
   return view.cost === undefined ? undefined : `${usd(view.cost.spentUsd)} of ${usd(view.cost.limitUsd)}`;
 }
@@ -106,7 +108,7 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   const parts: MessagePart[] = [{ type: "section", text: lead }];
   const detail = stopDetail(view);
   if (detail !== undefined) parts.push({ type: "section", text: fit(detail, counter) });
-  const meta = [view.status === "stopped" ? undefined : stageLine(view), proofLine(view), costLine(view), prLine(view)].filter((p): p is string => p !== undefined);
+  const meta = [view.status === "stopped" ? undefined : stageLine(view), proofLine(view), prLine(view)].filter((p): p is string => p !== undefined);
   if (meta.length > 0) parts.push({ type: "context", text: fit(meta.join("\n"), counter) });
   const all = [view.action, ...view.secondary].filter((a): a is TaskViewAction => a !== undefined);
   const buttons: MessageAction[] = [];
@@ -132,9 +134,17 @@ export type LinearActivity =
 const linkLine = (label: string, url: string | undefined): string => (url === undefined ? "" : `\n${label}: ${url}`);
 const mdLinks = (view: TaskView): string => view.prs.map((pr) => `[#${String(pr.number)}](${pr.url})`).join(", ");
 const doneBody = (view: TaskView, counter: Counter): string => {
-  const lines = [fit(view.headline, counter), view.prs.length === 0 ? undefined : `Pull request: ${mdLinks(view)}`, proofLine(view), costLine(view)];
+  const lines = [fit(view.headline, counter), view.prs.length === 0 ? undefined : `Pull request: ${mdLinks(view)}`, proofLine(view)];
   return lines.filter((l): l is string => l !== undefined).join("\n");
 };
+
+/**
+ * What a person can do next, as one line in a Linear activity. A plan cannot be approved from Linear (UX lane I): its words say where, plainly ("Approve on the Rovara page: <link>").
+ */
+function doItWords(view: TaskView, ctx: RenderContext, page: string | undefined): string {
+  const act = view.action;
+  return act === undefined || !act.allowed ? "" : act.id === "plan.approve" ? `\n${approveOnPageWords(https(ctx.pageLinkFor?.(act)) ?? page)}` : page === undefined ? `\n${act.label}: open the task in Rovara.` : linkLine(act.label, https(ctx.pageLinkFor?.(act)) ?? page);
+}
 
 /**
  * The Linear activity for a task view. The same status word, headline and action as the chat message: Queued and Waiting are a `thought`, Working a step `action`, Needs you an `elicitation` (Linear then shows "awaiting
@@ -145,7 +155,7 @@ export function renderLinearActivity(view: TaskView, ctx: RenderContext = {}): L
   const status = statusWordOf(view);
   const page = https(ctx.taskUrl);
   const act = view.action;
-  const doIt = act === undefined || !act.allowed ? "" : page === undefined ? `\n${act.label}: open the task in Rovara.` : linkLine(act.label, https(ctx.pageLinkFor?.(act)) ?? page);
+  const doIt = doItWords(view, ctx, page);
   switch (view.status) {
     case "working": return { type: "action", action: STAGE_ACTION_LABEL[view.stage], parameter: fit(view.headline, counter, 300) };
     case "needs_you": return { type: "elicitation", body: `${status}: ${fit(view.headline, counter)}${doIt}` };

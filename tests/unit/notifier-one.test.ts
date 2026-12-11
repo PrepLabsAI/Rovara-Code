@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ChannelEventSchema, StopError, parseTaskView, stopOf, type TaskView } from "@agentx/contracts";
+import { ChannelEventSchema, StopError, parseTaskView, proofLine, stopOf, type TaskView } from "@agentx/contracts";
 import {
   LINEAR_HEARTBEAT_MS, createNotifier, channelMessageSink, decideNotices, renderAck, renderLinearActivity, renderMessage, renderStopNotice, renderWebLine, seenOf, statusWordOf, stopNoticeText, stopWordsOf, typedStopOf,
   type Binding, type Notice, type Seen, type Sink,
@@ -48,8 +48,32 @@ describe("one view, one set of words: every surface renders the same status word
   it("the done word carries the outcome; the proof line is honest about what was not checked", () => {
     expect(statusWordOf(done)).toBe("Done · Merged");
     const chat = renderMessage(done, ctx);
-    expect(JSON.stringify(chat.parts)).toContain("Proven 3 of 3 · 2 not checked");
-    expect(JSON.stringify(chat.parts)).toContain("$0.62 of $5");
+    // UX lane I: the proof line is the proof record's own words (level, then how): a record whose requirements carry no evidence reads "Couldn't check", never "Proven" (the old line counted the requirements' own status).
+    expect(JSON.stringify(chat.parts)).toContain("Couldn't check: no check could run for 3 requirements.");
+    expect(JSON.stringify(chat.parts)).not.toContain("Proven 3 of 3");
+    // A channel is read by everyone in it: no dollar figures, the cost is on the task page.
+    expect(JSON.stringify(chat.parts)).not.toContain("$");
+    expect(chat.text).not.toContain("$");
+  });
+
+  it("UX lane I: no surface a channel or a ticket shows carries a dollar figure, and the end message never says 'checks passed' beside a proof record that says otherwise", () => {
+    for (const view of [base, needsPlan, stopped, done]) {
+      const chat = renderMessage(view, ctx);
+      const linear = renderLinearActivity(view, ctx);
+      expect(JSON.stringify(chat), view.status).not.toContain("$");
+      expect(JSON.stringify(linear), view.status).not.toContain("$");
+    }
+    const notProven = at({ ...done, proof: { level: "not_proven", requirements: [{ id: "r1", text: "x", status: "not_proven", evidence: [] }], checks: [], pictures: [], notChecked: [] } });
+    const said = JSON.stringify([renderMessage(notProven, ctx), renderLinearActivity(notProven, ctx)]);
+    // Whatever the record says, in the one set of words, on both surfaces.
+    expect(said).toContain(proofLine(notProven.proof));
+    expect(said).not.toMatch(/checks passed|Proven 3 of 3/u);
+  });
+
+  it("UX lane I: Linear cannot approve, so the plan's card says plainly where to", () => {
+    const linear = renderLinearActivity(needsPlan, ctx);
+    const text = linear.type === "action" ? linear.parameter : linear.body;
+    expect(text).toContain("Approve on the Rovara page: https://app.rovara.example/s/ses_1");
   });
 
   it("Linear types: working is an action, needs you an elicitation, done a response, stopped an error", () => {

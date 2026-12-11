@@ -119,7 +119,7 @@ import { createHostedAutomationStop, createHostedWikiRefresh } from "../core-hos
 import { createUpkeepAdministers, createUpkeepRecipients } from "../core-host/upkeep-recipients.js";
 import { queueSetupBroken } from "../core/notify/attention.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
-import { projectPageUrl } from "../core/decisions/open-path.js";
+import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
 import { createCoreTaskRuleRoutes } from "./core-task-rule-routes.js";
 import type { DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import { recordChatThread } from "../core-host/chat-thread-record.js";
@@ -216,6 +216,7 @@ import { digestPilotOf, switchCovers } from "../core-host/flags.js";
 import { handleCoreContextTools } from "../core-host/context-tools.js";
 import { createTaskLogHooks } from "../core/task-log/hooks.js";
 import { hostedPlanSummaryOf } from "../core-host/plan-summary.js";
+import { hostedProofLineOf } from "../core-host/proof-line.js";
 import { companyMilestones } from "./milestone-home.js";
 import type { DocumentMilestones } from "../core/milestones/milestones.js";
 import { hostedTicketUpdates, hostedTrackerFor, ticketSessionStartExtras, type HostedIntake } from "./hosted-intake.js"; import { noteTicketQueueEnded } from "../core/ticket-updates/moments.js";
@@ -1225,7 +1226,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             flow.deps.taskLog = taskLog;
             for (const handler of hostedTicketUpdates({
               companyId, store: registry.require("storage"), connections: inputs.linearIntake.connections, fetch: inputs.linearIntake.fetch, now: () => now().getTime(), log,
-              planSummaryOf: hostedPlanSummaryOf({ flow: flow.deps, registry, companyId, now }), taskLog,
+              planSummaryOf: hostedPlanSummaryOf({ flow: flow.deps, registry, companyId, now }), taskLog, proofOf: hostedProofLineOf(flow.deps),
+              pageOf: (task) => (task.sessionId === undefined ? projectPageUrl(originOf(), task.project) : sessionPageUrl(originOf(), task.sessionId)),
               members: deployedSessionMembers(companyId, { membershipOf, projectGrantRole }),
             })) milestones.register(handler);
           }

@@ -280,7 +280,7 @@ describe("the renders of Slack, Linear and the pull request", () => {
     expect(root).not.toContain("$");
     const reply = renderReplies({ title: "Add CSV export", level: "full", entries, taskUrl: "https://app.example.test/tasks/1" }).find((entry) => entry.reserved)!;
     expect(reply.text).toContain("2 files · Medium risk · 10 to 20 minutes");
-    expect(reply.text.endsWith("Approve and build or ask for changes on the Rovara page: https://app.example.test/tasks/1")).toBe(true);
+    expect(reply.text.endsWith("Approve on the Rovara page: https://app.example.test/tasks/1")).toBe(true);
     // An entry stored before the card keeps its older lines.
     const old = renderRoot({ title: "Add CSV export", level: "plan_decisions", entries: [entries[0]!, planSummaryEntryOf({ revision: 1, at, needed: "Decide the plan", lines: ["Older line one"], risk: "medium" })!] });
     expect(old).toContain("Plan: Decide the plan\n1. Older line one\nRisk: medium.");

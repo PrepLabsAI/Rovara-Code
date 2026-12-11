@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import {
   EVAL_CI_LINE_PATTERN, TICKET_MOMENT_WORDS, intakeItemIdOf, ticketUpdateCallsKey, ticketUpdateLevelOf,
-  type CodeMilestone, type CodeMilestoneKind, type DocumentKey, type DocumentStore, type HostScope, type OrgId, type Tracker, type TicketUpdateMoment,
+  type CodeMilestone, type CodeMilestoneKind, type DocumentKey, type DocumentStore, type HostScope, type OrgId, type Tracker, type TicketUpdateMoment, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { readIntakeItem } from "../intake/store.js";
 import { noteOwnWrite } from "../intake/own-writes.js";
@@ -32,6 +32,7 @@ import { effectiveLevel, refreshThreadOfTask, sendThreadMilestone, type ThreadOu
 export { inertTicketTitle } from "./text.js";
 import { setupEvidenceOf, setupBrokenWarningMessage, setupTrustLineOf } from "../setup-agent/recheck-rows.js";
 import { sendTicketComment } from "../notifier/sender.js";
+import { isStopNotice, stopNoticeOf } from "./stop-notice.js";
 
 export const TICKET_UPDATES_PER_HOUR = 120;
 export const TICKET_UPDATES_PER_TASK = 12;
@@ -58,8 +59,15 @@ export interface TicketUpdatesDependencies {
   taskShared?: ((orgId: OrgId, taskId: string) => Promise<boolean>) | undefined;
   /** The task's page on the web, when the host has an https address for it. Absent: the thread has no "Full detail" line. */
   taskUrl?: ((taskId: string) => string | undefined) | undefined;
+  /** The task's page on the web from what the task record names (its session and project), for a host whose page address needs them (hosted). Read for a stop notice; absent: `taskUrl`'s answer, or no link. */
+  pageOf?: ((task: { taskId: string; sessionId?: string | undefined; project?: string | undefined }) => string | undefined) | undefined;
   /** The summary of the plan waiting for review, for the task log's `plan_summary` (`core/task-log`). Absent: no plan summary is logged, so none is written to a ticket. */
   planSummaryOf?: TaskLogMilestoneDeps["planSummaryOf"];
+  /**
+   * UX lane I: the task's proof in one line (the level and the method, never a check or file name), read when the thread is drawn and only once the task has a pull request. It is NOT stored in the task log, so an older reader of
+   * the log (a deployment still rolling out) loses nothing. Absent, a failure or undefined: the thread has no proof line.
+   */
+  proofOf?: ((orgId: OrgId, taskId: string) => Promise<string | undefined>) | undefined;
 }
 
 type Item = Record<string, unknown>;
@@ -130,13 +138,38 @@ function claimKeyOf(milestone: CodeMilestone, moment: TicketUpdateMoment): strin
   return moment;
 }
 
+/**
+ * What a milestone is to a ticket: the moment it calls for (none for the comments of their own) and its name for the log. L4-U5 / DEC 254zzz447: `setup_paused` (the wire id is kept; it now carries a WARNING: the task reached
+ * Build while the project's setup needs repair and work continues) is a comment of its own, in the page's fixed words. Fix lane C (1211): so are `stopped` and `resumed`. None of them moves a status or is a thread message.
+ */
+function momentOf(milestone: CodeMilestone): { moment: TicketUpdateMoment | undefined; name: string } | undefined {
+  if (milestone.kind === "setup_paused") return { moment: undefined, name: "setup_paused" };
+  if (isStopNotice(milestone)) return { moment: undefined, name: `task_${milestone.kind}` };
+  const moment = MOMENT_OF[milestone.kind];
+  return moment === undefined ? undefined : { moment, name: moment };
+}
+
+/**
+ * The words and claim key of a milestone that is a comment of its own, `"none"` when it has nothing to say now, or undefined for an ordinary moment. The setup warning says its words only while the task's re-check says the
+ * setup is broken, and once per re-check (a task that reaches Build twice under the same break is told once). A stop says its words only while the task is still blocked, once per stop; going on again, once per stop.
+ */
+async function ownNoticeOf(deps: TicketUpdatesDependencies, milestone: CodeMilestone, task: { orgId: OrgId; project: string; sessionId: string | undefined; task: Item }): Promise<{ text: string; key: string } | "none" | undefined> {
+  const { orgId, project, sessionId } = task;
+  if (isStopNotice(milestone)) {
+    const page = deps.pageOf?.({ taskId: milestone.taskId, ...(sessionId === undefined ? {} : { sessionId }), project }) ?? deps.taskUrl?.(milestone.taskId);
+    return stopNoticeOf(milestone, task.task["workflow"] as WorkflowSnapshot | undefined, page) ?? "none";
+  }
+  if (milestone.kind !== "setup_paused") return undefined;
+  const evidence = await setupEvidenceOf({ store: deps.store, companyId: orgId }, project, milestone.taskId);
+  if (evidence?.state !== "broken" || evidence.recheckKey === undefined) return "none";
+  return { key: `setup_paused#${evidence.recheckKey}`, text: setupBrokenWarningMessage(evidence.failedStep ?? "setup", deps.setupUrl?.(project)) };
+}
+
 /** One milestone: the update it calls for, sent once to the ticket the task started from. Never throws for a ticket that cannot be written; throws a fault that may pass. */
 export async function sendTicketUpdate(deps: TicketUpdatesDependencies, milestone: CodeMilestone): Promise<string> {
-  // L4-U5 / DEC 254zzz447: `setup_paused` (the wire id is kept; it now carries a WARNING: the task reached Build while the project's setup needs repair and work continues) is a comment of its own, in the page's fixed words; it never moves a ticket's status.
-  const setupPaused = milestone.kind === "setup_paused";
-  const moment = setupPaused ? undefined : MOMENT_OF[milestone.kind];
-  if (moment === undefined && !setupPaused) return "not_a_moment";
-  const momentName = setupPaused ? "setup_paused" : moment!;
+  const found = momentOf(milestone);
+  if (found === undefined) return "not_a_moment";
+  const { moment, name: momentName } = found;
   const task = await deps.store.get(taskKey(milestone.taskId)) as Item | undefined;
   const taskOrg = task?.["orgId"] ?? task?.["companyId"];
   if (task === undefined || taskOrg !== milestone.orgId || typeof task["project"] !== "string" || !scopeCoversCompany(deps.scope, milestone.orgId)) return "no_task";
@@ -162,15 +195,11 @@ export async function sendTicketUpdate(deps: TicketUpdatesDependencies, mileston
     // The thread goes to the ticket that names THIS task, whichever other ticket the session was bound to.
     if (level !== "status_only" && strictTicket !== undefined) return sendThreadMilestone(deps, { milestone, moment, task, ticket: strictTicket, tracker, orgId, project, settings, settingsAt, level, status, key: claimKeyOf(milestone, moment) });
   }
-  // The setup warning says its words only while the task's re-check says the setup is broken, and once per re-check (a task that reaches Build twice under the same break is told once).
-  let setupText: string | undefined;
-  let setupKey: string | undefined;
-  if (setupPaused) {
-    const evidence = await setupEvidenceOf({ store: deps.store, companyId: orgId }, project, milestone.taskId);
-    if (evidence?.state !== "broken" || evidence.recheckKey === undefined) return "not_broken";
-    setupKey = `setup_paused#${evidence.recheckKey}`;
-    setupText = setupBrokenWarningMessage(evidence.failedStep ?? "setup", deps.setupUrl?.(project));
-  }
+  // A comment of its own (the setup warning, a stop, a task going on): its words and its claim key, or nothing to say.
+  const own = await ownNoticeOf(deps, milestone, { orgId, project, sessionId, task });
+  if (own === "none") return milestone.kind === "setup_paused" ? "not_broken" : "not_stopped";
+  const setupText = own?.text;
+  const setupKey = own?.key;
   // The evidence line rides on the pull request comment only when the setup could not be re-checked (a pass never posts).
   const trustLine = moment === "pr_opened" ? await setupTrustLineOf({ store: deps.store, companyId: orgId }, project, milestone.taskId) : undefined;
   const key = setupKey ?? claimKeyOf(milestone, moment!);
@@ -248,7 +277,7 @@ export function ticketUpdatesHandler(deps: TicketUpdatesDependencies): CodeMiles
   return {
     name: "ticket_updates",
     async on(milestone) {
-      if (MOMENT_OF[milestone.kind] === undefined && milestone.kind !== "setup_paused") return;
+      if (MOMENT_OF[milestone.kind] === undefined && milestone.kind !== "setup_paused" && !isStopNotice(milestone)) return;
       await sendTicketUpdate(deps, milestone);
     },
   };

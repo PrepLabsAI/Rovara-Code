@@ -273,14 +273,33 @@ describe("Connect Slack (Connected sign-ins) is not a dead end", () => {
 const workspaces = { requireCompany: async (team: string) => { if (team === TEAM_A) return A; throw new Error("unbound"); } };
 
 describe("the link notice (F4) and the old page", () => {
-  it("a person whose code was used or ran out gets a fresh code at once (the claim lasts the code's own ten minutes, and a link ends it)", async () => {
+  it("UX lane I: every mention gets its own notice with a fresh code (the claim only collapses the copies of ONE mention), not one per ten minutes", async () => {
+    const w = companyWorld();
+    let now = w.now();
+    const deps = { workspaces: { ...w.wiring.workspaces, store: w.store, linkUrl: (code: string) => `${ORIGIN}/app/account/slack/link/${code}` }, now: () => now } as never;
+    const codes = new Set<string>();
+    const codeOf = (notice: string | undefined) => /link\/([^|]+)\|/u.exec(notice ?? "")?.[1];
+    for (let mention = 0; mention < 4; mention += 1) {
+      const notice = await slackLinkNotice(deps, TEAM_A, U_ADA);
+      expect(notice, `mention ${String(mention)}`).toContain("Link my account");
+      codes.add(codeOf(notice)!);
+      // The same mention's second copy (the message event and the app mention event), moments later: collapsed.
+      now += 2_000;
+      expect(await slackLinkNotice(deps, TEAM_A, U_ADA)).toBeUndefined();
+      // The person mentions Rovara again a minute later, well inside the old ten minutes.
+      now += 60_000;
+    }
+    expect(codes.size).toBe(4);
+  });
+
+  it("a person whose code was used or ran out gets a fresh code at once (the claim lasts only the copies of one mention, and a link ends it)", async () => {
     const w = companyWorld();
     let now = w.now();
     const deps = { workspaces: { ...w.wiring.workspaces, store: w.store, linkUrl: (code: string) => `${ORIGIN}/app/account/slack/link/${code}` }, now: () => now } as never;
     const first = await slackLinkNotice(deps, TEAM_A, U_ADA);
     expect(first).toContain(SLACK_LINK_NOTICE);
     expect(first).toMatch(/<https:\/\/app\.rovara\.test\/app\/account\/slack\/link\/[^|]+\|Link my account> \(expires in 10 minutes\)/u);
-    // asked again at once: one notice only
+    // asked again at once (the same mention's second copy): one notice only
     expect(await slackLinkNotice(deps, TEAM_A, U_ADA)).toBeUndefined();
     // after the code's ten minutes: a new code
     now += 601_000;

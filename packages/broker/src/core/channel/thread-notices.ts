@@ -16,11 +16,11 @@
 // (owner decision 131: `companyOf` and `isMember`; a failing answer sends nothing). Each is sent once: a claim row per session and moment (per plan revision, per set of pull requests) is taken before the send, so a milestone
 // told again sends nothing, and the event id is made from the claim, so an adapter drops a resend that raced. The host's `milestones` option turns the three lines off (default on); the plan card is the approval, not a milestone, and
 // stays on while the host gives a gate. Nothing here is a reason for the work to fail: a handler that throws is told again, up to the hook's limit.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { applicationNoticeText } from "../e2e/application-notices.js";
 import {
   EVAL_CI_LINE_PATTERN, INDEX_EXPIRY_ATTRIBUTE, PLAN_CARD_WORDS, SESSION_RETENTION_DAYS, change, orgScoped, planCardPlainText, when,
-  type AgentSessionRecord, type ChannelEvent, type CodeMilestone, type CodeMilestoneKind, type DocumentKey, type DocumentStore, type OrgId, type PlanOneScreen, type RegistryView, type WorkflowSnapshot,
+  type AgentSessionRecord, type ChannelAdapter, type ChannelEvent, type ConversationRef, type CodeMilestone, type CodeMilestoneKind, type DocumentKey, type DocumentStore, type OrgId, type PlanOneScreen, type RegistryView, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { CodeMilestoneHandler } from "../milestones/milestones.js";
 import type { DecisionGate } from "../decisions/approval-gate.js";
@@ -41,7 +41,8 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { personIsServed, tenantIsCompanys, type ChannelCompanyOf, type ChannelMemberRule } from "./company.js";
 import { readTaskThread, type TaskThread } from "./threads.js";
 import { channelLinkState } from "./bindings.js";
-import { sendChatEvent } from "../notifier/sender.js";
+import { sendChatEvent, sendChatEventAnswered, sendSlackEdit } from "../notifier/sender.js";
+import { approveOnPageWords } from "../notifier/plan-note-words.js";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
@@ -60,8 +61,11 @@ const PULL_REQUESTS_MAX = 3;
 const LEAVES_OUT_WORDS = "This plan leaves out part of the request. Open the task in the Rovara web app to accept that and approve.";
 const LEAVES_OUT_BOX_WORDS = "This plan leaves out part of the request. Approve shows what is left out and asks you to accept that.";
 
-/** The first words of the plan card message: the card's own plain text, or (a task with no card) the older line. */
-const planCardHeadline = (card: PlanOneScreen | undefined, older: string): string => (card === undefined ? older : planCardPlainText(card));
+/**
+ * The first words of the plan card message: the card's own plain text, or (a task with no card) the older line. UX lane I (owner 2026-12-11): a channel is read by everyone in it, so the dollar figures are left out here, as they
+ * are on a ticket and in the pull request; the risk word stays, and the cost is on the task page and in the approver's own private form.
+ */
+const planCardHeadline = (card: PlanOneScreen | undefined, older: string): string => (card === undefined ? older : planCardPlainText(card, { cost: false }));
 /** The document's own summary lines go under the older line only: the card already says them. */
 const cardDetail = (card: PlanOneScreen | undefined, summary: readonly string[] | undefined): string | undefined => (card === undefined ? summary?.join("\n") : undefined);
 
@@ -112,6 +116,11 @@ export interface ThreadNoticeDeps {
   document?: ((taskId: string, workflow: WorkflowSnapshot, thread: TaskThread) => Promise<{ url?: string; summary?: string[] }>) | undefined;
   closeout?: ((taskId: string, thread: TaskThread) => Promise<string | undefined>) | undefined;
   /**
+   * UX lane I: the task's proof in one line (the proof level and how it was proven, from the proof record: contracts `proofLine`), for the pull request line. Present: the line says THIS and never the pull request heading's
+   * "Rovara's checks passed" (the task page says Not proven beside it); a record that cannot be read leaves the proof out. Absent (a laptop): the milestone's own heading, as before.
+   */
+  proofOf?: ((orgId: OrgId, taskId: string) => Promise<string | undefined>) | undefined;
+  /**
    * S1: what the host can serve of the task action registry. Where it is given AND the thread's adapter declares `taskActions` (the host wired the press), the plan card and the pull request line carry the registry's buttons (judged again
    * at each press, for whoever presses); otherwise the cards are exactly what they were.
    */
@@ -147,6 +156,55 @@ async function claim(store: Pick<DocumentStore, "put" | "get">, orgId: OrgId, se
 function documentReadyWords(workflow: WorkflowSnapshot, title: string): string {
   const document = currentDocumentType(workflow);
   return `${document} for "${title}" ${document === "requirements" ? "are" : "is"} ready for review`;
+}
+
+const latestPlanCardKey = (orgId: OrgId, sessionId: string): DocumentKey => claimKey(orgId, sessionId, "plan_card_latest");
+/** What a plan card that has been replaced says in place of its words (no buttons). */
+export const PLAN_REPLACED_WORDS = "Replaced by a newer plan.";
+
+/** Keeps where the newest plan card of this session is (its message), so a newer plan can edit it in place. Best effort: a card nobody remembers is simply not replaced. Answers the card it was given. */
+async function rememberPlanCard<T extends { messageId?: string }>(deps: Pick<ThreadNoticeDeps, "store" | "now">, scope: { orgId: OrgId; sessionId: string }, card: { key: string; docType: string; revision: number }, posted: T): Promise<T> {
+  if (posted.messageId === undefined) return posted;
+  await deps.store.put({ item: { ...latestPlanCardKey(scope.orgId, scope.sessionId), entityType: "CHANNEL_NOTICE", state: "done", cardKey: card.key, messageId: posted.messageId, docType: card.docType, revision: card.revision, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(deps.now() / 1000) + SESSION_RETENTION_DAYS * 86_400 } }).catch(() => undefined);
+  return posted;
+}
+
+/**
+ * The line under the plan card's words. Where the chat decides the plan: details, or where to ask for changes. Where it cannot (a high risk plan, a sign-in only one) and the chat takes the registry's presses: "Approve on the Rovara page:
+ * <link>" (UX lane I: one card, one set of words). Elsewhere: the host's footer, when there is no link.
+ */
+function planCardExtra(input: { chatTakes: boolean; asks: boolean; taskUrl: string | undefined; footer: string | undefined; registry: boolean }): string | undefined {
+  const { chatTakes, asks, taskUrl, footer } = input;
+  if (chatTakes) return asks ? (taskUrl === undefined ? undefined : `Details: ${taskUrl}`) : `To ask for changes, open the task page.${taskUrl !== undefined ? ` ${taskUrl}` : footer !== undefined ? `\n${footer}` : ""}`;
+  if (input.registry) return `${approveOnPageWords(taskUrl)}${taskUrl === undefined && footer !== undefined ? `\n${footer}` : ""}`;
+  return taskUrl === undefined ? footer : undefined;
+}
+
+/** The proof words for the pull request line: the proof record's own (level, then how), where the host reads it; the milestone's heading only where there is no reader (a laptop); nothing when the record cannot be read. */
+async function proofWordsOf(deps: Pick<ThreadNoticeDeps, "proofOf">, orgId: OrgId, taskId: string, milestone: CodeMilestone): Promise<string | undefined> {
+  return deps.proofOf === undefined ? milestone.verdict : deps.proofOf(orgId, taskId).catch(() => undefined);
+}
+
+/**
+ * A revised plan (the same document, a newer revision) edits the older plan card in place, through the one sender (`sendSlackEdit`) with the message's own stored id: "Replaced by a newer plan.", no buttons. The next stage's card
+ * (the design after the requirements, say) is another document and leaves the older one as it was. A card that cannot be edited is logged, never a reason to hold the new card back.
+ */
+async function supersedePlanCard(deps: Pick<ThreadNoticeDeps, "store" | "now"> & { log: Log }, adapter: Pick<ChannelAdapter, "command">, scope: { orgId: OrgId; sessionId: string; conversation: ConversationRef }, next: { key: string; docType: string; revision: number }): Promise<void> {
+  if (adapter.command === undefined) return;
+  const older = await deps.store.get(latestPlanCardKey(scope.orgId, scope.sessionId)).catch(() => undefined);
+  if (older === undefined || older["cardKey"] === next.key || older["docType"] !== next.docType || typeof older["messageId"] !== "string" || typeof older["revision"] !== "number" || older["revision"] >= next.revision) return;
+  const { conversation } = scope;
+  const command = adapter.command.bind(adapter);
+  const transport = {
+    async update(input: { messageId: string; text: string }): Promise<void> {
+      const answer = await command({
+        version: 1, id: `cmd_${randomUUID().replaceAll("-", "")}`, channel: conversation.channel, createdAt: new Date(deps.now()).toISOString(), kind: "update_message", tenant: conversation.tenant, space: conversation.space,
+        messageId: input.messageId, message: { text: input.text, parts: [{ type: "section", text: input.text }] },
+      }) as { ok?: boolean } | undefined;
+      if (answer?.ok === false) throw new Error("the card was not edited");
+    },
+  };
+  try { await sendSlackEdit(transport, { messageId: older["messageId"], text: PLAN_REPLACED_WORDS }); } catch (error) { deps.log("channel_thread.plan_card_not_replaced", { errorName: error instanceof Error ? error.name : "unknown" }); }
 }
 
 /** The key a plan's card is claimed under: one per plan revision and content (the card handler and the reminder's check agree on it). */
@@ -237,7 +295,7 @@ export function threadSender(deps: Pick<ThreadNoticeDeps, "store" | "registry" |
   }
 
   /** `deliver` may answer when a card it sent stops being answerable (seconds): kept on the claim, so the reminder's check knows an expired card is no card. */
-  async function send(orgId: OrgId, sessionId: string, key: string, deliver: () => Promise<void | { cardUntil: number }>): Promise<void> {
+  async function send(orgId: OrgId, sessionId: string, key: string, deliver: () => Promise<void | { cardUntil: number; messageId?: string }>): Promise<void> {
     const claimed = await claim(deps.store, orgId, sessionId, key, deps.now());
     if (claimed === "done") return;
     if (claimed === "busy") throw new Error("thread notice in flight");
@@ -245,7 +303,7 @@ export function threadSender(deps: Pick<ThreadNoticeDeps, "store" | "registry" |
     // The claim is renewed while the send runs, however long it takes.
     const renew = setInterval(() => { void deps.store.update({ key: at, ops: [change.set("leaseUntil", deps.now() + CLAIM_LEASE_MS)], condition: when.eq("state", "sending") }).catch(() => undefined); }, CLAIM_RENEW_MS);
     renew.unref();
-    let sent: void | { cardUntil: number };
+    let sent: void | { cardUntil: number; messageId?: string };
     try {
       sent = await deliver();
     } catch (error) {
@@ -254,7 +312,7 @@ export function threadSender(deps: Pick<ThreadNoticeDeps, "store" | "registry" |
     } finally {
       clearInterval(renew);
     }
-    await deps.store.update({ key: at, ops: [change.set("state", "done"), change.remove("leaseUntil"), ...(sent === undefined ? [] : [change.set("cardUntil", sent.cardUntil)])] }).catch(() => undefined);
+    await deps.store.update({ key: at, ops: [change.set("state", "done"), change.remove("leaseUntil"), ...(sent === undefined ? [] : [change.set("cardUntil", sent.cardUntil), ...(sent.messageId === undefined ? [] : [change.set("messageId", sent.messageId)])])] }).catch(() => undefined);
   }
   return { reach, send };
 }
@@ -335,19 +393,20 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
         const words = `${headline}${leavesOutWords(leavesOut, box)}${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
         // Request changes asks "What should change?" in a form the chat opens (an adapter that declares `forms`); a chat with none sends the person to the task page for it instead, and the card offers Approve alone.
         const asks = adapter.capabilities.forms === true;
-        const extra = chatTakes
-          ? (asks ? (taskUrl === undefined ? undefined : `Details: ${taskUrl}`) : `To ask for changes, open the task page.${taskUrl !== undefined ? ` ${taskUrl}` : deps.footer !== undefined ? `\n${deps.footer}` : ""}`)
-          : (taskUrl === undefined ? deps.footer : undefined);
+        const extra = planCardExtra({ chatTakes, asks, taskUrl, footer: deps.footer, registry: takesTaskActions(adapter.capabilities, deps.taskActions) });
+        const docType = currentDocumentType(workflow as WorkflowSnapshot);
         await send(orgId, sessionId, key, async () => {
+          // A revised plan: the card of the older one is edited in place first, so it is not pressable; then the new card is posted.
+          await supersedePlanCard({ store: deps.store, now: deps.now, log }, adapter, { orgId, sessionId, conversation }, { key, docType, revision: found.revision });
           const document = await deps.document?.(taskId, workflow as WorkflowSnapshot, thread);
           const detail = [cardDetail(card, document?.summary), document?.url].filter(Boolean).join("\n");
           const cardWords = `${extra === undefined ? words : `${words}\n${extra}`}${detail === "" ? "" : `\n${detail}`}`;
           // S1: where the adapter takes the registry's presses, the plan card is the registry's: Approve, Request changes (and Reject where the approvers take it from the chat), judged again at each press.
           const registryCard = await registryPlanCard({
             capabilities: adapter.capabilities, served: deps.taskActions, chatTakes, requirement: found.requirement, chatMethod: `${CHAT_METHOD_PREFIX}${conversation.channel}`,
-            task: task as unknown as TaskRecord, taskUrl, text: cardWords, leavesOut, nowMs: deps.now(), deliver: (data) => sendChatEvent(adapter, { ...base(key), type: "message", data }),
+            task: task as unknown as TaskRecord, taskUrl, text: cardWords, leavesOut, nowMs: deps.now(), deliver: (data) => sendChatEventAnswered(adapter, { ...base(key), type: "message", data }),
           });
-          if (registryCard !== undefined) return registryCard;
+          if (registryCard !== undefined) return rememberPlanCard(deps, { orgId, sessionId }, { key, docType, revision: found.revision }, registryCard);
           const posted = await postApprovalCard({ store: deps.store, orgId, now: deps.now, companyOf: deps.companyOf }, {
             channel: conversation.channel, adapter, conversation, kind: "plan_approval", subject: { type: WORKFLOW_DOCUMENT_KIND, id: taskId }, revision: found.revision, artifactDigest: found.artifactDigest, risk, signInOnly: !chatTakes,
             text: cardWords,
@@ -369,10 +428,12 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
         // L4-EVCI: the customer's own eval result, when it had landed by the time the pull request was marked ready: the same one line as in the description (fixed words, numbers and a plain https address; a line that is
         // not exactly Rovara's own words is not sent). The typed pull request card has no place for either line, so a ready line that carries one is the plain progress text (which keeps the verdict heading).
         const evalLine = milestone.evalLine !== undefined && EVAL_CI_LINE_PATTERN.test(milestone.evalLine) ? milestone.evalLine : undefined;
+        // The proof, from the proof record in the one set of words, in place of the pull request heading (which can say "checks passed" where the task page says Not proven).
+        const proof = await proofWordsOf(deps, orgId, taskId, milestone);
         const e2e = applicationNoticeText(await deps.e2e?.(taskId, deps.taskUrl?.(taskId, taskWhere)).catch(() => undefined));
         await send(orgId, sessionId, key, () => tell(links.length === 1 && trust === undefined && evalLine === undefined && e2e === ""
-          ? { ...base(key), type: "pr", data: { url: links[0]!, title, action: "opened", ...(milestone.verdict === undefined ? {} : { verdict: milestone.verdict }) } }
-          : { ...base(key), type: "progress", data: { text: `A pull request is ready for review for "${title}".${milestone.verdict === undefined ? "" : ` ${milestone.verdict}.`}${links.map((link) => `\n${link}`).join("")}${evalLine === undefined ? "" : `\n${evalLine}`}${trust === undefined ? "" : `\n${trust}`}${e2e === "" ? "" : `\n${e2e}`}`.slice(0, adapter.capabilities.maxTextLength) } }));
+          ? { ...base(key), type: "pr", data: { url: links[0]!, title, action: "opened", ...(proof === undefined ? {} : { verdict: proof }) } }
+          : { ...base(key), type: "progress", data: { text: `A pull request is ready for review for "${title}".${proof === undefined ? "" : ` ${proof.replace(/\.$/u, "")}.`}${links.map((link) => `\n${link}`).join("")}${evalLine === undefined ? "" : `\n${evalLine}`}${trust === undefined ? "" : `\n${trust}`}${e2e === "" ? "" : `\n${e2e}`}`.slice(0, adapter.capabilities.maxTextLength) } }));
         // S1: where the adapter takes the registry's presses, what the task offers once its pull request is ready (merge, close, ...) follows as buttons, judged again at each press.
         const next = `${key}#actions`;
         await sendRegistryNextMessage({ capabilities: adapter.capabilities, served: deps.taskActions, task: task as unknown as TaskRecord, taskUrl: deps.taskUrl?.(taskId, taskWhere), statusDeps: { store: deps.store, companyId: orgId },

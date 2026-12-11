@@ -197,6 +197,20 @@ describe("the reply goes by what the task waits for", () => {
     });
   });
 
+  describe("UX lane I: the plan note says where to ask for changes", () => {
+    it("names the task's page when the host knows the app's address; no link for no address or an address that is not a plain https origin", async () => {
+      const t = await world({ state: "plan_review" });
+      const sent = await addChatThreadInput({ ...t.threadDeps, origin: () => "https://app.example.test" }, t.owner, t.reply({ text: "Please keep the endpoint public." }));
+      expect(sent).toMatchObject({ outcome: "captured", notice: "plan_note_saved" });
+      expect((sent as { link?: string }).link).toMatch(/^https:\/\/app\.example\.test\//u);
+      for (const origin of [undefined, () => undefined, () => "http://app.example.test", () => "https://user:pw@app.example.test"] as const) {
+        const other = await world({ state: "plan_review" });
+        const answer = await addChatThreadInput({ ...other.threadDeps, ...(origin === undefined ? {} : { origin }) }, other.owner, other.reply({ text: "Another note." }));
+        expect(answer).toEqual({ outcome: "captured", notice: "plan_note_saved" });
+      }
+    });
+  });
+
   describe("otherwise: a follow-up note the next step reads", () => {
     it("saves the reply as the owner's note (the web's message to the agent): kept as an app note by the linked person, counted once, and read under the untrusted frame", async () => {
       const t = await world({ state: "running" });

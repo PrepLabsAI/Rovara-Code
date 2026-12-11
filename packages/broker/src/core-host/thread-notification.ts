@@ -32,6 +32,7 @@ import { planCardOf } from "../core/task-view/plan-card.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
 import type { ChatThreads } from "./chat-threads.js";
+import { hostedProofLineOf } from "./proof-line.js";
 
 export interface HostedThreadNotificationInputs {
   threads: ChatThreads;
@@ -142,6 +143,7 @@ export function hostedThreadHandler(input: HostedThreadHandlerInputs): CodeMiles
       if (cleanup.status !== "COMPLETE") throw new PendingMilestoneDelivery("Canvas closeout remains pending");
       return words;
     },
+    proofOf: hostedProofLineOf(deps),
     ...(input.taskActions === undefined ? {} : { taskActions: input.taskActions }),
     log: input.log,
   });

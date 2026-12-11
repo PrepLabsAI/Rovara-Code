@@ -24,7 +24,7 @@ import { deployedCallerFromMembership, hostedTaskAccess } from "../../packages/b
 import { hostedSlackThreads } from "../../packages/broker/src/aws/slack-thread-channel.js";
 import { createSlackPersonResolver } from "../../packages/broker/src/aws/slack-person.js";
 import { isSlackCorePressEvent, slackCorePress, type SlackCorePressEvent } from "../../packages/broker/src/aws/slack-core-decision.js";
-import { APPROVED_CARD_WORDS, CHANGES_CARD_WORDS, CORE_APPROVE_ACTION, CORE_CHANGES_ACTION, corePlanPressHandler, corePlanSubmission, type CorePlanPressDeps } from "../../packages/broker/src/aws/slack-core-plan-press.js";
+import { CORE_APPROVE_ACTION, CORE_CHANGES_ACTION, OUT_OF_DATE_WORDS, corePlanPressHandler, corePlanSubmission, type CorePlanPressDeps } from "../../packages/broker/src/aws/slack-core-plan-press.js";
 import { SLACK_ACTION_CLASSES, slackActionClass } from "../../packages/broker/src/aws/slack-action-classes.js";
 import { createSlackInteractivityHandler, createSlackPressDispatcher, type SlackBlockAction } from "../../packages/broker/src/aws/slack-interactivity.js";
 import { cardKey, readApprovalCard } from "../../packages/broker/src/core/channel/cards.js";
@@ -208,17 +208,8 @@ async function world(options: { kind?: Kind; post?: boolean; withChat?: boolean;
   const calls: string[] = [];
   const ephemerals: string[] = [];
   const pressDeps: CorePlanPressDeps = {
-    async ask(press) {
-      calls.push(`${press.decision}:${press.actor.userId}`);
-      const teamId = press.conversation.tenant;
-      const event: SlackCorePressEvent = { source: "agentx.slack-ingress", action: "core-plan-press", press };
-      expect(isSlackCorePressEvent(event)).toBe(true);
-      return await slackCorePress(entry, event, { caller: callerOf(teamId, press.actor.userId) });
-    },
-    openView: async (triggerId, view) => { slack.views.push({ token: TOKEN_A, trigger_id: triggerId, view }); },
     respondEphemeral: async (_url, text) => { ephemerals.push(text); },
-    update: async (input) => { slack.updates.push({ token: TOKEN_A, channel: input.channel, ts: input.ts, text: input.text, blocks: input.blocks as Array<Record<string, unknown>> }); },
-    now: () => fake.clock.now, log: () => undefined,
+    log: () => undefined,
   };
   const action = (userId: string, id: string, extra: Partial<SlackBlockAction> = {}): SlackBlockAction => ({
     actionId: id, value: String((button(id)?.["value"] as string | undefined) ?? ""), userId, userTeamId: TEAM_A, workspaceTeamId: TEAM_A, enterpriseId: "", userEnterpriseId: "", requestStartedAt: Date.now(),
@@ -246,63 +237,31 @@ const approvedAudit = (w: World) => w.fake.audit.filter((event) => String(event.
 
 describe("the plan card on a hosted Slack thread (HW5b)", () => {
 
-  it.each(["low", "medium"] as const)("%s risk: the task's own person approves with a press: the plan is approved, the card is updated in place (no buttons left), the audit event is written with the decision", async (kind) => {
+  it.each(["low", "medium"] as const)("%s risk: a press of the retired Approve button decides nothing and says the card is out of date (UX lane I: the registry's card is the one that decides)", async (kind) => {
     const w = await world({ kind });
+    const before = await w.stepWorkflow();
+    const rowsBefore = await w.snapshot();
     const dispatch = createSlackPressDispatcher({ handlers: [corePlanPressHandler(w.pressDeps)], respondEphemeral: async () => undefined });
     await dispatch(w.action(OWNER, CORE_APPROVE_ACTION));
-    expect(await decisionsOf(w)).toEqual(["APPROVE"]);
-    expect((await w.stepWorkflow()).stage).not.toBe("PLAN_REVIEW");
-    expect(w.slack.updates).toHaveLength(1);
-    expect(w.slack.updates[0]).toMatchObject({ channel: CHANNEL, ts: CARD_TS });
-    expect(w.slack.updates[0]!.text).toContain(APPROVED_CARD_WORDS);
-    expect(JSON.stringify(w.slack.updates[0]!.blocks)).not.toContain("rovara_decide");
-    const audit = approvedAudit(w);
-    expect(audit).toHaveLength(1);
-    expect(audit[0]).toMatchObject({ companyId: ORG, action: "decision.approved" });
-    expect(w.ephemerals).toEqual([]);
+    expect(w.ephemerals).toEqual([OUT_OF_DATE_WORDS]);
+    expect(OUT_OF_DATE_WORDS).toBe("This card is out of date; open the task.");
+    expect(await decisionsOf(w)).toEqual([]);
+    expect(await w.stepWorkflow()).toEqual(before);
+    expect(w.slack.updates).toEqual([]);
+    expect(approvedAudit(w)).toEqual([]);
+    expect(await w.snapshot()).toBe(rowsBefore);
   });
 
-  it("Request changes opens the same box the laptop opens; the words typed in it are the reason of the request, and the card is updated in place", async () => {
+  it("the retired Request changes button opens no box and decides nothing; a box already open from an older card is answered 'out of date' on submit and decides nothing", async () => {
     const w = await world({ kind: "medium" });
-    const pressed = w.action(OWNER, CORE_CHANGES_ACTION);
-    await corePlanPressHandler(w.pressDeps).handle(pressed);
-    // Nothing is decided by the press itself.
+    await corePlanPressHandler(w.pressDeps).handle(w.action(OWNER, CORE_CHANGES_ACTION));
+    expect(w.ephemerals).toEqual([OUT_OF_DATE_WORDS]);
+    expect(w.slack.views).toEqual([]);
+    const submission = { type: "view_submission", user: { id: OWNER, team_id: TEAM_A }, team: { id: TEAM_A }, view: { id: "V0BOX00001", callback_id: CHANGES_CALLBACK, private_metadata: "{}", state: { values: { [CHANGES_INPUT]: { text: { value: "Use a queue" } } } } } };
+    expect(await corePlanSubmission(w.pressDeps)(submission)).toEqual({ response_action: "errors", errors: { [CHANGES_INPUT]: OUT_OF_DATE_WORDS } });
+    expect(await corePlanSubmission(w.pressDeps)({ ...submission, view: { ...submission.view, callback_id: "other_form" } })).toBeUndefined();
     expect(await decisionsOf(w)).toEqual([]);
-    expect(w.slack.views).toHaveLength(1);
-    const view = w.slack.views[0]!.view as { callback_id: string; private_metadata: string; blocks: Array<{ block_id: string }> };
-    expect(view.callback_id).toBe(CHANGES_CALLBACK);
-    expect(view.blocks[0]!.block_id).toBe(CHANGES_INPUT);
-    const submit = corePlanSubmission(w.pressDeps);
-    const submission = (userId: string, typed: string, overrides: Record<string, unknown> = {}) => ({
-      type: "view_submission", user: { id: userId, team_id: TEAM_A }, team: { id: TEAM_A },
-      view: { id: "V0BOX00001", callback_id: CHANGES_CALLBACK, private_metadata: view.private_metadata, state: { values: { [CHANGES_INPUT]: { text: { value: typed } } } }, ...overrides },
-    });
-    // Nothing typed: the box shows an error and stays open; nothing is decided.
-    expect(await submit(submission(OWNER, "   "))).toEqual({ response_action: "errors", errors: { [CHANGES_INPUT]: "Say what should change." } });
-    expect(await decisionsOf(w)).toEqual([]);
-    // Another person sending the opener's box: closed, nothing decided.
-    expect(await submit(submission(PEER, "Use a queue"))).toEqual({ response_action: "clear" });
-    expect(await decisionsOf(w)).toEqual([]);
-    expect(await submit(submission(OWNER, "Use <@U0OWNER0001> a queue\nplease"))).toEqual({ response_action: "clear" });
-    expect(await decisionsOf(w)).toEqual(["REQUEST_CHANGES"]);
-    const record = (await w.stepWorkflow()).decisions[0]!;
-    // The reason is made safe the way the laptop makes it: no mention, one line.
-    expect(record.reason).toBe("Use @member a queue please");
-    expect(w.slack.updates).toHaveLength(1);
-    expect(w.slack.updates[0]!.text).toContain(CHANGES_CARD_WORDS);
-    expect(w.slack.updates[0]).toMatchObject({ channel: CHANNEL, ts: CARD_TS });
-    expect(approvedAudit(w).map((event) => event.action)).toEqual(["decision.changes_requested"]);
-  });
-
-  it("the box's metadata stays within Slack's limit and still reads back, even for a quote-heavy card text", async () => {
-    const w = await world({ kind: "medium" });
-    const long = '"\\'.repeat(750);
-    await corePlanPressHandler(w.pressDeps).handle(w.action(OWNER, CORE_CHANGES_ACTION, { messageText: long }));
-    const metadata = (w.slack.views[0]!.view as { private_metadata: string }).private_metadata;
-    expect(metadata.length).toBeLessThanOrEqual(2_800);
-    const submission = { type: "view_submission", user: { id: OWNER, team_id: TEAM_A }, team: { id: TEAM_A }, view: { id: "V0BOX00009", callback_id: CHANGES_CALLBACK, private_metadata: metadata, state: { values: { [CHANGES_INPUT]: { text: { value: "Use a queue" } } } } } };
-    expect(await corePlanSubmission(w.pressDeps)(submission)).toEqual({ response_action: "clear" });
-    expect(await decisionsOf(w)).toEqual(["REQUEST_CHANGES"]);
+    expect(w.slack.updates).toEqual([]);
   });
 
   it("a forged press for a HIGH risk plan (a button the card never had) is refused at every layer, and nothing is written", async () => {
@@ -321,65 +280,44 @@ describe("the plan card on a hosted Slack thread (HW5b)", () => {
       });
       expect(result.status).toBe("refused");
     }
-    // The press through the whole path: a made-up card (a card is Rovara's own record; there is none for this plan with a button) is "not open".
-    const forged = { actionId: CORE_APPROVE_ACTION, value: JSON.stringify({ r: randomUUID(), v: requirement!.revision, d: requirement!.artifactDigest, o: "APPROVE" }) };
-    await corePlanPressHandler(w.pressDeps).handle(w.action(OWNER, CORE_APPROVE_ACTION, forged));
-    expect(w.ephemerals).toEqual([decisionRefusalWords("not_open")]);
-    // Even the real high-risk card's own record: the core's rule says it is never decided in a chat.
+    // The card's own record: the core's rule says a high risk plan is never decided in a chat (the retired press path would have refused it; it now answers "out of date" before anything).
     const card = (await readApprovalCard({ store: w.storage, orgId: ORG, now: () => w.fake.clock.now }, [...(await cardIds(w))][0]!))!;
     expect(card.risk).toBe("high");
     expect(card.offered).toEqual([]);
     const real = { actionId: CORE_APPROVE_ACTION, value: JSON.stringify({ r: card.requestId, v: card.revision, d: card.artifactDigest, o: "APPROVE" }) };
     await corePlanPressHandler(w.pressDeps).handle(w.action(OWNER, CORE_APPROVE_ACTION, real));
-    expect(w.ephemerals.at(-1)).toBe(decisionRefusalWords("step_up"));
+    expect(w.ephemerals).toEqual([OUT_OF_DATE_WORDS]);
     expect(await w.stepWorkflow()).toEqual(before);
     expect(await w.snapshot()).toBe(rowsBefore);
     expect(approvedAudit(w)).toEqual([]);
     expect(w.slack.updates).toEqual([]);
   });
 
-  it("refused, and nothing written: a member who is not the task's person, an unlinked account, a person who left the company, a person with no project grant", async () => {
-    for (const [name, who, adjust] of [
-      ["a member who is not the task's own person", PEER, undefined],
-      ["an account linked to nobody", STRANGER, undefined],
-      ["a person whose membership ended", LEFT, undefined],
-      ["the task's own person, whose project grant was removed", OWNER, (w: World) => w.grants.delete("dev-a")],
-    ] as const) {
-      const w = await world({ kind: "medium" });
-      adjust?.(w);
-      const before = await w.stepWorkflow();
-      const stored = await w.snapshot();
-      const dispatch = createSlackPressDispatcher({ handlers: [corePlanPressHandler(w.pressDeps)], respondEphemeral: async () => undefined });
+  it("every person's press of the retired button is answered 'out of date' and writes nothing: the task's person, a colleague, an unlinked account, a person who left, a person of another company", async () => {
+    const w = await world({ kind: "medium" });
+    const before = await w.stepWorkflow();
+    const stored = await w.snapshot();
+    const dispatch = createSlackPressDispatcher({ handlers: [corePlanPressHandler(w.pressDeps)], respondEphemeral: async () => undefined });
+    let expectedNotices = 0;
+    for (const who of [OWNER, PEER, STRANGER, LEFT]) {
       await dispatch(w.action(who, CORE_APPROVE_ACTION));
-      expect(await w.stepWorkflow(), name).toEqual(before);
-      expect(await decisionsOf(w), name).toEqual([]);
-      expect(w.slack.updates, name).toEqual([]);
-      expect(approvedAudit(w), name).toEqual([]);
-      expect(await w.snapshot(), name).toBe(stored);
-      // The person is told, privately and in fixed words, that it could not be applied from here.
-      expect(w.ephemerals, name).toHaveLength(1);
-      expect(w.ephemerals[0], name).toMatch(/Open the task page|no longer linked/u);
+      expectedNotices += 1;
+      expect(w.ephemerals, who).toHaveLength(expectedNotices);
+      expect(w.ephemerals.at(-1), who).toBe(OUT_OF_DATE_WORDS);
     }
+    await corePlanPressHandler(w.pressDeps).handle(w.action(OTHERCO, CORE_APPROVE_ACTION, { userTeamId: TEAM_B, workspaceTeamId: TEAM_B, thread: { teamId: TEAM_B, channelId: CHANNEL, threadTs: TS } }));
+    expect(w.ephemerals.at(-1)).toBe(OUT_OF_DATE_WORDS);
+    expect(await w.stepWorkflow()).toEqual(before);
+    expect(await decisionsOf(w)).toEqual([]);
+    expect(w.slack.updates).toEqual([]);
+    expect(approvedAudit(w)).toEqual([]);
+    expect(await w.snapshot()).toBe(stored);
   });
 
-  it("another company's workspace, and a person of another company in this company's workspace, are refused and nothing is written", async () => {
+  it("the core's own rule, past the Lambda: a press whose conversation is a workspace of ANOTHER company is refused with nothing claimed", async () => {
     const w = await world({ kind: "medium" });
     const before = await w.stepWorkflow();
     const rowsBefore = await w.snapshot();
-    // Company OTHER's person presses THIS company's card, from their own workspace (a card is under its own company's key, so it is not found there).
-    const fromOther = w.action(OTHERCO, CORE_APPROVE_ACTION, { userTeamId: TEAM_B, workspaceTeamId: TEAM_B, thread: { teamId: TEAM_B, channelId: CHANNEL, threadTs: TS } });
-    await corePlanPressHandler(w.pressDeps).handle(fromOther);
-    expect(w.ephemerals.at(-1)).toBe(decisionRefusalWords("not_open"));
-    // Company OTHER's person presses it from THIS company's workspace: the account is linked in another company, so it is nobody here.
-    await corePlanPressHandler(w.pressDeps).handle(w.action(OTHERCO, CORE_APPROVE_ACTION));
-    expect(w.ephemerals).toHaveLength(2);
-    // This company's person, from a guest account of another workspace (Slack Connect): refused before anything is asked.
-    const asked = w.calls.length;
-    await corePlanPressHandler(w.pressDeps).handle(w.action(OWNER, CORE_APPROVE_ACTION, { userTeamId: TEAM_B }));
-    expect(w.calls.length).toBe(asked);
-    expect(await w.stepWorkflow()).toEqual(before);
-    expect(approvedAudit(w)).toEqual([]);
-    // The core's own rule, past the Lambda: a press whose conversation is a workspace of ANOTHER company is refused with nothing claimed.
     const answer = await w.entry.chatDecision!({ developerId: "dev-a", sessionId: "s", name: "x" }, {
       conversation: { channel: SLACK_CHANNEL, tenant: TEAM_B, space: CHANNEL, thread: TS }, actor: ACTOR(OWNER, TEAM_B), eventId: "evt-other", requestId: (await w.cardId())!, expectedRevision: 1, artifactDigest: "a".repeat(64), decision: "APPROVE", reason: "x",
     });
@@ -450,28 +388,14 @@ describe("the plan card on a hosted Slack thread (HW5b)", () => {
     expect((await w.stepWorkflow()).stage).toBe("PLAN_REVIEW");
   });
 
-  it("a replayed press acts once: the same press twice, and the same person pressing again, write nothing new; a press by someone else afterwards is 'no longer waiting'", async () => {
+  it("a repeated press of the retired button says the same thing each time and writes nothing", async () => {
     const w = await world({ kind: "medium" });
+    const stored = await w.snapshot();
     const press = w.action(OWNER, CORE_APPROVE_ACTION, { triggerId: "trig-one" });
     await corePlanPressHandler(w.pressDeps).handle(press);
-    const after = await w.stepWorkflow();
-    const storedAfter = await w.snapshot();
-    expect(after.decisions.map((entry) => entry.decision)).toEqual(["APPROVE"]);
-    // The very same press again (Slack's retry): a duplicate, said nothing, written nothing.
     await corePlanPressHandler(w.pressDeps).handle(press);
-    expect(await w.stepWorkflow()).toEqual(after);
-    expect(w.slack.updates).toHaveLength(1);
-    // The same person pressing the card again (a second click on an old message): the gate answers the repeat it is; nothing is written twice.
-    await corePlanPressHandler(w.pressDeps).handle(w.action(OWNER, CORE_APPROVE_ACTION, { triggerId: "trig-two" }));
-    expect(await w.stepWorkflow()).toEqual(after);
-    expect(approvedAudit(w)).toHaveLength(1);
-    expect(await w.snapshot()).toBe(storedAfter);
-    expect(w.ephemerals).toEqual([]);
-    // Someone else, afterwards: the plan no longer waits for an answer.
-    await corePlanPressHandler(w.pressDeps).handle(w.action(PEER, CORE_APPROVE_ACTION, { triggerId: "trig-three" }));
-    expect(await w.stepWorkflow()).toEqual(after);
-    expect(approvedAudit(w)).toHaveLength(1);
-    expect(w.ephemerals).toHaveLength(1);
+    expect(w.ephemerals).toEqual([OUT_OF_DATE_WORDS, OUT_OF_DATE_WORDS]);
+    expect(await w.snapshot()).toBe(stored);
   });
 
   it("the interactivity gate lets exactly Approve, Request changes and the box through (the member class); Reject, Skip and anything else are not in it", () => {
@@ -481,7 +405,7 @@ describe("the plan card on a hosted Slack thread (HW5b)", () => {
     expect(slackActionClass("rovara_decide_REJECT")).toBeUndefined();
     expect(slackActionClass("rovara_decide_SKIP")).toBeUndefined();
     expect(Object.keys(SLACK_ACTION_CLASSES).filter((id) => id.startsWith("rovara_decide") || id === "rovara_changes").sort()).toEqual(["rovara_changes", "rovara_decide_APPROVE", "rovara_decide_REQUEST_CHANGES"]);
-    const handler = corePlanPressHandler({ ask: async () => ({ status: "decided" }), openView: async () => undefined, respondEphemeral: async () => undefined, update: async () => undefined });
+    const handler = corePlanPressHandler({ respondEphemeral: async () => undefined });
     expect(handler.matches("rovara_decide_REJECT")).toBe(false);
     expect(handler.matches("rovara_decide_SKIP")).toBe(false);
     expect(handler.matches(CORE_APPROVE_ACTION)).toBe(true);
@@ -513,21 +437,21 @@ describe("a signed Slack request through the company interactivity gate", () => 
     return { w, handler, notices, press };
   }
 
-  it("a signed press by the task's person approves; a bad signature, an old timestamp and an unlinked account decide nothing", async () => {
+  it("a signed press of the retired Approve button by the task's person is answered 'out of date' and decides nothing; a bad signature, an old timestamp and an unlinked account decide nothing", async () => {
     const { w, handler, notices, press } = await gateWorld();
     const forgedBody = signed(press(OWNER, CORE_APPROVE_ACTION));
     const bad = await handler({ ...(forgedBody as object), headers: { ...(forgedBody as { headers: object }).headers, "x-slack-signature": "v0=" + "0".repeat(64) } });
     expect(bad.statusCode).toBe(401);
     expect((await handler(signed(press(OWNER, CORE_APPROVE_ACTION), -3_600))).statusCode).toBe(401);
     // Linked to nobody: the member gate answers the link notice and the press never reaches the handler.
-    const asked = w.calls.length;
     expect((await handler(signed(press(STRANGER, CORE_APPROVE_ACTION)))).statusCode).toBe(200);
-    expect(w.calls.length).toBe(asked);
     expect(notices.at(-1)).toContain("link your Slack account to your Rovara account");
+    expect(w.ephemerals).toEqual([]);
     expect(await decisionsOf(w)).toEqual([]);
     expect((await handler(signed(press(OWNER, CORE_APPROVE_ACTION)))).statusCode).toBe(200);
-    expect(await decisionsOf(w)).toEqual(["APPROVE"]);
-    expect(w.slack.updates).toHaveLength(1);
+    expect(w.ephemerals).toEqual([OUT_OF_DATE_WORDS]);
+    expect(await decisionsOf(w)).toEqual([]);
+    expect(w.slack.updates).toEqual([]);
   });
 
   it("a press of the card's \"Open the task\" link button is let through with no notice and decides nothing (a linked member); an unlinked account still gets the link notice", async () => {
@@ -556,18 +480,15 @@ describe("a signed Slack request through the company interactivity gate", () => 
     expect(await decisionsOf(w)).toEqual([]);
   });
 
-  it("the Request changes box, signed and sent by the person who opened it, requests the changes; sent by another person it decides nothing", async () => {
+  it("a signed press of the retired Request changes button opens no box; a signed submission of a box still open from an older card is answered 'out of date'", async () => {
     const { w, handler, press } = await gateWorld();
     expect((await handler(signed(press(OWNER, CORE_CHANGES_ACTION)))).statusCode).toBe(200);
-    expect(w.slack.views).toHaveLength(1);
-    const metadata = (w.slack.views[0]!.view as { private_metadata: string }).private_metadata;
-    const submission = (userId: string) => ({ type: "view_submission", team: { id: TEAM_A }, user: { id: userId, team_id: TEAM_A }, view: { id: "V0BOX00003", callback_id: CHANGES_CALLBACK, private_metadata: metadata, state: { values: { [CHANGES_INPUT]: { text: { value: "Add a test first" } } } } } });
-    const other = await handler(signed(submission(PEER)));
-    expect(JSON.parse(other.body)).toEqual({ response_action: "clear" });
-    expect(await decisionsOf(w)).toEqual([]);
+    expect(w.slack.views).toEqual([]);
+    expect(w.ephemerals).toEqual([OUT_OF_DATE_WORDS]);
+    const submission = (userId: string) => ({ type: "view_submission", team: { id: TEAM_A }, user: { id: userId, team_id: TEAM_A }, view: { id: "V0BOX00003", callback_id: CHANGES_CALLBACK, private_metadata: "{}", state: { values: { [CHANGES_INPUT]: { text: { value: "Add a test first" } } } } } });
     const own = await handler(signed(submission(OWNER)));
-    expect(JSON.parse(own.body)).toEqual({ response_action: "clear" });
-    expect(await decisionsOf(w)).toEqual(["REQUEST_CHANGES"]);
+    expect(JSON.parse(own.body)).toEqual({ response_action: "errors", errors: { [CHANGES_INPUT]: OUT_OF_DATE_WORDS } });
+    expect(await decisionsOf(w)).toEqual([]);
   });
 
   // S1 review (Opus): production runs SlackViaChannel=enabled, where the interactivity handler first offers each press to `routePress` and each form to `routeSubmission` (the channel API). The registry's buttons, an older

@@ -127,6 +127,28 @@ describe("the hosted Slack adapter: one company's workspaces, with that company'
     expect(slack.posts.map((post) => [post.token, post.text])).toEqual([[TOKEN_B, "for B"]]);
   });
 
+  it("UX lane I: a plain message answers where it landed (Slack's message time), and the same adapter edits it in place with the company's own token; a progress line answers nothing", async () => {
+    const edits: Array<{ token: string; channel: string; ts: string; text: string }> = [];
+    const slack = fakeSlack();
+    const base = slack.fetchImpl;
+    const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+      if (String(url).endsWith("/chat.update")) {
+        const body = JSON.parse(String(init?.body)) as Record<string, string>;
+        edits.push({ token: String((init?.headers as Record<string, string>)["authorization"]).replace("Bearer ", ""), channel: body["channel"]!, ts: body["ts"]!, text: body["text"]! });
+        return new Response(JSON.stringify({ ok: true, ts: body["ts"] }), { status: 200 });
+      }
+      return base(url, init);
+    }) as unknown as typeof fetch;
+    const threads = hostedSlackThreads({ workspaces: workspaces({ [TEAM_A]: { company: COMPANY, token: TOKEN_A } }), fetch: fetchImpl });
+    const adapter = threads.adapterFor(COMPANY, SLACK_CHANNEL)!;
+    const message = { ...eventOf(CONVERSATION), id: `evt_${"m".repeat(20)}`, type: "message", data: { text: "Plan ready" } } as unknown as ChannelEvent;
+    expect(await adapter.deliver(message)).toEqual({ messageId: "1700000001.000200" });
+    expect(await adapter.deliver(eventOf(CONVERSATION, "a progress line"))).toBeUndefined();
+    const answer = await adapter.command!({ version: 1, id: `cmd_${"u".repeat(20)}`, channel: SLACK_CHANNEL, createdAt: new Date().toISOString(), kind: "update_message", tenant: TEAM_A, space: CHANNEL, messageId: "1700000001.000200", message: { text: "Replaced by a newer plan.", parts: [{ type: "section", text: "Replaced by a newer plan." }] } } as never);
+    expect(answer).toMatchObject({ ok: true });
+    expect(edits).toEqual([{ token: TOKEN_A, channel: CHANNEL, ts: "1700000001.000200", text: "Replaced by a newer plan." }]);
+  });
+
   it("a token that belongs to another workspace than the conversation's posts nothing (the adapter checks whose bot it is)", async () => {
     const slack = fakeSlack({ [TOKEN_A]: TEAM_B });
     const threads = hostedSlackThreads({ workspaces: workspaces({ [TEAM_A]: { company: COMPANY, token: TOKEN_A } }), fetch: slack.fetchImpl });

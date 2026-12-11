@@ -207,7 +207,7 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
   const remaining = (action: SlackBlockAction): number => Math.max(500, TRIGGER_MS - (now() - action.requestStartedAt));
 
   /** The task's thread says who approved and what happens next (nothing when this deployment has no way to post). */
-  const approvedPost = (action: SlackBlockAction): Promise<unknown> | undefined => (deps.post === undefined ? undefined : sendSlackPost({ post: deps.post }, { channel: action.thread.channelId, threadTs: action.thread.threadTs, text: `Approved by <@${action.userId}>, building now.` }).catch((error: unknown) => log("task_action.thread_post_failed", { errorName: errorName(error) })));
+  const approvedPost = (action: SlackBlockAction): Promise<unknown> | undefined => approvedByPost(deps, { channel: action.thread.channelId, threadTs: action.thread.threadTs, userId: action.userId });
 
   /** What a result becomes: the card's line, or private words. Never anything in the channel for a refusal. */
   async function settle(action: SlackBlockAction, id: TaskActionId, taskId: string, result: ActionResult | { notLinked: true }, afterUnknown = false): Promise<void> {
@@ -367,6 +367,11 @@ async function submitForm(deps: TaskActionPressDeps, sent: Submitted, viewId: st
   return await settleSubmitted(deps, sent, done.result, { ...description, confirmDigest: context.c });
 }
 
+/** UX lane I: every way of approving a plan says the same thing in the thread: "Approved by <name>, building now." (a button press, and a form's submission after its box or its confirm). Nothing when this deployment has no way to post. */
+function approvedByPost(deps: Pick<TaskActionPressDeps, "post" | "log">, where: { channel: string; threadTs: string; userId: string }): Promise<unknown> | undefined {
+  return deps.post === undefined ? undefined : sendSlackPost({ post: deps.post }, { channel: where.channel, threadTs: where.threadTs, text: `Approved by <@${where.userId}>, building now.` }).catch((error: unknown) => (deps.log ?? (() => undefined))("task_action.thread_post_failed", { errorName: errorName(error) }));
+}
+
 /** What a performed submission becomes: the form closes (the card gets its one line), or it is shown again, or it says why not. */
 async function settleSubmitted(deps: TaskActionPressDeps, sent: Submitted, result: ActionResult, shown: Parameters<typeof formAgain>[2]): Promise<View> {
   const { context } = sent;
@@ -376,6 +381,7 @@ async function settleSubmitted(deps: TaskActionPressDeps, sent: Submitted, resul
   if (result.status === "replayed") return { response_action: "clear" };
   if (result.said !== undefined) return refusedView(sent.label, result.said);
   try { await sendSlackEdit(deps, { channel: context.h, ts: context.m, ...decidedCard(context.x ?? "", taskActionDoneLine(context.a)) }); } catch (error) { log("task_action.card_update_failed", { errorName: errorName(error) }); }
+  if (context.a === "plan.approve" && result.status === "started") await approvedByPost(deps, { channel: context.h, threadTs: context.ts, userId: context.u });
   return { response_action: "clear" };
 }
 

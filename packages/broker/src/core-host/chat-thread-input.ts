@@ -57,7 +57,9 @@ export interface ChatThreadInput {
 
 /** What became of it. `notice` names the fixed words the adapter says back (the adapter owns the words, never this module). */
 export type ChatThreadInputResult =
-  | { outcome: "captured"; notice: "answers_saved" | "plan_note_saved" | "note_saved" }
+  | { outcome: "captured"; notice: "answers_saved" | "note_saved" }
+  /** UX lane I: a note saved while the plan waits says it does not change the plan; `link` is the task's page in the web app (absent where its address is not known). */
+  | { outcome: "captured"; notice: "plan_note_saved"; link?: string }
   | { outcome: "duplicate" }
   | { outcome: "small_talk" }
   | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "not_saved" }
@@ -102,6 +104,13 @@ function answerOf(question: IntentQuestion, words: string): IntentAnswer | undef
   const plain = said.toLowerCase().replace(/[.)\s]+$/u, "");
   const option = question.options?.find((candidate) => candidate.id.toLowerCase() === plain || candidate.label.trim().toLowerCase() === plain);
   return option === undefined ? { questionId: question.id, text: [...said].slice(0, INTENT_ANSWER_MAX_CHARS).join("") } : { questionId: question.id, optionId: option.id };
+}
+
+/** What a saved note is told as: while the plan waits it says the note does not change the plan, and names the task's page (UX lane I), where there is one. */
+function noteSavedResult(deps: Pick<ChatThreadInputDeps, "origin">, task: { taskId: string; sessionId?: unknown }, planReview: boolean): ChatThreadInputResult {
+  if (!planReview) return { outcome: "captured", notice: "note_saved" };
+  const page = sessionPageUrl(deps.origin?.(), typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
+  return { outcome: "captured", notice: "plan_note_saved", ...(page === undefined ? {} : { link: page }) };
 }
 
 /**
@@ -215,7 +224,7 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   if (posted.outcome === "refused") return posted.reason === "rate_limited" ? { outcome: "refused", notice: "rate_limited" } : NOT_SAVED;
   // Already saved (a repeat, or the other copy of the same mention): nothing was written.
   if (posted.repeated) return { outcome: "duplicate" };
-  return { outcome: "captured", notice: planReview ? "plan_note_saved" : "note_saved" };
+  return noteSavedResult(deps, task, planReview);
 }
 
 /** A Slack direct message with Rovara: its conversation id starts with `D` (a channel is `C`, a private channel `G`). */

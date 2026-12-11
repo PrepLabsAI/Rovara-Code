@@ -4,7 +4,8 @@
 //   - `closed`: the task ended without a merge (a merge has its own `merged` milestone).
 // Each is written only for a task whose session follows a ticket (a `tracker_item` binding), so no other task gains an item. The milestone names no session, so nothing is added to the session's
 // timeline. Every function here is best effort and never throws: the work it follows stands without it.
-import { QUEUED_PLAIN_WORDS, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { QUEUED_PLAIN_WORDS, codeMilestoneKey, queryAll, type DocumentStore, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
+import { ticketStopOf } from "./stop-notice.js";
 import { taskKey } from "../task-flow/keys.js";
 import type { CodeMilestones } from "../merge/seams.js";
 import { sessionBindingsOf } from "../sessions/bindings.js";
@@ -12,7 +13,7 @@ import type { SessionChange } from "../sessions/summary.js";
 import { LIMIT_CHANGED_PLAIN, queueStoppedWithoutAmounts } from "../task-flow/task-queue-read.js";
 
 export interface MomentTable {
-  store: Pick<DocumentStore, "get" | "getMany" | "transact">;
+  store: Pick<DocumentStore, "get" | "getMany" | "transact" | "query">;
   milestones: Pick<CodeMilestones, "items" | "deliver">;
   now: () => number;
   log?: ((event: string, fields: Record<string, unknown>) => void) | undefined;
@@ -35,7 +36,7 @@ async function followsTicket(table: MomentTable, orgId: OrgId, sessionId: string
   return sessionId !== undefined && table.follows !== undefined && (await table.follows(orgId, sessionId)) === true;
 }
 
-async function writeMoment(table: MomentTable, input: { kind: "started" | "plan_ready" | "closed"; orgId: OrgId; taskId: string; n: number; text: string; definitionVersion?: string }): Promise<void> {
+async function writeMoment(table: MomentTable, input: { kind: "started" | "plan_ready" | "closed" | "stopped" | "resumed"; orgId: OrgId; taskId: string; n: number; text: string; definitionVersion?: string }): Promise<void> {
   const items = table.milestones.items({ kind: input.kind, orgId: input.orgId, taskId: input.taskId, at: new Date(table.now()).toISOString(), text: input.text }, input.n,
     input.definitionVersion === undefined ? {} : { definitionVersion: input.definitionVersion });
   if (items.length === 0) return;
@@ -117,6 +118,58 @@ export async function noteTicketTaskClosed(table: MomentTable, input: { orgId: O
   }
 }
 
+const STOPPED_TEXT = "The task stopped.";
+const RESUMED_TEXT = "The task is running again.";
+/** The status states a stopped (blocked) task shows as. */
+const STOP_STATES: ReadonlySet<string | undefined> = new Set(["needs_you", "paused_budget", "failed"]);
+
+/** Whether the session follows a TICKET (not only a chat thread): a stop is told to the ticket the task started from and to no other place. */
+async function followsTicketOnly(table: MomentTable, orgId: OrgId, sessionId: string | undefined): Promise<boolean> {
+  return table.ticketBindings !== false && (await sessionBindingsOf(table.store, orgId, sessionId)).some((binding) => binding.kind === "tracker_item");
+}
+
+/** The numbers of the task's `stopped` milestones, oldest first (the rows are `CODE_MILESTONE#stopped#<n>`, padded so text order is number order). */
+async function stoppedNumbers(table: MomentTable, taskId: string): Promise<number[]> {
+  const rows = await queryAll(table.store, { pk: `DEVTASK#${taskId}`, sk: { op: "beginsWith", prefix: "CODE_MILESTONE#stopped#" } });
+  return rows.map((row) => row["n"]).filter((n): n is number => typeof n === "number").sort((a, b) => a - b);
+}
+
+/**
+ * A task started from a ticket is blocked (a typed stop, a spending limit, a block that waits for a person): the `stopped` moment, one per stop. A stop already told and not yet followed by `resumed` is not told again, so a
+ * block that is re-committed (a note, a revision that changes nothing for the person) says nothing new. Never throws.
+ */
+export async function noteTicketStopped(table: MomentTable, taskId: string): Promise<void> {
+  try {
+    const task = await table.store.get(taskKey(taskId));
+    const workflow = task?.["workflow"] as WorkflowSnapshot | undefined;
+    const orgId = task?.["orgId"] ?? task?.["companyId"];
+    if (table.companyId !== undefined && orgId !== table.companyId) return;
+    if (typeof orgId !== "string" || workflow === undefined || task?.["closedAt"] !== undefined || ticketStopOf(workflow) === undefined) return;
+    if (!await followsTicketOnly(table, orgId, typeof task?.["sessionId"] === "string" ? task["sessionId"] : undefined)) return;
+    const told = (await stoppedNumbers(table, taskId)).at(-1);
+    if (told !== undefined && await table.store.get(codeMilestoneKey(taskId, "resumed", told)) === undefined) return;
+    await writeMoment(table, { kind: "stopped", orgId, taskId, n: Math.max(workflow.revision, (told ?? 0) + 1), text: STOPPED_TEXT });
+  } catch (error) {
+    log(table, "ticket_update.stop_not_noted", { taskId, error: errorName(error) });
+  }
+}
+
+/** A task whose stop the ticket was told of is running again (and has not ended): the `resumed` moment, once for that stop. Never throws. */
+export async function noteTicketResumed(table: MomentTable, taskId: string): Promise<void> {
+  try {
+    const task = await table.store.get(taskKey(taskId));
+    const workflow = task?.["workflow"] as WorkflowSnapshot | undefined;
+    const orgId = task?.["orgId"] ?? task?.["companyId"];
+    if (table.companyId !== undefined && orgId !== table.companyId) return;
+    if (typeof orgId !== "string" || workflow === undefined || task?.["closedAt"] !== undefined || (workflow.state !== "RUNNING" && workflow.state !== "READY")) return;
+    const told = (await stoppedNumbers(table, taskId)).at(-1);
+    if (told === undefined || await table.store.get(codeMilestoneKey(taskId, "resumed", told)) !== undefined) return;
+    await writeMoment(table, { kind: "resumed", orgId, taskId, n: told, text: RESUMED_TEXT });
+  } catch (error) {
+    log(table, "ticket_update.resume_not_noted", { taskId, error: errorName(error) });
+  }
+}
+
 /**
  * The hook for a committed session summary change (`SummaryDependencies.onChange`): a task session that follows a ticket, whose plan now waits, or that ended closed, gets that moment. A session of no task
  * or of no ticket costs one read and writes nothing.
@@ -129,5 +182,8 @@ export function ticketMomentsOnChange(table: MomentTable): (change: SessionChang
     if (state === "needs_you") await noteTicketPlanReady(table, subject.taskId);
     // A merge has its own milestone; a session that ended as `closed` was closed by its owner or by a run's own end.
     else if (state === "closed" && committed.ended) await noteTicketTaskClosed(table, { orgId: committed.orgId, taskId: subject.taskId, sessionId: committed.sessionId });
+    // A blocked task is told to its ticket (a plan that waits is not blocked: it has its own moment above); a task that went on after a stop its ticket was told of is told so, once.
+    if (STOP_STATES.has(state)) await noteTicketStopped(table, subject.taskId);
+    else if (state !== "closed" && state !== "merged" && committed.statusChanged) await noteTicketResumed(table, subject.taskId);
   };
 }
