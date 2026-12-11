@@ -5,11 +5,11 @@
 // checks again on whatever the step ends with, as the backstop for an answer that arrived as text.
 // Without the tool (the setting is off, an older broker's prompt, a prompt that asks for an E2E intent) the step answers in the fenced block as before.
 import {
-  PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, WORKFLOW_PLAN_MAX_BYTES, asksForDesignMember, asksForPlanParts, designMissingParts, parsePlanDocument, planAnswerMissingParts, planAnswerToolName, planBlockFromWire, planPromptAsksForE2E, planWireSchema,
+  PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, WORKFLOW_PLAN_MAX_BYTES, asksForDesignMember, asksForPlanParts, designMissingParts, parsePlanDocument, planAnswerMissingParts, planAnswerToolName, planBlockFromWire, planPromptAsksForE2E, planPromptForAnswerTool, planWireSchema,
   type PlanDocumentKind,
 } from "@agentx/contracts";
 import { CITATION_REPAIR_HINT, PLAN_CITATION_ISSUES_MAX, checkCodeCitations, type CitationRepository } from "./plan-citations.js";
-import { answerSchemaOf, type AnswerChannelSpec } from "./structured-answer.js";
+import { answerSchemaOf, answerToolInstruction, type AnswerChannelSpec } from "./structured-answer.js";
 
 /** What the model is told about the tool: how the arguments differ from the JSON the rest of its instructions describe. */
 const WIRE_NOTE = [
@@ -23,6 +23,16 @@ const WIRE_NOTE = [
 
 /** What a planner with the answer tool is told to do only when the tool cannot be used: the one place its step names the plain-text form (the block the reader reads when no tool call came). */
 export const PLAN_TEXT_FORM = `the same JSON object between a line that is exactly ${PLAN_DOCUMENT_OPENING_FENCE} and a line of three backticks, as the end of your answer`;
+
+/** Whether an answer tool is the planner's (`submit_plan`, `submit_design`, `submit_requirements`), as against Understand's or the plan check's. */
+export const isPlanAnswerTool = (spec: AnswerChannelSpec | undefined): boolean =>
+  spec !== undefined && (["requirements", "design", "plan"] as const).some((kind) => planAnswerToolName(kind) === spec.name);
+
+/** The planner's prompt for its step: with its answer tool the prompt does not also ask for a fenced block. */
+export const planStepPrompt = (prompt: string, hasPlanTool: boolean): string => (hasPlanTool ? planPromptForAnswerTool(prompt) : prompt);
+
+/** The line that tells a step to deliver its answer through its tool; a planner's also says what plain text to write if the tool cannot be used. */
+export const answerToolLineFor = (spec: AnswerChannelSpec): string => answerToolInstruction(spec.name, isPlanAnswerTool(spec) ? PLAN_TEXT_FORM : undefined);
 
 /** How a retry asks for the plan again: with the answer tool, by calling it; without it, by writing the block as before. */
 export const planAnswerAgainText = (hasAnswerTool: boolean): string =>

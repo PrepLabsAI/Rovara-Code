@@ -325,8 +325,8 @@ async function seedCompanyPartitionFromLegacyRegistration(harness: Awaited<Retur
 }
 
 /** A version 2 coding plan must name the files it changes and how it is tested, or the broker asks the planner again (plan/process.ts). The journeys' claims are about the scenarios, so the first one also names both. */
-const withFilesAndTest = (claims: Array<{ id: string; text: string }>): Array<{ id: string; text: string }> =>
-  claims.map((claim, index) => index === 0 ? { ...claim, text: `${claim.text} The change is in server.mjs and public/index.html, and tests/orders.test.ts covers it.` } : claim);
+const withFilesAndTest = (claims: Array<{ id: string; text: string }>): Array<{ id: string; text: string; children?: Array<{ id: string; text: string }> }> =>
+  claims.map((claim, index) => index === 0 ? { ...claim, children: [{ id: `${claim.id}.1`, text: "The change is in server.mjs and public/index.html, and tests/orders.test.ts covers it." }] } : claim);
 
 /**
  * The plan self-check (plan/process.ts) sends back a coding plan with a claim or a "Not changing" entry that no scenario or check proves. The journeys' claims are about their scenarios, so the plan
@@ -334,7 +334,7 @@ const withFilesAndTest = (claims: Array<{ id: string; text: string }>): Array<{ 
  */
 const scenarioProvesOf = (claims: Array<{ id: string }>, intent: object): Record<string, string[]> => {
   const scenarios = (intent as { scenarios?: Array<{ scenarioId: string }> }).scenarios ?? [];
-  return scenarios[0] === undefined ? {} : { [scenarios[0].scenarioId]: [...claims.map((claim) => claim.id), "nc1"] };
+  return scenarios[0] === undefined ? {} : { [scenarios[0].scenarioId]: [...claims.map((claim) => claim.id), ...(claims[0] === undefined ? [] : [`${claims[0].id}.1`]), "nc1"] };
 };
 
 export async function startCoreBrowserJourney(journeyInput: JourneyInput, roots: string[]) {

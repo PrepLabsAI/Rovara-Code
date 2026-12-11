@@ -3,7 +3,7 @@ import type { SignedInUnitRunner } from "@agentx/verifier";
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planPromptForAnswerTool, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
+import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -21,8 +21,8 @@ import { PLAN_CRITIQUE_ARTIFACT, settlePlanCritique } from "./plan-critic.js";
 import { createReviewSessionOpener, designReviewBindingOf, reviewFileToolsOf, runDesignReviewOperation, type DesignReviewDependencies } from "./design-review-sessions.js";
 import { CITATION_REPAIR_HINT, PLAN_CITATION_ISSUES_MAX, checkCodeCitations, sameCitedRanges, withCorrectedRanges } from "./plan-citations.js";
 import { UNDERSTAND_DEADLINE_MS, settleUnderstanding } from "./understand.js";
-import { absentAnswerToolNote, answerToolInstruction, createAnswerChannel, structuredAnswersEnabled } from "./structured-answer.js";
-import { PLAN_TEXT_FORM, planAnswerAgainText, planAnswerSpecFor, readPlanAnswer } from "./plan-answer-spec.js";
+import { absentAnswerToolNote, createAnswerChannel, structuredAnswersEnabled } from "./structured-answer.js";
+import { answerToolLineFor, isPlanAnswerTool, planAnswerAgainText, planAnswerSpecFor, planStepPrompt, readPlanAnswer } from "./plan-answer-spec.js";
 import { planCritiqueAnswerSpec, understandAnswerSpec } from "./structured-answer-specs.js";
 import {
   createDevcontainerCli,
@@ -804,7 +804,7 @@ async function runTask(
       kind: planDocumentKind(invocation.payload.workflowPhase), repositories: manifest.repositories, root: canonicalRoot });
   const answerChannel = answerSpec === undefined ? undefined : createAnswerChannel(answerSpec);
   // The planner has its answer tool (not Understand, not the plan check): its prompt does not ask for a fenced block, and a retry asks for the tool.
-  const planAnswerTool = answerSpec !== undefined && !understanding && !critiquing;
+  const planAnswerTool = isPlanAnswerTool(answerSpec);
   // Conversation compaction (compaction.ts): the summary is built from stubbed messages, keeps the approved plan's key facts in a coding stage, and shows up as one task event.
   // The plan comes from its own field (`workflowApprovedPlan`, sent by the broker), never from the prompt text, which can hold a teammate's reply or a page comment.
   const approvedFacts = piMode === "IMPLEMENT" ? approvedPlanFacts(invocation.payload.workflowApprovedPlan) : undefined;
@@ -1069,10 +1069,10 @@ async function runTask(
     // The files the install and setup steps left in the repositories, and that are not part of the change: the agent is told which, and how to say one is (install-baseline-record.ts).
     const leftOutNote = await installLeftOutPrompt(canonicalRoot, payloadMode ?? "");
     // A planner with its answer tool is not also asked to end its answer with a fenced block (its text form is named only in the line that says what to do when the tool cannot be used).
-    const stepPrompt = planAnswerTool ? planPromptForAnswerTool(invocation.payload.prompt) : invocation.payload.prompt;
+    const stepPrompt = planStepPrompt(invocation.payload.prompt, planAnswerTool);
     const taskPrompt = withLearnedBlock(ownerRedirectPrompt(stepPrompt, invocation.payload.ownerRedirect, payloadMode === "IMPLEMENT" ? "IMPLEMENT" : undefined, dependencies.cancellationController, invocation.operationId), memorySection)
       + leftOutNote
-      + (answerSpec === undefined ? "" : `\n\n${answerToolInstruction(answerSpec.name, planAnswerTool ? PLAN_TEXT_FORM : undefined)}`)
+      + (answerSpec === undefined ? "" : `\n\n${answerToolLineFor(answerSpec)}`)
       + absentAnswerToolNote({ hasAnswerTool: answerSpec !== undefined, planning, reopened: registered !== undefined, answerToolName: answerSpec?.name });
     let outcome: TaskUsageOutcome = "FAILED";
     let taskResult: TaskInvocationResult | undefined;

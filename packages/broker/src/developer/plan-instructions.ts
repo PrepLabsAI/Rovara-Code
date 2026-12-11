@@ -318,6 +318,10 @@ function planShapeOf(input: { checks: boolean; e2eShapeLine: string | undefined;
 /** Levels 1 and 2 of the claim tree are for a person who does not read code (FABLE-GAP-TRIAGE-1211 row 116); the files and functions belong to level 3. */
 export const OUTCOME_CLAIMS_SENTENCE = "Level 1 and level 2 claims say outcomes a person can see or do, with no file paths and no function names; files and functions go in level 3 claims.";
 
+/** The outcome sentence for the document being written: a design is the one that names the files the request names. */
+const outcomeClaimsLine = (kind: PlanDocumentKind): string =>
+  `${OUTCOME_CLAIMS_SENTENCE}${kind === "design" ? " The one exception: when the request names the files to change, the design names each of them, as said above." : ""}`;
+
 /** The sentence that says which document this is. */
 function kindLineOf(path: string | undefined, kind: string): string {
   if (path === "QUICK") return "This is a quick task: write the whole claim tree at once (what someone can do or see, how it works, where in the code), and the `checks` member.";
@@ -375,7 +379,7 @@ export function planDocumentInstructions(input: {
     `${PLAN_FENCED_BLOCK_LEAD} Keep the whole document under 32,768 bytes, with at most 50 claims and 20 decisions.\n\n${PLAN_DOCUMENT_OPENING_FENCE}\n${shape}\n\`\`\``,
     kindLine,
     "Claims: rank them by importance at every level, most important first. Write as many claims as the task needs and no more, and scale the plan to the task: a one-line change gets a tiny plan. Level 1 says what someone can do or see, level 2 says how it works, level 3 says where in the code. How deep the tree goes follows the task. Keep each claim to about 15 words.",
-    OUTCOME_CLAIMS_SENTENCE + (input.kind === "design" ? " The one exception: when the request names the files to change, the design names each of them, as said above." : ""),
+    outcomeClaimsLine(input.kind),
     input.anchors === true ? `${CITE_SENTENCE} ${CODE_ANCHOR_SENTENCE}` : CITE_SENTENCE,
     "Evidence: add it when it proves the claim. A `code` item must cite a real file you read, by its path relative to the workspace (never starting with a slash) and line range, at most 80 lines. Code that does not exist yet is a `sketch`. Use `flow`, `schema` and `stateMachine` for behaviour that has a flow, a data shape or states. A `quote` credits its author. To quote a comment from the task page, write its author as \"comment c1\" (the comment's ref, nothing else); Rovara shows who wrote it.",
     "Decisions: include only real choices the owner should make, ranked by impact, each on the claim it changes, with 2 to 4 options that each say what follows from choosing them, and exactly one recommended. No decisions is fine.",
