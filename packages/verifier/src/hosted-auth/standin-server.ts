@@ -88,7 +88,7 @@ function noteIssued(response: ServerResponse, issued: (value: string) => void): 
     const headers = args.find((arg) => typeof arg === "object" && arg !== null && !Array.isArray(arg)) as Record<string, unknown> | undefined;
     for (const [name, value] of Object.entries(headers ?? {})) { if (name.toLowerCase() === "set-cookie") setCookie = value as string | string[]; if (name.toLowerCase() === "location") location = String(value); }
     return originalWriteHead(...args);
-  }) as typeof response.writeHead;
+  });
   const originalWrite = response.write.bind(response) as (...args: unknown[]) => boolean;
   response.write = ((chunk: unknown, ...rest: unknown[]): boolean => { take(chunk); return originalWrite(chunk, ...rest); }) as typeof response.write;
   const originalEnd = response.end.bind(response) as (...args: unknown[]) => ServerResponse;

@@ -7,11 +7,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   APP_SIGN_IN, E2E_ACCOUNTS_FILE_SEED_PROFILE, HOSTED_SIGN_IN_PROVIDERS, SIGNED_IN_WORDS, SignedInRecipeSchema, SignedInRunOutputSchema, signedInProvenBy, signedInSentenceOf,
-  type SignedInAssertionResult, type SignedInPageAssertion, type SignedInRecipe, type SignedInRoleCheck, type AuthFacts,
+  type SignedInPageAssertion, type SignedInRecipe, type SignedInRoleCheck, type AuthFacts,
 } from "@agentx/contracts";
 import { runSignedInCheck, type SignedInDriver } from "../../packages/verifier/src/executor/signed-in-check.js";
 import { createSignedInRunMaterial, createSignedInSecrets } from "../../packages/verifier/src/executor/signed-in-secrets.js";
-import { createNodeSandboxRunner, createSignedInMinter, signedInMinterFor, sweepStaleSignedInHelpers, type SandboxRunner } from "../../packages/verifier/src/executor/signed-in-minters.js";
+import { createNodeSandboxRunner, createSignedInMinter, signedInMinterFor, sweepStaleSignedInHelpers } from "../../packages/verifier/src/executor/signed-in-minters.js";
 import { createRepoLogin, readCheckoutFile, type RepoLoginPlanResult } from "../../packages/verifier/src/executor/signed-in-repo-login.js";
 import { buildSignedInHooks } from "../../packages/verifier/src/host/signed-in-host-hooks.js";
 import { buildSignedInRecipe, runSignedInOnHost, STAND_IN_SESSION_PROVIDERS } from "../../packages/verifier/src/host/signed-in-host-run.js";
@@ -38,12 +38,6 @@ const auth = (over: Partial<AuthFacts> = {}): AuthFacts => ({ library: "jsonwebt
 const roots: string[] = [];
 const tmp = async (): Promise<string> => { const dir = await mkdtemp(join(tmpdir(), "ff-rung3-")); roots.push(dir); return dir; };
 afterEach(async () => { await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
-
-/** A runner that fails the test if anything at all is asked of it. */
-const forbiddenRunner = (): SandboxRunner => {
-  const no = () => { throw new Error("the sandbox runner must not be used"); };
-  return { ensureDir: no, writeFile: no, removeFile: no, removeEmptyDir: no, listDir: no, readTextIfExists: no, run: no };
-};
 
 describe("1. the minted-session helper runs only in the sandbox the caller gives", () => {
   it("has no default runner: the minter, the factory and the sweep all need one", async () => {
@@ -82,7 +76,7 @@ describe("1. the minted-session helper runs only in the sandbox the caller gives
 describe("5. an abort still sweeps the helpers", () => {
   const driver = (over: Partial<SignedInDriver<string>> = {}): SignedInDriver<string> => ({
     startApp: async () => "ready", stopApp: async () => undefined, egressAttempts: () => 0, blockedBrowserRequests: () => 0,
-    signIn: async () => ({ status: "ok", session: "s", issued: [] }), evaluate: async () => "pass" as SignedInAssertionResult, closeSession: async () => undefined, ...over,
+    signIn: async () => ({ status: "ok", session: "s", issued: [] }), evaluate: async () => "pass", closeSession: async () => undefined, ...over,
   });
   const input = (over: Record<string, unknown>) => {
     const recipe = recipeOf();
@@ -303,7 +297,7 @@ describe("10. Auth0 and Clerk are reached through the stand-in's own session (pa
       const result = await runSignedInOnHost({
         app: { state: "verified", source: "run", value: { start: "node server.mjs", port: 4317, health: "/health", pages: ["/orders"], services: [], env: [] }, auth: auth({ library: provider, sessionKind: "hosted", provider, secretEnv: undefined }) } as never,
         roles, assertions, roleChecks, claimText: CLAIM, checkoutDir: await tmp(), startedServices: [], port: 4317, runId: "run-p", signal: AbortSignal.timeout(5_000), makeDriver: () => { throw new Error("hosted run builds its own driver"); },
-        hosted: { slot: { docker: { run: async (args: readonly string[]) => { seen.push(args[0]!); return { code: 125, stdout: "", stderr: "no" }; } } as never, runDir: await tmp(), executorImage: "x", network: "n", labelArgs: [] }, appOrigin: "http://app:4317", makeDriver: () => { throw new Error("never started"); } },
+        hosted: { slot: { docker: { run: async (args: readonly string[]) => { seen.push(args[0]!); return { code: 125, stdout: "", stderr: "no" }; } }, runDir: await tmp(), executorImage: "x", network: "n", labelArgs: [] }, appOrigin: "http://app:4317", makeDriver: () => { throw new Error("never started"); } },
       });
       // Nothing is proven; the run names the stand-in it asked for, and the recipe it built is the path's own.
       // (This profile names no address env, so a provider may also refuse the plan itself: either way nothing is proven.)

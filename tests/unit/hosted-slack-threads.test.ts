@@ -133,7 +133,7 @@ describe("the hosted Slack adapter: one company's workspaces, with that company'
     const base = slack.fetchImpl;
     const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
       if (String(url).endsWith("/chat.update")) {
-        const body = JSON.parse(String(init?.body)) as Record<string, string>;
+        const body = JSON.parse(init?.body as string) as Record<string, string>;
         edits.push({ token: String((init?.headers as Record<string, string>)["authorization"]).replace("Bearer ", ""), channel: body["channel"]!, ts: body["ts"]!, text: body["text"]! });
         return new Response(JSON.stringify({ ok: true, ts: body["ts"] }), { status: 200 });
       }

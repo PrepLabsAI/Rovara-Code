@@ -140,21 +140,21 @@ describe("2.1 the plan check flags a page requirement with no page check", () =>
   });
 
   it("a page check covers its requirement for the coverage rule too, so a browser-proved requirement is not 'not covered'", () => {
-    const bare = pagePlan({ checks: { proposed: [], noneReason: undefined, proves: {} } as never });
-    const covered = pagePlan({ pageChecks: [pageCheck()], checks: { proposed: [], proves: {} } as never });
+    const bare = pagePlan({ checks: { proposed: [], noneReason: undefined, proves: {} } });
+    const covered = pagePlan({ pageChecks: [pageCheck()], checks: { proposed: [], proves: {} } });
     // The Not changing entry has no check in either plan; requirement 1 is what a page check covers.
     const uncovered = (plan: PlanDocument) => planQualityFindings(plan, { kind: "plan" }).filter((finding) => finding.code === "claim-not-covered").flatMap((finding) => finding.claimIds ?? []);
     expect(uncovered(bare)).toContain("1");
     expect(uncovered(covered)).not.toContain("1");
     // A check that only says something is absent does not cover it.
-    const negative = pagePlan({ pageChecks: [pageCheck({ expect: [{ kind: "hidden", by: { text: "Archive" } }] })], checks: { proposed: [], proves: {} } as never });
+    const negative = pagePlan({ pageChecks: [pageCheck({ expect: [{ kind: "hidden", by: { text: "Archive" } }] })], checks: { proposed: [], proves: {} } });
     expect(uncovered(negative)).toContain("1");
   });
 });
 
 describe("2.1 the plan card's 'how it's proven' sentence shows a page check", () => {
   const options = { kind: "plan", risk: "Low" } as const;
-  const withCheck = pagePlan({ pageChecks: [pageCheck()], checks: { proposed: [], proves: {} } as never });
+  const withCheck = pagePlan({ pageChecks: [pageCheck()], checks: { proposed: [], proves: {} } });
 
   it("reads as a browser check on the page, fails today, in the planner's words", () => {
     const plan = { ...withCheck, proofInWords: { "1": "opens the orders page and looks for the Export CSV button" } };
@@ -170,7 +170,7 @@ describe("2.1 the plan card's 'how it's proven' sentence shows a page check", ()
   });
 
   it("a requirement with no page check and no other check is still 'not planned'", () => {
-    expect(claimProofKind(pagePlan({ checks: { proposed: [], proves: {} } as never }), pagePlan().claims[0]!)).toBe("not_planned");
+    expect(claimProofKind(pagePlan({ checks: { proposed: [], proves: {} } }), pagePlan().claims[0]!)).toBe("not_planned");
   });
 });
 
@@ -215,7 +215,7 @@ describe("2.4 the proving test is written against something that exists on the b
   });
 
   it("a file check that reads a test file, and a test the plan cites as code it read, are not tests of new files", () => {
-    const reader = testPlan({ checks: { proposed: [{ id: "c1", label: "test file unchanged", command: { cwd: "repo/web", executable: "grep", args: ["-q", "keep", "tests/export-csv.test.ts"], timeoutSeconds: 60 } }], proves: { c1: ["1"] } } as never });
+    const reader = testPlan({ checks: { proposed: [{ id: "c1", label: "test file unchanged", command: { cwd: "repo/web", executable: "grep", args: ["-q", "keep", "tests/export-csv.test.ts"], timeoutSeconds: 60 } }], proves: { c1: ["1"] } } });
     expect(flagged(reader)).toEqual([]);
     const cited = testPlan({ claims: [{ id: "1", text: "The export builds a CSV", evidence: [{ kind: "code", path: "repo/web/tests/export-csv.test.ts", startLine: 1, endLine: 9, note: "the existing test" }] }] });
     expect(flagged(cited)).toEqual([]);
@@ -223,10 +223,10 @@ describe("2.4 the proving test is written against something that exists on the b
 
   it("reads the test file from the stacks' own names and ignores a check that runs no test file", () => {
     for (const args of [["pytest", "tests/test_export.py::test_header"], ["run", "src/export.spec.tsx:12"], ["test", "./export_test.go"]]) {
-      const plan = testPlan({ checks: { proposed: [command("c1", args)], proves: { c1: ["1"] } } as never });
+      const plan = testPlan({ checks: { proposed: [command("c1", args)], proves: { c1: ["1"] } } });
       expect(flagged(plan).map((finding) => finding.checkIds), args.join(" ")).toEqual([["c1"]]);
     }
-    expect(flagged(testPlan({ checks: { proposed: [command("c1", ["run", "build"])], proves: { c1: ["1"] } } as never }))).toEqual([]);
+    expect(flagged(testPlan({ checks: { proposed: [command("c1", ["run", "build"])], proves: { c1: ["1"] } } }))).toEqual([]);
   });
 
   it("is a code of its own, with sentences from fixed text and IDs only", () => {
@@ -372,7 +372,7 @@ describe("rung 3: the planner writes signedInChecks when the profile has a sign-
   });
 
   it("a signed-in check covers its requirement for the coverage rule, and a page requirement it proves is not flagged", () => {
-    const plan = (over: Partial<PlanDocument>) => planDocument({ claims: [{ id: "1", text: "An admin sees the /orders Export CSV button" }], notChanging: ["None"], decisions: [], checks: { proposed: [], proves: {} } as never, ...over });
+    const plan = (over: Partial<PlanDocument>) => planDocument({ claims: [{ id: "1", text: "An admin sees the /orders Export CSV button" }], notChanging: ["None"], decisions: [], checks: { proposed: [], proves: {} }, ...over });
     const uncovered = (p: PlanDocument) => planQualityFindings(p, { kind: "plan", needs: { appStarts: true } }).filter((finding) => finding.code === "claim-not-covered").flatMap((finding) => finding.claimIds ?? []);
     expect(uncovered(plan({}))).toContain("1");
     expect(uncovered(plan({ signedInChecks: SignedInChecksSchema.parse(unit()) }))).not.toContain("1");
@@ -413,7 +413,7 @@ describe("rung 3 needs a real runner: no runner, no signed-in guidance", () => {
 });
 
 describe("review fixes: coverage needs naming, the naming check is wired, the wire form drops nothing", () => {
-  const plan = (over: Partial<PlanDocument>) => planDocument({ claims: [{ id: "1", text: "The /orders page shows an \"Export CSV\" button" }], notChanging: ["None"], decisions: [], checks: { proposed: [], proves: {} } as never, ...over });
+  const plan = (over: Partial<PlanDocument>) => planDocument({ claims: [{ id: "1", text: "The /orders page shows an \"Export CSV\" button" }], notChanging: ["None"], decisions: [], checks: { proposed: [], proves: {} }, ...over });
   const uncovered = (p: PlanDocument) => planQualityFindings(p, { kind: "plan" }).filter((finding) => finding.code === "claim-not-covered").flatMap((finding) => finding.claimIds ?? []);
   const notNaming = (p: PlanDocument) => planQualityFindings(p, { kind: "plan" }).find((finding) => finding.code === "page-check-not-naming");
 

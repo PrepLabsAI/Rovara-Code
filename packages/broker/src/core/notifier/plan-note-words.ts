@@ -5,13 +5,13 @@
 const pageOf = (url: string | undefined): string | undefined => (url !== undefined && url.length <= 400 && /^https:\/\/[^\s<>|]+$/u.test(url) ? url : undefined);
 
 /** "Saved as a note. It doesn't change the plan; use Ask for changes on the Rovara page: <link>". */
-export function planNoteSavedWords(url?: string | undefined): string {
+export function planNoteSavedWords(url?: string  ): string {
   const link = pageOf(url);
   return `Saved as a note. It doesn't change the plan; use Ask for changes on the Rovara page${link === undefined ? "." : `: ${link}`}`;
 }
 
 /** "Approve on the Rovara page: <link>": Linear cannot approve a plan, so its card and its session say where. */
-export const approveOnPageWords = (url?: string | undefined): string => {
+export const approveOnPageWords = (url?: string  ): string => {
   const link = pageOf(url);
   return `Approve on the Rovara page${link === undefined ? "." : `: ${link}`}`;
 };

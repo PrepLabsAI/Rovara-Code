@@ -47,7 +47,7 @@ function fetchOverRunTls(url: string, init: BridgeFetchInit & { tls: TlsTrust })
       const chunks: Buffer[] = []; let size = 0;
       response.on("data", (chunk: Buffer) => { size += chunk.length; if (size > MAX_BODY_BYTES + 1) { request.destroy(new Error("the stand-in's answer is too large")); return; } chunks.push(chunk); });
       response.on("error", fail);
-      response.on("end", () => done({ status: response.statusCode ?? 502, headers: { get: (name: string) => { const value = response.headers[name.toLowerCase()]; return Array.isArray(value) ? value[0] ?? null : value ?? null; } }, arrayBuffer: async () => { const body = Buffer.concat(chunks); return body.buffer.slice(body.byteOffset, body.byteOffset + body.length) as ArrayBuffer; } }));
+      response.on("end", () => done({ status: response.statusCode ?? 502, headers: { get: (name: string) => { const value = response.headers[name.toLowerCase()]; return Array.isArray(value) ? value[0] ?? null : value ?? null; } }, arrayBuffer: async () => { const body = Buffer.concat(chunks); return body.buffer.slice(body.byteOffset, body.byteOffset + body.length); } }));
     });
     request.on("error", fail);
     request.end(init.body);

@@ -144,7 +144,7 @@ describe("the card of a plan the planner wrote under those instructions", () => 
 
   it("keeps the test-only proof for an app Rovara cannot sign in to: no scenario carries a path or a role, so nothing reads as signed in", () => {
     const plain = [scenario({ scenarioId: "admin-sees", requirementId: "1" }), scenario({ scenarioId: "member-hidden", requirementId: "2" })].map((item) => E2EScenarioSchema.parse(item));
-    const card = planOneScreen(planWith(plain as never, { "admin-sees": ["1"], "member-hidden": ["2"] }), { kind: "plan", risk: "Medium" });
+    const card = planOneScreen(planWith(plain, { "admin-sees": ["1"], "member-hidden": ["2"] }), { kind: "plan", risk: "Medium" });
     expect(card.requirements.some((requirement) => requirement.signedIn === true)).toBe(false);
   });
 });

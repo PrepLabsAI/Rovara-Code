@@ -17,7 +17,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
-import { checkIdOfProofItem, type ProofTestRules } from "../proof/proof-table.js";
+import { checkIdOfProofItem } from "../proof/proof-table.js";
 import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { isTestPath } from "../proof/verification-report.js";

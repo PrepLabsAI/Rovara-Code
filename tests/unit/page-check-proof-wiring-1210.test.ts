@@ -99,7 +99,7 @@ describe("from the pack to the description", () => {
     expect(pageAssertionOutcomesOfPack(pack, DIGEST, "e".repeat(64))).toBeUndefined();
     expect(pageAssertionOutcomesOfPack(pack, DIGEST, undefined)).toBeUndefined();
     // A pack written without the digest (before this rule), or with verdicts and no digest, is never read.
-    const legacy = addBrowserEvidenceToPack(basePack(), (({ assertionsFor: _digest, ...rest }) => rest)(outcome(rows)));
+    const legacy = addBrowserEvidenceToPack(basePack(), Object.fromEntries(Object.entries(outcome(rows)).filter(([key]) => key !== "assertionsFor")) as Omit<ReturnType<typeof outcome>, "assertionsFor">);
     expect(pageAssertionOutcomesOfPack(legacy, DIGEST, CHECKS_DIGEST)).toBeUndefined();
   });
 

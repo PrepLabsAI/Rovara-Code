@@ -2,7 +2,7 @@
 // task's own link; and when it goes on again the ticket hears that in one line. A re-run says nothing twice, a failed post is tried again by the milestone's own retry, and nothing the ticket should not read (a secret's name,
 // a check, a file, a figure) is written.
 import { describe, expect, it } from "vitest";
-import { change, codeMilestoneKey, intakeItemIdOf, stopOf, stopWords, type CodeMilestone, type ExternalAccountRef, type OrgId, type TypedStop } from "@agentx/contracts";
+import { change, codeMilestoneKey, intakeItemIdOf, stopOf, stopWords, type CodeMilestone, type ExternalAccountRef, type TypedStop } from "@agentx/contracts";
 import { sendTicketUpdate, ticketMomentsOnChange, ticketUpdatesHandler, noteTicketResumed, noteTicketStopped, type MomentTable, type TicketUpdatesDependencies } from "../../packages/broker/src/core/ticket-updates/index.js";
 import { createLocalIntake, type LocalIntake } from "../../packages/broker/src/core-host/app/intake.js";
 import { createLocalMilestones } from "../../packages/broker/src/core-host/app/tracking.js";
@@ -203,7 +203,7 @@ describe("a task that did not come from a ticket", () => {
   it("is not written about: a stop of another company's task writes no milestone", async () => {
     const w = await world();
     await w.block(stopOf("PROVIDER_ERROR"), 5);
-    await noteTicketStopped({ ...w.table, companyId: "org_zzzzzzzzzzzzzzzzzzzz" as OrgId }, w.taskId);
+    await noteTicketStopped({ ...w.table, companyId: "org_zzzzzzzzzzzzzzzzzzzz" }, w.taskId);
     expect(w.comments()).toEqual([]);
   });
 });

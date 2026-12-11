@@ -366,9 +366,9 @@ describe("a ticket's agent session prompt (Linear): the same store, the same rul
     expect(await prompt("linear-owner", "activity-plan-0")).toEqual({ outcome: "saved" });
     const record = (await t.read()).task;
     const workflow = { ...((record as unknown as { workflow: Record<string, unknown> }).workflow), stage: "PLAN_REVIEW", state: "WAITING" };
-    await t.world.store.update({ key: taskKey(t.task.taskId), ops: [change.set("workflow", JSON.parse(JSON.stringify(workflow)))] });
+    await t.world.store.update({ key: taskKey(t.task.taskId), ops: [change.set("workflow", JSON.parse(JSON.stringify(workflow)) as never)] });
     const answer = await prompt("linear-owner", "activity-plan-1");
-    expect(answer).toMatchObject({ outcome: "saved", planWaits: { sessionId: expect.any(String) } });
+    expect(answer).toMatchObject({ outcome: "saved", planWaits: { sessionId: expect.any(String) as string } });
   });
 
   it("is told seen once, by Linear's own activity id: a redelivery is the same message (one note, one live delivery, one token)", async () => {

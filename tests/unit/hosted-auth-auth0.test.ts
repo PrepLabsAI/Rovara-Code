@@ -202,7 +202,7 @@ describe("the Auth0 issuer", () => {
     const form = (path: string, fields: Record<string, string>, headers: Record<string, string> = {}) => get(path, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams(fields).toString() });
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
-    const authorizeQuery = (extra: Record<string, string> = {}) => new URLSearchParams({ response_type: "code", client_id: section.clientId, redirect_uri: REDIRECT, scope: "openid profile email offline_access", state: "st-1", nonce: "nonce-1", audience: AUTH0_DEFAULT_AUDIENCE, code_challenge: challenge, code_challenge_method: "S256", ...extra });
+    const authorizeQuery = (extra: Record<string, string> = {}) => new URLSearchParams({ response_type: "code", client_id: section.clientId, redirect_uri: REDIRECT, scope: "openid profile email offline_access", state: "st-1", nonce: "nonce-1", audience: AUTH0_DEFAULT_AUDIENCE, code_challenge: challenge, code_challenge_method: "S256", ...extra }).toString();
     /** Authorize, sign in, and return the code. */
     async function signInCode(index = 0, extra: Record<string, string> = {}, password = accounts[index]!.password): Promise<{ status: number; location: string | null; code: string | null }> {
       const page = await (await get(`/authorize?${authorizeQuery(extra)}`)).text();
@@ -288,7 +288,7 @@ describe("the Auth0 issuer", () => {
     expect(signedIn.status).toBe(302);
     expect(signedIn.location!.startsWith("http://app:4317/")).toBe(true);
     // The form post is held to the same rule: a hand-made post with another redirect gets no code.
-    const forged = await get("/authorize/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...Object.fromEntries(authorizeQuery({ redirect_uri: "http://evil.example.test/cb" })), email: accounts[0]!.email, password: accounts[0]!.password }).toString() });
+    const forged = await get("/authorize/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(authorizeQuery({ redirect_uri: "http://evil.example.test/cb" }))), email: accounts[0]!.email, password: accounts[0]!.password }).toString() });
     expect(forged.status).toBe(400);
     expect(forged.headers.get("location")).toBeNull();
     // A logout may return only to the app, too.
@@ -357,7 +357,7 @@ describe("the Auth0 issuer", () => {
 
   it("answers the form_post mode, sends logout only to allowed addresses, and answers the pre-flight", async () => {
     const { signInCode, get } = await started();
-    const page = await (await get(`/authorize?response_type=code&client_id=${(await started()).section.clientId}`)).status;
+    const page = (await get(`/authorize?response_type=code&client_id=${(await started()).section.clientId}`)).status;
     expect(page).toBe(400);
     const posted = await signInCode(0, { response_mode: "form_post" });
     expect(posted.status).toBe(200);

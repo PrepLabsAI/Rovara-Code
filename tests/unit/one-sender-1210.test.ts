@@ -73,7 +73,7 @@ describe("the sender passes a message through unchanged", () => {
   const event = { version: 1, id: "evt_abcdefghijklmnop", channel: "slack", conversation: { channel: "slack", tenant: "T1", space: "C1", thread: "1.1" }, createdAt: "2026-12-10T12:00:00.000Z", type: "message", data: { text: "Stopped: x", key: "task-status" } } as unknown as ChannelEvent;
 
   it("a chat event reaches its adapter as it is, and a failure is the adapter's own", async () => {
-    const deliver = vi.fn(async (_event: ChannelEvent): Promise<void> => undefined);
+    const deliver = vi.fn<(event: ChannelEvent) => Promise<void>>(async () => undefined);
     await sendChatEvent({ deliver }, event);
     expect(deliver).toHaveBeenCalledWith(event);
     expect(deliver.mock.calls[0]![0]).toBe(event);
@@ -93,9 +93,9 @@ describe("the sender passes a message through unchanged", () => {
     const ref = { tracker: "linear", id: "T-1", url: "https://linear.app/x/issue/T-1" };
     const scope = { kind: "org", orgId: "org_1" };
     expect(await sendTicketComment(tracker as never, ref as never, "words", scope as never, { key: "k1", requirePrivate: true, parentId: "p1" })).toEqual({ commentId: "c1" });
-    await sendTicketCommentEdit(tracker as never, ref as never, "c1", "new words", scope as never);
+    await sendTicketCommentEdit(tracker, ref, "c1", "new words", scope);
     expect(calls).toEqual([["t", ref, "words", scope, { key: "k1", requirePrivate: true, parentId: "p1" }], ["t", ref, "c1", "new words", scope]]);
-    await expect(sendTicketComment({} as never, ref as never, "w", scope as never)).rejects.toThrow("cannot comment");
+    await expect(sendTicketComment({}, ref as never, "w", scope as never)).rejects.toThrow("cannot comment");
   });
 
   it("a retired-notifier post is called as its dependencies' own method", async () => {

@@ -2,7 +2,7 @@
 // container's own config file, so the slot, the plan, the registered secrets, the bridge and the driver are the real ones; only the container is not.
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
@@ -79,7 +79,7 @@ async function startApp(side: "base" | "candidate", env: Readonly<Record<string,
   const key = env["SUPABASE_ANON_KEY"] ?? "";
   const mapped = sandboxFetch(route, witness);
   const api = (path: string, init: RequestInit) => mapped(`${url}/auth/v1${path}`, { ...init, headers: { apikey: key, "content-type": "application/json", ...(init.headers as Record<string, string> | undefined) } });
-  const send = (res: import("node:http").ServerResponse, status: number, html: string, headers: Record<string, string> = {}) => { res.writeHead(status, { "content-type": "text/html", ...headers }); res.end(html); };
+  const send = (res: ServerResponse, status: number, html: string, headers: Record<string, string> = {}) => { res.writeHead(status, { "content-type": "text/html", ...headers }); res.end(html); };
   const page = (title: string, body: string) => `<!doctype html><html><body><h1>${title}</h1>${body}</body></html>`;
   const server = createServer((req, res) => {
     void (async () => {

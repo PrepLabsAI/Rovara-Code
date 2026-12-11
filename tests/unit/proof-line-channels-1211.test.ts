@@ -41,11 +41,11 @@ describe("the proof line for a channel or a ticket", () => {
 
   it("the host's reader gives the label-free line for this company's task, and nothing for another company's or a missing task", async () => {
     const read = hostedProofLineOf({ companyId: "org_aaaaaaaaaaaaaaaaaaaa" } as never);
-    const line = await read("org_aaaaaaaaaaaaaaaaaaaa" as never, "task-1");
+    const line = await read("org_aaaaaaaaaaaaaaaaaaaa", "task-1");
     expect(line).toBe("Proven: 2 of 2 requirements. Proven: test. Proven: file contents read.");
     for (const leak of LEAKS) expect(line).not.toMatch(leak);
-    expect(await read("org_bbbbbbbbbbbbbbbbbbbb" as never, "task-1")).toBeUndefined();
-    expect(await read("org_aaaaaaaaaaaaaaaaaaaa" as never, "missing")).toBeUndefined();
+    expect(await read("org_bbbbbbbbbbbbbbbbbbbb", "task-1")).toBeUndefined();
+    expect(await read("org_aaaaaaaaaaaaaaaaaaaa", "missing")).toBeUndefined();
   });
 
   it("reaches the Linear root and the pull request reply as written, and the task log holds no proof of its own", () => {

@@ -134,12 +134,12 @@ describe("the planner's new fields", () => {
   });
 
   it("refuses a sentence over 90 characters, a key that is not a top-level claim and a claim with both", () => {
-    const long = parsePlanDocument(planAnswer({ ...exportPlan(), proofInWords: { "1": "x".repeat(91) } } as PlanDocument), codingInput);
+    const long = parsePlanDocument(planAnswer({ ...exportPlan(), proofInWords: { "1": "x".repeat(91) } }), codingInput);
     expect(long.ok).toBe(false);
-    const stray = parsePlanDocument(planAnswer({ ...exportPlan(), proofInWords: { "9": "shows a thing" } } as PlanDocument), codingInput);
+    const stray = parsePlanDocument(planAnswer({ ...exportPlan(), proofInWords: { "9": "shows a thing" } }), codingInput);
     expect(stray.ok).toBe(false);
     if (!stray.ok) expect(stray.errors.join("\n")).toContain("not a top-level claim");
-    const both = parsePlanDocument(planAnswer({ ...exportPlan(), proofInWords: { ...exportPlan().proofInWords, "5": "looks right" } } as PlanDocument), codingInput);
+    const both = parsePlanDocument(planAnswer({ ...exportPlan(), proofInWords: { ...exportPlan().proofInWords, "5": "looks right" } }), codingInput);
     expect(both.ok).toBe(false);
   });
 
@@ -183,7 +183,7 @@ describe("signed-in browser checks (R3-8 words)", () => {
     // One target with a session path, or with a role: signed in.
     for (const scenario of [{ sessionPath: "c" }, { role: "admin" }]) {
       const card = withScenario(scenario);
-      expect(card.requirements[0]).toMatchObject({ signedIn: true, how: expect.stringContaining("Browser check as a test admin and a test member") });
+      expect(card.requirements[0]).toMatchObject({ signedIn: true, how: expect.stringContaining("Browser check as a test admin and a test member") as string });
       expect(planCardPlainText(card)).toContain("Signed in with accounts Rovara made in its own sandbox. Not your live site.");
     }
     // A session path that is not one of a, b or c, and an empty role, are not a signed-in check.
@@ -197,7 +197,7 @@ describe("signed-in browser checks (R3-8 words)", () => {
     const plan = { ...exportPlan(), noCheck: { ...exportPlan().noCheck, "2": { kind: "hosted_auth", reason: "Sign-in is a hosted provider." } } } as PlanDocument;
     const checks = { ...plan.checks!, proves: { c1: ["1"], c3: ["3"], c4: ["4"] }, proposed: plan.checks!.proposed.filter((entry) => entry.id !== "c2") };
     const proofInWords = { ...plan.proofInWords }; delete proofInWords["2"];
-    const card = planOneScreen({ ...plan, checks, proofInWords } as PlanDocument, { kind: "plan", risk: "Medium" });
+    const card = planOneScreen({ ...plan, checks, proofInWords }, { kind: "plan", risk: "Medium" });
     expect(card.requirements[1]).toMatchObject({ noCheck: "hosted_auth", how: PLAN_CARD_WORDS.hostedAuth });
     expect(planCardPlainText(card)).toContain("2. A member does not see it · not proven in a browser");
   });
@@ -227,7 +227,7 @@ describe("the task view's card and its guard", () => {
   });
 
   it("changes no permission: whether the Approve button is offered is the view's own action, not the card's", () => {
-    expect(planCardViewOf(card, core({ action: { id: "plan.approve", label: "Approve and build", allowed: false } as never }))?.approval.state).toBe("waiting_on");
+    expect(planCardViewOf(card, core({ action: { id: "plan.approve", label: "Approve and build", allowed: false } }))?.approval.state).toBe("waiting_on");
   });
 });
 
@@ -287,7 +287,7 @@ describe("the renders of Slack, Linear and the pull request", () => {
   });
 
   it("the pull request: the same layout under no heading, with no file names and no money", () => {
-    const body = workflowPullRequestBody({ title: "Add CSV export to the orders page" } as never, workflow, { format: "structured", plan: exportPlan(), markdown: "", artifact: {} as never }, undefined, undefined);
+    const body = workflowPullRequestBody({ title: "Add CSV export to the orders page" }, workflow, { format: "structured", plan: exportPlan(), markdown: "", artifact: {} as never }, undefined, undefined);
     const quoted = body.split("\n").filter((line) => line.startsWith("> ")).join("\n");
     expect(quoted).toContain("> Rovara will add CSV export to the orders page.");
     expect(quoted).toContain("> 3. A member who calls the export directly is refused · proved by a test");
@@ -329,7 +329,7 @@ describe("a secret in the plan never reaches the card or any of its renders", ()
     expect(planCardTicketLines(card).join("\n")).not.toContain("a1B2c3D4e5F6");
     const entry = planSummaryEntryOf({ revision: 1, at: "2026-12-10T12:00:00.000Z", needed: "Decide the plan", lines: ["x"], risk: "medium", card })!;
     expect(JSON.stringify(entry)).not.toContain("a1B2c3D4e5F6");
-    const body = workflowPullRequestBody({ title: "Rotate the key" } as never, waitingWorkflow(), { format: "structured", plan: leaky(), markdown: "", artifact: {} as never }, undefined, undefined);
+    const body = workflowPullRequestBody({ title: "Rotate the key" }, waitingWorkflow(), { format: "structured", plan: leaky(), markdown: "", artifact: {} as never }, undefined, undefined);
     expect(body).not.toContain("a1B2c3D4e5F6");
     expect(body).toContain("[REDACTED]");
   });
@@ -341,10 +341,10 @@ describe("the card's risk word is the approval gate's, whoever reads", () => {
   it("agrees with the gate on High when the task's estimate is high, and keeps the word when the figures are hidden", () => {
     const workflow = waitingWorkflow();
     const plan = exportPlan();
-    const gate = gradeApprovalRisk({ loaded: loaded(plan) as never, workflow, requestText: "Add CSV export", costHighUsd: 250 });
+    const gate = gradeApprovalRisk({ loaded: loaded(plan), workflow, requestText: "Add CSV export", costHighUsd: 250 });
     expect(gate).toBe("high");
-    const withMoney = planCardOfDocument(loaded(plan) as never, workflow, { kind: "plan", paths: true, requestText: "Add CSV export", costHighUsd: 250, estimate: { ...estimate, highUsd: 250 }, limitUsd: 400 })!;
-    const noMoney = planCardOfDocument(loaded(plan) as never, workflow, { kind: "plan", paths: false, requestText: "Add CSV export", costHighUsd: 250 })!;
+    const withMoney = planCardOfDocument(loaded(plan), workflow, { kind: "plan", paths: true, requestText: "Add CSV export", costHighUsd: 250, estimate: { ...estimate, highUsd: 250 }, limitUsd: 400 })!;
+    const noMoney = planCardOfDocument(loaded(plan), workflow, { kind: "plan", paths: false, requestText: "Add CSV export", costHighUsd: 250 })!;
     expect(withMoney.risk.word).toBe("High");
     expect(noMoney.risk.word).toBe("High");
     expect(noMoney.rows.cost).toBeUndefined();
@@ -356,8 +356,8 @@ describe("the card's risk word is the approval gate's, whoever reads", () => {
     const workflow = waitingWorkflow();
     for (const kind of ["design", "requirements"] as const) {
       const plan = exportPlan();
-      const gate = gradeApprovalRisk({ loaded: loaded(plan) as never, workflow, requestText: "Add CSV export", costHighUsd: 250 });
-      const card = planCardOfDocument(loaded(plan) as never, workflow, { kind, paths: false, requestText: "Add CSV export", costHighUsd: 250 })!;
+      const gate = gradeApprovalRisk({ loaded: loaded(plan), workflow, requestText: "Add CSV export", costHighUsd: 250 });
+      const card = planCardOfDocument(loaded(plan), workflow, { kind, paths: false, requestText: "Add CSV export", costHighUsd: 250 })!;
       expect(card.risk.word.toLowerCase(), kind).toBe(gate);
     }
   });
@@ -386,7 +386,7 @@ describe("the fields the approve door will require, listed on the card", () => {
   const core = { status: "needs_you", wait: { code: "PLAN_APPROVAL" }, action: { id: "plan.approve", label: "Approve and build", allowed: true } } as never;
 
   it("lists a reason for a high risk plan, a tick for what it leaves out and a tick for the raised limit, with their words", () => {
-    const inputs = approvalInputsOf({ decidesHighRisk: true }, facts as never);
+    const inputs = approvalInputsOf({ decidesHighRisk: true }, facts);
     expect(inputs).toEqual([
       { id: "reason", kind: "text", label: "A line on why you approve this high risk plan", required: true },
       { id: "left_out_ack", kind: "tick", label: "I accept that these parts are left out", required: true, value: "yes" },
@@ -402,12 +402,12 @@ describe("the fields the approve door will require, listed on the card", () => {
 
   it("is accepted by the door exactly: every listed field is needed and nothing else is", async () => {
     const host = hostFor(facts);
-    const inputs = approvalInputsOf(host, facts as never);
+    const inputs = approvalInputsOf(host, facts);
     const given: Record<string, string> = { reason: "Reviewed the schema change.", left_out_ack: "yes", limit_ack: "20" };
     expect(await performApprove(press(host, given) as never)).toEqual({ status: "started" });
     expect(host.decide).toHaveBeenCalledTimes(1);
     for (const input of inputs) {
-      const { [input.id]: _left, ...without } = given;
+      const without = Object.fromEntries(Object.entries(given).filter(([key]) => key !== input.id));
       await expect(performApprove(press(hostFor(facts), without) as never), `without ${input.id}`).rejects.toMatchObject({ code: "TASK_ACTION_NEEDS_INPUT" });
     }
     // The door's own form lists the same ids, in the same order.
@@ -417,13 +417,13 @@ describe("the fields the approve door will require, listed on the card", () => {
 
   it("is accepted when each field is sent with the value the card lists, with no parsing of a label", async () => {
     const host = hostFor(facts);
-    const inputs = approvalInputsOf(host, facts as never);
+    const inputs = approvalInputsOf(host, facts);
     const sent = Object.fromEntries(inputs.map((input) => [input.id, input.value ?? "Reviewed the schema change."]));
     expect(sent).toEqual({ reason: "Reviewed the schema change.", left_out_ack: "yes", limit_ack: "20" });
     expect(await performApprove(press(host, sent) as never)).toEqual({ status: "started" });
     // A fractional limit travels as a plain number string, and the door takes exactly it.
     const fractional = { ...facts, runLimit: { currentUsd: 5, proposedUsd: 12.5 } };
-    const inputsOf = approvalInputsOf(hostFor(fractional), fractional as never);
+    const inputsOf = approvalInputsOf(hostFor(fractional), fractional);
     expect(inputsOf.find((input) => input.id === "limit_ack")?.value).toBe("12.5");
     expect(await performApprove(press(hostFor(fractional), { ...sent, limit_ack: "12.5" }) as never)).toEqual({ status: "started" });
     await expect(performApprove(press(hostFor(fractional), sent) as never)).rejects.toMatchObject({ code: "TASK_ACTION_NEEDS_INPUT" });

@@ -348,7 +348,7 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
     case "permission-server-claim-missing":
       return {
         owner: `${claimWords(input.claimIds)} is about who may do something, but the plan only proves what a person sees. It does not prove that someone without the role is refused when they call it directly.`,
-        planner: `permission-server-claim-missing: ${idList(input.claimIds)} is a role or permission requirement. Plan it as two claims: (a) a person without the role does not see it (the screen) and (b) a person without the role is refused when they call it directly (the server or API). Add claim (b) with a check that calls the action as that person and expects a refusal (proofInWords \"calls <action> as a member and expects a refusal\", expectOnBase \"fail\"). If no check can prove (b), still add the claim and give it noCheck with kind \"other\" and a reason, so it reads Not proven.`,
+        planner: `permission-server-claim-missing: ${idList(input.claimIds)} is a role or permission requirement. Plan it as two claims: (a) a person without the role does not see it (the screen) and (b) a person without the role is refused when they call it directly (the server or API). Add claim (b) with a check that calls the action as that person and expects a refusal (proofInWords "calls <action> as a member and expects a refusal", expectOnBase "fail"). If no check can prove (b), still add the claim and give it noCheck with kind "other" and a reason, so it reads Not proven.`,
       };
     case "page-check-missing":
       return {
@@ -367,7 +367,7 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       };
     case "plan-too-big":
       return {
-        owner: planTooBigSentence(input.count ?? 0),
+        owner: planTooBigSentence(),
         planner: `plan-too-big: the plan is about ${String(input.count ?? 0)} characters; a plan reads on one screen at ${String(PLAN_ONE_SCREEN_MAX_CHARS)}. Cut it down or split it into smaller tasks.`,
       };
   }

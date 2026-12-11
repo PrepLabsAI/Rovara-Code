@@ -91,7 +91,7 @@ async function packFor(input: { dispatchChecks?: SignedInCheck[]; runner: Return
   const dispatch = SignedInDispatchSchema.parse({ schemaVersion: "signed-in-dispatch/v1", checks: input.dispatchChecks ?? CHECKS, claims: [{ claimId: "1", text: CLAIM_TEXT }], ...signedInAppOf(profile) });
   let uploaded: Uint8Array | undefined;
   const accepted = await saveBrowserEvidence({
-    recipe: recipeValue, repositories: [], candidateTrees: new Map(), rootPath: "/w", runners: { kind: "sandbox", runProjectCommand: async () => { throw new Error("not called"); } } as never, sandboxName: undefined, originalCode: (() => { throw new Error("not called"); }) as never,
+    recipe: recipeValue, repositories: [], candidateTrees: new Map(), rootPath: "/w", runners: { kind: "sandbox", runProjectCommand: async () => { throw new Error("not called"); } } as never, sandboxName: undefined, originalCode: (() => { throw new Error("not called"); }),
     docker: undefined, executorImage: undefined, signal: AbortSignal.timeout(60_000), budgetMs: 60_000, signedIn: dispatch, signedInRunner: input.runner,
     sink: async (bytes) => { uploaded = bytes; }, progress: async () => undefined,
     collect: async () => ({ isolation: "sandbox", durationMs: 5, routes: [], notShown: [], moreNotShown: 0, notRun: "no_changed_page" }),
@@ -263,7 +263,7 @@ describe("a signed-in check that did not run reads 'Couldn't check', never Prove
     const verdicts = signedInInputOf(scenarioPlan, undefined).signedIn;
     expect(verdicts).toEqual([{ claimId: "1", result: "could_not_check", reason: "no_check_planned" }]);
     const table = tableOf(scenarioPlan, undefined);
-    expect(table.rows.find((row) => row.claimId === "1")).toMatchObject({ evidence: expect.arrayContaining([{ kind: "signed_in", state: "not_checked", label: "Couldn't check: the plan asks for a signed-in scenario but names no signed-in browser check to run." }]) });
+    expect(table.rows.find((row) => row.claimId === "1")).toMatchObject({ evidence: expect.arrayContaining([{ kind: "signed_in", state: "not_checked", label: "Couldn't check: the plan asks for a signed-in scenario but names no signed-in browser check to run." }]) as unknown[] });
     expect(table.rows.find((row) => row.claimId === "1")!.result).not.toBe("proven");
   });
 
@@ -282,7 +282,7 @@ describe("a signed-in check that did not run reads 'Couldn't check', never Prove
     expect(await runSignedInUnits({ dispatch, run: throwing, signal: AbortSignal.timeout(1000) })).toEqual([{ claimId: "1", status: "not_run", reason: "host_failed" }]);
     const result = await runSignedInOnHost({
       app: { state: "verified", source: "run", value: { start: "x", port: 4317, health: "/", pages: [], services: [], env: [] }, auth } as never, roles: [{ profileId: "admin", roleRef: "admin", tenantRef: "t" }, { profileId: "member", roleRef: "member", tenantRef: "t" }],
-      assertions: [], roleChecks: [], claimText: CLAIM_TEXT, checkoutDir: roots[0]!, files: {}, startedServices: [], port: 4317, runId: "r", signal: AbortSignal.timeout(1000), makeDriver: () => { throw new Error("no driver"); },
+      assertions: [], roleChecks: [], claimText: CLAIM_TEXT, checkoutDir: roots[0], files: {}, startedServices: [], port: 4317, runId: "r", signal: AbortSignal.timeout(1000), makeDriver: () => { throw new Error("no driver"); },
     });
     expect(result.proof).toMatchObject({ status: "couldnt_check" });
     expect(["host_failed", "recipe_refused", "no_session_path", "session_path_not_available"]).toContain(result.proof.reason);

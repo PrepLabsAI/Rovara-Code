@@ -336,7 +336,7 @@ export function createSignedInMinter(options: SignedInMinterOptions): SignedInSt
     if (written) removed = await runner.removeFile(file).then(() => true, () => false);
     if (removed && madeRoot !== undefined) await removeMadeFolders(runner, dir, madeRoot);
     if (!removed) throw new SignedInMintError("cleanup_failed");
-    if (failure !== undefined) throw failure;
+    if (failure !== undefined) throw failure as Error;
     return minted!;
   };
   return Object.assign(mint, {

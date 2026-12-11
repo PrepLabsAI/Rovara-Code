@@ -153,7 +153,7 @@ export function loadEntries(dir: string, read: (path: string) => string = (path)
 /** The raw entries of one file: one for a markdown file, one or several for a JSON file; undefined when the JSON cannot be read. */
 function rawsOfFile(file: string, text: string): unknown[] | undefined {
   if (file.endsWith(".md")) return [rawOfMarkdown(text)];
-  try { const json: unknown = JSON.parse(text); return Array.isArray(json) ? json : [json]; } catch { return undefined; }
+  try { const json: unknown = JSON.parse(text); return Array.isArray(json) ? (json as unknown[]) : [json]; } catch { return undefined; }
 }
 
 /** A cell and trial named by two entries is a problem: the later one would score over the earlier. */
@@ -174,7 +174,7 @@ const stopCodeOf = (cause: string): string => cause.trim().toUpperCase().replace
 
 /** What a hand entry must say, beyond its shape: a pull request needs its proof words and the view's proof; a stop needs its reason, its action and its cause; a cell that expects a plan card needs to say what happened to it. */
 export function entryProblems(cell: Cell, entry: ManualEntry): string[] {
-  const words = (["proofWords", "taskViewProof"] as const).filter((name) => entry[name] !== undefined && proofClaimOfWords(entry[name]!) === undefined).map((name) => `${name} is not one of: Proven, Partly proven, Not proven, none`);
+  const words = (["proofWords", "taskViewProof"] as const).filter((name) => entry[name] !== undefined && proofClaimOfWords(entry[name]) === undefined).map((name) => `${name} is not one of: Proven, Partly proven, Not proven, none`);
   return [...pullRequestProblems(cell, entry), ...words, ...stopProblems(cell, entry), ...(entry.outcome === "env" && entry.env === undefined ? ["env needs the env code (for example ENV_FIXTURE_MISSING)"] : [])]
     .map((problem) => `${cell.id} trial ${String(entry.trial)}: ${problem}`);
 }

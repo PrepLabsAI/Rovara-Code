@@ -27,7 +27,7 @@ export const SHOWN_PROOF_STATE_OF: Readonly<Record<string, ProofShownState>> = O
 /** The state a person reads for any internal proof state; an unknown one reads Not proven (never a false Proven). */
 export const shownProofStateOf = (internal: string): ProofShownState => SHOWN_PROOF_STATE_OF[internal] ?? "not_proven";
 /** "Proven", "Not proven: no check covers it", "Couldn't check: the test did not run on the change". The reason is Code's own fixed sentence (a leading state word of its own is dropped, so a word is never said twice). */
-export function proofShownWords(state: ProofShownState, reason?: string | undefined): string {
+export function proofShownWords(state: ProofShownState, reason?: string  ): string {
   const word = PROOF_SHOWN_WORDS[state];
   const plain = proofReasonOf(reason);
   return plain === undefined ? word : `${word}: ${plain}`;

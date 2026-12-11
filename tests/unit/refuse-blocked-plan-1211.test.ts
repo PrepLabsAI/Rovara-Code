@@ -27,7 +27,7 @@ const crit = (severity: "blocking" | "note", revisions: number, count: number) =
 
 async function decide(workflow: WorkflowSnapshot) {
   const store = new MemoryDocumentStore();
-  await store.put({ item: { ...workflowTaskKey(TASK_ID), entityType: "DEVELOPER_TASK", orgId: TEST_COMPANY, project: "web", workflow: JSON.parse(JSON.stringify(workflow)) } });
+  await store.put({ item: { ...workflowTaskKey(TASK_ID), entityType: "DEVELOPER_TASK", orgId: TEST_COMPANY, project: "web", workflow: JSON.parse(JSON.stringify(workflow)) as never } });
   const approvers = createLocalOwnerApprovers({ owner: testOwnerPrincipal(), now: () => NOW, verifySession: (token) => token === SESSION });
   const gate = createDecisionGate({ store, approvers, audit: createNoopAuditSink(), subjects: [createWorkflowDocumentSubject({ store, riskOf: () => "low" })], now: () => NOW });
   const result = await gate.decide({ companyId: TEST_COMPANY, kind: "workflow-document", subjectId: TASK_ID, requestId: randomUUID(), outcome: "approve",

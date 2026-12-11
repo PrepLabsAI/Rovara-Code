@@ -189,7 +189,7 @@ describe("reading the stamp", () => {
 
   it("G1205-210: an answer that cannot be read says so in words a person reads, never 'core engine'", () => {
     for (const answer of [{ statusCode: 201, headers: {}, body: "<html>" }, { statusCode: 500, headers: {}, body: "" }]) {
-      expect(() => coreAnswerValue(answer)).toThrow(expect.objectContaining({ code: "RUNTIME_UNAVAILABLE", message: expect.stringContaining("Rovara's answer could not be read. Try again.") }));
+      expect(() => coreAnswerValue(answer)).toThrow(expect.objectContaining({ code: "RUNTIME_UNAVAILABLE", message: expect.stringContaining("Rovara's answer could not be read. Try again.") as string }));
       expect(() => coreAnswerValue(answer)).not.toThrow(/core engine/u);
     }
   });

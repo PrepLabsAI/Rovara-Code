@@ -10,7 +10,7 @@ const stages = dockerfile.split(/^(?=FROM )/m).filter((stage) => stage.startsWit
 
 describe("the Firebase Auth emulator in the executor image", () => {
   it("pins firebase-tools at one exact version, held equal by its manifest and its lockfile", () => {
-    expect(manifest.dependencies).toEqual({ "firebase-tools": expect.stringMatching(/^\d+\.\d+\.\d+$/) });
+    expect(manifest.dependencies).toEqual({ "firebase-tools": expect.stringMatching(/^\d+\.\d+\.\d+$/) as string });
     expect(lock.packages["node_modules/firebase-tools"]?.version).toBe(manifest.dependencies["firebase-tools"]);
     expect(lock.packages[""]).toMatchObject({ dependencies: { "firebase-tools": manifest.dependencies["firebase-tools"] } });
   });

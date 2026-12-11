@@ -85,8 +85,8 @@ describe("the mail sources", () => {
   it("reads a mailpit service through its search and message calls", async () => {
     const calls: string[] = [];
     const fake = (async (url: string | URL | Request) => {
-      calls.push(String(url));
-      const text = String(url);
+      const text = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+      calls.push(text);
       return new Response(JSON.stringify(text.includes("/search") ? { messages: [{ ID: "m1" }, { ID: "../etc" }] } : { Text: "Confirm: http://localhost:3000/confirm?token=zz", HTML: "" }));
     }) as typeof fetch;
     const texts = await readMailTexts({ kind: "mailpit", baseUrl: "http://mailpit:8025/", fetch: fake }, "a@example.test");
@@ -102,7 +102,7 @@ describe("the mail sources", () => {
   });
   it("holds nothing for a source that cannot be read", async () => {
     expect(await readMailTexts({ kind: "dir", dir: join(tmpdir(), "no-such-dir-1210") }, "a@example.test")).toEqual([]);
-    expect(await readMailTexts({ kind: "mailpit", baseUrl: "http://127.0.0.1:1", fetch: (async () => { throw new Error("down"); }) as typeof fetch }, "a@example.test")).toEqual([]);
+    expect(await readMailTexts({ kind: "mailpit", baseUrl: "http://127.0.0.1:1", fetch: (async () => { throw new Error("down"); }) }, "a@example.test")).toEqual([]);
   });
 });
 
@@ -231,7 +231,7 @@ describe.skipIf(skipWithoutChromium)("path b in a real Chromium: sign up through
     expect(links.length).toBeGreaterThan(0);
     expect(links.every((link) => /confirm|verif|activat|token|validate/iu.test(link))).toBe(true);
     // The query's token is registered on its own, so a part printed alone is still caught.
-    const token = new URL(links[0]!).searchParams.values().next().value as string | undefined;
+    const token = new URL(links[0]!).searchParams.values().next().value;
     if (token !== undefined && token.length >= 8) expect(registered).toContain(token);
     expect(registered.every((value) => value.length >= 8)).toBe(true);
   }, 120_000);

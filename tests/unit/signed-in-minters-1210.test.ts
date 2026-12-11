@@ -107,7 +107,8 @@ function expectHelperHoldsNoValueOfTheRun(mint: Pick<Mint, "spy" | "material" | 
 const SECRET_ENV_OF = (env: Readonly<Record<string, string>>) => env["ROVARA_MINT_SECRET_ENV"]!;
 
 // ---- stand-ins for the app's own libraries -------------------------------------------------------------------------------------------------------------
-const b64 = (data: Buffer | string) => Buffer.from(data).toString("base64url");
+/** The files without the connect-pg-simple store. */
+const withoutPgStore = (files: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(files).filter(([name]) => name !== "node_modules/connect-pg-simple/index.js" && name !== "node_modules/connect-pg-simple/package.json"));
 const JWT_STAND_IN = String.raw`const crypto = require("node:crypto");
 const b64 = (data) => Buffer.from(data).toString("base64url");
 function sign(payload, secret, options) {
@@ -170,7 +171,7 @@ describe("express-jwt", () => {
     for (const role of ["admin", "member"] as const) {
       const mint = await mintFor("express-jwt", files, { role });
       expect(mint.name).toBe("token");
-      const verified = await jwtVerify(mint.value, new TextEncoder().encode(mint.material.signingSecret!), { algorithms: ["HS256"] });
+      const verified = await jwtVerify(mint.value, new TextEncoder().encode(mint.material.signingSecret), { algorithms: ["HS256"] });
       expect(verified.payload).toMatchObject({ email: mint.material.accounts.find((a) => a.profileId === role)!.email, role, roles: [role] });
       expect(typeof verified.payload.sub).toBe("string");
       await expect(jwtVerify(mint.value, new TextEncoder().encode("another-secret-0123456789abcdef0123"))).rejects.toThrow();
@@ -186,7 +187,7 @@ describe("nextauth-jwt", () => {
   it("mints a token with the app's own encode, salted with the cookie name for Auth.js v5, carrying the role", async () => {
     const mint = await mintFor("nextauth-jwt", filesOf("5.0.0-beta.25"), { role: "admin" });
     expect(mint.name).toBe("authjs.session-token");
-    const verified = await jwtVerify(mint.value, new TextEncoder().encode(mint.material.signingSecret!));
+    const verified = await jwtVerify(mint.value, new TextEncoder().encode(mint.material.signingSecret));
     expect(verified.payload).toMatchObject({ email: mint.material.accounts[0]!.email, role: "admin", saltSeen: "authjs.session-token" });
     expectRegistered(mint);
     expectHelperHoldsNoValueOfTheRun(mint);
@@ -194,7 +195,7 @@ describe("nextauth-jwt", () => {
   });
   it("uses no salt for next-auth v4, whose own getToken decodes with none", async () => {
     const mint = await mintFor("nextauth-jwt", filesOf("4.24.11"), { role: "member" });
-    const verified = await jwtVerify(mint.value, new TextEncoder().encode(mint.material.signingSecret!));
+    const verified = await jwtVerify(mint.value, new TextEncoder().encode(mint.material.signingSecret));
     expect(verified.payload).toMatchObject({ role: "member", saltSeen: "" });
   });
 });
@@ -244,7 +245,7 @@ describe("express-session-db", () => {
   });
   it("writes the session to Redis for connect-redis", async () => {
     const files = { ...pgFiles, "node_modules/connect-redis/package.json": pkg("connect-redis"), "node_modules/connect-redis/index.js": "module.exports = {};", "node_modules/ioredis/package.json": pkg("ioredis"), "node_modules/ioredis/index.js": IOREDIS_STAND_IN };
-    const { "node_modules/connect-pg-simple/index.js": _a, "node_modules/connect-pg-simple/package.json": _b, ...redisFiles } = files;
+    const redisFiles = withoutPgStore(files);
     const mint = await mintFor("express-session-db", redisFiles, { role: "member", seed: seedUser("9"), extraEnv: env });
     const sid = cookieSignature.unsign(decodeURIComponent(mint.value).slice(2), mint.material.signingSecret!);
     const db = await readDb(mint.data);
@@ -253,7 +254,7 @@ describe("express-session-db", () => {
   });
   it("is couldn't check when the user is not in the app's users table, and when the store is one it cannot write", async () => {
     await expect(mintFor("express-session-db", pgFiles, { extraEnv: env })).rejects.toMatchObject({ code: "helper_failed", helperCode: "no_user" });
-    const { "node_modules/connect-pg-simple/index.js": _a, "node_modules/connect-pg-simple/package.json": _b, ...noStore } = pgFiles;
+    const noStore = withoutPgStore(pgFiles);
     await expect(mintFor("express-session-db", noStore, { seed: seedUser("1"), extraEnv: env })).rejects.toMatchObject({ code: "helper_failed", helperCode: "store_not_supported" });
   });
 });

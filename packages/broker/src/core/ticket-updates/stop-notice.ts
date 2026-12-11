@@ -24,7 +24,7 @@ export function ticketStopOf(workflow: Blocked | undefined): TicketStop | undefi
   if (workflow === undefined || workflow.state !== "BLOCKED") return undefined;
   const typed = typedStopOf(workflow);
   if (typed !== undefined) {
-    const params: StopParams = Object.fromEntries(PLAIN_PARAMS.flatMap((name) => (typed.params[name] === undefined ? [] : [[name, typed.params[name]!] as const])));
+    const params: StopParams = Object.fromEntries(PLAIN_PARAMS.flatMap((name) => (typed.params[name] === undefined ? [] : [[name, typed.params[name]] as const])));
     return { kind: "typed", stop: stopOf(typed.code, params, typed.incidentRef === undefined ? {} : { incidentRef: typed.incidentRef }) };
   }
   const limit = workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow);

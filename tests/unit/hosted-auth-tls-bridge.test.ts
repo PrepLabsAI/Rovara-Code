@@ -40,7 +40,7 @@ function fakeContext() {
       request: () => ({ url: () => url, method: () => init.method ?? "GET", headers: () => init.headers ?? {}, postDataBuffer: () => (init.body === undefined ? null : Buffer.from(init.body)) }),
       continue: async () => { outcome = "continue"; }, abort: async () => { outcome = "abort"; },
       fulfill: async (response) => { outcome = { status: response.status, headers: { ...response.headers }, text: response.body.toString("utf8") }; },
-    } as BridgeRoute);
+    });
     return outcome;
   }
   return { context, request };
@@ -82,7 +82,7 @@ describe("the browser bridge reaches a TLS-mode stand-in", () => {
     expect(JSON.parse(discovery.text)).toMatchObject({ issuer: `https://${NAME}/`, jwks_uri: `https://${NAME}/.well-known/jwks.json` });
     const jwks = await request(`https://${NAME}/.well-known/jwks.json`);
     if (typeof jwks !== "object") throw new Error("not served");
-    expect(JSON.parse(jwks.text).keys).toHaveLength(1);
+    expect((JSON.parse(jwks.text) as { keys: unknown[] }).keys).toHaveLength(1);
     expect(bridge.blockedProviderHosts()).toEqual([]);
   });
 
@@ -96,7 +96,7 @@ describe("the browser bridge reaches a TLS-mode stand-in", () => {
     await bridge.install(context, APP);
     const verifier = randomBytes(32).toString("base64url");
     const query = new URLSearchParams({ response_type: "code", client_id: config.auth0.clientId, redirect_uri: REDIRECT, scope: "openid profile email", state: "st-9", nonce: "n-9", code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" });
-    const page = await request(`https://${NAME}/authorize?${query}`);
+    const page = await request(`https://${NAME}/authorize?${query.toString()}`);
     if (typeof page !== "object") throw new Error("login page not served");
     expect(page.status).toBe(200);
     expect(page.text).toContain("Sign in");
@@ -173,7 +173,7 @@ describe("the browser bridge reaches a TLS-mode stand-in", () => {
     // A redirect the stand-in refuses to make (a real hosted address as the return address) never produces a location.
     const config = parseStandInServerConfig(JSON.stringify(plan.serverConfig));
     if (config.provider !== "auth0") throw new Error("not auth0");
-    const refused = await request(`https://${NAME}/authorize?${new URLSearchParams({ response_type: "code", client_id: config.auth0.clientId, redirect_uri: "https://acme.us.auth0.com/callback", scope: "openid", state: "s" })}`);
+    const refused = await request(`https://${NAME}/authorize?${new URLSearchParams({ response_type: "code", client_id: config.auth0.clientId, redirect_uri: "https://acme.us.auth0.com/callback", scope: "openid", state: "s" }).toString()}`);
     if (typeof refused !== "object") throw new Error("not served");
     expect(refused.status).toBe(400);
     expect(refused.headers.location).toBeUndefined();
@@ -196,7 +196,7 @@ describe("the slot wires the bridge to the TLS stand-in", () => {
     const registered: string[] = [];
     const prepared = await prepareStandIn({ provider: auth0Provider, planInput: { runId: "run-tls", accounts, envNames: V4_ENV, roleClaim: "roles" }, docker: fakeDocker(runDir), runDir, executorImage: "img", network: "rvi-run-tls",
       labelArgs: [], register: (value) => registered.push(value), readyTimeoutMs: 200, sleep: async () => undefined,
-      bridgeFetch: async (url, init) => { seen.push({ url, caPem: init.tls?.caPem, serverName: init.tls?.serverName }); return { status: 200, headers: { get: () => "application/json" }, arrayBuffer: async () => new TextEncoder().encode("{}").buffer as ArrayBuffer }; } });
+      bridgeFetch: async (url, init) => { seen.push({ url, caPem: init.tls?.caPem, serverName: init.tls?.serverName }); return { status: 200, headers: { get: () => "application/json" }, arrayBuffer: async () => new TextEncoder().encode("{}").buffer }; } });
     if (!prepared.ok) throw new Error("not prepared");
     const standIn = prepared.standIn;
     expect(await standIn.start(new AbortController().signal)).toEqual({ ip: "172.30.0.9" });
@@ -219,7 +219,7 @@ describe("the slot wires the bridge to the TLS stand-in", () => {
     const seen: { url: string; hasTls: boolean }[] = [];
     const prepared = await prepareStandIn({ provider: auth0Provider, planInput: { runId: "run-plain", accounts, envNames: ["AUTH0_ISSUER_BASE_URL", "AUTH0_SECRET", "AUTH0_CLIENT_ID", "AUTH0_CLIENT_SECRET"], roleClaim: "roles" }, docker: fakeDocker(runDir), runDir, executorImage: "img",
       network: "rvi-run-plain", labelArgs: [], register: () => undefined, readyTimeoutMs: 200, sleep: async () => undefined,
-      bridgeFetch: async (url, init) => { seen.push({ url, hasTls: init.tls !== undefined }); return { status: 200, headers: { get: () => "application/json" }, arrayBuffer: async () => new TextEncoder().encode("{}").buffer as ArrayBuffer }; } });
+      bridgeFetch: async (url, init) => { seen.push({ url, hasTls: init.tls !== undefined }); return { status: 200, headers: { get: () => "application/json" }, arrayBuffer: async () => new TextEncoder().encode("{}").buffer }; } });
     if (!prepared.ok) throw new Error("not prepared");
     await prepared.standIn.start(new AbortController().signal);
     const { context, request } = fakeContext();
@@ -297,7 +297,7 @@ describe("the slot's hygiene and the credentials a stand-in issues", () => {
     const { context, request } = fakeContext();
     await bridge.install(context, APP);
     const query = new URLSearchParams({ response_type: "code", client_id: config.auth0.clientId, redirect_uri: REDIRECT, scope: "openid", state: "s-1", nonce: "n-1" });
-    const page = await request(`https://${NAME}/authorize?${query}`);
+    const page = await request(`https://${NAME}/authorize?${query.toString()}`);
     if (typeof page !== "object") throw new Error("not served");
     const hidden = Object.fromEntries([...page.text.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((match) => [match[1]!, match[2]!.replace(/&#(\d+);/g, (_all, char: string) => String.fromCharCode(Number(char)))]));
     const login = await request(`https://${NAME}/authorize/login`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...hidden, email: accounts[0]!.email, password: accounts[0]!.password }).toString() });

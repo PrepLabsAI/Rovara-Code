@@ -72,7 +72,7 @@ export function bodyLength(texts: readonly string[], at: number, stopAt: (text: 
 
 const TRUTHY = /^(?:true|1|yes|on|y|enabled?|always)$/iu;
 /** `NAME=value`, `NAME: value`, `"NAME": "value"`, `process.env.NAME = value`, `ENV NAME value`: the name and value. */
-const SETTING_PAIR = /(?<=^|[\s"'{,(\[]|env\.)["']?([A-Z][A-Z0-9_]{2,})(?=["']?\]?\s*(?:=|:|\s)\s*["']?([A-Za-z0-9]+))/gu;
+const SETTING_PAIR = /(?<=^|[\s"'{,([]|env\.)["']?([A-Z][A-Z0-9_]{2,})(?=["']?\]?\s*(?:=|:|\s)\s*["']?([A-Za-z0-9]+))/gu;
 
 /** The names of the skip flags a line sets to a truthy value (`AUTH_DISABLED=true`, `- SKIP_AUTH=1`, `ENV SKIP_AUTH true`, `process.env.SKIP_AUTH = "1"`). Setting one to false, or reading it, is not it. */
 export function skipFlagsSetIn(line: string): string[] {
@@ -96,7 +96,7 @@ export const isLocalSetupFile = (path: string): boolean => LOCAL_ENV_FILE.test(b
 // ---- a service-role key
 
 /** The names of a Supabase service-role key (it bypasses every row rule): `SUPABASE_SERVICE_ROLE_KEY`, `SERVICE_ROLE_KEY`, `NEXT_PUBLIC_..._SERVICE_ROLE_...`. */
-const SERVICE_ROLE_SETTING = /(?<=^|[\s"'{,(\[]|env\.)["']?([A-Z0-9_]*SERVICE_ROLE[A-Z0-9_]*|SUPABASE_SERVICE_KEY)["']?\]?\s*(?:[:=]|\s)\s*["']?([^\s"',;}]+)/gu;
+const SERVICE_ROLE_SETTING = /(?<=^|[\s"'{,([]|env\.)["']?([A-Z0-9_]*SERVICE_ROLE[A-Z0-9_]*|SUPABASE_SERVICE_KEY)["']?\]?\s*(?:[:=]|\s)\s*["']?([^\s"',;}]+)/gu;
 /** A value that is a reference or a placeholder, not a key: `${VAR}`, `<key>`, `{{ x }}`, a read of the environment. */
 const NOT_A_KEY = /^(?:\$|<|\{\{|process\b|import\b|os\b|Deno\b|Bun\b|env\b|getenv\b|your[-_]|changeme|xxx|null$|none$|undefined$|false$)/iu;
 const JWT_TOKEN = /\beyJ[\w-]+\.(eyJ[\w-]+)\.[\w-]+/gu;

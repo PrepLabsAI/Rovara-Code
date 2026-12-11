@@ -78,7 +78,7 @@ export const clerkProvider: StandInProvider = {
     return {
       provider: "clerk", alias: CLERK_STANDIN_ALIAS, port: CLERK_STANDIN_PORT, publicOrigin,
       serverConfig: { schema: STANDIN_CONFIG_SCHEMA, provider: "clerk", port: CLERK_STANDIN_PORT, publicOrigin, tls: null,
-        clerk: { secretKey, rsa: { publicKeyPem: rsa.publicKeyPem, kid: KID }, accounts: accounts.map(({ password: _password, ...account }) => account) } },
+        clerk: { secretKey, rsa: { publicKeyPem: rsa.publicKeyPem, kid: KID }, accounts: accounts.map((account) => { const { password, ...rest } = account; void password; return rest; }) } },
       runEnv, buildEnv, secrets: keys.values(),
       // The browser reaches the sandbox frontend-API host through the bridge, which answers from the stand-in (404, counted), so clerk-js never loads and nothing leaves.
       bridgeOrigins: [`https://${CLERK_SANDBOX_FRONTEND_HOST}`], fixedHostnames: [],

@@ -7,7 +7,7 @@ import { SENT_UNANSWERED, reviewRovaraTest, testReviewPrompt, type TestReviewInp
 import { TierReviewCapError, TierReviewNoRetry, type CheckingModel, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 
 const PASS = { checks: { pass: true, reason: "asserts the Export CSV button" }, failsForRightReason: { pass: true, reason: "assertion failed on the old page" }, real: { pass: true, reason: "renders the real page" } };
-const MODEL: CheckingModel = { model: { provider: "p", modelId: "m" } as CheckingModel["model"], sameModelAsChecked: false };
+const MODEL: CheckingModel = { model: { provider: "p", modelId: "m" }, sameModelAsChecked: false };
 const RESULTS = { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } as const;
 
 function input(over: Partial<TestReviewInput> = {}, reply: unknown = PASS): TestReviewInput & { calls: Array<{ prompt: string; purpose: string }> } {

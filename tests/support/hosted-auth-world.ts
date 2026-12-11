@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { parseStandInServerConfig, startStandInServer, type RunningStandIn } from "../../packages/verifier/src/hosted-auth/standin-server.js";
 import type { GoTrueLedgerLine } from "../../packages/verifier/src/hosted-auth/supabase/gotrue-standin.js";
 import { supabaseCookieName } from "../../packages/verifier/src/hosted-auth/supabase/supabase-provider.js";
@@ -25,7 +25,7 @@ export function sandboxFetch(map: Readonly<Record<string, string>>, witness: Egr
     if (["127.0.0.1", "localhost"].includes(url.hostname)) return fetch(url, init);
     witness.blocked.push(url.hostname);
     throw new Error("egress blocked");
-  }) as typeof fetch;
+  });
 }
 
 export type CustomerVariant = "base" | "candidate" | "leak";
@@ -49,7 +49,7 @@ export async function startCustomerApp(input: { variant: CustomerVariant; sessio
   const key = input.env.SUPABASE_ANON_KEY ?? input.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "";
   const cookieName = input.cookieName ?? supabaseCookieName(url);
   const api = (path: string, init: RequestInit) => input.fetchImpl(`${url}/auth/v1${path}`, { ...init, headers: { apikey: key, "content-type": "application/json", ...(init.headers as Record<string, string> | undefined) } });
-  const send = (res: import("node:http").ServerResponse, status: number, html: string, headers: Record<string, string> = {}) => { res.writeHead(status, { "content-type": "text/html", ...headers }); res.end(html); };
+  const send = (res: ServerResponse, status: number, html: string, headers: Record<string, string> = {}) => { res.writeHead(status, { "content-type": "text/html", ...headers }); res.end(html); };
   const server: Server = createServer((req, res) => {
     void (async () => {
       const path = new URL(req.url ?? "/", "http://x").pathname;

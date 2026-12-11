@@ -258,19 +258,21 @@ describe("the stand-in's front, in front of an emulator", () => {
   });
 });
 
+type FirebaseServerConfig = { port: number; provider: string; firebase: { accounts: unknown[]; emulatorPort: number; projectId: string } };
+
 describe("the stand-in's config", () => {
-  const valid = () => JSON.parse(JSON.stringify(planOf().serverConfig)) as Record<string, any>;
+  const valid = () => JSON.parse(JSON.stringify(planOf().serverConfig)) as FirebaseServerConfig;
   it("round-trips through the container's parser, which keeps the firebase block and the port apart from the emulator's", () => {
     const parsed = parseStandInServerConfig(JSON.stringify(valid()));
     expect(parsed).toMatchObject({ provider: "firebase", port: FIREBASE_STANDIN_PORT, tls: null });
     if (parsed.provider === "firebase") expect(parsed.firebase.emulatorPort).toBe(9199);
   });
   it.each([
-    ["no accounts", (config: Record<string, any>) => { config.firebase.accounts = []; }],
-    ["the emulator on the stand-in's own port", (config: Record<string, any>) => { config.firebase.emulatorPort = config.port; }],
-    ["a port that is not a port", (config: Record<string, any>) => { config.firebase.emulatorPort = 70_000; }],
-    ["no project", (config: Record<string, any>) => { config.firebase.projectId = ""; }],
-    ["a provider this image does not serve", (config: Record<string, any>) => { config.provider = "auth0"; }],
+    ["no accounts", (config: FirebaseServerConfig) => { config.firebase.accounts = []; }],
+    ["the emulator on the stand-in's own port", (config: FirebaseServerConfig) => { config.firebase.emulatorPort = config.port; }],
+    ["a port that is not a port", (config: FirebaseServerConfig) => { config.firebase.emulatorPort = 70_000; }],
+    ["no project", (config: FirebaseServerConfig) => { config.firebase.projectId = ""; }],
+    ["a provider this image does not serve", (config: FirebaseServerConfig) => { config.provider = "auth0"; }],
   ])("refuses %s", (_label, change) => {
     const config = valid(); change(config);
     expect(() => parseStandInServerConfig(JSON.stringify(config))).toThrow();
@@ -303,7 +305,7 @@ describe("the official emulator as a child of the stand-in", () => {
     expect(seen.argv).toEqual(["emulators:start", "--only", "auth", "--project", "demo-rovara-abc123", "--config", "firebase.json"]);
     expect(seen.cwd.endsWith(join("work", "project"))).toBe(true);
     expect(JSON.parse(readFileSync(join(work, "project", "firebase.json"), "utf8"))).toEqual(JSON.parse(emulatorConfigText(port)));
-    expect(JSON.parse(emulatorConfigText(port)).emulators.auth).toEqual({ host: "127.0.0.1", port });
+    expect((JSON.parse(emulatorConfigText(port)) as { emulators: { auth: unknown } }).emulators.auth).toEqual({ host: "127.0.0.1", port });
     // macOS adds one variable of its own to every child; nothing else is in the environment but what the stand-in set.
     expect(Object.keys(seen.env).filter((name) => name !== "__CF_USER_TEXT_ENCODING").sort()).toEqual(Object.keys(emulatorEnvironment(work, process.env)).sort());
     expect(JSON.stringify(seen.env)).not.toContain("decoy-secret-value");

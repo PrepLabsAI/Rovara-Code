@@ -85,9 +85,10 @@ describe("the profile's reads overlap, bounded, and give the same answers as one
     const names: string[] = [];
     for (let index = 0; index < 20; index += 1) { names.push(`f${String(index).padStart(2, "0")}.md`); files[names[index]!] = big; }
     const answer = async (delay: (path: string) => number, prefetch: boolean) => {
-      const { reader, bytesRead } = boundedReader(names, (path) => new Promise((resolve) => setTimeout(() => resolve(files[path]), delay(path))));
+      const bounded = boundedReader(names, (path) => new Promise((resolve) => setTimeout(() => resolve(files[path]), delay(path))));
+      const { reader } = bounded;
       const texts = prefetch ? await readInOrder(reader, names) : await (async () => { const out: Array<string | undefined> = []; for (const name of names) out.push(await reader.read(name)); return out; })();
-      return { given: texts.map((text) => text !== undefined), bytes: bytesRead(), exhausted: reader.budgetExhausted!() };
+      return { given: texts.map((text) => text !== undefined), bytes: bounded.bytesRead(), exhausted: reader.budgetExhausted!() };
     };
     const oneByOne = await answer(() => 1, false);
     expect(oneByOne.given.filter(Boolean).length).toBeLessThan(names.length);

@@ -141,13 +141,13 @@ describe("the browser bridge", () => {
     const response = answer.detail as { status: number; headers: Record<string, string>; body: Buffer };
     expect(response.status).toBe(200);
     expect(response.headers["access-control-allow-origin"]).toBe(APP);
-    expect(JSON.parse(response.body.toString("utf8")).user.app_metadata.role).toBe("admin");
+    expect((JSON.parse(response.body.toString("utf8")) as { user: { app_metadata: { role: string } } }).user.app_metadata.role).toBe("admin");
   });
 
   it("answers the pre-flight itself and passes no cookie or other page header to the stand-in", async () => {
     const seen: Record<string, string>[] = [];
     const bridge = createProviderBridge({ origins: [{ origin: "http://standin-supabase:54321", target: () => "http://10.0.0.5:54321" }],
-      fetchImpl: async (_url, init) => { seen.push(init.headers); return { status: 200, headers: { get: () => "application/json" }, arrayBuffer: async () => new TextEncoder().encode("{}").buffer as ArrayBuffer }; } });
+      fetchImpl: async (_url, init) => { seen.push(init.headers); return { status: 200, headers: { get: () => "application/json" }, arrayBuffer: async () => new TextEncoder().encode("{}").buffer }; } });
     const { context, request } = fakeContext();
     await bridge.install(context, APP);
     const preflight = await request("http://standin-supabase:54321/auth/v1/token", { method: "OPTIONS" });

@@ -209,7 +209,7 @@ export const PLAN_PROOF_WORDS: Record<PlanOneScreenProofKind, string> = {
 };
 
 /** What a plan too big for one screen says to the person. */
-export const planTooBigSentence = (_characters?: number): string => PLAN_CARD_WORDS.tooBig;
+export const planTooBigSentence = (): string => PLAN_CARD_WORDS.tooBig;
 
 // ---- the rows, as sentences
 

@@ -25,7 +25,7 @@ import { planDocument } from "../support/plan-documents.js";
 const NOW = "2026-12-11T12:00:00.000Z";
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const estimate: RunEstimate = { lowUsd: 0.4, highUsd: 0.9, runLimitUsd: 6, stopAtUsd: 9, basis: "history", samples: 4, minutes: { low: 10, high: 20, basis: "history", samples: 4 } };
-const claims = (count: number): PlanDocument["claims"] => Array.from({ length: count }, (_value, index) => ({ id: String(index + 1), text: `Requirement number ${String(index + 1)} holds` })) as PlanDocument["claims"];
+const claims = (count: number): PlanDocument["claims"] => Array.from({ length: count }, (_value, index) => ({ id: String(index + 1), text: `Requirement number ${String(index + 1)} holds` }));
 const core = (extra: Partial<TaskViewCore> = {}): TaskViewCore => ({ status: "needs_you", action: { id: "plan.approve", label: "Approve and build", allowed: true }, wait: { code: "PLAN_APPROVAL" }, ...extra }) as unknown as TaskViewCore;
 
 describe("plan card: the button, the covers-all line, the fields (items 1 to 3)", () => {
@@ -82,9 +82,9 @@ describe("plan card: an unusable card is logged and salvaged, or said (item 4)",
   });
 
   it("a left-out line that breaks a rule is never dropped: the card is unavailable, so the tick never loses its list", () => {
-    const left = planDocument({ claims: [{ id: "1", text: "Fine requirement" }], notInPlan: ["Ships the report", "   "] } as never);
+    const left = planDocument({ claims: [{ id: "1", text: "Fine requirement" }], notInPlan: ["Ships the report", "   "] });
     expect(() => planOneScreenSalvaging(left, { kind: "plan", risk: "Low" })).toThrow(PlanCardRulesError);
-    const intact = planOneScreenSalvaging(planDocument({ claims: [{ id: "1", text: "Fine requirement" }], notInPlan: ["Ships the report"] } as never), { kind: "plan", risk: "Low" });
+    const intact = planOneScreenSalvaging(planDocument({ claims: [{ id: "1", text: "Fine requirement" }], notInPlan: ["Ships the report"] }), { kind: "plan", risk: "Low" });
     expect(intact.card.notInPlan).toEqual(["Ships the report"]);
     expect(intact.dropped).toEqual([]);
   });
@@ -252,7 +252,7 @@ describe("one refusal table for every surface (item 15, and the approve words of
 describe("decision 1: a task that ends unfinished says Stopped, never Failed", () => {
   it("the task status word and the lines read Stopped with the reason; the code stays failed", () => {
     expect(TASK_STATUS_WORDS.failed).toBe("Stopped");
-    expect(taskStatusText({ state: "failed", reason: "the run stopped with an error" } as never)).toBe("Stopped: the run stopped with an error");
+    expect(taskStatusText({ state: "failed", reason: "the run stopped with an error" })).toBe("Stopped: the run stopped with an error");
     for (const state of Object.keys(TASK_STATUS_WORDS)) expect(TASK_STATUS_WORDS[state as keyof typeof TASK_STATUS_WORDS]).not.toMatch(/failed/iu);
   });
 
@@ -289,7 +289,7 @@ describe("decision 2: the plan check's blocking problems lock Approve", () => {
     expect(text).toContain("- The migration drops the table.");
     expect(card.characters).toBeLessThanOrEqual(1_500);
     expect(planOneScreen(planDocument(), { kind: "plan", risk: "Low" }).problems).toBeUndefined();
-    expect(PlanCardViewSchema.safeParse(planCardViewOf(card, core({ action: { id: "plan.request-changes", label: "Ask for changes", allowed: true } as never }))).success).toBe(true);
+    expect(PlanCardViewSchema.safeParse(planCardViewOf(card, core({ action: { id: "plan.request-changes", label: "Ask for changes", allowed: true } }))).success).toBe(true);
   });
 
   it("Approve is not offered, and the door's perform refuses with the reason; no decision is written", async () => {

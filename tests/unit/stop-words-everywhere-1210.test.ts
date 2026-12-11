@@ -31,7 +31,6 @@ const STOPS: Array<[string, TypedStop]> = [
   ["the catch-all with its reference", stopOf("PLATFORM_ERROR", {}, { incidentRef: "INC-0A1B2C3D" })],
 ];
 
-const textOf = (message: ReturnType<typeof renderMessage>): string => `${message.text}\n${JSON.stringify(message.parts)}`;
 const linearText = (activity: ReturnType<typeof renderLinearActivity>): string => (activity.type === "action" ? activity.parameter : activity.body);
 
 describe("the same stop says the same sentence in Slack, Linear and the web", () => {

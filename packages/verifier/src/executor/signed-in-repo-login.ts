@@ -231,7 +231,7 @@ export function planRepoLogin(input: RepoLoginInput): RepoLoginPlanResult {
     const planned = planPlaywrightSetup(ctx, setups, config, project);
     if (planned !== undefined) return planned;
   }
-  return wantsSeed ? planSeed(ctx, seeds, scripts, seedCommand!) : refuse("no_credentials");
+  return wantsSeed ? planSeed(ctx, seeds, scripts, seedCommand) : refuse("no_credentials");
 }
 
 /** The seed user for a role: the one whose seed text names the role, else the one whose email does. Never a guess between two. */

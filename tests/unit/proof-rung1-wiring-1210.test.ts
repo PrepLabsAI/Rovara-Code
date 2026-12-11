@@ -247,7 +247,7 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     expect(ProofSummarySchema.parse(record).requirements.find((entry) => entry.id === "1")!.testReview).toEqual(FAILED_REVIEW);
     const summary = requirementSummaryOf(parts)!;
     expect(summary.proven).toBe(1);
-    expect(summary.results.find((entry) => entry.id === "1")).toMatchObject({ result: "passed", reason: expect.stringContaining("didn't pass review") });
+    expect(summary.results.find((entry) => entry.id === "1")).toMatchObject({ result: "passed", reason: expect.stringContaining("didn't pass review") as string });
   });
 
   // Kills: a reviewer error counting as a pass; the failure not on the record.

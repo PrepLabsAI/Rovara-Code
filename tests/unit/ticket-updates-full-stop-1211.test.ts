@@ -1,7 +1,7 @@
 // UX lane I (1211): a project that takes the new default (Full: one root comment edited in place, plus replies when a person must act and when the pull request opens) still gets ONE ticket message for a stop. The stop line is
 // lane C's (a one-shot comment through the one sender, outside the thread); the thread adds nothing of its own for a stop, while a question and a plan ready still get their replies.
 import { describe, expect, it } from "vitest";
-import { change, codeMilestoneKey, intakeItemIdOf, stopOf, type ExternalAccountRef, type TypedStop } from "@agentx/contracts";
+import { change, intakeItemIdOf, stopOf, type ExternalAccountRef, type TypedStop } from "@agentx/contracts";
 import { refreshTicketThread, ticketUpdatesHandler, noteTicketStopped, noteTicketResumed, type MomentTable, type TicketUpdatesDependencies } from "../../packages/broker/src/core/ticket-updates/index.js";
 import { saveTicketUpdates } from "../../packages/broker/src/core/ticket-updates/index.js";
 import { appendTaskLog, questionEntriesOf } from "../../packages/broker/src/core/task-log/index.js";

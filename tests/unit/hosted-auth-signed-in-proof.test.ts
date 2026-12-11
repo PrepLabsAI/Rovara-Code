@@ -138,7 +138,7 @@ describe("signed in as a test admin and a test member through Rovara's Supabase 
     const two = supabaseProvider.plan({ runId: "run-2", accounts, envNames: ENV_NAMES, register: () => undefined });
     const world = await startPlanStandIn(two);
     closers.push(() => world.running.close());
-    const token = JSON.parse(Buffer.from(one.mintSignIn("admin")!.cookies[0]!.value.slice(7), "base64url").toString("utf8")).access_token as string;
+    const token = (JSON.parse(Buffer.from(one.mintSignIn("admin")!.cookies[0]!.value.slice(7), "base64url").toString("utf8")) as { access_token: string }).access_token;
     const answer = await fetch(`${world.target}/auth/v1/user`, { headers: { authorization: `Bearer ${token}`, apikey: two.runEnv.SUPABASE_ANON_KEY! } });
     expect(answer.status).toBe(401);
     expect(signHs256({ role: "anon", exp: 2_000_000_000 }, randomBytes(8).toString("hex"))).not.toBe(two.runEnv.SUPABASE_ANON_KEY);

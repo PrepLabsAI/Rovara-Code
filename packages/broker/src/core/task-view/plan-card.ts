@@ -133,12 +133,12 @@ function waitingOnSentence(wait: TaskViewCore["wait"]): string {
  * The card as the task view serves it: the card and where this reader stands on it. Only while the view waits on an approval of the document (`PLAN_APPROVAL`: the one wait code of a plan, a design and the requirements); in any other state, the
  * card is not served, so the page cannot draw an open approval beside an "Approved" badge. A reader who may decide gets `needs_you` (the buttons are the view's own `action` and `secondary`); everyone else gets the sentence and no button.
  */
-export function planCardViewOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[] | undefined): PlanCardView | undefined {
+export function planCardViewOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[]  ): PlanCardView | undefined {
   return planCardViewResultOf(card, core, fields).card;
 }
 
 /** The same, with the rule codes when the view of the card does not read (the card itself was fine): never a silent fallback. */
-export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[] | undefined): { card?: PlanCardView; unavailable?: PlanCardUnavailable } {
+export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[]  ): { card?: PlanCardView; unavailable?: PlanCardUnavailable } {
   if (card === undefined || core.wait?.code !== "PLAN_APPROVAL") return {};
   const mayDecide = core.status === "needs_you" && core.action?.allowed === true;
   const parsed = PlanCardViewSchema.safeParse({ ...card, approval: mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) } });

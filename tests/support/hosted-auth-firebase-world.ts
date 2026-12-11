@@ -29,7 +29,7 @@ export async function startFakeFirebaseEmulator(projectId: string): Promise<Fake
     requests.push(`${request.method} ${path}`);
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk as Buffer);
     const raw = Buffer.concat(chunks).toString("utf8");
-    const body = String(request.headers["content-type"]).includes("json") && raw !== "" ? (JSON.parse(raw) as Record<string, any>) : {};
+    const body = String(request.headers["content-type"]).includes("json") && raw !== "" ? (JSON.parse(raw) as Record<string, unknown>) : {};
     if (path === "/") return send(response, 200, { authEmulator: { ready: true } });
     if (path.startsWith("/emulator/") && request.method === "DELETE") { users.length = 0; return send(response, 200, {}); }
     if (path === `/identitytoolkit.googleapis.com/v1/projects/${projectId}/accounts:batchCreate`) {
@@ -90,7 +90,7 @@ export async function startFirebaseCustomerApp(input: { variant: CustomerVariant
     if (token === undefined) return null;
     const claims = decodeUnsignedToken(token);
     const issuer = `https://${input.sessionCookie === undefined ? "securetoken.google.com" : "session.firebase.google.com"}/${project}`;
-    if (JSON.parse(Buffer.from(token.split(".")[0] ?? "", "base64url").toString("utf8")).alg !== "none" || claims.aud !== project || claims.iss !== issuer || (claims.exp as number) < Date.now() / 1000) return null;
+    if ((JSON.parse(Buffer.from(token.split(".")[0] ?? "", "base64url").toString("utf8")) as { alg?: unknown }).alg !== "none" || claims.aud !== project || claims.iss !== issuer || (claims.exp as number) < Date.now() / 1000) return null;
     const lookup = await emulator(`/v1/projects/${project}/accounts:lookup`, { method: "POST", headers: { authorization: "Bearer owner" }, body: JSON.stringify({ localId: [claims.sub] }) });
     const answer = (await lookup.json()) as { users?: unknown[] };
     return lookup.status === 200 && (answer.users?.length ?? 0) > 0 ? claims : null;
