@@ -1161,7 +1161,7 @@ export const WorkflowSnapshotShapeSchema = z.object({
   loginBypass: WorkflowLoginBypassSchema.optional(),
   /**
    * TE-C6: tests that failed once in the checks and passed on the rerun, and that the base was not already flaky on (count, and up to 50 ids, for the code in `candidateDigest`). Written only when the broker's
-   * flaky-rerun switch is on, with the verification that recorded the checks as passed because of them; B5's `flaky_on_change` hold reads it (`flakyOnChangeHoldInput`). Absent otherwise.
+   * flaky-rerun switch is on, with the verification that recorded the checks as passed because of them. Absent otherwise.
    */
   flakyOnChange: z.object({
     candidateDigest: DigestSchema,

@@ -3,7 +3,7 @@
  
 import { describe, expect, it } from "vitest";
 import { ASK_RATE, sessionRateKey, askLockKey, askRequestKey, sessionAskKey, type Admission, type AdmissionRequest, type AuditEvent, type OrgId, type Principal } from "@agentx/contracts";
-import { ASK_BUSY_TEXT, ASK_CLOSED_TEXT, ASK_NOT_SET_UP_TEXT, ASK_RATE_TEXT, askIdFor, createAsk, type AskAnswerer } from "../../packages/broker/src/core/sessions/ask.js";
+import { ASK_BUSY_TEXT, ASK_CLOSED_TEXT, ASK_NOT_SET_UP_TEXT, ASK_PER_PERSON_ALL_TASKS_PER_HOUR, ASK_RATE_TEXT, askIdFor, createAsk, type AskAnswerer } from "../../packages/broker/src/core/sessions/ask.js";
 import { buildAskContext, ASK_AUDIENCE_POLICY } from "../../packages/broker/src/core/sessions/ask-context.js";
 import { createTaskSessionItems, developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/index.js";
 import { sessionNoteItems } from "../../packages/broker/src/core/sessions/notes.js";
@@ -23,14 +23,19 @@ const REQ = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart
 
 interface Call { context: string; question: string; maxOutputTokens: number; taskId: string }
 
-async function world(options: { answerer?: AskAnswerer | null; task?: Record<string, unknown>; readers?: Parameters<typeof createAsk>[0]["readers"]; admission?: Admission; enabled?: boolean; logs?: Array<Record<string, unknown>> } = {}) {
+async function seedTask(store: MemoryDocumentStore, taskId: string, task?: Record<string, unknown>): Promise<void> {
+  const sessionId = taskSessionId(taskId);
+  await store.put({ item: { pk: `DEVTASK#${taskId}`, sk: "META", entityType: "DEVELOPER_TASK", taskId, companyId: ORG, sessionId, conversationId: "c", title: "Add retry to the sync job", requestText: "Add retry with backoff to the sync job", workflow: { definitionVersion: "1.1.0", stage: "PLAN", state: "RUNNING", revision: 2, path: "QUICK", artifacts: [], decisions: [] }, ...task } });
+  await store.transact(createTaskSessionItems({
+    orgId: ORG, sessionId, taskId, project: "web", agent: { agentId: "rovara-code", name: "Rovara Code", version: 1 }, title: "Add retry", owner: OWNER, origin: "app", payer: { kind: "member", developerId: OWNER_ID } as never, now: T0,
+  }));
+}
+
+async function world(options: { moreTasks?: string[]; answerer?: AskAnswerer | null; task?: Record<string, unknown>; readers?: Parameters<typeof createAsk>[0]["readers"]; admission?: Admission; enabled?: boolean; logs?: Array<Record<string, unknown>> } = {}) {
   const store = new MemoryDocumentStore();
   const calls: Call[] = [];
   const audit: AuditEvent[] = [];
-  await store.put({ item: { pk: `DEVTASK#${TASK}`, sk: "META", entityType: "DEVELOPER_TASK", taskId: TASK, companyId: ORG, sessionId: SESSION, conversationId: "c", title: "Add retry to the sync job", requestText: "Add retry with backoff to the sync job", workflow: { definitionVersion: "1.1.0", stage: "PLAN", state: "RUNNING", revision: 2, path: "QUICK", artifacts: [], decisions: [] }, ...options.task } });
-  await store.transact(createTaskSessionItems({
-    orgId: ORG, sessionId: SESSION, taskId: TASK, project: "web", agent: { agentId: "rovara-code", name: "Rovara Code", version: 1 }, title: "Add retry", owner: OWNER, origin: "app", payer: { kind: "member", developerId: OWNER_ID } as never, now: T0,
-  }));
+  for (const taskId of [TASK, ...(options.moreTasks ?? [])]) await seedTask(store, taskId, taskId === TASK ? options.task : undefined);
   const answerer: AskAnswerer | undefined = options.answerer === null ? undefined : options.answerer ?? {
     async answer(input) { calls.push({ context: input.context, question: input.question, maxOutputTokens: input.maxOutputTokens, taskId: input.taskId }); return { text: "It is planning the retry.", model: "anthropic/test-model", usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, provider: "anthropic", modelId: "test-model" } }; },
   };
@@ -210,6 +215,26 @@ describe("what an Ask costs", () => {
     await limited.store.put({ item: { ...sessionRateKey(ORG, SESSION, OWNER_ID, "ask"), windowStart: Math.floor(clock.ms / 3_600_000) * 3_600_000, count: ASK_RATE.perPersonPerHour } });
     await expect(limited.ask.submit(OWNER, ORG, SESSION, { requestId: REQ(23), question: "q" })).rejects.toThrow(ASK_RATE_TEXT);
     expect(rate.released).toEqual(["res-1"]);
+  });
+
+  it("refuses the 31st Ask in an hour across three tasks, in words that say when the person can ask again", async () => {
+    const tasks = [TASK, "5a6f1b0e-3c2d-4e8f-9a7b-0c1d2e3f4a5b", "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"];
+    const w = await world({ moreTasks: tasks.slice(1) });
+    expect(ASK_PER_PERSON_ALL_TASKS_PER_HOUR).toBe(30);
+    // Ten Asks on each of three tasks: under every per-task limit (20 an hour for this person, 100 a day for the task), at the person's 30.
+    for (let n = 0; n < 30; n += 1) {
+      const asked = await w.ask.submit(OWNER, ORG, taskSessionId(tasks[n % 3]!), { requestId: REQ(300 + n), question: "q" });
+      expect(asked, `Ask ${String(n + 1)}`).toMatchObject({ state: "queued" });
+      await w.ask.idle();
+    }
+    // The clock reads 10:05, so the hour ends in 55 minutes.
+    const refused = w.ask.submit(OWNER, ORG, taskSessionId(tasks[0]!), { requestId: REQ(400), question: "the 31st" });
+    await expect(refused).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS", message: expect.stringContaining(ASK_RATE_TEXT) as unknown });
+    await expect(w.ask.submit(OWNER, ORG, taskSessionId(tasks[1]!), { requestId: REQ(401), question: "the 31st, elsewhere" })).rejects.toThrow("You can ask again in about 55 minutes.");
+    expect(w.calls).toHaveLength(30);
+    // The next hour opens the person's count again.
+    clock.ms = Date.parse("2026-11-10T11:00:00.000Z");
+    try { expect(await w.ask.submit(OWNER, ORG, taskSessionId(tasks[0]!), { requestId: REQ(402), question: "next hour" })).toMatchObject({ state: "queued" }); } finally { await w.ask.idle(); clock.ms = Date.parse("2026-11-10T10:05:00.000Z"); }
   });
 
   describe("an allowance held for a call that may have been paid is settled, never given back", () => {

@@ -110,7 +110,7 @@ export const SIGNED_IN_RUNNER_FEATURE = "task.signedInRunner.v1" as const;
 
 /** Why a unit has no verdicts: a reason of the runner that is a "couldn't check", or one of this wiring's own. */
 export const SIGNED_IN_ROW_NOT_RUN_REASONS = [
-  "app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed", "sandbox_services_missing", "no_session_path", "host_failed",
+  "app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "egress_unverified", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed", "sandbox_services_missing", "no_session_path", "host_failed",
   "worker_cannot_run", "check_shape", "too_many_checks",
 ] as const;
 export type SignedInRowNotRunReason = (typeof SIGNED_IN_ROW_NOT_RUN_REASONS)[number];
@@ -139,7 +139,7 @@ export function signedInProofWords(reason: SignedInProofReason): string {
 }
 export const SIGNED_IN_PROOF_LABEL = "Browser check as a test admin and a test member";
 
-const COULDNT: ReadonlySet<string> = new Set(["app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed", "sandbox_services_missing", "no_session_path", "host_failed"]);
+const COULDNT: ReadonlySet<string> = new Set(["app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "egress_unverified", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed", "sandbox_services_missing", "no_session_path", "host_failed"]);
 
 function verdictOfRow(entry: SignedInUnitEntry & { unit: SignedInUnit }, row: SignedInUnitRow | undefined): { result: ScenarioProofResult; reason: SignedInProofReason; signIn?: SignInMark } {
   if (row === undefined) return { result: "could_not_check", reason: "no_verdict" };

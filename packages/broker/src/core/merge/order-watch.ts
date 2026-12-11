@@ -1,6 +1,6 @@
 // MR3b (TE-R3): what the tracking pass does with the merge order. Rovara never merges by itself (owner decision 1) and never takes a merge back; it WATCHES. When a person merges a pull request by hand on the code host
 // ahead of the one it depends on, the pass says so once (a `stuck` milestone, which the session's timeline and the chat channels carry, naming every pull request of the task), and a pull request that depends on the
-// repository still waiting stays a draft until that repository merges (the same hold the change proof and the scope question use: `held` in `trackOne`). Nothing here runs without dependency facts: a task with no facts,
+// repository still waiting stays a draft until that repository merges (the same hold the scope question uses: `held` in `trackOne`). Nothing here runs without dependency facts: a task with no facts,
 // facts that cannot be read, a dependency cycle or no pull request merged out of order is tracked exactly as it always was.
 import { createHash } from "node:crypto";
 import { repositoriesNeedingPullRequest, type CodeMilestone, type OrgId, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";

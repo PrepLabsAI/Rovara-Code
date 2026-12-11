@@ -50,7 +50,6 @@ import {
 import { noteBranchHead } from "../branch-sync/branch-writers.js";
 import { branchSyncFacts } from "../branch-sync/sync-facts.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
-import { judgeProofHold, type ProofHoldSource } from "./proof-hold.js";
 import { ownCheckSourceOf, readVerdict, stopSummaryChecks, syncSummaryCheck, type SummaryCheckSource } from "./summary-check.js";
 import { ciFixComment, postCiFixComment } from "./pr-comments.js";
 import { SWEEP_INTERVAL_MS, type MergeReadBudget, type MergeRecoveryResult } from "./budget.js";
@@ -187,11 +186,6 @@ export interface MergeTrackingDependencies {
   reportParser?: PipelineReportParser;
   /** The project's real-check mode (TE-B2): what "No CI" and unreadable CI mean for marking ready. `DEFAULT_CI_MODE` when not given. */
   ciMode?(task: TrackedTask): Promise<ProjectCiMode> | ProjectCiMode;
-  /**
-   * TE-B5: what the change proof says about a draft (the preset's mode and the facts). Without it nothing is held for the proof and a draft is taken out of draft as before; with it, a draft whose change was not proven
-   * stays a draft with the reason until a person marks it ready anyway (proof-hold.ts).
-   */
-  proofHold?: ProofHoldSource;
   /**
    * TE-B4: the one "Rovara" Check on each head (gate `summaryCheck`). Without it no Check is written and the pass behaves as it did; with it, after each pull request's pass the Check is worked out and
    * written when it changed (summary-check.ts), and a task Rovara stops following has its in-progress Check finished as neutral.
@@ -902,27 +896,18 @@ async function trackOne(
   // MARK-READY: no CI at all, so Rovara's own checks are all there is. Where a project's autonomy is "suggest" (or cannot be read) Rovara does not take such a draft out of draft: a person does.
   // Why a draft is held (the autonomy, a head that is not Rovara's, GitHub refusing) is recorded on the item and logged, so the task page and the job's logs can say it.
   const assessed = await assessReady(deps, { task, pullRequest, status, early, ci: ci.ci, ciMode, recordedHead, priorHold: prior?.readyHold });
-  const wantsReadyOtherwise = assessed.wants;
+  const wantsReady = assessed.wants;
   const hold: { current?: ReadyHold | undefined } = { current: assessed.hold };
   // A change that grew to risky stays a draft until a person keeps it and the risky reviews pass: it is not marked ready, and one a person marked ready on the code host is noted (it cannot be undone from here).
   // A task that skipped planning is also held until its tier, its reviewer's questions and any grown review are on the record for the head the host shows (never ready on a stale or untiered head).
   const scopeHeld = deps.readyHold === undefined ? false : await deps.readyHold(task, { repositoryId: pullRequest.repositoryId, headSha: status.headRevision }).catch(() => true);
   // MR3b: a pull request that depends on a repository that is still waiting, after another was merged ahead of it, stays a draft until that repository merges. Only asked of a draft that would be taken out of draft.
-  const held = scopeHeld || (wantsReadyOtherwise && status.draft && await orderHoldsReady(deps, task, pullRequest.repositoryId));
+  const held = scopeHeld || (wantsReady && status.draft && await orderHoldsReady(deps, task, pullRequest.repositoryId));
   const heldKey = `${task.taskId}#${String(pullRequest.number)}#${status.headRevision}`;
   if (held && status.state === "open" && !status.draft && !heldNotDraftLogged.has(heldKey)) {
     if (heldNotDraftLogged.size > 1_000) heldNotDraftLogged.clear();
     heldNotDraftLogged.add(heldKey);
     deps.log?.("merge_tracking.held_pull_request_not_draft", { taskId: task.taskId, number: pullRequest.number });
-  }
-  // TE-B5: a draft that would be taken out of draft is first judged on the change proof. Held (or a judgement that could not be made) keeps it a draft this pass; a person's "mark ready anyway" for this head lets it go.
-  // A pull request that is not a draft cannot be kept back and is not judged.
-  let wantsReady = wantsReadyOtherwise;
-  let markedAnyway = false;
-  if (wantsReadyOtherwise && !held && status.draft && deps.proofHold !== undefined) {
-    const gate = await judgeProofHold({ store: deps.store, timeline: deps.timeline, proofHold: deps.proofHold, budget, ...(deps.log === undefined ? {} : { log: (event: string, fields: Record<string, unknown>) => deps.log?.(event, fields) }) }, task, pullRequest, status.headRevision, now);
-    if (gate.kind !== "proceed") wantsReady = false;
-    else markedAnyway = gate.overridden === true;
   }
   let readyNow = false;
   let asked = false;
@@ -1003,7 +988,7 @@ async function trackOne(
     if (deps.summaryCheck === undefined) return;
     await syncSummaryCheck({ store: deps.store, now: deps.now, source: deps.summaryCheck, ...(deps.log === undefined ? {} : { log: (event: string, logged: Record<string, unknown>) => deps.log?.(event, logged) }) }, {
       task, pullRequest, codeHost, repositoryUrl: url, scope, budget, status: { headRevision: status.headRevision, draft: status.draft && !markedReady, state: status.state },
-      ci: ci.ci, ciMode, headByRovara: fields.headByRovara, proofHoldOn: deps.proofHold !== undefined,
+      ci: ci.ci, ciMode, headByRovara: fields.headByRovara,
       // Ready for THIS head only while the task waits for the merge: `readyAt` outlives a head, and a head of a fix round or a sync is still being worked on.
       ready: (readyNow || fields.readyAt !== undefined) && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING",
     });
@@ -1118,7 +1103,7 @@ async function trackOne(
     if (justReady) {
       const read = await readVerdict(deps.verdict, { task, repositoryId: pullRequest.repositoryId, number: pullRequest.number, headSha: status.headRevision });
       const index = Math.max(0, (task.workflow.pullRequests ?? []).findIndex((entry) => entry.repositoryId === pullRequest.repositoryId && entry.number === pullRequest.number));
-      const readyText = `Rovara marked ${inertLine(pullRequest.repositoryId)} pull request ${String(pullRequest.number)} ready for review.${readyCiWords(ci.ci)}${markedAnyway ? " It was held for its change proof and a person marked it ready anyway." : ""}`;
+      const readyText = `Rovara marked ${inertLine(pullRequest.repositoryId)} pull request ${String(pullRequest.number)} ready for review.${readyCiWords(ci.ci)}`;
       // The heading (fixed words and counts) goes in only when the milestone's own schema takes it, so words can never stop a pull request from being marked ready.
       const heading = read !== undefined && CodeMilestoneSchema.shape.verdict.safeParse(read.heading).success && `${readyText} ${read.heading}.`.length <= 500 ? read.heading : undefined;
       const readyBase = heading === undefined ? readyText : `${readyText} ${heading}.`;

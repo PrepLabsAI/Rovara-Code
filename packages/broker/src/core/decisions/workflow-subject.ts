@@ -190,7 +190,7 @@ function decisionLogItems(task: Record<string, unknown>, taskId: string, workflo
 
 /** The words the engine records for the decision: the person's own, or the fixed default, or (an override) "Approved anyway by <name>: <reason>". */
 function decisionReasonOf(given: string | undefined, decision: "APPROVE" | "REJECT" | "REQUEST_CHANGES", overridden: PlanCheckOverride | undefined, approver: Principal): string {
-  if (overridden !== undefined) return approvedAnywayLine(approver.displayName, overridden.reason).slice(0, 500);
+  if (overridden !== undefined) return approvedAnywayLine(approver.displayName, redactText(overridden.reason)).slice(0, 500);
   return given ?? (decision === "APPROVE" ? "Approved." : decision === "REJECT" ? "Rejected." : "Changes requested.");
 }
 

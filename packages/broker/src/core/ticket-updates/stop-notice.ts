@@ -3,16 +3,15 @@
 //
 // A ticket is a shared place: a stop is worded from its code alone, plus the few parameters that are plain words (a state, a step, a role, a count). The ones that can name a secret, a check, a host, a service or a model
 // are dropped (the table then says "a project secret", "A check"), and a spending limit is told by its fixed words, never a figure. The only address is the task's own page.
-import { createHash } from "node:crypto";
-import { budgetExhaustedWords, legacyWorkflowStopOf, stopOf, typedStopOf, workflowStopOf, type CodeMilestone, type StopParams, type TypedStop, type WorkflowSnapshot } from "@agentx/contracts";
+import { budgetExhaustedWords, legacyWorkflowStopOf, stopOf, typedStopOf, workflowStopOf, type StopParams, type TypedStop, type WorkflowSnapshot } from "@agentx/contracts";
 import { renderLinearStop } from "../notifier/ack.js";
-import { NEEDS_YOU_SENTENCE, RESUMED_SENTENCE } from "../notifier/words.js";
+import { NEEDS_YOU_SENTENCE } from "../notifier/words.js";
 import { plainHttpsLink } from "./text.js";
 
 /** The stop parameters that are plain words, safe for a shared ticket. */
 const PLAIN_PARAMS = ["state", "reason", "step", "role", "calls"] as const;
 
-type Blocked = Pick<WorkflowSnapshot, "state" | "blockReason" | "blockStop" | "stop">;
+export type Blocked = Pick<WorkflowSnapshot, "state" | "blockReason" | "blockStop" | "stop">;
 
 export type TicketStop =
   | { kind: "typed"; stop: TypedStop }
@@ -49,16 +48,8 @@ export function ticketStopText(found: TicketStop, taskUrl: string | undefined): 
   return page === undefined ? oneLine(words) : `${oneLine(words)}\nOpen the task: ${page}`;
 }
 
-/** Whether a milestone is the ticket's stop notice or its going-on notice. */
-export const isStopNotice = (milestone: Pick<CodeMilestone, "kind">): boolean => milestone.kind === "stopped" || milestone.kind === "resumed";
-
-/**
- * The comment of a `stopped` or `resumed` milestone and its claim key (one per milestone, so a delivery again is the same comment), or undefined when there is nothing to say: a stop that was lifted before this was delivered
- * (what the task is blocked on NOW decides the words, never a snapshot).
- */
-export function stopNoticeOf(milestone: Pick<CodeMilestone, "kind" | "at">, workflow: Blocked | undefined, taskUrl: string | undefined): { text: string; key: string } | undefined {
-  const key = `${milestone.kind}#${createHash("sha256").update(milestone.at).digest("hex").slice(0, 24)}`;
-  if (milestone.kind === "resumed") return { text: RESUMED_SENTENCE, key };
+/** What identifies the stop a ticket was told of, so the same stop committed again is not told twice and a different one is: the typed code, the limit, or the generic block. Undefined when the workflow is not blocked. */
+export function ticketStopIdOf(workflow: Blocked | undefined): string | undefined {
   const found = ticketStopOf(workflow);
-  return found === undefined ? undefined : { text: ticketStopText(found, taskUrl), key };
+  return found === undefined ? undefined : found.kind === "typed" ? `typed:${found.stop.code}` : found.kind;
 }

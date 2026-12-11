@@ -997,16 +997,6 @@ export function recordWorkflowVerification(
 }
 
 /**
- * TE-C6 -> B5: the tests the workflow's current code has as flaky on the change (they failed once and passed on the rerun, and the base was not already flaky on them), as `ProofHoldFacts.flakyOnChange` takes them.
- * Undefined when there are none or the fact is for other code. B5's host adds this one call to its `ProofHoldSource.facts`: `flakyOnChange: flakyOnChangeHoldInput(task.workflow)`.
- */
-export function flakyOnChangeHoldInput(workflow: { candidate?: { digest: string } | undefined; flakyOnChange?: { candidateDigest: string; ids: readonly string[] } | undefined } | undefined): string[] | undefined {
-  const fact = workflow?.flakyOnChange;
-  if (workflow === undefined || fact === undefined || workflow.candidate === undefined || fact.candidateDigest !== workflow.candidate.digest || fact.ids.length === 0) return undefined;
-  return [...fact.ids];
-}
-
-/**
  * A coding step of a program ends and another coding step follows it, so the code is not checked yet (a first build
  * may leave tests that fail on purpose): the workflow is ready for the next build, with no candidate recorded. A build
  * followed by checks, a review, the pull request or the program's end records its candidate and checks instead
@@ -3055,7 +3045,7 @@ export function decideWorkflow(
     const duplicate = prior.workflowRevision === request.data.expectedRevision
       && prior.decision === request.data.decision
       && prior.actorId === actor.actorId
-      && prior.reason === request.data.reason
+      && prior.reason === redactText(request.data.reason)
       && prior.artifactDigest === request.data.artifactDigest
       && prior.workBreakdownDigest === request.data.workBreakdownDigest
       && JSON.stringify(prior.selectedOptionalCheckIds ?? []) === JSON.stringify(selectedOptionalCheckIds)
@@ -3103,7 +3093,8 @@ export function decideWorkflow(
     decision: request.data.decision,
     actorId: actor.actorId,
     actorRole: actor.role,
-    reason: request.data.reason,
+    // The typed words are kept redacted: this record reaches the coder's prompt (`ownerPlanInstructions`) and every reader of the task, so a token pasted into the change text never travels.
+    reason: redactText(request.data.reason),
     ...(request.data.artifactDigest === undefined ? {} : { artifactDigest: request.data.artifactDigest }),
     ...(request.data.workBreakdownDigest === undefined ? {} : { workBreakdownDigest: request.data.workBreakdownDigest }),
     ...(current.checkPolicy === undefined ? {} : { selectedOptionalCheckIds }),

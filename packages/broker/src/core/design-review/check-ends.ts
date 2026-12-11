@@ -1,5 +1,7 @@
 import { OPERATION_SK_PREFIX } from "../task-flow/keys.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
+// NOT CALLED YET. `core/plan/check.ts` still calls `closePlanCritique` directly in five places (the plan check's cannot-start, lost-run and stopped-run ends), and a design review that ended there would hang. Design review is OFF
+// everywhere (the operator switch `DESIGN_REVIEW_ENABLED` is unset; `tests/unit/design-review-stays-off.test.ts` fails if a deploy file sets it). Replace those five calls with these two BEFORE anything turns the switch on.
 // Design review stage: the plan check's other ends, answered for a design review. The plan check closes with `closePlanCritique` when it cannot start, or its run was lost, or its run was stopped, and the
 // plan check's moves REFUSE a workflow that is reviewing a design (`runningPlanCheck`). Each of those places in `core/plan/check.ts` calls one of these instead (and nothing there calls `closePlanCritique` itself): for a plan
 // check they return exactly what the call they replace returned; for a design review they make the design review's own move (`closeDesignReview`), with what the round's keys already cost, and release the round (stored

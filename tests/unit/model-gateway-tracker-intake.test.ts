@@ -13,7 +13,7 @@ it("a Linear tracker start still mints model access with the member payer", asyn
   const h = createHarness({ understandFirst: true }); await h.registerProject();
   h.deps.startExtras = createSessionStartExtras(h.deps.companyId);
   h.deps.modelAccess = { route: async () => ({ alias: "claude-sonnet-4-5", api: "anthropic-messages", catalog: "claude-sonnet-4-5" }) };
-  const intake = intakePortsOf({ store: h.store, companyId: h.deps.companyId, now: () => h.clock.now, identity: { getPrincipal: async () => h.owner.principal, resolveExternalAccount: async () => h.owner.principal }, access: h.deps.access, flow: h.flow, owner: h.owner.principal, fenceKey: Buffer.alloc(32, 4), milestones: {} as never });
+  const intake = intakePortsOf({ store: h.store, companyId: h.deps.companyId, now: () => h.clock.now, identity: { getPrincipal: async () => h.owner.principal, resolveExternalAccount: async () => h.owner.principal }, access: h.deps.access, flow: h.flow, owner: h.owner.principal, fenceKey: Buffer.alloc(32, 4) });
   const candidate = { orgId: h.deps.companyId, project: "payments", channel: "tracker" as const, externalRef: { system: "linear", id: "issue-1", url: "https://linear.app/acme/issue/issue-1" }, title: "Fix ticket", body: "Fix ticket", actor: { kind: "person" as const, account: { provider: "linear", tenant: "", accountId: "person" } }, parent: { kind: "project" as const, id: "parent-1", title: "Payments", url: "https://linear.app/acme/project/parent-1" } };
   const answer = await ingestIntake(intake, candidate);
   if (answer.outcome !== "started") throw new Error(`Linear intake did not start: ${JSON.stringify(answer)}`);

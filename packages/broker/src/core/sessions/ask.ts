@@ -23,7 +23,14 @@ import { neutralizeSlackMentions } from "./slack-mentions.js";
 import { SessionStore } from "./store.js";
 
 /** The words a refusal says. Fixed: no refusal repeats the question or anything of the task. */
-export const ASK_RATE_TEXT = "You've asked a lot of questions lately. Try again a little later.";
+export const ASK_RATE_TEXT = "You've asked a lot of questions lately.";
+/** The refusal for a limit that is reached, with when the person can ask again: the end of the longest window that has no room left, in minutes up to an hour and in hours after. Fixed words and a time, nothing of the question or the task. */
+export function askRateRefusal(waitMs: number): string {
+  const minutes = Math.max(1, Math.ceil(waitMs / 60_000));
+  const hours = Math.ceil(minutes / 60);
+  const when = minutes <= 60 ? `${String(minutes)} minute${minutes === 1 ? "" : "s"}` : `${String(hours)} hours`;
+  return `${ASK_RATE_TEXT} You can ask again in about ${when}.`;
+}
 export const ASK_BUSY_TEXT = "One question at a time: wait for the answer to your last one.";
 export const ASK_CLOSED_TEXT = "This task is closed, so it can't be asked about.";
 export const ASK_UNAVAILABLE_TEXT = "Couldn't answer that just now.";
@@ -103,7 +110,7 @@ const causeOf = (error: unknown): string | undefined => {
 const OWN_FAILURES: ReadonlySet<string> = new Set(["access_lost", "no_answerer", "no_context", "no_model", "provider_not_set_up", "no_credential", "sign_in_failed", "request_not_allowed"]);
 
 /** A shared counter in a window (a person's hour, a task's day): whether there is room, and the write that takes one place, conditioned on the counter as it was read. */
-async function rateStep(store: DocumentStore, key: { pk: string; sk: string }, scope: { orgId: OrgId; sessionId?: string }, limit: number, windowMs: number, nowMs: number): Promise<{ room: boolean; item: TransactItem }> {
+async function rateStep(store: DocumentStore, key: { pk: string; sk: string }, scope: { orgId: OrgId; sessionId?: string }, limit: number, windowMs: number, nowMs: number): Promise<{ room: boolean; resetsAtMs: number; item: TransactItem }> {
   const window = Math.floor(nowMs / windowMs) * windowMs;
   const stored = await store.get(key);
   const seenWindow = stored?.["windowStart"];
@@ -112,6 +119,7 @@ async function rateStep(store: DocumentStore, key: { pk: string; sk: string }, s
   const count = typeof seenWindow === "number" && seenWindow === window && typeof seenCount === "number" ? seenCount : 0;
   return {
     room: count < limit,
+    resetsAtMs: window + windowMs,
     item: {
       kind: "put",
       item: { ...key, entityType: "SESSION_RATE", orgId: scope.orgId, ...(scope.sessionId === undefined ? {} : { sessionId: scope.sessionId }), windowStart: window, count: count + 1, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor((window + 2 * windowMs) / 1000) },
@@ -293,7 +301,9 @@ export function createAsk(deps: AskDependencies) {
         const person = await rateStep(deps.store, sessionRateKey(orgId, sessionId, askerKey, "ask"), scope, ASK_RATE.perPersonPerHour, HOUR_MS, nowMs);
         const everyone = await rateStep(deps.store, sessionRateKey(orgId, sessionId, "task", "ask_day"), scope, ASK_RATE.perTaskPerDay, DAY_MS, nowMs);
         const acrossTasks = await rateStep(deps.store, personAllTasksKey(orgId, askerKey), { orgId }, ASK_PER_PERSON_ALL_TASKS_PER_HOUR, HOUR_MS, nowMs);
-        if (!person.room || !everyone.room || !acrossTasks.room) throw agentXError("TOO_MANY_REQUESTS", ASK_RATE_TEXT);
+        const full = [person, everyone, acrossTasks].filter((step) => !step.room);
+        // Every window that has no room must reset before this person can ask: so the longest wait is the one told.
+        if (full.length > 0) throw agentXError("TOO_MANY_REQUESTS", askRateRefusal(Math.max(...full.map((step) => step.resetsAtMs)) - nowMs));
         const lock = await deps.store.get(lockKey);
         if (lock !== undefined && typeof lock["expiresAt"] === "number" && lock["expiresAt"] > nowMs) throw agentXError("TASK_BUSY", ASK_BUSY_TEXT);
         const result = await deps.store.transact([

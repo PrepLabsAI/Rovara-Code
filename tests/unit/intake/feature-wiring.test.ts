@@ -17,9 +17,8 @@ async function world(companyId: OrgId = A) {
   await h.registerProject();
   await h.registerProject({ ...((await import("../../support/task-flow-harness.js")).definition), name: "ledger" });
   const log = vi.fn();
-  const deliver = vi.fn(async () => undefined);
-  const items = vi.fn((input: { kind: string; taskId: string }) => [{ kind: "put" as const, item: { pk: "MOMENTS", sk: input.taskId, kind: input.kind } }]);
-  const ports = intakePortsOf({ store: h.store, companyId, now: () => h.clock.now, log, identity: { getPrincipal: async () => h.owner.principal, resolveExternalAccount: async () => h.owner.principal }, access: h.deps.access, flow: h.flow, owner: h.owner.principal, fenceKey: Buffer.alloc(32, 1), milestones: { items, deliver } });
+  const told = vi.fn(async () => undefined);
+  const ports = intakePortsOf({ store: h.store, companyId, now: () => h.clock.now, log, identity: { getPrincipal: async () => h.owner.principal, resolveExternalAccount: async () => h.owner.principal }, access: h.deps.access, flow: h.flow, owner: h.owner.principal, fenceKey: Buffer.alloc(32, 1), told });
   const features = createFeatureStore({ store: h.store, companyId, audit: h.deps.audit, now: () => h.clock.now });
   const start = async (over: { parent?: typeof parent; url?: string; project?: string; system?: "linear" | "jira" } = {}) => {
     const id = randomUUID();
@@ -31,8 +30,7 @@ async function world(companyId: OrgId = A) {
     expect(await readIntakeItem(ports.table, companyId, candidate.project, intakeItemIdOf(system, id))).toMatchObject({ state: "started", taskId: result.taskId, startedBy: developerIdOf(h.owner.principal) });
     expect(await h.store.get({ pk: `DEVTASK#${result.taskId}`, sk: "META" })).toMatchObject({ origin: "tracker", ticket: { system } });
     expect(await ports.sessionOfTicket(companyId, { kind: "tracker_item", ...candidate.externalRef })).toBeDefined();
-    expect(items).toHaveBeenCalledWith(expect.objectContaining({ kind: "started", taskId: result.taskId }), 1, {});
-    expect(deliver).toHaveBeenCalledWith(result.taskId);
+    expect(told).toHaveBeenCalledWith(result.taskId);
     return result.taskId;
   };
   return { h, features, ports, log, start };

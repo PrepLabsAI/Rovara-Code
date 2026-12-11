@@ -12,10 +12,11 @@ import {
   NOT_A_SETUP_ADMIN, SETUP_SKIPS_BODY, SETUP_SKIPS_STALE, SETUP_STATUS_UNREADABLE, readProjectSetupStatus, readSkips, setupSkipsKey,
 } from "../../packages/broker/src/aws/project-setup-status.js";
 import { projectSettingsKey } from "../../packages/broker/src/aws/project-settings.js";
-import { setupPartition } from "../../packages/broker/src/core/environment/keys.js";
+import { setupAgentKey, setupPartition } from "../../packages/broker/src/core/environment/keys.js";
+import { SETUP_AGENT_FAILURES } from "../../packages/broker/src/core/environment/run-state.js";
 import { evalDiscoveryKey } from "../../packages/broker/src/core/eval-plan/eval-discovery.js";
 import { modelSelectionPolicyKey } from "../../packages/broker/src/core/model-selection/policy-store.js";
-import { workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
+import { taskKey, workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { companyWorkspaceKey } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -103,6 +104,13 @@ function savedEnvironment(h: Harness, company: string, project: string, repo = "
   const digest = environmentDigest(body);
   h.db.set({ ...environmentRevisionKey(company, project, repo, 1), entityType: "ENV_REVISION", ...body, revision: 1, parent: 0, digest, savedAt: TIME, savedBy: { kind: "person", id: "p" }, via: "person", ...(noTests === undefined ? {} : { noAutomatedTests: noTests }) });
   h.db.set({ ...environmentCurrentKey(company, project, repo), entityType: "ENV_CURRENT", repo, revision: 1, digest });
+}
+const RUN_STARTED = "2026-11-17T11:00:00.000Z";
+/** A Get ready run that ended: the project's pointer (SETUP_DRAFT, AGENT) and its `setup_agent` task with the end the run recorded. */
+function endedRun(h: Harness, company: string, project: string, result: Record<string, unknown>) {
+  const taskId = `66666666-6666-4666-8666-${(company === A ? "1" : "2").padStart(12, "0")}`;
+  h.db.set({ ...setupAgentKey(company, project), entityType: "SETUP_AGENT", orgId: company, project, taskId, requestId: "req-1", requestedBy: ADA, basedOnRevision: 1, startedAt: RUN_STARTED, limits: {} });
+  h.db.set({ ...taskKey(taskId), entityType: "DEVELOPER_TASK", orgId: company, companyId: company, taskId, project, purpose: "setup_agent", sessionId: "sess-1", setupAgentResult: result });
 }
 /** A task a person started: the workspace in the project's index, its pointer and the task. */
 function realTask(h: Harness, company: string, project: string, id: string, purpose?: string, legacy = false) {
@@ -211,11 +219,12 @@ describe("the checklist's rows, each from its own records", () => {
   it("first task: a setup run's workspace is not a task; a task a person started is, and an old unscoped row never counts", async () => {
     const h = companyA();
     realTask(h, A, "alpha", "1", "setup_agent");
-    expect((await h.ok()).firstTask).toEqual({ state: "needs_you", hasTask: false, canStart: false });
+    // N5: a first task can start with no finished setup run (the AI row is done by default here).
+    expect((await h.ok()).firstTask).toEqual({ state: "needs_you", hasTask: false, canStart: true });
     h.db.set({ pk: workspacePartition(A, "77777777-7777-4777-8777-777777777777"), sk: "META", entityType: "WORKSPACE", id: "77777777-7777-4777-8777-777777777777", companyId: A, orgId: A, projectName: "alpha", workspaceProject: workspaceProjectIndexValue(A, "alpha"), workspaceCreatedAt: TIME });
     expect((await h.ok()).firstTask.hasTask).toBe(false);
     realTask(h, A, "alpha", "2");
-    expect((await h.ok()).firstTask).toEqual({ state: "done", hasTask: true, canStart: false });
+    expect((await h.ok()).firstTask).toEqual({ state: "done", hasTask: true, canStart: true });
 
     // #1650: a plain-named (unscoped) index row, seen from company A, is never read (company A reads its own partition only).
     const foreign = companyA();
@@ -281,11 +290,32 @@ describe("the setup row follows the saved Environment (SETUP-AGENT-REMOVAL)", ()
     documentClient: h.db, tableName: "State", now: () => NOW, companyId: A, project: "alpha", definition: { revision: 1, repositories },
     viewer: { companyRole: "admin", projectAdmin: false }, readers: { channels: async () => [] },
   }));
-  it("no saved Environment: the row needs you, and the first task cannot start", async () => {
+  it("no saved Environment and no run ever: the row needs you with status none, and the first task can still start (N5: a task is never blocked by setup)", async () => {
     const h = companyA();
     const body = await read(h);
     expect(body.setupRun).toEqual({ state: "needs_you", status: "none", approval: "none" });
-    expect(body.firstTask.canStart).toBe(false);
+    expect(body.firstTask.canStart).toBe(true);
+  });
+  // Row 139: the row reads the run's real result, never a hard-coded "none".
+  it("a run that ended and saved nothing: the row says how it ended, with its stop word, its fixed sentence and what it cost", async () => {
+    const h = companyA();
+    endedRun(h, A, "alpha", { status: "failed", stop: "time_used", failure: SETUP_AGENT_FAILURES.time_used, summary: { stop: "time_used", commandsRun: 7, spendCents: 42, elapsedMs: 900_000, hostAsks: 0, partial: true } });
+    const body = await read(h);
+    expect(body.setupRun).toEqual({ state: "needs_you", status: "failed", approval: "none", startedAt: RUN_STARTED, elapsedMs: 900_000, costCents: 42, commandsRun: 7, partial: true, stop: "time_used", failure: SETUP_AGENT_FAILURES.time_used });
+    expect(body.firstTask.canStart).toBe(true);
+  });
+  it("a run that ended ready but saved nothing reads ready; one that stopped at a limit with a partial proposal reads failed", async () => {
+    const h = companyA();
+    endedRun(h, A, "alpha", { status: "ready", stop: "proposed", summary: { stop: "proposed", commandsRun: 3, spendCents: 9, elapsedMs: 60_000, hostAsks: 0, partial: false } });
+    expect((await read(h)).setupRun).toMatchObject({ state: "needs_you", status: "ready", costCents: 9, commandsRun: 3, stop: "proposed" });
+    endedRun(h, A, "alpha", { status: "ready", stop: "budget_used", summary: { stop: "budget_used", commandsRun: 3, spendCents: 99, elapsedMs: 60_000, hostAsks: 0, partial: true } });
+    expect((await read(h)).setupRun).toMatchObject({ state: "needs_you", status: "failed", partial: true, stop: "budget_used" });
+  });
+  it("a run another company started under the same project name is never read", async () => {
+    const h = companyA();
+    h.join(CAT, B, "admin"); h.project("alpha", B);
+    endedRun(h, B, "alpha", { status: "failed", stop: "time_used", failure: SETUP_AGENT_FAILURES.time_used });
+    expect((await read(h)).setupRun).toEqual({ state: "needs_you", status: "none", approval: "none" });
   });
   it("every repository saved: the row is done (approved, check ready), the eval row is done by itself and the first task can start", async () => {
     const h = companyA();
@@ -627,9 +657,12 @@ describe("what did not change", () => {
     const joinRows = ["GET /v1/dev/join/found full", "GET /v1/dev/join/requests full", "POST /v1/dev/join full", "DELETE /v1/dev/join/requests/{companyId} full", "GET /v1/dev/company/join full", "PUT /v1/dev/company/join/policy full", "POST /v1/dev/company/join/requests/{personId}/approve full", "POST /v1/dev/company/join/requests/{personId}/decline full"];
     expect(rows.filter((row) => joinRows.includes(row))).toEqual(joinRows);
     expect(rows.filter((row) => row === testModelRow)).toEqual([testModelRow]);
-    const withPreview = rows.filter((row) => row !== testModelRow && row !== modelChangeRow && !modelPolicyRows.includes(row) && !slackLinkRows.includes(row) && !personSecurityRows.includes(row) && !identityLinkRows.includes(row) && !joinRows.includes(row) && !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && !environmentRows.includes(row) && !secretsRows.includes(row) && !addressRows.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode && row !== taskView && row !== taskAction);
+    // Row 141 (rule D): the project profile read is one added row, full access only; removing exactly that row gives back the pins below.
+    const profileRow = "GET /v1/dev/projects/{project}/profile full";
+    expect(rows.filter((row) => row === profileRow)).toEqual([profileRow]);
+    const withPreview = rows.filter((row) => row !== testModelRow && row !== profileRow && row !== modelChangeRow && !modelPolicyRows.includes(row) && !slackLinkRows.includes(row) && !personSecurityRows.includes(row) && !identityLinkRows.includes(row) && !joinRows.includes(row) && !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && !environmentRows.includes(row) && !secretsRows.includes(row) && !addressRows.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode && row !== taskView && row !== taskAction);
     const existing = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(existing).toHaveLength(DEV_ROUTES.length - 77);
+    expect(existing).toHaveLength(DEV_ROUTES.length - 78);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(rows.filter((row) => movedIntake.includes(row))).toEqual([]);

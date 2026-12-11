@@ -410,7 +410,7 @@ describe("review findings", () => {
 });
 
 describe("one set of words for the description and the Check (design rule 2.1.7)", () => {
-  const RECEIVED = { proof: { kind: "proceed" as const, warns: false, relaxed: false, provenCount: 1, reasons: [] }, ci: "passing" as const, ciMode: "their_ci_fix" as const, fullSuite: "not_needed" as const, firstSeenAtMs: 0, nowMs: 60_000 };
+  const RECEIVED = { proof: { kind: "proceed" as const, provenCount: 1 }, ci: "passing" as const, ciMode: "their_ci_fix" as const, fullSuite: "not_needed" as const, firstSeenAtMs: 0, nowMs: 60_000 };
   // Mutant K1: the Check's lines are written apart from the description's and drift (here: the list is left out of the Check).
   it("the Check is given the very lines the description prints, and takes them", () => {
     const v = verdict({ weakening: { weaker: ["Snapshot files changed: a.snap"], flags: [], notCompared: [] }, mergeOrder: ["Merge the app first."] });

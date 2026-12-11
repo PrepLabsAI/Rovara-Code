@@ -86,7 +86,7 @@ export const DECISION_REFUSAL_WORDS: Readonly<Record<string, string>> = {
   not_waiting: "That is no longer waiting for an answer.",
   link_gone: "This chat account is no longer linked to that Rovara account, so nothing was done. Link it again, or decide on the task page.",
   expired: "That request has expired. Look at the task page.",
-  empty_reason: "Say what should change: press Request changes again and type it in the box.",
+  empty_reason: "Say what should change: press Ask for changes again and type it in the box.",
 };
 const GENERIC_REFUSAL = "That could not be applied from here. Open the task page and decide there.";
 export const decisionRefusalWords = (reason: string): string => DECISION_REFUSAL_WORDS[reason] ?? GENERIC_REFUSAL;

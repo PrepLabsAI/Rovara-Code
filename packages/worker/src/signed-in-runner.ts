@@ -30,12 +30,18 @@ const CLEANUP_RESERVE_MS = 20_000;
 const FILE_OP_S = 20;
 const PROBE_MS = 5_000;
 const STOP_MS = 10_000;
+/** The removal of a side's folder has this much time of its own, whatever happened to the unit's signal (a cancel must not leave the seeded accounts behind). */
+const FOLDER_REMOVAL_MS = FILE_OP_S * 1000 + 5_000;
 /** The run's own folder inside the sandbox: the accounts and the app's data, removed when the side is over. */
 const RUN_DIR_ROOT = "/tmp";
 const CHUNK = 3_000;
 
-/** What `createSignedInRunnerFor` may be given in a test: the clock and the names. Production gives none. */
-export type SignedInRunnerOptions = Readonly<{ now?: () => number; newName?: () => string; seccompProfile?: () => string }>;
+/**
+ * What `createSignedInRunnerFor` may be given: the clock and the names (tests), and `egressControlled`, whether a run's app is cut off from everything but the run (the sandbox on an internal-only network, or a count of the
+ * connections it makes). Production gives NONE: the task sandbox is on the gateway network (its allowlisted egress), no side runs on an internal-only one and nothing counts the app's connections, so `egressAttempts` could only
+ * ever say 0. Without a real control a unit ends "Couldn't check" (`egress_unverified`) before anything starts, and is never "proven": a candidate that called a real service would otherwise be proven.
+ */
+export type SignedInRunnerOptions = Readonly<{ now?: () => number; newName?: () => string; seccompProfile?: () => string; egressControlled?: (work: BrowserEvidenceWorkInput) => boolean }>;
 
 /** The runner for one run, from what the run holds. `onFault` is told the one kind of error that must stop the task (`isWorkspaceUnsafe`). */
 export type SignedInRunnerFor = (work: BrowserEvidenceWorkInput, onFault: (error: Error) => void) => SignedInUnitRunner;
@@ -125,13 +131,16 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
   const now = options.now ?? Date.now;
   return (work, onFault) => {
     let faulted = false;
-    const unitStart = now();
     return async ({ unit, app, signal }) => {
+      // Each unit has its own window: the units of one run do not share one.
+      const unitStart = now();
       if (faulted) return signedInCouldntCheck("a", "host_failed");
       const admitted = admit(work, options);
       const value = appValueOf(app);
       if (admitted === undefined) return signedInCouldntCheck("a", "session_path_not_available");
       if (value === undefined) return signedInCouldntCheck("a", "app_did_not_start");
+      // No real control of the app's egress, no proof: the unit is not started (see `SignedInRunnerOptions`).
+      if (options.egressControlled?.(work) !== true) return signedInCouldntCheck("a", "egress_unverified");
       // Fixed here, so the helpers below (function declarations lose a check made above them) read them without a guess.
       const sandboxSide: Admitted = admitted;
       const appSide: AppCapability = value;
@@ -221,7 +230,8 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
               stopApp.abort();
               try { await appRun; } catch (error) { if (isWorkspaceUnsafe(error)) fault ??= error as Error; }
               // The run's folder goes with the side, whatever happened (its own removal never hides an earlier result).
-              await sandbox.run({ command: "node", args: ["-e", "require('fs').rmSync(process.env.ROVARA_P,{recursive:true,force:true})"], cwd: sandboxSide.repositoryDirectory, env: { ROVARA_P: dir }, timeoutMs: FILE_OP_S * 1000 }).catch(() => undefined);
+              // With its own signal, which only a timeout ends: the unit's signal is the one a cancel aborts, and a removal run with it would leave the seeded accounts in the sandbox.
+              await sandboxRunnerOver(work, sandboxSide.cwd, AbortSignal.timeout(FOLDER_REMOVAL_MS)).run({ command: "node", args: ["-e", "require('fs').rmSync(process.env.ROVARA_P,{recursive:true,force:true})"], cwd: sandboxSide.repositoryDirectory, env: { ROVARA_P: dir }, timeoutMs: FILE_OP_S * 1000 }).catch(() => undefined);
             }
             // The port must be free again before the other side starts: an app that left its group would answer for the next code.
             if (fault === undefined && !(await portFree().catch(() => false))) return "app_did_not_start";
@@ -230,6 +240,8 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
 
           return Object.freeze({
             async startApp(side: SignedInSideName, env: Readonly<Record<string, string>>) {
+              // A fault that must stop the task (the base side's files not put back): the other side is not started.
+              if (fault !== undefined) return "app_did_not_start" as const;
               // The base side gets half of what is left, the candidate's the rest: the first side can never use the second one's time.
               const left = unitDeadline - now();
               const deadline = now() + (side === "base" ? Math.floor(left / 2) : left);
@@ -241,7 +253,7 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
             },
             // The side took its own app down before it answered.
             async stopApp() { /* nothing is left running */ },
-            // The sandbox's network policy is the control; there is no counter of the app's own connections on this host, so none are reported.
+            // No counter of the app's own connections exists on this host: the unit only gets here when `egressControlled` says the app had nowhere to go (never in production, see `SignedInRunnerOptions`).
             egressAttempts: () => 0,
             blockedBrowserRequests: () => blocked,
             async signIn({ side, roleProfileId }) {

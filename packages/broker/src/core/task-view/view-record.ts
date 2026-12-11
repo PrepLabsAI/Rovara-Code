@@ -3,7 +3,7 @@
 //
 // `version` is the workflow's own revision: it rises when the engine moves the task. A change the revision does not see (CI turns green, the queue moves) still changes the view, so a poller trusts the ETag, never the number.
 import { createHash } from "node:crypto";
-import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
+import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { clip } from "./view.js";
 
@@ -26,6 +26,8 @@ export interface TaskViewExtras {
   deciders?: string | undefined;
   mergeApproval?: TaskViewMergeApproval | undefined;
   needs?: TaskViewNeeds | undefined;
+  /** The overrides on the task (`viewOverridesOf`), for every reader of the view. */
+  overrides?: TaskViewOverride[] | undefined;
 }
 
 /** Where the task was asked from, in the view's five words: the origin the server wrote, else the client the task started under. */
@@ -105,6 +107,16 @@ function questionsOf(workflow: Pick<WorkflowSnapshot, "intent"> | undefined): Ta
   }));
 }
 
+/**
+ * The capability sentence the Give work page shows ("Proof here: tests and pictures."), worked out from the ONE proof record the view carries: tests when a check ran and passed, or a proven requirement stands on a check (a failed or could-not-run check is no proof), pictures when the browser run kept
+ * any. Nothing when the record holds neither (a task before its first check), so the page never claims a kind of proof the record does not have.
+ */
+export function proofHereOf(proof: ProofSummary): string {
+  const tests = proof.checks.some((check) => check.result === "pass") || proof.requirements.some((requirement) => requirement.status === "proven" && requirement.evidence.some((item) => item.kind === "check"));
+  const pictures = proof.pictures.length > 0;
+  return !tests && !pictures ? "" : `Proof here: ${tests && pictures ? "tests and pictures" : tests ? "tests" : "pictures"}.`;
+}
+
 /** The full task view for one reader: the core the standing computed, and the record's own facts. No read; the caller passes the money it already holds. */
 /** The members of a record that have a value; an undefined one is left out of the view, so a reader never sees a key it cannot use. */
 const presentOnly = <T extends Record<string, unknown>>(members: T): Partial<T> => Object.fromEntries(Object.entries(members).filter(([, value]) => value !== undefined)) as Partial<T>;
@@ -112,18 +124,19 @@ const presentOnly = <T extends Record<string, unknown>>(members: T): Partial<T> 
 export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras: TaskViewExtras = {}): TaskView {
   const cost = costOf(extras.money, record.runEstimate === undefined ? undefined : { lowUsd: record.runEstimate.lowUsd, highUsd: record.runEstimate.highUsd });
   const questions = core.wait?.code === "QUESTION" ? questionsOf(record.workflow) : undefined;
+  const proof = extras.proof ?? proofSummaryOf(record.workflow);
   return {
     id: record.taskId, version: record.workflow?.revision ?? 0,
     project: { id: record.project, name: record.project },
     source: { kind: sourceKindOf(record), requestedBy: { id: record.developerId, name: record.developerName } },
     asked: record.requestText ?? record.title, title: clip(record.title, 80),
     ...core, ...(questions === undefined || core.wait === undefined ? {} : { wait: { ...core.wait, questions } }),
-    proof: extras.proof ?? proofSummaryOf(record.workflow),
+    proof,
     ...(cost === undefined ? {} : { cost }),
     prs: pullRequestsOf(record.workflow, extras.prChecks ?? "none"),
-    proofHere: "", updatedAt: record.updatedAt,
+    proofHere: proofHereOf(proof), updatedAt: record.updatedAt,
     // The members the page may add when it has them: left out (never null or empty) when this install does not serve them.
-    ...presentOnly({ canMessage: extras.canMessage, card: extras.card, approvedBy: extras.approvedBy, deciders: extras.deciders, mergeApproval: extras.mergeApproval, needs: extras.needs }),
+    ...presentOnly({ canMessage: extras.canMessage, card: extras.card, approvedBy: extras.approvedBy, deciders: extras.deciders, mergeApproval: extras.mergeApproval, needs: extras.needs, overrides: extras.overrides }),
     ...(extras.card !== undefined || extras.cardUnavailable === undefined || core.wait?.code !== "PLAN_APPROVAL" ? {} : { cardUnavailable: extras.cardUnavailable }),
   };
 }

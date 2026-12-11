@@ -228,14 +228,16 @@ export function modelCallStopOf(facts: ModelCallStopFacts): TypedStop {
   const signal = facts.signal ?? undefined;
   if (signal === GATEWAY_STOPS.company_limit_not_set.signal) return stopOf("COMPANY_LIMIT_REACHED", { state: "not_set" }, extras);
   if (signal === GATEWAY_STOPS.rovara_ai_not_confirmed.signal) return stopOf("AI_NOT_SET_UP", undefined, extras);
-  if (signal === MODEL_NOT_ENABLED_SIGNAL || signal === MODEL_NOT_OFFERED_SIGNAL) return stopOf("MODEL_UNAVAILABLE", model, extras);
+  // A rejected key, a model the company's account does not offer and a used-up quota are the company's to fix: the `reason` makes the stop name the admin (typed-stop-words.ts).
+  if (signal === MODEL_NOT_ENABLED_SIGNAL || signal === MODEL_NOT_OFFERED_SIGNAL) return stopOf("MODEL_UNAVAILABLE", { ...model, reason: "model_not_offered" }, extras);
   if (signal === MODEL_QUOTA_SIGNAL) return stopOf("MODEL_UNAVAILABLE", { ...model, reason: "quota" }, extras);
   if (signal === RUN_PRICE_REFUSED_SIGNAL) return stopOf("COMPANY_LIMIT_REACHED", { state: "price_changed" }, extras);
   if (signal === RUN_PRICE_ROSE_SIGNAL) return stopOf("COMPANY_LIMIT_REACHED", { state: "price_rose" }, extras);
   if (signal === PROVIDER_REFUSED_SIGNAL) return stopOf("PROVIDER_ERROR", { reason: signal }, extras);
   switch (facts.class) {
     case "limit-or-rate-limited": return stopOf("RATE_LIMITED", model, extras);
-    case "key-rejected": case "model-not-found": case "not-in-catalog": return stopOf("MODEL_UNAVAILABLE", model, extras);
+    case "key-rejected": return stopOf("MODEL_UNAVAILABLE", { ...model, reason: "key_rejected" }, extras);
+    case "model-not-found": case "not-in-catalog": return stopOf("MODEL_UNAVAILABLE", { ...model, reason: "model_not_offered" }, extras);
     case "secret-unreadable": return stopOf("AI_NOT_SET_UP", undefined, extras);
     case "request-rejected": case "provider-outage": case "unreachable": return stopOf("PROVIDER_ERROR", { class: facts.class }, extras);
     case "did-not-finish": return stopOf("PROVIDER_ERROR", { reason: "no_answer" }, extras);

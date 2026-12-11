@@ -13,23 +13,31 @@ export const MERGE_FAILED_REASON_MIN = 10;
 export const MERGE_FAILED_REASON_MAX = 500;
 
 /** The proof's standing at the moment of the press: how many requirements read "Couldn't check" and how many read "Failed". */
-export type MergeProofStanding = { couldNotCheck: number; failed: number };
+export type MergeProofStanding = {
+  couldNotCheck: number;
+  /** Requirements that read "Failed" PLUS the checks that failed (`mergeProofStandingOf`): a failed check needs a reason too, as the proof's own words ("Not safe to merge yet") say. */
+  failed: number;
+  /** How many of `failed` are checks (absent: none), so the confirm can say which they are. */
+  failedChecks?: number | undefined;
+};
 
 const requirements = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
 
 export const MERGE_PROOF_WORDS = {
   acceptUnchecked: (count: number): string => `I accept that ${count === 1 ? "1 requirement" : `these ${String(count)} requirements`} couldn't be checked`,
-  failedReason: `Why is it OK to merge with a failed requirement? (at least ${String(MERGE_FAILED_REASON_MIN)} characters)`,
+  failedReason: `Why is it OK to merge with a failed requirement or check? (at least ${String(MERGE_FAILED_REASON_MIN)} characters)`,
   askToFix: "Ask Rovara to fix",
   /** The refusals, in the words a person reads. */
   needsAccept: (count: number): string => `Tick the box to accept that ${requirements(count)} couldn't be checked, then merge.`,
-  needsReason: `Say why it is OK to merge with a failed requirement (at least ${String(MERGE_FAILED_REASON_MIN)} characters), or ask Rovara to fix it.`,
+  needsReason: `Say why it is OK to merge with a failed requirement or check (at least ${String(MERGE_FAILED_REASON_MIN)} characters), or ask Rovara to fix it.`,
+  /** The typed reason is longer than the record keeps: it is refused, never cut. */
+  reasonTooLong: `That reason is too long. Keep it to ${String(MERGE_FAILED_REASON_MAX)} characters or fewer.`,
   /** The proof could not be read now: nothing is merged on a proof nobody read. */
   unreadable: "Rovara could not read the proof for this task, so it did not merge. Try again in a moment.",
   /** The proof is not what the person was shown (a count moved, or they accepted a count that is not the count now). */
   changed: "The proof changed after you looked. Reload the page and check it again before you merge.",
   /** Slack cannot type a reason: the person goes to the task page for a failed requirement. */
-  needsPage: "A failed requirement needs a reason, which can't be typed here. Open the task page to merge it, or ask Rovara to fix it.",
+  needsPage: "A failed requirement or check needs a reason, which can't be typed here. Open the task page to merge it, or ask Rovara to fix it.",
 } as const;
 
 /**
@@ -58,6 +66,11 @@ export function mergeProofRefusal(standing: MergeProofStanding | undefined, answ
     if (answer.acceptUnchecked === undefined) return { kind: "needs_input", words: MERGE_PROOF_WORDS.needsAccept(standing.couldNotCheck) };
     if (answer.acceptUnchecked !== standing.couldNotCheck) return { kind: "changed", words: MERGE_PROOF_WORDS.changed };
   }
-  if (standing.failed > 0 && Array.from((answer.failedReason ?? "").trim()).length < MERGE_FAILED_REASON_MIN) return { kind: "needs_input", words: MERGE_PROOF_WORDS.needsReason };
+  if (standing.failed > 0) {
+    const length = Array.from((answer.failedReason ?? "").trim()).length;
+    if (length < MERGE_FAILED_REASON_MIN) return { kind: "needs_input", words: MERGE_PROOF_WORDS.needsReason };
+    // Never cut to fit: a reason over the limit is refused, so the line on the record is exactly what the person typed (after it is redacted whole).
+    if (length > MERGE_FAILED_REASON_MAX) return { kind: "needs_input", words: MERGE_PROOF_WORDS.reasonTooLong };
+  }
   return undefined;
 }

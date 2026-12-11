@@ -152,7 +152,7 @@ export const SIGNED_IN_STATUSES = ["proven", "not_proven", "couldnt_check"] as c
 export type SignedInStatus = (typeof SIGNED_IN_STATUSES)[number];
 export const SIGNED_IN_REASONS = [
   "proven",
-  "app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed", "sandbox_services_missing", "no_session_path", "issued_not_registered",
+  "app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "egress_unverified", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed", "sandbox_services_missing", "no_session_path", "issued_not_registered",
   "candidate_fails", "passes_without_the_change", "test_does_not_name_it", "no_role_contrast",
   "host_failed",
 ] as const;
@@ -166,6 +166,7 @@ export const SIGNED_IN_WORDS: Readonly<Record<SignedInReason, string>> = Object.
   session_path_not_available: "Couldn't check: Rovara has no way to sign in to this app in its sandbox yet.",
   assertion_not_run: "Couldn't check: a page of the check did not load for a signed-in person.",
   egress_attempted: "Couldn't check: the app tried to reach a service outside Rovara's sandbox, which is not allowed during a signed-in check.",
+  egress_unverified: "Couldn't check: Rovara could not shut the app off from the network during this check, so it could not show the app reached nothing outside its sandbox.",
   output_leak: "Couldn't check: the run's output held a value that must not leave the sandbox, so it was dropped.",
   recipe_refused: "Couldn't check: the sign-in plan for this app was refused.",
   stand_in_unavailable: "Couldn't check: this app signs in through a service Rovara has no stand-in for in its sandbox yet.",

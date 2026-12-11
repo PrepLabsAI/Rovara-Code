@@ -30,17 +30,18 @@ async function understood(w: World, assessment: IntentAssessment): Promise<Workf
 }
 
 describe("what a big task is", () => {
-  it("is each closed signal on its own: design needed, a high-risk reason, the Full path, a risky change; and nothing for a small one", () => {
+  it("is each closed signal on its own: design needed, a high-risk reason, a risky change; and nothing for a small one, the Full path included", () => {
     const at = NOW;
     expect(bigTaskReasons({ assessment: ready(), at })).toEqual([]);
     expect(bigTaskReasons({ assessment: ready({ design: { needed: true, reasons: ["new_api"], note: "A new API" } }), at })).toEqual(["design_needed"]);
     // A high-risk reason counts even when Understand said the design is not needed (code reads the closed list, never the model's say-so).
     expect(bigTaskReasons({ assessment: ready({ design: { needed: false, reasons: ["money"], note: "Money" } }), at })).toEqual(["high_risk_reason"]);
-    expect(bigTaskReasons({ assessment: ready({ path: "FULL" }), at })).toEqual(["full_path"]);
+    // The Full path alone is not a signal (owner 2026-12-11).
+    expect(bigTaskReasons({ assessment: ready({ path: "FULL" }), at })).toEqual([]);
     expect(bigTaskReasons({ assessment: ready(), requestText: "Fix the typo in README.md", at })).toEqual([]);
     expect(bigTaskReasons({ assessment: ready(), requestText: "Change .github/hooks/pre-push and infra/lib/app.ts", at })).toEqual(["risky_change"]);
     expect(bigTaskReasons({ assessment: { kind: "questions", restatement: "x", questions: [{ id: "q1", text: "Which one?" }] }, at })).toEqual([]);
-    expect(BIG_TASK_REASONS).toHaveLength(4);
+    expect(BIG_TASK_REASONS).toEqual(["design_needed", "high_risk_reason", "risky_change"]);
     for (const reason of DESIGN_REASONS) expect(isBigTask({ assessment: ready({ design: { needed: false, reasons: [reason], note: "x" } }), at }), reason).toBe(["data_model", "auth", "money", "pii", "cross_repo_or_service", "infrastructure"].includes(reason));
   });
 
@@ -51,6 +52,7 @@ describe("what a big task is", () => {
     expect(resolveDesignMode({ setting: none, assessment: small, byDefault: { big: false } })).toMatchObject({ on: false, decidedBy: "auto", offBecause: "not_needed" });
     // Without `byDefault` (a project that chose Auto) only Understand's own `design.needed` turns it on, as ever.
     expect(resolveDesignMode({ setting: none, assessment: ready({ path: "FULL" }) })).toMatchObject({ on: false });
+    expect(resolveDesignMode({ setting: none, assessment: ready({ path: "FULL" }), byDefault: { big: false } })).toMatchObject({ on: false, offBecause: "not_needed" });
     const never = markEffective({ ...none, mode: "never" });
     const always = markEffective({ ...none, mode: "always" });
     expect(resolveDesignMode({ setting: never, assessment: small, byDefault: { big: true } })).toMatchObject({ on: false, decidedBy: "never" });
@@ -77,7 +79,7 @@ describe("what a big task is", () => {
 describe("at Understand, on the task flow", () => {
   it("a BIG task of a project that never chose gets a design review by default, on the Full path", async () => {
     const w = await world({ noSetting: true });
-    const after = await understood(w, ready({ path: "FULL", design: { needed: false, reasons: [], note: "Spans two areas" } }));
+    const after = await understood(w, ready({ design: { needed: true, reasons: ["new_api"], note: "A new API" } }));
     expect(after).toMatchObject({ path: "FULL", stage: "PLAN", designReview: { status: "estimating", decidedBy: "auto" } });
   });
 
@@ -85,6 +87,12 @@ describe("at Understand, on the task flow", () => {
     const w = await world({ noSetting: true });
     const after = await understood(w, ready({ design: { needed: false, reasons: ["money"], note: "Charges a card" } }));
     expect(after).toMatchObject({ path: "FULL", designReview: { decidedBy: "auto" } });
+  });
+
+  it("a task on the Full path alone is not big: it gets none by default", async () => {
+    const w = await world({ noSetting: true });
+    const after = await understood(w, ready({ path: "FULL", design: { needed: false, reasons: [], note: "Spans two areas" } }));
+    expect(after.designReview).toBeUndefined();
   });
 
   it("a SMALL task gets none: it stays Quick and goes straight to its plan", async () => {
@@ -131,7 +139,7 @@ describe("at Understand, on the task flow", () => {
 describe("the whole way, by default", () => {
   it("a big task: the design is written, checked, approved by a person, and the build starts", async () => {
     const w = await world({ noSetting: true });
-    expect(await understood(w, ready({ path: "FULL", design: { needed: false, reasons: [], note: "Spans two areas" } }))).toMatchObject({ designReview: { decidedBy: "auto" } });
+    expect(await understood(w, ready({ design: { needed: true, reasons: ["new_api"], note: "A new API" } }))).toMatchObject({ designReview: { decidedBy: "auto" } });
     // Requirements first, approved by a person.
     const requirements = await nextJob(w);
     await finish(w, requirements.operation, planned(w, requirements.operation, "requirements", REQUIREMENTS, 1));

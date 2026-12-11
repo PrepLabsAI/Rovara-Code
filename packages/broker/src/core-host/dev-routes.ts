@@ -1,6 +1,7 @@
 import { queuedAnswer } from "../core/task-flow/routes.js";
 import { MEMBERSHIP_READ_FAILED_WORDS, orIfNotMembershipFailure, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { feedbackOwner, mayRetryPrFeedback } from "../core/pr-feedback/decide.js";
+import { withRequestReadMemo } from "../core/request-read-memo.js";
 import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-routes.js";
 import { committedResponse } from "../core/task-flow/committed-response.js";
 import type { EvidenceView, TaskView, WorkflowDecisionRequest } from "@agentx/contracts";
@@ -66,7 +67,8 @@ import { createTaskActions, type TaskActions } from "../core/task-flow/task-acti
 import type { ApprovalInput } from "../core/task-actions/index.js";
 import { CARD_UNAVAILABLE, assembleTaskView, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
-import { approvedByOf, decidersSentence, mergeApprovalOf, needsOf } from "../core/task-view/view-more.js";
+import { approvedByOf, decidersSentence, mergeApprovalOf, needsOf, viewOverridesOf } from "../core/task-view/view-more.js";
+import { overridesOf } from "../core/task-flow/overrides.js";
 import { planDeciderOf, type PlanDeciderBasis } from "../core/task-flow/plan-decider.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
 import { TASK_ACTION_DOOR_PATH, taskActionDoorAnswer, type TaskActionDoor } from "./task-action-door.js";
@@ -719,11 +721,17 @@ async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskSta
   }
 }
 
+/** Every reader of the view reads the overrides (the page's "Approved anyway by ..." lines); a read that fails leaves them out. */
+async function overridesMember(flow: TaskFlowDeps, taskId: string): Promise<Pick<TaskViewExtras, "overrides">> {
+  const overrides = viewOverridesOf(await overridesOf(flow.store, taskId).catch(() => []));
+  return overrides === undefined ? {} : { overrides };
+}
+
 /**
  * ONE-PLAN 1210 (mocks 12-11): what the full view adds beyond the standing: the proof record of the task's current code (with its summary box), who approved the plan, who may decide, what Merge asks of this reader, and Home's "needs you" item.
  * Every part is read for THIS reader and fails soft (a part that cannot be read is left out; the view never fails because of one). The proof is the one `proofSummaryOfTask` builds, read only for a task that has a candidate.
  */
-async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs">> {
+async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs" | "overrides">> {
   if (served === undefined) return {};
   const flow = target.runtime.flow.deps;
   const reader = { id: caller.principal.personId, name: caller.principal.displayName };
@@ -741,6 +749,7 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   const mergeApproval = mergeApprovalOf(served.view, proof, offers);
   const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk, offers });
   return {
+    ...(await overridesMember(flow, record.taskId)),
     ...(proof === undefined ? {} : { proof }), ...(approvedBy === undefined ? {} : { approvedBy }),
     ...(code === "PLAN_APPROVAL" || code === "READY_TO_MERGE" ? { deciders: decidersSentence(record.developerName) } : {}),
     ...(mergeApproval === undefined ? {} : { mergeApproval }), ...(needs === undefined ? {} : { needs }),
@@ -936,6 +945,11 @@ async function taskBrowserEvidence(ctx: RouteContext, record: TaskRecord): Promi
 
 async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<BrokerResponse | undefined> {
   if (ctx.request.method !== "GET") return undefined;
+  // LIST-SPEED 1211: the read's checks ask for the task record, People list, project grant and workspace record many times; within this one request each is read from the table once (core/request-read-memo.ts). A write the read makes empties the memo.
+  return withRequestReadMemo(() => readTaskOnce(ctx, taskId));
+}
+
+async function readTaskOnce(ctx: RouteContext, taskId: string): Promise<BrokerResponse | undefined> {
   const { timer, target } = ctx;
   // Another company's task, or none, answers the same "not found" (the rule checks the company first). A person's own read also lets the People list's commenters and viewers read it (C6, the same
   // live rule) and someone the owner shared the task with (spec 067); a script token reads exactly as before (its own closed list), never through People.
@@ -961,7 +975,7 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
  * one `taskStandingFor` computes (the same call the task read and the list use), and the cost is shown only to a reader who sees the task's money. A deployment that does not serve the owner's moves has no view: the route is then "not on the core yet".
  */
 async function handleTaskView(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
-  return taskViewAnswer(ctx.request, await viewOfTask(ctx, taskId));
+  return withRequestReadMemo(async () => taskViewAnswer(ctx.request, await viewOfTask(ctx, taskId)));
 }
 
 /** The task view for this reader (the read rule decides who may see it; see `handleTaskView`). The door answers the view as it is after a press with this very call. */

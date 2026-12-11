@@ -1,6 +1,5 @@
 // R1 + L1 6.2 (owner DEC 254zzz466, plan 0.1 #3, #4, #8, #9, #14): what a hosted company's Linear ticket gets while the work goes, and what it never gets twice.
-// The company's own Linear connection (a fake GraphQL behind the fetch seam, tests/support/fake-linear-writes.ts), the real ticket-updates handlers (`hostedTicketUpdates`), the real task log and the real
-// milestone host over a memory store. These are the equivalents of the A1 journeys' pinned gap "nothing is written back on hosted": that pin flips in 6.3, here the behaviour is asserted.
+// The company's own Linear connection (a fake GraphQL behind the fetch seam, tests/support/fake-linear-writes.ts), the real notifier pieces (ONE-PLAN 1211: the followers, the facts reader and the Linear sink's comment mode) and the real task log over a memory store; a moment of the task is a change of its view. These are the equivalents of the A1 journeys' pinned gap "nothing is written back on hosted": that pin flips in 6.3, here the behaviour is asserted.
 //
 // Held here:
 //   - the five moments (started, plan ready, pull request opened, merged, closed) each write ONE comment, at the project's level (status_only one-shot comments; full: one thread), and the three status
@@ -11,18 +10,20 @@
 //   - each company writes only with its own token to its own workspace.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { agentSessionKey, change, intakeItemIdOf, intakeOwnWriteKey, ticketUpdatesSettingsKey, type AuditEvent, type CodeMilestone, type OrgId, type Principal, type TicketUpdatesSettings } from "@agentx/contracts";
-import { hostedTicketUpdates, hostedTrackerFor } from "../../packages/broker/src/aws/hosted-intake.js";
+import { agentSessionKey, change, intakeItemIdOf, intakeOwnWriteKey, ticketUpdatesSettingsKey, type AuditEvent, type CodeMilestone, type OrgId, type Principal, type TaskView, type TicketUpdatesSettings } from "@agentx/contracts";
+import { hostedTaskShared, hostedTrackerFor } from "../../packages/broker/src/aws/hosted-intake.js";
+import { createNotifier, documentSeenStore, followersOf, linearCommentSink, ticketFactsReader } from "../../packages/broker/src/core/notifier/index.js";
+import { viewAt } from "../support/ticket-notifier-world.js";
 import { ticketSessionStartExtras } from "../../packages/broker/src/aws/hosted-intake.js";
 import { notConnected } from "../../packages/broker/src/aws/linear-connections.js";
 import { claimIntakeItem, markIntakeStarted } from "../../packages/broker/src/core/intake/store.js";
 import { ownWriteVerdictOf } from "../../packages/broker/src/core/intake/own-writes.js";
-import { createDocumentMilestones, codeMilestoneItems } from "../../packages/broker/src/core/milestones/milestones.js";
+import { THREAD_ROOT_EDIT_GAP_MS } from "../../packages/broker/src/core/notifier/ticket-sink.js";
 import {
-  HOSTED_SEED_TICKET_UPDATES, STATUS_DEFAULT_REQUEST_ID, THREAD_ROOT_EDIT_GAP_MS, flipSeededStatusDefaults, readStatusMissing, releaseStatusFlip, statusFlipGoKey, readTicketUpdates, readWriteAccess, saveTicketUpdates, seedTicketUpdatesIfUnset, seededStatusRows,
+  HOSTED_SEED_TICKET_UPDATES, STATUS_DEFAULT_REQUEST_ID, flipSeededStatusDefaults, readStatusMissing, releaseStatusFlip, statusFlipGoKey, readTicketUpdates, readWriteAccess, saveTicketUpdates, seedTicketUpdatesIfUnset, seededStatusRows,
 } from "../../packages/broker/src/core/ticket-updates/index.js";
 import { TASK_FLOW_INDEXES } from "../../packages/broker/src/core/task-flow/flow.js";
-import { createTaskLogHooks } from "../../packages/broker/src/core/task-log/index.js";
+import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { linearCommentIdFor } from "../../packages/broker/src/plugins/tracker/linear/api.js";
 import { fakeLinearWrites, urlKeyOf, DEFAULT_STATES } from "../support/fake-linear-writes.js";
@@ -39,8 +40,23 @@ async function world(options: { states?: typeof DEFAULT_STATES; disconnected?: b
   const logs: Array<Record<string, unknown>> = [];
   const access = { disconnected: options.disconnected === true };
   const connections = { accessToken: async (asked: string) => { if (access.disconnected) throw notConnected(); return `tok-${asked}`; } };
-  const handlersOf = (company: OrgId) => hostedTicketUpdates({ companyId: company, store, connections, fetch: linear.fetch, now: () => clock.now, log: (entry) => logs.push(entry), taskLog: createTaskLogHooks() });
-  const handlers = new Map<string, ReturnType<typeof handlersOf>>([[A, handlersOf(A)], [B, handlersOf(B)]]);
+  /** What each task's view says now: the test's own. */
+  const views = new Map<string, TaskView>();
+  const reachedOf = new Map<string, number>();
+  const notifierOf = (company: OrgId) => {
+    const deps = {
+      store, now: () => clock.now, scope: { orgId: company }, log: (event: string, fields: Record<string, unknown>) => logs.push({ event, ...fields }),
+      trackerFor: hostedTrackerFor(company, connections, linear.fetch), taskShared: hostedTaskShared({ store, now: () => clock.now, companyId: company }),
+    };
+    const facts = ticketFactsReader({ store, companyId: company, now: () => clock.now });
+    return createNotifier({
+      viewOf: async (taskId) => ((await store.get(taskKey(taskId)))?.["companyId"] === company ? views.get(taskId) : undefined),
+      bindings: followersOf({ store, orgId: company, adapterFor: () => undefined, tickets: deps }),
+      enrich: async (view, binding) => { if (binding.kind !== "ticket") return undefined; const ticket = await facts(view, binding); return ticket === undefined ? undefined : { ticket }; },
+      seen: documentSeenStore(store, () => clock.now), sinks: { ticket: linearCommentSink(deps) }, now: () => clock.now, log: (event, fields) => logs.push({ event, ...fields }),
+    });
+  };
+  const handlers = new Map<string, ReturnType<typeof notifierOf>>([[A, notifierOf(A)], [B, notifierOf(B)]]);
   const at = (): string => new Date(clock.now).toISOString();
   const settle = (company: OrgId, project: string, settings: TicketUpdatesSettings) => saveTicketUpdates({ store, now: () => clock.now }, { orgId: company, project, requestId: randomUUID(), by: "owner", settings });
   /** A task started from a Linear ticket by intake: its session and ticket binding, and the intake item marked started for THIS task. */
@@ -58,10 +74,25 @@ async function world(options: { states?: typeof DEFAULT_STATES; disconnected?: b
     await markIntakeStarted(table, company, project, itemId, { holder: "holder", taskId, sessionId, requester: { display: "Dana", standing: "outsider" } });
     await store.put({ item: { ...agentSessionKey(company, sessionId, "SHARE#1"), principal: { kind: "org" }, level: "view", sharedBy: { developerId: "a".repeat(64), name: "Owner" }, sharedAt: at() } });
     const milestone = (kind: CodeMilestone["kind"], over: Partial<CodeMilestone> = {}): CodeMilestone => ({ kind, orgId: company, taskId, sessionId, at: at(), text: "x", ...over });
-    const send = async (m: CodeMilestone) => { for (const handler of handlers.get(company)!) await handler.on(m); };
+    // A moment of the task is a change of its view; the notifier is told, as a session's change tells it.
+    const send = async (m: CodeMilestone) => {
+      const now = views.get(taskId) ?? viewAt(taskId, { title: "Refunds fail" });
+      const prs = (m.pullRequests ?? []).map((pr) => ({ repo: pr.repository, number: pr.number, url: pr.url, state: "open" as const, checks: "pass" as const }));
+      const moved: Partial<TaskView> = m.kind === "plan_ready" ? { stage: "plan", status: "needs_you", headline: "The plan is ready for your approval.", wait: { code: "PLAN_APPROVAL" } as never }
+        : m.kind === "pr_ready" ? { stage: "pull_request", status: "needs_you", headline: "Ready to merge.", prs: prs.length > 0 ? prs : now.prs, wait: undefined }
+          : m.kind === "merged" ? { stage: "done", status: "done", outcome: "merged", headline: "Merged.", prs: now.prs.map((pr) => ({ ...pr, state: "merged" as const })) }
+            : m.kind === "closed" ? { stage: "done", status: "done", outcome: "closed", headline: "Closed." } : {};
+      // A moment told again (a replay) never moves the task back: the view only goes forward.
+      const rank = { started: 0, plan_ready: 1, pr_ready: 2, merged: 3, closed: 3 } as Record<string, number>;
+      const reached = reachedOf.get(taskId) ?? -1;
+      if ((rank[m.kind] ?? 0) <= reached && views.has(taskId)) { await handlers.get(company)!.notify(taskId); return; }
+      reachedOf.set(taskId, Math.max(reached, rank[m.kind] ?? 0));
+      views.set(taskId, { ...now, ...moved, version: now.version + 1, updatedAt: new Date(clock.now).toISOString() });
+      await handlers.get(company)!.notify(taskId);
+    };
     return { taskId, sessionId, milestone, send, company, key };
   }
-  return { store, linear, clock, logs, handlers, task, settle, at, connections: access };
+  return { store, linear, clock, logs, handlers, views, task, settle, at, connections: access };
 }
 type World = Awaited<ReturnType<typeof world>>;
 const commentIds = (w: World, company: OrgId) => w.linear.writes.filter((write) => write.company === company && write.kind === "create").map((write) => write.id);
@@ -229,32 +260,27 @@ describe("a ticket write that fails never fails the task, and posts once", () =>
     expect(JSON.stringify(w.logs)).not.toContain("tok-");
   });
 
-  it("a Linear outage: the milestone host tells the handler again after the backoff, and the comment and the move land exactly once", async () => {
+  it("a Linear outage: the notice is owed again at the next change of the task, and the comment and the move land exactly once", async () => {
     const w = await world();
     await w.settle(A, "payments", STATUS_ONLY);
     const t = await w.task(A, "payments", "ENG-1");
-    const milestones = createDocumentMilestones({ store: w.store, now: () => w.clock.now, companyId: A });
-    for (const handler of w.handlers.get(A)!) milestones.register(handler);
     w.linear.fail("issueUpdate", "server_error", 1);
     w.linear.fail("commentCreate", "server_error", 1);
-    await w.store.transact(codeMilestoneItems(t.milestone("started"), 1));
-    await milestones.deliver(t.taskId);
+    // The move failed first: the notice is counted as failed and nothing was written.
+    await t.send(t.milestone("started"));
     expect(w.linear.writes).toEqual([]);
-    // Not due yet: the sweep tells nobody.
-    expect(await milestones.deliverDue()).toEqual({ attempted: 0 });
-    // Each failure is told again later than the last (the move failed first, then the comment): the sweep keeps coming back until both have landed, and then stops.
+    // Told again (the next change, or the sweep that tells every task): the move lands, then the comment's own fault is told again the same way, until both have landed, and then nothing more.
     w.clock.now += 5 * 60_000;
-    expect(await milestones.deliverDue()).toEqual({ attempted: 1 });
+    await w.handlers.get(A)!.notify(t.taskId);
     expect(w.linear.moves(A)).toEqual(["In Progress"]);
     expect(commentIds(w, A)).toEqual([]);
     w.clock.now += 10 * 60_000;
-    expect(await milestones.deliverDue()).toEqual({ attempted: 1 });
+    await w.handlers.get(A)!.notify(t.taskId);
     expect(commentIds(w, A)).toEqual([oneShotId(t.taskId, "started")]);
-    // The sweep once more, and a delivery by hand: nothing posts or moves again.
-    w.clock.now += 10 * 60_000;
-    expect(await milestones.deliverDue()).toEqual({ attempted: 0 });
-    await milestones.deliver(t.taskId);
+    await w.handlers.get(A)!.notify(t.taskId);
+    await w.handlers.get(A)!.notify(t.taskId);
     expect(commentIds(w, A)).toHaveLength(1);
+    expect(w.linear.moves(A)).toEqual(["In Progress"]);
   });
 
   it("a comment whose answer was lost is the same comment on the next try (Linear holds the id): it is never posted twice", async () => {
@@ -309,7 +335,7 @@ describe("a reconnect to another Linear workspace never moves or comments on an 
 });
 
 describe("each company writes only with its own token, to its own workspace", () => {
-  it("two companies with the same ticket key: each ticket is written in its own workspace; a milestone told to the other company's handler writes nothing", async () => {
+  it("two companies with the same ticket key: each ticket is written in its own workspace; a task of the other company told to this company's notifier writes nothing", async () => {
     const w = await world();
     await w.settle(A, "payments", STATUS_ONLY);
     await w.settle(B, "payments", STATUS_ONLY);
@@ -320,9 +346,9 @@ describe("each company writes only with its own token, to its own workspace", ()
     expect(w.linear.writes.filter((write) => write.company === A).length).toBe(2);
     expect(w.linear.writes.filter((write) => write.company === B).length).toBe(2);
     expect([w.linear.stateOf(A, "ENG-1"), w.linear.stateOf(B, "ENG-1")]).toEqual(["In Progress", "In Progress"]);
-    // A's handler told of B's task writes nothing (the task is another company's).
+    // A's notifier told of B's task writes nothing (the task is another company's).
     const before = w.linear.writes.length;
-    for (const handler of w.handlers.get(A)!) await handler.on(b.milestone("merged"));
+    expect(await w.handlers.get(A)!.notify(b.taskId)).toMatchObject({ sent: 0, skipped: 1 });
     expect(w.linear.writes).toHaveLength(before);
   });
 });

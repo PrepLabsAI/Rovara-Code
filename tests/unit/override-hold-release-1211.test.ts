@@ -13,7 +13,7 @@ import { toDocument, type OperationRecord, type TaskRecord } from "../../package
 import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { builtLoginBypass } from "../../packages/broker/src/core/build-step/login-bypass-gate.js";
-import { readHold } from "../../packages/broker/src/core/task-flow/hold-release.js";
+import { holdFindingsDigest, readHold, releaseHold } from "../../packages/broker/src/core/task-flow/hold-release.js";
 import { overrideItem, overrideLinesOf, overridesOf, releasedHoldOf } from "../../packages/broker/src/core/task-flow/overrides.js";
 import { actionsFor, describeAction, performRegistryAction, type ActionCaller, type ActionEnv } from "../../packages/broker/src/core/task-actions/index.js";
 import { projectTaskViewCore, stateOf, type StandingFacts, type StandingWorkflow } from "../../packages/broker/src/core/task-view/index.js";
@@ -174,6 +174,32 @@ describe("hold.release through the registry", () => {
   });
 });
 
+describe("an earlier release of other findings on the same code does not swallow a new press", () => {
+  beforeEach(() => { diff.read = undefined; });
+  it("an 'unchecked' release on a head, then a hold that names findings on that head: the new press writes its own row and audit event", async () => {
+    const h = await fixture();
+    const task = await h.held();
+    const hold = (await readHold(h.store, task))!;
+    // An earlier release for the same code that named NO findings (the change could not be read then).
+    await h.store.transact([overrideItem({ kind: "login_bypass", taskId: task.taskId, requestId: randomUUID(), personId: "p-earlier", name: "Earlier Person", reason: REASON, at: "2026-12-11T09:00:00.000Z", candidateDigest: hold.candidateDigest, files: [] }, new Date("2026-12-11T09:00:00.000Z"))]);
+    const answer = await releaseHold(h.deps, { taskId: task.taskId, requestId: randomUUID(), person: { personId: h.owner.principal.personId, displayName: "Ada" }, expectedRevision: task.workflow!.revision, candidateDigest: hold.candidateDigest, findingsDigest: holdFindingsDigest(hold), reason: REASON });
+    expect(answer).toBe("released");
+    const rows = await overridesOf(h.store, task.taskId);
+    expect(rows.filter((row) => row.files !== undefined && row.files.length > 0)).toHaveLength(1);
+    expect(h.audit.filter((event) => event.action === "task.hold_released")).toHaveLength(1);
+  });
+
+  it("a repeat of the very same press (same request id) is still a replay and writes nothing twice", async () => {
+    const h = await fixture();
+    const task = await h.held();
+    const hold = (await readHold(h.store, task))!;
+    const input = { taskId: task.taskId, requestId: randomUUID(), person: { personId: h.owner.principal.personId, displayName: "Ada" }, expectedRevision: task.workflow!.revision, candidateDigest: hold.candidateDigest, findingsDigest: holdFindingsDigest(hold), reason: REASON };
+    expect(await releaseHold(h.deps, input)).toBe("released");
+    expect(await releaseHold(h.deps, input)).toBe("replayed");
+    expect(await overridesOf(h.store, task.taskId)).toHaveLength(1);
+  });
+});
+
 describe("the task view puts the release where the person looks", () => {
   const wf = (blockReason: string): StandingWorkflow => ({ stage: "VERIFY", state: "BLOCKED", path: "QUICK", definitionVersion: "1.1.0", revision: 5, blockReason });
   const facts = (blockReason: string): StandingFacts => ({ closed: false, budgetPaused: false, failedPrepare: false, needsPerson: true, planRevisionsUsed: 0, failedChecks: false, workflow: wf(blockReason) });
@@ -213,6 +239,12 @@ describe("the gate and the worker honour a release for exactly that code and tho
     expect(await builtLoginBypass(deps(store), task, workflow, FIRST, read([], false))).toMatchObject({ block: "unchecked" });
     expect((await releasedHoldOf(store, "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", FIRST))?.name).toBe("Ada");
     expect(await releasedHoldOf(store, "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", "b".repeat(64))).toBeUndefined();
+  });
+
+  it("a findings release does not pass an incomplete diff that still shows the released finding", async () => {
+    const store = new MemoryDocumentStore();
+    await release(store, FIRST, [{ path: "src/auth/session.ts", kind: "auth_skip_flag" }]);
+    expect(await builtLoginBypass(deps(store), task, workflow, FIRST, read([FLAGGED], false))).toMatchObject({ block: "unchecked" });
   });
 
   it("with no release, nothing changes: the hold stands", async () => {

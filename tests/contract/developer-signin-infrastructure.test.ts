@@ -17,6 +17,7 @@ import { withoutWebAppOrigin } from "../support/web-app-origin-template.js";
 import { withoutCoreDesignReview } from "../support/core-design-review-template.js";
 import { withoutWorkerCallbackAlarm } from "../support/worker-callback-alarm-template.js";
 import { withoutEventLog } from "../support/event-log-template.js";
+import { withoutApiWarmUp } from "../support/api-warm-up-template.js";
 import { withoutDispatcherLessonsPeople } from "../support/dispatcher-lessons-people-template.js";
 import { withoutMachineGone } from "../support/machine-gone-template.js";
 import { withTaskPeopleInvitationSwitches } from "../support/task-people-invitations-template.js";
@@ -445,7 +446,7 @@ describe("developer sign-in infrastructure (named environments)", () => {
   it("lets only the broker invoke DeveloperIdentity directly, and API Gateway only on /v1/auth/*", () => {
     const fnId = functionId(named, "DeveloperSignInFunction");
     for (const action of ["lambda:InvokeFunction", "lambda:InvokeFunctionUrl"]) {
-      expect(rolesThatMay(named, action, fnId, SAMPLE_FUNCTION_ARN), action).toEqual(action === "lambda:InvokeFunction" ? ["BrokerServiceRole"] : []);
+      expect(rolesThatMay(named, action, fnId, SAMPLE_FUNCTION_ARN), action).toEqual(action === "lambda:InvokeFunction" ? ["ApiWarmUpInvokeRole", "BrokerServiceRole"] : []); // COLD-START: the warm-up schedule's role pings it every five minutes (api-warm-up-infrastructure.test.ts)
     }
     const permissions = ofType(named, "AWS::Lambda::Permission").map(([, r]) => r.Properties).filter((properties) => JSON.stringify(properties.FunctionName).includes(fnId));
     expect(permissions).toHaveLength(1);
@@ -2040,11 +2041,11 @@ describe("broker IAM headroom", () => {
   it("preserves every role's effective tuples exactly", () => {
     // L4-SE6: the three saved environment image roles' tuples are asserted in saved-env-images-infrastructure.test.ts; taken out here so every other role's tuples are still pinned exactly.
     // EVENTS-2: and the event log (its role, queues and policies are pinned in event-log-infrastructure.test.ts).
-    expect([...accessTuples(withoutEventLog(withoutSavedEnvImages(structuredClone(named), "staging")))].sort(byText)).toEqual(pinnedTuples);
+    expect([...accessTuples(withoutApiWarmUp(withoutEventLog(withoutSavedEnvImages(structuredClone(named), "staging"))))].sort(byText)).toEqual(pinnedTuples);
   });
 
   it("has the same semantic results for every role, resource, condition and sibling", () => {
-    const after = accessTuples(withoutEventLog(structuredClone(named)));
+    const after = accessTuples(withoutApiWarmUp(withoutEventLog(structuredClone(named))));
     const roles = [...new Set([...pinnedTuples, ...after].map(([p]) => p).filter((p) => p !== "*")), "role:agentx-other-env"];
     const extras = { s3: ["GetObject", "PutObject", "DeleteObject", "GetBucketPolicy", "PutBucketPolicy", "ListBucket", "GetObjectVersion"], sqs: ["SendMessage", "ReceiveMessage", "DeleteMessage", "PurgeQueue", "SetQueueAttributes", "GetQueueAttributes"], kms: ["Encrypt", "Decrypt", "GenerateDataKey", "Sign", "ScheduleKeyDeletion"], dynamodb: ["GetItem", "PutItem", "DeleteItem", "Scan", "Query"] };
     const actions = [...new Set([...pinnedTuples, ...after].filter(([p]) => p === "role:BrokerServiceRole").map(([, , a]) => a).concat(Object.entries(extras).flatMap(([service, names]) => names.map((name) => `${service}:${name}`))))];

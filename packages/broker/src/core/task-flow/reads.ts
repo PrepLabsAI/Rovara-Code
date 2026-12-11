@@ -4,6 +4,7 @@ import { PullRequestSummarySchema, redactBlockReason, workflowStopOf, OrgIdSchem
 import { taskStartupView, deriveTaskStatus, taskIndexKey, type DeveloperTaskIndexRecord } from "../../developer/task-records.js";
 import { taskOwnerView, type TaskOwnerView } from "../../developer/task-owner-view.js";
 import { taskNotFound } from "./access.js";
+import { memoizedRead } from "../request-read-memo.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { OPERATION_SK_PREFIX, taskKey } from "./keys.js";
 import { setupOutcomeNotice, setupRecheckLineOf } from "../setup-agent/recheck-rows.js";
@@ -56,7 +57,12 @@ export async function workspaceOperations(deps: Pick<TaskFlowDeps, "store" | "co
   return location === undefined ? [] : operationsAt(deps, location);
 }
 
-async function operationsAt(deps: Pick<TaskFlowDeps, "store" | "companyId">, location: WorkspaceLocation): Promise<OperationRecord[]> {
+/** A workspace's operations, read from the table once for a request (LIST-SPEED 1211: a list row's money, status, queue and standing each ask for them; a write the request makes empties the memo). */
+function operationsAt(deps: Pick<TaskFlowDeps, "store" | "companyId">, location: WorkspaceLocation): Promise<OperationRecord[]> {
+  return memoizedRead(`operations\u0000${deps.companyId}\u0000${location.workspaceKey.pk}`, () => readOperationsAt(deps, location));
+}
+
+async function readOperationsAt(deps: Pick<TaskFlowDeps, "store" | "companyId">, location: WorkspaceLocation): Promise<OperationRecord[]> {
   const items: StoredDocument[] = [];
   let cursor: string | undefined;
   // Ten reads of at most 200 rows and DynamoDB's 1 MB page each, plus a 1-row completion probe.

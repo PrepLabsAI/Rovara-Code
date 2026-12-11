@@ -215,7 +215,8 @@ describe("the plan stop, from the real stage machine", () => {
     const requirements = await toRequirements(w);
     await finish(w, requirements.operation, undefined, "FAILED", "RUNTIME_UNAVAILABLE: the model call failed: key-rejected ModelNotEnabled HTTP 403 attempt 1; check the model setting, then retry");
     const stop = await stopOfTask(w);
-    expect(stop).toMatchObject({ code: "MODEL_UNAVAILABLE", attempts: 1, action: { id: "step.retry", label: "Retry now", allowed: true } });
+    // A model the company's account has not enabled is the company's to fix: the stop names the admin (the words table's "model_not_offered" shape), not Rovara's Retry.
+    expect(stop).toMatchObject({ code: "MODEL_UNAVAILABLE", attempts: 1, fixer: "admin", params: { reason: "model_not_offered" }, action: { id: "waiting.admin", allowed: false } });
   });
 
   it("a planning run that failed for no typed reason is the last-resort PLATFORM_ERROR with a reference, and keeps its stored words", async () => {

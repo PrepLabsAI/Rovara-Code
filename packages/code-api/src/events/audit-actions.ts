@@ -187,7 +187,6 @@ export const CODE_AUDIT_ACTIONS = [
   "pull_request.merge_requested",
   "pull_request.merged",
   "pull_request.opened",
-  "pull_request.proof_overridden",
   "registry_secret.used",
   "report.feature_created",
   "report.feature_merged",

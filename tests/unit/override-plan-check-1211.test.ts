@@ -7,8 +7,9 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  OVERRIDE_REASON_MIN, WorkflowSnapshotSchema, approvedAnywayLine, createWorkflowSnapshot, submitWorkflowArtifact, type ActionResult, type WorkflowSnapshot,
+  OVERRIDE_REASON_MIN, WorkflowSnapshotSchema, approvedAnywayLine, createWorkflowSnapshot, decideWorkflow, submitWorkflowArtifact, type ActionResult, type WorkflowSnapshot,
 } from "@agentx/contracts";
+import { planApproveAnywayWhen } from "../../packages/broker/src/core/task-actions/effects/plan.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
@@ -149,6 +150,49 @@ describe("plan.approve-anyway through the registry", () => {
     const entry = TASK_ACTION_ENTRIES.find((candidate) => candidate.id === "plan.approve-anyway")!;
     expect(entry.who).toBe("plan-decider");
     expect(entry.risk({} as never, {})).toBe("high");
+  });
+});
+
+describe("Approve anyway is not offered where the gate would refuse it (a plan above $25 needs an owner or admin)", () => {
+  it("a maintainer or the asker on a plan above $25 is not offered it; an admin is; a plan at $25 or less offers it to the maintainer", async () => {
+    const w = await world();
+    const { plan } = host();
+    const env = envOf(w, plan);
+    const big = { ...(await taskOf(w.h)), runEstimate: { lowUsd: 30, highUsd: 60 } } as never;
+    const small = { ...(await taskOf(w.h)), runEstimate: { lowUsd: 2, highUsd: 10 } } as never;
+    expect(await planApproveAnywayWhen(env, big, personOf(w, MAINTAINER, "member"))).toBeUndefined();
+    expect(await planApproveAnywayWhen(env, big, personOf(w, ASKER, "member"))).toBeUndefined();
+    expect(await planApproveAnywayWhen(env, big, personOf(w, ADMIN, "admin"))).toMatchObject({ revision: 4 });
+    expect(await planApproveAnywayWhen(env, small, personOf(w, MAINTAINER, "member"))).toMatchObject({ revision: 4 });
+  });
+});
+
+describe("what a person types is kept redacted on the decision", () => {
+  const SECRET = "ghp_" + "a1B2c3D4e5F6g7H8i9J0".repeat(2);
+  const actor = { actorId: OWNER_KEY, role: "TASK_OWNER" as const };
+  const request = (extra: Record<string, unknown>) => ({ requestId: randomUUID(), expectedRevision: 4, artifactDigest: "a".repeat(64), ...extra });
+
+  it("the typed change text of a request for changes is redacted where the decision is made, so it never reaches the coder's prompt or a reader", () => {
+    const after = decideWorkflow(blockedPlan(), request({ decision: "REQUEST_CHANGES", reason: `Please also handle retries. Use ${SECRET} to call the API.` }), actor, { now: NOW, allowedSkipStages: [] });
+    const reason = after.decisions.at(-1)!.reason;
+    expect(reason).not.toContain(SECRET);
+    expect(reason).toContain("Please also handle retries.");
+  });
+
+  it("a repeat of the same press (same request id and words) is still a repeat, not a different decision", () => {
+    const first = request({ decision: "REQUEST_CHANGES", reason: `Use ${SECRET} please, more words here.` });
+    const once = decideWorkflow(blockedPlan(), first, actor, { now: NOW, allowedSkipStages: [] });
+    expect(decideWorkflow(once, first, actor, { now: NOW, allowedSkipStages: [] })).toEqual(once);
+  });
+
+  it("the reason of an Approve anyway is redacted on the decision too (A4)", async () => {
+    const audit: Array<{ action: string; details: Record<string, unknown> }> = [];
+    const g = await gateWorld(gatePlan(), audit);
+    const override = { reason: `${REASON} Token ${SECRET}`, problemCount: 2, problemsDigest: listDigestOf(g.problems) };
+    expect(await g.decide({ overridePlanCheck: override })).toMatchObject({ status: "decided" });
+    const decision = (await taskWorkflow(g.store)).decisions.at(-1)!;
+    expect(decision.reason).not.toContain(SECRET);
+    expect(decision.reason.startsWith("Approved anyway by Olga Owner: ")).toBe(true);
   });
 });
 

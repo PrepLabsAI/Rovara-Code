@@ -11,7 +11,13 @@ export const TaskViewActionIdSchema = z.string().regex(/^[a-z][a-z0-9_.-]{0,63}$
 export type TaskViewActionId = z.infer<typeof TaskViewActionIdSchema>;
 
 /** One button: what it is, its label, whether THIS reader may press it (and why not), and the confirm sentence when the press needs one. */
-export type TaskViewAction = { id: TaskViewActionId; label: string; allowed: boolean; whyNot?: string | undefined; confirm?: string | undefined; /** A link action opens this address instead of sending a press (reconnect GitHub, open the pull request). */ href?: string | undefined };
+export type TaskViewAction = {
+  id: TaskViewActionId; label: string; allowed: boolean; whyNot?: string | undefined; confirm?: string | undefined; /** A link action opens this address instead of sending a press (reconnect GitHub, open the pull request). */ href?: string | undefined;
+  /** The revision and digest of what the offer is about (the registry's own binding): a chat button carries them back so the door can tell the press is of what was shown. Absent: the surface cannot press it. */
+  binding?: { revision: number; digest?: string | undefined } | undefined;
+  /** The press opens a form or a confirm first (layout only; the door judges the press again). */
+  needsDialog?: boolean | undefined;
+};
 export const TaskViewActionSchema: z.ZodType<TaskViewAction, unknown> = z.looseObject({
   id: TaskViewActionIdSchema,
   label: shortText(60),
@@ -19,6 +25,8 @@ export const TaskViewActionSchema: z.ZodType<TaskViewAction, unknown> = z.looseO
   whyNot: maybe(shortText(200)),
   confirm: maybe(shortText(300)),
   href: maybe(z.string().max(2048)),
+  binding: maybe(z.looseObject({ revision: z.number().int().min(0), digest: maybe(z.string().regex(/^[a-f0-9]{16,64}$/u)) })),
+  needsDialog: maybe(z.boolean()),
 });
 
 /** A person as a view names them: a stable id and the name to show. */
