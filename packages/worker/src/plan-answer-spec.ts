@@ -5,7 +5,7 @@
 // checks again on whatever the step ends with, as the backstop for an answer that arrived as text.
 // Without the tool (the setting is off, an older broker's prompt, a prompt that asks for an E2E intent) the step answers in the fenced block as before.
 import {
-  PLAN_DOCUMENT_INFO_STRING, WORKFLOW_PLAN_MAX_BYTES, asksForDesignMember, asksForPlanParts, designMissingParts, parsePlanDocument, planAnswerMissingParts, planAnswerToolName, planBlockFromWire, planPromptAsksForE2E, planWireSchema,
+  PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, WORKFLOW_PLAN_MAX_BYTES, asksForDesignMember, asksForPlanParts, designMissingParts, parsePlanDocument, planAnswerMissingParts, planAnswerToolName, planBlockFromWire, planPromptAsksForE2E, planWireSchema,
   type PlanDocumentKind,
 } from "@agentx/contracts";
 import { CITATION_REPAIR_HINT, PLAN_CITATION_ISSUES_MAX, checkCodeCitations, type CitationRepository } from "./plan-citations.js";
@@ -20,6 +20,13 @@ const WIRE_NOTE = [
   "a setup change is one object with a `kind` and only the members of that kind;",
   "leave out any member you do not need.",
 ].join(" ");
+
+/** What a planner with the answer tool is told to do only when the tool cannot be used: the one place its step names the plain-text form (the block the reader reads when no tool call came). */
+export const PLAN_TEXT_FORM = `the same JSON object between a line that is exactly ${PLAN_DOCUMENT_OPENING_FENCE} and a line of three backticks, as the end of your answer`;
+
+/** How a retry asks for the plan again: with the answer tool, by calling it; without it, by writing the block as before. */
+export const planAnswerAgainText = (hasAnswerTool: boolean): string =>
+  (hasAnswerTool ? "call the tool again with the complete plan" : `return the complete answer again, ending with the ${PLAN_DOCUMENT_INFO_STRING} block`);
 
 /** The problems of an answer the reader could not read, in the reader's own plain words, with how to fix it. */
 function problemsText(errors: readonly string[]): string {

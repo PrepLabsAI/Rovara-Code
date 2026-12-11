@@ -14,7 +14,7 @@
 // Not in the wire form: `e2e` and `scenarioProves` (an E2E intent holds tagged unions of steps and assertions that no strict schema can carry). A planning step whose prompt asks for an E2E intent has no answer tool and
 // answers in the fenced block as before (`planPromptAsksForE2E`). No I/O.
 import { z } from "zod";
-import { PLAN_DOCUMENT_INFO_STRING, type PlanDocumentKind } from "./workflow-plan-document.js";
+import { PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, type PlanDocumentKind } from "./workflow-plan-document.js";
 
 /** The words of the planner's prompt that ask for an E2E intent (`planDocumentInstructions`); a prompt that has them is answered in the fenced block. Pinned by a test against the broker's prompt. */
 export const PLAN_PROMPT_E2E_MARKER = "E2EFeaturePlanIntent has exactly these members";
@@ -303,4 +303,21 @@ export function planFromWire(args: unknown): Json {
 /** The text the planner's reader reads, from the answer tool's arguments: the fenced block of the document. */
 export function planBlockFromWire(args: unknown): string {
   return `\`\`\`${PLAN_DOCUMENT_INFO_STRING}\n${JSON.stringify(planFromWire(args))}\n\`\`\`\n`;
+}
+
+/** The sentence a planner's prompt opens with when the plan is typed into a fenced block: how the block is written and that nothing else is read. The broker's prompt and `planPromptForAnswerTool` share it. */
+export const PLAN_FENCED_BLOCK_LEAD = `End your answer with exactly one fenced block whose info string is ${PLAN_DOCUMENT_INFO_STRING}: its opening line is exactly ${PLAN_DOCUMENT_OPENING_FENCE} (three backticks, then ${PLAN_DOCUMENT_INFO_STRING}, never json), and its closing line is three backticks. It holds one JSON object of this shape, and Rovara reads nothing else from your answer.`;
+
+/** What replaces the fenced-block lead for a planner that has the answer tool: it delivers the document by calling the tool, so the prompt does not also ask for a block. */
+const ANSWER_TOOL_LEAD = "Your answer is one JSON object of this shape, and Rovara reads nothing else from your answer.";
+
+/**
+ * The planner's prompt for a step that has the answer tool (C-PLANTOOL): the document shape stays and the instruction to end the answer with a fenced block goes, so the prompt does not ask for the block and the tool in
+ * the same breath (G1206-280 leftover). A prompt that does not open with the lead (any other step's) is returned as it was.
+ */
+export function planPromptForAnswerTool(prompt: string): string {
+  const at = prompt.indexOf(PLAN_FENCED_BLOCK_LEAD);
+  if (at < 0) return prompt;
+  const after = prompt.slice(at + PLAN_FENCED_BLOCK_LEAD.length);
+  return `${prompt.slice(0, at)}${ANSWER_TOOL_LEAD}${after.replace(`\n\n${PLAN_DOCUMENT_OPENING_FENCE}\n`, "\n\n```json\n")}`;
 }

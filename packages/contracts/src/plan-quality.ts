@@ -45,6 +45,8 @@ export const PLAN_QUALITY_CODES = [
   "page-check-not-naming",
   /** A check runs a test file, and the plan creates every file that test could load: on the unchanged code the test cannot load, so the rule will say it needed new code and never prove the claim. Shown on the card, never revised by itself, never blocks. */
   "test-needs-new-files",
+  /** A level 1 requirement names a file path instead of what a person can see or do. Shown on the card, never blocks; the planner revises the plan once for it. */
+  "claim-names-path",
   /** The plan is more than fits on one screen (about 1,500 characters): shown on the card, never blocks and is not revised by itself. */
   "plan-too-big",
 ] as const;
@@ -93,6 +95,7 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "page-check-missing": false,
   "page-check-not-naming": false,
   "test-needs-new-files": false,
+  "claim-names-path": true,
   "plan-too-big": false,
 };
 
@@ -364,6 +367,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `The test in check ${idList(input.checkIds)} loads only files this plan adds, so on the unchanged code it cannot load and cannot prove the claim: it will read "Checked, not proven". A test of something that already exists would.`,
         planner: `test-needs-new-files: the test run by check ${idList(input.checkIds)} loads only files this plan creates, so on the unchanged code it cannot load. Write it against something that exists today (the existing page, route or public function) so it loads on the old code and fails on the assertion.`,
+      };
+    case "claim-names-path":
+      return {
+        owner: `${claimWords(input.claimIds)} names a file in the code instead of what a person can see or do.`,
+        planner: `claim-names-path: ${idList(input.claimIds)} is a level 1 requirement that names a file path. Write it as what a person can see or do, with no file paths and no function names; the path belongs in a level 3 claim or in \`filesChanged\`.`,
       };
     case "plan-too-big":
       return {

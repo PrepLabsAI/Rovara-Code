@@ -3,7 +3,7 @@
 import type { FeatureE2EPlanningContextResult } from "../e2e/feature-plan-planning-context.js";
 import { describeSignedInScenarios } from "../e2e/feature-plan-signed-in.js";
 import { describeFeatureE2EExecutableKinds, offersApplicationE2EPlan } from "../e2e/feature-plan-executable-kinds.js";
-import { CHECK_BASE_SHA_PLACEHOLDER, CHECK_BASE_SHA_VARIABLE, PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, PLAN_PARTS_SENTENCE, PROPOSED_CHECKS_LIMIT_ADVICE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind } from "@agentx/contracts";
+import { CHECK_BASE_SHA_PLACEHOLDER, CHECK_BASE_SHA_VARIABLE, PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, PLAN_FENCED_BLOCK_LEAD, PLAN_PARTS_SENTENCE, PROPOSED_CHECKS_LIMIT_ADVICE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind } from "@agentx/contracts";
 
 /** Added to planning prompts so the document stops at the code change and the checks to run. */
 export const PLAN_PHASE_LIMITS = "Your document's steps end when the code is changed and the checks to run are named. Do not include steps to push, open a pull request, request approval, or wait for review.";
@@ -315,6 +315,9 @@ function planShapeOf(input: { checks: boolean; e2eShapeLine: string | undefined;
   return [...lines, ...input.design.types].join("\n");
 }
 
+/** Levels 1 and 2 of the claim tree are for a person who does not read code (FABLE-GAP-TRIAGE-1211 row 116); the files and functions belong to level 3. */
+export const OUTCOME_CLAIMS_SENTENCE = "Level 1 and level 2 claims say outcomes a person can see or do, with no file paths and no function names; files and functions go in level 3 claims.";
+
 /** The sentence that says which document this is. */
 function kindLineOf(path: string | undefined, kind: string): string {
   if (path === "QUICK") return "This is a quick task: write the whole claim tree at once (what someone can do or see, how it works, where in the code), and the `checks` member.";
@@ -369,9 +372,10 @@ export function planDocumentInstructions(input: {
   const shape = planShapeOf({ checks, e2eShapeLine: featureE2E ? (applicationPlan ? E2E_V2_SHAPE_LINE : E2E_V1_SHAPE_LINE) : undefined, codeShape, design: designPartsOf(input) });
   const kindLine = kindLineOf(input.path, input.kind);
   return [
-    `End your answer with exactly one fenced block whose info string is ${PLAN_DOCUMENT_INFO_STRING}: its opening line is exactly ${PLAN_DOCUMENT_OPENING_FENCE} (three backticks, then ${PLAN_DOCUMENT_INFO_STRING}, never json), and its closing line is three backticks. It holds one JSON object of this shape, and Rovara reads nothing else from your answer. Keep the whole document under 32,768 bytes, with at most 50 claims and 20 decisions.\n\n${PLAN_DOCUMENT_OPENING_FENCE}\n${shape}\n\`\`\``,
+    `${PLAN_FENCED_BLOCK_LEAD} Keep the whole document under 32,768 bytes, with at most 50 claims and 20 decisions.\n\n${PLAN_DOCUMENT_OPENING_FENCE}\n${shape}\n\`\`\``,
     kindLine,
     "Claims: rank them by importance at every level, most important first. Write as many claims as the task needs and no more, and scale the plan to the task: a one-line change gets a tiny plan. Level 1 says what someone can do or see, level 2 says how it works, level 3 says where in the code. How deep the tree goes follows the task. Keep each claim to about 15 words.",
+    OUTCOME_CLAIMS_SENTENCE + (input.kind === "design" ? " The one exception: when the request names the files to change, the design names each of them, as said above." : ""),
     input.anchors === true ? `${CITE_SENTENCE} ${CODE_ANCHOR_SENTENCE}` : CITE_SENTENCE,
     "Evidence: add it when it proves the claim. A `code` item must cite a real file you read, by its path relative to the workspace (never starting with a slash) and line range, at most 80 lines. Code that does not exist yet is a `sketch`. Use `flow`, `schema` and `stateMachine` for behaviour that has a flow, a data shape or states. A `quote` credits its author. To quote a comment from the task page, write its author as \"comment c1\" (the comment's ref, nothing else); Rovara shows who wrote it.",
     "Decisions: include only real choices the owner should make, ranked by impact, each on the claim it changes, with 2 to 4 options that each say what follows from choosing them, and exactly one recommended. No decisions is fine.",

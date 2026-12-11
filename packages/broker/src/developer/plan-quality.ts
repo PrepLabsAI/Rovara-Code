@@ -655,6 +655,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...permissionFindings(plan),
     ...pageCheckFindings(plan, needs),
     ...pageCheckNamingFindings(plan),
+    ...claimNamesPathFindings(plan, needs),
     ...newFilesTestFindings(plan),
     ...sizeFindings(plan),
   ];
@@ -728,6 +729,19 @@ function newFilesTestFindings(plan: PlanDocument): PlanQualityFinding[] {
     return cited.length === 0;
   }).map((check) => check.id);
   return flagged.length === 0 ? [] : [planQualityFinding({ code: "test-needs-new-files", checkIds: flagged })];
+}
+
+/** A file path in a requirement's words: a folder path ending in a file name with an extension, or a bare file name of a code, data or style file. A web address is not one. */
+const FILE_PATH_IN_TEXT = /(?<![\w:/.-])(?:(?:[\w@.-]+\/)+[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,5}|[\w-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|cs|swift|sh|sql|s?css|json|ya?ml|toml))(?![\w/-])/u;
+
+/**
+ * `claim-names-path` (FABLE-GAP-TRIAGE-1211 row 116): a level 1 requirement says what a person can see or do, so it names no file. One that matches a path is sent back once (revisable), and it never blocks.
+ * A documentation task is left alone: its file is what the person reads.
+ */
+function claimNamesPathFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
+  if (needs.docsOnly === true) return [];
+  const naming = plan.claims.filter((claim) => FILE_PATH_IN_TEXT.test(claim.text.replace(/\bhttps?:\/\/\S+/giu, ""))).map((claim) => claim.id);
+  return naming.length === 0 ? [] : [planQualityFinding({ code: "claim-names-path", claimIds: naming.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
 /** `plan-too-big`: the plan would not read on one screen. Shown on the card, never revised by itself, never blocks; the same plan always gives the same finding. */
