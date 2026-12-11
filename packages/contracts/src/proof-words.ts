@@ -12,6 +12,7 @@ export const PROVEN_BY_WORDS: Readonly<Record<ProvenBy, string>> = Object.freeze
   "browser-signed-out": "Proven: browser check (signed out)",
   "test-simulated-sign-in": "Proven: test (sign-in simulated)",
   test: "Proven: test",
+  "file-read": "Proven: file contents read",
 });
 
 /** The distinct methods, in the fixed order of `PROVEN_BY` (strongest first), so the same record always reads the same. */
@@ -121,9 +122,11 @@ export function proofChecksSentence(proof: ProofSummary): string | undefined {
 
 /**
  * How and by which checks the requirements were proven: "Proven: signed-in browser check - Export CSV button is visible for an admin. Proven: test - pytest unit tests, 2 more." One sentence per method, in the owner's words
- * (`PROVEN_BY_WORDS`), then the labels of the evidence behind the requirements it proved (a picture is evidence beside a requirement, never what proves it). Undefined when nothing is proven. The label is data; the caller makes it inert.
+ * (`PROVEN_BY_WORDS`), then the labels of the evidence behind the requirements it proved (a picture is evidence beside a requirement, never what proves it). Undefined when nothing is proven or any check failed. The label is data; the caller makes it inert.
  */
 export function provedByWords(proof: ProofSummary): string | undefined {
+  // Never "Proven" beside a failed check: when any check failed, no method is named (the sentence says "Not proven: a check failed.").
+  if (checkCounts(proof).fail > 0) return undefined;
   const proven = consistentProof(proof).requirements.filter((requirement) => requirement.status === "proven" && requirement.provenBy !== undefined);
   const sentences = distinctProvenBy(proven.map((requirement) => requirement.provenBy!)).map((method) => {
     const labels = [...new Set(proven.filter((requirement) => requirement.provenBy === method).flatMap((requirement) => requirement.evidence.filter((item) => item.kind !== "picture").map((item) => item.label)))];

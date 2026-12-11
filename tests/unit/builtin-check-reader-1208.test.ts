@@ -98,9 +98,9 @@ describe("a documents-only README append (diff tier recorded) and the plan's dry
     const baseRuns = recordedBaseRuns(["failed", "passed"]);
     expect(baseRuns).toEqual({ "proposed-1": "failed", "proposed-2": "passed" });
     const body = bodyOf(DOCS_FLOW, baseRuns);
-    expect(headline(body)).toContain("1 of 1 requirements proven by reading the changed file.");
+    expect(headline(body)).toContain("1 of 1 requirements proven. Proven: file contents read.");
     expect(provenLine(body)).toContain("1 of 1 requirements proven.");
-    expect(row(body)).toContain("✅ proven by reading the file");
+    expect(row(body)).toContain("✅ Proven: file contents read");
   });
 
   it("with no dry-run report (beta's planning run, made before the install, sent none): checked, not proven, with #1995's reason", () => {

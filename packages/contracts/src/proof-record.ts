@@ -21,9 +21,10 @@ export const EvidenceRefSchema: z.ZodType<EvidenceRef, unknown> = z.looseObject(
 
 /**
  * HOW a requirement was proven (owner 2026-12-10): every "Proven" says it, on every surface, in the words of `PROVEN_BY_WORDS`. A real browser check run signed in, a real browser check run signed out, a test that renders as a role with a mocked
- * session ("sign-in simulated"), or a plain test. Written once by the code that proves the requirement, so the words come from data.
+ * session ("sign-in simulated"), a plain test, or (the WEAKEST, last) reading the file's contents for a requirement about a document's or file's text. Written once by the code that proves the requirement, so the words
+ * come from data. The order is strongest first.
  */
-export const PROVEN_BY = ["browser-signed-in", "browser-signed-out", "test-simulated-sign-in", "test"] as const;
+export const PROVEN_BY = ["browser-signed-in", "browser-signed-out", "test-simulated-sign-in", "test", "file-read"] as const;
 export type ProvenBy = (typeof PROVEN_BY)[number];
 
 export type ProofRequirement = { id: string; text: string; status: RequirementStatus; evidence: EvidenceRef[]; /** How it was proven; required for `proven` (a proven requirement that does not say how reads as not proven). */ provenBy?: ProvenBy | undefined };

@@ -6,7 +6,7 @@
 // element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary, type ProvenBy } from "@agentx/contracts";
+import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary, type ProvenBy } from "@agentx/contracts";
 import type { NotTestedItem, ProofCheckResult, ProofEvidence, ProofRow, ProofScenarioRow, ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
@@ -104,7 +104,7 @@ export interface ProofAssertionInput {
   target: string;
   polarity: "positive" | "negative";
   /** How the assertion ran (owner 2026-12-10): a real browser signed in or out, or a test as a role with a mocked session (sign-in simulated), or a plain test. The proof says it beside "Proven". */
-  method: ProvenBy;
+  method: Exclude<ProvenBy, "file-read">;
   role?: string | undefined;
   /** Its result on the candidate build. */
   result: "pass" | "fail";
@@ -116,16 +116,37 @@ export interface ProofAssertionInput {
   frozenWith: string;
 }
 
-const TARGET_MIN = 3;
+/** Words that never name a thing on their own: articles, joiners, pronouns and the generic nouns of a page ("the button", "the page", "text"). A target made only of them is not a named target. */
+const GENERIC_TARGET_WORDS: ReadonlySet<string> = new Set([
+  "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "by", "for", "with", "from", "as", "is", "are", "was", "be", "it", "its", "this", "that", "these", "those", "there", "here", "any", "all", "some", "one", "new", "old", "not", "no",
+  "page", "pages", "button", "buttons", "element", "elements", "text", "texts", "link", "links", "field", "fields", "form", "forms", "screen", "screens", "view", "views", "section", "sections", "thing", "things", "item", "items", "content", "label", "labels", "value", "values", "component", "components", "box", "area", "something", "anything", "everything",
+]);
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+/** Whether the requirement puts the target in quotes: quoted text is a name the plan gave on purpose. */
+const quotedIn = (requirementText: string, flat: string): boolean => new RegExp(`(["'\`\u2018\u2019\u201C\u201D])\\s*${escapeRegExp(flat).replace(/ /gu, "\\s+")}\\s*\\1`, "iu").test(requirementText) || new RegExp(`[\u2018\u201C]\\s*${escapeRegExp(flat).replace(/ /gu, "\\s+")}\\s*[\u2019\u201D]`, "iu").test(requirementText);
+/**
+ * A REAL named target (owner 2026-12-10): quoted text in the requirement, or at least one identifier-like token (a word of three or more letters or digits, or an identifier with `_`, `-`, `.`, `/`, `#` or a digit) that is not a stopword or a
+ * generic noun. "the", "the page" and "button" name nothing; "Export CSV button" and "#export-csv" do.
+ */
+export function isNamedTarget(flat: string, requirementText: string): boolean {
+  if (!/[\p{L}\p{N}]/u.test(flat)) return false;
+  if (flat.length >= 2 && quotedIn(requirementText, flat)) return true;
+  return flat.split(/\s+/u).some((token) => {
+    const word = token.replace(/^[^\p{L}\p{N}#]+|[^\p{L}\p{N}]+$/gu, "");
+    if (GENERIC_TARGET_WORDS.has(word.toLowerCase())) return false;
+    return Array.from(word.replace(/[^\p{L}\p{N}]/gu, "")).length >= 3 || (/[\p{L}\p{N}]/u.test(word) && /[_\-./#\p{N}]/u.test(word) && word.length >= 2);
+  });
+}
 /** Whether the requirement's own words name the thing the assertion was made on: an assertion on any other element or text proves nothing for it. */
 export function requirementNamesTarget(requirementText: string, target: string): boolean {
   const flat = target.replace(/\s+/gu, " ").trim();
-  if (flat.length < TARGET_MIN) return false;
+  if (!isNamedTarget(flat, requirementText)) return false;
   return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegExp(flat).replace(/ /gu, "\\s+")}(?:$|[^\\p{L}\\p{N}])`, "iu").test(requirementText);
 }
 
-const ASSERTION_FAILED_WORDS = "a check that asserts it failed";
+export const ASSERTION_FAILED_WORDS = "a check that asserts it failed";
+/** A file read is the weakest proof and proves only a requirement about a document's or file's text; a requirement about what something does is not proven by reading a file. */
+export const FILE_READ_NOT_TEXT_WORDS = "reading a file does not show what this requirement asks for";
 
 /** What the assertions say of one requirement: proven by these, or not proven and why (undefined: no assertion is recorded for it at all). */
 type AssertionVerdict = { proven: ProofAssertionInput[]; provenBy: ProvenBy } | { notProven: string } | undefined;
@@ -169,8 +190,9 @@ function whyNotProven(row: ProofRow): string {
 const verdictWhy = (verdict: AssertionVerdict): string | undefined => (verdict !== undefined && "notProven" in verdict ? verdict.notProven : undefined);
 
 /** Why a requirement is not proven, and whether a check ran for it: a picture alone is evidence beside the requirement, never a check for it. */
-function unprovenReading(row: ProofRow, verdict: AssertionVerdict, hasPicture: boolean): { status: ProofRequirement["status"]; why: string } {
+function unprovenReading(row: ProofRow, verdict: AssertionVerdict, hasPicture: boolean, fileReadRefused: boolean): { status: ProofRequirement["status"]; why: string } {
   const reason = verdictWhy(verdict);
+  if (fileReadRefused) return { status: "not_proven", why: reason ?? FILE_READ_NOT_TEXT_WORDS };
   const checked = row.result === "failed" || row.result === "partly_tested" || row.result === "passed" || reason !== undefined;
   return { status: checked ? "not_proven" : "not_checked", why: reason ?? (hasPicture && row.result === "not_tested" ? PICTURE_ONLY_WORDS : whyNotProven(row)) };
 }
@@ -187,15 +209,21 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   const pictures: EvidenceRef[] = (input.pictures ?? []).filter((candidate) => pictureShownFor(row.claimId, text, candidate, input.pictureCovers)).map((picture) => ({ kind: "picture" as const, label: clean(`Picture of ${picture.page}`, NAME_MAX), link: picture.after }));
   const verdict = assertionVerdict(row.claimId, text, input);
   const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy): ProofRequirement => ({ id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }) });
-  const unproven = (): { requirement: ProofRequirement; why: string } => {
-    const reading = unprovenReading(row, verdict, pictures.length > 0);
+  const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string } => {
+    const reading = unprovenReading(row, verdict, pictures.length > 0, fileReadRefused);
     return { requirement: make(reading.status, pictures), why: reading.why };
   };
   // A failing assertion for the requirement: not proven, whatever else passed.
   if (verdictWhy(verdict) === ASSERTION_FAILED_WORDS) return unproven();
-  if (rowCountsAsProven(row)) return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], "test"), why: undefined };
+  let fileReadRefused = false;
+  if (rowCountsAsProven(row)) {
+    // A requirement proven only by reading the file says so ("Proven: file contents read", the weakest method), and only a requirement about a document's or file's text may be proven that way.
+    if (row.basis !== "file_content") return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], "test"), why: undefined };
+    if (requirementIsAboutFileText(text)) return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], "file-read"), why: undefined };
+    fileReadRefused = true;
+  }
   const checks = assertionEvidence(verdict, row, link);
-  return checks === undefined || verdict === undefined || !("proven" in verdict) ? unproven() : { requirement: make("proven", [...checks, ...pictures], verdict.provenBy), why: undefined };
+  return checks === undefined || verdict === undefined || !("proven" in verdict) ? unproven(fileReadRefused) : { requirement: make("proven", [...checks, ...pictures], verdict.provenBy), why: undefined };
 }
 
 /**

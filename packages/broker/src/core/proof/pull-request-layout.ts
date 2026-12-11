@@ -160,8 +160,11 @@ export function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[
   // The plan's units: its requirements. A criterion under one is listed in the table but counted inside it (a requirement is no better than its weakest criterion), so the count is the plan's "4 requirements", not 8 rows.
   return parts.table.rows.filter((row) => parts.criteria?.has(row.claimId) !== true).map((row) => {
     const reason = row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason;
-    // ONE-PLAN 1210: the proof record's rule is the only one (proof-summary.ts): a requirement a passed check covers, or a picture of its page proves, is proven (a row that was already proven keeps what it says), so the verdict's count, the table's words and the task page's count agree.
-    if (row.result !== "proven" && parts.provenIds?.has(row.claimId) === true) return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: "proven" as const, provenBy: parts.provenIds?.get(row.claimId)?.method };
+    // ONE-PLAN 1210: the proof record's rule is the only one (proof-summary.ts), and its FINAL status decides: a requirement the record counts as proven is proven (with the way it was proven), and a row the table marks proven that the record
+    // does not (a browser check that asserts it failed, or a file read for a requirement about behaviour) is not proven here either, so the verdict's count, the table's words and the task page's count agree.
+    const fact = parts.provenIds?.get(row.claimId);
+    if (fact !== undefined) return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: "proven" as const, provenBy: fact.method, ...(row.result === "proven" && row.readOnly === true ? { readOnly: true as const } : {}) };
+    if (row.result === "proven" && parts.downgraded?.has(row.claimId) === true) return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: parts.downgraded.get(row.claimId)!.failed ? "failed" as const : "passed" as const };
     // A requirement none of whose checks could run is "not proven (its check couldn't run)", never "not tested"; one whose only checks were already failing before the change is "not proven (already failing before this change)", never failed.
     const noVerdict = row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked");
     const alreadyFailing = noVerdict && allAlreadyFailing(row.evidence);

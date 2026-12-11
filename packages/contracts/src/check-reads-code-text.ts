@@ -43,6 +43,17 @@ export function textRequirementFiles(text: string, ancestors: readonly string[] 
   return [];
 }
 
+/**
+ * Whether a requirement is about the TEXT of a document or file and not about what code does or what a person can do: the only kind of requirement that reading a file's contents may prove ("Proven: file contents read", the weakest
+ * way a requirement is proven). The words outside quoted text decide, with the same behaviour words `textRequirementFiles` uses: "users can sign in" and "the page loads in two seconds" are behaviour and are not proven by reading a file.
+ */
+export function requirementIsAboutFileText(text: string): boolean {
+  const outsideQuotes = text.replace(/(['"`])[^'"`]*\1/gu, " ");
+  const says = COMMENT_SAYS.exec(outsideQuotes);
+  const subject = says === null ? outsideQuotes : outsideQuotes.slice(0, says.index + says[0].length);
+  return !BEHAVIOUR_WORDS.test(subject);
+}
+
 /** Words that say a file HOLDS, ENDS WITH or LACKS some text, or that a line is added to it: the shape of a requirement the built-in file check proves. */
 const FILE_TEXT_CLAIM = /\b(?:ends?\s+with|ending\s+with|(?:does\s+not|doesn't|must\s+not|never)\s+(?:contain|include|have|hold)|contains?|includes?|holds?|has\s+(?:the\s+|a\s+)?(?:line|text|sentence)|appends?|appended|(?:last|final|closing)\s+line|(?:add|adds|added)\s+(?:the\s+|a\s+|one\s+)?(?:new\s+)?(?:line|sentence|text))\b/iu;
 

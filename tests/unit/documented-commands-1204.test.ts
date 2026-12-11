@@ -112,7 +112,7 @@ describe("PR 15's shape: fenced commands in CONTRIBUTING.md (owner decision)", (
   it("the document is still a document: 3 of 3 requirements proven by reading, and the documented commands that the project already runs are reported", () => {
     expect(flow.tier!.reasons.map((reason) => reason.code)).toEqual(["docs_not_plain"]);
     const body = bodyOf(workflowWith({ flow, required: [tests] }));
-    expect(body.split("\n").find((line) => line.startsWith("**Proven**"))).toBe("**Proven** 3 of 3 requirements proven. Proven: test.");
+    expect(body.split("\n").find((line) => line.startsWith("**Proven**"))).toBe("**Proven** 3 of 3 requirements proven. Proven: file contents read.");
     expect(commandLines(body)).toEqual(["- Documented commands run: `uv sync` ✓, `uv run pytest` ✓"]);
   });
 

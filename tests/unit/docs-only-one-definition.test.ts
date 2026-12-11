@@ -65,6 +65,6 @@ describe("2.9: the headline never says 'checks passed' beside '0 of N proven'", 
   });
   it("when a document is proven by reading it, it says so", () => {
     const words = prVerdictOf(input([req("1", { readOnly: true, result: "proven" }), req("2", { readOnly: true, result: "proven" })])).heading;
-    expect(words).toContain("2 of 2 requirements proven by reading the changed file.");
+    expect(words).toContain("2 of 2 requirements proven. Proven: file contents read.");
   });
 });

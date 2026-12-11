@@ -106,7 +106,7 @@ describe("2.9 headline: truthful about what ran", () => {
   const requirement = (id: string, result: "passed" | "proven") => ({ id, text: `README says ${id}`, result, readOnly: true as const });
   it("all read-only and all proven: proven by reading", () => {
     const verdict = prVerdictOf({ ...base, checks: [{ label: "README has the line", status: "passed" }], requirements: [requirement("1", "proven"), requirement("2", "proven")] });
-    expect(verdict.result).toContain("2 of 2 requirements proven by reading the changed file");
+    expect(verdict.result).toContain("2 of 2 requirements proven. Proven: file contents read");
   });
   // Fixed: when the project's own test suite ran and passed beside them, the headline never says "No tests ran."
   it("does not say 'No tests ran.' when the project's test suite ran and passed", () => {
@@ -118,6 +118,6 @@ describe("2.9 headline: truthful about what ran", () => {
   });
   it("says 'files' for more than one changed file", () => {
     const verdict = prVerdictOf({ ...base, changed: { source: "host", files: 2, complete: true, codeChanged: false }, checks: [{ label: "README has the line", status: "passed" }], requirements: [requirement("1", "proven"), requirement("2", "proven")] });
-    expect(verdict.result).toContain("2 of 2 requirements proven by reading the changed files.");
+    expect(verdict.result).toContain("2 of 2 requirements proven. Proven: file contents read.");
   });
 });
