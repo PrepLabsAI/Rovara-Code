@@ -243,13 +243,18 @@ describe("taskStandingFor: a plan waits for approval", () => {
     expect(await taskStandingFor(env, who["removedAdmin"]!, task)).toBeUndefined();
   });
 
-  it("a plan that needs an admin (above the $25 rule) is Needs you for an admin too; the maintainer still is not asked", async () => {
+  it("a plan that needs an admin (above the $25 rule) is Needs you for an admin; its asker, who may not approve it, reads the admin-wait words, and the maintainer is not asked", async () => {
     const world = await seed({ workflow: planWaiting(), access: access(), task: { runEstimate: { lowUsd: 20, highUsd: 40, runLimitUsd: 80, stopAtUsd: 80, basis: "default", samples: 0 } } });
     const task = await taskOf(world.h);
     const env = envOf(world, { plan: planHost });
     const who = PERSONAS(world);
     expect((await taskStandingFor(env, who["liveAdmin"]!, task))!.standing.pill.key).toBe("needs_you");
-    expect((await taskStandingFor(env, who["owner"]!, task))!.standing.pill.key).toBe("needs_you");
+    // The asker is a plain member: Approve is not theirs, so the page does not say "Needs you" (they may still ask for changes or reject).
+    const asker = (await taskStandingFor(env, who["owner"]!, task))!.standing;
+    expect(asker.pill).toMatchObject({ key: "needs_role", words: "Needs a company admin" });
+    expect(asker.waitingOn).toEqual({ role: "company_admin", words: "company admin" });
+    expect(idsOf(asker)).not.toContain("plan.approve");
+    expect(idsOf(asker)).toEqual(expect.arrayContaining(["plan.request-changes", "plan.reject"]));
     expect((await taskStandingFor(env, who["maintainer"]!, task))!.standing.pill.key).toBe("needs_role");
   });
 

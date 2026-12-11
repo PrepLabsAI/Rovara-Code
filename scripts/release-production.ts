@@ -133,6 +133,8 @@ export const EXECUTOR_IMAGE_INPUTS = [
   "packages/contracts",
   "packages/verifier",
   "upstream/e2e-0.20.0.tgz",
+  "environments/e2e-executor/firebase-tools/package.json",
+  "environments/e2e-executor/firebase-tools/package-lock.json",
   "packages/model-runtime/package.json",
   "packages/environment/package.json",
   "packages/gateway/package.json",

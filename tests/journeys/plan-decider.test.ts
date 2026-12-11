@@ -6,6 +6,7 @@
 // Every case is judged by the one function (`planDeciderOf`) behind both: a refusal says so the same way on each, and what was recorded names the person who PRESSED (the engine's decision record, the audit and the task log), never the asker.
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { PLAN_NEEDS_ADMIN_WORDS } from "@agentx/contracts";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
 import { createJourneyWorld, MAYA, OMAR, type JourneyWorld } from "./harness/hosted-core.js";
 import { asRemovedPerson, removeFromCompany } from "./harness/page.js";
@@ -149,21 +150,42 @@ describe("who may decide a task's plan (the asker, a project maintainer, a compa
     w.proof.assertAllCore();
   }, 300_000);
 
-  it("(asks for changes, rejects) a maintainer sends the plan back with a reason from the page, and an admin rejects it from Slack", async () => {
-    const first = await newWorld({ role: "member", grant: "administrator" });
-    const taskId = await planned(first);
-    const changes = await door(first, "priya", taskId, "plan.request-changes", { reason: "Please cover the empty case." });
+  it("(asks for changes) a maintainer sends the plan back with a reason from the page", async () => {
+    const w = await newWorld({ role: "member", grant: "administrator" });
+    const taskId = await planned(w);
+    const changes = await door(w, "priya", taskId, "plan.request-changes", { reason: "Please cover the empty case." });
     expect(changes, changes.answer).toMatchObject({ allowed: true });
-    expect(recordOf(first, taskId).decision).toMatchObject({ decision: "REQUEST_CHANGES", actorRole: "PROJECT_ADMIN", actorId: taskOwnerKey(PRIYA_ID, taskId) });
-    first.proof.assertAllCore();
-    await first.close(); world = undefined;
-    const second = await newWorld({ role: "admin", grant: "developer" });
-    const other = await planned(second);
-    const rejected = await slack(second, "priya", other, "plan.reject", { reason: "Not what we want." });
+    expect(recordOf(w, taskId).decision).toMatchObject({ decision: "REQUEST_CHANGES", actorRole: "PROJECT_ADMIN", actorId: taskOwnerKey(PRIYA_ID, taskId) });
+    w.proof.assertAllCore();
+  }, 300_000);
+
+  it("(rejects) a company admin rejects the plan from Slack", async () => {
+    const w = await newWorld({ role: "admin", grant: "developer" });
+    const taskId = await planned(w);
+    const rejected = await slack(w, "priya", taskId, "plan.reject", { reason: "Not what we want." });
     expect(rejected, rejected.answer).toMatchObject({ allowed: true });
-    expect(recordOf(second, other).decision).toMatchObject({ decision: "REJECT", actorRole: "PROJECT_ADMIN", actorId: taskOwnerKey(PRIYA_ID, other) });
-    second.proof.assertAllCore();
-  }, 400_000);
+    expect(recordOf(w, taskId).decision).toMatchObject({ decision: "REJECT", actorRole: "PROJECT_ADMIN", actorId: taskOwnerKey(PRIYA_ID, taskId) });
+    w.proof.assertAllCore();
+  }, 300_000);
+
+  it("(above $25) the asker who is a plain member of the company is not offered Approve, is told an admin must approve it, and the page waits on a company admin, not on them", async () => {
+    const w = await newWorld();
+    const taskId = await planned(w);
+    // The plan's own stored estimate is above the $25 rule (only a company owner or admin approves it); Maya is a plain member of the company.
+    const row = w.taskRow(taskId) as unknown as Record<string, unknown>;
+    w.harness.db.set({ ...row, runEstimate: { ...(row.runEstimate as object | undefined), highUsd: 40 } });
+    const read = await w.maya("GET", `/v1/dev/tasks/${taskId}`);
+    expect(read.status, JSON.stringify(read.body).slice(0, 300)).toBe(200);
+    const shown = JSON.stringify(read.body);
+    expect(shown, "Approve is not offered to her").not.toContain('"id":"plan.approve"');
+    expect(shown, "the standing does not say Needs you").not.toContain("Needs you");
+    expect(shown, "the standing says it waits on a company admin").toContain("Needs a company admin");
+    const refused = await door(w, "maya", taskId, "plan.approve");
+    expect(refused, refused.answer).toMatchObject({ allowed: false, refused: true });
+    expect(refused.answer, "the refusal says an admin must approve, not that she may not").toContain(PLAN_NEEDS_ADMIN_WORDS.slice(0, 40));
+    expect(stillWaiting(w, taskId), "nothing was decided").toBe(true);
+    w.proof.assertAllCore();
+  }, 300_000);
 
   it("(plain member) a company member with a grant who is neither the asker, a maintainer nor an admin is refused on every web door and in Slack, and nothing is decided", async () => {
     const w = await newWorld({ role: "member", grant: "developer" });

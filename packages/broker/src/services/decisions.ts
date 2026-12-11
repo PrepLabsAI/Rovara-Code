@@ -34,16 +34,22 @@ import { combinedChecks } from "../core/task-flow/transaction-checks.js";
 const pointWords = (text: string): string => redactText(text).replace(/\s+/gu, " ").trim().slice(0, 500);
 
 /**
- * What the planner is told when a plan is sent back: the person's own words, and (when the plan check's blocking problems still stand for the plan they read) those problems, so "Ask for changes and Rovara will fix them" is true.
- * The check's points are dropped from the workflow with the sent-back plan (`decideWorkflow`), so they are read from the plan as it was (`before`) and kept in the same stored line the planner reads (`PLAN_FEEDBACK`). One line, since the
- * planner lists each stored line as one bullet.
+ * What the owner asked for when a plan is sent back: the person's own words, redacted, and nothing else. The plan check's points are never spliced into this line: the planner lists every stored line as the owner's instruction,
+ * and a model's text must not carry the owner's authority (`changeRequestPointsOf` keeps them apart).
  */
-export function changeRequestOf(attempt: { outcome?: string | undefined; reason?: string | undefined }, before: Pick<WorkflowSnapshot, "critique">): string {
-  const typed = (attempt.reason ?? "").trim();
-  if (attempt.outcome !== "request_changes") return typed;
-  const points = standingBlockingTexts(before.critique).map(pointWords).filter((point) => point !== "");
-  if (points.length === 0) return typed;
-  return `${typed === "" ? "" : `${typed} `}The plan check found problems that block this plan; fix each one: ${points.map((point, index) => `(${String(index + 1)}) ${point}`).join(" ")}`;
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- the plan as it was is taken so a caller states what it is answering; the check's points are never part of these words (see `changeRequestPointsOf`)
+export function changeRequestOf(attempt: { outcome?: string | undefined; reason?: string | undefined }, _before: Pick<WorkflowSnapshot, "critique">): string {
+  return redactText((attempt.reason ?? "").trim());
+}
+
+/**
+ * The plan check's blocking problems that still stand for the plan the person read, when they send it back with a request for changes, so "Ask for changes and Rovara will fix them" is true. They are dropped from the workflow with the
+ * sent-back plan (`decideWorkflow`), so they are read from the plan as it was (`before`) and stored apart from the person's words (`points` on the same item); the planner is given them as the critic's advice, for this revision only.
+ * Each is redacted, on one line and cut.
+ */
+export function changeRequestPointsOf(attempt: { outcome?: string | undefined; reason?: string | undefined }, before: Pick<WorkflowSnapshot, "critique">): string[] {
+  if (attempt.outcome !== "request_changes") return [];
+  return standingBlockingTexts(before.critique).map(pointWords).filter((point) => point !== "");
 }
 
 export interface DecisionServiceOptions {
@@ -85,8 +91,9 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
     const approval = designApprovalRecordItems({ taskId, before, after, attempt, approverId: approver.personId, approverLabel: approver.displayName ?? approver.personId, risk, at });
     if (approval.length > 0) return [...approval, pressedRowItem(flow, taskId, after.revision, "PLAN", at, approver.personId)];
     const text = changeRequestOf(attempt, before);
+    const points = changeRequestPointsOf(attempt, before);
     return [
-      ...(text === "" ? [] : [{ kind: "put" as const, item: { ...planFeedbackKey(taskId, after.revision), entityType: "PLAN_FEEDBACK", text, createdAt: at } }]),
+      ...(text === "" && points.length === 0 ? [] : [{ kind: "put" as const, item: { ...planFeedbackKey(taskId, after.revision), entityType: "PLAN_FEEDBACK", text, ...(points.length === 0 ? {} : { points }), createdAt: at } }]),
       pressedRowItem(flow, taskId, after.revision, "PLAN", at, approver.personId),
     ];
   };

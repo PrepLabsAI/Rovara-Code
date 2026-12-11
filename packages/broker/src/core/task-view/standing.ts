@@ -4,7 +4,7 @@
 //
 // The pill is derived from the reader, so no surface looks a decision up itself: `Needs you` for the person the decision waits on (the owner, a co-owner), `Needs the task owner` for anyone else who may read it, `In review` while a pull
 // request waits (merge is never a "Needs you" move), `Waiting` for every system wait. A person who may not read the task gets no standing at all (undefined: the surface says "not found").
-import { DECISION_MOVES, ROLE_WORDS, planNeedsAdmin, pillOf, type ActionOffer, type RoleKey, type TaskStandingMembers, type TaskStatus, type TaskViewCore } from "@agentx/contracts";
+import { DECISION_MOVES, ROLE_WORDS, planNeedsAdmin, pillOf, type ActionOffer, type PillView, type RoleKey, type TaskStandingMembers, type TaskStatus, type TaskViewCore } from "@agentx/contracts";
 import { actionsFor } from "../task-actions/offers.js";
 import { standingOf } from "../task-actions/standing.js";
 import type { ActionCaller, ActionEnv, Standing } from "../task-actions/types.js";
@@ -38,6 +38,22 @@ function asksReader(offer: ActionOffer, standing: Standing, task: TaskRecord): b
   return standing.kind === "admin" && planNeedsAdmin((task as { runEstimate?: { highUsd?: number } }).runEstimate?.highUsd);
 }
 
+/** A plan above $25 and a reader who holds its moves but is not a company owner or admin, so Approve is not theirs. */
+function waitsOnAdminOnly(task: TaskRecord, standing: Standing, actions: readonly ActionOffer[]): boolean {
+  return standing.kind === "owner" && !standing.admin && planNeedsAdmin((task as { runEstimate?: { highUsd?: number } }).runEstimate?.highUsd) && actions.some((offer) => PLAN_MOVES.includes(offer.id));
+}
+
+/**
+ * Who a decision waits on, for this reader. A reader is "needed" when they are offered a decision move, or are the very person the decision waits on (a plan the host will not let them approve from here is still theirs); except that a
+ * plan above $25 waits on a company owner or admin, so its asker, who may not approve it, reads the waiting words (they may still ask for changes or reject).
+ */
+function decisionStanding(stateRole: RoleKey, standing: Standing, task: TaskRecord, actions: readonly ActionOffer[]): { needed: boolean; pill: PillView; waitingOn: TaskStandingMembers["waitingOn"] } {
+  const asked = actions.some((offer: ActionOffer) => asksReader(offer, standing, task)) || isAsked(stateRole, standing);
+  const role: RoleKey = asked && waitsOnAdminOnly(task, standing, actions) ? "company_admin" : stateRole;
+  const needed = asked && role === stateRole;
+  return needed ? { needed, pill: pillOf("needs_you"), waitingOn: undefined } : { needed, pill: pillOf("needs_role", role), waitingOn: { role, words: ROLE_WORDS[role] } };
+}
+
 /**
  * What the standing computes. `all` (the default, the task read): every offer. `decision-only` (a work-list ROW, which carries no offers): the offers are asked only when the pill or the view's status depends on them (someone is needed, a pull
  * request waits to be merged, the task is stopped: `viewNeedsOffers`), because a reader offered a move is the one a gate is theirs for; for every other state none is asked and `actions` is empty. The pill, phase, step, waiting, status line and
@@ -60,17 +76,9 @@ export async function taskStandingFor(env: ActionEnv, caller: ActionCaller, task
   if (standing === undefined) return undefined;
   const { facts, actions } = await factsAndOffers(env, caller, task, standing, extra, options);
   const state = stateOf(facts);
-  let pill = state.pill === "decision" ? undefined : pillOf(state.pill);
-  let waitingOn: TaskStandingMembers["waitingOn"];
-  let needed = false;
-  if (state.pill === "decision") {
-    // A reader is "needed" when they are offered a decision move, or are the very person the decision waits on (a plan the host will not let them approve from here is still theirs).
-    needed = actions.some((offer: ActionOffer) => asksReader(offer, standing, task)) || isAsked(state.role, standing);
-    pill = needed ? pillOf("needs_you") : pillOf("needs_role", state.role);
-    if (!needed) waitingOn = { role: state.role, words: ROLE_WORDS[state.role] };
-  }
+  const { needed, pill, waitingOn } = state.pill === "decision" ? decisionStanding(state.role, standing, task, actions) : { needed: false, pill: pillOf(state.pill), waitingOn: undefined };
   const members: TaskStandingMembers = {
-    pill: pill!, actions,
+    pill, actions,
     ...(state.phase === undefined ? {} : { phase: state.phase }), ...(state.step === undefined ? {} : { step: state.step }), ...(state.steps === undefined ? {} : { steps: state.steps }),
     ...(waitingOn === undefined ? {} : { waitingOn }),
   };

@@ -1,7 +1,7 @@
 // S1: deciding the document a task waits on (a plan, the requirements or a design) as registry effects: approve, request changes, reject. The decision goes through the SAME approval gate as the web's, with the chat's method
 // (`chat-slack`): the live person, the task's owner by the `owner` rule, the project grant, the risk ladder and the stale-revision refusal are the gate's. This file only turns the registry's press into the gate's request, with what
 // the person saw (revision and document digest). Cut 1 offers low and medium risk only: a high risk document is decided on the web until the second cut.
-import { agentXError, doubtedCheckSentence, type ActionBinding, type ActionValues, type ConfirmLines, type InputField, type TaskActionRisk } from "@agentx/contracts";
+import { PLAN_NEEDS_ADMIN_WORDS, agentXError, doubtedCheckSentence, planNeedsAdmin, type ActionBinding, type ActionValues, type ConfirmLines, type InputField, type TaskActionRisk } from "@agentx/contracts";
 import { PLAN_BLOCKED_WORDS, currentDocumentType, planBlockingProblems, waitingDocumentDigest } from "../../decisions/workflow-subject.js";
 import type { TaskRecord } from "../../task-flow/records.js";
 import type { ActionEnv, ActionCaller, Description, PlanFacts, PressContext, Performed } from "../types.js";
@@ -21,7 +21,8 @@ const REFUSAL_REASON: Record<string, "stale" | "not_yours" | "not_offered"> = {
 function refusalOf(reason: string): Error {
   const mapped = REFUSAL_REASON[reason] ?? "not_yours";
   const code = mapped === "stale" ? "TASK_ACTION_STALE" : mapped === "not_offered" ? "TASK_ACTION_NOT_OFFERED" : "FORBIDDEN";
-  return agentXError(code, "the decision was not taken", { reason: mapped, writes: "none" });
+  // A plan above $25 refused for its approver's role says so (the fixed "not allowed" sentence would tell the asker they may approve it).
+  return agentXError(code, "the decision was not taken", { reason: mapped, writes: "none", ...(reason === "needs_admin" ? { said: PLAN_NEEDS_ADMIN_WORDS } : {}) });
 }
 
 const documentWaiting = (task: TaskRecord) => {
@@ -38,9 +39,16 @@ const documentWaiting = (task: TaskRecord) => {
 export { PLAN_BLOCKED_WORDS };
 /** Whether the task's plan has blocking problems from its plan check: Approve is not offered, and the door refuses it. */
 export const planApproveBlocked = (task: TaskRecord): boolean => planBlockingProblems(task.workflow).length > 0;
-/** Approve is offered like the other plan moves, except while the plan check's blocking problems stand. */
+/** Whether a plan above $25 (the task's own stored estimate) is being approved by a person who is not a company owner or admin: Approve is not offered, and the door refuses it in `PLAN_NEEDS_ADMIN_WORDS`. */
+export function planApproveNeedsAdmin(task: TaskRecord, caller: ActionCaller | undefined): boolean {
+  if (caller === undefined || !planNeedsAdmin((task as { runEstimate?: { highUsd?: number } }).runEstimate?.highUsd)) return false;
+  const roles = caller.principal?.roles ?? [];
+  const role = caller.companyRole ?? (roles.includes("owner") ? "owner" : roles.includes("admin") ? "admin" : undefined);
+  return role !== "owner" && role !== "admin";
+}
+/** Approve is offered like the other plan moves, except while the plan check's blocking problems stand or a plan above $25 waits on a person who is not a company owner or admin. */
 export async function planApproveWhen(env: ActionEnv, task: TaskRecord, caller: ActionCaller | undefined): Promise<ActionBinding | undefined> {
-  return planApproveBlocked(task) ? undefined : planWhen(env, task, caller);
+  return planApproveBlocked(task) || planApproveNeedsAdmin(task, caller) ? undefined : planWhen(env, task, caller);
 }
 
 export async function planWhen(env: ActionEnv, task: TaskRecord, caller: ActionCaller | undefined): Promise<ActionBinding | undefined> {

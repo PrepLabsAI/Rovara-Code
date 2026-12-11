@@ -71,6 +71,8 @@ import { UNDERSTAND_SKIPS, afterUnderstand, restoredForPlanning, smallPlanRoute,
 import { isExplicitPath } from "../../rovara-code/explicit-path.js";
 import type { StepOutcome } from "./outcome.js";
 import { knowledgeCommitToStore } from "../meta-repo/prepare-meta.js";
+import type { PlanCritique } from "@agentx/contracts";
+import { planCriticBlock } from "../../rovara-code/critic.js";
 import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, customerErrorWords, modelFailureWords, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
 import { GATEWAY_REFUSALS, planUnreadableStop, workflowStepStop } from "./step-stops.js";
 import { setupAgentWireOf } from "../environment/run-state.js"; import { setupOutcomeLogOf } from "../prepare/outcome.js";
@@ -441,7 +443,17 @@ export const PLAN_FEEDBACK_MAX = 20;
 /** The newest `PLAN_FEEDBACK_MAX` requests for changes, oldest first: after a long back-and-forth the latest words are never the ones left out. */
 export async function planFeedbackOf(deps: Pick<TaskFlowDeps, "store">, taskId: string): Promise<string[]> {
   const page = await deps.store.query({ pk: `DEVTASK#${taskId}`, sk: { op: "beginsWith", prefix: PLAN_FEEDBACK_SK_PREFIX }, descending: true, limit: PLAN_FEEDBACK_MAX });
-  return page.items.reverse().flatMap((item) => (typeof item["text"] === "string" ? [item["text"]] : []));
+  return page.items.reverse().flatMap((item) => (typeof item["text"] === "string" && item["text"] !== "" ? [item["text"]] : []));
+}
+/**
+ * The plan check's points stored with the request for changes that made this workflow revision, apart from the person's words (`points` on the `PLAN_FEEDBACK` item of that revision). Only the revision that answers the request reads
+ * them, so they do not build up across later revisions.
+ */
+export async function planChangePointsOf(deps: Pick<TaskFlowDeps, "store">, taskId: string, revision: number): Promise<PlanCritique["points"]> {
+  const item = await deps.store.get(planFeedbackKey(taskId, revision));
+  const points = item?.["points"];
+  if (!Array.isArray(points)) return [];
+  return points.flatMap((text, index) => (typeof text === "string" && text !== "" ? [{ id: `p${String(index + 1)}`, severity: "blocking" as const, text }] : []));
 }
 
 type PlanKind = "requirements" | "design" | "plan";
@@ -546,12 +558,15 @@ async function buildPlanDispatchPrompt(
   };
   if (understood !== undefined) { planInput.restatement = understood.restatement; planInput.assumptions = understood.assumptions; }
   if (feedback.length > 0) planInput.feedback = feedback;
+  // The plan check's points the person's request for changes stood on: advice under the critic's header, only for the run that answers that request.
+  const points = await planChangePointsOf(deps, task.taskId, workflow.revision);
+  if (points.length > 0) planInput.revision = planCriticBlock(points);
   if (context.earlier.length > 0) planInput.earlier = context.earlier;
   if (context.previous !== undefined) planInput.previous = context.previous;
   if (structured !== undefined) {
     planInput.structured = structured;
     // Retry planning after an answer Rovara could not read: the planner is told what was wrong with it.
-    if (task.planUnreadable !== undefined) planInput.revision = planUnreadablePrompt(task.planUnreadable.errors);
+    if (task.planUnreadable !== undefined) planInput.revision = [planUnreadablePrompt(task.planUnreadable.errors), planInput.revision ?? ""].filter((part) => part !== "").join("\n\n");
   }
   const basePrompt = prompts.plan(planInput);
   const designInstructions = deps.designReview?.planInstructions(workflow);

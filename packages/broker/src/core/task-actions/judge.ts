@@ -1,10 +1,10 @@
 // S1: the checks every press and every describe share, in order (4.7 steps 2 and 3): read the task from the person's own company, who the person is to it (the rule of the entry), whether the action is offered now, and whether the press
 // names what is offered now (revision, digest). A refusal is a stable code, reason and `writes` ("none": nothing has been written yet). Nothing here reads anything a surface sent except the action id, the task id and the binding.
-import { AgentXError, ActionBindingSchema, isTaskActionRefusalReason, type ActionBinding, type AgentXErrorCode, type TaskActionRefusalReason, type TaskActionWrites } from "@agentx/contracts";
+import { AgentXError, ActionBindingSchema, PLAN_NEEDS_ADMIN_WORDS, isTaskActionRefusalReason, type ActionBinding, type AgentXErrorCode, type TaskActionRefusalReason, type TaskActionWrites } from "@agentx/contracts";
 import { readTask } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { entryOf } from "./entries.js";
-import { PLAN_BLOCKED_WORDS, planApproveBlocked } from "./effects/plan.js";
+import { PLAN_BLOCKED_WORDS, planApproveBlocked, planApproveNeedsAdmin } from "./effects/plan.js";
 import { mayDecidePlan, satisfies, standingOf } from "./standing.js";
 import type { ActionCaller, ActionEnv, Standing, TaskActionEntry } from "./types.js";
 
@@ -29,7 +29,10 @@ export function reasonOfCode(code: AgentXErrorCode): TaskActionRefusalReason {
 
 /** A thrown error as a refusal. An error that names no `writes` is `maybe` (fail safe: the person checks the task before pressing again). */
 export function refusalOfError(error: unknown): Refusal {
-  if (error instanceof AgentXError) return refusal(error.code, isTaskActionRefusalReason(error.detail.reason) ? error.detail.reason : reasonOfCode(error.code), error.detail.writes ?? "maybe");
+  if (error instanceof AgentXError) {
+    const said = typeof error.detail.said === "string" && error.detail.said !== "" ? { said: error.detail.said } : {};
+    return { ...refusal(error.code, isTaskActionRefusalReason(error.detail.reason) ? error.detail.reason : reasonOfCode(error.code), error.detail.writes ?? "maybe"), ...said };
+  }
   return refusal("RUNTIME_UNAVAILABLE", "unavailable", "maybe");
 }
 
@@ -62,7 +65,13 @@ export async function judgeNow(env: ActionEnv, caller: ActionCaller, press: { ac
   if (fenced !== undefined) return fenced;
   if (task.closedAt !== undefined && entry.id !== "people.view") return refusal("TASK_ACTION_NOT_OFFERED", "closed");
   const offered = await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined);
-  if (offered === undefined) return entry.id === "plan.approve" && planApproveBlocked(task) ? { ...refusal("TASK_ACTION_NOT_OFFERED", "not_offered"), said: PLAN_BLOCKED_WORDS } : refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
+  if (offered === undefined) {
+    if (entry.id !== "plan.approve") return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
+    if (planApproveBlocked(task)) return { ...refusal("TASK_ACTION_NOT_OFFERED", "not_offered"), said: PLAN_BLOCKED_WORDS };
+    // A plan above $25 is approved only by a company owner or admin: said as that, not as "not offered".
+    if (planApproveNeedsAdmin(task, caller)) return { ...refusal("TASK_ACTION_NOT_OFFERED", "not_offered"), said: PLAN_NEEDS_ADMIN_WORDS };
+    return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
+  }
   return { entry, task, standing, binding: offered };
 }
 
