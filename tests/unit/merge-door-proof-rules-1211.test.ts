@@ -18,7 +18,7 @@ const waitingForMerge = () => WorkflowSnapshotSchema.parse({
 const heads = [{ repositoryId: "demo", number: 7, headSha: "b".repeat(40) }];
 
 /** A merge host whose proof standing the test can move. */
-function hostWith(standing: { couldNotCheck: number; failed: number; failedChecks?: number } | undefined) {
+function hostWith(standing: { couldNotCheck: number; failed: number; failedChecks?: number | undefined } | undefined) {
   const state = { standing };
   const pressed = vi.fn(async () => undefined);
   const merge: MergeHost = { standing: async () => ({ may: true }), readiness: async () => ({ ready: true, risk: "low", heads, ...(state.standing === undefined ? {} : { proof: state.standing }) }), press: pressed };
@@ -112,7 +112,7 @@ describe("a requirement that turned Failed after the confirm was described", () 
   const pressWith = async (chat: boolean) => {
     const world = await seed({ workflow: waitingForMerge() });
     const { merge } = hostWith({ couldNotCheck: 1, failed: 0 });
-    const env = envOf(world, { ...merge, press: async () => { throw needsReason(); } }, { chat });
+    const env = envOf(world, { ...merge, press: async () => { throw needsReason(); } }, chat ? { chat: true } : {});
     const offer = (await stateOffers(env, await taskOf(world.h))).find((entry) => entry.id === "task.merge")!;
     const described = describeOk(await describeAction(env, ownerCaller(world), { actionId: "task.merge", taskId: TASK_ID, binding: offer.binding }));
     return refused(await performRegistryAction(env, ownerCaller(world), press("task.merge", offer.binding, { confirmDigest: described.confirmDigest!, values: { accept_unchecked: "1" } })));

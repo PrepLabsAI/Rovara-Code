@@ -92,7 +92,7 @@ describe("the reason is refused over its limit, never cut", () => {
 });
 
 /** The merge world with a proof standing read by the core's own seam. */
-async function withProof(standing: { couldNotCheck: number; failed: number; failedChecks?: number } | "throws") {
+async function withProof(standing: { couldNotCheck: number; failed: number; failedChecks?: number | undefined } | "throws") {
   const world = await mergeWorld();
   await world.seedTracking();
   const reads = { count: 0 };
