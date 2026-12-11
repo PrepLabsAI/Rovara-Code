@@ -36,7 +36,7 @@ import {
 } from "@agentx/contracts";
 import type { ArtifactSink } from "../artifacts.js";
 import { assistantText } from "./extension.js";
-import { readCandidateRepositories } from "./candidate.js";
+import { readCandidateRepositories, type CandidateRepositoryInput } from "./candidate.js";
 import { WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN, securityTierOptions, nextSecondReviewModel, secondReviewModelKey, secondReviewTryOutcome, type SecondReviewContext, type SecondReviewResult, type SecondReviewTry, downgradeSourceOnlyFindings, parseWorkflowReviewerResponse, reviewerFocus, reviewJsonShape, unfence } from "@agentx/contracts";
 import { describeModelCallNote, sanitizeModelCallEvent } from "../model-call-monitor.js";
 import { candidateChanges, candidateDiff, type CandidateChange } from "./diff.js";
@@ -150,7 +150,7 @@ export async function runWorkflowFeedbackReview(input: {
   rootPath: string;
   model: WorkspaceModelConfiguration;
   candidate: readonly CandidateRepository[];
-  repositories: readonly { repositoryId: string; directory: string; sweep?: () => Promise<void> }[];
+  repositories: readonly CandidateRepositoryInput[];
   bundles: readonly { ref: WorkflowFeedbackBundleRef; bytes: string | Uint8Array }[];
   /**
    * The task's checks, from a broker that sends them: the reviewer is shown them and may list the proposed ones its fix
@@ -631,17 +631,16 @@ export { parseWorkflowReviewerResponse };
 const REVIEW_DIFF_MAX_BYTES = 120_000;
 
 /** The repositories to re-read, each carrying the base commit the candidate recorded for it. */
-function withCandidateBase(
-  repositories: readonly { repositoryId: string; directory: string; sweep?: () => Promise<void> }[],
-  candidate: readonly CandidateRepository[],
-): Array<{ repositoryId: string; directory: string; baseCommitSha?: string; sweep?: () => Promise<void> }> {
+function withCandidateBase<T extends CandidateRepositoryInput>(repositories: readonly T[], candidate: readonly CandidateRepository[]): Array<T & { baseCommitSha?: string }> {
+  // The whole input is kept, not rebuilt field by field: the workspace root its install record is read from (`installBaselineRoot`) must reach every re-read of the candidate. A re-read that forgot it saw the
+  // lock file setup wrote as the agent's change, so the digest differed from the one the review was handed and both reviews stopped with "candidate changed before review" (2026-12-10, plan 6.4).
   return repositories.map((repository) => {
     const baseCommitSha = candidate.find((entry) => entry.repositoryId === repository.repositoryId)?.baseCommitSha;
-    return {
-      repositoryId: repository.repositoryId, directory: repository.directory,
-      ...(baseCommitSha === undefined ? {} : { baseCommitSha }),
-      ...(repository.sweep === undefined ? {} : { sweep: repository.sweep }),
-    };
+    // The candidate's recorded base replaces the input's own, and a candidate with none leaves the input with none (as before).
+    const read: T & { baseCommitSha?: string } = { ...repository };
+    if (baseCommitSha === undefined) delete read.baseCommitSha;
+    else read.baseCommitSha = baseCommitSha;
+    return read;
   });
 }
 
@@ -915,7 +914,7 @@ export async function runWorkflowReviews(input: {
   rootPath: string;
   model: WorkspaceModelConfiguration;
   candidate: readonly CandidateRepository[];
-  repositories: readonly { repositoryId: string; directory: string; sweep?: () => Promise<void> }[];
+  repositories: readonly CandidateRepositoryInput[];
   /** Which checks ran on the candidate, or that it is review only; absent from a broker that does not send it. */
   reviewChecks?: WorkflowReviewChecks;
   /** The coding plan the owner approved; absent from a broker that does not send it. */

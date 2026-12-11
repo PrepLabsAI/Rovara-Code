@@ -10,7 +10,7 @@ import { settleAmount } from "../../packages/model-gateway/src/reported-cost.js"
 import { InMemoryMeter, costView } from "../../packages/model-gateway/src/meter.js";
 import { runCorrections } from "../../packages/model-gateway/src/correction.js";
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
-import { now, caps, scope, setup, call, answer, requestBody } from "./model-gateway-fixture.js";
+import { now, caps, scope, setup, call, answer, requestBody, containing } from "./model-gateway-fixture.js";
 beforeAll(denyNetwork);
 const entry: PriceEntry = { provider: "anthropic", model: "old", kind: "chat", inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000 };
 const base = { litellm_provider: "anthropic", mode: "chat", input_cost_per_token: 3e-6, output_cost_per_token: 15e-6 };
@@ -48,18 +48,22 @@ it.each([
   await prices.reload(); expect((await runCorrections({ meter: f.meter, prices, caps: new FixedCapsSource(caps), now: now + 1, runId: "run" })).corrected).toBe(1);
   expect(costView(await f.meter.read(scope)).every((r) => !r.estimated)).toBe(true);
 });
-it("overflow floors hold and settle the largest safe amount, flag review, and still obey caps", async () => {
+it("overflow floors hold and settle the largest safe amount; a call on such a row is charged at the flat ceiling instead (D7), flags review, and still obeys caps", async () => {
   const rows = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`old-${i}`, base]));
   const { prices } = await fromRows({ ...rows, "claude-sonnet-4-5": { ...base, input_cost_per_token: 1e10, output_cost_per_token: 1e10 } });
   const p = await resolvePrice(prices, "anthropic", "claude-sonnet-4-5");
   expect(p).toMatchObject({ estimated: true, operatorReview: true });
+  // The price book still holds the row for review: counted raw, it is the largest safe amount (the unit rules are unchanged)...
   expect(estimateCall(1, 1, p)).toBe(Number.MAX_SAFE_INTEGER);
   expect(settleAmount({ price: p, usage, reservationMicros: Number.MAX_SAFE_INTEGER }).actualMicros).toBe(Number.MAX_SAFE_INTEGER);
-  const maxCaps = { task: Number.MAX_SAFE_INTEGER, personMonth: Number.MAX_SAFE_INTEGER, projectMonth: Number.MAX_SAFE_INTEGER, companyMonth: Number.MAX_SAFE_INTEGER };
-  const f = setup({ prices, caps: new FixedCapsSource(maxCaps) });
-  expect((await call(f.deps)).status).toBe(200); expect((await f.meter.read(scope))[0]?.spentMicros).toBe(Number.MAX_SAFE_INTEGER);
+  // ...but a CALL on it is never refused or charged an impossible amount (D7): nothing in the model's family or its provider is a usable price (the provider's maximum is this very row), so the flat ceiling
+  // ($100 a million) is the rate: 2 input + 5 output + 3 cache-read (input rate) + 4 cache-write (2x input) tokens = 1,800 micros.
+  const f = setup({ prices });
+  expect((await call(f.deps)).status).toBe(200); expect((await f.meter.read(scope))[0]?.spentMicros).toBe(1800);
   expect(f.logs).toContainEqual({ event: "price_operator_review" });
-  const capped = setup({ prices }); expect((await call(capped.deps)).status).toBe(422); expect(capped.calls).toHaveLength(0);
+  expect(f.logs).toContainEqual({ event: "price_doubt_charged", reasons: containing("price_operator_review"), charge: "flat_ceiling" });
+  // The hard stop on actual spend stays: a task limit below the conservative hold still refuses the call before it is sent.
+  const capped = setup({ prices, caps: new FixedCapsSource({ ...caps, task: 100 }) }); expect((await call(capped.deps)).status).toBe(422); expect(capped.calls).toHaveLength(0);
 });
 it("known-price post-send faults retain the full hold provisionally", async () => {
   const f = setup({ transport: async () => { throw new Error("secret-upstream"); } });

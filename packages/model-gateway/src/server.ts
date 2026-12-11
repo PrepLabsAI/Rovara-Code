@@ -6,7 +6,8 @@ import { chargeValue, type ChargeReceiptV1 } from "./charge-receipt.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { openRouterAdmitted, openRouterAdmittedPolicy, openRouterDecimal, openRouterHold, openRouterPolicyOf, type OpenRouterPolicy, type OpenRouterRows } from "./openrouter-policy.js";
-import { runPriceDenial, type RunPriceDenial } from "./run-price.js";
+import { runPriceDenials, type RunPriceDenial } from "./run-price.js";
+import { conservativePrice, isPriceDoubt, refusalIn, type DoubtCharge } from "./price-doubt.js";
 import { pinnedOrder, pinnedLog, sourceNotAllowed, sourceAllowed, allowedSourcesOf } from "./source-pin.js";
 import { AGENT_AI_SOURCES, agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type ResolvedAgentSource, type AgentSourceVia, type AgentAiSourceReader, type ByoBedrock, type CompanyChatAi, type CompanyEndpointAi, type RovaraAi } from "./agent-ai.js";
 import { endpointTarget, ENDPOINT_ADDRESS_REFUSED, type EndpointTarget } from "./endpoint-guard.js";
@@ -74,7 +75,7 @@ const REFUSAL_CODE = /^[a-z0-9_]{1,64}$/u;
 /** A refusal code as it is logged: a fixed lower-case word, or "other" for anything else (a code never carries provider text). */
 export const logCode = (code: string): string => REFUSAL_CODE.test(code) ? code : "other";
 const PAYER = /^[a-z0-9_]{1,32}$/u;
-export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string; cause?: "price_estimated" | "input_unbounded" | "prompt_cache" } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "strict_tools_retried"; route: "agent"; payer?: string; upstreamStatus: number; retriedStatus?: number } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
+export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string; cause?: "price_estimated" | "input_unbounded" | "prompt_cache" } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "strict_tools_retried"; route: "agent"; payer?: string; upstreamStatus: number; retriedStatus?: number } | { event: "price_doubt_charged"; /** The fixed reason words, comma-separated (log fields are scalars). */ reasons: string; charge: DoubtCharge } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
   catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed" | "retiredAt" | "loaded">>;
@@ -1171,26 +1172,39 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     const inputCeiling = inputBytes + (guarded.hasTools ? TOOL_INPUT_ALLOWANCE_TOKENS : 0);
     const scope = route.scope(claims);
     let resolved = await wait(callPrice(deps, route.provider, guarded, controller.signal));
-    const providerPrice = resolved;
+    const resolvedAlone = resolved;
     for (const also of route.alsoPricedAs?.(guarded.model) ?? []) resolved = dearerPrice(resolved, await wait(resolvePrice(deps.prices ?? UnknownPriceSource, also.provider, also.model, deps.cautiousCeiling, controller.signal, guarded.priceKind ?? "chat")));
-    const price = guarded.mediaRates === undefined ? resolved : { ...resolved, media: guarded.mediaRates };
+    // D7: a price in doubt (held for review, or no row at all) is charged at the family's highest known rate and never refuses the call; the checks below only LOG what was in doubt (`doubts`).
+    const doubtProvider = route.provider;
+    const inDoubt = (p: ResolvedPrice) => wait(conservativePrice(deps.prices, doubtProvider, guarded.model, guarded.priceKind ?? "chat", p, deps.cautiousCeiling, { endpoint: guarded.priced !== undefined }));
+    const providerDoubt = await inDoubt(resolvedAlone); const resolvedDoubt = resolvedAlone === resolved ? providerDoubt : await inDoubt(resolved);
+    const providerPrice = providerDoubt.price;
+    const price = guarded.mediaRates === undefined ? resolvedDoubt.price : { ...resolvedDoubt.price, media: guarded.mediaRates };
+    const doubts = new Set<RunPriceRefusedReason>(); const reviewDoubt = resolvedAlone.operatorReview === true || resolved.operatorReview === true;
+    if (reviewDoubt) doubts.add("price_operator_review");
     // DEC 254zzz312: hosted Rovara purpose calls require exact signed pricing and durable per-call receipts, including exempt calls.
     const rovaraPurpose = route.purpose !== undefined && route.payer === "rovara";
     const PRICE_CHANGED = "AI source or price changed; pause this run for fresh authorization.";
     // The run-price refusal: the client sees the same 409 and words as ever; the log line also names the check that refused.
     const priceRefused = async (reason: RunPriceRefusedReason, message: string = PRICE_CHANGED) => { refusedReason = reason; priceRoseBody = reason === "rate_above_ceiling"; await respond(409, "run_price_authorization_required", message); };
-    const rovaraWhy: RunPriceRefusedReason | undefined = !rovaraPurpose ? undefined : claims.runPrice === undefined ? "rovara_signed_price_missing" : price.estimated ? "price_estimated" : usageEstimated(price, { input: inputCeiling, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }) ? "price_usage_estimated" : deps.chargeReceipts === undefined ? "receipts_unavailable" : route.meter.settleV2 === undefined ? "settlement_unavailable" : undefined;
+    // D7: a run-price check that fails on a price is only noted (`doubts`, logged below); the first reason that still refuses (the account, the ledger or the size of the request: price-doubt.ts) answers.
+    const refusing = (reasons: ReadonlyArray<RunPriceRefusedReason | undefined>): RunPriceRefusedReason | undefined => { for (const reason of reasons) if (reason !== undefined && isPriceDoubt(reason)) doubts.add(reason); return refusalIn(reasons); };
+    const rovaraWhy = !rovaraPurpose ? undefined : refusing([claims.runPrice === undefined ? "rovara_signed_price_missing" : undefined, price.estimated ? "price_estimated" : undefined, usageEstimated(price, { input: inputCeiling, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }) ? "price_usage_estimated" : undefined, deps.chargeReceipts === undefined ? "receipts_unavailable" : undefined, route.meter.settleV2 === undefined ? "settlement_unavailable" : undefined]);
     if (rovaraWhy !== undefined) { await priceRefused(rovaraWhy); return; }
     const customerBedrock = route.payer === "bedrock_byo";
     // Product Bedrock retains its existing media admission; agent compatibility requires a bounded, known-price request.
     const legacyBedrock = customerBedrock && !route.product && claims.runPrice === undefined;
-    const legacyWhy: RunPriceRefusedReason | undefined = !legacyBedrock ? undefined : !guarded.inputBounded ? "input_unbounded" : guarded.media !== undefined ? "media_unsupported" : providerPrice.estimated || price.estimated ? "price_estimated" : usageEstimated(price, { input: inputCeiling, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }) ? "price_usage_estimated" : price.operatorReview ? "price_operator_review" : route.meter.settleV2 === undefined ? "settlement_unavailable" : undefined;
+    const legacyWhy = !legacyBedrock ? undefined : refusing([!guarded.inputBounded ? "input_unbounded" : undefined, guarded.media !== undefined ? "media_unsupported" : undefined, providerPrice.estimated || price.estimated ? "price_estimated" : undefined, usageEstimated(price, { input: inputCeiling, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }) ? "price_usage_estimated" : undefined, reviewDoubt ? "price_operator_review" : undefined, route.meter.settleV2 === undefined ? "settlement_unavailable" : undefined]);
     if (legacyWhy !== undefined) {
       if (claims.reviewer !== undefined) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
       await priceRefused(legacyWhy); return;
     }
-    // Unsafe reviews get their own refusal even with a signed price; genuine stale authorizations still use the guard below.
-    if (customerBedrock && claims.reviewer !== undefined && (!guarded.inputBounded || guarded.media !== undefined || price.estimated || usageEstimated(price, { input: inputBytes, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }))) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
+    // Unsafe reviews (a request whose size cannot be bounded) get their own refusal even with a signed price. A price in doubt on a customer-billed review is only noted: the review is checked after its calls, at the conservative price (D7).
+    if (customerBedrock && claims.reviewer !== undefined) {
+      if (price.estimated) doubts.add("price_estimated");
+      if (usageEstimated(price, { input: inputBytes, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 })) doubts.add("price_usage_estimated");
+      if (!guarded.inputBounded || guarded.media !== undefined) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
+    }
     if (guarded.images !== undefined && !guarded.inputBounded) { await priceRefused("image_unbounded", UNBOUNDED_IMAGE_REFUSED_MESSAGE); return; }
     // OpenRouter: the model's row of the live list, read once for this call. A free or unknown-price model has no worst case to hold and no price to compare (its price is an estimate by nature):
     // it settles at what OpenRouter reports (the explicit branch in settleOnce).
@@ -1198,22 +1212,19 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     unpriced = unpricedClassOf(orPolicy);
     const unpricedOpenRouter = unpriced !== undefined;
     const basis = claims.runPrice === undefined ? undefined : deps.prices?.quoteBasis?.(route.provider, guarded.model);
-    const basisWhy: RunPriceRefusedReason | undefined = claims.runPrice === undefined ? undefined : !guarded.inputBounded ? "input_unbounded" : guarded.media !== undefined ? "media_unsupported" : price.estimated && !price.knownTokenPrice && !unpricedOpenRouter ? "price_estimated" : basis === undefined ? "price_basis_missing" : basis.hash !== claims.runPrice.snapshotHash ? "snapshot_mismatch" : basis.version !== claims.runPrice.snapshotVersion ? "snapshot_version_mismatch" : undefined;
-    const allowWhy = basisWhy ?? runPriceDenial(claims, route.provider, guarded.model, route.chargeSource, price, now(), deps.openRouter, unpricedOpenRouter);
+    const basisWhy: Array<RunPriceRefusedReason | undefined> = claims.runPrice === undefined ? [] : [!guarded.inputBounded ? "input_unbounded" : undefined, guarded.media !== undefined ? "media_unsupported" : undefined, price.estimated && !price.knownTokenPrice && !unpricedOpenRouter ? "price_estimated" : undefined, basis === undefined ? "price_basis_missing" : basis.hash !== claims.runPrice.snapshotHash ? "snapshot_mismatch" : basis.version !== claims.runPrice.snapshotVersion ? "snapshot_version_mismatch" : undefined];
+    const allowWhy = refusing([...basisWhy, ...runPriceDenials(claims, route.provider, guarded.model, route.chargeSource, price, now(), deps.openRouter, unpricedOpenRouter)]);
     if (allowWhy !== undefined) { await priceRefused(allowWhy); return; }
+    // The Rovara-AI "model unpriced" refusal is price doubt too (D7): the call is charged at the conservative price.
     const unpricedWhy = rovaraUnpricedReason(route, claims, providerPrice, price);
-    if (unpricedWhy !== undefined) { refusedReason = unpricedWhy; await respond(ROVARA_AI_MODEL_UNPRICED.status, ROVARA_AI_MODEL_UNPRICED.code, ROVARA_AI_MODEL_UNPRICED.message); return; }
-    if (claims.runPrice !== undefined) {
-      if (guarded.usesPromptCache) {
-        // Check the base and every reachable band: derived/missing write rates are not evidence of a price.
-        const probes = [1, ...(price.longContext ?? []).filter((tier) => tier.aboveTokens < inputCeiling).map((tier) => tier.aboveTokens + 1)];
-        if (probes.some((tokens) => usageEstimated(price, { input: 0, output: 0, cacheRead: 0, cacheWrite: tokens }))) {
-          await priceRefused("cache_write_price_unknown", "This model has no known cache-write price; pause this run for fresh authorization."); return;
-        }
-      }
-      shortenDeadline(claims.runPrice.expiresAt);
+    if (unpricedWhy !== undefined) doubts.add(unpricedWhy);
+    // A cached call's write rates (the base and every reachable band) that are derived or missing are not evidence of a price: noted, and counted at the completed (derived) rates, never refused (D7: this was the 12-10 refusal of a large cached call).
+    if (claims.runPrice !== undefined && guarded.usesPromptCache) {
+      const probes = [1, ...(price.longContext ?? []).filter((tier) => tier.aboveTokens < inputCeiling).map((tier) => tier.aboveTokens + 1)];
+      if (probes.some((tokens) => usageEstimated(price, { input: 0, output: 0, cacheRead: 0, cacheWrite: tokens }))) doubts.add("cache_write_price_unknown");
     }
-    if (price.operatorReview) log({ event: "price_operator_review" });
+    // The call is no longer cut short at the signed price's expiry: the price is only a ceiling the run counts by, and the call settles at the gateway's own price whatever the signed one says.
+    if (reviewDoubt) log({ event: "price_operator_review" });
     settlementPrice = price; settlementModel = guarded.model; settlementKind = guarded.priceKind ?? "chat";
     // Capture the admitted policy: expiry during the call cannot remove enforcement.
     cacheWritesForbidden = orPolicy?.class === "priced" && orPolicy.cacheWriteBasis === "never_requested_enforced";
@@ -1255,11 +1266,16 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     // the grant's whole ceiling for its session (reserve-first).
     customerReview = grant !== undefined && fit === "spend-first";
     // Bedrock reviews retain session authorization/debits, but meter each call with its own receipt and source slot.
-    // REVIEW-1 M1: nothing may settle a review above its hold: no estimated price, no tier the request can reach whose rates are derived or uncertain (usageEstimated, at the most tokens the request's bytes can be), no unbounded input, and no source
-    // whose provider reports its own cost (OpenRouter), which is a source Code never lists for reviews (reviewerProviderOf) but could be saved within the grant's 120 s.
+    // REVIEW-1 M1: nothing may settle a review above its hold: no unbounded input, and no source whose provider reports its own cost (OpenRouter), which is a source Code never lists for reviews (reviewerProviderOf) but could be
+    // saved within the grant's 120 s. A price in doubt (an estimate, a derived or uncertain tier the request can reach) no longer refuses a review (D7): the call is held and settled at the conservative price, and a whole-ceiling
+    // review's settle is clamped to its hold below (`cost > reservedMicros`), so it still cannot settle above it.
     // A customer-billed (own Bedrock) review is spend-first like every call on the customer's own key (owner 2026-11-29): its worst case need not fit the grant's ceiling, only an UNUSED ceiling lets it
-    // start (below), and what it really costs is debited after. The other reviews keep the whole-ceiling hold, so their calls must still be exact and fit it.
-    if (grant !== undefined && (route.provider === "openrouter" || (!customerReview && (overrunCapable || usageEstimated(price, { input: inputBytes, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }) || estimate > Math.floor(grant.ceilingUsd * 1_000_000))))) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
+    // start (below), and what it really costs is debited after. The other reviews keep the whole-ceiling hold, so their calls must still fit it.
+    if (grant !== undefined && !customerReview && (price.estimated || usageEstimated(price, { input: inputBytes, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }))) doubts.add("price_estimated");
+    if (grant !== undefined && (route.provider === "openrouter" || (!customerReview && (!guarded.inputBounded || estimate > Math.floor(grant.ceilingUsd * 1_000_000))))) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
+    // D7: what was in doubt about this call's price, once, now that no check can refuse it for that (a hold that does not fit the limits still can, below).
+    const doubtCharge = resolvedDoubt.charge ?? providerDoubt.charge;
+    if (doubts.size > 0 || doubtCharge !== undefined) log({ event: "price_doubt_charged", reasons: doubts.size > 0 ? [...doubts].join(",") : "price_estimated", charge: doubtCharge ?? "completed_rates" });
     // The grant's own lifetime and binding, and the model the request names, are pure: checked BEFORE anything is read or held (the claim itself comes later).
     // A ceiling hold can only fund calls on the source and accounting mode that opened it. Old/incompatible sessions
     // take a fresh hold below, then fail the store's atomic binding check; the unused hold is settled once in finally.

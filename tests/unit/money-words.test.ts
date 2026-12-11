@@ -1,6 +1,6 @@
 // PRICING-REVIEW-1202 PR2: the shared money words (an estimate, what a task spent against its limit) and a stop's figures. Words only: no figure here is computed or enforced.
 import { describe, expect, it } from "vitest";
-import { budgetExhaustedWords, estimateWords, readStop, spentOfLimitWords, stopWords, withFigureWords, workflowStopOf } from "@agentx/contracts";
+import { budgetExhaustedWords, estimateWords, readStop, spendWarningReached, spentOfLimitWords, stopWords, withFigureWords, workflowStopOf } from "@agentx/contracts";
 
 describe("the shared money words", () => {
   it("says an estimate as one phrase, two places, the same everywhere", () => {
@@ -59,5 +59,23 @@ describe("a stop's figures", () => {
     const state = "BLOCKED";
     expect(workflowStopOf({ state, blockReason: stopWords({ limit: "task", ...figures }), stop })).toEqual(stop);
     expect(workflowStopOf({ state, blockReason: budgetExhaustedWords("task"), stop })).toBeUndefined();
+  });
+});
+
+describe("spend warning shares (D7: 75% and 90% of a task's own limit)", () => {
+  it("names the highest share reached, exactly at the boundary, and none below the first, at the limit or on unreadable figures", () => {
+    expect(spendWarningReached(0, 1_000_000)).toBeUndefined();
+    expect(spendWarningReached(749_999, 1_000_000)).toBeUndefined();
+    expect(spendWarningReached(750_000, 1_000_000)).toBe(75);
+    expect(spendWarningReached(899_999, 1_000_000)).toBe(75);
+    expect(spendWarningReached(900_000, 1_000_000)).toBe(90);
+    expect(spendWarningReached(999_999, 1_000_000)).toBe(90);
+    // At or past the limit is the hard stop's, never a warning.
+    expect(spendWarningReached(1_000_000, 1_000_000)).toBeUndefined();
+    expect(spendWarningReached(2_000_000, 1_000_000)).toBeUndefined();
+    expect(spendWarningReached(1, 0)).toBeUndefined();
+    expect(spendWarningReached(Number.NaN, 1_000_000)).toBeUndefined();
+    expect(spendWarningReached("750000", 1_000_000)).toBeUndefined();
+    expect(spendWarningReached(-1, 1_000_000)).toBeUndefined();
   });
 });

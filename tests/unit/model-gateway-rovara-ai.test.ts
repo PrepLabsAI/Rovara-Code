@@ -20,7 +20,7 @@ import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import type { ProviderRequest, ProviderTransport } from "../../packages/model-gateway/src/provider.js";
 import { agentModelCheckFailed, AGENT_KEY_MISSING, AGENT_MODEL_NOT_SERVED, AGENT_SOURCE_NOT_OFFERED, BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_MODEL_UNPRICED, ROVARA_AI_OFF, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { safeTool, strictSafeTool, strictWireTool, unionTools } from "../support/bedrock-union-tools.js";
-import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup } from "./model-gateway-fixture.js";
+import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup, containing } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 import { CatalogLive } from "../../packages/model-gateway/src/model-catalog-view.js";
 import type { CatalogModel, CatalogSnapshot } from "../../packages/model-gateway/src/gateway-model-catalog.js";
@@ -644,53 +644,56 @@ describe("a saved seed and its tool-calling check (admission, with the live cata
   });
 });
 
-// Opus review of the catalog: an agent call on Rovara's AI WITHOUT a signed run price (an older token, a laptop task) used to run an unpriced model at the cautious estimate. Money is never
-// guessed: with no exact price row the call is refused before any hold or send, nothing is billed, the words say why, and the company's saved choice is untouched. These run with NO live catalog
-// (`deps.catalog` absent, as before the catalog is switched on), so the server's own price check is what refuses.
-describe("Rovara's AI agent call with no exact price: refused before the provider, never run at an estimate", () => {
-  const refusedFree = async (g: ReturnType<typeof gateway>) => {
-    const reserve = vi.spyOn(g.meter, "reserve");
-    const refused = await call(g.deps);
-    expect(refused.status).toBe(ROVARA_AI_MODEL_UNPRICED.status);
-    expect(error(refused)).toEqual({ type: ROVARA_AI_MODEL_UNPRICED.code, message: ROVARA_AI_MODEL_UNPRICED.message });
-    expect(reserve).not.toHaveBeenCalled();
-    expect(g.bedrockSent).toEqual([]);
-    expect(await committed(g.meter)).toBe(0);
-    expect(g.meter.billedCalls(claims.iss, cidA)).toEqual([]);
+// Opus review of the catalog: an agent call on Rovara's AI WITHOUT a signed run price used to run an unpriced model at the cautious estimate, and later was refused (ROVARA_AI_MODEL_UNPRICED). D7 (owner 2026-12-10):
+// price doubt never refuses a call. With no exact price row the call is held and sent at the conservative price (the model family's highest known rate, else the provider's cautious maximum, else the flat ceiling),
+// billed as an estimate, with the doubt logged; the company's saved choice is untouched. These run with NO live catalog (`deps.catalog` absent), so the server's own price check is what applies.
+describe("Rovara's AI agent call with no exact price: sent at the conservative price and logged, never refused", () => {
+  const FLAT_HOLD = (g: ReturnType<typeof gateway>) => { const r = vi.spyOn(g.meter, "reserve"); return r; };
+  const sentConservatively = async (g: ReturnType<typeof gateway>, charge: string, reason: string) => {
+    const reserve = FLAT_HOLD(g);
+    const sent = await call(g.deps);
+    expect(sent.status).toBe(200);
+    expect(reserve).toHaveBeenCalledOnce();
+    // Never held at the saturated amount of a price held for review.
+    expect(reserve.mock.calls[0]![0].estimateMicros).toBeLessThan(Number.MAX_SAFE_INTEGER);
+    expect(g.bedrockSent).toHaveLength(1);
+    expect(g.logs).toContainEqual({ event: "price_doubt_charged", reasons: containing(reason), charge });
+    expect(g.logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([]);
     expect(g.choices.saved.get(cidA)).toBe("rovara");
   };
-  it("no price row at all (the cautious flat estimate): refused, nothing held, sent or billed", async () => {
+  it("no price row at all (the cautious flat estimate): sent, held at the flat estimate, logged as price_estimated", async () => {
     const g = gateway({ overrides: { prices: { priceFor: () => undefined } } });
     g.choices.saved.set(cidA, "rovara");
-    await refusedFree(g);
+    await sentConservatively(g, "completed_rates", "price_estimated");
   });
-  it("an operator-review row: refused the same way", async () => {
+  it("an operator-review row: sent at the flat ceiling instead of the saturated amount, logged as price_operator_review", async () => {
     const g = gateway({ overrides: { prices: { priceFor: () => undefined, effectiveFor: () => { throw new Error("unreadable"); } } } });
     g.choices.saved.set(cidA, "rovara");
-    await refusedFree(g);
+    await sentConservatively(g, "flat_ceiling", "price_operator_review");
   });
-  it("a sanity-held estimate with no signed run price to cover it: refused", async () => {
+  it("a sanity-held estimate with no signed run price to cover it: sent at the held price, logged", async () => {
     const g = gateway({ overrides: { prices: { priceFor: () => undefined, effectiveFor: () => ({ inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000, estimated: true, knownTokenPrice: true }) } } });
     g.choices.saved.set(cidA, "rovara");
-    await refusedFree(g);
+    await sentConservatively(g, "completed_rates", "price_estimated");
   });
-  it("an existing company whose chosen model later loses its price row: ran while priced, refused once unpriced, runs again when the price is back", async () => {
+  it("an existing company whose chosen model later loses its price row: ran while priced, runs at the conservative price once unpriced, and at its own price when the price is back", async () => {
     let priced = true;
     const g = gateway({ overrides: { prices: { priceFor: () => (priced ? { inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000 } : undefined) } } });
     g.choices.saved.set(cidA, "rovara");
     expect((await call(g.deps)).status).toBe(200);
     expect(g.bedrockSent).toHaveLength(1);
+    const exactSpent = await committed(g.meter);
     priced = false;
     g.bedrockSent.length = 0;
-    const before = await committed(g.meter);
-    const refused = await call(g.deps);
-    expect(refused.status).toBe(ROVARA_AI_MODEL_UNPRICED.status);
-    expect(error(refused).message).toBe(ROVARA_AI_MODEL_UNPRICED.message);
-    expect(g.bedrockSent).toEqual([]);
-    expect(await committed(g.meter)).toBe(before);
+    expect((await call(g.deps)).status).toBe(200);
+    expect(g.bedrockSent).toHaveLength(1);
+    // The unpriced call is charged more than the priced one was (the flat ceiling is far above the row's own price).
+    expect(await committed(g.meter) - exactSpent).toBeGreaterThan(exactSpent);
     expect(g.choices.saved.get(cidA)).toBe("rovara");
     priced = true;
+    g.bedrockSent.length = 0;
     expect((await call(g.deps)).status).toBe(200);
+    expect(g.bedrockSent).toHaveLength(1);
   });
   it("the company's own Anthropic key is not Rovara's money: its estimate path is unchanged", async () => {
     const g = gateway({ overrides: { prices: { priceFor: () => undefined } } });

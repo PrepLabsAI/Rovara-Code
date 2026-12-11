@@ -613,7 +613,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     // SETUP-L9-SHELL: the setup commands are one GROUP, and their shell lines share one shell session (shell-session.ts). A resumed preparation cannot skip the steps it had finished when a line is a shell line: what they
     // left in the shell (an activated virtual environment, a directory) is gone with the container, so the group starts again from its first line.
     // What already differs from the checkout when the setup begins (a reading step ran before it) is not the install's (install-baseline.ts).
-    const stateBeforeSetup = await loadOrCaptureBefore(canonicalRoot, project.repositories.map((repository) => repository.path));
+    const stateBeforeSetup = await stateBeforeInstall(savedEnv?.used() === true, canonicalRoot, project.repositories.map((repository) => repository.path));
     const setupSession = newShellSession({ limitSeconds: groupLimitSeconds(project.setup) });
     if (project.setup.some((command) => shellLineOf(command) !== undefined) && manifest.completedSetupSteps.length > 0) {
       manifest.completedSetupSteps = [];
@@ -926,6 +926,14 @@ function describeReadinessFailure(
   if (first === undefined || command === undefined) return "one or more readiness checks failed";
   const more = failed.length > 1 ? ` (and ${failed.length - 1} more)` : "";
   return describeCommandFailure("readiness check", first.index, command, first, more);
+}
+
+/**
+ * What already differed from each checkout when the install begins (install-baseline-record.ts). A workspace seeded from the saved environment already holds what an earlier install left (its lock files): that is setup
+ * output as well, so nothing in it counts as "there before" and the state is empty.
+ */
+function stateBeforeInstall(seeded: boolean, rootPath: string, repositoryPaths: readonly string[]): ReturnType<typeof loadOrCaptureBefore> {
+  return seeded ? Promise.resolve(new Map<string, Map<string, string>>()) : loadOrCaptureBefore(rootPath, repositoryPaths);
 }
 
 async function loadOrCreateManifest(
