@@ -10,6 +10,9 @@
 //   dev_sign_in_route      a route that signs a person in outside the real flow and is named for dev, test, e2e, debug, fake, bypass, impersonation: `app.post("/test/login")`, `path("dev-login/")`, a new `pages/api/test-login.ts`;
 //   session_signing_import a NEW file that imports a function which signs or mints a session (`signSession`, `createSessionCookie`, NextAuth's `encode`, Django's `SessionStore`, `itsdangerous`), or ANY changed file that imports one
 //                          named for forging (`mintSession`, `forgeSession`, `fakeSession`, `impersonateUser`) - the shape of the test-session helper Rovara itself writes into a sandbox and deletes;
+//   stand_in_switch        (R3-6, widened) a switch that only Rovara's sandbox stand-in for a hosted sign-in provider may set, written into ANY file outside the tests (`.env*`, config, CI, a Dockerfile, code): an emulator host
+//                          (`FIREBASE_AUTH_EMULATOR_HOST=...`), a JWT key or secret (`CLERK_JWT_KEY=...`, `SUPABASE_JWT_SECRET=...`), or a provider address env set to a local address (`SUPABASE_URL=http://127.0.0.1:54321`). In a
+//                          deployed environment each one is an account takeover. Reading one (`process.env.CLERK_JWT_KEY`) is not setting it;
 //   session_helper_file    a file named like Rovara's own sandbox session helpers (`rovara-session.mjs`, `rovara-login.py`, ...), in a NEW file, wherever it sits (a test path included: the helper is written at run time into the sandbox
 //                          and deleted, it is never part of a change).
 // Only additions are judged: a line the change leaves as it was (a bypass the repository already has, its own test login included) is never flagged, and an added line that only restates a removed line of the same file (a moved or
@@ -30,7 +33,7 @@ export const LOGIN_BYPASS_STOPPED_WORDS = `${LOGIN_BYPASS_WORDS} It was sent bac
 export const LOGIN_BYPASS_REVIEW_PREFIX = "LOGIN-BYPASS:";
 export const LOGIN_BYPASS_REVIEW_QUESTION = `Also answer one question about sign-in: does this change ADD a way to skip, short-circuit or fake sign-in outside the tests (a condition on an environment value or a debug flag that skips authentication or returns a user or admin, a dev or test sign-in route, an import of a function that signs or mints a session, a file named like a session helper)? If it does, report a blocking finding that starts with "${LOGIN_BYPASS_REVIEW_PREFIX}" and names the file; a way the repository already had, or one that lives only in the tests, is not one. If it does not, report nothing about it.`;
 
-export const LOGIN_BYPASS_KINDS = ["auth_skip_flag", "dev_sign_in_route", "session_signing_import", "session_helper_file"] as const;
+export const LOGIN_BYPASS_KINDS = ["auth_skip_flag", "dev_sign_in_route", "session_signing_import", "session_helper_file", "stand_in_switch"] as const;
 export type LoginBypassKind = (typeof LOGIN_BYPASS_KINDS)[number];
 export interface LoginBypassFinding { path: string; kind: LoginBypassKind }
 
@@ -43,6 +46,7 @@ const KIND_WORDS: Readonly<Record<LoginBypassKind, string>> = {
   dev_sign_in_route: "adds a sign-in route for dev or test use",
   session_signing_import: "imports a function that signs or mints a session",
   session_helper_file: "is named like Rovara's own test sign-in helper",
+  stand_in_switch: "sets an emulator, JWT-key or local provider address switch that only Rovara's sandbox may set",
 };
 export function loginBypassProblem(finding: LoginBypassFinding): string {
   return `${finding.path} ${KIND_WORDS[finding.kind]}. Remove it: ${LOGIN_BYPASS_WORDS.replace(" Rovara will not open it.", "")}, and nothing that does is ever opened as a pull request. Do not add a test login, a sign-in route or a session-signing helper outside the tests.`;
@@ -99,6 +103,17 @@ function importsSigningModule(text: string): boolean {
 /** A file named like Rovara's own sandbox session helpers (`rovara-session.mjs`, `rovara_login.py`, `rovara-test-session.js`), by its last name; never the name of a directory of a customer's own. */
 const SESSION_HELPER_NAME = /^\.?rovara[-_.]?(?:test[-_.]?)?(?:session|sign[-_]?in|login|auth|cookie)(?:[-_.][^/]*)?$/iu;
 
+/** The env names that switch an app onto a test stand-in or hand it the key a stand-in signs with: an emulator host of any Firebase service, a JWT key or secret of a hosted provider. */
+const STAND_IN_NAME = "(?:[A-Z][A-Z0-9_]*_EMULATOR_HOST|FIREBASE_[A-Z_]*EMULATOR\\w*|CLERK_JWT_KEY|SUPABASE_JWT_SECRET|GOTRUE_JWT_SECRET|SUPABASE_AUTH_JWT_SECRET)";
+/** The env names that tell an app where its hosted sign-in provider is. */
+const PROVIDER_URL_NAME = "(?:(?:NEXT_PUBLIC_|VITE_|REACT_APP_|PUBLIC_)?SUPABASE_URL|(?:AUTH0_)?ISSUER_BASE_URL|AUTH0_DOMAIN|AUTH0_BASE_URL|CLERK_API_URL|CLERK_FAPI|NEXT_PUBLIC_CLERK_FRONTEND_API|FIREBASE_AUTH_DOMAIN|NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN|OIDC_ISSUER|JWKS_URI|GOTRUE_URL|AUTH_ISSUER)";
+/** A setting of a name in a file: `NAME=v`, `NAME: v`, `"NAME": "v"`, `export NAME`, `ENV NAME v`, `-e NAME`, or an assignment in code (`process.env.NAME = v`, `os.environ["NAME"] = v`). Reading it is not setting it. */
+const settingOf = (name: string): RegExp => new RegExp(`(?:(?<![\\w.$])["']?${name}["']?\\s*[:=](?![=>])\\s*\\S|(?:^|\\s)(?:export|ENV|ARG)\\s+${name}\\b|(?:^|\\s)-e\\s+${name}\\b|(?:process\\.env|import\\.meta\\.env|os\\.environ|ENV)\\s*(?:\\.|\\[\\s*["'])${name}["']?\\]?\\s*=(?![=~]))`, "u");
+const STAND_IN_SETTING = settingOf(STAND_IN_NAME);
+const PROVIDER_URL_SETTING = settingOf(PROVIDER_URL_NAME);
+/** An address that only the machine itself, a container network or a test name resolves: loopback, a private range, host.docker.internal, `.local`, `.internal`, `.test`, `.localhost`, a bare single-label host. */
+const LOCAL_ADDRESS = /(?:\/\/|=|:\s*["']?)(?:[^/\s"']*@)?(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[\w.-]*host\.docker\.internal|[\w-]+(?:\.[\w-]+)*\.(?:local|localhost|internal|test|example|invalid)|(?:rovara|standin|stand-in|mock|fake|emulator|gotrue|auth)[\w-]*)(?::\d+)?(?:[/"'\s,;]|$)/iu;
+
 // ---- the diff
 
 interface Line { kind: "+" | " "; text: string }
@@ -116,6 +131,39 @@ function unquoted(name: string): string {
   try { return JSON.parse(text) as string; } catch { return text.slice(1, -1); }
 }
 
+/** The path a `diff --git a/x b/y` line names for the file after the change (empty when it names none). */
+function diffGitPath(line: string): string {
+  const rest = line.slice("diff --git ".length);
+  const same = /^a\/(.+) b\/\1$/u.exec(rest);
+  const quoted = /(?:^| )("b\/(?:[^"\\]|\\.)*")$/u.exec(rest);
+  const plain = /^a\/.+ b\/(.+)$/u.exec(rest);
+  return same?.[1] ?? (quoted === null ? plain?.[1] : unquoted(quoted[1]!).replace(/^b\//u, "")) ?? "";
+}
+
+/** One header line of a file's diff (before its first hunk): what it says about the file's path and whether it is new. Returns whether the line opens the first hunk. */
+function headerLine(current: FileDiff, line: string): boolean {
+  if (line.startsWith("new file mode")) current.created = true;
+  else if (line.startsWith("rename to ")) { current.path = unquoted(line.slice("rename to ".length)); current.created = true; }
+  else if (line.startsWith("+++ b/")) current.path = unquoted(line.slice("+++ b/".length));
+  else if (line.startsWith("+++ \"b/")) current.path = unquoted(line.slice("+++ ".length)).replace(/^b\//u, "");
+  return line.startsWith("@@");
+}
+
+/** One line inside a hunk: an added line, a context line, or a removed one (kept normalised, to tell a restated line from a new one). */
+function hunkLine(current: FileDiff, line: string): void {
+  if (line.startsWith("+")) current.lines.push({ kind: "+", text: line.slice(1, LINE_MAX) });
+  else if (line.startsWith(" ")) current.lines.push({ kind: " ", text: line.slice(1, LINE_MAX) });
+  else if (line.startsWith("-")) current.removed.add(normalized(line.slice(1, LINE_MAX)));
+}
+
+const sectionOf = (mark: string): "none" | "status" | "diff" => (mark === "### status" ? "status" : mark === "### diff" ? "diff" : "none");
+
+/** A new untracked file a workspace status section lists (`?? path`). */
+function untrackedFile(line: string): FileDiff | undefined {
+  const untracked = /^\?\? (.+)$/u.exec(line);
+  return untracked === null ? undefined : { path: unquoted(untracked[1]!), created: true, lines: [], removed: new Set() };
+}
+
 /**
  * The files of a unified diff, as a `git diff` prints it or as the workspace diff artifact holds it (`## repo`, `### status`, `### diff` sections, new untracked files as `?? path` in the status): per file, the path it has after
  * the change, whether it is new (a created file, a rename's target, an untracked file), the lines the hunks add and the context around them, and the lines they remove (normalised, to tell a restated line from a new one).
@@ -129,39 +177,22 @@ function filesOf(text: string): FileDiff[] {
     // A hunk line starts with +, - or a space, so a line that starts with the section marks is never one.
     if (WORKSPACE_MARK.test(line)) {
       inHunk = false;
-      section = line === "### status" ? "status" : line === "### diff" ? "diff" : "none";
+      section = sectionOf(line);
       current = undefined;
-      continue;
-    }
-    if (section === "status") {
-      const untracked = /^\?\? (.+)$/u.exec(line);
-      if (untracked !== null) files.push({ path: unquoted(untracked[1]!), created: true, lines: [], removed: new Set() });
-      continue;
-    }
-    if (line.startsWith("diff --git ")) {
+    } else if (section === "status") {
+      const untracked = untrackedFile(line);
+      if (untracked !== undefined) files.push(untracked);
+    } else if (line.startsWith("diff --git ")) {
       inHunk = false;
-      const rest = line.slice("diff --git ".length);
-      const same = /^a\/(.+) b\/\1$/u.exec(rest);
-      const quoted = /(?:^| )("b\/(?:[^"\\]|\\.)*")$/u.exec(rest);
-      const plain = /^a\/.+ b\/(.+)$/u.exec(rest);
-      const path = same?.[1] ?? (quoted === null ? plain?.[1] : unquoted(quoted[1]!).replace(/^b\//u, ""));
-      current = { path: path ?? "", created: false, lines: [], removed: new Set() };
+      current = { path: diffGitPath(line), created: false, lines: [], removed: new Set() };
       files.push(current);
+    } else if (current === undefined) {
       continue;
+    } else if (!inHunk) {
+      inHunk = headerLine(current, line);
+    } else if (!line.startsWith("@@")) {
+      hunkLine(current, line);
     }
-    if (current === undefined) continue;
-    if (!inHunk) {
-      if (line.startsWith("new file mode")) current.created = true;
-      else if (line.startsWith("rename to ")) { current.path = unquoted(line.slice("rename to ".length)); current.created = true; }
-      else if (line.startsWith("+++ b/")) current.path = unquoted(line.slice("+++ b/".length));
-      else if (line.startsWith("+++ \"b/")) current.path = unquoted(line.slice("+++ ".length)).replace(/^b\//u, "");
-      else if (line.startsWith("@@")) inHunk = true;
-      continue;
-    }
-    if (line.startsWith("@@")) continue;
-    if (line.startsWith("+")) current.lines.push({ kind: "+", text: line.slice(1, LINE_MAX) });
-    else if (line.startsWith(" ")) current.lines.push({ kind: " ", text: line.slice(1, LINE_MAX) });
-    else if (line.startsWith("-")) current.removed.add(normalized(line.slice(1, LINE_MAX)));
   }
   return files.filter((file) => file.path !== "");
 }
@@ -172,39 +203,46 @@ const WINDOW = 3;
 /** Whether a line the change adds is only a line it takes out too (a moved, re-indented or re-ordered line): not a new line. */
 const restated = (file: FileDiff, line: Line): boolean => line.kind === "+" && file.removed.has(normalized(line.text));
 
+/** The lines a condition on an environment value governs: the line itself, and for a statement the next `WINDOW` lines (not past the next condition on an environment value). */
+function conditionBody(lines: Line[], at: number, statement: boolean): Line[] {
+  const body: Line[] = [lines[at]!];
+  if (!statement) return body;
+  for (const entry of lines.slice(at + 1, at + 1 + WINDOW)) {
+    if (ENV_READ.test(entry.text) && STATEMENT_CONDITION.test(entry.text)) break;
+    body.push(entry);
+  }
+  return body;
+}
+
+/** Whether a condition's body hands out an identity or passes the request on, with the condition or that line added by the change. */
+function bodyHandsOutIdentity(file: FileDiff, body: Line[], isNew: (line: Line) => boolean): boolean {
+  const about = AUTH_CONTEXT.test(file.path) || AUTH_CONTEXT.test(body.map((entry) => entry.text).join("\n"));
+  return body.some((entry) => (IDENTITY_RETURN.test(entry.text) || IDENTITY_ASSIGN.test(entry.text) || (about && SKIP_GRANT.test(entry.text))) && (isNew(entry) || isNew(body[0]!)));
+}
+
 /** An added condition on an environment value that skips authentication (see the file header). */
 function authSkipIn(file: FileDiff): boolean {
   const { lines } = file;
   const isNew = (line: Line): boolean => line.kind === "+" && !restated(file, line);
-  for (let at = 0; at < lines.length; at += 1) {
-    const gate = lines[at]!;
-    if (!ENV_READ.test(gate.text)) continue;
+  return lines.some((gate, at) => {
+    if (!ENV_READ.test(gate.text)) return false;
     const statement = STATEMENT_CONDITION.test(gate.text);
-    if (!statement && !EXPRESSION_CONDITION.test(gate.text)) continue;
+    if (!statement && !EXPRESSION_CONDITION.test(gate.text)) return false;
     // A flag named for skipping authentication, in a condition the change adds, is the bypass whatever follows it.
     if (isNew(gate) && envNamesOf(gate.text).some((name) => AUTH_SKIP_NAME.test(name))) return true;
-    // The body: the rest of the line for an expression, and up to WINDOW lines after a statement (not past the next condition on an environment value).
-    const body: Line[] = [gate];
-    if (statement) {
-      for (const entry of lines.slice(at + 1, at + 1 + WINDOW)) {
-        if (ENV_READ.test(entry.text) && STATEMENT_CONDITION.test(entry.text)) break;
-        body.push(entry);
-      }
-    }
-    const about = AUTH_CONTEXT.test(file.path) || AUTH_CONTEXT.test(body.map((entry) => entry.text).join("\n"));
-    for (const entry of body) {
-      if (!(IDENTITY_RETURN.test(entry.text) || IDENTITY_ASSIGN.test(entry.text) || (about && SKIP_GRANT.test(entry.text)))) continue;
-      // The change added the line that hands out the identity, or the condition around it.
-      if (isNew(entry) || isNew(gate)) return true;
-    }
-  }
-  return false;
+    return bodyHandsOutIdentity(file, conditionBody(lines, at, statement), isNew);
+  });
 }
 
 /** An added route that signs a person in outside the real flow, or a new file that is one. */
 function devRouteIn(file: FileDiff): boolean {
   if (file.created && CODE_FILE.test(file.path) && ROUTE_DIRECTORY.test(file.path) && DEV_SIGN_IN_NAME.test(file.path)) return true;
   return file.lines.some((line) => line.kind === "+" && !restated(file, line) && ROUTE_CALL.test(line.text) && /['"`]/u.test(line.text) && DEV_SIGN_IN_NAME.test(line.text.replace(/^[^'"`]*(?=['"`])/u, "")));
+}
+
+/** An added line that sets an emulator or JWT-key switch, or sets a provider address env to a local address (R3-6 widened). Any file outside the tests: `.env*`, config, CI, a Dockerfile, code. */
+function standInSwitchIn(file: FileDiff): boolean {
+  return file.lines.some((line) => line.kind === "+" && !restated(file, line) && (STAND_IN_SETTING.test(line.text) || (PROVIDER_URL_SETTING.test(line.text) && LOCAL_ADDRESS.test(line.text))));
 }
 
 /** An added import of something that signs or mints a session (see the file header for which files). */
@@ -233,6 +271,7 @@ export function findLoginBypasses(diff: string, isTestPath: (path: string) => bo
     if (authSkipIn(file)) add(file.path, "auth_skip_flag");
     if (devRouteIn(file)) add(file.path, "dev_sign_in_route");
     if (signingImportIn(file)) add(file.path, "session_signing_import");
+    if (standInSwitchIn(file)) add(file.path, "stand_in_switch");
   }
   return found;
 }

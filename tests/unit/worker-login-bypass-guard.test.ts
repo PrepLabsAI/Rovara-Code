@@ -37,6 +37,8 @@ describe("the worker refuses to push a commit that adds a way to skip sign-in ou
     ["a dev sign-in route", { "src/routes.ts": "router.post('/test/login', (req, res) => res.json({}));\n" }, "src/routes.ts"],
     ["a new file importing a session signer", { "scripts/seed.mjs": "import { signSession } from '../src/session.js';\nconsole.log(signSession({}));\n" }, "scripts/seed.mjs"],
     ["a file named like Rovara's sandbox helper, even under a test folder", { "test/rovara-session.mjs": "export {};\n" }, "test/rovara-session.mjs"],
+    ["an emulator host in a .env file (R3-6 widened)", { ".env.production": "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099\n" }, ".env.production"],
+    ["a JWT key and a local provider address in CI config (R3-6 widened)", { ".github/workflows/e2e.yml": "env:\n  CLERK_JWT_KEY: abc\n  SUPABASE_URL: http://localhost:54321\n" }, ".github/workflows/e2e.yml"],
   ])("%s (against the base)", async (_name, files, path) => {
     const r = await repo();
     const commit = await r.commit(files);

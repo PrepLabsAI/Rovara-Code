@@ -213,6 +213,9 @@ export class LoopWorld {
     // `diff --cached --quiet` after the evidence is added: something is staged. Otherwise the change under review.
     // TE-B9: the check on the files the branch introduces (`diff --name-only -z ... origin/<base>...HEAD -- <list>`): the world's commits hold none of Rovara's working files.
     if (sub === "diff" && args.includes("--name-only") && args.includes("-z")) return ok("");
+    // N4: the loop's login-bypass check reads the merge base and the names the branch adds: the world's commits add no sign-in bypass.
+    if (sub === "merge-base") return ok("abc123\n");
+    if (sub === "diff" && args.includes("--name-status")) return ok("");
     if (sub === "diff") return args.includes("--cached") ? fail("", 1) : ok(this.diff);
     if (sub === "commit") { this.loopCommits.push(`${args.slice(args.indexOf("--") + 1).join(", ")}: ${args[args.indexOf("-m") + 1] ?? ""}`); return ok(); }
     if (sub === "push") {

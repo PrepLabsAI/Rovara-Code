@@ -22,6 +22,52 @@ const created = (path: string, ...lines: string[]): FileChange => ({ path, creat
 const find = (...changes: FileChange[]): LoginBypassFinding[] => findLoginBypasses(diffOf(...changes), isTestPath);
 const kinds = (...changes: FileChange[]): string[] => find(...changes).map((finding) => `${finding.kind}:${finding.path}`);
 
+describe("stand_in_switch (R3-6 widened): emulator, JWT-key and local provider address names set in a repository file", () => {
+  it.each([
+    ["an emulator host in .env", ".env", "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099"],
+    ["a Firestore emulator host in a compose file", "docker-compose.yml", "      FIRESTORE_EMULATOR_HOST: firebase:8080"],
+    ["an emulator host exported in a CI step", ".github/workflows/ci.yml", "        run: export FIREBASE_AUTH_EMULATOR_HOST=localhost:9099"],
+    ["an emulator host in a Dockerfile", "Dockerfile", "ENV FIREBASE_AUTH_EMULATOR_HOST host.docker.internal:9099"],
+    ["a Clerk JWT key", ".env.production", "CLERK_JWT_KEY=-----BEGIN-PUBLIC-KEY-----"],
+    ["a Supabase JWT secret in a JSON config", "config/app.json", '  "SUPABASE_JWT_SECRET": "abc"'],
+    ["a JWT key assigned in code", "src/boot.ts", "process.env.CLERK_JWT_KEY = pem;"],
+    ["a Supabase address that is the local machine", ".env.local", "NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321"],
+    ["a provider address on a container network", "k8s/app.yaml", "        SUPABASE_URL: http://gotrue:9999"],
+    ["an Auth0 issuer on a local name", ".env", "AUTH0_ISSUER_BASE_URL=http://localhost:4000"],
+    ["a Clerk API address on a test name", "wrangler.toml", 'CLERK_API_URL = "https://clerk.sandbox.test"'],
+  ])("catches %s", (_name, path, line) => {
+    expect(kinds(added(path, line))).toEqual([`stand_in_switch:${path}`]);
+  });
+
+  it("is flagged in a new file too, and one finding per file", () => {
+    expect(kinds(created(".env.staging", "FIRESTORE_EMULATOR_HOST=localhost:8080", "CLERK_JWT_KEY=x"))).toEqual(["stand_in_switch:.env.staging"]);
+  });
+
+  it.each([
+    ["reading an emulator host in code", "src/db.ts", "const host = process.env.FIREBASE_AUTH_EMULATOR_HOST;"],
+    ["reading a JWT key in code", "src/verify.ts", "const key = process.env.CLERK_JWT_KEY ?? '';"],
+    ["a real provider address", ".env", "NEXT_PUBLIC_SUPABASE_URL=https://abcdefgh.supabase.co"],
+    ["a real Auth0 domain", ".env", "AUTH0_ISSUER_BASE_URL=https://acme.us.auth0.com"],
+    ["an unrelated local address", ".env", "DATABASE_URL=postgres://localhost:5432/app"],
+    ["an unrelated JWT setting", ".env", "JWT_EXPIRES_IN=3600"],
+    ["a comment about it", "README.md", "Set FIREBASE_AUTH_EMULATOR_HOST yourself"],
+  ])("does not flag %s", (_name, path, line) => {
+    expect(kinds(added(path, line))).toEqual([]);
+  });
+
+  it("allows the tests' own, and a line the repository already has", () => {
+    expect(kinds(added("tests/setup.ts", "process.env.FIREBASE_AUTH_EMULATOR_HOST = 'localhost:9099';"))).toEqual([]);
+    expect(kinds({ path: ".env", hunk: [" FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099", "+OTHER=1"] })).toEqual([]);
+    expect(kinds({ path: ".env", hunk: ["-FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099", "+FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099"] })).toEqual([]);
+  });
+
+  it("tells the coder what it is", () => {
+    const text = loginBypassProblems({ files: [{ path: ".env", kind: "stand_in_switch" }] })[0]!.text;
+    expect(text).toContain(".env sets an emulator, JWT-key or local provider address switch");
+    expect(text).toContain("nothing that does is ever opened as a pull request");
+  });
+});
+
 describe("the words", () => {
   it("say it plainly and are one sentence the stop starts with", () => {
     expect(LOGIN_BYPASS_WORDS).toBe("This change adds a way to skip sign-in outside tests. Rovara will not open it.");
