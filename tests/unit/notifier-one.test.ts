@@ -207,7 +207,7 @@ describe("decideNotices: the one decision", () => {
 
   it("Web: only the loud moments make a notice, with the same word, headline and action", () => {
     expect(decideNotices({ prev: seenAt(base), next: at({ version: 3, stage: "build" }), target: "web", ctx, now: 1 })).toEqual([]);
-    const [notice] = decideNotices({ prev: seenAt(base), next: stopped, target: "web", ctx, now: 1 }) as Array<Extract<Notice, { target: "web" }>>;
+    const [notice] = decideNotices({ prev: seenAt(base), next: stopped, target: "web", ctx, now: 1 }) as Array<Extract<Notice, { target: "web"; why: "loud" | "note" }>>;
     expect(notice!.line).toEqual({ status: "Stopped", headline: stopped.headline, actionId: "secret.add", actionLabel: "Add it" });
   });
 });

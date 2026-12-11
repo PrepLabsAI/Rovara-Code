@@ -26,7 +26,7 @@ import type { SessionChangeHook, SummaryDependencies } from "../core/sessions/su
 import { settleSteerDeliveriesFor } from "../core/sessions/steer.js";
 import { threadFollows } from "../core/channel/thread-notices.js";
 import { ticketMomentsOnChange } from "../core/ticket-updates/moments.js";
-import type { AttentionDeliveryDependencies } from "../core/notify/attention.js";
+import type { WebDrainDeps } from "../core/notifier/index.js";
 import { boundedCorePass } from "./core-job-pass.js";
 import { evalCheckEvidencePort } from "../core/ci-evidence/eval-check-setting.js";
 import { createTaskRepositoryEdgesSeam } from "../core/merge/repository-edges.js";
@@ -106,7 +106,7 @@ export interface BrokerCoreServicesOptions {
   humanEdit?: HumanEditSink | undefined;
   summary?: Pick<SummaryDependencies, "facts" | "cost">;
   /** `adminNotice` (L4-AK1H): whether a person may be told an admin notice now (an owner or admin of the company, read at delivery). Absent: no one is, and a queued admin notice is dropped (fail closed). */
-  notification?: Pick<AttentionDeliveryDependencies, "companyOf" | "access" | "address" | "link" | "emailLinks" | "upkeep" | "adminNotice" | "taskMoved"> & { registry?: AttentionDeliveryDependencies["registry"] | undefined };
+  notification?: Pick<WebDrainDeps, "companyOf" | "access" | "address" | "link" | "emailLinks" | "upkeep" | "adminNotice" | "taskMoved"> & { registry?: WebDrainDeps["registry"] | undefined };
   /**
    * Model retirement notices: each notify-deliver pass also checks the model the company's agents are pinned to against the gateway's offered answer (`offered`, the provider's own dates) and queues the 30-day,
    * 7-day and on-the-day admin notices (core/notify/model-retirement-notice.ts), each once. `admins` is the company's owners and admins now. Absent: none is told (a host with no gateway list).
@@ -279,7 +279,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       if ((options.notification?.registry ?? registry).names("channel").length > 0 && options.notification?.companyOf === undefined) throw new Error("the notification company mapping is unavailable");
       // A model the company's agents are set to is being retired: told once per moment (never a reason for the delivery to fail).
       const retirement = options.modelRetirement;
-      if (retirement !== undefined) await sweepModelRetirement({ store, pinned: (company) => readCompanyEngineModel(store, company), list: (company) => offeredEngineModelList(retirement.offered, company), adminsOf: (company) => retirement.admins(company), queueAdmin: (notice) => notices.queueAdmin(notice), now, log: (entry) => options.log?.({ ...entry, companyId }) }, companyId);
+      if (retirement !== undefined) await sweepModelRetirement({ store, pinned: (company) => readCompanyEngineModel(store, company), list: (company) => offeredEngineModelList(retirement.offered, company), adminsOf: (company) => retirement.admins(company), tellAdmins: (notice) => notices.tellAdmins(notice), now, log: (entry) => options.log?.({ ...entry, companyId }) }, companyId);
       const report = await notices.deliver({ deadlineMs, companyId, resume: true, maxItems: 100 });
       // The one notifier's owed notices (a failed send, a backoff): told again here.
       const owedTold = options.notifier === undefined ? 0 : await redeliverOwed(options.notifier, store, companyId).catch(() => 0);

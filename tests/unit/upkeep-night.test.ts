@@ -9,7 +9,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { createWikiStore } from "../../packages/broker/src/core/wiki/store.js";
 import { modulePageId } from "../../packages/broker/src/core/wiki-build/plan.js";
 import { nextWikiPage, readWikiBuildPointer, submitWikiPage, type WikiBuildDeps, type WikiBuildStanding, type WikiPageLoopDeps } from "../../packages/broker/src/core/wiki-build/run.js";
-import { PENDING_PK } from "../../packages/broker/src/core/notify/index.js";
+import { PENDING_PK } from "../../packages/broker/src/core/notifier/index.js";
 import { runUpkeepNight, type UpkeepNightDeps } from "../../packages/broker/src/core/upkeep/night.js";
 import { nightRequestId, startUpkeepWikiRefresh, type UpkeepRefreshDeps } from "../../packages/broker/src/core/upkeep/refresh.js";
 import { setUpkeepEnabled, upkeepIsOn, type UpkeepSettingsDeps } from "../../packages/broker/src/core/upkeep/settings.js";

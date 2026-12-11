@@ -339,7 +339,7 @@ export interface TaskFlowDeps {
    */
   systemRuns?: { enabled(): boolean | Promise<boolean> } | undefined;
   /**
-   * L4-U5: tells the project's admins ONCE that its setup broke (the re-check settled as broken). The host builds it over its own recipient read and the attention queue (`queueSetupBroken`); it never throws and says
+   * L4-U5: tells the project's admins ONCE that its setup broke (the re-check settled as broken). The host builds it over its own recipient read and the one notifier's web sink (`tellSetupBroken`); it never throws and says
    * nothing twice for one re-check. Absent: nobody is told here (the setup page's card and the task's pause still say it).
    */
   setupBroken?: (input: { project: string; recheckKey: string }) => Promise<void>;

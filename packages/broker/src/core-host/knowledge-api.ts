@@ -18,7 +18,7 @@
 //   - The switch (`ROVARA_CORE_LESSONS`) is read like the lessons API's: where it does not cover the company, the answer is the laptop's fixed "off" answer, and nothing is read.
 //   - Refusals are fixed words; nothing a caller sent is echoed.
 import { AgentXError, AgentXNameSchema, routeNotServed, OrgIdSchema, OrgRoleSchema, agentXError, type AuditSink, type DocumentStore, type IdentityProvider, type OrgId, type OrgRole } from "@agentx/contracts";
-import { queueAdminNotice } from "../core/notify/attention.js";
+import { tellAdminNotice } from "../core/notifier/index.js";
 import { authenticateScriptToken } from "../core/script-tokens/authenticate.js";
 import { parseScriptTokenHeader } from "../core/script-tokens/token-format.js";
 import { createKnowledgeServer, knowledgeOffAnswer, type KnowledgeTool } from "../lessons/knowledge-serve.js";
@@ -173,10 +173,10 @@ export function createKnowledgeApi(options: KnowledgeApiOptions): KnowledgeApi {
       },
       projectExists: lessons.projectExists,
       tellAdmins: async (notice) => {
-        // The audit alert is already written (by the shared server); this only queues the notice for the company's admins now, in the company's own store. Fail closed: nobody known, nobody told.
+        // The audit alert is already written (by the shared server); this only tells the company's admins now, in the company's own store. Fail closed: nobody known, nobody told.
         const admins = options.adminsOf === undefined ? [] : await options.adminsOf(companyId);
         if (admins.length === 0) return;
-        await queueAdminNotice({ store: runtime.documents, now: () => new Date(options.now()), log: (entry) => log("notice_log", { event: entry["event"] }) }, { orgId: companyId, developerIds: admins, noticeId: notice.noticeId, kind: "knowledge_read" });
+        await tellAdminNotice({ store: runtime.documents, orgId: companyId, now: options.now, canNotify: () => true, log: (entry) => log("notice_log", { event: entry["event"] }) }, { developerIds: admins, noticeId: notice.noticeId, kind: "knowledge_read" });
       },
       log: (entry) => options.log?.(entry),
     });

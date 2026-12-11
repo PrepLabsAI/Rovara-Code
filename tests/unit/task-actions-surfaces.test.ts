@@ -91,7 +91,7 @@ describe("the CoreTaskEntry's methods are the same in all three places", () => {
     const root = readFileSync(join(ROOT, "packages/broker/src/aws/core-engine-root.ts"), "utf8");
     const iface = /export interface CoreTaskEntry \{([\s\S]*?)\n\}\n/u.exec(boundary)![1]!;
     const methods = [...iface.matchAll(/^ {2}(\w+)\??\(/gmu)].map((match) => match[1]!);
-    expect(methods).toEqual(expect.arrayContaining(["route", "taskActions", "taskAction", "chatDecision", "recordThread", "threadInput", "taskMoney", "taskReadable", "stopWorkspaceForAdmin"]));
+    expect(methods).toEqual(expect.arrayContaining(["route", "taskActions", "taskAction", "recordThread", "threadInput", "taskMoney", "taskReadable", "stopWorkspaceForAdmin"]));
     const factory = /export function coreTaskEntryFrom\([\s\S]*?\n\}\n/u.exec(boundary)![0];
     const wrapper = /coreTasks = \{\n\s*route: accessRetryRoute[\s\S]*?\n {4}\};/u.exec(root)![0];
     for (const method of methods) {

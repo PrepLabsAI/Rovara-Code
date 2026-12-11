@@ -6,7 +6,7 @@ import type { DocumentStore, OrgId, StoredDocument } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
-import { PENDING_PK, deliverAttention, notifySentKey, notifyScanKey } from "../../packages/broker/src/core/notify/attention.js";
+import { PENDING_PK, drainWebSink, notifySentKey, notifyScanKey } from "../../packages/broker/src/core/notifier/index.js";
 import { CORE_JOBS, createCoreHostApp, jobPeriodMs, rotationAt, runPerCompany, type CoreService, type CoreServiceName } from "../../packages/broker/src/core-host/index.js";
 import { createFakeWorld } from "../support/core-host-fakes.js";
 
@@ -26,7 +26,7 @@ async function dueGone(store: DocumentStore, orgId: string, name: string): Promi
 }
 
 const pass = (store: DocumentStore, companyId: OrgId, maxItems: number, now: () => number = () => NOW) =>
-  deliverAttention({ store, registry: createAdapterRegistry(), now, log: () => undefined }, { companyId, maxItems, resume: true, deadlineMs: NOW + 60_000 });
+  drainWebSink({ store, registry: createAdapterRegistry(), now, log: () => undefined }, { companyId, maxItems, resume: true, deadlineMs: NOW + 60_000 });
 
 describe("notify-deliver keeps its place in the store", () => {
   it("reaches the rows behind more not-due rows than one pass reads, on a fresh start every pass", async () => {

@@ -8,7 +8,8 @@ import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-r
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
-import { deliverAttention, inboxPartition, writeNotifyPrefs, PENDING_PK } from "../../packages/broker/src/core/notify/index.js";
+import { inboxPartition, writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { drainWebSink, PENDING_PK } from "../../packages/broker/src/core/notifier/index.js";
 import { createNotifier, documentSeenStore, followersOf, webPeopleOf, webSink, type PeopleOf, type Sink, type WebNote } from "../../packages/broker/src/core/notifier/index.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 
@@ -80,7 +81,7 @@ describe("the web sink of the one notifier", () => {
     const adapter = new FakeChannelAdapter();
     registry.register("channel", "examplechat", adapter);
     await writeNotifyPrefs({ store: w.store, now: () => new Date(NOW) }, ORG, OWNER_ID, { targets: [{ channel: CONVERSATION.channel, conversation: CONVERSATION }], muted: false });
-    expect(await deliverAttention({ store: w.store, registry, now: () => NOW + 3_600_000, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` })).toMatchObject({ sent: 1 });
+    expect(await drainWebSink({ store: w.store, registry, now: () => NOW + 3_600_000, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` })).toMatchObject({ sent: 1 });
     expect(JSON.stringify(adapter.delivered)).not.toMatch(/\$\s?\d|\b41\b|\b90\b/u);
   });
 

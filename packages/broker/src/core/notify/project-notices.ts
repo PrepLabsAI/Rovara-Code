@@ -1,14 +1,14 @@
 // L4-U5b: the project notices in a person's own inbox: "Setup needs repair" (`setup_broken`) and "Nightly upkeep is paused" (`upkeep_paused`). They are about a project, not a task, so the session inbox (`inbox.ts`) never lists
 // them; an admin who is told by neither chat nor email still finds them here (Cloud shows them in the admin inbox).
 //
-// A row is never shown on its own say-so, exactly as at delivery (`deliverAttention`): the row is the caller's own (the partition is the company's and the person's, built from the caller's live membership), its subject
+// A row is never shown on its own say-so, exactly as at delivery (`drainWebSink`): the row is the caller's own (the partition is the company's and the person's, built from the caller's live membership), its subject
 // names the project, the person must STILL administer the project now (a project admin, or a company owner or admin, read live), and a setup notice shows only while the setup it names is STILL broken (the re-check's own
 // key, read now). A person who stopped administering, a break that was fixed, or a row of anything else reads as nothing: no words, no count, no hint that a row exists. What is shown is fixed words and the project's name;
 // no task, no cost, no repository text beyond the check's own redacted failing step that the page already shows.
 import { UPKEEP_NOTICE_WORDS, upkeepSubjectOf, type DocumentStore, type StoredDocument } from "@agentx/contracts";
 import { setupAdminNoticeWords } from "../setup-agent/recheck-rows.js";
 import { setupBrokenSubjectOf } from "../setup-agent/broken-notice.js";
-import { oneLine } from "./attention.js";
+import { oneLine } from "../notifier/web-drain.js";
 import { PROJECT_NOTICE_PREFIX, inboxPartition, isProjectNoticeKind, projectNoticeKey, type ProjectNoticeKind } from "./inbox-rows.js";
 
 /** The most raw rows read, and the most checked (each check is a live read of the person's standing), for one person in one request. */

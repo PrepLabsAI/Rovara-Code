@@ -10,7 +10,7 @@ import { peopleListKey } from "../task-flow/decision-index.js";
 import { taskKey } from "../task-flow/keys.js";
 import { isListReadBudget, readRowsInOrder } from "../ordered-reads.js";
 import { rememberUnlessFailed } from "../request-memo.js";
-import { attentionKindOf, oneLine } from "./attention.js";
+import { attentionKindOf, oneLine } from "../notifier/web-drain.js";
 import { inboxIdOf, inboxKey, inboxPartition, isInboxKind, parseInboxId, type InboxKind } from "./inbox-rows.js";
 import { hiddenView, hideOptionsOf, holdingHides, readHides, type HideOptions, type InboxHide } from "./inbox-hide.js";
 

@@ -68,7 +68,6 @@ export interface SlackIngressHooks {
   authorizeSlackTaskAction: (dependencies: AwsBrokerDependencies, tasks: DeveloperTaskActions, event: SlackTaskAuthorizationEvent) => Promise<unknown>;
   startSlackWorkflow: (dependencies: AwsBrokerDependencies, event: SlackWorkflowStartEvent) => Promise<{ task: { taskId: string }; queued?: true; queue?: SlackQueuedNotice }>;
   recordSlackIntake: (dependencies: AwsBrokerDependencies, event: SlackIntakeRecordEvent) => Promise<unknown>;
-  dispatchSlackCorePress: (slackView: AwsBrokerDependencies, event: unknown) => Promise<BrokerHttpResponse | undefined>;
   companySlackCaller: (dependencies: AwsBrokerDependencies, thread: SlackThread, userId: string) => Promise<DeveloperCaller>;
   recordSlackThreadNote: (dependencies: AwsBrokerDependencies, event: SlackThreadNoteEvent) => Promise<{ outcome: string; [key: string]: unknown }>;
   /** A direct message to Rovara: the core decides which task it is for and whether the person may message it (slack-core-direct-message.ts). */
@@ -291,8 +290,6 @@ async function dispatchSlackNotesAndCore(
   hooks: SlackIngressHooks,
 ): Promise<BrokerHttpResponse | undefined> {
   if (isSlackIntakeRecordEvent(event)) return runSlackIngressAction(() => hooks.recordSlackIntake(slackView, event), hooks.unexpectedErrorAnswer);
-  const corePress = await hooks.dispatchSlackCorePress(slackView, event);
-  if (corePress !== undefined) return corePress;
   if (isSlackTaskActionEvent(event)) return answerSlackTaskAction(slackView.developer?.coreTasks, event, (thread, userId) => hooks.companySlackCaller(slackView, thread, userId));
   if (isSlackThreadNoteEvent(event)) {
     try {

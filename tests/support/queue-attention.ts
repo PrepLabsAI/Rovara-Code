@@ -1,7 +1,7 @@
 // What the delivery tests feed the queue with: the rows a session's move into a state that asks someone to act leaves for its owner. In the product the notifier's web sink writes them (`core/notifier/web-sink.ts`, tested in
 // `web-notices-1211.test.ts`); the delivery tests only need rows to deliver, written the same way.
 import { sessionTaskStatus, type DocumentStore, type RealtimePublisher } from "@agentx/contracts";
-import { attentionKindOf, publishAttentionChanged, writeQueuedRows } from "../../packages/broker/src/core/notify/attention.js";
+import { attentionKindOf, publishAttentionChanged, writeQueuedRows } from "../../packages/broker/src/core/notifier/index.js";
 import type { SessionChange } from "../../packages/broker/src/core/sessions/summary.js";
 
 export async function queueAttention(deps: { store: Pick<DocumentStore, "put">; now?: () => Date; log?: (entry: Record<string, unknown>) => void; realtime?: Pick<RealtimePublisher, "publish"> | undefined }, change: SessionChange): Promise<number> {

@@ -23,7 +23,7 @@ import { DEV_ROUTES, devRouteOf } from "../../packages/broker/src/aws/dev-route-
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { createScriptToken, revokeScriptToken } from "../../packages/broker/src/core/script-tokens/store.js";
 import { LOCAL_ALL_REFUSED } from "../../packages/broker/src/lessons/knowledge-serve.js";
-import { PENDING_PK } from "../../packages/broker/src/core/notify/attention.js";
+import { PENDING_PK } from "../../packages/broker/src/core/notifier/index.js";
 import { KNOWLEDGE_TOOLS, ToolError, httpControlPlaneClient, type ToolContext } from "../../packages/mcp/src/index.js";
 import { createFakeWorld, FAKE_COMPANY, type FakeWorld } from "../support/core-host-fakes.js";
 import { lessonRecord, draft } from "./lessons/lesson-helpers.js";

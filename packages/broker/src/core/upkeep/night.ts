@@ -5,7 +5,7 @@
 //   3. the WIKI REFRESH of the pages that are flagged, changed or unwritten: AI, under the project's upkeep cap, through the one unattended door (refresh.ts). It starts only when a dollar cap is really enforced on this
 //      install; before it starts, the project's upkeep limit is read when the host can (a limit that says "paused" starts nothing and tells the admins once); when the gateway pauses a started run, the same notice is written.
 //   4. the night is recorded (fixed words) and the commits are remembered.
-// SILENT when fine: no message is written for a night that passed, and none for a night that had nothing to do. The only voice is the admins' notice of a pause (`queueUpkeepPaused`), once per month and reason.
+// SILENT when fine: no message is written for a night that passed, and none for a night that had nothing to do. The only voice is the admins' notice of a pause (`tellUpkeepPaused`), once per month and reason.
 import { createHash } from "node:crypto";
 import { type DocumentStore, type OrgId, type UpkeepNightOutcome, type UpkeepPauseReason } from "@agentx/contracts";
 import type { UpkeepRefreshAnswer } from "./refresh.js";
@@ -31,7 +31,7 @@ export interface UpkeepNightDeps {
   limit?(project: string): Promise<UpkeepLimitRead>;
   /** Step 3, AI: tonight's refresh (refresh.ts `startUpkeepWikiRefresh`). */
   refresh(project: string, day: string, options: { includeUnwritten: boolean }): Promise<UpkeepRefreshAnswer>;
-  /** Writes the admins' notice of a pause (`queueUpkeepPaused`, once per company, project, month and reason). Never throws. */
+  /** Writes the admins' notice of a pause (`tellUpkeepPaused`, once per company, project, month and reason). Never throws. */
   paused(input: { orgId: OrgId; project: string; reason: UpkeepPauseReason }): Promise<void>;
   /** Fixed codes only: never a repository's text, a prompt, a path or a key. */
   log?: ((entry: Record<string, unknown>) => void) | undefined;

@@ -8,12 +8,10 @@ import { isSlackOutsider, createSlackPersonResolver, slackOutsiderNotice, slackO
 import { createSlackAdapterFront, createSlackIngressHandler, parseMention } from "../../packages/broker/src/aws/slack-ingress.js";
 import { createSlackInteractivityHandler } from "../../packages/broker/src/aws/slack-interactivity.js";
 import { slackCompanyActionSurface } from "../../packages/broker/src/aws/slack-channel-presses.js";
-import { slackCorePress } from "../../packages/broker/src/aws/slack-core-decision.js";
 import { answerSlackTaskAction } from "../../packages/broker/src/aws/slack-core-task-action.js";
 import { CORE_APPROVE_ACTION, corePlanPressHandler } from "../../packages/broker/src/aws/slack-core-plan-press.js";
 import { taskActionPressHandler } from "../../packages/broker/src/aws/slack-task-actions.js";
 import { channelActionOfPress } from "../../packages/broker/src/aws/slack-press-routing.js";
-import { decideFromChat } from "../../packages/broker/src/core-host/chat-decision.js";
 import { slackChannelBindingKeyFor } from "../../packages/broker/src/aws/slack-company-layout.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
@@ -259,25 +257,14 @@ describe("an outsider's press counts on no path", () => {
     expect(deps.respondEphemeral).toHaveBeenCalledTimes(3);
   });
 
-  it("the broker's task action and plan press routes (slack-core-task-action.ts, slack-core-decision.ts) refuse an actor of another workspace before any person is resolved", async () => {
+  it("the broker's task action route (slack-core-task-action.ts) refuses an actor of another workspace before any person is resolved", async () => {
     const callerOf = vi.fn(async () => ({ developerId: "d", sessionId: "s", name: "n" }));
-    const taskAction = vi.fn(); const chatDecision = vi.fn();
-    const entry = { taskAction, chatDecision } as never;
+    const taskAction = vi.fn();
+    const entry = { taskAction } as never;
     const answer = await answerSlackTaskAction(entry, { source: "agentx.slack-ingress", action: "core-task-action",
       press: { mode: "perform", actionId: "task.stop", taskId: TASK, binding: { revision: 1 }, conversation: CONVERSATION, actor: OUTSIDE_ACTOR, requestKey: "k" } }, callerOf);
     expect(JSON.parse(answer.body)).toMatchObject({ mode: "perform", result: { status: "refused" } });
-    const press = { conversation: CONVERSATION, actor: OUTSIDE_ACTOR, eventId: "e1", requestId: REQUEST, expectedRevision: 1, artifactDigest: DIGEST, decision: "APPROVE" as const, reason: "x" };
-    expect(await slackCorePress(entry, { source: "agentx.slack-ingress", action: "core-plan-press", press }, { caller: callerOf })).toEqual({ status: "refused", reason: "not_allowed" });
-    expect(taskAction).not.toHaveBeenCalled(); expect(chatDecision).not.toHaveBeenCalled(); expect(callerOf).not.toHaveBeenCalled();
-  });
-
-  it("the core's chat decision (chat-decision.ts) refuses it before reading the company, the person or the card", async () => {
-    const touched = vi.fn(() => { throw new Error("must not be read"); });
-    const deps = { now: () => NOW_SECONDS * 1_000, chatThreads: new Proxy({}, { get: touched }), companyFor: touched } as never;
-    const result = await decideFromChat(deps, { principal: { companyId: TEST_COMPANY, personId: "p" } } as never,
-      { eventId: "e1", conversation: CONVERSATION, actor: OUTSIDE_ACTOR, requestId: REQUEST, expectedRevision: 1, artifactDigest: DIGEST, decision: "APPROVE", reason: "x" } as never);
-    expect(result).toEqual({ outcome: "refused", reason: "not_allowed" });
-    expect(touched).not.toHaveBeenCalled();
+    expect(taskAction).not.toHaveBeenCalled(); expect(callerOf).not.toHaveBeenCalled();
   });
 });
 
