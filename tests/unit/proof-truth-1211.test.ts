@@ -11,7 +11,7 @@ import { projectTaskViewCore, stateOf, type StandingFacts, type StandingWorkflow
 const NOW = "2026-12-11T12:00:00.000Z";
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const wf = (stage: string, state: string, extra: Record<string, unknown> = {}): StandingWorkflow => ({ stage, state, path: "QUICK", definitionVersion: "1.1.0", revision: 5, ...extra }) as StandingWorkflow;
-const factsOf = (over: Partial<StandingFacts>): StandingFacts => ({ closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, ...over }) as StandingFacts;
+const factsOf = (over: Partial<StandingFacts>): StandingFacts => ({ closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, ...over });
 const offer = (id: string): ActionOffer => ({ id, label: id, risk: "routine", needsDialog: false, binding: { revision: 5 } }) as ActionOffer;
 
 describe("row 145: a pull request whose check failed does not wait on CI", () => {
