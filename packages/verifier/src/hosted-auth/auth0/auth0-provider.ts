@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { encryptSessionCookie } from "../jwe-dir.js";
 import { REAL_PROVIDER_HOSTS } from "../provider-origins.js";
 import { generateRunRsaKey, pemBodyLines, signRs256 } from "../rs256.js";
-import { createRunKeyMaker } from "../standin-secrets.js";
+import { createRunKeyMaker, type RunKeyMaker } from "../standin-secrets.js";
 import { STANDIN_CONFIG_SCHEMA } from "../standin-server.js";
 import { StandInPlanRefused, type BrowserCookie, type MintedSignIn, type StandInPlan, type StandInPlanInput, type StandInProvider } from "../standin-contract.js";
 
@@ -73,6 +73,49 @@ function v4SessionPayload(input: { claims: Record<string, unknown>; idToken: str
   return { user: input.claims, tokenSet: { accessToken: input.accessToken, idToken: input.idToken, scope: input.scope, expiresAt: input.expiresAt }, internal: { sid: input.sid, createdAt: input.issuedAt }, exp: input.expiresAt };
 }
 
+type EnvContext = Readonly<{ tlsMode: boolean; publicOrigin: string; sessionSecret: string; clientId: string; clientSecret: string; audience: string }>;
+/** Where one environment name the app reads is pointed: at the stand-in, or at one of the run's own values. A secret never goes in a build. */
+function assignEnv(name: string, context: EnvContext, runEnv: Record<string, string>, buildEnv: Record<string, string>): void {
+  if (ISSUER_NAMES.test(name)) { runEnv[name] = context.publicOrigin; if (BROWSER_PREFIX.test(name)) buildEnv[name] = context.publicOrigin; }
+  else if (SERVER_DOMAIN_NAMES.test(name)) runEnv[name] = AUTH0_STANDIN_ALIAS;
+  else if (BROWSER_DOMAIN_NAMES.test(name)) { const value = context.tlsMode ? AUTH0_STANDIN_ALIAS : context.publicOrigin; runEnv[name] = value; buildEnv[name] = value; }
+  else if (SECRET_NAMES.test(name)) runEnv[name] = context.sessionSecret; // never in a build
+  else if (CLIENT_ID_NAMES.test(name)) { runEnv[name] = context.clientId; if (name !== "AUTH0_CLIENT_ID") buildEnv[name] = context.clientId; }
+  else if (CLIENT_SECRET_NAMES.test(name)) runEnv[name] = context.clientSecret; // never in a build
+  else if (AUDIENCE_NAMES.test(name)) { runEnv[name] = context.audience; buildEnv[name] = context.audience; }
+}
+
+type MintContext = Readonly<{
+  keys: RunKeyMaker; issuer: string; publicOrigin: string; clientId: string; audience: string; roleClaim: string; roleClaimShape: "string" | "array"; sessionSecret: string;
+  rsa: Readonly<{ privateKeyPem: string }>; flavors: readonly Auth0Flavor[]; cookieName: string | undefined; random: StandInPlanInput["random"];
+  accounts: readonly { id: string; email: string; role: string; name: string }[];
+}>;
+/** The session cookies each SDK flavour would have written for the account of `roleRef`, signed and sealed with the run's own keys; null when the run has no such account. */
+function mintAccountSignIn(context: MintContext, roleRef: string): MintedSignIn | null {
+  const { keys, issuer, publicOrigin, clientId, audience, roleClaim, sessionSecret, rsa, flavors } = context;
+  const account = context.accounts.find((item) => item.role === roleRef);
+  if (account === undefined) return null;
+  const issuedAt = Math.floor(Date.now() / 1000); const expiresAt = issuedAt + SESSION_TTL_SECONDS;
+  const sid = keys.secret(12);
+  const claims: AccountClaims & Record<string, unknown> = { sub: account.id, name: account.name, nickname: account.name, email: account.email, email_verified: true, updated_at: new Date(0).toISOString(), sid, [roleClaim]: context.roleClaimShape === "array" ? [account.role] : account.role };
+  const idToken = keys.remember(signRs256({ ...claims, iss: issuer, aud: clientId, iat: issuedAt, exp: expiresAt }, rsa.privateKeyPem, KID));
+  const scope = "openid profile email";
+  const accessToken = keys.remember(signRs256({ iss: issuer, sub: account.id, aud: [audience, `${publicOrigin}/userinfo`], azp: clientId, scope, iat: issuedAt, exp: expiresAt, [roleClaim]: claims[roleClaim] }, rsa.privateKeyPem, KID));
+  const cookies: BrowserCookie[] = [];
+  if (flavors.includes("express-openid-connect") || flavors.includes("nextjs-auth0-v3")) {
+    const payload = appSessionPayload({ claims, idToken, accessToken, scope, expiresAt, sid });
+    const value = keys.remember(encryptSessionCookie(JSON.stringify(payload), sessionSecret, { iat: issuedAt, uat: issuedAt, exp: expiresAt }, context.random));
+    cookies.push(...chunked(context.cookieName ?? "appSession", value, "."));
+  }
+  if (flavors.includes("nextjs-auth0-v4")) {
+    const payload = v4SessionPayload({ claims, idToken, accessToken, scope, expiresAt, sid, issuedAt });
+    const value = keys.remember(encryptSessionCookie(JSON.stringify(payload), sessionSecret, {}, context.random));
+    cookies.push(...chunked("__session", value, "__"));
+  }
+  for (const item of cookies) keys.remember(item.value);
+  return { cookies, localStorage: [] };
+}
+
 export const auth0Provider: StandInProvider = {
   id: "auth0",
   realHosts: REAL_PROVIDER_HOSTS.auth0,
@@ -97,15 +140,8 @@ export const auth0Provider: StandInProvider = {
     const audience = AUTH0_DEFAULT_AUDIENCE;
 
     const runEnv: Record<string, string> = {}; const buildEnv: Record<string, string> = {};
-    for (const name of named) {
-      if (ISSUER_NAMES.test(name)) { runEnv[name] = publicOrigin; if (BROWSER_PREFIX.test(name)) buildEnv[name] = publicOrigin; }
-      else if (SERVER_DOMAIN_NAMES.test(name)) runEnv[name] = AUTH0_STANDIN_ALIAS;
-      else if (BROWSER_DOMAIN_NAMES.test(name)) { const value = tlsMode ? AUTH0_STANDIN_ALIAS : publicOrigin; runEnv[name] = value; buildEnv[name] = value; }
-      else if (SECRET_NAMES.test(name)) runEnv[name] = sessionSecret; // never in a build
-      else if (CLIENT_ID_NAMES.test(name)) { runEnv[name] = clientId; if (name !== "AUTH0_CLIENT_ID") buildEnv[name] = clientId; }
-      else if (CLIENT_SECRET_NAMES.test(name)) runEnv[name] = clientSecret; // never in a build
-      else if (AUDIENCE_NAMES.test(name)) { runEnv[name] = audience; buildEnv[name] = audience; }
-    }
+    const envContext: EnvContext = { tlsMode, publicOrigin, sessionSecret, clientId, clientSecret, audience };
+    for (const name of named) assignEnv(name, envContext, runEnv, buildEnv);
     if (Object.values(runEnv).some((value) => !SAFE_ENV_VALUE.test(value))) throw new StandInPlanRefused("unsafe-env-value");
     const flavors = flavorsOf(input);
 
@@ -114,29 +150,7 @@ export const auth0Provider: StandInProvider = {
       serverConfig: { schema: STANDIN_CONFIG_SCHEMA, provider: "auth0", port: tlsMode ? 443 : AUTH0_STANDIN_PORT, publicOrigin, tls: null,
         auth0: { issuer, origin: publicOrigin, rsa, clientId, clientSecret, roleClaim, roleClaimShape, accounts, ...(input.appOrigin === undefined ? {} : { appOrigin: input.appOrigin }) } },
       runEnv, buildEnv, secrets: keys.values(), bridgeOrigins: [publicOrigin], fixedHostnames: tlsMode ? [AUTH0_STANDIN_ALIAS] : [],
-      mintSignIn(roleRef: string): MintedSignIn | null {
-        const account = accounts.find((item) => item.role === roleRef);
-        if (account === undefined) return null;
-        const issuedAt = Math.floor(Date.now() / 1000); const expiresAt = issuedAt + SESSION_TTL_SECONDS;
-        const sid = keys.secret(12);
-        const claims: AccountClaims & Record<string, unknown> = { sub: account.id, name: account.name, nickname: account.name, email: account.email, email_verified: true, updated_at: new Date(0).toISOString(), sid, [roleClaim]: roleClaimShape === "array" ? [account.role] : account.role };
-        const idToken = keys.remember(signRs256({ ...claims, iss: issuer, aud: clientId, iat: issuedAt, exp: expiresAt }, rsa.privateKeyPem, KID));
-        const scope = "openid profile email";
-        const accessToken = keys.remember(signRs256({ iss: issuer, sub: account.id, aud: [audience, `${publicOrigin}/userinfo`], azp: clientId, scope, iat: issuedAt, exp: expiresAt, [roleClaim]: claims[roleClaim] }, rsa.privateKeyPem, KID));
-        const cookies: BrowserCookie[] = [];
-        if (flavors.includes("express-openid-connect") || flavors.includes("nextjs-auth0-v3")) {
-          const payload = appSessionPayload({ claims, idToken, accessToken, scope, expiresAt, sid });
-          const value = keys.remember(encryptSessionCookie(JSON.stringify(payload), sessionSecret, { iat: issuedAt, uat: issuedAt, exp: expiresAt }, input.random));
-          cookies.push(...chunked(input.cookieName ?? "appSession", value, "."));
-        }
-        if (flavors.includes("nextjs-auth0-v4")) {
-          const payload = v4SessionPayload({ claims, idToken, accessToken, scope, expiresAt, sid, issuedAt });
-          const value = keys.remember(encryptSessionCookie(JSON.stringify(payload), sessionSecret, {}, input.random));
-          cookies.push(...chunked("__session", value, "__"));
-        }
-        for (const item of cookies) keys.remember(item.value);
-        return { cookies, localStorage: [] };
-      },
+      mintSignIn: (roleRef: string) => mintAccountSignIn({ keys, issuer, publicOrigin, clientId, audience, roleClaim, roleClaimShape, sessionSecret, rsa, flavors, cookieName: input.cookieName, random: input.random, accounts }, roleRef),
     };
   },
 };
