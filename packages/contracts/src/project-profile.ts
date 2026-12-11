@@ -81,7 +81,8 @@ export type AuthFacts = {
   /** The run started the app and saw its sign-in surface answer as the files say. False when the facts come from files alone. */
   confirmed: boolean;
 };
-export type AppCapability = { start: string; port: number; health: string; pages: string[]; services: string[]; env: { name: string; kind: AppEnvKind }[] };
+/** `framework` (N3): the framework the proven start belongs to (`nextjs`, `django`, ...), as the app-start detector named it; a browser recipe may map page files to routes by it. Absent on a profile written before N3. */
+export type AppCapability = { start: string; port: number; health: string; pages: string[]; services: string[]; env: { name: string; kind: AppEnvKind }[]; framework?: string | undefined };
 /** The app capability. `auth` is read from the repository's files, so it is there in every state: an app that did not start (or needs a secret first) still says what its sign-in is made of. */
 export type AppCapabilityEntry = Capability<AppCapability> & { auth?: AuthFacts | undefined };
 export type CiCapability = { required: string[]; statusesReadable: boolean; logsReadable: boolean; medianMinutes?: number | undefined };
@@ -99,6 +100,7 @@ export const AuthFactsSchema: z.ZodType<AuthFacts, unknown> = z.looseObject({
 const AppValue: z.ZodType<AppCapability, unknown> = z.looseObject({
   start: z.string().max(2000), port: z.number().int().min(1).max(65_535), health: z.string().max(2048), pages: strings(100), services: strings(50),
   env: listOf(AppEnvEntry, 200),
+  framework: maybe(z.string().max(64)),
 });
 const AppEntrySchema: z.ZodType<AppCapabilityEntry, unknown> = capabilityWith(AppValue, { auth: maybe(AuthFactsSchema) });
 const CiValue: z.ZodType<CiCapability, unknown> = z.looseObject({ required: strings(100), statusesReadable: z.boolean(), logsReadable: z.boolean(), medianMinutes: maybe(z.number().nonnegative()) });

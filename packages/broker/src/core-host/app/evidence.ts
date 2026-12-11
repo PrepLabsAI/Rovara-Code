@@ -7,7 +7,7 @@ import { workspaceKeys } from "../../core/task-flow/workspace-location.js";
 //     re-check of the same code replaces, with the documented opt-in (`overwrite: true` in `evidence-keep.ts`: one pack per task and candidate digest).
 // It is informational: a fault or a slow store only means there is no evidence for this code. It never changes a verdict and never holds a callback longer than `EVIDENCE_KEEP_MAX_MS`.
 import { scanText } from "@agentx/verifier";
-import { MODEL_HOSTS_ALLOWED_BY_SETTING_SENTENCE, SANDBOX_MODEL_HOSTS_ITEM_ID, workflowSelectedChecks, TestEnvTaskPlanSchema, browserEvidenceLines, browserEvidenceOutcomeOfPack, browserEvidencePanelOf, type CheckEntry, type EvidenceNotTested, type EvidencePack, type ObjectStorage, type WorkflowSnapshot, type EvidenceBaseline, type BrowserEvidencePanel, type ReviewBrowserEvidence } from "@agentx/contracts";
+import { MODEL_HOSTS_ALLOWED_BY_SETTING_SENTENCE, SANDBOX_MODEL_HOSTS_ITEM_ID, workflowSelectedChecks, TestEnvTaskPlanSchema, browserEvidenceLines, browserEvidenceOutcomeOfPack, browserEvidencePanelOf, type CheckEntry, type EvidenceNotTested, type EvidencePack, type ObjectStorage, type WorkflowSnapshot, type EvidenceBaseline, type BrowserEvidencePanel, type BrowserEvidenceCaptured, type BrowserEvidenceNotRunReason, type ReviewBrowserEvidence } from "@agentx/contracts";
 import type { TestProofActions } from "../../developer/test-proof-lines.js";
 import { keepEvidence, loadEvidencePack, policyKindsOf, loadEvidenceBaseline, loadEvidenceRead, type KeepEvidenceResult } from "../../core/proof/evidence-keep.js";
 import type { TestEnvDeps } from "../../core/test-env/deps.js";
@@ -27,7 +27,7 @@ export const EVIDENCE_KEEP_MAX_MS = 6_000;
 
 export interface LocalEvidence {
   /** Keeps the evidence of a run whose checks were just recorded. Never throws; undefined when it could not even start. */
-  keepAfterChecks(input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[]; dropBrowserUploadOnly?: true }): Promise<KeepEvidenceResult | undefined>;
+  keepAfterChecks(input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[]; dropBrowserUploadOnly?: true; browserNotRun?: BrowserEvidenceNotRunReason }): Promise<KeepEvidenceResult | undefined>;
   /** The pack kept for exactly this code of this task, or undefined. */
   packOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<EvidencePack | undefined>;
   /** TE-C1: the words of the baseline the checks of exactly this code were compared with, or undefined. */
@@ -112,7 +112,9 @@ export function createLocalEvidence(options: {
       const uploads = { store: flow.store, objects: options.uploadObjects ?? blobs };
       // The checks of this code were not recorded (application checks were queued instead): nothing is kept, and the run's hand-off is removed now rather than left for the bucket's rule.
       if (input.dropBrowserUploadOnly === true) { await dropBrowserEvidenceUpload(uploads, operation); return undefined; }
-      const browser = await readBrowserEvidenceUpload(uploads, operation);
+      const uploaded = await readBrowserEvidenceUpload(uploads, operation);
+      // N3: a run that was sent no recipe because Rovara has no proven way to start the app is still SAID in the proof: one "Couldn't check" row, no pictures, no setup ask (an upload, when there is one, always wins).
+      const browser: BrowserEvidenceCaptured | undefined = uploaded ?? (input.browserNotRun === undefined ? undefined : { isolation: "sandbox", durationMs: 0, routes: [], notShown: [], moreNotShown: 0, notRun: input.browserNotRun });
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         // An approved environment the task did not use says which words apply (the pin's), instead of the generic "No approved test environment".
@@ -135,7 +137,7 @@ export function createLocalEvidence(options: {
       } finally {
         clearTimeout(timer);
         // The pictures were decoded into memory before anything above ran, so the hand-off object is not needed whatever happened (the keeper stored them, refused them, or something before it threw). Best effort: the drop never throws.
-        if (browser !== undefined) await dropBrowserEvidenceUpload(uploads, operation);
+        if (uploaded !== undefined) await dropBrowserEvidenceUpload(uploads, operation);
       }
     },
     packOf: (task, candidateDigest) => loadEvidencePack(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest),

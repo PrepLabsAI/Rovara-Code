@@ -171,7 +171,7 @@ export function browserEvidenceVideoWanted(recipe: unknown): boolean {
 
 /** Why a run, or one page of it, has no before and after pictures. Fixed words, never an error's own text. */
 export const BROWSER_EVIDENCE_NOT_RUN_REASONS = ["no_recipe", "no_changed_page", "changes_unreadable", "too_many_changed_files", "app_did_not_start", "page_did_not_load", "capture_failed",
-  "over_size_cap", "masked_content", "time_limit", "not_stored", "sign_in_not_set", "sign_in_failed"] as const;
+  "over_size_cap", "masked_content", "time_limit", "not_stored", "sign_in_not_set", "sign_in_failed", "app_not_started"] as const;
 export type BrowserEvidenceNotRunReason = (typeof BROWSER_EVIDENCE_NOT_RUN_REASONS)[number];
 export const BROWSER_EVIDENCE_NOT_RUN_WORDS: Record<BrowserEvidenceNotRunReason, string> = {
   no_recipe: "no start command or pages are set for this project",
@@ -187,7 +187,22 @@ export const BROWSER_EVIDENCE_NOT_RUN_WORDS: Record<BrowserEvidenceNotRunReason,
   not_stored: "it could not be stored",
   sign_in_not_set: "no sign-in is saved for this project",
   sign_in_failed: "the sign-in did not work",
+  // N3: the project's profile holds no proven app start (Get ready has not started the app), so nothing was run. Said as "Couldn't check", never as a request for a setting.
+  app_not_started: "Rovara could not start the app",
 };
+/** The reasons a run says as "Couldn't check" and not "Not run": nothing was tried, because Rovara has no proven way to start the app. */
+export const BROWSER_EVIDENCE_COULDNT_CHECK_REASONS: readonly BrowserEvidenceNotRunReason[] = ["app_not_started"];
+export const BROWSER_EVIDENCE_COULDNT_CHECK_PREFIX = "Couldn't check: ";
+export const BROWSER_EVIDENCE_NOT_RUN_PREFIX = "Not run: ";
+/** One reason as the fixed line every surface writes ("Not run: the page did not load", "Couldn't check: Rovara could not start the app"). */
+export const browserEvidenceNotRunLine = (reason: BrowserEvidenceNotRunReason): string =>
+  `${BROWSER_EVIDENCE_COULDNT_CHECK_REASONS.includes(reason) ? BROWSER_EVIDENCE_COULDNT_CHECK_PREFIX : BROWSER_EVIDENCE_NOT_RUN_PREFIX}${BROWSER_EVIDENCE_NOT_RUN_WORDS[reason]}`;
+/** Whether a pack row's reason is written as a not-run line (either prefix); the words after it are then read by `browserEvidenceNotRunReasonOfLine`. */
+export const isBrowserEvidenceNotRunLine = (line: string): boolean => line.startsWith(BROWSER_EVIDENCE_NOT_RUN_PREFIX) || line.startsWith(BROWSER_EVIDENCE_COULDNT_CHECK_PREFIX);
+/** The reason a fixed line (`browserEvidenceNotRunLine`) says, or undefined for words that are none of the fixed ones. */
+export function browserEvidenceNotRunReasonOfLine(line: string): BrowserEvidenceNotRunReason | undefined {
+  return BROWSER_EVIDENCE_NOT_RUN_REASONS.find((reason) => browserEvidenceNotRunLine(reason) === line);
+}
 /** Why a video of a failed page is not kept. Fixed words, never an error's own text. */
 export const BROWSER_EVIDENCE_VIDEO_NOT_KEPT_REASONS = ["over_size_cap", "withheld", "not_recorded", "not_stored"] as const;
 export type BrowserEvidenceVideoNotKeptReason = (typeof BROWSER_EVIDENCE_VIDEO_NOT_KEPT_REASONS)[number];
@@ -510,8 +525,8 @@ export function browserEvidenceCheck(outcome: BrowserEvidenceOutcome): { check: 
     before: "not_run", after: "unknown", class: "not_rerun", durationMs: checked.durationMs, pairs: videos,
   };
   const notTested: EvidencePackV2["notTested"] = [
-    ...(checked.notRun === undefined ? [] : [{ what: CHECK_LABEL, reason: `Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[checked.notRun]}` }]),
-    ...checked.routes.flatMap((row) => (row.status === "not_run" ? [{ what: `${CHECK_LABEL}: ${row.route}`, reason: `Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[row.reason]}` }] : [])),
+    ...(checked.notRun === undefined ? [] : [{ what: CHECK_LABEL, reason: browserEvidenceNotRunLine(checked.notRun) }]),
+    ...checked.routes.flatMap((row) => (row.status === "not_run" ? [{ what: `${CHECK_LABEL}: ${row.route}`, reason: browserEvidenceNotRunLine(row.reason) }] : [])),
     ...checked.notShown.map((row) => ({ what: `${CHECK_LABEL}: ${row.route}`, reason: `Not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS[row.reason]}` })),
     ...(checked.moreNotShown > 0 ? [{ what: `${CHECK_LABEL}: ${String(checked.moreNotShown)} more changed pages`, reason: `Not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS.over_route_cap}` }] : []),
     ...checked.routes.flatMap((row) => (row.videoNotKept === undefined ? [] : [{ what: `${VIDEO_CHECK_LABEL}: ${row.route}`, reason: `Not kept: ${BROWSER_EVIDENCE_VIDEO_NOT_KEPT_WORDS[row.videoNotKept]}` }])),
@@ -555,10 +570,10 @@ export function browserEvidenceLines(outcome: BrowserEvidenceOutcome | undefined
     : row.videoNotKept !== undefined ? ` Video of the failure: Not kept: ${BROWSER_EVIDENCE_VIDEO_NOT_KEPT_WORDS[row.videoNotKept]}.` : "");
   return [
     `${CHECK_LABEL}: ${BROWSER_EVIDENCE_RUN_BY_WORDS[checked.isolation]}. ${BROWSER_EVIDENCE_NOT_PROOF_WORDS}`,
-    ...(checked.notRun === undefined ? [] : [`- Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[checked.notRun]}`]),
+    ...(checked.notRun === undefined ? [] : [`- ${browserEvidenceNotRunLine(checked.notRun)}`]),
     ...checked.routes.map((row) => (row.status === "shown"
       ? `- \`${row.route}\`: before and after screenshots${errors(row.consoleErrors.after)}${fresh(row)}${where}${video(row)}`
-      : `- \`${row.route}\`: Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[row.reason]}${video(row)}`)),
+      : `- \`${row.route}\`: ${browserEvidenceNotRunLine(row.reason)}${video(row)}`)),
     ...checked.notShown.map((row) => `- \`${row.route}\`: Not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS[row.reason]}`),
     ...(checked.moreNotShown > 0 ? [`- ${String(checked.moreNotShown)} more changed pages not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS.over_route_cap}`] : []),
   ];

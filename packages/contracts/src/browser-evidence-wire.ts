@@ -8,7 +8,7 @@
 // Browser-safe and pure: nothing here imports a Node module.
 import { z } from "zod";
 import {
-  BrowserEvidenceSignInValuesSchema, BROWSER_EVIDENCE_CHECK_ID, BROWSER_EVIDENCE_NOT_PROOF_WORDS, BROWSER_EVIDENCE_VIDEO_CHECK_ID, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_NOT_KEPT_REASONS, BROWSER_EVIDENCE_VIDEO_NOT_KEPT_WORDS, BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES, BROWSER_EVIDENCE_NOT_RUN_REASONS, BROWSER_EVIDENCE_NOT_RUN_WORDS, BROWSER_EVIDENCE_NOT_SHOWN_REASONS, BROWSER_EVIDENCE_NOT_SHOWN_WORDS, BROWSER_EVIDENCE_RUN_BY_WORDS,
+  BrowserEvidenceSignInValuesSchema, BROWSER_EVIDENCE_CHECK_ID, BROWSER_EVIDENCE_NOT_PROOF_WORDS, BROWSER_EVIDENCE_VIDEO_CHECK_ID, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_NOT_KEPT_REASONS, BROWSER_EVIDENCE_VIDEO_NOT_KEPT_WORDS, BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES, isBrowserEvidenceNotRunLine, browserEvidenceNotRunLine, browserEvidenceNotRunReasonOfLine, BROWSER_EVIDENCE_NOT_SHOWN_REASONS, BROWSER_EVIDENCE_NOT_SHOWN_WORDS, BROWSER_EVIDENCE_RUN_BY_WORDS,
   BROWSER_EVIDENCE_TOTAL_MAX_BYTES, BrowserEvidenceRecipeSchema, checkedBrowserEvidenceCaptured, isBrowserEvidenceRoute,
   type BrowserEvidenceCaptured, type BrowserEvidenceIsolation, type BrowserEvidenceNotRunReason, type BrowserEvidenceNotShownReason, type BrowserEvidenceOutcome, type BrowserEvidenceRecipe, type BrowserEvidenceVideoNotKeptReason,
 } from "./browser-evidence.js";
@@ -204,7 +204,6 @@ export type BrowserEvidencePanel = {
   notes: string[];
 };
 
-const notRunReasonOf = (words: string): BrowserEvidenceNotRunReason | undefined => BROWSER_EVIDENCE_NOT_RUN_REASONS.find((reason) => BROWSER_EVIDENCE_NOT_RUN_WORDS[reason] === words);
 const notShownReasonOf = (words: string): BrowserEvidenceNotShownReason | undefined => BROWSER_EVIDENCE_NOT_SHOWN_REASONS.find((reason) => BROWSER_EVIDENCE_NOT_SHOWN_WORDS[reason] === words);
 const isolationOf = (value: unknown): BrowserEvidenceIsolation | undefined => (value === "sandbox" || value === "developer_machine" ? value : undefined);
 const CHECK_LABEL = "Browser evidence";
@@ -256,8 +255,8 @@ export function browserEvidenceOutcomeOfPack(pack: PackLike | undefined, candida
       continue;
     }
     const route = row.what === CHECK_LABEL ? undefined : row.what.slice(CHECK_LABEL.length + 2);
-    if (reason.startsWith("Not run: ")) {
-      const code = notRunReasonOf(reason.slice("Not run: ".length));
+    if (isBrowserEvidenceNotRunLine(reason)) {
+      const code = browserEvidenceNotRunReasonOfLine(reason);
       if (code === undefined) return undefined;
       if (route === undefined) { notRun = code; continue; }
       if (!isBrowserEvidenceRoute(route)) return undefined;
@@ -295,8 +294,8 @@ export function browserEvidencePanelOf(outcome: BrowserEvidenceOutcome | undefin
   const videos = outcome.routes.flatMap((row) => (row.video === undefined ? [] : [{ route: row.route, sha256: row.video.sha256 }]));
   const traces = tracePanelRows(outcome.routes.flatMap((row) => (row.status === "shown" ? [row] : [])));
   const notes: string[] = [
-    ...(outcome.notRun === undefined ? [] : [`Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[outcome.notRun]}`]),
-    ...outcome.routes.flatMap((row) => (row.status === "not_run" ? [`${row.route}: Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[row.reason]}`] : [])),
+    ...(outcome.notRun === undefined ? [] : [browserEvidenceNotRunLine(outcome.notRun)]),
+    ...outcome.routes.flatMap((row) => (row.status === "not_run" ? [`${row.route}: ${browserEvidenceNotRunLine(row.reason)}`] : [])),
     ...outcome.notShown.map((row) => `${row.route}: Not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS[row.reason]}`),
     ...(outcome.moreNotShown > 0 ? [`${String(outcome.moreNotShown)} more changed pages not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS.over_route_cap}`] : []),
     ...outcome.routes.flatMap((row) => (row.videoNotKept === undefined ? [] : [`${row.route}: Video not kept: ${BROWSER_EVIDENCE_VIDEO_NOT_KEPT_WORDS[row.videoNotKept]}`])),
