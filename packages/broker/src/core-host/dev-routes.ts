@@ -65,7 +65,9 @@ import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActio
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
 import type { ApprovalInput } from "../core/task-actions/index.js";
 import { CARD_UNAVAILABLE, assembleTaskView, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
-import { costOf as taskCostOf } from "../core/task-view/view-record.js";
+import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
+import { approvedByOf, decidersSentence, mergeApprovalOf, needsOf } from "../core/task-view/view-more.js";
+import { planDeciderOf, type PlanDeciderBasis } from "../core/task-flow/plan-decider.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
 import { TASK_ACTION_DOOR_PATH, taskActionDoorAnswer, type TaskActionDoor } from "./task-action-door.js";
 import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
@@ -91,7 +93,7 @@ import { isProjectBrowserEvidencePath, routeProjectBrowserEvidence } from "./pro
 import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js";
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
-import { requirementProofOf } from "../core/build-step/requirement-proof.js";
+import { proofSummaryOfTask, requirementProofOf } from "../core/build-step/requirement-proof.js";
 import { hostedBlockedWhy } from "./blocked-why.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
@@ -535,6 +537,8 @@ interface Mounted {
   approvalInputs?: (membership: CompanyMembership, caller: DeployedCaller, task: TaskRecord) => Promise<ApprovalInput[] | undefined>;
   /** ONE-PLAN 1210: the task view's action door (`POST /v1/dev/tasks/{taskId}/actions/{actionId}`): one press by this person, judged by the registry. */
   door: TaskActionDoor;
+  /** ONE-PLAN 1210: the merge's risk level now for this person (Home's low-risk merge test); undefined where not served. */
+  mergeRisk?: (membership: CompanyMembership, caller: DeployedCaller, task: TaskRecord) => Promise<"low" | "medium" | "high" | undefined>;
 }
 
 /** The audit sink of one request: the deployment's own (it names the caller), else the runtime's. */
@@ -616,7 +620,8 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
       return withDecidedByYou(coOwner ? { ...base, money: await timed(timer, "money", () => moneyOf(target, record)) } : base, target, record, caller, membership);
     })();
   const card = await timed(timer, "plan_card", () => taskPlanCard(target, record, standing, parseTaskMoneyV1(shown["money"]), sourceCode, { membership, caller }));
-  return { ...shown, ...standingMembers(standing, record, shown["money"], typeof messages["canMessage"] === "boolean" ? messages["canMessage"] : undefined, card), ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
+  const more = await timed(timer, "view_more", () => taskViewMore(target, record, standing, caller, membership));
+  return { ...shown, ...standingMembers(standing, record, shown["money"], typeof messages["canMessage"] === "boolean" ? messages["canMessage"] : undefined, card, more), ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
 }
 
 /** Whether the task carries a PR-feedback round the card can show: a review in flight or kept in history, or a fix that came from feedback. */
@@ -699,7 +704,7 @@ async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskSta
     const card = read.card;
     // Only a reader who may approve is told what the approve door will ask of them.
     const fields = served.view.action?.allowed === true && target.approvalInputs !== undefined ? await target.approvalInputs(reader.membership, reader.caller, record).catch(() => undefined) : undefined;
-    const viewed = planCardViewResultOf(card, served.view, fields);
+    const viewed = planCardViewResultOf(card, served.view, fields, { workflow: record.workflow, askedBy: record.developerName });
     if (viewed.unavailable !== undefined) flowLog(target.runtime.flow.deps, { level: "warn", event: "plan_card.unavailable", taskId: record.taskId, code: viewed.unavailable.code, rules: viewed.unavailable.rules ?? [] });
     return viewed.card !== undefined ? { card: viewed.card } : viewed.unavailable === undefined ? {} : { unavailable: viewed.unavailable.words };
   } catch {
@@ -708,10 +713,38 @@ async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskSta
   }
 }
 
-/** The members the standing adds to a task answer: the pill and the status line as before, and the ONE task view (the full view of the same call, so the page, a list row and the `view` route cannot disagree). */
-function standingMembers(served: TaskStanding | undefined, record: TaskRecord, money: unknown, canMessage?: boolean, card?: { card?: PlanCardView; unavailable?: string }): Record<string, unknown> {
+/**
+ * ONE-PLAN 1210 (mocks 12-11): what the full view adds beyond the standing: the proof record of the task's current code (with its summary box), who approved the plan, who may decide, what Merge asks of this reader, and Home's "needs you" item.
+ * Every part is read for THIS reader and fails soft (a part that cannot be read is left out; the view never fails because of one). The proof is the one `proofSummaryOfTask` builds, read only for a task that has a candidate.
+ */
+async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs">> {
   if (served === undefined) return {};
-  const view = assembleTaskView(record, served.view, { money: parseTaskMoneyV1(money), prChecks: served.prChecks, canMessage, ...(card?.card === undefined ? {} : { card: card.card }), ...(card?.unavailable === undefined ? {} : { cardUnavailable: card.unavailable }) });
+  const flow = target.runtime.flow.deps;
+  const reader = { id: caller.principal.personId, name: caller.principal.displayName };
+  const workflow = record.workflow;
+  const proof = workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, record, workflow).catch(() => undefined);
+  const offers = served.standing.actions;
+  const code = served.view.wait?.code;
+  let planBasis: PlanDeciderBasis | undefined;
+  if (code === "PLAN_APPROVAL") {
+    planBasis = (await planDeciderOf(flow, { principal: caller.principal, companyRole: membership.role, ...(caller.scriptToken === undefined ? {} : { scriptToken: caller.scriptToken }) }, { taskId: record.taskId, companyId: target.runtime.companyId, developerId: record.developerId, project: record.project, ownerKey: record.ownerKey, ...(workflow === undefined ? {} : { workflow }) }).catch(() => undefined))?.basis;
+  }
+  const mergeMove = served.view.action?.id === "task.merge";
+  const mergeRisk = mergeMove && served.view.status === "needs_you" ? await target.mergeRisk?.(membership, caller, record).catch(() => undefined) : undefined;
+  const approvedBy = approvedByOf(record, reader);
+  const mergeApproval = mergeApprovalOf(served.view, proof, offers);
+  const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk, offers });
+  return {
+    ...(proof === undefined ? {} : { proof }), ...(approvedBy === undefined ? {} : { approvedBy }),
+    ...(code === "PLAN_APPROVAL" || code === "READY_TO_MERGE" ? { deciders: decidersSentence(record.developerName) } : {}),
+    ...(mergeApproval === undefined ? {} : { mergeApproval }), ...(needs === undefined ? {} : { needs }),
+  };
+}
+
+/** The members the standing adds to a task answer: the pill and the status line as before, and the ONE task view (the full view of the same call, so the page, a list row and the `view` route cannot disagree). */
+function standingMembers(served: TaskStanding | undefined, record: TaskRecord, money: unknown, canMessage?: boolean, card?: { card?: PlanCardView; unavailable?: string }, more: Awaited<ReturnType<typeof taskViewMore>> = {}): Record<string, unknown> {
+  if (served === undefined) return {};
+  const view = assembleTaskView(record, served.view, { ...more, money: parseTaskMoneyV1(money), prChecks: served.prChecks, canMessage, ...(card?.card === undefined ? {} : { card: card.card }), ...(card?.unavailable === undefined ? {} : { cardUnavailable: card.unavailable }) });
   return { statusView: served.statusView, standing: served.standing, view };
 }
 
@@ -933,7 +966,7 @@ async function viewOfTask(ctx: RouteContext, taskId: string): Promise<TaskView> 
   if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
   const card = await taskPlanCard(target, record, served, money, sourceCode, { membership: ctx.membership, caller: ctx.caller });
-  return assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller), ...(card.card === undefined ? {} : { card: card.card }), ...(card.unavailable === undefined ? {} : { cardUnavailable: card.unavailable }) });
+  return assembleTaskView(record, served.view, { ...(await taskViewMore(target, record, served, ctx.caller, ctx.membership)), money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller), ...(card.card === undefined ? {} : { card: card.card }), ...(card.unavailable === undefined ? {} : { cardUnavailable: card.unavailable }) });
 }
 
 /**
@@ -1512,6 +1545,7 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
           standing: (membership, deployed, task, standingOptions) => taskActionRoutes.standingFor({ runtime, wiring }, membership, deployed, task, standingOptions),
           door: (membership, deployed, press) => taskActionRoutes.taskDoor({ runtime, wiring }, membership, deployed, press),
           approvalInputs: (membership, deployed, task) => taskActionRoutes.approvalInputsFor({ runtime, wiring }, membership, deployed, task),
+          mergeRisk: (membership, deployed, task) => taskActionRoutes.mergeRiskFor({ runtime, wiring }, membership, deployed, task),
         };
       });
       found.catch(() => mounted.delete(companyId));

@@ -408,6 +408,14 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     standingFor: (target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions) => standingOf(target, membership, deployed, task, standingOptions, true),
 
     /**
+     * ONE-PLAN 1210 (task view): the merge's own risk level now for this person, from the same readiness the Merge door reads; undefined where the install serves no merge or it is not ready. Read once, only while Merge is the move.
+     */
+    async mergeRiskFor(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord): Promise<"low" | "medium" | "high" | undefined> {
+      const host = mergeHostFor({ runtime: target.runtime, flow: target.runtime.flow.deps, wiring: target.wiring, membership, now: options.now, audit: target.runtime.flow.deps.audit, log: options.log });
+      return (await host?.readiness(callerOf(deployed, membership.role), task).catch(() => undefined))?.risk;
+    },
+
+    /**
      * ONE-PLAN 1210 (plan card): the inputs the approve door will require of this person for this task's waiting plan, from the SAME list the door validates with (`approvalInputsOf`, over the same facts and the same host). Undefined where the
      * install wires no decision or the facts cannot be read; a card then lists no fields (the door still asks for what it needs).
      */
@@ -474,8 +482,10 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
       const plan = planHostFor({ runtime: target.runtime, wiring: target.wiring, chat: options.chat, presser: input, fence: standing.fence });
       const deps: TaskFlowDeps = { ...fenced, audit: auditViaCaller(fenced.audit, via) };
       const relink = relinkedBefore(async () => !("reason" in await chatStanding(options.chat!, companyId, deployed, input)));
-      const env = envOf(target, membership, deps, plan, relink);
-      if (env === undefined) return refused(refusal("TASK_ACTION_NOT_OFFERED", "not_offered"));
+      const built = envOf(target, membership, deps, plan, relink);
+      if (built === undefined) return refused(refusal("TASK_ACTION_NOT_OFFERED", "not_offered"));
+      // A chat press cannot type a reason, so the registry marks the env: a merge with a failed requirement is then done on the task page.
+      const env: ActionEnv = { ...built, chat: true };
       const caller = callerOf(deployed, membership.role);
       if (input.mode === "describe") return { mode: "describe", description: await describeAction(env, caller, input) };
       return { mode: "perform", result: await performRegistryAction(env, caller, { ...input, via }) };

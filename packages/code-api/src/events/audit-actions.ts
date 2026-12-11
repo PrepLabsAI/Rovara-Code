@@ -243,6 +243,7 @@ export const CODE_AUDIT_ACTIONS = [
   "task.limit_lifted",
   "task.mark_ready_pressed",
   "task.merge_approval_waived",
+  "task.merge_proof_accepted",
   "task.merge_pressed",
   "task.merge_result",
   "task.merge_update_pressed",

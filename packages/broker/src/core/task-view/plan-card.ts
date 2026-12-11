@@ -9,6 +9,9 @@
 import {
   planCardWaitingOn, PlanCardViewSchema, type PlanCardApprovalField, redactText, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
+import { plainPointOf } from "../decisions/plain-point.js";
+import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
+import { decidersSentence } from "./view-more.js";
 import { loadWorkflowDocument, type LoadedDocument } from "../../developer/plan-document-reader.js";
 import { PlanCardRulesError, planOneScreenSalvaging, ruleCodeOf } from "../../developer/plan-one-screen.js";
 import { gradeApprovalRisk } from "../design-review/decision.js";
@@ -123,6 +126,20 @@ export async function planCardResultOf(read: PlanCardRead, task: TaskRecord, inp
     estimate: input.money === undefined ? undefined : runEstimate, limitUsd: input.money?.limitUsd }));
 }
 
+/**
+ * The plan check's result for this version of the plan, as lines: each point (the critic's own text, redacted and on one line) with whether it blocks the build. Nothing when nobody checked the plan, or when the check was of an earlier version
+ * (its points are about a plan that was revised since). The check records no time, so `ranAt` is never given.
+ */
+export function planCheckOf(workflow: WorkflowSnapshot | undefined): PlanCardView["planCheck"] | undefined {
+  const critique = workflow?.critique;
+  if (workflow === undefined || critique === undefined || critiqueIsOfEarlierVersion(critique) || currentDocumentType(workflow) !== "plan") return undefined;
+  const lines = (critique.critiques.at(-1)?.points ?? []).slice(0, 8).map((point) => ({ text: redactText(plainPointOf(point.text, 200).text), blocking: point.severity === "blocking" })).filter((line) => line.text !== "");
+  return lines.length === 0 ? undefined : { lines };
+}
+
+/** What the view layer adds to a card beyond the reader's own state: the plan check's lines, who may decide, and whether Approve is offered while blocking problems stand. */
+export interface PlanCardMore { workflow?: WorkflowSnapshot | undefined; askedBy?: string | undefined }
+
 /** Whose approval the card waits on, in one sentence ("Waiting on Dana to approve. You can read the plan."): the person, else the role, else the plain "someone". */
 function waitingOnSentence(wait: TaskViewCore["wait"]): string {
   const who = wait?.who?.name ?? wait?.role;
@@ -133,15 +150,19 @@ function waitingOnSentence(wait: TaskViewCore["wait"]): string {
  * The card as the task view serves it: the card and where this reader stands on it. Only while the view waits on an approval of the document (`PLAN_APPROVAL`: the one wait code of a plan, a design and the requirements); in any other state, the
  * card is not served, so the page cannot draw an open approval beside an "Approved" badge. A reader who may decide gets `needs_you` (the buttons are the view's own `action` and `secondary`); everyone else gets the sentence and no button.
  */
-export function planCardViewOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[]  ): PlanCardView | undefined {
-  return planCardViewResultOf(card, core, fields).card;
+export function planCardViewOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[], more?: PlanCardMore): PlanCardView | undefined {
+  return planCardViewResultOf(card, core, fields, more).card;
 }
 
 /** The same, with the rule codes when the view of the card does not read (the card itself was fine): never a silent fallback. */
-export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[]  ): { card?: PlanCardView; unavailable?: PlanCardUnavailable } {
+export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[], more?: PlanCardMore): { card?: PlanCardView; unavailable?: PlanCardUnavailable } {
   if (card === undefined || core.wait?.code !== "PLAN_APPROVAL") return {};
   // A reader who may decide holds the plan's button: "Needs you" (the asker, a co-owner) or "waiting" on the asker, with "You can also decide" (a maintainer, an admin). A reader who may not has no action at all.
   const mayDecide = (core.status === "needs_you" || core.status === "waiting") && core.action?.allowed === true;
-  const parsed = PlanCardViewSchema.safeParse({ ...card, approval: mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) } });
+  const planCheck = planCheckOf(more?.workflow);
+  // Who may decide is said on both states (a reader who may not decide reads who can); Approve is not offered while a blocking plan-check problem stands (the door refuses it too), and "Ask for changes" is.
+  const blocked = planBlockingProblems(more?.workflow).length > 0;
+  const approval = { ...(mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) }), canApprove: redactText(decidersSentence(more?.askedBy)), ...(blocked ? { approveOffered: false } : {}) };
+  const parsed = PlanCardViewSchema.safeParse({ ...card, ...(planCheck === undefined ? {} : { planCheck }), approval });
   return parsed.success ? { card: parsed.data } : { unavailable: { ...CARD_UNAVAILABLE.view, rules: parsed.error.issues.map(ruleCodeOf) } };
 }

@@ -37,7 +37,9 @@ import {
   type ChangeRequestStatus,
   type CodeHost,
   type CodeSettings,
+  MERGE_FAILED_REASON_MAX, MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, mergeProofRefusal, redactText,
   type DocumentStore,
+  type MergeProofStanding,
   type HostScope,
   type IdentityProvider,
   type MergeResult,
@@ -361,6 +363,11 @@ export interface MergeDependencies {
   /** Hosted policy-hook press authorization; absent keeps the existing press behavior. */
   requesterOf?(task: MergeTask): Promise<Principal | undefined>;
   personPress?(request: ApprovalRequest, presser: Principal): Promise<{ allowed: boolean; reason?: string }>;
+  /**
+   * ONE-PLAN 1210 merge rules: how many requirements of the task's proof read "Couldn't check" and how many read "Failed", NOW (read fresh at the press). Absent: the install does not read a proof, and the person's press asks nothing of it. A read
+   * that throws refuses the press (never a merge on a proof nobody could read).
+   */
+  proofStanding?(task: MergeTask): Promise<MergeProofStanding | undefined>;
 }
 
 const byRepository = <T extends { repositoryId: string; number: number }>(list: readonly T[]): T[] =>
@@ -679,6 +686,27 @@ export type MergePressResult = { status: "MERGED"; pullRequests: Array<{ reposit
 /** DEC 254zzz104: the method the audit names for a press made by a person on the Rovara website, whose standing the caller checked (no approver proof). */
 export const WEBSITE_PRESS_METHOD = "rovara-website-press";
 
+/** What a press accepted of the proof: the "Couldn't check" count the person ticked and the reason they typed for a failed requirement. Written into the merge's audit transaction. */
+interface ProofAcceptance { couldNotCheck: number; failed: number; reason?: string | undefined }
+
+/**
+ * The merge rules of ONE-PLAN 1210 (owner 2026-12-11): on EVERY path to a merge, a proof with "Couldn't check" requirements needs the person's tick naming the count they saw, and one with "Failed" requirements needs a typed reason of at least
+ * `MERGE_FAILED_REASON_MIN` characters. A count that is not the count now is "it changed" (the same refusal as a changed head), a missing tick or reason is `needs_input` (nothing written). The proof is read now, fail closed: a read that
+ * fails refuses. Returns what the press accepted (for the audit), or undefined when the proof asked nothing.
+ */
+async function proofAcceptanceOf(deps: MergeDependencies, input: { taskId: string; acceptUnchecked?: number | undefined; failedReason?: string | undefined }): Promise<ProofAcceptance | undefined> {
+  if (deps.proofStanding === undefined) return undefined;
+  const task = await deps.host.loadTask(input.taskId);
+  if (task === undefined) throw agentXError("NOT_FOUND", "task not found");
+  const standing = await deps.proofStanding(task).catch(() => "unreadable" as const);
+  if (standing === "unreadable") throw agentXError("MERGE_NOT_READY", MERGE_PROOF_WORDS.unreadable);
+  const refusal = mergeProofRefusal(standing, { acceptUnchecked: input.acceptUnchecked, failedReason: input.failedReason });
+  if (refusal !== undefined) throw refusal.kind === "changed" ? agentXError("MERGE_NOT_READY", refusal.words) : agentXError("TASK_ACTION_NEEDS_INPUT", refusal.words, { reason: "needs_input", writes: "none" });
+  if (standing === undefined || (standing.couldNotCheck === 0 && standing.failed === 0)) return undefined;
+  const reason = standing.failed > 0 ? redactText(Array.from((input.failedReason ?? "").trim()).slice(0, MERGE_FAILED_REASON_MAX).join("")) : undefined;
+  return { couldNotCheck: standing.couldNotCheck, failed: standing.failed, ...(reason === undefined ? {} : { reason }) };
+}
+
 /** A merge is bound to what the person saw. With no heads named it would be "whatever is offered now", so it is refused before anything is read or written. */
 function requireHeadsShown(heads: unknown): void {
   if (!Array.isArray(heads) || heads.length === 0) throw agentXError("TASK_ACTION_NEEDS_INPUT", MERGE_HEADS_REQUIRED, { reason: "needs_input", writes: "none" });
@@ -697,10 +725,13 @@ export async function pressMergeAsPerson(
     taskId: string; requestId: string; presserPersonId: string; presser?: Principal | undefined; orderOverride?: boolean | undefined;
     /** What the person was SHOWN: the heads (a push since is "it changed", never merged) and the risk level (a different level now is "it changed"). The heads are REQUIRED: a press that names none is `needs_input` and merges nothing. */
     expectedHeads: ReadonlyArray<{ repositoryId: string; number: number; headSha: string }>; risk?: MergeRisk["level"] | undefined;
+    /** The count of "Couldn't check" requirements the person accepted (the number they saw), and the reason they typed for merging with a failed one. See `mergeProofRefusal`. */
+    acceptUnchecked?: number | undefined; failedReason?: string | undefined;
   },
 ): Promise<MergePressResult> {
   requireHeadsShown(input.expectedHeads);
   const prepared = await prepareMerge(deps, input);
+  const proofAccepted = await proofAcceptanceOf(deps, input);
   if (input.risk !== undefined && input.risk !== prepared.risk.level) throw agentXError("MERGE_NOT_READY", M.changedAfterConfirm);
   // The approvers point's own count still holds: a merge that needs more than one approver is never one person's press.
   if (prepared.requirement.minApprovers !== 1) throw agentXError("FORBIDDEN", NEEDS_MORE_APPROVERS);
@@ -717,6 +748,7 @@ export async function pressMergeAsPerson(
   const { pullRequests, waived } = await mergeTask(deps, task as MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot }, prepared.subject, {
     decidedBy: input.presserPersonId, occurrence: input.requestId, method: WEBSITE_PRESS_METHOD, mergeMethod: prepared.mergeMethod, requestId: input.requestId, tier: prepared.tier,
     ...(prepared.mergeOrder === undefined ? {} : { mergeOrder: prepared.mergeOrder }),
+    proofAccepted,
   });
   return { status: "MERGED", pullRequests, ...waiverFact(waived) };
 }
@@ -955,7 +987,7 @@ type ClaimResult = { claimed: true; at: string } | { claimed: false; reason: "he
  */
 async function claimMerge(
   deps: MergeDependencies, task: { taskId: string; orgId: OrgId }, pr: { repositoryId: string; number: number; url: string; repositoryKey: string }, headSha: string, by: string,
-  audit: { occurrence: string; method: string; pressMethod: string; requestId: string; waived?: boolean },
+  audit: { occurrence: string; method: string; pressMethod: string; requestId: string; waived?: boolean; proofAccepted?: ProofAcceptance | undefined },
 ): Promise<ClaimResult> {
   const now = deps.now();
   const at = new Date(now).toISOString();
@@ -971,6 +1003,12 @@ async function claimMerge(
     action: MERGE_APPROVAL_WAIVED_AUDIT, subject: { type: "task", id: task.taskId },
     details: { basis: SOLO_OWNER_BASIS, rule: "second_approval", repository: pr.repositoryKey, number: pr.number, requestId: audit.requestId },
   });
+  // A merge with a proof that had "Couldn't check" or "Failed" requirements records who accepted that, and the reason they gave, in the same transaction as the claim: no record, no claim, no merge.
+  const proofFact = audit.proofAccepted === undefined ? [] : deps.audit.stage({
+    eventId: createHash("sha256").update(`${MERGE_PROOF_ACCEPTED_AUDIT}\n${audit.occurrence}\n${pr.repositoryId}\n${String(pr.number)}${factSalt()}`).digest("hex"), companyId: task.orgId, at, actor: { type: "person", id: by },
+    action: MERGE_PROOF_ACCEPTED_AUDIT, subject: { type: "task", id: task.taskId },
+    details: { acceptedUnchecked: audit.proofAccepted.couldNotCheck, failed: audit.proofAccepted.failed, ...(audit.proofAccepted.reason === undefined ? {} : { reason: audit.proofAccepted.reason }), repository: pr.repositoryKey, number: pr.number, requestId: audit.requestId },
+  });
   const items: TransactItem[] = [
     {
       kind: "update", key: mergeTrackingKey(task.taskId, pr.repositoryId, pr.number), ops: [change.set(["mergeClaim"], { headSha, by, at }), change.add(["version"], 1)],
@@ -981,6 +1019,7 @@ async function claimMerge(
     },
     ...staged,
     ...waivedFact,
+    ...proofFact,
   ];
   const result = await deps.store.transact(items);
   if (result.applied) return { claimed: true, at };
@@ -1010,7 +1049,7 @@ const hashNumber = (seed: string): number => Number.parseInt(createHash("sha256"
  */
 async function mergeTask(
   deps: MergeDependencies, tracked: MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot }, subject: MergeSubject,
-  who: { decidedBy: string; occurrence: string; method: string; mergeMethod: CodeSettings["mergeMethod"]; requestId: string; tier?: TierLevel | undefined; mergeOrder?: readonly string[] },
+  who: { decidedBy: string; occurrence: string; method: string; mergeMethod: CodeSettings["mergeMethod"]; requestId: string; tier?: TierLevel | undefined; mergeOrder?: readonly string[]; proofAccepted?: ProofAcceptance | undefined },
 ): Promise<{ pullRequests: Array<{ repositoryId: string; number: number }>; waived: boolean }> {
   const { plan: checkedPlan, settings, alreadyMerged, mergedBefore, entries, waived } = await mergeableNow(deps, tracked, subject, who.decidedBy, who.tier);
   // MR3: the order the person approved (bound into the digest the request carries): providers first, so a pull request is never merged before one it depends on.
@@ -1031,7 +1070,7 @@ async function mergeTask(
     const { entry, url, headSha } = step;
     const claim = await claimMerge(
       deps, tracked, { repositoryId: entry.repositoryId, number: entry.number, url, repositoryKey: requireRepositoryKey(providerOf(step.codeHost), url) }, headSha, who.decidedBy,
-      { occurrence: who.occurrence, method: settings.mergeMethod, pressMethod: who.method, requestId: who.requestId, waived },
+      { occurrence: who.occurrence, method: settings.mergeMethod, pressMethod: who.method, requestId: who.requestId, waived, proofAccepted: who.proofAccepted },
     );
     if (!claim.claimed) {
       // Another run holds the claim, or tracking has no item for the pull request yet: whichever it is, a later run finds out (the pull request merged, the claim gone stale).

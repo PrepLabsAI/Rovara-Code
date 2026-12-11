@@ -1,7 +1,7 @@
 // S1: the task action registry's internal types. The declarations a surface sees (ids, input specs, offers, results, words) are in `@agentx/contracts` (`task-actions.ts`); these are what the Code side needs: the entry
 // shape, the standing of the person pressing, and the capabilities a host wires. An entry is a plain object in one exported array (`entries.ts`): there is no registration function and no hook (the feature interface of F4
 // later lets a feature contribute entries to the same list).
-import type { ActionBinding, ActionOffer, ActionValues, ConfirmLines, InputSpec, OrgRole, TaskActionId, TaskActionRisk } from "@agentx/contracts";
+import type { ActionBinding, ActionOffer, ActionValues, ConfirmLines, InputSpec, MergeProofStanding, OrgRole, TaskActionId, TaskActionRisk } from "@agentx/contracts";
 import type { TaskCaller, TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskActionsOptions, OwnerActing } from "../task-flow/owner-round.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -50,8 +50,10 @@ export interface PlanHost {
 /** The merge core, as a person's press (`hosted-merge-routes.ts`). */
 export interface MergeHost {
   standing(caller: ActionCaller, task: TaskRecord): Promise<{ may: boolean }>;
-  readiness(caller: ActionCaller, task: TaskRecord): Promise<{ ready: boolean; message?: string | undefined; risk?: "low" | "medium" | "high" | undefined; heads?: Array<{ repositoryId: string; number: number; headSha: string }> | undefined }>;
-  press(caller: ActionCaller, task: TaskRecord, input: { requestId: string; expectedHeads: Array<{ repositoryId: string; number: number; headSha: string }>; risk: "low" | "medium" | "high" }): Promise<void>;
+  /** `proof`: how many requirements read "Couldn't check" and "Failed" now (absent: the install reads no proof, and the merge asks nothing of it). */
+  readiness(caller: ActionCaller, task: TaskRecord): Promise<{ ready: boolean; message?: string | undefined; risk?: "low" | "medium" | "high" | undefined; heads?: Array<{ repositoryId: string; number: number; headSha: string }> | undefined; proof?: MergeProofStanding | undefined }>;
+  /** `acceptUnchecked` and `failedReason` are the person's answers to the merge rules (`mergeProofRefusal`); the merge core judges them against the proof as it is at the press. */
+  press(caller: ActionCaller, task: TaskRecord, input: { requestId: string; expectedHeads: Array<{ repositoryId: string; number: number; headSha: string }>; risk: "low" | "medium" | "high"; acceptUnchecked?: number | undefined; failedReason?: string | undefined }): Promise<void>;
 }
 
 /** The People moves a task offers in the first cut (the view, and taking over a task nobody owns). */
@@ -70,6 +72,8 @@ export interface ActionEnv {
   people?: PeopleHost | undefined;
   /** The task's own page, for a card's link (a host with an https address). */
   taskUrl?: ((taskId: string) => string | undefined) | undefined;
+  /** True for a press that came from a chat (Slack): it cannot type a reason for a failed requirement, so a merge with one is done on the task page (`needs_web`). Absent on the web door. */
+  chat?: true | undefined;
 }
 
 /** What `describe` answers for one entry: the form, and the confirm when the move needs one (`confirmDigest` hashes `lines` plus `bound`, so a press carries what was shown). */

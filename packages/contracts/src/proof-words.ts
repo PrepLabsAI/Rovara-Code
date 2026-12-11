@@ -3,7 +3,7 @@
 // Pure, browser-safe, no model text: every sentence is fixed words and numbers. Free text (a requirement's own words) is only ever returned as data (`unprovenRequirements`), for the caller to make inert.
 import { standInProvenByNote } from "./sign-in-mark.js";
 import type { RequirementEvidenceKind } from "./requirement-proof-rule.js";
-import { PROOF_SHOWN_STATES, PROVEN_BY, proofLevelFor, type CheckResult, type ProofLevel, type ProofRequirement, type ProofShownState, type ProofSummary, type ProvenBy } from "./proof-record.js";
+import { PROOF_SHOWN_STATES, PROVEN_BY, proofLevelFor, type CheckResult, type ProofLevel, type ProofRequirement, type ProofShownCounts, type ProofShownState, type ProofSummary, type ProofSummaryLine, type ProvenBy } from "./proof-record.js";
 
 /**
  * The four words a person meets on EVERY surface (ONE-PLAN 1210 UX, FABLE-E2E-REVIEW-1211 section 4): Proven (how), Not proven (why), Couldn't check (why), Failed. One spelling: "Couldn't check", never "Could not check". Every internal
@@ -230,4 +230,55 @@ export function mergeBoxProofWords(proof: ProofSummary): { sentence: string; can
   const counts = proofCounts(consistent);
   if (consistent.level === "proven") return { sentence: `Proven ${counts.proven} of ${counts.total}`, canAskForChecks: false };
   return { sentence: proofRequirementsSentence(consistent), canAskForChecks: true };
+}
+
+
+// ---- the summary box (ONE-PLAN 1210 mock 06): the four counts and the two sentences, from fixed parts
+
+/** The state a requirement row shows: its own `state` when it carries one, else what its status maps to. A requirement made not proven by `consistentProof` reads Not proven, never Proven. */
+export const requirementShownState = (requirement: Pick<ProofRequirement, "status" | "state">): ProofShownState => requirement.state ?? shownProofStateOf(requirement.status);
+
+/**
+ * The four counts a person reads, over EVERY requirement line of the record (`total` is 3 for 1, 1.1 and 2). A requirement with no own state reads from its status; the record is made consistent first, so a "Proven" with no evidence counts
+ * as Not proven. The four always add up to `total`.
+ */
+export function proofShownCounts(proof: ProofSummary): ProofShownCounts {
+  const requirements = consistentProof(proof).requirements;
+  const states = requirements.map((requirement) => (requirement.status !== "proven" && requirementShownState(requirement) === "proven" ? "not_proven" : requirementShownState(requirement)));
+  const count = (state: ProofShownState): number => states.filter((entry) => entry === state).length;
+  return { total: requirements.length, proven: count("proven"), notProven: count("not_proven"), couldNotCheck: count("could_not_check"), failed: count("failed") };
+}
+
+const lines = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
+
+/** "5 files changed in 2 repositories (+40, -12)", or nothing when the record has no candidate. Fixed words and numbers. */
+export function proofChangedSentence(proof: Pick<ProofSummary, "candidate">): string | undefined {
+  const candidate = proof.candidate;
+  if (candidate === undefined) return undefined;
+  const repositories = candidate.repos.length;
+  return `${String(candidate.files)} ${candidate.files === 1 ? "file" : "files"} changed${repositories === 0 ? "" : ` in ${String(repositories)} ${repositories === 1 ? "repository" : "repositories"}`} (+${String(candidate.plus)}, -${String(candidate.minus)}).`;
+}
+
+/**
+ * Why the change is, or is not, safe to merge, in one or two sentences built from the counts and the checks, never from a model. `safe`: every requirement proven and no check failed. `blocked`: a requirement or a check failed (Merge then
+ * needs the person's reason). `check`: nothing failed, but something is not proven or could not be checked, so the person looks first (Merge then needs their yes to what could not be checked).
+ */
+export function proofSafeSentence(proof: ProofSummary): { tone: ProofSummaryLine["tone"]; sentence: string } {
+  const counts = proofShownCounts(proof);
+  const checksFailed = checkCounts(proof).fail;
+  if (counts.failed > 0 || checksFailed > 0) {
+    const what = [counts.failed > 0 ? `${lines(counts.failed)} failed` : undefined, checksFailed > 0 ? `${String(checksFailed)} ${checksFailed === 1 ? "check" : "checks"} failed` : undefined].filter((part): part is string => part !== undefined).join(" and ");
+    return { tone: "blocked", sentence: `Not safe to merge yet: ${what}.` };
+  }
+  if (counts.total === 0) return { tone: "check", sentence: "Look before you merge: the plan names no requirement, so nothing was proven." };
+  if (counts.proven === counts.total) return { tone: "safe", sentence: `Safe to merge as far as Rovara can check: all ${lines(counts.total)} proven and no check failed.` };
+  const rest = [counts.couldNotCheck > 0 ? `${String(counts.couldNotCheck)} couldn't be checked` : undefined, counts.notProven > 0 ? `${String(counts.notProven)} ${counts.notProven === 1 ? "is" : "are"} not proven` : undefined].filter((part): part is string => part !== undefined).join(" and ");
+  return { tone: "check", sentence: `Look before you merge: ${String(counts.proven)} of ${lines(counts.total)} proven; ${rest}.` };
+}
+
+/** The summary box of a record: counts, what changed (when the record knows) and why it is or is not safe. Pure; the same record always gives the same box. */
+export function proofSummaryLineOf(proof: ProofSummary): ProofSummaryLine {
+  const changed = proofChangedSentence(proof);
+  const safe = proofSafeSentence(proof);
+  return { counts: proofShownCounts(proof), ...(changed === undefined ? {} : { changed }), safe: safe.sentence, tone: safe.tone };
 }

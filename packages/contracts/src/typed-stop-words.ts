@@ -29,6 +29,18 @@ const REVIEW_REASON_WORDS: Record<string, string> = {
   USAGE_UNAVAILABLE: "its usage could not be recorded", BASE_UNAVAILABLE: "the task's starting point was not recorded", DIFF_UNAVAILABLE: "the change could not be compared with the task's starting point",
 };
 
+/** The stop in a few words, one phrase per code (the pill and the Stopped row say it; the long cause is beside it). */
+export const STOP_SHORT_WORDS: Readonly<Record<StopCode, string>> = Object.freeze({
+  SECRET_MISSING: "a secret is missing", SERVICE_MISSING: "a service is missing", INSTALL_FAILED: "setup failed", REPO_ACCESS_LOST: "no access to the repository", NETWORK_BLOCKED: "a network address is blocked",
+  PRIVATE_NETWORK_NEEDED: "it needs a private network", COMPANY_LIMIT_REACHED: "the company limit is reached", AI_NOT_SET_UP: "AI is not set up", MODEL_UNAVAILABLE: "the model is unavailable",
+  MODEL_BAD_ANSWER: "the model gave a bad answer", PROVIDER_ERROR: "the AI provider failed", RATE_LIMITED: "the AI provider is rate limiting", CHECK_FAILING_NEW: "a check still fails",
+  REVIEW_COULD_NOT_RUN: "the review couldn't run", CHECKS_COULD_NOT_RUN: "the checks couldn't run", CI_FAILING_AFTER_FIXES: "CI still fails", MERGE_CONFLICT: "a merge conflict", BRANCH_PROTECTED: "the branch is protected",
+  CI_AWAITING_APPROVAL: "CI waits for approval", ACCOUNT_NOT_LINKED: "a GitHub account is not linked", NOT_ALLOWED: "it needs someone with more access", NO_PROGRESS: "no progress", PLATFORM_ERROR: "a Rovara error",
+});
+
+/** What Rovara tried, as lines, from the attempts the record holds (none when it holds none). */
+export const stopTriedLines = (attempts: number | undefined): string[] | undefined => (attempts === undefined || attempts < 1 ? undefined : [`Rovara tried ${String(attempts)} ${attempts === 1 ? "time" : "times"}.`]);
+
 /** The words table: one row per code (Appendix A.2). */
 export const STOP_TABLE: Record<StopCode, Row> = {
   SECRET_MISSING: {
@@ -131,6 +143,8 @@ export function stopOf(code: StopCode, params: StopParams = {}, extras: StopExtr
     code, params, cause: cause.length > 300 ? `${cause.slice(0, 297)}...` : cause, fixer, action,
     ...(extras.evidence === undefined ? {} : { evidence: extras.evidence.slice(0, 2000) }),
     ...(extras.attempts === undefined ? {} : { attempts: extras.attempts }),
+    short: STOP_SHORT_WORDS[code],
+    ...(stopTriedLines(extras.attempts) === undefined ? {} : { tried: stopTriedLines(extras.attempts)! }),
     ...(extras.incidentRef === undefined ? {} : { incidentRef: extras.incidentRef }),
   };
 }

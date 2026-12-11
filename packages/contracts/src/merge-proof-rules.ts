@@ -1,0 +1,63 @@
+// ONE-PLAN 1210 (owner decisions 2026-12-11 02:45): what pressing Merge asks of a person whose proof is not clean. The merge core (`pressMergeAsPerson`) applies these on EVERY path to a merge (the web button, the action door, Slack):
+//   - a requirement that reads "Couldn't check": Merge needs `accept_unchecked`, the count the person saw ("I accept that 2 couldn't be checked"), recorded with their name;
+//   - a requirement that reads "Failed": Merge needs `failed_reason`, a reason of at least `MERGE_FAILED_REASON_MIN` characters ("why it is OK"), recorded with their name; "Ask Rovara to fix" is offered beside it;
+//   - a count that is not the count now (the proof changed since the person looked) is refused, as a changed head is.
+// The inputs are ONE list (`mergeProofInputsOf`) that the confirm the door describes, the task view's `mergeApproval.fields` and the core's own check all read, so none can ask for more or less than another. Pure and browser-safe.
+import type { PlanCardApprovalField } from "./plan-one-screen.js";
+
+/** The audit action written, in the merge's own claim transaction, when a press accepted requirements that couldn't be checked or merged with a failed one (with the count and the typed reason). */
+export const MERGE_PROOF_ACCEPTED_AUDIT = "task.merge_proof_accepted";
+/** The fewest characters of a reason for merging with a failed requirement. */
+export const MERGE_FAILED_REASON_MIN = 10;
+/** The most characters of that reason the audit keeps. */
+export const MERGE_FAILED_REASON_MAX = 500;
+
+/** The proof's standing at the moment of the press: how many requirements read "Couldn't check" and how many read "Failed". */
+export type MergeProofStanding = { couldNotCheck: number; failed: number };
+
+const requirements = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
+
+export const MERGE_PROOF_WORDS = {
+  acceptUnchecked: (count: number): string => `I accept that ${count === 1 ? "1 requirement" : `these ${String(count)} requirements`} couldn't be checked`,
+  failedReason: `Why is it OK to merge with a failed requirement? (at least ${String(MERGE_FAILED_REASON_MIN)} characters)`,
+  askToFix: "Ask Rovara to fix",
+  /** The refusals, in the words a person reads. */
+  needsAccept: (count: number): string => `Tick the box to accept that ${requirements(count)} couldn't be checked, then merge.`,
+  needsReason: `Say why it is OK to merge with a failed requirement (at least ${String(MERGE_FAILED_REASON_MIN)} characters), or ask Rovara to fix it.`,
+  /** The proof could not be read now: nothing is merged on a proof nobody read. */
+  unreadable: "Rovara could not read the proof for this task, so it did not merge. Try again in a moment.",
+  /** The proof is not what the person was shown (a count moved, or they accepted a count that is not the count now). */
+  changed: "The proof changed after you looked. Reload the page and check it again before you merge.",
+  /** Slack cannot type a reason: the person goes to the task page for a failed requirement. */
+  needsPage: "A failed requirement needs a reason, which can't be typed here. Open the task page to merge it, or ask Rovara to fix it.",
+} as const;
+
+/**
+ * The inputs the merge needs of THIS standing: nothing for a clean proof; `accept_unchecked` (a tick whose `value` is the count, so a client never parses it from the label) while a requirement could not be checked; `failed_reason` (text of at
+ * least `MERGE_FAILED_REASON_MIN` characters) while one failed. Both can stand together.
+ */
+export function mergeProofInputsOf(standing: MergeProofStanding | undefined): PlanCardApprovalField[] {
+  if (standing === undefined) return [];
+  return [
+    ...(standing.couldNotCheck > 0 ? [{ id: "accept_unchecked" as const, kind: "tick" as const, label: MERGE_PROOF_WORDS.acceptUnchecked(standing.couldNotCheck), required: true, value: String(standing.couldNotCheck) }] : []),
+    ...(standing.failed > 0 ? [{ id: "failed_reason" as const, kind: "text" as const, label: MERGE_PROOF_WORDS.failedReason, required: true, min: MERGE_FAILED_REASON_MIN }] : []),
+  ];
+}
+
+/** What a press carries of the person's answer to those inputs. */
+export type MergeProofAnswer = { acceptUnchecked?: number | undefined; failedReason?: string | undefined };
+
+/**
+ * Judges a press against the standing now: undefined when it may go on, else the refusal words and its kind (`needs_input`: an input is missing; `changed`: the count is not the count now). A tick that names a different count than the
+ * count now is `changed`, never accepted; a reason shorter than the minimum (spaces left out at the ends) is missing.
+ */
+export function mergeProofRefusal(standing: MergeProofStanding | undefined, answer: MergeProofAnswer): { kind: "needs_input" | "changed"; words: string } | undefined {
+  if (standing === undefined) return undefined;
+  if (standing.couldNotCheck === 0 && answer.acceptUnchecked !== undefined && answer.acceptUnchecked !== 0) return { kind: "changed", words: MERGE_PROOF_WORDS.changed };
+  if (standing.couldNotCheck > 0) {
+    if (answer.acceptUnchecked === undefined) return { kind: "needs_input", words: MERGE_PROOF_WORDS.needsAccept(standing.couldNotCheck) };
+    if (answer.acceptUnchecked !== standing.couldNotCheck) return { kind: "changed", words: MERGE_PROOF_WORDS.changed };
+  }
+  if (standing.failed > 0 && Array.from((answer.failedReason ?? "").trim()).length < MERGE_FAILED_REASON_MIN) return { kind: "needs_input", words: MERGE_PROOF_WORDS.needsReason };
+  return undefined;
+}

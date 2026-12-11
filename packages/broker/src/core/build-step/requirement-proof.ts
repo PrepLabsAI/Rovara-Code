@@ -80,7 +80,7 @@ function failingTestsOf(read: EvidencePackRead | undefined): Map<string, string[
 export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnType<typeof proofParts>, proof: ProofContext | undefined, files: ChangedFilesRead | undefined, extra: { baseline?: ProofBaseline | undefined; proofLink?: string | undefined; notChecked?: readonly NotCheckedItem[] | undefined; setupFilesExcluded?: number | undefined } = {}): ProofSummary {
   const changed = files?.files ?? [];
   return buildProofSummary({
-    table: parts?.table ?? { rows: [], notTested: [] }, criteria: parts?.criteria, claimTexts: parts?.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows, pictures: parts?.pictures, ...parts?.assertionFacts,
+    table: parts?.table ?? { rows: [], notTested: [] }, claimTexts: parts?.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows, pictures: parts?.pictures, ...parts?.assertionFacts,
     baseline: extra.baseline, failingTests: failingTestsOf(proof?.evidence?.read), proofLink: extra.proofLink, notChecked: extra.notChecked,
     ...(files === undefined || workflow.candidate === undefined ? {} : {
       candidate: {

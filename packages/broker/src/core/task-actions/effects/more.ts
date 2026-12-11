@@ -1,12 +1,12 @@
 // S1: the rest of the registry's effects: merge (irreversible, with a confirm), the answers to Understand's questions, and the People moves of the first cut (the view, and taking over a task nobody owns). Each `perform` is ONE call into
 // the function the web already uses (`pressMergeAsPerson` through the hosted merge's own checks, `answerTaskOnRequest`, the People effects), judged for the person who pressed.
 import {
-  AgentXError, IntentAnswerSchema, YOUR_CALL_WORDS, agentXError, type ActionBinding, type ConfirmLines, type InputField, type TaskActionRisk, type WorkflowSnapshot,
+  AgentXError, IntentAnswerSchema, MERGE_FAILED_REASON_MAX, MERGE_PROOF_WORDS, YOUR_CALL_WORDS, agentXError, mergeProofInputsOf, type ActionBinding, type ConfirmLines, type InputField, type MergeProofStanding, type TaskActionRisk, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { answerTaskOnRequest } from "../../task-flow/answer-request.js";
 import type { TaskRecord } from "../../task-flow/records.js";
 import type { ActionEnv, ActionCaller, Description, PressContext, Performed } from "../types.js";
-import { inert, textOf } from "./values.js";
+import { inert, needsWebRefusal, textOf } from "./values.js";
 import { taskIsOpen } from "./moves.js";
 
 // ---- merge
@@ -29,21 +29,50 @@ export async function describeMerge(env: ActionEnv, caller: ActionCaller, task: 
     ...readiness.heads.map((head) => `${inert(head.repositoryId, 80)} #${String(head.number)} at ${head.headSha.slice(0, 7)}`),
     `Risk: ${readiness.risk}.`,
   ];
-  const confirm: ConfirmLines = { title: "Merge this task", lines, button: "Merge", danger: true };
-  return { spec: { fields: [] }, confirm, bound: { heads: readiness.heads, risk: readiness.risk } };
+  const proof = readiness.proof;
+  // A failed requirement needs a typed reason, which a chat cannot take: the person does it on the task page (and may ask Rovara to fix it there).
+  if (env.chat === true && (proof?.failed ?? 0) > 0) throw needsWebRefusal(MERGE_PROOF_WORDS.needsPage);
+  const confirm: ConfirmLines = { title: "Merge this task", lines: [...lines, ...proofLines(proof)], button: "Merge", danger: true };
+  // The counts the person is shown are bound into the confirm (its digest), so a count that moved since is "it changed", never a merge on the old sight.
+  return { spec: { fields: mergeFieldsOf(proof) }, confirm, bound: { heads: readiness.heads, risk: readiness.risk, ...(proof === undefined ? {} : { proof }) } };
+}
+
+/** What the confirm says of the proof, in fixed words: only the states that need the person's yes. */
+function proofLines(proof: MergeProofStanding | undefined): string[] {
+  const requirements = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
+  return [
+    ...(proof === undefined || proof.couldNotCheck === 0 ? [] : [`${requirements(proof.couldNotCheck)} couldn't be checked.`]),
+    ...(proof === undefined || proof.failed === 0 ? [] : [`${requirements(proof.failed)} failed.`]),
+  ];
+}
+
+/** The merge's form: the inputs of `mergeProofInputsOf`, the same list the task view's `mergeApproval.fields` carries, as the registry's fields (a tick is a one-option checkbox, the reason is a text). */
+function mergeFieldsOf(proof: MergeProofStanding | undefined): InputField[] {
+  return mergeProofInputsOf(proof).map((input): InputField => (input.kind === "tick"
+    ? { kind: "choice", id: input.id, label: "Couldn't be checked", required: true, checkbox: true, options: [{ value: input.value ?? "", label: input.label }] }
+    : { kind: "text", id: input.id, label: input.label, required: true, max: MERGE_FAILED_REASON_MAX, multiline: true }));
+}
+
+/** What the person ticked (the count they saw) and typed (why a failed requirement is accepted); a part they left empty is left out, so the merge core asks for it. */
+function mergeAnswersOf(values: PressContext["values"]): { acceptUnchecked?: number; failedReason?: string } {
+  const ticked = textOf(values, "accept_unchecked");
+  const reason = textOf(values, "failed_reason");
+  return { ...(ticked !== "" && Number.isSafeInteger(Number(ticked)) ? { acceptUnchecked: Number(ticked) } : {}), ...(reason === "" ? {} : { failedReason: reason }) };
 }
 
 export async function performMerge(ctx: PressContext): Promise<Performed> {
   // The heads and the risk the person confirmed (the confirm digest was checked against them just before this) are what is pressed: the merge core refuses unless exactly those heads are what it would merge now, so a push since never merges.
-  const confirmed = ctx.confirmed as { heads?: Array<{ repositoryId: string; number: number; headSha: string }>; risk?: "low" | "medium" | "high" } | undefined;
+  const confirmed = ctx.confirmed as { heads?: Array<{ repositoryId: string; number: number; headSha: string }>; risk?: "low" | "medium" | "high"; proof?: MergeProofStanding } | undefined;
   if (confirmed?.heads === undefined || confirmed.risk === undefined) throw agentXError("TASK_ACTION_NOT_OFFERED", "the pull requests are not ready to merge", { reason: "not_offered", writes: "none" });
   try {
-    await ctx.env.merge!.press(ctx.caller, ctx.task, { requestId: ctx.requestId, expectedHeads: confirmed.heads, risk: confirmed.risk });
+    if (ctx.env.chat === true && (confirmed.proof?.failed ?? 0) > 0) throw needsWebRefusal(MERGE_PROOF_WORDS.needsPage);
+    // What the person ticked and typed (the form above): the merge core judges it against the proof as it is at the press, and records who accepted what.
+    await ctx.env.merge!.press(ctx.caller, ctx.task, { requestId: ctx.requestId, expectedHeads: confirmed.heads, risk: confirmed.risk, ...mergeAnswersOf(ctx.values) });
   } catch (error) {
     // The merge core refused: if what it would merge now is no longer what the person confirmed (a push, a risk change), that is the registry's stale (they are shown the confirm as it is now); anything else is its own refusal.
     if (error instanceof AgentXError && error.code === "MERGE_NOT_READY") {
       const now = await ctx.env.merge!.readiness(ctx.caller, ctx.task).catch(() => undefined);
-      if (now !== undefined && JSON.stringify({ heads: now.heads, risk: now.risk }) !== JSON.stringify({ heads: confirmed.heads, risk: confirmed.risk })) {
+      if (now !== undefined && JSON.stringify({ heads: now.heads, risk: now.risk, proof: now.proof }) !== JSON.stringify({ heads: confirmed.heads, risk: confirmed.risk, proof: confirmed.proof })) {
         throw agentXError("TASK_ACTION_STALE", "the pull requests changed after you confirmed", { reason: "stale", writes: error.detail.writes ?? "none" });
       }
     }

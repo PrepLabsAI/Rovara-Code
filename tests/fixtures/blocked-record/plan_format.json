@@ -19,6 +19,10 @@
       "label": "Retry now",
       "allowed": true
     },
-    "attempts": 2
+    "attempts": 2,
+    "short": "the model gave a bad answer",
+    "tried": [
+      "Rovara tried 2 times."
+    ]
   }
 }

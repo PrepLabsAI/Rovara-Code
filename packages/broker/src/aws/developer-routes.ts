@@ -8,7 +8,7 @@ import { connectionImpactRoute } from "./connection-impact.js";
 import { taskOwnerView } from "../developer/task-owner-view.js";
 import { slackRecordScope } from "./slack-workspace-tokens.js";
 import { listSlackWorkspaceScopes, SlackWorkspaceRefused, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
-import { routeNotServed, SlackWorkspaceScopeSchema, type SignInAlertRef, type SlackWorkspaceScope } from "@agentx/contracts";
+import { projectMemberRoleOf, routeNotServed, SlackWorkspaceScopeSchema, type SignInAlertRef, type SlackWorkspaceScope } from "@agentx/contracts";
 import { CompanySelfServeNameSchema, COMPANY_INVITE_CODE_MAX, COMPANY_SELF_CREATE_TEXT, CompanyInviteCodeHashSchema, CompanyInviteCodeIdSchema, CompanyInviteListSchema, CompanySelfCreateBodySchema, companyInviteCodeHash, newCompanyInviteLink, type CompanyInviteList, type CompanyPreapprovalCreated, type CompanyPreapprovalList, type CompanySelfCreateResponse } from "@agentx/contracts";
 import { listCompanyPreapprovals, type StoredPreapprovals } from "./company-preapproval-list.js";
 import { projectSettingsComplianceRoute, projectSettingsRoute, type ProjectSettingsHook } from "./project-settings.js";
@@ -1859,7 +1859,7 @@ async function executeClientProjectMembersChange(
   if (method === "GET" && rawTarget === undefined) {
     const listed = await listProjectMembers(actions, project, grantCompany);
     const named = await Promise.all(listed.map(async (member) => ({
-      ...member,
+      ...member, projectRole: projectMemberRoleOf(member.role),
       name: profileDisplayName((await getSignIn<Pick<DeveloperRecord, "displayName" | "provider" | "subject">>(deps, `DEVELOPER#${member.developerId}`)) ?? {}) ?? "Unknown",
     })));
     return { project, members: named } satisfies ClientProjectMembersResponse;

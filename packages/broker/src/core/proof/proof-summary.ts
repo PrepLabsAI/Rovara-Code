@@ -6,7 +6,7 @@
 // element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, proofReasonOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
+import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
 import type { NotTestedItem, ProofCheckResult, ProofEvidence, ProofRow, ProofScenarioRow, ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
@@ -25,6 +25,11 @@ export interface ProofPictureInput {
   after: string;
   consoleErrors: { before: number; after: number };
   failedRequests: { before: number; after: number };
+  /** What the run recorded of the two pictures and the page's visits; each is absent where the run did not record it. */
+  bytes?: { before: number; after: number } | undefined;
+  trace?: ProofPictureTrace | undefined;
+  signedInAs?: string | undefined;
+  capturedAt?: string | undefined;
 }
 
 /**
@@ -43,8 +48,6 @@ export interface ProofBaseline {
 
 export interface ProofSummaryInput {
   table: ProofTable;
-  /** The plan's claim ids that are criteria under a requirement (counted inside it, not as a requirement of their own). */
-  criteria?: ReadonlySet<string> | undefined;
   claimTexts?: ReadonlyMap<string, string> | undefined;
   checkResults: readonly ProofCheckResult[];
   scenarioRows?: readonly ProofScenarioRow[] | undefined;
@@ -298,11 +301,15 @@ function scenarioCheckOf(row: ProofScenarioRow, link: string): ProofCheck {
 const pictureOf = (picture: ProofPictureInput): ProofPicture => ({
   page: clean(picture.page, 300), ...(picture.before === undefined ? {} : { before: picture.before }), after: picture.after,
   consoleErrors: { before: picture.consoleErrors.before, after: picture.consoleErrors.after }, failedRequests: { before: picture.failedRequests.before, after: picture.failedRequests.after },
+  ...(picture.bytes === undefined ? {} : { bytes: { before: picture.bytes.before, after: picture.bytes.after } }),
+  ...(picture.trace === undefined ? {} : { trace: picture.trace }),
+  ...(picture.signedInAs === undefined ? {} : { signedInAs: clean(picture.signedInAs, 80) }),
+  ...(picture.capturedAt === undefined ? {} : { capturedAt: picture.capturedAt }),
 });
 
 /** The record of a task's proof. The level is derived from the requirements and the checks (`proofLevelFor`), so it can never disagree with them. */
 export function buildProofSummary(input: ProofSummaryInput): ProofSummary {
-  const rows = input.table.rows.filter((row) => input.criteria?.has(row.claimId) !== true);
+  const rows = input.table.rows;
   const built = rows.map((row) => requirementOf(row, input));
   const requirements = built.map((entry) => entry.requirement);
   const checks = [...input.checkResults.map((result) => checkOf(result, input)), ...(input.scenarioRows ?? []).map((row) => scenarioCheckOf(row, input.proofLink ?? ""))];
@@ -314,8 +321,10 @@ export function buildProofSummary(input: ProofSummaryInput): ProofSummary {
     ...(input.notChecked ?? []),
   ];
   const notChecked = gaps.slice(0, 50).map((gap) => ({ ...gap, what: clean(gap.what, 200), why: clean(gap.why, 300) }));
-  return {
+  const record: ProofSummary = {
     level: proofLevelFor(requirements, checks), requirements, checks, pictures: (input.pictures ?? []).slice(0, PICTURES_MAX).map(pictureOf), notChecked,
     ...(input.candidate === undefined ? {} : { candidate: input.candidate }),
   };
+  // The summary box (four counts and the two sentences) is worked out from the record itself, so it can never disagree with the rows under it.
+  return { ...record, summary: proofSummaryLineOf(record) };
 }

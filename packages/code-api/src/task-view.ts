@@ -33,6 +33,10 @@ export const TaskViewActionWireSchema = loose({ id: z.string().nullish(), label:
 export const TaskViewStopWireSchema = loose({
   code: z.string().nullish(), params: z.record(z.string(), z.unknown()).nullish(), cause: z.string().nullish(), fixer: z.string().nullish(),
   action: TaskViewActionWireSchema.nullish(), evidence: z.string().nullish(), attempts: z.number().nullish(), incidentRef: z.string().nullish(),
+  /** The stop in a few words ("a check still fails"), for a pill or a list row; the long `cause` stays beside it. */
+  short: z.string().nullish(),
+  /** What Rovara tried before it stopped, one fixed line each. Absent when the record does not hold the attempts. */
+  tried: z.array(z.string()).nullish(),
 });
 
 /** A planned gate (Needs you for the reader who can act, Waiting on someone for everyone else): never a stop. */
@@ -59,6 +63,10 @@ const core = {
   wait: TaskViewWaitWireSchema.nullish(),
   /** False while no step has started yet (a first step is due, or the task waits for a machine): show "machine starting", not progress. Absent: this Code does not say. */
   firstStepStarted: z.boolean().nullish(),
+  /** True while the task is Working but no step has started ("Starting"); it counts under Running. Absent: not starting, or this Code does not say. */
+  starting: z.boolean().nullish(),
+  /** The place in line while the task is queued (1 is next), with the sentence to show. */
+  queue: loose({ place: z.number().nullish(), words: z.string().nullish() }).nullish(),
 };
 
 /** What a work-list row carries of the view: the core, with the task's id and version. The row and the task page read the same status and headline. */
@@ -74,8 +82,26 @@ export const TaskViewWireSchema = loose({
   asked: z.string().nullish(),
   title: z.string().nullish(),
   ...core,
-  proof: loose({ level: z.string().nullish(), requirements: z.array(z.unknown()).nullish(), checks: z.array(z.unknown()).nullish(), pictures: z.array(z.unknown()).nullish(), notChecked: z.array(z.unknown()).nullish(), candidate: z.unknown().nullish() }).nullish(),
-  cost: loose({ spentUsd: z.number().nullish(), limitUsd: z.number().nullish(), estimate: z.unknown().nullish() }).nullish(),
+  /**
+   * The proof. `requirements` rows carry `state` (proven, not_proven, could_not_check, failed) and `reason`; `pictures` rows carry `page`, `before`, `after`, `consoleErrors` and `failedRequests` ({ before, after }) and, only where the browser run
+   * recorded them, `signedInAs`, `bytes` ({ before, after }), `capturedAt` and `trace` ({ before, after } of console lines and requests). `summary` is the box: `counts` (total, proven, notProven, couldNotCheck, failed; total counts EVERY numbered line),
+   * `changed` (what changed, when known), `safe` (why it is or is not safe to merge) and `tone` (safe, check, blocked), all built by Code from fixed parts.
+   */
+  proof: loose({ level: z.string().nullish(), requirements: z.array(z.unknown()).nullish(), checks: z.array(z.unknown()).nullish(), pictures: z.array(z.unknown()).nullish(), notChecked: z.array(z.unknown()).nullish(), candidate: z.unknown().nullish(),
+    summary: loose({ counts: loose({ total: z.number().nullish(), proven: z.number().nullish(), notProven: z.number().nullish(), couldNotCheck: z.number().nullish(), failed: z.number().nullish() }).nullish(), changed: z.string().nullish(), safe: z.string().nullish(), tone: z.string().nullish() }).nullish() }).nullish(),
+  /** `bySource`: what the task spent through each AI source (`source` id and `usd`), biggest first; absent where the ledger does not say. */
+  cost: loose({ spentUsd: z.number().nullish(), limitUsd: z.number().nullish(), estimate: z.unknown().nullish(), bySource: z.array(loose({ source: z.string().nullish(), usd: z.number().nullish() })).nullish() }).nullish(),
+  /**
+   * Home's "needs you" item (only while the status is Needs you): `reason` is one fixed sentence on why it needs THIS reader. Exactly one of `actionId` (a low-risk move this reader may press from Home: a low-risk plan approve or a low-risk
+   * merge; send it through the one task action door) or `href` (open the task, where the full card or proof is) is present.
+   */
+  needs: loose({ reason: z.string().nullish(), actionId: z.string().nullish(), actionLabel: z.string().nullish(), href: z.string().nullish() }).nullish(),
+  /** "Approved by <name>": who approved the plan, and when. Absent before approval and where the record does not say. */
+  approvedBy: loose({ by: person.nullish(), at: z.string().nullish() }).nullish(),
+  /** Who may decide the gate the task waits on, as one sentence naming roles. */
+  deciders: z.string().nullish(),
+  /** Present only while Merge is the move: the counts of requirements that couldn't be checked or failed and the inputs the merge asks for (`accept_unchecked` tick, `failed_reason` text, same shape as `card.approval.fields`), with "Ask Rovara to fix" beside a failed one. */
+  mergeApproval: loose({ couldNotCheck: z.number().nullish(), failed: z.number().nullish(), fields: z.array(loose({ id: z.string().nullish(), kind: z.string().nullish(), label: z.string().nullish(), required: z.boolean().nullish(), value: z.string().nullish(), min: z.number().nullish() })).nullish(), askToFix: TaskViewActionWireSchema.nullish() }).nullish(),
   prs: z.array(loose({ repo: z.string().nullish(), url: z.string().nullish(), number: z.number().nullish(), state: z.string().nullish(), checks: z.string().nullish() })).nullish(),
   proofHere: z.string().nullish(),
   updatedAt: z.string().nullish(),
@@ -87,11 +113,13 @@ export const TaskViewWireSchema = loose({
    */
   card: loose({
     kind: z.string().nullish(), label: z.string().nullish(), title: z.string().nullish(), asked: z.string().nullish(), willDo: z.string().nullish(),
-    requirements: z.array(loose({ id: z.string().nullish(), text: z.string().nullish(), proof: z.string().nullish(), how: z.string().nullish(), baseExpectation: z.string().nullish(), countsWith: z.string().nullish(), noCheck: z.string().nullish() })).nullish(),
-    requirementsMore: z.number().nullish(), files: z.array(z.string()).nullish(), filesMore: z.number().nullish(), wontTouch: z.array(z.string()).nullish(), notInPlan: z.array(z.string()).nullish(),
+    requirements: z.array(loose({ id: z.string().nullish(), text: z.string().nullish(), proof: z.string().nullish(), how: z.string().nullish(), baseExpectation: z.string().nullish(), countsWith: z.string().nullish(), noCheck: z.string().nullish(), subs: z.array(loose({ id: z.string().nullish(), text: z.string().nullish() })).nullish() })).nullish(),
+    requirementsMore: z.number().nullish(), requirementsTotal: z.number().nullish(), files: z.array(z.string()).nullish(), filesMore: z.number().nullish(), wontTouch: z.array(z.string()).nullish(), notInPlan: z.array(z.string()).nullish(),
     risk: loose({ word: z.string().nullish(), reason: z.string().nullish() }).nullish(),
     limitUsd: z.number().nullish(), cost: loose({ lowUsd: z.number().nullish(), highUsd: z.number().nullish() }).nullish(), minutes: loose({ low: z.number().nullish(), high: z.number().nullish() }).nullish(),
     rows: loose({ changes: z.string().nullish(), wontTouch: z.string().nullish(), risk: z.string().nullish(), cost: z.string().nullish() }).nullish(),
+    /** The plan check's result for this plan version: each line with `blocking`, and when it ran. Absent when nobody checked it. */
+    planCheck: loose({ lines: z.array(loose({ text: z.string().nullish(), blocking: z.boolean().nullish() })).nullish(), ranAt: z.string().nullish() }).nullish(),
     nextStep: z.string().nullish(), characters: z.number().nullish(), fullCharacters: z.number().nullish(), tooBig: z.boolean().nullish(),
     /**
      * `state`: `needs_you` or `waiting_on`. `fields` (only for a reader who may approve): every input the approve door accepts for THIS plan, from the door's own list: `reason` and the `left_out_ack` / `limit_ack` ticks (required), and the two lists
@@ -99,7 +127,11 @@ export const TaskViewWireSchema = loose({
      */
     approval: loose({
       state: z.string().nullish(), waitingOn: z.string().nullish(),
-      fields: z.array(loose({ id: z.string().nullish(), kind: z.string().nullish(), label: z.string().nullish(), required: z.boolean().nullish(), value: z.string().nullish(), max: z.number().nullish(), options: z.array(loose({ value: z.string().nullish(), label: z.string().nullish(), selected: z.boolean().nullish() })).nullish() })).nullish(),
+      /** Who may decide this card, as one sentence. */
+      canApprove: z.string().nullish(),
+      /** False while a blocking plan-check line stands: Approve is not offered, "Ask for changes" is. */
+      approveOffered: z.boolean().nullish(),
+      fields: z.array(loose({ id: z.string().nullish(), kind: z.string().nullish(), label: z.string().nullish(), required: z.boolean().nullish(), value: z.string().nullish(), max: z.number().nullish(), min: z.number().nullish(), options: z.array(loose({ value: z.string().nullish(), label: z.string().nullish(), selected: z.boolean().nullish() })).nullish() })).nullish(),
     }).nullish(),
   }).nullish(),
   /** Why there is no `card` while the task waits on the approval of a document: one plain sentence to show, with the full plan to read. Absent when there is a card or nothing waits. */

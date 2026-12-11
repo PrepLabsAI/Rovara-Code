@@ -5,8 +5,8 @@ import { browserEvidenceOutcomeOfPack, type EvidencePackRead } from "@agentx/con
 import type { ProofPictureInput } from "./proof-summary.js";
 
 /**
- * The failed-request counts are not measured by the browser run yet (the app loop, M10), so each is 0 before and after: the record never claims a page "made more failed requests", and a picture is judged on the console errors the run did
- * measure. When the run starts counting them, this is the one place that reads them.
+ * A page whose run kept no trace has no failed-request count to report: it reads 0 and 0 and carries NO `trace`, so the record never claims a page "made more failed requests" it did not measure. A page that has a trace carries the trace
+ * (what the page printed and which requests failed, redacted by the run) and its own counts.
  */
 const NOT_MEASURED = { before: 0, after: 0 } as const;
 
@@ -15,6 +15,10 @@ export function browserPicturesOf(read: EvidencePackRead | undefined, candidateD
   const outcome = browserEvidenceOutcomeOfPack(read.pack, candidateDigest);
   return (outcome?.routes ?? []).flatMap((route) => (route.status !== "shown" ? [] : [{
     page: route.route, before: `evidence:${route.before.sha256}`, after: `evidence:${route.after.sha256}`,
-    consoleErrors: { before: route.consoleErrors.before, after: route.consoleErrors.after }, failedRequests: { ...NOT_MEASURED },
+    consoleErrors: { before: route.consoleErrors.before, after: route.consoleErrors.after },
+    failedRequests: route.trace === undefined ? { ...NOT_MEASURED } : { before: route.trace.before.failedRequests, after: route.trace.after.failedRequests },
+    // What the run recorded of the two pictures: their size. The time they were taken and the role the page was seen as are not in the pack, so they are left out (never made up).
+    bytes: { before: route.before.bytes, after: route.after.bytes },
+    ...(route.trace === undefined ? {} : { trace: route.trace }),
   }]));
 }

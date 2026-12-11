@@ -19,6 +19,7 @@
       "label": "Retry now",
       "allowed": true
     },
-    "incidentRef": "<ref>"
+    "incidentRef": "<ref>",
+    "short": "a Rovara error"
   }
 }

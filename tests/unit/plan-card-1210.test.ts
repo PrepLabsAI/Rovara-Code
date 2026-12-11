@@ -203,19 +203,22 @@ describe("signed-in browser checks (R3-8 words)", () => {
   });
 });
 
+/** Who may decide, in words (the card says it beside the buttons, for every reader). */
+const DECIDERS = "The person who asked, a co-owner, a project maintainer or a company admin";
+
 describe("the task view's card and its guard", () => {
   const card = planOneScreen(exportPlan(), { kind: "plan", risk: "Medium", estimate, limitUsd: 6 });
   const core = (over: Record<string, unknown>): Pick<TaskViewCore, "status" | "wait" | "action"> => ({ status: "needs_you", wait: { code: "PLAN_APPROVAL" }, action: { id: "plan.approve", label: "Approve and build", allowed: true } as never, ...over }) as never;
 
   it("serves the card with the buttons only to a reader who may decide", () => {
     const view = planCardViewOf(card, core({}));
-    expect(view?.approval).toEqual({ state: "needs_you" });
+    expect(view?.approval).toEqual({ state: "needs_you", canApprove: DECIDERS });
     expect(PlanCardViewSchema.safeParse(view).success).toBe(true);
   });
 
   it("serves a reader who may not decide the sentence and no buttons", () => {
     const view = planCardViewOf(card, core({ status: "waiting", action: undefined, wait: { code: "PLAN_APPROVAL", who: { name: "Dana" } } }));
-    expect(view?.approval).toEqual({ state: "waiting_on", waitingOn: "Waiting on Dana to approve. You can read the plan." });
+    expect(view?.approval).toEqual({ state: "waiting_on", waitingOn: "Waiting on Dana to approve. You can read the plan.", canApprove: DECIDERS });
   });
 
   it("is not served in any other wait, so an open approval never shows beside an Approved badge", () => {
@@ -393,11 +396,11 @@ describe("the fields the approve door will require, listed on the card", () => {
       { id: "limit_ack", kind: "tick", label: "Accept a run limit of $20.00", required: true, value: "20" },
     ]);
     const view = planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), core, inputs);
-    expect(view?.approval).toEqual({ state: "needs_you", fields: inputs });
+    expect(view?.approval).toEqual({ state: "needs_you", fields: inputs, canApprove: DECIDERS });
     expect(PlanCardViewSchema.safeParse(view).success).toBe(true);
     // A reader who only waits on someone else is told no fields; a plan that needs nothing lists none.
     expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), { ...(core as object), status: "waiting", action: undefined } as never, inputs)?.approval.fields).toBeUndefined();
-    expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "Low" }), core, approvalInputsOf({ decidesHighRisk: true }, { ...facts, risk: "low", runLimit: undefined, notInPlan: undefined } as never))?.approval).toEqual({ state: "needs_you" });
+    expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "Low" }), core, approvalInputsOf({ decidesHighRisk: true }, { ...facts, risk: "low", runLimit: undefined, notInPlan: undefined } as never))?.approval).toEqual({ state: "needs_you", canApprove: DECIDERS });
   });
 
   it("is accepted by the door exactly: every listed field is needed and nothing else is", async () => {

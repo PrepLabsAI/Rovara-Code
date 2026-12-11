@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { NO_CHECK_KINDS } from "./plan-no-check-kinds.js";
 import { RelativeWorkspacePathSchema } from "./project.js";
 import { canonicalJson, sortKeys } from "./canonical-json.js";
 import { redactText } from "./redaction.js";
@@ -101,8 +102,7 @@ export interface PlanDocument {
 export const PROOF_IN_WORDS_MAX_CHARS = 90;
 /** The most characters a "no check" reason holds. */
 export const NO_CHECK_REASON_MAX_CHARS = 120;
-/** Why a claim has no check: it is about how something looks (a person judges the before and after pictures), or another reason (the claim then reads Not proven). */
-export const NO_CHECK_KINDS = ["appearance", "other", "hosted_auth"] as const;
+export { NO_CHECK_KINDS };
 export interface PlanNoCheck { kind: (typeof NO_CHECK_KINDS)[number]; reason: string }
 
 /** The most "Not in this plan" entries a plan lists (the one-screen plan shows all of them). */

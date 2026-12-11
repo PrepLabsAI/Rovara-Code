@@ -110,7 +110,7 @@ describe("a docs change is proven by a file read", () => {
 
   it("the record counts it proven with a file as its evidence, and the description, the table and the task page's count say the same", () => {
     const parts = proofParts(workflow, proof, readme)!;
-    const record = buildProofSummary({ table: parts.table, criteria: parts.criteria, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow) });
+    const record = buildProofSummary({ table: parts.table, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow) });
     expect(record.level).toBe("proven");
     expect(record.requirements).toMatchObject([{ id: "1", status: "proven", provenBy: "file-read", evidence: [{ kind: "file" }] }]);
     expect(record.checks).toMatchObject([{ result: "pass" }]);
@@ -135,7 +135,7 @@ describe("a requirement a check proves is proven, and one nothing covers is said
 
   it("proves requirement 1 by the file read, leaves requirement 2 uncovered, and never writes 'passed' beside '0 proven'", () => {
     const parts = proofParts(workflow, proof, files)!;
-    const record = buildProofSummary({ table: parts.table, criteria: parts.criteria, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow) });
+    const record = buildProofSummary({ table: parts.table, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow) });
     expect(record.requirements.map((entry) => [entry.id, entry.status])).toEqual([["1", "proven"], ["2", "not_checked"]]);
     expect(record.level).toBe("partly_proven");
     expect(record.notChecked.map((gap) => gap.why)).toContain("no check or scenario covers it");
