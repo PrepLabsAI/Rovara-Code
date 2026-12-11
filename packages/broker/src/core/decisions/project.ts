@@ -819,10 +819,11 @@ function choicesOfItem(item: DecisionItem, card: DecisionCard): DecisionPlanChoi
  * Counts and logs what a projection left out: every item that did not become a card (`dropped`) and every optional member left out of a kept card (`omitted`), one structured line each (the names of members only, never their text),
  * so an alarm can be put on the counts. Never throws: a log never changes an answer.
  */
-export function logDecisionOmissions(projection: Pick<Projection, "dropped" | "omitted">, write: (line: string) => void = (line) => console.log(line)): void {
+export function logDecisionOmissions(projection: Pick<Projection, "dropped" | "omitted">, write?: (entry: Record<string, unknown>) => void): void {
+  if (write === undefined) return;
   try {
-    if (projection.dropped > 0) write(JSON.stringify({ component: "broker", event: "decision_cards.items_dropped", count: projection.dropped }));
-    for (const entry of projection.omitted) write(JSON.stringify({ component: "broker", event: "decision_cards.member_omitted", cardId: entry.cardId, member: entry.member }));
-    if (projection.omitted.length > 0) write(JSON.stringify({ component: "broker", event: "decision_cards.members_omitted_total", count: projection.omitted.length }));
+    if (projection.dropped > 0) write({ component: "broker", event: "decision_cards.items_dropped", count: projection.dropped });
+    for (const entry of projection.omitted) write({ component: "broker", event: "decision_cards.member_omitted", cardId: entry.cardId, member: entry.member });
+    if (projection.omitted.length > 0) write({ component: "broker", event: "decision_cards.members_omitted_total", count: projection.omitted.length });
   } catch { /* a log never changes an answer */ }
 }

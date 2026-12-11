@@ -5,7 +5,7 @@
 // What this file adds to the registry, and nothing else: the host's capabilities (the plan's card facts and its decision through the approval gate with the chat's method, the merge core's own press, the People moves) and the chat account
 // checks. Every right is still the registry's `who` rule and the engine's own.
 import {
-  AgentXError, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type OrgId, type OrgRole,
+  AgentXError, companyLog, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type OrgId, type OrgRole,
 } from "@agentx/contracts";
 import { channelLinkFence } from "../core/channel/links.js";
 import { tenantIsCompanys } from "../core/channel/company.js";
@@ -89,7 +89,7 @@ export function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring
     const item = items.find((candidate) => candidate.taskId === task.taskId && WORKFLOW_DOCUMENT_CARD_KINDS.includes(candidate.kind));
     if (item === undefined) return undefined;
     const projection = projectDecisionCards([item], { locks });
-    logDecisionOmissions(projection);
+    logDecisionOmissions(projection, (entry) => { companyLog(companyId, runtime.flow.deps.log ?? (() => undefined))(entry); });
     const card = projection.cards[0];
     if (card === undefined) return undefined;
     const reasonRequired = item.kind === "approve_design" && (item.review?.blockers.length ?? 0) > 0;

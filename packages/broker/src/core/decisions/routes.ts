@@ -88,6 +88,8 @@ export interface DecisionRouteDependencies<C extends DecisionCaller = DecisionCa
   now: () => number;
   /** Measure lines go here (METRIC style); a failure to log never changes an answer. */
   log?: ((measure: DecisionMeasure) => void) | undefined;
+  /** Where the omissions of a card list are logged (a company-scoped logger: the host passes `companyLog`). Absent: they are counted in the projection and not logged. */
+  omissionLog?: ((entry: Record<string, unknown>) => void) | undefined;
   /**
    * Slice 2: the kinds whose HIGH-risk card is approved on the card itself, on its task page, because their handler asks for a browser session itself (no recent-sign-in step: DEC 254zzz73). For any
    * other kind a high card still has no approve route. Absent: none.
@@ -134,7 +136,7 @@ async function project<C extends DecisionCaller>(deps: DecisionRouteDependencies
   const [items, locks] = await Promise.all([deps.sources.list(caller, also, only), deps.sources.locks(caller)]);
   const later: readonly string[] = DECISION_KINDS_LATER;
   const projection = projectDecisionCards(also === undefined ? items : items.filter((item) => !later.includes(item.kind) || also.has(item.kind)), { locks });
-  logDecisionOmissions(projection);
+  logDecisionOmissions(projection, deps.omissionLog);
   return projection;
 }
 

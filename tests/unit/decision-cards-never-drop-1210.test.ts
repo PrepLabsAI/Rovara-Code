@@ -85,14 +85,16 @@ describe("a bad optional member never takes the card down", () => {
     expect(projection.cards).toHaveLength(1);
     expect(projection.dropped).toBe(1);
     expect(projection.omitted).toEqual([{ cardId: "approve_plan:plan1", member: "runLimit" }, { cardId: "approve_plan:plan1", member: "notInPlan.entry" }]);
-    const lines: string[] = [];
+    const lines: Array<Record<string, unknown>> = [];
     logDecisionOmissions(projection, (line) => lines.push(line));
-    const events = lines.map((line) => JSON.parse(line) as { event: string; count?: number; member?: string });
+    const events = lines as Array<{ event: string; count?: number; member?: string }>;
     expect(events.map((entry) => entry.event)).toEqual(["decision_cards.items_dropped", "decision_cards.member_omitted", "decision_cards.member_omitted", "decision_cards.members_omitted_total"]);
     expect(events[0]?.count).toBe(1);
     expect(events[3]?.count).toBe(2);
     // The log names members, never their text.
-    expect(lines.join("\n")).not.toContain("Retry failed payments");
+    expect(JSON.stringify(lines)).not.toContain("Retry failed payments");
+    // Without a logger nothing is written and nothing throws.
+    expect(() => logDecisionOmissions(projection)).not.toThrow();
   });
 
   it("logging never throws", () => {
