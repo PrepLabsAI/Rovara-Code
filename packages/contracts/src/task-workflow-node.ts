@@ -3002,6 +3002,9 @@ function ownerAnswerOverrides(
   });
 }
 
+/** The typed reason as a decision keeps it: redacted whole, then cut to the 500 characters a decision may hold (redaction can lengthen a text, so the cut comes after it, never before). */
+const keptDecisionReason = (reason: string): string => redactText(reason).slice(0, 500);
+
 /**
  * Whether two answer lists choose the same option for the same decisions, whatever their order. Stored decisions come
  * back from DynamoDB with their maps in any order, so answers are never compared as JSON text.
@@ -3055,7 +3058,7 @@ export function decideWorkflow(
     const duplicate = prior.workflowRevision === request.data.expectedRevision
       && prior.decision === request.data.decision
       && prior.actorId === actor.actorId
-      && prior.reason === redactText(request.data.reason)
+      && prior.reason === keptDecisionReason(request.data.reason)
       && prior.artifactDigest === request.data.artifactDigest
       && prior.workBreakdownDigest === request.data.workBreakdownDigest
       && JSON.stringify(prior.selectedOptionalCheckIds ?? []) === JSON.stringify(selectedOptionalCheckIds)
@@ -3104,7 +3107,7 @@ export function decideWorkflow(
     actorId: actor.actorId,
     actorRole: actor.role,
     // The typed words are kept redacted: this record reaches the coder's prompt (`ownerPlanInstructions`) and every reader of the task, so a token pasted into the change text never travels.
-    reason: redactText(request.data.reason),
+    reason: keptDecisionReason(request.data.reason),
     ...(request.data.artifactDigest === undefined ? {} : { artifactDigest: request.data.artifactDigest }),
     ...(request.data.workBreakdownDigest === undefined ? {} : { workBreakdownDigest: request.data.workBreakdownDigest }),
     ...(current.checkPolicy === undefined ? {} : { selectedOptionalCheckIds }),
