@@ -25,8 +25,8 @@ export type Capability<T> = {
   gap?: { why: string; fix: TaskViewAction } | undefined;
 };
 
-const EvidenceSchema: z.ZodType<CapabilityEvidence, unknown> = z.looseObject({ runId: z.string().max(256), commit: z.string().max(64), at: z.string().max(64), logLink: z.string().max(2048) });
-const GapSchema = z.looseObject({ why: shortText(300), fix: TaskViewActionSchema });
+const EvidenceSchema: z.ZodType<CapabilityEvidence, unknown> = z.object({ runId: z.string().max(256), commit: z.string().max(64), at: z.string().max(64), logLink: z.string().max(2048) });
+const GapSchema = z.object({ why: shortText(300), fix: TaskViewActionSchema });
 
 /** The tolerant reader of one capability whose value reads with `value`. A value that does not read is left out; the state stays. */
 export function capabilitySchema<T>(value: z.ZodType<T, unknown>): z.ZodType<Capability<T>, unknown> {
@@ -34,7 +34,7 @@ export function capabilitySchema<T>(value: z.ZodType<T, unknown>): z.ZodType<Cap
 }
 /** A capability's tolerant reader with more members of its own beside `value` (each read as tolerantly as the rest). */
 function capabilityWith<T, E extends z.ZodRawShape>(value: z.ZodType<T, unknown>, extra: E) {
-  return z.looseObject({
+  return z.object({
     ...extra,
     state: z.enum(CAPABILITY_STATES),
     stale: maybe(z.boolean()),
@@ -87,19 +87,19 @@ export type AppCapability = { start: string; port: number; health: string; pages
 export type AppCapabilityEntry = Capability<AppCapability> & { auth?: AuthFacts | undefined };
 export type CiCapability = { required: string[]; statusesReadable: boolean; logsReadable: boolean; medianMinutes?: number | undefined };
 
-const ReadValue: z.ZodType<ReadCapability, unknown> = z.looseObject({ rules: strings(200), canPush: z.boolean() });
-const BuildValue: z.ZodType<BuildCapability, unknown> = z.looseObject({
+const ReadValue: z.ZodType<ReadCapability, unknown> = z.object({ rules: strings(200), canPush: z.boolean() });
+const BuildValue: z.ZodType<BuildCapability, unknown> = z.object({
   toolchain: z.record(z.string().max(64), z.string().max(64)).catch({}), install: strings(50), build: strings(50), resources: z.enum(["small", "medium", "large"]).catch("medium"), docker: z.boolean(),
 });
-const TestValue: z.ZodType<TestCapability, unknown> = z.looseObject({ command: z.string().max(2000), tests: z.number().int().nonnegative(), minutes: z.number().nonnegative(), baselineRef: z.string().max(1024) });
-const AppEnvEntry = z.looseObject({ name: z.string().min(1).max(256), kind: z.enum(["rovara_makes", "safe_fake", "person"]) });
-export const AuthFactsSchema: z.ZodType<AuthFacts, unknown> = z.looseObject({
+const TestValue: z.ZodType<TestCapability, unknown> = z.object({ command: z.string().max(2000), tests: z.number().int().nonnegative(), minutes: z.number().nonnegative(), baselineRef: z.string().max(1024) });
+const AppEnvEntry = z.object({ name: z.string().min(1).max(256), kind: z.enum(["rovara_makes", "safe_fake", "person"]) });
+export const AuthFactsSchema: z.ZodType<AuthFacts, unknown> = z.object({
   library: z.string().max(64), stack: z.string().max(64), sessionKind: z.enum(AUTH_SESSION_KINDS), provider: maybe(z.enum(AUTH_PROVIDERS)), secretEnv: maybe(z.string().max(256)),
   env: listOf(AppEnvEntry, 100), signUp: z.boolean().catch(false), repoLogin: listOf(z.enum(AUTH_REPO_LOGINS), 10), confirmed: z.boolean().catch(false),
 });
 /**
- * The auth facts as they are DISPATCHED to the worker: a strict pick of the named fields, nothing else. `AuthFactsSchema` is loose (a profile is read tolerantly, and a newer scan may add keys), so an extra key of the profile (a
- * `secret`, a token, a path) would otherwise ride along into the worker. Every named field is copied by name; an env entry keeps its name and kind only.
+ * The auth facts as they are DISPATCHED to the worker: a strict pick of the named fields, nothing else. A profile read through `AuthFactsSchema` already has its unknown keys dropped; this pick also holds for an object that was not read through it,
+ * so an extra key (a `secret`, a token, a path) never rides along into the worker. Every named field is copied by name; an env entry keeps its name and kind only.
  */
 export function pickAuthFacts(auth: AuthFacts): AuthFacts {
   return {
@@ -111,13 +111,13 @@ export function pickAuthFacts(auth: AuthFacts): AuthFacts {
 /** The dispatch's own reading of auth facts: the named fields only (an unknown key is dropped, never passed on). */
 export const DispatchAuthFactsSchema: z.ZodType<AuthFacts, unknown> = AuthFactsSchema.transform(pickAuthFacts);
 
-const AppValue: z.ZodType<AppCapability, unknown> = z.looseObject({
+const AppValue: z.ZodType<AppCapability, unknown> = z.object({
   start: z.string().max(2000), port: z.number().int().min(1).max(65_535), health: z.string().max(2048), pages: strings(100), services: strings(50),
   env: listOf(AppEnvEntry, 200),
   framework: maybe(z.string().max(64)),
 });
 const AppEntrySchema: z.ZodType<AppCapabilityEntry, unknown> = capabilityWith(AppValue, { auth: maybe(AuthFactsSchema) });
-const CiValue: z.ZodType<CiCapability, unknown> = z.looseObject({ required: strings(100), statusesReadable: z.boolean(), logsReadable: z.boolean(), medianMinutes: maybe(z.number().nonnegative()) });
+const CiValue: z.ZodType<CiCapability, unknown> = z.object({ required: strings(100), statusesReadable: z.boolean(), logsReadable: z.boolean(), medianMinutes: maybe(z.number().nonnegative()) });
 
 /** A repo, or a unit of a monorepo, profiled on first touch. A capability that does not read is left out (the page then shows it as not profiled). */
 export type UnitProfile = {
@@ -131,7 +131,7 @@ export type UnitProfile = {
   /** Start tasks from here. */
   snapshot?: { imageRef: string; commit: string } | undefined;
 };
-export const UnitProfileSchema: z.ZodType<UnitProfile, unknown> = z.looseObject({
+export const UnitProfileSchema: z.ZodType<UnitProfile, unknown> = z.object({
   path: z.string().max(1024),
   language: strings(20),
   read: maybe(capabilitySchema(ReadValue)),
@@ -139,12 +139,12 @@ export const UnitProfileSchema: z.ZodType<UnitProfile, unknown> = z.looseObject(
   test: maybe(capabilitySchema(TestValue)),
   app: maybe(AppEntrySchema),
   ci: maybe(capabilitySchema(CiValue)),
-  snapshot: maybe(z.looseObject({ imageRef: z.string().max(1024), commit: z.string().max(64) })),
+  snapshot: maybe(z.object({ imageRef: z.string().max(1024), commit: z.string().max(64) })),
 });
 
 /** A project's profile: its units, and when it was last profiled. `version` rises on every change. */
 export type ProjectProfile = { projectId: string; version: number; units: UnitProfile[]; updatedAt: string };
-export const ProjectProfileSchema: z.ZodType<ProjectProfile, unknown> = z.looseObject({
+export const ProjectProfileSchema: z.ZodType<ProjectProfile, unknown> = z.object({
   projectId: z.string().min(1).max(256),
   version: z.number().int().nonnegative(),
   units: listOf(UnitProfileSchema, 200),

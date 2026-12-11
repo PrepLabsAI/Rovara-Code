@@ -77,7 +77,7 @@ export function registryGaps(registry: Pick<AdapterRegistry, "names">, defaults:
 
 /**
  * LIST-SPEED 1211: the store answers the task record, People list, project grant and workspace record from a request's own read memo while a list or a task read has one open; a write through it empties the memo. The memo sits next to
- * the store (inside any deployment wrapper), so every write a wrapper makes empties it too.
+ * the store (inside any deployment wrapper); a wrapper that writes through the table's client (the hosted authority store) uses the memo-aware client, so its writes empty it too.
  */
 function storeWithMemo(store: DocumentStore, wrap: BuildRegistryOptions["wrapStorage"]): DocumentStore {
   const memoized = memoizingStore(store);
