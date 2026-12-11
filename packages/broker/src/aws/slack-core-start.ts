@@ -86,7 +86,7 @@ export async function startSlackWorkflowOnCore(entry: CoreTaskEntry | undefined,
   const task = (started.value as { task?: { taskId?: unknown } } | null)?.task;
   const taskId = typeof task?.taskId === "string" && TASK_ID.test(task.taskId) ? task.taskId : undefined;
   // The core answered a start but not with a task it made: never fall back to the old start (that could make a second task).
-  if (taskId === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "The core engine's answer could not be read.");
+  if (taskId === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara's answer could not be read. Try again.");
   let recorded: boolean;
   try {
     recorded = await entry?.recordThread?.(input.caller, {

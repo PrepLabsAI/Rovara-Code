@@ -187,6 +187,13 @@ describe("reading the stamp", () => {
     expect(() => coreAnswerValue({ statusCode: 401, headers: {}, body: JSON.stringify({ error: { code: "UNAUTHENTICATED", message: "Sign in again." } }) })).toThrow(expect.objectContaining({ code: "AUTH_REQUIRED" }));
   });
 
+  it("G1205-210: an answer that cannot be read says so in words a person reads, never 'core engine'", () => {
+    for (const answer of [{ statusCode: 201, headers: {}, body: "<html>" }, { statusCode: 500, headers: {}, body: "" }]) {
+      expect(() => coreAnswerValue(answer)).toThrow(expect.objectContaining({ code: "RUNTIME_UNAVAILABLE", message: expect.stringContaining("Rovara's answer could not be read. Try again.") }));
+      expect(() => coreAnswerValue(answer)).not.toThrow(/core engine/u);
+    }
+  });
+
   it("a 204 or empty-body success is {} for a task route and for the involved list, never undefined (a caller reads undefined as 'not the core's')", async () => {
     const caller = { developerId: "x", sessionId: "s", name: "n" };
     const id = randomUUID();

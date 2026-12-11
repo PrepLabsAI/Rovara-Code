@@ -411,7 +411,7 @@ export function coreTaskEntryFrom(
 
 /** The developer routes' own sign-in refusal (developer-routes.ts SIGN_IN_AGAIN). */
 const CORE_SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
-const CORE_ANSWER_UNREADABLE = "The core engine's answer could not be read.";
+const CORE_ANSWER_UNREADABLE = "Rovara's answer could not be read. Try again.";
 
 /** Whether a core answer is a success: any 2xx (a saved message answers 201, a started run 202, a no-content answer 204), never only 200. */
 export function isCoreSuccess(answer: BrokerResponse): boolean {
