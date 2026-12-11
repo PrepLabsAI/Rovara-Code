@@ -23,7 +23,7 @@ const viewOf = (stop: TypedStop): TaskView => ({
 
 // One stop of each kind of action: a move nobody here can take (whose), a button a chat can press (retry), an action that needs the web (add the secret), and the catch-all with its reference.
 const STOPS: Array<[string, TypedStop]> = [
-  ["waiting on an admin", stopOf("REPO_ACCESS_LOST")],
+  ["waiting on an admin", stopOf("NOT_ALLOWED")],
   ["waiting on the owner", stopOf("COMPANY_LIMIT_REACHED", { state: "reached" })],
   ["waiting on someone outside Rovara", stopOf("BRANCH_PROTECTED")],
   ["a retry a chat can press", stopOf("MODEL_UNAVAILABLE", { model: "Claude Sonnet 5.5" })],
@@ -78,7 +78,7 @@ describe("the same stop says the same sentence in Slack, Linear and the web", ()
     expect(stopSentence(secret)).toBe(`Stopped: ${secret.cause} To add the project secret, open the task in Rovara.`);
     expect(renderStopNotice(secret, { linkUrl: PAGE }).parts).toHaveLength(2);
     // Nothing to press when nobody here can: the words, and a link to the task page (not an action button).
-    const waiting = renderStopNotice(stopOf("REPO_ACCESS_LOST"), { linkUrl: PAGE });
+    const waiting = renderStopNotice(stopOf("NOT_ALLOWED"), { linkUrl: PAGE });
     expect(waiting.parts[1]).toMatchObject({ type: "actions", actions: [{ type: "link", label: "Open the task", url: PAGE }] });
   });
 
@@ -97,7 +97,7 @@ describe("only Retry and Add the secret are pressable; every other stop is Waiti
       const stop = typedStopFor(code, params, { incidentSeed: "evt_1" });
       if (stop.action.allowed) expect(["step.retry", "secret.add"], code).toContain(stop.action.id);
     }
-    for (const code of ["COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP", "INSTALL_FAILED", "SERVICE_MISSING", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "NOT_ALLOWED"] as const) {
+    for (const code of ["COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP", "INSTALL_FAILED", "NOT_ALLOWED"] as const) {
       const stop = typedStopFor(code, { state: "reached" });
       expect(stop.action.allowed, code).toBe(false);
       expect(stop.action.label, code).toMatch(/^Waiting on /u);

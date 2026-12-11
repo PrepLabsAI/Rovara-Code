@@ -147,7 +147,7 @@ describe("a failure after the ack is a typed stop with a cause and an action", (
   });
 
   it("every stop code has a cause and a working action word, and the chat sentence carries both", () => {
-    for (const code of ["SECRET_MISSING", "SERVICE_MISSING", "INSTALL_FAILED", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "PRIVATE_NETWORK_NEEDED", "COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP", "MODEL_UNAVAILABLE", "MODEL_BAD_ANSWER", "PROVIDER_ERROR", "RATE_LIMITED", "CHECK_FAILING_NEW", "REVIEW_COULD_NOT_RUN", "CHECKS_COULD_NOT_RUN", "CI_FAILING_AFTER_FIXES", "MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL", "ACCOUNT_NOT_LINKED", "NOT_ALLOWED", "NO_PROGRESS", "PLATFORM_ERROR"] as const) {
+    for (const code of ["SECRET_MISSING", "INSTALL_FAILED", "COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP", "MODEL_UNAVAILABLE", "MODEL_BAD_ANSWER", "PROVIDER_ERROR", "RATE_LIMITED", "CHECK_FAILING_NEW", "REVIEW_COULD_NOT_RUN", "CHECKS_COULD_NOT_RUN", "CI_FAILING_AFTER_FIXES", "MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL", "ACCOUNT_NOT_LINKED", "NOT_ALLOWED", "NO_PROGRESS", "PLATFORM_ERROR"] as const) {
       const words = stopWordsOf(code);
       expect(words.cause.length).toBeGreaterThan(10);
       expect(words.action.label.length).toBeGreaterThan(1);

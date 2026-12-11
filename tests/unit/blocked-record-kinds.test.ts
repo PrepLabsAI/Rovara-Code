@@ -138,6 +138,22 @@ describe("the stop record: one per kind, from the real stage machine where the m
     expect(blockedWhyOf({ workflow, autofixAsk: { ...ask, workflowRevision: workflow.revision + 1 } })?.reason).toBe("The check \"Unit tests\" failed.");
   });
 
+  it("checks_failed and review_block: a change that touched files the plan did not name lists them in the reason", () => {
+    const flow = { rulesVersion: 1, outsidePlanFiles: ["src/extra.ts", "test/extra.test.ts"] };
+    const failed = blockedAt("VERIFY", WORKFLOW_BLOCK_REASONS.checkRunnerFailed, {
+      checkPolicy: { required: [{ id: "required-1", label: "Unit tests", kind: "COMMAND" }], optional: [], selectedOptionalIds: [], proposed: [] },
+      verification: { candidateDigest: CODE.digest, results: [{ checkId: "required-1", status: "FAILED" }] }, flow,
+    });
+    expect(blockedWhyOf({ workflow: failed })?.reason).toBe("The check \"Unit tests\" failed. Changed 2 files the plan did not name: src/extra.ts, test/extra.test.ts.");
+    const reviewed = blockedAt("REVIEW", "The review found problems.", {
+      flow, reviews: [{ operationId: "11111111-1111-4111-8111-111111111111", candidateDigest: CODE.digest, role: "CRITIC", provider: "p", version: "1", status: "FINDINGS", readOnly: true, recordedAt: NOW,
+        findings: [{ text: "Null deref on empty cart", origin: "INTRODUCED", severity: "HIGH", blocking: true, file: "src/cart.ts" }] }],
+    });
+    expect(blockedWhyOf({ workflow: reviewed })?.reason).toMatch(/Null deref on empty cart.*Changed 2 files the plan did not name: src\/extra\.ts, test\/extra\.test\.ts\.$/u);
+    // no unplanned file: the reason is as it was
+    expect(blockedWhyOf({ workflow: { ...failed, flow: { rulesVersion: 1 } } })?.reason).toBe("The check \"Unit tests\" failed.");
+  });
+
   it("review_block: the findings that block, who may accept them, and the three moves", () => {
     const finding = { text: "Null deref on empty cart", origin: "INTRODUCED", severity: "HIGH", blocking: true, file: "src/cart.ts" };
     const workflow = blockedAt("REVIEW", "The code review did not pass.", { reviews: [{ operationId: "44444444-4444-4444-8444-444444444444", candidateDigest: CODE.digest, role: "CRITIC", provider: "p", version: "1", status: "FINDINGS", findings: [finding], readOnly: true, recordedAt: NOW }] });

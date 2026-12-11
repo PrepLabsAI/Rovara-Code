@@ -366,6 +366,36 @@ describe("nobody is widened", () => {
   });
 });
 
+describe("a close offered is a close allowed", () => {
+  /** Every `task.close` the reader's view carries, as { allowed }. */
+  const offersOf = (view: unknown): Array<{ allowed?: boolean }> => {
+    const found: Array<{ allowed?: boolean }> = [];
+    const walk = (value: unknown): void => {
+      if (Array.isArray(value)) value.forEach(walk);
+      else if (value !== null && typeof value === "object") {
+        if ((value as { id?: unknown }).id === "task.close") found.push(value);
+        Object.values(value).forEach(walk);
+      }
+    };
+    walk(view);
+    return found;
+  };
+
+  it("a reader whose view offers the close may close, and a reader whose view does not is refused with nothing written", async () => {
+    for (const reader of ["owner", "admin", "member"] as const) {
+      const world = await hosted();
+      await world.put(stoppedStep());
+      const caller = reader === "owner" ? world.own : world.person(`a-${reader}`, reader);
+      const offered = offersOf((await world.call(get(`/v1/dev/tasks/${world.taskId}/view`), caller)).body).some((offer) => offer.allowed === true);
+      const held = await world.door("task.close", { version: 6 }, caller);
+      const closed = held.status === 200 && held.body["confirmDigest"] !== undefined
+        ? await world.door("task.close", { version: 6, confirmed: true, confirmDigest: held.body["confirmDigest"] }, caller)
+        : held;
+      expect([reader, offered, closed.status === 200 && (await world.record()).closedAt !== undefined]).toEqual([reader, offered, offered]);
+    }
+  });
+});
+
 describe("a view that moved on", () => {
   it("is 409 TASK_ACTION_STALE with the current version, and nothing is written", async () => {
     const world = await hosted();

@@ -166,9 +166,8 @@ describe("stops: links, labels, the retry words (items 10 to 14)", () => {
     expect(member.action.whyNot).toContain("Ask the company owner.");
     expect(member.action.href).toBeUndefined();
     expect(stopFixLinkOf("COMPANY_LIMIT_REACHED", {})).toEqual({ label: "Open AI and spending", href: "/app/admin/ai-spending" });
-    expect(stopFixLinkOf("REPO_ACCESS_LOST", {})).toEqual({ label: "Reconnect GitHub", href: "/app/admin/connections" });
-    expect(stopFixLinkOf("SERVICE_MISSING", { project: "orders" })?.href).toBe("/app/projects/orders?tab=environment");
-    expect(stopFixLinkOf("SERVICE_MISSING", {})).toBeUndefined();
+    expect(stopFixLinkOf("SECRET_MISSING", { project: "orders" })?.href).toBe("/app/projects/orders?tab=environment");
+    expect(stopFixLinkOf("SECRET_MISSING", {})).toBeUndefined();
     expect(stopFixLinkOf("MODEL_UNAVAILABLE", { project: "orders" })).toEqual({ label: "Open AI and spending", href: "/app/admin/ai-spending" });
   });
 
@@ -191,7 +190,7 @@ describe("stops: links, labels, the retry words (items 10 to 14)", () => {
   });
 
   it("item 13: the stop codes nothing raises are named, are all still in the table and in the API list", () => {
-    expect([...STOP_CODES_WITHOUT_PRODUCER].sort()).toEqual(["BRANCH_PROTECTED", "CI_AWAITING_APPROVAL", "MERGE_CONFLICT", "NETWORK_BLOCKED", "PRIVATE_NETWORK_NEEDED", "REPO_ACCESS_LOST", "SERVICE_MISSING"]);
+    expect([...STOP_CODES_WITHOUT_PRODUCER].sort()).toEqual(["BRANCH_PROTECTED", "CI_AWAITING_APPROVAL", "MERGE_CONFLICT"]);
     for (const code of STOP_CODES_WITHOUT_PRODUCER) {
       expect(STOP_CODES).toContain(code);
       expect(STOP_TABLE[code]).toBeDefined();

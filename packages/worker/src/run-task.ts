@@ -82,7 +82,7 @@ import { measureProjectBefore, type MeasuredBefore } from "./verification/projec
 import { candidateUnchangedSinceBase, commitCandidateWorktree, readCandidateRepositories, readCommittedCandidateSourceExport, type CandidateRepositoryInput, type CommittedCandidateSourceExport } from "./verification/candidate.js";
 import { exportCandidateBuildSourceInScratch, type CandidateBuildSourceExport } from "./e2e-build-source-export.js";
 import { exportBaselineSource, type BaselineSourceExport } from "./baseline-source-export.js";
-import { planDryRunScope, proposedChecksOfPlan, runPlanDryRun } from "./plan-dry-run.js";
+import { planDryRunScope, planDryRunWords, proposedChecksOfPlan, runPlanDryRun } from "./plan-dry-run.js";
 import { runWorkflowFeedbackReview, runWorkflowReviews } from "./verification/review.js";
 import { ABORT_JOIN_MS, untilAborted, CHECK_ROUND_BUDGET_MS, createCheckRunners, planChecks, runChecks, type CheckPlan, type CheckRunners } from "./verification/checks.js";
 import { RunFindings, type FindingsRecorder } from "./no-change-findings.js";
@@ -2258,7 +2258,7 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
         // The dry run is informational and never fails the planning run, except for a stop that could not be confirmed: that command may still be running.
         if (isWorkspaceUnsafe(error)) throw error;
       }
-      if (dryRun !== undefined) await emit("progress", { message: "Rovara tried the proposed checks on the code as the task started.", planDryRun: dryRun });
+      if (dryRun !== undefined) await emit("progress", { message: planDryRunWords(dryRun), planDryRun: dryRun });
     }
   }
   // T7a PLANGROUNDING: when the broker asked, the unchanged code is exported for the plan's must-not-change scenarios, to be run on the current app before the owner is asked. Only a plan with

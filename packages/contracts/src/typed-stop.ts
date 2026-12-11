@@ -9,7 +9,7 @@ import { listOf, maybe, shortText } from "./tolerant-read.js";
 
 /** The closed list of stop codes, by group (Appendix A.2). */
 export const STOP_CODE_GROUPS = {
-  setup: ["SECRET_MISSING", "SERVICE_MISSING", "INSTALL_FAILED", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "PRIVATE_NETWORK_NEEDED"],
+  setup: ["SECRET_MISSING", "INSTALL_FAILED"],
   money: ["COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP"],
   model: ["MODEL_UNAVAILABLE", "MODEL_BAD_ANSWER", "PROVIDER_ERROR", "RATE_LIMITED"],
   checks: ["CHECK_FAILING_NEW", "REVIEW_COULD_NOT_RUN", "CHECKS_COULD_NOT_RUN"],

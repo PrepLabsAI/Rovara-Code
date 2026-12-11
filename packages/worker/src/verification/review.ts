@@ -80,6 +80,11 @@ function utf8Prefix(text: string, maxBytes: number): string {
   return bytes.subarray(0, end).toString("utf8");
 }
 
+/** A review whose usage could not be recorded has no answer: it keeps the reason it already had (USAGE_UNAVAILABLE when it had none) and carries `usageUnrecorded`. One whose usage was recorded is as it was. */
+function withUsageNote<T extends { status: string; findings: unknown[]; failureReason?: ReviewFailureReason; usageUnrecorded?: true }>(parsed: T, usageLost: boolean): T {
+  return usageLost ? { ...parsed, status: "UNKNOWN", findings: [], failureReason: parsed.failureReason ?? "USAGE_UNAVAILABLE", usageUnrecorded: true } : parsed;
+}
+
 /** Why a review did not answer, as the report records it. */
 type ReviewFailureReason = "RESPONSE_MISSING" | "RESPONSE_TOO_LARGE" | "INVALID_JSON" | "INVALID_SHAPE" | "TIMEOUT" | "INTERRUPTED" | "CANDIDATE_CHANGED" | "SESSION_FAILED" | "USAGE_UNAVAILABLE";
 
@@ -1037,7 +1042,7 @@ export async function runWorkflowReviews(input: {
     const recordedAt = (input.now ?? (() => new Date().toISOString()))();
     let provider = input.model.provider;
     let version = input.model.modelId;
-    let parsed: { status: "PASS" | "FINDINGS" | "UNKNOWN"; findings: WorkflowReviewFinding[]; risk?: "low" | "medium" | "high"; earlier?: Array<{ n: number; status: "fixed" | "not_fixed"; evidence: string }>; failureReason?: ReviewFailureReason } = { status: "UNKNOWN", findings: [], failureReason: "RESPONSE_MISSING" };
+    let parsed: { status: "PASS" | "FINDINGS" | "UNKNOWN"; findings: WorkflowReviewFinding[]; risk?: "low" | "medium" | "high"; earlier?: Array<{ n: number; status: "fixed" | "not_fixed"; evidence: string }>; failureReason?: ReviewFailureReason; usageUnrecorded?: true } = { status: "UNKNOWN", findings: [], failureReason: "RESPONSE_MISSING" };
     let session: Awaited<ReturnType<typeof createWorkspacePiSession>> | undefined;
     let unsubscribe: (() => void) | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -1216,14 +1221,14 @@ export async function runWorkflowReviews(input: {
       try { usageStats = session?.getSessionStats(); } catch { usageStats = undefined; }
       session?.dispose();
     }
-    // A review that never started a session spent nothing and has nothing to report, so its own reason stands (never USAGE_UNAVAILABLE). Once a session ran it may have spent money: when its usage cannot be recorded the review is USAGE_UNAVAILABLE
-    // whatever else went wrong, so an unrecorded paid review goes to a person and is never retried by itself as a transient failure.
+    // A review that never started a session spent nothing and has nothing to report, so its own reason stands. Once a session ran it may have spent money: when its usage cannot be recorded the review has no answer, keeps the reason it
+    // already had (USAGE_UNAVAILABLE when it had none) and says so with `usageUnrecorded`, so an unrecorded paid review goes to a person and is never retried by itself as a transient failure.
+    let usageLost = false;
     if (usageStats !== undefined && input.onUsage !== undefined) {
       try { await input.onUsage({ role, stats: usageStats, model: { provider, modelId: version }, outcome: usageOutcome, ...(checkpoints === undefined ? {} : { checkpoints }) }); }
-      catch { parsed = { status: "UNKNOWN", findings: [], failureReason: "USAGE_UNAVAILABLE" }; }
-    } else if (input.onUsage !== undefined && session !== undefined) {
-      parsed = { status: "UNKNOWN", findings: [], failureReason: "USAGE_UNAVAILABLE" };
-    }
+      catch { usageLost = true; }
+    } else if (input.onUsage !== undefined && session !== undefined) usageLost = true;
+    parsed = withUsageNote(parsed, usageLost);
     // A requirement not met (or not answered) is a finding of the code review, so the owner sees it and a send-back can name it; the review then stands as having findings, whatever else it said.
     if (specReview !== undefined && parsed.status !== "UNKNOWN") {
       const specFindings = specReviewFindings(specReview);
@@ -1239,6 +1244,7 @@ export async function runWorkflowReviews(input: {
       status: parsed.status,
       ...(statusOverride === undefined ? {} : { status: statusOverride }),
       ...(parsed.failureReason === undefined ? {} : { failureReason: parsed.failureReason }),
+      usageUnrecorded: parsed.usageUnrecorded,
       // A review with no answer because its model call failed says so, so the broker can leave that model out of the next review of the task.
       ...(parsed.status === "UNKNOWN" && modelFailure !== undefined ? { modelFailure } : {}),
       findings: parsed.findings,
