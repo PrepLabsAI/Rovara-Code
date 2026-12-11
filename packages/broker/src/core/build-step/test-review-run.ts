@@ -197,6 +197,16 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
 }
 
 
+/** Writes the row for this code: what was kept before, with the answers just asked put over it and their attempts counted. */
+async function keepReviews(deps: TaskFlowDeps, workspace: DocumentKey, digest: string, input: { kept: KeptRow | undefined; asked: Record<string, TestReviewOutcome>; testSources: ChangedTestSource[] }): Promise<void> {
+  const reviews: Record<string, TestReviewOutcome> = {};
+  for (const [claimId, outcome] of Object.entries(input.kept?.rules.reviews ?? {})) if (outcome !== undefined) reviews[claimId] = outcome;
+  const attempts: Record<string, number> = { ...(input.kept?.attempts ?? {}) };
+  for (const [claimId, outcome] of Object.entries(input.asked)) { reviews[claimId] = outcome; attempts[claimId] = (input.kept?.attempts[claimId] ?? 0) + 1; }
+  const json = (value: unknown): never => JSON.parse(JSON.stringify(value)) as never;
+  await deps.store.put({ item: { ...testReviewsKey(workspace, digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: digest, reviewedAt: (deps.now?.() ?? new Date()).toISOString(), reviews: json(reviews), attempts: json(attempts), testSources: json(input.testSources) } });
+}
+
 async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<"reviewed" | "already" | "not_applicable" | "unavailable"> {
   const { workflow, proof, read } = input;
   const digest = workflow.candidate?.digest;
@@ -213,11 +223,7 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
     const asked = await askOwedReviews(deps, task, input, parts, digest, kept);
     // What was kept and unsettled is no longer owed a review by the rule (the plan or proof moved on): nothing to ask, nothing to write.
     if (kept !== undefined && Object.keys(asked).length === 0) return "already";
-    const reviews: Record<string, TestReviewOutcome> = {};
-    for (const [claimId, outcome] of Object.entries(kept?.rules.reviews ?? {})) if (outcome !== undefined) reviews[claimId] = outcome;
-    const attempts: Record<string, number> = { ...(kept?.attempts ?? {}) };
-    for (const [claimId, outcome] of Object.entries(asked)) { reviews[claimId] = outcome; attempts[claimId] = (kept?.attempts[claimId] ?? 0) + 1; }
-    await deps.store.put({ item: { ...testReviewsKey(location.workspaceKey, digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: digest, reviewedAt: (deps.now?.() ?? new Date()).toISOString(), reviews: JSON.parse(JSON.stringify(reviews)) as never, attempts: JSON.parse(JSON.stringify(attempts)) as never, testSources: JSON.parse(JSON.stringify(testSources)) as never } });
+    await keepReviews(deps, location.workspaceKey, digest, { kept, asked, testSources });
     return "reviewed";
   } catch (error) {
     log(deps, { event: "test_review.not_kept", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });

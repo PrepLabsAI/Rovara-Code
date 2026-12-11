@@ -183,6 +183,29 @@ describe("the proof record says how, from the same kinds as the table", () => {
     expect(summaryOf(table())).toMatchObject({ status: "proven", provenBy: "browser-signed-out" });
   });
 
+  // Kills (12-11): a parent requirement labelled "signed-in" because a requirement UNDER it was proven by a signed-in scenario (the label read the parent's whole covered set, not its own scenarios).
+  it("a requirement is labelled signed-in only by its own scenarios, never by a child's", () => {
+    const text = 'The orders page has an "Export CSV" button';
+    const assertions = [{ kind: "visible" as const, testId: "export-csv", equals: true }, { kind: "text" as const, testId: "export-csv", equals: "Export CSV" }];
+    const p = plan(undefined, {
+      claims: [{ id: "1", text, children: [{ id: "1.1", text }] }] as never,
+      scenarioProves: { s1: ["1"], s2: ["1.1"] },
+      e2e: { scenarios: [{ scenarioId: "s1" }, { scenarioId: "s2", sessionPath: "c", role: "admin" }] } as never,
+    });
+    const failedAt = { kind: "visible" as const, expected: "visible" as const };
+    const built = buildProofTable({
+      plan: p, checkResults: [], scenarioRows: [{ scenarioId: "s1", title: "Parent", status: "PASSED" }, { scenarioId: "s2", title: "Child", status: "PASSED" }], testProof: undefined, candidateDigest: undefined,
+      testRules: { reviews: {}, testSources: [], changedSources: [], scenarios: {
+        scenarios: [{ scenarioId: "s1", assertions }, { scenarioId: "s2", assertions }], scenarioProves: { s1: ["1"], s2: ["1.1"] }, claims: [{ claimId: "1", text }, { claimId: "1.1", text }],
+        baseline: { status: "FAILED" as const, rows: [{ scenarioId: "s1", status: "FAILED" as const, failedAssertion: failedAt }, { scenarioId: "s2", status: "FAILED" as const, failedAssertion: failedAt }] },
+        candidate: { status: "PASSED" as const, rows: [{ scenarioId: "s1", status: "PASSED" as const }, { scenarioId: "s2", status: "PASSED" as const }] },
+      } },
+    });
+    expect(rowOf(built, "1.1").ruleVerdict).toMatchObject({ provenBy: ["scenario"], scenarioSignedIn: true });
+    expect(rowOf(built, "1").ruleVerdict).toMatchObject({ provenBy: ["scenario"] });
+    expect(rowOf(built, "1").ruleVerdict?.scenarioSignedIn).toBeUndefined();
+  });
+
   it("a requirement only a scenario proves is a browser check on the record: signed out without a session path, signed in with one", () => {
     expect(summaryOf(scenarioTable({}))).toMatchObject({ status: "proven", provenBy: "browser-signed-out" });
     expect(summaryOf(scenarioTable({ sessionPath: "c", role: "admin" }))).toMatchObject({ status: "proven", provenBy: "browser-signed-in" });

@@ -477,7 +477,7 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
   // Kills: re-asking the requirement that already ran when its sibling is retried (a second paid call).
   it("only the requirement whose review failed is asked again", async () => {
     let down = true;
-    const { deps, task, prompts } = world({ call: async (prompt) => { if (down && prompt.includes("refused")) throw new Error("outage"); return RECOVERED_REPLY; } });
+    const { deps, task, prompts } = world({ call: async (prompt) => { if (down && prompt.includes('"requirement":"A member')) throw new Error("outage"); return RECOVERED_REPLY; } });
     const workflow = workflowOf();
     await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
     const first = await keptOf(deps);
@@ -487,7 +487,7 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
     const asked = prompts.length;
     await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
     expect(prompts).toHaveLength(asked + 1);
-    expect(prompts[asked]).toContain("refused");
+    expect(prompts[asked]).toContain('"requirement":"A member');
     expect((await keptOf(deps))?.reviews["2"]).toMatchObject({ ran: true });
   });
 });
