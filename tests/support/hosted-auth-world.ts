@@ -7,8 +7,8 @@ import type { StandInPlan } from "../../packages/verifier/src/hosted-auth/standi
 /** A stand-in started in this process from a plan's own config file (round-tripped through the container's parser), listening on a free loopback port. */
 export async function startPlanStandIn(plan: StandInPlan): Promise<{ running: RunningStandIn; ledger: GoTrueLedgerLine[]; target: string }> {
   const ledger: GoTrueLedgerLine[] = [];
-  const config = parseStandInServerConfig(JSON.stringify({ ...plan.serverConfig, port: 0 }));
-  const running = await startStandInServer(config, { host: "127.0.0.1", record: (line) => ledger.push(line) });
+  const config = parseStandInServerConfig(JSON.stringify(plan.serverConfig));
+  const running = await startStandInServer(config, { host: "127.0.0.1", port: 0, record: (line) => ledger.push(line) });
   return { running, ledger, target: `http://127.0.0.1:${running.port}` };
 }
 

@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, mkdirS
 import { request as httpsRequest, createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildSync } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import { createProviderBridge } from "../../packages/verifier/src/hosted-auth/provider-bridge.js";
 import { findRealProviderAddresses, hostOfUrlLike, realProviderOfHost } from "../../packages/verifier/src/hosted-auth/provider-origins.js";
@@ -68,8 +69,8 @@ describe("the per-run certificate authority", () => {
     const tls = mintStandInTls({ hostnames: ["abc.supabase.co"] });
     const dir = mkdtempSync(join(tmpdir(), "standin-tls-"));
     writeFileSync(join(dir, "leaf.pem"), tls.leafCertificatePem); writeFileSync(join(dir, "leaf.key"), tls.leafKeyPem);
-    const config = parseStandInServerConfig(JSON.stringify({ ...plan.serverConfig, port: 0, tls: { certFile: join(dir, "leaf.pem"), keyFile: join(dir, "leaf.key") } }));
-    const running = await startStandInServer(config, { host: "127.0.0.1", record: () => undefined });
+    const config = parseStandInServerConfig(JSON.stringify({ ...plan.serverConfig, tls: { certFile: join(dir, "leaf.pem"), keyFile: join(dir, "leaf.key") } }));
+    const running = await startStandInServer(config, { host: "127.0.0.1", port: 0, record: () => undefined });
     try {
       const body = await new Promise<string>((done, fail) => httpsRequest({ host: "127.0.0.1", port: running.port, servername: "abc.supabase.co", ca: tls.caCertificatePem, path: "/auth/v1/health", headers: { host: "abc.supabase.co" } }, (response) => {
         let text = ""; response.on("data", (chunk) => { text += chunk; }); response.on("end", () => done(text));
@@ -196,6 +197,7 @@ function fakeDocker(options: { runCode?: number; ip?: string; statusAfterStart?:
       async run(args: string[]) {
         calls.push(args);
         if (args[0] === "run") { options.writeReady?.(args); return { code: options.runCode ?? 0, stdout: "id\n", stderr: "" }; }
+        if (args[0] === "inspect" && args[2] === "{{.State.Status}}") return { code: 0, stdout: `${options.statusAfterStart ?? "running"}\n`, stderr: "" };
         if (args[0] === "inspect") return { code: 0, stdout: `${options.statusAfterStart ?? "running"} ${options.ip ?? "172.30.0.9"}\n`, stderr: "" };
         return { code: 0, stdout: "", stderr: "" };
       },
@@ -351,5 +353,16 @@ describe("the stand-in slot on the e2e host", () => {
     expect(JSON.stringify(appArgs)).not.toContain("PRIVATE KEY");
     expect(registered.some((value) => value.includes("PRIVATE KEY"))).toBe(true);
     expect(readdirSync(join(runDir, "standin")).sort()).toEqual(["app.env", "build.env", "ca.pem", "config.json", "out", "tls"]);
+  });
+});
+
+describe("the stand-in container's entry point", () => {
+  it("loads node built-ins and its own sibling files only, so it starts in a 128 MiB container (no package, no contracts barrel)", () => {
+    const result = buildSync({ entryPoints: [join(process.cwd(), "packages/verifier/src/hosted-auth/standin-main.ts")], bundle: true, platform: "node", format: "esm", target: "node22", write: false, metafile: true, logLevel: "silent", packages: "external" });
+    const inputs = Object.keys(result.metafile.inputs);
+    expect(inputs.length).toBeGreaterThan(3);
+    for (const path of inputs) expect(path.startsWith("packages/verifier/src/hosted-auth/")).toBe(true);
+    const imports = Object.values(result.metafile.inputs).flatMap((input) => input.imports.map((item) => item.path));
+    expect(imports.filter((path) => !path.startsWith("node:") && !path.startsWith("packages/verifier/src/hosted-auth/"))).toEqual([]);
   });
 });

@@ -43,15 +43,15 @@ export function parseStandInServerConfig(raw: string): StandInServerConfig {
 export type RunningStandIn = Readonly<{ server: Server; port: number; close(): Promise<void> }>;
 /**
  * Starts the stand-in. `record` gets one line per request (method, path, status: never a body or a token). `host` is `0.0.0.0` in the container (its only network is the run's internal one) and
- * `127.0.0.1` in a test. A port of 0 picks a free one.
+ * `127.0.0.1` in a test. `port: 0` picks a free one.
  */
-export async function startStandInServer(config: StandInServerConfig, options: { host: string; record: (line: GoTrueLedgerLine) => void; readFile?: (path: string) => Buffer }): Promise<RunningStandIn> {
+export async function startStandInServer(config: StandInServerConfig, options: { host: string; /** A test's free port (0); the container always uses the config's. */ port?: number; record: (line: GoTrueLedgerLine) => void; readFile?: (path: string) => Buffer }): Promise<RunningStandIn> {
   const handler = HANDLERS[config.provider](config, options.record);
   const read = options.readFile ?? ((path: string) => readFileSync(path));
   const server = config.tls === null ? createHttpServer((request, response) => { void handler(request, response); })
     : createHttpsServer({ cert: read(config.tls.certFile), key: read(config.tls.keyFile), minVersion: "TLSv1.2" }, (request, response) => { void handler(request, response); });
   server.headersTimeout = 10_000; server.requestTimeout = 15_000; server.keepAliveTimeout = 5_000; server.maxHeadersCount = 50;
-  await new Promise<void>((done, fail) => { server.once("error", fail); server.listen(config.port, options.host, () => { server.off("error", fail); done(); }); });
+  await new Promise<void>((done, fail) => { server.once("error", fail); server.listen(options.port ?? config.port, options.host, () => { server.off("error", fail); done(); }); });
   const address = server.address();
   return { server, port: typeof address === "object" && address !== null ? address.port : config.port, close: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }) };
 }

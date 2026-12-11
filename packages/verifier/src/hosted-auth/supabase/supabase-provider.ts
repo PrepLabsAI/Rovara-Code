@@ -8,7 +8,15 @@ import { StandInPlanRefused, type BrowserCookie, type MintedSignIn, type StandIn
 
 /**
  * Lane R3-10: Supabase. The app is pointed at Rovara's GoTrue stand-in with environment only (never a code or file change in the customer's repo), the browser reaches it through the bridge, and a
- * signed-in session can be minted the way `@supabase/ssr` stores one. Checked against `@supabase/supabase-js` 2.120.0 and `@supabase/ssr` 0.12.7 on 2026-12-10 (see `cookie-name` below).
+ * signed-in session can be minted the way `@supabase/ssr` stores one. Checked on 2026-12-10 against the real `@supabase/supabase-js` 2.120.0 and `@supabase/ssr` 0.12.7 (installed in scratch, run against this
+ * stand-in): `signInWithPassword`, `getUser`, `refreshSession`, `getClaims`, and `createServerClient` reading a minted cookie all answer as they do from the hosted service.
+ *
+ * Not here, on purpose (follow-ups, noted for the plan):
+ *  - The LOCAL DATA STACK (about +8 h): roles that live in a `profiles` table behind row-level security, read through PostgREST, need local Postgres, PostgREST and GoTrue built from the repo's
+ *    `supabase/migrations`. Until it exists such an app reads "couldn't check" (the stand-in serves no `/rest/v1`: it answers 404 and the app's own error shows).
+ *  - A hosted name written into the app's code (`https://<ref>.supabase.co` in a source file): the slot can serve it (`fixedHostnames` over TLS with the per-run CA, plus the browser bridge), but
+ *    detecting it is lane R3-1's scan, so this provider asks for none.
+ *  - A minted session's refresh token is not known to the stand-in, so `refreshSession` on a minted session fails; the access token lasts an hour, longer than any run.
  */
 export const SUPABASE_STANDIN_ALIAS = "standin-supabase";
 export const SUPABASE_STANDIN_PORT = 54321;
