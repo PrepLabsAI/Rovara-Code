@@ -57,7 +57,9 @@ export interface ChatThreadInput {
 
 /** What became of it. `notice` names the fixed words the adapter says back (the adapter owns the words, never this module). */
 export type ChatThreadInputResult =
-  | { outcome: "captured"; notice: "answers_saved" | "plan_note_saved" | "note_saved" }
+  | { outcome: "captured"; notice: "answers_saved" | "note_saved" }
+  /** UX lane I: a note saved while the plan waits says it does not change the plan; `link` is the task's page in the web app (absent where its address is not known). */
+  | { outcome: "captured"; notice: "plan_note_saved"; link?: string }
   | { outcome: "duplicate" }
   | { outcome: "small_talk" }
   | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "not_saved" }
@@ -215,7 +217,9 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   if (posted.outcome === "refused") return posted.reason === "rate_limited" ? { outcome: "refused", notice: "rate_limited" } : NOT_SAVED;
   // Already saved (a repeat, or the other copy of the same mention): nothing was written.
   if (posted.repeated) return { outcome: "duplicate" };
-  return { outcome: "captured", notice: planReview ? "plan_note_saved" : "note_saved" };
+  if (!planReview) return { outcome: "captured", notice: "note_saved" };
+  const page = sessionPageUrl(deps.origin?.(), typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
+  return { outcome: "captured", notice: "plan_note_saved", ...(page === undefined ? {} : { link: page }) };
 }
 
 /** A Slack direct message with Rovara: its conversation id starts with `D` (a channel is `C`, a private channel `G`). */

@@ -233,7 +233,7 @@ export function hostedTaskShared(input: { store: DocumentStore; now: () => numbe
  * The ticket write-back for ONE company on a hosted install: a Linear ticket is written with the company's own OAuth connection only (`linearCompanyTracker`, which refuses any other company's scope before a token
  * is read); any other tracker has no write-back here. The handlers go on the company's milestones, the task log's first (its entries are then there when the thread is drawn) and the ticket's second, as on a laptop.
  *
- * What may leave is the project's own level (default `status_only`: unchanged for every project that exists). Above it, a task counts as shared when it was started from a ticket (`ticketStartedShared`, owner decision 254zzq:
+ * What may leave is the project's own level (default `full`; a project that saved `status_only` keeps it). Above it, a task counts as shared when it was started from a ticket (`ticketStartedShared`, owner decision 254zzq:
  * the ticket is a shared place and the project chose the level) or when the company's own session and People records say so (`taskSharedOf`; a web People entry counts only while that person's project grant is live now, `members`); a task only its owner can see that did not start from a ticket
  * stays at `status_only`: a Linear comment is seen by everyone who can see the ticket. A refresh told of a task that is not this company's is refused before anything is read or written.
  */

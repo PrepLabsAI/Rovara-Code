@@ -6,6 +6,7 @@
 // the reader may not take is said in words with its reason (it is not a dead button); an action a chat cannot press (adding a secret, reconnecting GitHub) is a link to the task page, and with no page address the words say
 // where to go. Every shortening of a text is counted in `shortened`, so a surface can report a drop (it does not hide one).
 import { TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
+import { approveOnPageWords } from "./plan-note-words.js";
 import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, actionWords, statusWordOf, stopRefWords } from "./words.js";
 
 const TEXT_MAX = 1_500;
@@ -145,7 +146,8 @@ export function renderLinearActivity(view: TaskView, ctx: RenderContext = {}): L
   const status = statusWordOf(view);
   const page = https(ctx.taskUrl);
   const act = view.action;
-  const doIt = act === undefined || !act.allowed ? "" : page === undefined ? `\n${act.label}: open the task in Rovara.` : linkLine(act.label, https(ctx.pageLinkFor?.(act)) ?? page);
+  // A plan cannot be approved from Linear: its words say where, plainly (UX lane I).
+  const doIt = act === undefined || !act.allowed ? "" : act.id === "plan.approve" ? `\n${approveOnPageWords(https(ctx.pageLinkFor?.(act)) ?? page)}` : page === undefined ? `\n${act.label}: open the task in Rovara.` : linkLine(act.label, https(ctx.pageLinkFor?.(act)) ?? page);
   switch (view.status) {
     case "working": return { type: "action", action: STAGE_ACTION_LABEL[view.stage], parameter: fit(view.headline, counter, 300) };
     case "needs_you": return { type: "elicitation", body: `${status}: ${fit(view.headline, counter)}${doIt}` };

@@ -30,7 +30,7 @@ export interface TicketPromptInput {
 }
 
 export type TicketPromptOutcome =
-  | { outcome: "saved" | "repeated" | "stopped" | "nothing_running" | "no_task" | "not_linked" | "not_yours" }
+  | { outcome: "saved" | "repeated" | "stopped" | "nothing_running" | "no_task" | "not_linked" | "not_yours"; /** UX lane I: the plan waits for review, so the saved note does not change it (the words say so). */ planWaits?: { sessionId: string } }
   | { outcome: "refused"; words: string };
 
 export interface TicketPromptDeps {
@@ -86,5 +86,6 @@ export async function deliverTicketPrompt(deps: TicketPromptDeps, input: TicketP
   });
   if (posted.outcome === "not_allowed") return NOT_YOURS;
   if (posted.outcome === "refused") return { outcome: "refused", words: posted.words };
-  return { outcome: posted.repeated ? "repeated" : "saved" };
+  const planWaits = task.workflow?.stage === "PLAN_REVIEW" && task.workflow.state === "WAITING";
+  return { outcome: posted.repeated ? "repeated" : "saved", ...(planWaits ? { planWaits: { sessionId: session.sessionId } } : {}) };
 }

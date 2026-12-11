@@ -24,6 +24,7 @@ import { AgentXError, INTAKE_WAIT_REASON_WORDS, OrgIdSchema, TrackerSearchError,
 import { ingestIntake, type IntakeActor, type IntakeCandidate, type IntakePorts } from "../core/intake/engine.js";
 import { ROVARA_TRIGGER_LABEL, admitTrackerStart } from "../core/intake/trigger.js";
 import type { TicketPromptInput, TicketPromptOutcome } from "../core-host/ticket-messages.js";
+import { planNoteSavedWords } from "../core/notifier/plan-note-words.js";
 import { TASK_MESSAGE_WORDS } from "../core-host/app/task-message.js";
 import { STOP_NOT_YOURS } from "../core/task-flow/stop-request.js";
 import { createLinearApiAccess, workspaceOfIssueUrl } from "../plugins/tracker/linear/api.js";
@@ -288,7 +289,8 @@ function outcomeSaid(result: Ring, links: AgentLinks | undefined): { type: "resp
 /** What a prompt that was not delivered says to the session, in Code's own plain words (never the message). `undefined`: nothing to say. */
 function promptWords(outcome: TicketPromptOutcome, links: AgentLinks | undefined, stop: boolean): string | undefined {
   switch (outcome.outcome) {
-    case "saved": case "repeated": return AGENT_PROMPT_HAVE;
+    // While the plan waits the note does not change it: the same sentence Slack says, with the task's page.
+    case "saved": case "repeated": return "planWaits" in outcome && outcome.planWaits !== undefined ? planNoteSavedWords(links?.task(outcome.planWaits.sessionId)) : AGENT_PROMPT_HAVE;
     case "stopped": return AGENT_PROMPT_STOPPED;
     case "nothing_running": return AGENT_PROMPT_NOTHING_RUNNING;
     case "no_task": return AGENT_PROMPT_NO_TASK;

@@ -6,7 +6,8 @@
 // were recorded before the project chose its level (`since`) are not drawn: the choice applies to what happens after it.
 //
 // Everything written here is already redacted when the log was written and is made inert again for the ticket (no mention, no markup, no link but a plain https address Rovara vouches for), one bounded block.
-import { PLAN_CARD_WORDS, TASK_LOG_SURFACE_WORDS, planCardPlainLines, type PlanOneScreen, type TaskLogEntry, type TaskLogEntryOf, type TicketUpdateLevel } from "@agentx/contracts";
+import { TASK_LOG_SURFACE_WORDS, planCardPlainLines, type PlanOneScreen, type TaskLogEntry, type TaskLogEntryOf, type TicketUpdateLevel } from "@agentx/contracts";
+import { approveOnPageWords } from "../notifier/plan-note-words.js";
 import { inertTicketLine, inertTicketTitle, plainHttpsLink } from "./text.js";
 
 export const ROOT_MAX_CHARS = 6_000;
@@ -87,9 +88,11 @@ const planRootLines = (plan: TaskLogEntryOf<"plan_summary">): string[] => (plan.
   : planCardTicketLines(plan.card));
 
 /** The "plan ready" reply: the card and where to decide it, or (no card) the older one-line notice. */
-function planReadyReply(plan: TaskLogEntryOf<"plan_summary"> | undefined, title: string, page: string): string {
-  if (plan?.card === undefined) return `Plan ready for review: "${inertTicketTitle(title)}".${plan === undefined ? "" : ` Risk: ${plan.risk}.`} Approve or ask for changes ${page}`;
-  return bounded([...planCardTicketLines(plan.card), `${PLAN_CARD_WORDS.approve} or ${PLAN_CARD_WORDS.askForChanges.toLowerCase()} ${page}`], REPLY_MAX_CHARS);
+function planReadyReply(plan: TaskLogEntryOf<"plan_summary"> | undefined, title: string, detail: string | undefined): string {
+  // UX lane I: no decision is made in Linear, and the card says so plainly (the same sentence on the ticket and in the session): "Approve on the Rovara page: <link>".
+  const approve = approveOnPageWords(detail);
+  if (plan?.card === undefined) return `Plan ready for review: "${inertTicketTitle(title)}".${plan === undefined ? "" : ` Risk: ${plan.risk}.`} ${approve}`;
+  return bounded([...planCardTicketLines(plan.card), approve], REPLY_MAX_CHARS);
 }
 
 export interface RootInput { title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined }
@@ -153,7 +156,7 @@ export function renderReplies(input: { title: string; level: TicketUpdateLevel; 
     if (newest?.moment === "plan_ready") {
       const plan = of(entries, "plan_summary").at(-1);
       const settled = of(entries, "approval").some((entry) => entry.at >= newest.at && entry.what !== "pull_request");
-      if (!settled) replies.push({ key: newest.key, reserved: true, at: newest.at, text: planReadyReply(plan, input.title, page) });
+      if (!settled) replies.push({ key: newest.key, reserved: true, at: newest.at, text: planReadyReply(plan, input.title, detail) });
     }
     for (const entry of of(entries, "pr")) {
       const links = [...new Set(entry.urls.flatMap((url) => plainHttpsLink(url) ?? []))];
