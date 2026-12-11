@@ -34,7 +34,7 @@ export async function appendTaskLog(store: Pick<DocumentStore, "put">, input: { 
 }
 
 /** Entries at the same instant keep the order things happen in: a milestone, the plan's summary, a question, its answer, a decision, the pull request. Then by key, so the order is the same on every read. */
-const KIND_RANK: Readonly<Record<TaskLogEntry["kind"], number>> = { status: 0, plan_summary: 1, question: 2, answer: 3, approval: 4, pr: 5, reminder: 6 };
+const KIND_RANK: Readonly<Record<TaskLogEntry["kind"], number>> = { status: 0, plan_summary: 1, question: 2, answer: 3, approval: 4, pr: 5, reminder: 6, design_first: 7 };
 const byTime = (a: TaskLogEntry, b: TaskLogEntry): number => (a.at !== b.at ? (a.at < b.at ? -1 : 1) : a.kind !== b.kind ? KIND_RANK[a.kind] - KIND_RANK[b.kind] : a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
 /** The task's log, oldest first, at most `TASK_LOG_ENTRIES_MAX` entries. Only this company's rows, only entries that parse. */

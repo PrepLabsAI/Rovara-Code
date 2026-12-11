@@ -25,8 +25,8 @@ export const TASK_PR_CHECKS = ["pass", "fail", "pending", "none"] as const;
 
 export const TASK_VIEW_TITLE_MAX = 80;
 export const TASK_VIEW_HEADLINE_MAX = 140;
-/** At most this many secondary actions (e.g. Request changes, Stop). */
-export const TASK_VIEW_SECONDARY_MAX = 2;
+/** At most this many secondary actions (e.g. Request changes, Design first, Reject). Three, so Reject stays on a plan card that also offers Design first (Code API 1.47, still unreleased). */
+export const TASK_VIEW_SECONDARY_MAX = 3;
 
 export type TaskViewPullRequest = { repo: string; url: string; number: number; state: (typeof TASK_PR_STATES)[number]; checks: (typeof TASK_PR_CHECKS)[number] };
 /** What a task spent through ONE AI source, in dollars: the source's id (`rovara`, `anthropic_key`, `bedrock_byo`, ...) and the amount. A source that was not used has no row. */

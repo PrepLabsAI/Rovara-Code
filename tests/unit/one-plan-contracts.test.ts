@@ -61,7 +61,7 @@ describe("TaskView: a tolerant read", () => {
     expect(view!.wait).toBeUndefined();
     expect(view!.proof).toEqual(EMPTY_PROOF);
     expect(view!.prs).toHaveLength(1);
-    expect(view!.secondary).toHaveLength(2);
+    expect(view!.secondary).toHaveLength(3);
     expect(view!.proofHere).toBe("");
   });
 

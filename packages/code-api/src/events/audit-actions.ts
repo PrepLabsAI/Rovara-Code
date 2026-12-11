@@ -82,6 +82,7 @@ export const CODE_AUDIT_ACTIONS = [
   "decision.approved_anyway",
   "decision.changes_requested",
   "decision.rejected",
+  "design.first_chosen",
   "environment.saved",
   "eval.approve_requested",
   "eval.health_claimed",

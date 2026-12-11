@@ -15,6 +15,7 @@ import {
 import { describeApprove, describeApproveAnyway, describeReject, describeRequestChanges, performApprove, performApproveAnyway, performReject, performRequestChanges, planApproveAnywayRisk, planApproveAnywayWhen, planApproveRisk, planApproveWhen, planWhen } from "./effects/plan.js";
 import { describeHoldRelease, holdReleaseRisk, holdReleaseWhen, performHoldRelease } from "./effects/hold.js";
 import { performRemindAdmins, remindAdminsWhen } from "./effects/remind-admins.js";
+import { describeDesignFirst, designFirstWhen, performDesignFirst } from "./effects/design-first.js";
 import type { TaskActionEntry } from "./types.js";
 
 const routine = (): TaskActionRisk => "routine";
@@ -48,6 +49,7 @@ export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "people.view", who: "readers", risk: routine, label: wordsOf("people.view"), when: (env, task) => (env.people === undefined ? undefined : peopleViewWhen(task)), perform: performPeopleView },
   { id: "people.take-ownership", who: "take-over", risk: routine, label: wordsOf("people.take-ownership"), when: (env, task, caller) => takeOwnershipWhen(env, task, caller), describe: describeTakeOwnership, perform: performTakeOwnership },
   { id: "task.remind-admins", who: "owner", risk: routine, label: wordsOf("task.remind-admins"), when: (env, task, caller) => remindAdminsWhen(env, task, caller), perform: performRemindAdmins },
+  { id: "design.first", who: "plan-decider", risk: money, label: wordsOf("design.first"), when: (env, task, caller) => designFirstWhen(env, task, caller), describe: (env, caller, task, binding) => describeDesignFirst(env, caller, task, binding), perform: performDesignFirst },
   // Held for the second cut: declared, never offered (a surface lists them as excluded, with their reason).
   { id: "people.add", who: "held", risk: () => "high", label: wordsOf("people.add"), when: heldWhen, perform: performHeld },
   { id: "people.set-role", who: "held", risk: () => "high", label: wordsOf("people.set-role"), when: heldWhen, perform: performHeld },

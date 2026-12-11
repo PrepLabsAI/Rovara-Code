@@ -124,6 +124,12 @@ export function createDesignReviewSteps(runtime: DesignReviewRuntime): Omit<Desi
       return effective !== undefined && effective.setting.mode !== "never";
     },
 
+    async startFor(deps, task) {
+      if (!designReviewEnabled(runtime.env)) return undefined;
+      const effective = await readEffectiveWhenAllowed(runtime.reader, deps.companyId, task.project);
+      return effective === undefined || effective.setting.mode === "never" ? undefined : { tier: effective.setting.tier, capUsd: effective.setting.capUsdPerTask };
+    },
+
     async reviewAlwaysOn(deps, project) {
       if (!designReviewEnabled(runtime.env)) return false;
       const effective = await readEffectiveWhenAllowed(runtime.reader, deps.companyId, project);
