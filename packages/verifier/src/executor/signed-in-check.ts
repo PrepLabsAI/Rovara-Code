@@ -1,0 +1,126 @@
+// R3-2: the signed-in page check of one run, on the e2e host's executor, with no repo contract.
+//
+// The run starts the app for the base code and then for the change (the same two sides as rung 2's page checks), signs each role in by the recipe's session path, evaluates the plan's frozen assertions for that role on that
+// side, and hands the two sides to the pure rule (`signedInProofOf`, contracts). This file owns the order of those steps and four guards; the driver (`signed-in-chromium.ts` in the executor, a fake in a test) owns the
+// browser and the app process.
+//   - A sign-in that does not work is the result "couldn't check", never a fail: the driver says `failed` or `unavailable`, and the rule reads both as "couldn't check".
+//   - Every value a session path issues or mints is told to the register BEFORE it is used (`registerIssued`), so nothing the run writes can carry one.
+//   - Nothing leaves the run but verdicts: a driver's diagnostic line is redacted, and a line that held a value of the run (an account or a session value, in any spelling) ends the run as "couldn't check: output_leak" with the
+//     line and the sides dropped. The finished output is scanned once more as bytes.
+//   - The app is only started with env the recipe allows (`signedInAppEnv`, host side), and a run whose env points outside the run's network never starts (`recipe_refused`).
+// The check writes nothing to the customer's repo and holds no value of the run after it returns.
+import {
+  SIGNED_IN_PATH_WORDS, SIGNED_IN_WORDS, SignedInRunOutputSchema, signedInProofOf, signedInRoleCheckIssues,
+  type SessionPath, type SignedInAssertionResult, type SignedInPageAssertion, type SignedInProof, type SignedInRecipe, type SignedInRoleCheck, type SignedInRunOutput, type SignedInSide,
+} from "@agentx/contracts";
+import { externalEnvNames } from "./signed-in-egress.js";
+import type { SignedInIssuedValue, SignedInSecrets } from "./signed-in-secrets.js";
+
+export type SignedInSideName = "base" | "candidate";
+/** What a driver hands back for one sign-in. `session` is opaque to this file. `detail` is a diagnostic line for the log: it is redacted and scanned here. */
+export type SignedInSignInResult<Session> =
+  | Readonly<{ status: "ok"; session: Session; issued: readonly SignedInIssuedValue[]; detail?: string }>
+  | Readonly<{ status: "failed" | "unavailable"; issued?: readonly SignedInIssuedValue[]; detail?: string }>;
+
+export type SignedInDriver<Session> = Readonly<{
+  startApp(side: SignedInSideName, env: Readonly<Record<string, string>>): Promise<"ready" | "app_did_not_start" | "time_limit">;
+  stopApp(side: SignedInSideName): Promise<void>;
+  /** Connections the app's own process tried to open outside the run's network on this side (counted by the host's network, never by the app). */
+  egressAttempts(side: SignedInSideName): number;
+  /** Requests the browser tried to make outside the app's origin, refused. */
+  blockedBrowserRequests(): number;
+  signIn(input: { side: SignedInSideName; path: SessionPath; recipe: SignedInRecipe; roleProfileId: string }): Promise<SignedInSignInResult<Session>>;
+  evaluate(session: Session, assertion: SignedInPageAssertion): Promise<SignedInAssertionResult>;
+  closeSession(session: Session): Promise<void>;
+}>;
+
+export type SignedInCheckInput<Session> = Readonly<{
+  recipe: SignedInRecipe;
+  /** The approved plan's frozen assertions (rung 2's `pageAssertionsOf(plan.pageChecks)`) and each role's two. */
+  assertions: readonly SignedInPageAssertion[];
+  roleChecks: readonly SignedInRoleCheck[];
+  claimText: string;
+  /** The env the host starts the app with (`signedInAppEnv`). Checked here for an address outside the run's network. */
+  appEnv: Readonly<Record<string, string>>;
+  /** The run's own services (their names on the internal network), so that a database URL is not read as an outside address. */
+  serviceHosts?: readonly string[];
+  secrets: SignedInSecrets;
+  driver: SignedInDriver<Session>;
+  signal?: AbortSignal;
+}>;
+
+export type SignedInCheckResult = Readonly<{
+  proof: SignedInProof;
+  /** The run's output: fixed shape, verdicts and counts only. */
+  output: SignedInRunOutput;
+  /** Diagnostic lines, redacted and clean of every value of the run; empty when the run was dropped for a leak. */
+  diagnostics: readonly string[];
+}>;
+
+const EMPTY_SIDE: SignedInSide = { app: "app_did_not_start", roles: {}, egressAttempts: 0 };
+
+function dropped(path: SessionPath, reason: "output_leak" | "recipe_refused" | "session_path_not_available", counts: { blocked: number; egress: number }): SignedInCheckResult {
+  const proof: SignedInProof = { status: "couldnt_check", reason, sentence: SIGNED_IN_WORDS[reason] };
+  return { proof, diagnostics: [], output: { schemaVersion: "signed-in-run/v1", ...proof, sessionPath: path, blockedBrowserRequests: counts.blocked, egressAttempts: counts.egress, sessionPathWords: SIGNED_IN_PATH_WORDS[path] } };
+}
+
+/** Runs the check. Never throws for a driver's failure: a throw from the driver is a sign-in that did not work or an assertion with no verdict. */
+export async function runSignedInCheck<Session>(input: SignedInCheckInput<Session>): Promise<SignedInCheckResult> {
+  const { recipe, driver, secrets } = input;
+  const path = recipe.sessionPath;
+  const none = { blocked: 0, egress: 0 };
+  // The recipe and the plan's assertions must be well formed, and the app's env must stay inside the run's network, before anything starts.
+  if (signedInRoleCheckIssues(recipe, input.roleChecks, input.assertions).length > 0) return dropped(path, "recipe_refused", none);
+  if (externalEnvNames(input.appEnv, input.serviceHosts).length > 0) return dropped(path, "recipe_refused", none);
+
+  const diagnostics: string[] = [];
+  let leaked = false;
+  let unavailable = false;
+  const note = (detail: string | undefined) => {
+    if (detail === undefined) return;
+    const clean = secrets.redact(detail);
+    if (clean !== detail || secrets.scan(new TextEncoder().encode(detail))) leaked = true;
+    diagnostics.push(clean.slice(0, 500));
+  };
+  const tell = (values: readonly SignedInIssuedValue[] | undefined) => { if (values !== undefined && values.length > 0) secrets.registerIssued(values); };
+  const assertionById = new Map(input.assertions.map((assertion) => [assertion.id, assertion]));
+
+  const runSide = async (side: SignedInSideName): Promise<SignedInSide> => {
+    let app: Awaited<ReturnType<typeof driver.startApp>>;
+    try { app = await driver.startApp(side, input.appEnv); } catch { app = "app_did_not_start"; }
+    try {
+      if (app !== "ready") return { ...EMPTY_SIDE, app };
+      const roles: Record<string, { signIn: "ok" | "failed"; assertions: Record<string, SignedInAssertionResult> }> = {};
+      for (const check of input.roleChecks) {
+        input.signal?.throwIfAborted();
+        let signed: SignedInSignInResult<Session>;
+        try { signed = await driver.signIn({ side, path, recipe, roleProfileId: check.profileId }); } catch { signed = { status: "failed" }; }
+        tell(signed.issued);
+        note(signed.detail);
+        if (signed.status === "unavailable") unavailable = true;
+        if (signed.status !== "ok") { roles[check.profileId] = { signIn: "failed", assertions: {} }; continue; }
+        const results: Record<string, SignedInAssertionResult> = {};
+        try {
+          for (const id of [check.positive, check.negative]) {
+            const assertion = assertionById.get(id)!;
+            try { results[id] = await driver.evaluate(signed.session, assertion); } catch { results[id] = "not_run"; }
+          }
+        } finally { await driver.closeSession(signed.session).catch(() => undefined); }
+        roles[check.profileId] = { signIn: "ok", assertions: results };
+      }
+      return { app: "ready", roles, egressAttempts: driver.egressAttempts(side) };
+    } finally { await driver.stopApp(side).catch(() => undefined); }
+  };
+
+  const base = await runSide("base");
+  const candidate = await runSide("candidate");
+  const counts = { blocked: driver.blockedBrowserRequests(), egress: base.egressAttempts + candidate.egressAttempts };
+  if (leaked) return dropped(path, "output_leak", counts);
+  if (unavailable) return dropped(path, "session_path_not_available", counts);
+
+  const proof = signedInProofOf({ claimText: input.claimText, recipe, assertions: input.assertions, roleChecks: input.roleChecks, base, candidate });
+  const output = SignedInRunOutputSchema.parse({ schemaVersion: "signed-in-run/v1", ...proof, sessionPath: path, sides: { base, candidate }, blockedBrowserRequests: counts.blocked, egressAttempts: counts.egress, sessionPathWords: SIGNED_IN_PATH_WORDS[path] });
+  // The finished output, once more, as bytes: nothing of the run may be in it, in any spelling.
+  if (secrets.scan(new TextEncoder().encode(JSON.stringify({ output, diagnostics })))) return dropped(path, "output_leak", counts);
+  return { proof, output, diagnostics };
+}

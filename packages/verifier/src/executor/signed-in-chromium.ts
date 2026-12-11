@@ -1,0 +1,150 @@
+// R3-2: the signed-in run's driver, in the executor's Chromium. It owns the browser contexts and the app process; `runSignedInCheck` (signed-in-check.ts) owns the order and the guards.
+//
+// One browser context per role and side, made fresh: nothing is shared between roles or sides. Every context passes through the egress guard (only the app's own origin is loaded), tracing is never started and no
+// picture or video is taken, so the keystrokes of a sign-in are in no file. The three session paths (RUNG3-SPIKE-1210.md section 1):
+//   a  the seeded account of the role signs in through the app's own form, found by the labels the recipe names (never a test id).
+//   b  the app's own sign-up (R3-4 supplies `signUp`); without it the path reads as "unavailable", which the check reports as "couldn't check".
+//   c  a cookie Rovara minted with the run's signing secret (R3-3 supplies `minter`, one per stack); without it the path is "unavailable".
+// Every cookie and storage value the sign-in leaves is returned as an issued value, for the register to be told before the session is used. A failure of any step is "failed" with no message: the page's text and what was typed
+// never become an error.
+import type { Browser, BrowserContext, Page } from "playwright-core";
+import type { E2EExecutorAccount, SessionPath, SignedInAssertionResult, SignedInPageAssertion, SignedInRecipe, SignedInRole } from "@agentx/contracts";
+import { createEgressGuard, type EgressGuard } from "./signed-in-egress.js";
+import type { SignedInDriver, SignedInSideName, SignedInSignInResult } from "./signed-in-check.js";
+import type { SignedInIssuedValue } from "./signed-in-secrets.js";
+
+/** The cookie Rovara makes for a role on path `c`. One helper per stack (R3-3) is written into the sandbox's test folder at run time and deleted; here it is a function the caller supplies. */
+export type SignedInMinter = (input: { recipe: SignedInRecipe; role: SignedInRole; account: Pick<E2EExecutorAccount, "email" | "password">; signingSecret: string | undefined }) => Promise<{ name: string; value: string }>;
+/** Path `b`: signs the account up through the app's own form on this page (R3-4). True when the app accepted it. */
+export type SignedInSignUp = (input: { page: Page; origin: string; recipe: SignedInRecipe; role: SignedInRole; account: Pick<E2EExecutorAccount, "email" | "password"> }) => Promise<boolean>;
+
+export type SignedInChromiumInput = Readonly<{
+  browser: Browser;
+  /** The app's own origin: `http://app:4317` on the e2e host's run network, loopback in a test. */
+  origin: string;
+  app: Readonly<{ start(side: SignedInSideName, env: Readonly<Record<string, string>>): Promise<"ready" | "app_did_not_start" | "time_limit">; stop(side: SignedInSideName): Promise<void>; egressAttempts?(side: SignedInSideName): number }>;
+  accounts: readonly E2EExecutorAccount[];
+  signingSecret?: string | undefined;
+  minter?: SignedInMinter;
+  signUp?: SignedInSignUp;
+  /** Test seam: the guard. Defaults to the one for `origin`. */
+  guard?: EgressGuard;
+}>;
+
+type Session = Readonly<{ context: BrowserContext; recipe: SignedInRecipe }>;
+const STEP_MS = 5_000;
+const SETTLE_MS = 600;
+const VISIBLE_MS = 3_000;
+const LOGIN_PATH = /(?:^|\/)(?:log-?in|sign-?in|signin|sign-?up|auth)(?:\/|$)/iu;
+const fold = (text: string) => text.replace(/\s+/gu, " ").trim();
+const originOf = (url: string): string | undefined => { try { return new URL(url).origin; } catch { return undefined; } };
+
+type PageResponse = Awaited<ReturnType<Page["goto"]>>;
+
+/** What the page's own answer settles, or undefined when the expectation has to be looked at: off the app, taken to a sign-in page (the session did not hold: "couldn't check", never an absent element), a missing page, an error. */
+function pageVerdict(page: Page, response: PageResponse, assertion: SignedInPageAssertion, origin: string): SignedInAssertionResult | undefined {
+  if (response === null || originOf(page.url()) !== origin) return "not_run";
+  const here = new URL(page.url()).pathname;
+  if (here !== assertion.route && LOGIN_PATH.test(here) && !LOGIN_PATH.test(assertion.route)) return "not_run";
+  const status = response.status();
+  if (status === 404 || status === 410) return assertion.kind === "hidden" ? "pass" : "fail";
+  return status >= 400 ? "not_run" : undefined;
+}
+
+/** The expectation itself, on a page that loaded: `visible`, `hidden`, or `text` equal to the plan's text (spaces folded). */
+async function expectationOf(page: Page, assertion: SignedInPageAssertion): Promise<SignedInAssertionResult> {
+  const target = ("name" in assertion.by ? page.getByRole(assertion.by.role as Parameters<Page["getByRole"]>[0], { name: assertion.by.name }) : page.getByText(assertion.by.text)).first();
+  if (assertion.kind === "hidden") {
+    await page.waitForTimeout(SETTLE_MS);
+    return (await target.isVisible()) ? "fail" : "pass";
+  }
+  const shown = await target.waitFor({ state: "visible", timeout: VISIBLE_MS }).then(() => true, () => false);
+  if (!shown) return "fail";
+  if (assertion.kind === "visible") return "pass";
+  return fold(await target.innerText({ timeout: STEP_MS })) === fold(assertion.equals ?? "") ? "pass" : "fail";
+}
+
+export function createChromiumSignedInDriver(input: SignedInChromiumInput): SignedInDriver<Session> {
+  const origin = new URL(input.origin).origin;
+  const guard = input.guard ?? createEgressGuard(origin);
+  const accountOf = (profileId: string) => input.accounts.find((account) => account.profileId === profileId);
+
+  const newContext = async (): Promise<BrowserContext> => {
+    const context = await input.browser.newContext({ serviceWorkers: "block", acceptDownloads: false });
+    // Only the app's own origin is loaded. Anything else is refused and counted; a refused request never carries the context's cookies anywhere.
+    await context.route("**/*", (routed) => (guard.allows(routed.request().url()) ? routed.continue() : routed.abort("blockedbyclient")));
+    return context;
+  };
+
+  /** The values the context holds after a sign-in, as the register classifies them. */
+  async function issuedBy(context: BrowserContext): Promise<SignedInIssuedValue[]> {
+    const state = await context.storageState();
+    return [
+      ...state.cookies.map((cookie): SignedInIssuedValue => ({ kind: "cookie", name: cookie.name, value: cookie.value, httpOnly: cookie.httpOnly, minted: false })),
+      ...state.origins.flatMap((item) => item.localStorage.map((entry): SignedInIssuedValue => ({ kind: "storage", name: entry.name, value: entry.value }))),
+    ];
+  }
+
+  /** Fills the app's own form by label and role, presses its button, and waits to be taken off the form. */
+  async function formSignIn(page: Page, recipe: SignedInRecipe, account: Pick<E2EExecutorAccount, "email" | "password">): Promise<boolean> {
+    const form = recipe.form;
+    if (form === undefined) return false;
+    const response = await page.goto(new URL(form.path, origin).href, { waitUntil: "load", timeout: STEP_MS });
+    if (response === null || response.status() >= 400 || originOf(page.url()) !== origin) return false;
+    await page.getByLabel(form.emailLabel).first().fill(account.email, { timeout: STEP_MS });
+    await page.getByLabel(form.passwordLabel).first().fill(account.password, { timeout: STEP_MS });
+    await page.getByRole("button", { name: form.submitName }).first().click({ timeout: STEP_MS });
+    // A bad password leaves the person on the form: the sign-in worked only if the page moved off it.
+    await page.waitForURL((url) => url.origin === origin && url.pathname !== form.path, { timeout: STEP_MS });
+    return true;
+  }
+
+  return Object.freeze({
+    startApp: (side: SignedInSideName, env: Readonly<Record<string, string>>) => input.app.start(side, env),
+    stopApp: (side: SignedInSideName) => input.app.stop(side),
+    egressAttempts: (side: SignedInSideName) => input.app.egressAttempts?.(side) ?? 0,
+    blockedBrowserRequests: () => guard.blocked(),
+
+    async signIn({ path, recipe, roleProfileId }: { side: SignedInSideName; path: SessionPath; recipe: SignedInRecipe; roleProfileId: string }): Promise<SignedInSignInResult<Session>> {
+      const role = recipe.roles.find((item) => item.profileId === roleProfileId);
+      const account = accountOf(roleProfileId);
+      if (role === undefined || account === undefined) return { status: "failed" };
+      if (path === "c" && input.minter === undefined) return { status: "unavailable" };
+      if (path === "b" && input.signUp === undefined) return { status: "unavailable" };
+      let context: BrowserContext | undefined;
+      try {
+        context = await newContext();
+        if (path === "c") {
+          const cookie = await input.minter!({ recipe, role, account, signingSecret: input.signingSecret });
+          // Told to the register in the issued list, before the first page is opened with it.
+          const minted: SignedInIssuedValue = { kind: "cookie", name: cookie.name, value: cookie.value, httpOnly: true, minted: true };
+          await context.addCookies([{ name: cookie.name, value: cookie.value, url: origin, httpOnly: true, sameSite: "Lax" }]);
+          return { status: "ok", session: { context, recipe }, issued: [minted] };
+        }
+        const page = await context.newPage();
+        if (path === "b" && !(await input.signUp!({ page, origin, recipe, role, account }))) { await context.close().catch(() => undefined); return { status: "failed" }; }
+        if (!(await formSignIn(page, recipe, account))) { await context.close().catch(() => undefined); return { status: "failed" }; }
+        const issued = await issuedBy(context);
+        await page.close().catch(() => undefined);
+        return { status: "ok", session: { context, recipe }, issued };
+      } catch {
+        // No message: what the page showed and what was typed never become an error.
+        const issued = context === undefined ? [] : await issuedBy(context).catch(() => []);
+        await context?.close().catch(() => undefined);
+        return { status: "failed", issued };
+      }
+    },
+
+    async evaluate(session: Session, assertion: SignedInPageAssertion): Promise<SignedInAssertionResult> {
+      let page: Page | undefined;
+      try {
+        page = await session.context.newPage();
+        const response = await page.goto(new URL(assertion.route, origin).href, { waitUntil: "load", timeout: STEP_MS });
+        const shown = pageVerdict(page, response, assertion, origin);
+        return shown ?? (await expectationOf(page, assertion));
+      } catch { return "not_run"; } finally { await page?.close().catch(() => undefined); }
+    },
+
+    async closeSession(session: Session): Promise<void> { await session.context.close().catch(() => undefined); },
+  });
+}
