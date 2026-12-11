@@ -258,7 +258,7 @@ export function isKnownReason(reason: string): reason is ErrorReason {
   return (ERROR_REASONS as readonly string[]).includes(reason);
 }
 
-/** `said`: in-process only (never put on the wire by `errorShapeOf`): the words a task action refusal has beyond its reason, which the door then sends as the sentence. */
+/** `said`: words for the person that say more than the reason's fixed line (a refused reminder says when the next is allowed); in-process only (never put on the wire by `errorShapeOf`): a surface that draws a refusal shows them instead of the reason's line, and the door sends them as the sentence. */
 export interface AgentXErrorDetail { reason?: ErrorReason; writes?: TaskActionWrites; said?: string }
 
 export class AgentXError extends Error {

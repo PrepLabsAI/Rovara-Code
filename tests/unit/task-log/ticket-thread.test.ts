@@ -2,7 +2,7 @@
 // At `status_only` the output is byte for byte what it was before the levels existed (the golden tests below spell the words out, they do not call the code that makes them).
 import { describe, expect, it } from "vitest";
 import {
-  TrackerWriteRefusedError, change, intakeItemIdOf, intakeItemKey, ticketUpdateCallsKey, type CodeMilestone, type ExternalAccountRef, type OrgId, type TicketUpdateLevel, type Tracker, type TaskLogEntry,
+  ADMIN_WAIT_WORDS, TrackerWriteRefusedError, change, intakeItemIdOf, intakeItemKey, ticketUpdateCallsKey, type CodeMilestone, type ExternalAccountRef, type OrgId, type TicketUpdateLevel, type Tracker, type TaskLogEntry,
 } from "@agentx/contracts";
 import {
   THREAD_REPLIES_PER_TASK, THREAD_REPLIES_RESERVED, THREAD_ROOT_EDITS_PER_TASK, THREAD_ROOT_EDIT_GAP_MS, refreshTicketThread, sendTicketUpdate, saveTicketUpdates, type TicketUpdatesDependencies,
@@ -255,6 +255,22 @@ describe("the level is the gate, by kind", () => {
     expect(replies.some((text) => text.startsWith('Plan ready for review: "Refunds fail". Risk: medium. Approve on the Rovara page: https://app.example.test/tasks/'))).toBe(true);
     expect(replies.some((text) => text.startsWith("Pull request opened:\nPull request: https://github.com/example/demo/pull/7"))).toBe(true);
     for (const reply of w.comments().slice(1)) expect(reply.parentId).toBe("c1");
+  });
+
+  it("a plan that waits on a company admin says so in the plan-ready reply: the words only, no admin names, no button, no dollar figure", async () => {
+    const replyOf = async (adminWait: true | undefined) => {
+      const w = await world({ level: "full" });
+      const at = new Date(w.h.clock.now + 10_000).toISOString();
+      await w.log([statusEntryOf({ kind: "plan_ready", at })!, planSummaryEntryOf({ revision: 1, at, needed: "Add a cap to campaigns", lines: ["Add a field"], risk: "medium", estimate: "$40 to $90", ...(adminWait === undefined ? {} : { adminWait }) })!]);
+      await sendTicketUpdate(w.deps(), w.milestone("started"));
+      return w.comments().slice(1).map((write) => write.value).find((text) => text.startsWith("Plan ready for review"));
+    };
+    const waiting = await replyOf(true);
+    expect(waiting).toContain(ADMIN_WAIT_WORDS);
+    expect(waiting).not.toMatch(/\$|Remind|Admins:/u);
+    const ordinary = await replyOf(undefined);
+    expect(ordinary).toBeDefined();
+    expect(ordinary).not.toContain(ADMIN_WAIT_WORDS);
   });
 
   it("never sends a reply for a question that was answered, or a plan that was decided", async () => {

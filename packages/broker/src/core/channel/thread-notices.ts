@@ -19,7 +19,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { applicationNoticeText } from "../e2e/application-notices.js";
 import {
-  EVAL_CI_LINE_PATTERN, INDEX_EXPIRY_ATTRIBUTE, PLAN_CARD_WORDS, SESSION_RETENTION_DAYS, change, orgScoped, planCardApproveLabel, planCardPlainText, when,
+  ADMIN_NAMES_MAX, ADMIN_WAIT_WORDS, adminWaitNamesLine, EVAL_CI_LINE_PATTERN, INDEX_EXPIRY_ATTRIBUTE, PLAN_CARD_WORDS, SESSION_RETENTION_DAYS, change, orgScoped, planCardApproveLabel, planCardPlainText, when,
   type AgentSessionRecord, type ChannelAdapter, type ChannelEvent, type ConversationRef, type CodeMilestone, type CodeMilestoneKind, type DocumentKey, type DocumentStore, type OrgId, type PlanOneScreen, type RegistryView, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { CodeMilestoneHandler } from "../milestones/milestones.js";
@@ -27,6 +27,7 @@ import type { DecisionGate } from "../decisions/approval-gate.js";
 import { CHAT_METHOD_PREFIX } from "../decisions/strong-methods.js";
 import { WORKFLOW_DOCUMENT_KIND, currentDocumentType, waitingDocumentDigest } from "../decisions/workflow-subject.js";
 import { taskKey } from "../task-flow/keys.js";
+import { waitsOnAdminRule } from "../decisions/waiting-index.js";
 import { statusOfTask } from "../task-view/status.js";
 import type { AttentionKind } from "../notify/attention.js";
 import { readPlanFeature } from "../report/plan-feature.js";
@@ -125,8 +126,19 @@ export interface ThreadNoticeDeps {
    * at each press, for whoever presses); otherwise the cards are exactly what they were.
    */
   taskActions?: OfferCapabilities | undefined;
+  /** The company's live owners and admins (display names), for the plan card of a plan that waits on one (over the spending limit). A read that fails, or none given: the card says an admin is needed and names nobody. */
+  companyAdmins?: (() => Promise<readonly { name: string }[]>) | undefined;
   log?: Log | undefined;
 }
+
+/** The two lines a plan card carries while the plan waits on a company admin, each after a line break: the words, and who the admins are (at most five, then "and N more"). No dollar figure. Empty for a plan that does not wait on one. */
+async function adminWaitLines(deps: Pick<ThreadNoticeDeps, "companyAdmins">, task: object): Promise<string> {
+  if (!waitsOnAdminRule(task)) return "";
+  const names = await Promise.resolve(deps.companyAdmins?.()).then((admins) => (admins ?? []).map((admin) => oneSafeName(admin.name)).filter((name) => name !== "")).catch((): string[] => []);
+  const line = adminWaitNamesLine(names.slice(0, ADMIN_NAMES_MAX), Math.max(0, names.length - ADMIN_NAMES_MAX));
+  return `\n${line === "" ? ADMIN_WAIT_WORDS : `${ADMIN_WAIT_WORDS}\n${line}`}`;
+}
+const oneSafeName = (name: string): string => name.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 80);
 
 const sha = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 const eventIdOf = (orgId: OrgId, sessionId: string, key: string): string => `evt_${createHash("sha256").update(JSON.stringify(["thread-notice", orgId, sessionId, key]), "utf8").digest("base64url").slice(0, 32)}`;
@@ -390,7 +402,9 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
         // The card's own words (one shape for the web, chat, tickets and the pull request); only a task whose card cannot be built keeps the plain line.
         const card = await Promise.resolve(deps.planCard?.(taskId, workflow as WorkflowSnapshot)).catch(() => undefined);
         const headline = planCardHeadline(card, `The ${ready}. Risk: ${risk}.`);
-        const words = `${headline}${leavesOutWords(leavesOut, box)}${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
+        // A plan above the company's spending limit for one task waits on a company admin: the card says so, names the admins and (where the host serves it) offers "Remind the admins". No dollar figure (a thread is read by more than the task's people).
+        const adminWait = await adminWaitLines(deps, task);
+        const words = `${headline}${adminWait}${leavesOutWords(leavesOut, box)}${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
         // Request changes asks "What should change?" in a form the chat opens (an adapter that declares `forms`); a chat with none sends the person to the task page for it instead, and the card offers Approve alone.
         const asks = adapter.capabilities.forms === true;
         const extra = planCardExtra({ chatTakes, asks, taskUrl, footer: deps.footer, registry: takesTaskActions(adapter.capabilities, deps.taskActions) });

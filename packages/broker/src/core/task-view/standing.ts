@@ -4,7 +4,8 @@
 //
 // The pill is derived from the reader, so no surface looks a decision up itself: `Needs you` for the person the decision waits on (the owner, a co-owner), `Needs the task owner` for anyone else who may read it, `In review` while a pull
 // request waits (merge is never a "Needs you" move), `Waiting` for every system wait. A person who may not read the task gets no standing at all (undefined: the surface says "not found").
-import { DECISION_MOVES, ROLE_WORDS, planNeedsAdmin, pillOf, type ActionOffer, type PillView, type RoleKey, type TaskStandingMembers, type TaskStatus, type TaskViewCore } from "@agentx/contracts";
+import { ADMIN_NAMES_MAX, ADMIN_WAIT_WORDS, DECISION_MOVES, ROLE_WORDS, adminWaitNamesLine, planNeedsAdmin, pillOf, type ActionOffer, type RoleKey, type TaskAdminWait, type TaskStandingMembers, type TaskStatus, type TaskViewCore } from "@agentx/contracts";
+import { waitsOnAdminRule } from "../decisions/waiting-index.js";
 import { actionsFor } from "../task-actions/offers.js";
 import { standingOf } from "../task-actions/standing.js";
 import type { ActionCaller, ActionEnv, Standing } from "../task-actions/types.js";
@@ -38,22 +39,6 @@ function asksReader(offer: ActionOffer, standing: Standing, task: TaskRecord): b
   return standing.kind === "admin" && planNeedsAdmin((task as { runEstimate?: { highUsd?: number } }).runEstimate?.highUsd);
 }
 
-/** A plan above $25 and a reader who holds its moves but is not a company owner or admin, so Approve is not theirs. */
-function waitsOnAdminOnly(task: TaskRecord, standing: Standing, actions: readonly ActionOffer[]): boolean {
-  return standing.kind === "owner" && !standing.admin && planNeedsAdmin((task as { runEstimate?: { highUsd?: number } }).runEstimate?.highUsd) && actions.some((offer) => PLAN_MOVES.includes(offer.id));
-}
-
-/**
- * Who a decision waits on, for this reader. A reader is "needed" when they are offered a decision move, or are the very person the decision waits on (a plan the host will not let them approve from here is still theirs); except that a
- * plan above $25 waits on a company owner or admin, so its asker, who may not approve it, reads the waiting words (they may still ask for changes or reject).
- */
-function decisionStanding(stateRole: RoleKey, standing: Standing, task: TaskRecord, actions: readonly ActionOffer[]): { needed: boolean; pill: PillView; waitingOn: TaskStandingMembers["waitingOn"] } {
-  const asked = actions.some((offer: ActionOffer) => asksReader(offer, standing, task)) || isAsked(stateRole, standing);
-  const role: RoleKey = asked && waitsOnAdminOnly(task, standing, actions) ? "company_admin" : stateRole;
-  const needed = asked && role === stateRole;
-  return needed ? { needed, pill: pillOf("needs_you"), waitingOn: undefined } : { needed, pill: pillOf("needs_role", role), waitingOn: { role, words: ROLE_WORDS[role] } };
-}
-
 /**
  * What the standing computes. `all` (the default, the task read): every offer. `decision-only` (a work-list ROW, which carries no offers): the offers are asked only when the pill or the view's status depends on them (someone is needed, a pull
  * request waits to be merged, the task is stopped: `viewNeedsOffers`), because a reader offered a move is the one a gate is theirs for; for every other state none is asked and `actions` is empty. The pill, phase, step, waiting, status line and
@@ -76,14 +61,52 @@ export async function taskStandingFor(env: ActionEnv, caller: ActionCaller, task
   if (standing === undefined) return undefined;
   const { facts, actions } = await factsAndOffers(env, caller, task, standing, extra, options);
   const state = stateOf(facts);
-  const { needed, pill, waitingOn } = state.pill === "decision" ? decisionStanding(state.role, standing, task, actions) : { needed: false, pill: pillOf(state.pill), waitingOn: undefined };
+  // A plan above the company's spending limit for one task waits on a company admin: for everyone who is not one (the asker and the co-owners included) it is "Waiting for a company admin", never "Needs you" (it is not theirs to act on).
+  const waitsOnAdmin = state.pill === "decision" && waitsOnAdminRule(task) && !isCompanyAdminStanding(standing);
+  const { pill, waitingOn, needed } = pillAndWait({ state, actions, standing, task, waitsOnAdmin });
   const members: TaskStandingMembers = {
     pill, actions,
     ...(state.phase === undefined ? {} : { phase: state.phase }), ...(state.step === undefined ? {} : { step: state.step }), ...(state.steps === undefined ? {} : { steps: state.steps }),
     ...(waitingOn === undefined ? {} : { waitingOn }),
   };
   // A maintainer or an admin who holds a plan move without being asked: the pill stays neutral, the page keeps their buttons.
-  const alsoDecides = !needed && state.pill === "decision" && actions.some((offer: ActionOffer) => DECISION_MOVES.includes(offer.id));
-  const view = projectTaskViewCore({ facts, state, needed, alsoDecides, actions, owner: { id: task.developerId, name: task.developerName }, readerIsOwner: standing.kind === "owner", readerIsAdmin: standing.kind === "admin" || (standing.kind === "owner" && standing.admin), incidentSeed: task.taskId, project: task.project });
+  const alsoDecides = !needed && !waitsOnAdmin && state.pill === "decision" && actions.some((offer: ActionOffer) => DECISION_MOVES.includes(offer.id));
+  const projected = projectTaskViewCore({ facts, state, needed, alsoDecides, actions, owner: { id: task.developerId, name: task.developerName }, readerIsOwner: standing.kind === "owner", readerIsAdmin: standing.kind === "admin" || (standing.kind === "owner" && standing.admin), incidentSeed: task.taskId, project: task.project });
+  const view = waitsOnAdmin ? await withAdminWait(env, task, projected, actions, options) : projected;
   return { standing: members, statusView: state.status, view, prChecks: prChecksOf(facts) };
+}
+
+/** The pill and what the task waits on, for this reader: a plan that waits on an admin, a decision that is theirs (`needed`) or another role's, or the state's own pill. */
+function pillAndWait(input: { state: ReturnType<typeof stateOf>; actions: readonly ActionOffer[]; standing: Standing; task: TaskRecord; waitsOnAdmin: boolean }): { pill: TaskStandingMembers["pill"]; waitingOn: TaskStandingMembers["waitingOn"]; needed: boolean } {
+  const { state, actions, standing, task } = input;
+  if (input.waitsOnAdmin) return { pill: pillOf("needs_role", "company_admin"), waitingOn: { role: "company_admin", words: ADMIN_WAIT_WORDS }, needed: false };
+  if (state.pill !== "decision") return { pill: pillOf(state.pill), waitingOn: undefined, needed: false };
+  // A reader is "needed" when they are offered a decision move, or are the very person the decision waits on (a plan the host will not let them approve from here is still theirs).
+  const needed = actions.some((offer: ActionOffer) => asksReader(offer, standing, task)) || isAsked(state.role, standing);
+  return needed ? { pill: pillOf("needs_you"), waitingOn: undefined, needed } : { pill: pillOf("needs_role", state.role), waitingOn: { role: state.role, words: ROLE_WORDS[state.role] }, needed };
+}
+
+/** Whether the reader is a live company owner or admin (they approve the plan themselves: nothing waits on them to ask someone else). */
+const isCompanyAdminStanding = (standing: Standing): boolean => standing.kind === "admin" || (standing.kind === "owner" && standing.admin);
+
+/**
+ * The view of a plan that waits on a company admin: its headline is the one sentence (never "Needs you", no dollar figure), the move is the admins', and `adminWait` names them (display names, at most five, then "and N more"), carries the task's link
+ * and when they were last reminded. A task row (decision-only) carries the headline and move only: the names are the task page's. A host that cannot name the admins leaves the names out; the words still say a company admin is needed.
+ */
+async function withAdminWait(env: ActionEnv, task: TaskRecord, view: TaskViewCore, actions: readonly ActionOffer[], options: StandingOptions): Promise<TaskViewCore> {
+  // The one thing the reader can do while it waits: remind the admins (offered to the asker and the co-owners while the host can name the admins).
+  const remind = actions.find((offer) => offer.id === "task.remind-admins");
+  const base: TaskViewCore = { ...view, headline: ADMIN_WAIT_WORDS, move: { who: "role", role: ROLE_WORDS.company_admin }, wait: { code: "PLAN_APPROVAL", role: ROLE_WORDS.company_admin }, ...(remind === undefined ? {} : { action: { id: remind.id, label: remind.label, allowed: true } }) };
+  if (options.offers === "decision-only") return base;
+  const admins = await Promise.resolve(env.admins?.list()).catch(() => undefined);
+  const names = (admins ?? []).map((admin) => admin.name).filter((name) => name !== "");
+  const link = env.taskUrl?.(task.taskId, task);
+  const remindedAt = task.adminRemindedAt;
+  const moreAdmins = Math.max(0, names.length - ADMIN_NAMES_MAX);
+  const adminsLine = adminWaitNamesLine(names.slice(0, ADMIN_NAMES_MAX), moreAdmins);
+  const adminWait: TaskAdminWait = {
+    words: ADMIN_WAIT_WORDS, admins: names.slice(0, ADMIN_NAMES_MAX), ...(moreAdmins === 0 ? {} : { moreAdmins }), ...(adminsLine === "" ? {} : { adminsLine }),
+    ...(link === undefined ? {} : { taskLink: link }), ...(remindedAt === undefined ? {} : { lastRemindedAt: remindedAt }),
+  };
+  return { ...base, adminWait };
 }

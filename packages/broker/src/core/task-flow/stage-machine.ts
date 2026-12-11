@@ -394,6 +394,17 @@ async function workflowStill(deps: TaskFlowDeps, taskId: string, revision: numbe
   return fresh !== undefined && fresh.closedAt === undefined && fresh.closeOperationId === undefined && fresh.workflow?.revision === revision;
 }
 
+/** The plan's up-to figure a plan commit writes in the same transaction (`runEstimate`), so the index steps of that transaction judge the admin-only spending rule on the new figure, not the old one. */
+const planHighUsdOf = (ops: readonly ChangeOp[]): number | undefined => {
+  for (const op of ops) {
+    if (op.op === "set" && op.path.length === 1 && op.path[0] === "runEstimate") {
+      const high = (op.value as { highUsd?: unknown } | null)?.highUsd;
+      return typeof high === "number" ? high : undefined;
+    }
+  }
+  return undefined;
+};
+
 /** Applies one workflow transition with no operation (a result recorded, a block), fenced on the revision it was computed from. False when the task moved on. */
 export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next: WorkflowSnapshot, extra: readonly TransactItem[] = [], taskOps: readonly ChangeOp[] = [], taskCondition?: Condition): Promise<boolean> {
   const current = task.workflow;
@@ -402,7 +413,7 @@ export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next:
   const commit = async (): Promise<{ applied: boolean; fenceMoved: boolean }> => {
     // The "waiting on you" rows of this transition (a plan to approve, a block, an answer): in the same transaction, so the wait and its rows cannot come apart. A writer whose own steps already remove a row (a close in the
     // same commit: `closeParts`) keeps its step: two steps on one key would refuse the whole transaction.
-    const waiting = await decisionIndexSteps(deps, { task, before: current, after: next });
+    const waiting = await decisionIndexSteps(deps, { task, before: current, after: next, ...(planHighUsdOf(taskOps) === undefined ? {} : { highUsd: planHighUsdOf(taskOps)! }) });
     const items: TransactItem[] = combinedChecks([
       {
         kind: "update", key: taskKey(task.taskId), ops: [...write.ops, ...taskOps, change.set("updatedAt", iso(deps))],

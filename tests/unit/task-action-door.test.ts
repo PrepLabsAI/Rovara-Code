@@ -22,6 +22,10 @@ import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/c
 import { workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
+import { OrgIdSchema, adminNamesPhrase, adminReminderWords } from "@agentx/contracts";
+import { PLAN_ADMIN_REMINDER, pendingRowKey } from "../../packages/broker/src/core/notify/pending-keys.js";
+import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
+import { readTaskLog } from "../../packages/broker/src/core/task-log/store.js";
 import { TASK_ACTION_DOOR_PATH, taskActionDoorAnswer } from "../../packages/broker/src/core-host/task-action-door.js";
 import { webPlanHostFor } from "../../packages/broker/src/core-host/task-action-routes.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
@@ -776,5 +780,107 @@ describe("a double press across two instances", () => {
     const after = await world.effect();
     await world.call(post(path, { requestId, version: 6 }), world.own, second);
     expect(await world.effect()).toEqual(after);
+  });
+});
+
+// ---- a plan that waits on a company admin (owner decision 2026-12-11): the words, the view's field, "Remind the admins"
+
+describe("a plan over the spending limit waits on a company admin: the asker is told, and can remind the admins", () => {
+  const WORDS = "Waiting for a company admin to approve. It's over the company's spending limit for one task.";
+  const admin = (personId: string, name: string) => ({ personId, noticeId: developerIdOf({ ...testOwnerPrincipal({ companyId: FAKE_COMPANY }), personId }), name });
+  const ADMINS = [admin("ana-admin", "Ana Admin"), admin("ben-admin", "Ben Admin"), admin("cy-owner", "Cy Owner")];
+  async function adminWorld(highUsd = 40, admins = ADMINS) {
+    const world = await hosted({ wiring: { companyAdmins: async () => admins } });
+    await world.put(planWaiting(), { sessionId: taskSessionId(world.taskId), runEstimate: { lowUsd: 1, highUsd, runLimitUsd: highUsd * 2, stopAtUsd: highUsd * 2, basis: "default", samples: 0 } });
+    // The asker is a plain member of the company (the company's owner is only the harness's starting person).
+    const asker = world.person(world.own.principal.personId, "member");
+    const pending = async () => (await Promise.all(ADMINS.map(async (a) => [a.personId, await world.world.store.get(pendingRowKey(FAKE_COMPANY, a.noticeId, taskSessionId(world.taskId), PLAN_ADMIN_REMINDER))] as const))).filter(([, row]) => row !== undefined).map(([id]) => id);
+    return { ...world, asker, pending };
+  }
+  interface ReadView { headline?: string; adminWait?: { words?: string; admins?: string[]; moreAdmins?: number; adminsLine?: string; taskLink?: string; lastRemindedAt?: string } }
+  const viewOf = async (world: Pick<Awaited<ReturnType<typeof adminWorld>>, "call" | "taskId">, caller: DeployedCaller): Promise<ReadView> => ((await world.call(get(`/v1/dev/tasks/${world.taskId}/view`), caller)).body as { view?: ReadView }).view!;
+
+  it("says the one sentence to the asker instead of Needs you, names the admins with the task link and offers Remind the admins", async () => {
+    const world = await adminWorld();
+    const view = await viewOf(world, world.asker);
+    expect(view.headline).toBe(WORDS);
+    expect(JSON.stringify(view)).not.toMatch(/needs you|needs_you/iu);
+    expect(view.adminWait).toMatchObject({ words: WORDS, admins: ["Ana Admin", "Ben Admin", "Cy Owner"], adminsLine: "Admins: Ana Admin, Ben Admin and Cy Owner." });
+    expect(String(view.adminWait!.taskLink)).toContain("/app/");
+    expect(view.adminWait!.lastRemindedAt).toBeUndefined();
+    expect(JSON.stringify(view)).toContain("task.remind-admins");
+    expect(JSON.stringify(view)).not.toContain("plan.approve");
+    expect(JSON.stringify(view)).not.toMatch(/\$\s?\d/u);
+  });
+  it("lists at most five names and counts the rest", async () => {
+    const many = Array.from({ length: 8 }, (_, at) => admin(`admin-${String(at)}`, `Admin ${String(at)}`));
+    const world = await adminWorld(40, many);
+    const view = await viewOf(world, world.asker);
+    expect(view.adminWait!.admins).toHaveLength(5);
+    expect(view.adminWait!.moreAdmins).toBe(3);
+    expect(view.adminWait!.adminsLine).toBe("Admins: Admin 0, Admin 1, Admin 2, Admin 3, Admin 4 and 3 more.");
+  });
+  it("is absent for an admin (who can approve it), for a plan under the limit and for a task that waits on nothing", async () => {
+    const world = await adminWorld();
+    expect((await viewOf(world, world.person("ana-admin", "admin"))).adminWait).toBeUndefined();
+    const under = await adminWorld(25);
+    expect((await viewOf(under, under.asker)).adminWait).toBeUndefined();
+    const idle = await hosted({ wiring: { companyAdmins: async () => ADMINS } });
+    await idle.put(running());
+    expect((await viewOf(idle, idle.own)).adminWait).toBeUndefined();
+  });
+  it("is refused to a plain member who is not the asker or a co-owner, an admin and a script token; nothing is written", async () => {
+    const world = await adminWorld();
+    const before = [await world.effect(), world.audits(), await world.pending()];
+    for (const who of [world.person("a-member", "member"), world.person("ana-admin", "admin")]) {
+      const answer = await world.door("task.remind-admins", { version: 4 }, who);
+      expect(answer.status, who.principal.personId).toBeGreaterThanOrEqual(400);
+      expect(["not_yours", "not_offered", "not_found"], JSON.stringify(answer.body)).toContain(answer.body.error?.reason);
+    }
+    expect([await world.effect(), world.audits(), await world.pending()]).toEqual(before);
+  });
+  it("tells each live admin once through the queue, records it on the task's timeline and the audit trail, and shows when they were reminded", async () => {
+    const world = await adminWorld();
+    const answer = await world.door("task.remind-admins", { version: 4 }, world.asker);
+    expect(answer.status, JSON.stringify(answer)).toBe(200);
+    expect(await world.pending()).toEqual(["ana-admin", "ben-admin", "cy-owner"]);
+    const audit = world.world.audit.filter((event) => event.action === "task.admins_reminded");
+    expect(audit).toHaveLength(1);
+    const log = (await readTaskLog(world.world.store, OrgIdSchema.parse(FAKE_COMPANY), world.taskId)).filter((entry) => entry.kind === "reminder");
+    expect(log).toHaveLength(1);
+    const view = await viewOf(world, world.asker);
+    expect(view.adminWait!.lastRemindedAt).toBe(new Date(world.world.clock.now).toISOString());
+  });
+  it("does it once per request id and refuses a second reminder within the hour, saying when the next is allowed", async () => {
+    const world = await adminWorld();
+    const requestId = randomUUID();
+    expect((await world.door("task.remind-admins", { requestId, version: 4 }, world.asker)).status).toBe(200);
+    expect((await world.door("task.remind-admins", { requestId, version: 4 }, world.asker)).status).toBe(200);
+    expect(world.world.audit.filter((event) => event.action === "task.admins_reminded")).toHaveLength(1);
+    world.world.clock.advance(30 * 60);
+    const early = await world.door("task.remind-admins", { version: 4 }, world.asker);
+    expect(early.status).toBe(429);
+    expect(early.body.error?.message).toBe("The admins were reminded less than an hour ago. You can remind them again at 11:00 UTC.");
+    expect(world.world.audit.filter((event) => event.action === "task.admins_reminded")).toHaveLength(1);
+    world.world.clock.advance(31 * 60);
+    expect((await world.door("task.remind-admins", { version: 4 }, world.asker)).status).toBe(200);
+    expect(world.world.audit.filter((event) => event.action === "task.admins_reminded")).toHaveLength(2);
+  });
+  it("is not offered once the plan is decided, or when it is under the limit", async () => {
+    const under = await adminWorld(25);
+    expect((await under.door("task.remind-admins", { version: 4 }, under.asker)).body.error?.reason).toBe("not_offered");
+    const bare = await hosted();
+    await bare.put(planWaiting(), { runEstimate: { lowUsd: 1, highUsd: 40, runLimitUsd: 80, stopAtUsd: 80, basis: "default", samples: 0 } });
+    // A host that cannot name the admins offers nothing to remind.
+    expect((await bare.door("task.remind-admins", { version: 4 })).body.error?.reason).toBe("not_offered");
+  });
+  it("the notice an admin reads names the task, the asker and the reason with no dollar figure, only while they are admin and the plan waits", async () => {
+    const world = await adminWorld();
+    expect((await world.door("task.remind-admins", { version: 4 }, world.asker)).status).toBe(200);
+    const seen = (await world.world.store.get(pendingRowKey(FAKE_COMPANY, ADMINS[0]!.noticeId, taskSessionId(world.taskId), PLAN_ADMIN_REMINDER)))!;
+    expect(seen["remindedBy"]).toBeTypeOf("string");
+    expect(adminReminderWords("Pat Asker")).toBe("Pat Asker asked for your approval of a plan. It needs a company admin because it's over the company's spending limit for one task.");
+    expect(adminReminderWords("Pat Asker")).not.toMatch(/\$|\d/u);
+    expect(adminNamesPhrase(["A", "B", "C"])).toBe("A, B and C");
   });
 });

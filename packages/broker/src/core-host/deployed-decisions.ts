@@ -22,7 +22,7 @@ import {
   type AdapterRegistry, type OrgId, type OrgRole, type Principal, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema, companyLog, when } from "@agentx/contracts";
-import { WAITING_ROWS_SCAN_MAX, dropWaitingRow, listWaitingRows, nominatesDecision, renewWaitingRow, waitingIndexBackfilled, waitingRowKey, waitingRowOf, waitingRowPut } from "../core/decisions/waiting-index.js";
+import { WAITING_ROWS_SCAN_MAX, dropAdminWaitingRow, dropWaitingRow, listAdminWaitingRows, listWaitingRows, nominatesDecision, renewWaitingRow, repairAdminWaitingRow, waitingIndexBackfilled, waitingRowKey, waitingRowOf, waitingRowPut, waitsOnAdminRule } from "../core/decisions/waiting-index.js";
 import { createDecisionService, type DecisionService, type DecisionServiceOptions } from "../services/decisions.js";
 import { auditViaCaller } from "../core/audit-read/index.js";
 import { hostedKnownFailing } from "./known-failing.js";
@@ -641,6 +641,20 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       }, companyId);
       /** The ids not drawn yet, each marked drawn (a task listed twice is judged once). */
       const unseen = (ids: readonly string[]): string[] => ids.filter((id) => { if (seen.has(id)) return false; seen.add(id); return true; });
+      // A plan above the spending limit waits on every live company owner and admin too (the admins' pool, `waiting-index.ts`): one row per task, read only while the person is an owner or admin NOW (the live membership above, never the row).
+      // Each nominated task is judged like any card (`judge`: the live plan-decider rule makes a removed or demoted person's card nothing); a row whose task no longer waits at the rule is removed, a row a person simply may not use stays.
+      const drawAdminPool = async (): Promise<void> => {
+        if (viewer.role !== "owner" && viewer.role !== "admin") return;
+        const { rows: pool, cut: poolCut } = await listAdminWaitingRows(deps.store, companyId);
+        const nominated = await Promise.all(pool.map(async (row) => {
+          const task = await readTask(deps, row.taskId);
+          if (task !== undefined && task.companyId === companyId && waitsOnAdminRule(task)) return row.taskId;
+          await dropAdminWaitingRow(deps.store, row).catch(() => false);
+          return undefined;
+        }));
+        await drawCards(unseen(nominated.filter((id): id is string => id !== undefined)), DECISION_ROW_CONCURRENCY);
+        if (poolCut) log({ event: "core_engine.decision_cards_cut", companyId, read: pool.length });
+      };
       const cards = async (): Promise<void> => {
         if (oneTask !== undefined) { await drawCards(unseen([oneTask])); return; }
         // Until the reconcile's first complete cycle (the backfill) has ended, a task that was already waiting when the index shipped may have no row: the listing reads the person's tasks the old way (slower, never missing a
@@ -650,6 +664,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         const [backfilled, found] = ahead.value;
         if (!backfilled) {
           for await (const ids of scanTaskIds(caller)) await drawCards(unseen(ids));
+          await drawAdminPool();
           log({ event: "decisions.index_not_backfilled", companyId });
           return;
         }
@@ -663,6 +678,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
           const removed = await dropWaitingRow(deps.store, row).catch(() => false);
           log({ event: "decisions.index_stale_dropped", companyId, removed });
         }
+        await drawAdminPool();
         // More rows are stored than a listing reads; the log says the listing was cut.
         if (cut) log({ event: "core_engine.decision_cards_cut", companyId, read: rows.length });
       };
@@ -733,6 +749,17 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     counts.nominated += judged.length;
     counts.cards += judged.filter((entry) => entry.item !== undefined).length;
     await repairMissingRows(person.personId, judged, counts);
+    await repairAdminPool(judged.map((entry) => entry.taskId));
+  };
+
+  /** A plan already waiting at the admin-only spending rule when the pool shipped has no pool row: the scan of its asker writes it (never over a newer one). The person rows' own counts are not touched. */
+  const repairAdminPool = async (taskIds: readonly string[]): Promise<void> => {
+    for (const taskId of taskIds) {
+      const task = await readTask(deps, taskId);
+      if (task?.workflow === undefined || task.companyId !== companyId || !waitsOnAdminRule(task)) continue;
+      const at = new Date(nowMs()).toISOString();
+      if (await repairAdminWaitingRow(deps.store, { companyId, taskId, revision: task.workflow.revision, at, nowMs: nowMs() }).catch(() => false)) log({ event: "decisions.admin_pool_repaired", companyId });
+    }
   };
 
   /**

@@ -7,7 +7,7 @@ import { wireHostedApplicationE2E } from "./core-application-e2e.js";
 import { composeHostedPrFeedbackRoutes } from "../core-host/pr-feedback-routes.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
 import { planDeciderOf } from "../core/task-flow/plan-decider.js";
-import { agentModelName, errorBody, developerTaskPolicy, mutationCheckOf, type ModelIdentifier } from "@agentx/contracts";
+import { OrgIdSchema, agentModelName, errorBody, developerTaskPolicy, mutationCheckOf, type ModelIdentifier } from "@agentx/contracts";
 import { prepareCoreShare } from "./core-task-sharing.js";
 import { runPriceReader } from "../core-host/run-price-http.js";
 import { withFeedbackMergeReads } from "../core/pr-feedback/service.js";
@@ -138,6 +138,8 @@ import { upkeepCapReaderFromEnvironment } from "../core-host/upkeep-cap-http.js"
 import { CompanySignInStore } from "../developer/company-membership.js";
 import { listProjectMembers } from "./admin-actions.js";
 import { hostedMergeApprovers } from "./hosted-merge-approvers.js";
+import { hostedCompanyAdmins, type CompanyAdminSources } from "./hosted-company-admins.js";
+import type { CompanyAdmin } from "../core/task-actions/types.js";
 import { type KnowledgeApi } from "../core-host/knowledge-api.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { createCoreLessons, readCoreLessonsSwitch, setCoreLessonsGate, type CoreLessons, type CoreLessonsOptions } from "../core-host/lessons.js";
@@ -381,7 +383,7 @@ export interface BrokerCoreRoot {
    * given the fixed "off" answer, a script token is refused, and nothing is read.
    */
   readonly knowledge: KnowledgeApi | undefined;
-  /** L4-AK1H: whether a person may be told an admin notice now (they are one of the company's admins, read live). Handed to the notice delivery (`notification.adminNotice`). Undefined with `knowledge`. */
+  /** L4-AK1H: whether a person may be told an admin notice now (they are one of the company's owners or admins, read live). Handed to the notice delivery (`notification.adminNotice`). Without the lessons it is read from the sign-in table; undefined only where that is not configured either (a queued admin notice is then dropped). */
   readonly adminNotice: ((orgId: string, developerId: string) => Promise<boolean>) | undefined;
   /** The company's owners and admins now (the people an admin notice is told to, such as a model's retirement). Undefined with `adminNotice`. */
   readonly adminsOf?: ((companyId: OrgId) => Promise<string[]>) | undefined;
@@ -817,6 +819,26 @@ export async function adminNoticeIdsOf(
   return ids;
 }
 
+/** The company's live owners and admins for one company, read through its sign-in table (`hostedCompanyAdmins`). Undefined where there is no sign-in table: nobody can be named, and no reminder is offered or sent. */
+export function hostedCompanyAdminsOf(input: { documentClient: DynamoSender; signInTableName: string | undefined; displayNameOf: (personId: string) => Promise<string | undefined>; now: () => number }): ((company: OrgId, identity: CompanyAdminSources["identity"]) => () => Promise<CompanyAdmin[]>) | undefined {
+  const tableName = input.signInTableName;
+  if (tableName === undefined || tableName === "") return undefined;
+  return (company, identity) => hostedCompanyAdmins({ company, store: new CompanySignInStore({ documentClient: input.documentClient, tableName, now: input.now }), identity, displayNameOf: input.displayNameOf });
+}
+
+/**
+ * Whether a person may be told an admin notice now, from the sign-in table alone (the company's live owners and admins, `hostedCompanyAdmins`: a person with no name or no identity is not one). Undefined where there is no sign-in table:
+ * a queued admin notice is then dropped (fail closed). Any fault in the read is no admin.
+ */
+export function hostedAdminNotice(input: { documentClient: DynamoSender; signInTableName: string | undefined; registry: () => Promise<{ require: (point: "identity") => CompanyAdminSources["identity"] }>; displayNameOf: (personId: string) => Promise<string | undefined>; now: () => number }): ((orgId: string, developerId: string) => Promise<boolean>) | undefined {
+  const adminsOf = hostedCompanyAdminsOf(input);
+  if (adminsOf === undefined) return undefined;
+  return async (orgId, developerId) => {
+    const admins = await adminsOf(OrgIdSchema.parse(orgId), (await input.registry()).require("identity"))();
+    return admins.some((admin) => admin.noticeId === developerId);
+  };
+}
+
 /**
  * The deployed identity's display name for a person: read live from their sign-in record, never for a revoked or unknown person. The name goes through the one display helper
  * (`profileDisplayName`, DEC 254p (a)): a GitHub person's is clean, cut text with no markup, address or placeholder shape; any other person's is exactly as stored.
@@ -929,7 +951,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const identity: HostedIdentityOptions = { membershipOf, displayNameOf };
   // HW5b: where the deployment serves ONE chat that can name a person (`ChatThreads.personOf`), a press in it may approve a low or medium risk plan (`hosted-approvers.ts` `chat`).
   /** S1: what this install can serve of the task action registry on a thread card: the plan decision (the approval gate), the merge (always wired) and the People moves (where the task rules are). */
-  const taskActionCapabilities = { plan: true, merge: true, people: inputs.taskRules !== undefined } as const;
+  // Owner decision 2026-12-11: the company's live owners and admins (names and notice ids, read now) for a plan that waits on one; absent with no sign-in table (the words then name nobody and the reminder is not offered).
+  const companyAdminsOf = hostedCompanyAdminsOf({ documentClient: inputs.documentClient, signInTableName: inputs.signInTableName, displayNameOf, now: () => now().getTime() });
+  const taskActionCapabilities = { plan: true, merge: true, people: inputs.taskRules !== undefined, admins: companyAdminsOf !== undefined } as const;
   const resolveApprovalProofKey = () => (inputs.callbackSigningKey === undefined ? undefined : approvalProofKeyOf(inputs.callbackSigningKey));
   const chatApproval = hostedChatApproval(inputs.chatThreads, { membershipOf, projectGrantRole }, resolveApprovalProofKey());
   // Web task channel C8 (option b): the attention email, OFF unless ROVARA_ATTENTION_EMAIL is `on` (attention-email.ts). One attempt per invoke: a send whose answer was lost is never sent again.
@@ -1255,6 +1279,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
               threads, registry, companyId, deps: flow.deps, now: () => now().getTime(), clock: now, origin: originOf,
               isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId,
               taskActions: taskActionCapabilities,
+              ...(companyAdminsOf === undefined ? {} : { companyAdmins: companyAdminsOf(companyId, registry.require("identity")) }),
               log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }),
             }));
           }
@@ -1429,6 +1454,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // Cloud #188 item 3: a core task's People, readers, events and plan comments, with the old task routes' own rules.
           ...(inputs.taskRules === undefined ? {} : { taskRules: createCoreTaskRuleRoutes(inputs.taskRules, runtime.flow.deps.artifacts) }),
           canReadProject: (personId, project, companyId) => projectGrant(personId, project, companyId),
+          // Owner decision 2026-12-11: the company's live owners and admins, for the words and the "Remind the admins" move of a plan that waits on one (names and notice ids, read now; absent with no sign-in table).
+          ...(companyAdminsOf === undefined ? {} : { companyAdmins: companyAdminsOf(runtime.companyId, registry.require("identity")) }),
           // DEC 254zzz94: the Merge button, over the root's own grant reader, the project's pinned repositories on the registry's code host, and the project's merge method (Code's default: squash).
           merge: {
             projectGrantRole: (personId, project, companyId) => projectGrantRole(personId, project, companyId),
@@ -1665,6 +1692,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         log,
       });
     }
+    // Where the lessons are off the sign-in table still names the company's owners and admins: the reminder a plan above the spending limit sends them is checked against the SAME live list the button offered it from.
+    adminNotice ??= hostedAdminNotice({ documentClient: inputs.documentClient, signInTableName: inputs.signInTableName, registry: async () => await app.registry(), displayNameOf, now: () => now().getTime() });
     return { coreTasks, coreApp, lessons, knowledge, adminNotice, adminsOf: adminsOfPeople };
   };
   const surfaces = settingsBlocked

@@ -72,6 +72,9 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   planSize?: { files: number; workItems: number; checks: number };
   /** The plan's estimate is the plan's own price for the work still to do (Full path), so the card says "This plan: ...". Kept beside `runEstimate`, never inside it: an older build's strict estimate has no such key. */
   runEstimateFromPlan?: true;
+  /** When the asker or a co-owner last reminded the company's admins of a plan that waits on one (`task.remind-admins`: at most once an hour), and the request that did it (a press twice is one reminder). */
+  adminRemindedAt?: string;
+  adminRemindedRequestId?: string;
   provider: string;
   charge: WorkspaceCharge;
   companyId: string;

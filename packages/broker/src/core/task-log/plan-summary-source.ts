@@ -4,6 +4,7 @@ import { TASK_LOG_PLAN_LINES_MAX, TASK_LOG_PLAN_LINE_MAX, untrustedDoubtedCheckI
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "../build-step/plan-input.js";
 import { planCardOf } from "../task-view/plan-card.js";
+import { waitsOnAdminRule } from "../decisions/waiting-index.js";
 import { documentSummary } from "../decisions/plan-summary.js";
 import type { DecisionGate } from "../decisions/approval-gate.js";
 import { WORKFLOW_DOCUMENT_KIND, currentDocumentType } from "../decisions/workflow-subject.js";
@@ -50,7 +51,7 @@ export function planSummarySourceOf(deps: PlanSummarySourceDeps): (orgId: OrgId,
     const card = await planCardOf(textReaderOf(deps.artifacts), task as unknown as TaskRecord, { paths: false, money: undefined }).catch(() => undefined);
     const found = await deps.gate.requirement(orgId, WORKFLOW_DOCUMENT_KIND, taskId);
     return {
-      revision: workflow.revision, needed: summary.needed, lines: withDoubtedLine(summary.lines, workflow.checkPolicy), risk: found?.risk ?? "high", ...(card === undefined ? {} : { card }),
+      revision: workflow.revision, needed: summary.needed, lines: withDoubtedLine(summary.lines, workflow.checkPolicy), risk: found?.risk ?? "high", ...(card === undefined ? {} : { card }), ...(waitsOnAdminRule(task) ? { adminWait: true as const } : {}),
     };
   };
 }

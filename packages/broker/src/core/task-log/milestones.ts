@@ -12,7 +12,7 @@ import { appendTaskLog } from "./store.js";
 export const TASK_LOG_HANDLER = "task_log";
 
 /** What the decision card says of the plan waiting now: from the plan itself, never from a surface. */
-export interface PlanSummaryFacts { revision: number; needed: string; lines: readonly string[]; risk: string; estimate?: string | undefined; card?: PlanOneScreen | undefined }
+export interface PlanSummaryFacts { revision: number; needed: string; lines: readonly string[]; risk: string; estimate?: string | undefined; card?: PlanOneScreen | undefined; adminWait?: true | undefined }
 
 export interface TaskLogMilestoneDeps {
   store: Pick<DocumentStore, "get" | "put">;

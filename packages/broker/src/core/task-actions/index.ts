@@ -4,4 +4,4 @@ export { actionsFor, declaredExclusions, describeAction, stateOffers, type Offer
 export { performRegistryAction, requestIdOf, type RegistryPress } from "./perform.js";
 export { approvalInputsOf, overrideInputsOf, type ApprovalInput } from "./effects/plan.js";
 export { confirmDigestOf } from "./digest.js";
-export type { ActionCaller, ActionEnv, MergeHost, PeopleHost, PlanFacts, PlanHost, TaskActionEntry } from "./types.js";
+export type { ActionCaller, ActionEnv, AdminsHost, CompanyAdmin, MergeHost, PeopleHost, PlanFacts, PlanHost, TaskActionEntry } from "./types.js";

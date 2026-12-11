@@ -9,6 +9,7 @@ import {
 } from "@agentx/contracts";
 import { channelLinkFence } from "../core/channel/links.js";
 import { tenantIsCompanys } from "../core/channel/company.js";
+import { sessionPageUrl } from "../core/decisions/open-path.js";
 import { auditViaCaller } from "../core/audit-read/index.js";
 import type { DecisionGate } from "../core/decisions/approval-gate.js";
 import { WORKFLOW_DOCUMENT_CARD_KINDS } from "../core/decisions/performer.js";
@@ -347,8 +348,12 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     if (roundCap === undefined || target.runtime.flow.deps.access.ownerActing === undefined) return undefined;
     const merge = (relink?.merge ?? ((host: MergeHost | undefined) => host))(mergeHostFor({ runtime: target.runtime, flow: deps, wiring: target.wiring, membership, now: options.now, audit: deps.audit, log: options.log }));
     const people = (relink?.people ?? ((host: PeopleHost | undefined) => host))(peopleHostFor(target.wiring, target.runtime));
+    const companyAdmins = target.wiring.companyAdmins;
+    const origin = target.wiring.origin;
+    // The task's own page (its session's address) for "Copy task link"; the company's admins for the words a plan above the spending limit says and for "Remind the admins".
+    const taskUrl = (_taskId: string, task?: { sessionId?: string | undefined }): string | undefined => sessionPageUrl(origin(), task?.sessionId);
     // The web's plan host is the one that takes typed reasons (the chat's does not): "Approve anyway" and "Release the hold" are offered only there, and Slack is given a link to the page.
-    return { deps, options: { roundCap }, ...(plan === undefined ? {} : { plan }), ...(plan?.decidesHighRisk === true ? { takesReasons: true as const } : {}), ...(merge === undefined ? {} : { merge }), ...(people === undefined ? {} : { people }) };
+    return { deps, options: { roundCap }, taskUrl, ...(plan === undefined ? {} : { plan }), ...(plan?.decidesHighRisk === true ? { takesReasons: true as const } : {}), ...(merge === undefined ? {} : { merge }), ...(people === undefined ? {} : { people }), ...(companyAdmins === undefined ? {} : { admins: { list: companyAdmins } }) };
   }
 
   async function standingOf(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions, web = false): Promise<TaskStanding | undefined> {

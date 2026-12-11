@@ -7,7 +7,7 @@
 //
 // The row: `ORG#<company>#WAITING_ON_YOU#<person>` / `TASK#<taskId>`. Company-scoped (the same person in two companies has two partitions), ids and the workflow revision only (never a title, a project,
 // a plan or a name), so there is nothing here to leak and nothing for a person erase to rewrite beyond deleting the partition (`eraseWaitingRows`).
-import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, agentXError, change, companyScoped, when, type DocumentKey, type DocumentStore, type StoredDocument, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, agentXError, change, companyScoped, planNeedsAdmin, when, type DocumentKey, type DocumentStore, type StoredDocument, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
 
 export const WAITING_ENTITY = "WAITING_ON_YOU";
 /** Most rows one listing judges for one person: the NEWEST by the row's write time (`at`), so a person with more waiting tasks than this never loses their latest cards; the log says the listing was cut. */
@@ -42,6 +42,26 @@ export function nominatesDecision(task: { closedAt?: unknown; workflow?: Pick<Wo
   if (workflow === undefined || workflow === null) return undefined;
   if (workflow.state === "BLOCKED") return "blocked";
   return workflow.stage === "PLAN_REVIEW" && workflow.state === "WAITING" ? "document" : undefined;
+}
+
+/** The plan's up-to figure the admin-only spending rule reads: the task's own stored estimate (never a number a press carried). */
+export const estimateHighUsdOf = (task: unknown): number | undefined => {
+  const high = (task as { runEstimate?: { highUsd?: unknown } } | null | undefined)?.runEstimate?.highUsd;
+  return typeof high === "number" ? high : undefined;
+};
+
+/**
+ * Whether a plan waits at the admin-only spending rule now (the over-$25 rule: only a company owner or admin may approve it): an open task waiting at the plan review whose stored estimate is above the limit. The ONE test behind the
+ * admins' pool row, the listing's judgement of it, and the words the asker reads.
+ */
+export const waitsOnAdminRule = (task: object): boolean => nominatesDecision(waitFieldsOf(task)) === "document" && planNeedsAdmin(estimateHighUsdOf(task));
+
+/** The two members the wait is judged by, read from a task record or a stored row alike (a stored row's members are `unknown`; anything that is not a stage and state is no workflow). */
+function waitFieldsOf(task: object): { closedAt?: unknown; workflow?: Pick<WorkflowSnapshot, "stage" | "state"> | undefined } {
+  const row = task as { closedAt?: unknown; workflow?: unknown };
+  const workflow = row.workflow;
+  const shaped = typeof workflow === "object" && workflow !== null && "stage" in workflow && "state" in workflow ? (workflow as Pick<WorkflowSnapshot, "stage" | "state">) : undefined;
+  return { closedAt: row.closedAt, workflow: shaped };
 }
 
 /** One company's waiting rows of one person. */
@@ -81,6 +101,66 @@ export function waitingRowPut(input: WaitingRowInput): Extract<TransactItem, { k
       [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(input.nowMs / 1000) + WAITING_RETENTION_S,
     },
   };
+}
+
+// ---- the admins' pool: a plan that waits at the admin-only spending rule
+
+/**
+ * A plan above the company's spending limit for one task (`planNeedsAdmin`) waits on every live company owner and admin, not only on its asker and co-owners (owner decision 2026-12-11). It is ONE row per task, in the company's own
+ * partition `ORG#<company>#WAITING_ON_ADMINS` / `TASK#<taskId>` (ids and the revision only, like a person's row), written and removed in the SAME transactions as the person rows (`decision-index.ts`). A person's listing reads it only while
+ * they are an owner or admin of the company now (read live, never from the row), and judges every nominated task like any card: so an admin who was removed or demoted, or a plan that is no longer over the limit (a new plan version, a
+ * decision, a cancel), shows nothing, and a row that no longer names a plan waiting at the rule is removed (`dropAdminWaitingRow`). One row, not one per admin: an admin added later sees the plan too, and nothing has to list the admins to remove it.
+ */
+export const WAITING_ON_ADMINS_ENTITY = "WAITING_ON_ADMINS";
+export const adminWaitingPartition = (companyId: string): string => {
+  if (!OrgIdSchema.safeParse(companyId).success) throw invalidRow();
+  return companyScoped(companyId, WAITING_ON_ADMINS_ENTITY);
+};
+export function adminWaitingKey(ref: { companyId: string; taskId: string }): DocumentKey {
+  if (typeof ref.taskId !== "string" || !TASK_ID.test(ref.taskId)) throw invalidRow();
+  return { pk: adminWaitingPartition(ref.companyId), sk: `TASK#${ref.taskId}` };
+}
+export interface AdminWaitingInput { companyId: string; taskId: string; revision: number; at: string; nowMs: number }
+/** The pool row as a transaction step (a plain put: a new plan version replaces it). */
+export function adminWaitingPut(input: AdminWaitingInput): Extract<TransactItem, { kind: "put" }> {
+  if (!Number.isSafeInteger(input.revision) || input.revision < 0) throw invalidRow();
+  return { kind: "put", item: { ...adminWaitingKey(input), entityType: WAITING_ON_ADMINS_ENTITY, companyId: input.companyId, taskId: input.taskId, revision: input.revision, at: input.at, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(input.nowMs / 1000) + WAITING_RETENTION_S } };
+}
+/** The pool row's removal as a transaction step (a row that is not there is a no-op). */
+export function adminWaitingDelete(ref: { companyId: string; taskId: string }): Extract<TransactItem, { kind: "delete" }> {
+  return { kind: "delete", key: adminWaitingKey(ref) };
+}
+export interface AdminWaitingRow { companyId: string; taskId: string; revision: number; at?: string }
+function adminRowOf(item: StoredDocument, companyId: string): AdminWaitingRow | undefined {
+  const match = typeof item.sk === "string" ? ROW_SK.exec(item.sk) : null;
+  if (match === null || item["entityType"] !== WAITING_ON_ADMINS_ENTITY || item["companyId"] !== companyId || item["taskId"] !== match[1]) return undefined;
+  const revision = item["revision"], at = item["at"];
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision)) return undefined;
+  return { companyId, taskId: match[1]!, revision, ...(typeof at === "string" ? { at } : {}) };
+}
+/** The company's pool rows, newest first by write time, at most `limit` (read in pages, at most `WAITING_ROWS_SCAN_MAX`); `cut` says some were left out. */
+export async function listAdminWaitingRows(store: Pick<DocumentStore, "query">, companyId: string, limit: number = WAITING_ROWS_MAX): Promise<{ rows: AdminWaitingRow[]; cut: boolean }> {
+  let partition: string;
+  try { partition = adminWaitingPartition(companyId); } catch { return { rows: [], cut: false }; }
+  const rows: AdminWaitingRow[] = [];
+  let cursor: string | undefined, read = 0;
+  do {
+    const page = await store.query({ pk: partition, sk: { op: "beginsWith", prefix: "TASK#" }, limit: Math.min(WAITING_PAGE, WAITING_ROWS_SCAN_MAX - read), ...(cursor === undefined ? {} : { cursor }) });
+    read += page.items.length;
+    for (const item of page.items) { const row = adminRowOf(item, companyId); if (row !== undefined) rows.push(row); }
+    cursor = page.cursor;
+  } while (cursor !== undefined && read < WAITING_ROWS_SCAN_MAX);
+  rows.sort((a, b) => (b.at ?? "").localeCompare(a.at ?? "") || a.taskId.localeCompare(b.taskId));
+  return { rows: rows.slice(0, limit), cut: rows.length > limit || cursor !== undefined };
+}
+/** Removes a pool row the live judgement found stale, only while it is still the row that was read (a newer write is never undone). */
+export async function dropAdminWaitingRow(store: Pick<DocumentStore, "delete">, row: AdminWaitingRow): Promise<boolean> {
+  const condition = row.at === undefined ? when.and(when.eq("revision", row.revision), when.notExists("at")) : when.and(when.eq("revision", row.revision), when.eq("at", row.at));
+  return (await store.delete({ key: adminWaitingKey(row), condition })).applied;
+}
+/** Writes the pool row only while absent (the reconcile's repair of a plan that was waiting before the pool existed); true when written. */
+export async function repairAdminWaitingRow(store: Pick<DocumentStore, "put">, input: AdminWaitingInput): Promise<boolean> {
+  return (await store.put({ item: adminWaitingPut(input).item, condition: when.absent() })).applied;
 }
 
 /** The row's removal as a transaction step (removing a row that is not there is a no-op). */

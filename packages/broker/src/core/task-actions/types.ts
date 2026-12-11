@@ -65,6 +65,12 @@ export interface PeopleHost {
   takeOwnership(caller: ActionCaller, task: TaskRecord, input: { requestId: string; expectedPeopleRevision: number }): Promise<void>;
 }
 
+/** One live company owner or admin, who may approve a plan above the spending limit. `noticeId` is the id the notification queue addresses the person by; `name` is their display name (cut and made safe by the host). */
+export interface CompanyAdmin { personId: string; noticeId: string; name: string }
+
+/** The company's live owners and admins, read now: who a plan waiting on one is waiting for, and who a reminder is sent to. A list that cannot be read throws (the view then names none; a reminder is not sent). */
+export interface AdminsHost { list(): Promise<readonly CompanyAdmin[]> }
+
 /** What a host wires for the registry. Every capability is optional: an entry whose capability is absent is not offered. */
 export interface ActionEnv {
   deps: TaskFlowDeps;
@@ -72,8 +78,10 @@ export interface ActionEnv {
   plan?: PlanHost | undefined;
   merge?: MergeHost | undefined;
   people?: PeopleHost | undefined;
+  /** The company's admins, for a plan that waits on one (the words the asker reads, "Remind the admins"). Absent: nobody can be named or reminded, and the action is not offered. */
+  admins?: AdminsHost | undefined;
   /** The task's own page, for a card's link (a host with an https address). */
-  taskUrl?: ((taskId: string) => string | undefined) | undefined;
+  taskUrl?: ((taskId: string, task?: { sessionId?: string | undefined; project?: string | undefined }) => string | undefined) | undefined;
   /** True for a press that came from a chat (Slack): it cannot type a reason for a failed requirement, so a merge with one is done on the task page (`needs_web`). Absent on the web door. */
   chat?: true | undefined;
   /**
@@ -90,6 +98,8 @@ export interface PressContext {
   env: ActionEnv;
   /** `env.deps` with the audit sink naming the surface (`via`, bound by the entry point). */
   deps: TaskFlowDeps;
+  /** The surface's name, as the entry point bound it (`slack`, `page`): for the line a move leaves on the task's timeline. */
+  via?: string | undefined;
   caller: ActionCaller;
   task: TaskRecord;
   standing: Standing | undefined;

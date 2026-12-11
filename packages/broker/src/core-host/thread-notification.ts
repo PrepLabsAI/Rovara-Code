@@ -91,6 +91,8 @@ export interface HostedThreadHandlerInputs {
   log: (event: string, fields: Record<string, unknown>) => void;
   /** S1: what the host can serve of the task action registry. Cards carry task action buttons only where it is given AND the thread's adapter declares `taskActions` (the host wired the press). */
   taskActions?: OfferCapabilities | undefined;
+  /** The company's live owners and admins (display names), for the plan card of a plan that waits on one. Absent: the card says an admin is needed and names nobody. */
+  companyAdmins?: (() => Promise<readonly { name: string }[]>) | undefined;
 }
 
 /**
@@ -113,6 +115,7 @@ export function hostedThreadHandler(input: HostedThreadHandlerInputs): CodeMiles
     // The task's page on the web app: its session's when it has one, else its project's (the same rule as a decision card's "Open", `taskOpenPath`).
     taskUrl: (_taskId, task) => (task?.sessionId === undefined ? projectPageUrl(input.origin(), task?.project) : sessionPageUrl(input.origin(), task.sessionId)),
     setupUrl: (project) => projectPageUrl(input.origin(), project),
+    ...(input.companyAdmins === undefined ? {} : { companyAdmins: input.companyAdmins }),
     // A plan that lists parts of the request it leaves out is accepted on the task page: its chat card carries no Approve button.
     leavesOut: async (_taskId, workflow) => {
       const artifact = workflow.artifacts.filter((entry) => entry.type === currentDocumentType(workflow)).at(-1);

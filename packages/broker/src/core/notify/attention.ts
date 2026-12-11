@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import { applicationNoticeText } from "../e2e/application-notices.js";
 import {
-  NOTICE_WORDS, OrgIdSchema, DOCUMENT_STORE_LIMITS, companyScoped, EmailError, INDEX_EXPIRY_ATTRIBUTE, NOTIFY_BATCH_MINUTES, NOTIFY_ITEMS_MAX, UPKEEP_NOTICE_WORDS, agentSessionKey, change, defaultNotifyChannel, effectiveNotify, hideEmailAddresses, isPlainEmailAddress, isRealtimeNotice,
+  NOTICE_WORDS, OrgIdSchema, adminReminderWords, DOCUMENT_STORE_LIMITS, companyScoped, EmailError, INDEX_EXPIRY_ATTRIBUTE, NOTIFY_BATCH_MINUTES, NOTIFY_ITEMS_MAX, UPKEEP_NOTICE_WORDS, agentSessionKey, change, defaultNotifyChannel, effectiveNotify, hideEmailAddresses, isPlainEmailAddress, isRealtimeNotice,
   sessionTaskStatus, taskStatusText, upkeepMonthOf, upkeepSubjectId, upkeepSubjectOf, when,
   type AgentSessionRecord, type ChannelAdapter, type ChannelEvent, type ConversationRef, type DocumentStore, type EmailSender, type OrgId, type RealtimeEntry, type RealtimePublisher, type RegistryView,
   type SessionSummary, type SortKeyRange, type StoredDocument, type UpkeepPauseReason,
@@ -26,7 +26,8 @@ import { SessionStore } from "../sessions/store.js";
 import { upkeepExpiryOf, upkeepNoticeKey } from "../upkeep/keys.js";
 import { taskKey } from "../task-flow/keys.js";
 import { attentionEmail, type AttentionEmailLinks } from "./email-text.js";
-import { PENDING_PK, STALE_WAIT_SK_SUFFIX, STOPPED_BY_ADMIN, pendingRowKey, pendingStaleWaitKey } from "./pending-keys.js";
+import { PENDING_PK, PLAN_ADMIN_REMINDER, STALE_WAIT_SK_SUFFIX, STOPPED_BY_ADMIN, pendingRowKey, pendingStaleWaitKey } from "./pending-keys.js";
+import { waitsOnAdminRule } from "../decisions/waiting-index.js";
 import { NOTIFY_TARGETS_MAX, notifyTargetKey as targetKey, readNotifyPrefs, type NotifyTarget } from "./prefs.js";
 import { digestSlotDay, holdOf } from "./schedule.js"; import { projectNoticeRow, putInboxRow } from "./inbox-rows.js";
 import { tenantIsCompanys, type ChannelCompanyOf } from "../channel/company.js";
@@ -50,7 +51,7 @@ export type AttentionKind = "needs_you" | "paused" | "ready" | "failed" | "done"
  * held for quiet hours, tried again and told through the same chats and email as a task notice; it has no session, so nothing is read for it and it makes no inbox row. The words are fixed here: no name, no text.
  */
 export type AdminNoticeKind = "knowledge_read" | "model_retiring";
-type PendingKind = AttentionKind | AdminNoticeKind | typeof STOPPED_BY_ADMIN;
+type PendingKind = AttentionKind | AdminNoticeKind | typeof STOPPED_BY_ADMIN | typeof PLAN_ADMIN_REMINDER;
 export const ADMIN_NOTICE_KINDS: readonly AdminNoticeKind[] = ["knowledge_read", "model_retiring"];
 export const ADMIN_NOTICE_LINE: Readonly<Record<AdminNoticeKind, { title: string; status: string }>> = {
   knowledge_read: { title: "Team knowledge", status: "An AI tool was given an unusual amount of team knowledge today. The audit record has the details." },
@@ -452,7 +453,7 @@ export function batchEventId(orgId: string, developerId: string, target: string,
 /** The email route's key among a person's targets (a chat target's key always has a `:`). */
 export const EMAIL_TARGET = "email";
 
-interface PendingRow { key: { pk: string; sk: string }; orgId: OrgId; developerId: string; sessionId: string; kind: PendingKind; at: string; done: Set<string>; /** `stopped_by_admin` only: the admin's name as the stop wrote it. */ stoppedBy?: string; /** A reminder of a task that waits on a person for days (`queueStaleWaitNotice`): its words go on the status line. */ staleWait?: StaleWaitNote; /** The workflow revision of the wait that reminder is about: a row is told only while the task is still in that wait. */ staleWaitRevision?: number }
+interface PendingRow { key: { pk: string; sk: string }; orgId: OrgId; developerId: string; sessionId: string; kind: PendingKind; at: string; done: Set<string>; /** `stopped_by_admin` only: the admin's name as the stop wrote it. */ stoppedBy?: string; /** `plan_admin_reminder` only: the asker's name as the reminder wrote it. */ remindedBy?: string; /** A reminder of a task that waits on a person for days (`queueStaleWaitNotice`): its words go on the status line. */ staleWait?: StaleWaitNote; /** The workflow revision of the wait that reminder is about: a row is told only while the task is still in that wait. */ staleWaitRevision?: number }
 
 /** The stale-wait fields of a stored row: its note, its wait revision and its own key ending, all three, or none of them (an ordinary row). Any mix is not one of ours: undefined. */
 function staleWaitFieldsOf(item: StoredDocument, sk: string): { staleWait?: StaleWaitNote; staleWaitRevision?: number } | undefined {
@@ -462,13 +463,20 @@ function staleWaitFieldsOf(item: StoredDocument, sk: string): { staleWait?: Stal
   return note === undefined || typeof revision !== "number" ? {} : { staleWait: note, staleWaitRevision: revision };
 }
 
+/** The name a notice row carries, by its kind: the admin who stopped the task (`stopped_by_admin`) or the asker who reminded the admins (`plan_admin_reminder`); no other kind carries one. */
+function askerNameOf(kind: string, item: Record<string, unknown>): { stoppedBy: string } | { remindedBy: string } | Record<string, never> {
+  const stoppedBy = item["stoppedBy"], remindedBy = item["remindedBy"];
+  if (kind === STOPPED_BY_ADMIN && typeof stoppedBy === "string") return { stoppedBy };
+  return kind === PLAN_ADMIN_REMINDER && typeof remindedBy === "string" ? { remindedBy } : {};
+}
+
 /** A row's sort key is its own (company, person, session, kind), with the stale-wait ending only on a reminder's row. */
 const isPendingSk = (sk: string, own: string): boolean => sk === own || sk === `${own}${STALE_WAIT_SK_SUFFIX}`;
 
 function pendingRowOf(item: StoredDocument, nowSeconds: number): PendingRow | undefined {
   const { orgId, developerId, sessionId, kind, at, sk } = item;
   if (typeof orgId !== "string" || typeof developerId !== "string" || typeof sessionId !== "string" || typeof at !== "string" || typeof sk !== "string") return undefined;
-  if (typeof kind !== "string" || ![...["needs_you", "paused", "ready", "failed", "done", "upkeep_paused", "setup_broken", STOPPED_BY_ADMIN], ...ADMIN_NOTICE_KINDS].includes(kind) || !isPendingSk(sk, `${orgId}#${developerId}#${sessionId}#${kind}`)) return undefined;
+  if (typeof kind !== "string" || ![...["needs_you", "paused", "ready", "failed", "done", "upkeep_paused", "setup_broken", STOPPED_BY_ADMIN, PLAN_ADMIN_REMINDER], ...ADMIN_NOTICE_KINDS].includes(kind) || !isPendingSk(sk, `${orgId}#${developerId}#${sessionId}#${kind}`)) return undefined;
   // A project notice's or an upkeep row's subject must be its own kind of subject (and a task's row never one): a row that is neither reads as nothing.
   if ((kind === "upkeep_paused") !== (upkeepSubjectOf(sessionId) !== undefined)) return undefined;
   if ((kind === "setup_broken") !== (setupBrokenSubjectOf(sessionId) !== undefined)) return undefined;
@@ -478,11 +486,10 @@ function pendingRowOf(item: StoredDocument, nowSeconds: number): PendingRow | un
   const done = new Set(Array.isArray(item["doneTargets"]) ? item["doneTargets"].filter((entry): entry is string => typeof entry === "string") : []);
   // The email is sent at most once: a row claimed for an email (the hosted product's `emailClaimed`, written before the send) or marked sent counts as sent.
   if (item["emailSent"] === true || typeof item["emailClaimed"] === "number") done.add(EMAIL_TARGET);
-  const stoppedBy = item["stoppedBy"];
   // A stale-wait row has its own key (`pendingStaleWaitKey`), a note and a wait revision; an ordinary row has none of the three.
   const staleWait = staleWaitFieldsOf(item, sk);
   if (staleWait === undefined) return undefined;
-  return { key: { pk: PENDING_PK, sk }, orgId: orgId, developerId, sessionId, kind: kind as PendingKind, at, done, ...(kind === STOPPED_BY_ADMIN && typeof stoppedBy === "string" ? { stoppedBy } : {}), ...staleWait };
+  return { key: { pk: PENDING_PK, sk }, orgId: orgId, developerId, sessionId, kind: kind as PendingKind, at, done, ...askerNameOf(kind, item), ...staleWait };
 }
 
 /** One person's marker: when it last sent anything, per target how many tries failed in a row and when it may try again, and the local day whose digest was last sent. */
@@ -535,18 +542,31 @@ async function withApplicationNoticeSummaries(deps: AttentionDeliveryDependencie
   return summaries.length > 0 ? `${text}\n${summaries.join("\n")}`.slice(0, maxLength) : text;
 }
 
-const isNoticeKind = (kind: string): kind is AdminNoticeKind | typeof STOPPED_BY_ADMIN => kind === "knowledge_read" || kind === "model_retiring" || kind === STOPPED_BY_ADMIN;
+const isNoticeKind = (kind: string): kind is AdminNoticeKind | typeof STOPPED_BY_ADMIN | typeof PLAN_ADMIN_REMINDER => kind === "knowledge_read" || kind === "model_retiring" || kind === STOPPED_BY_ADMIN || kind === PLAN_ADMIN_REMINDER;
+
+/**
+ * The asker's reminder of a plan that waits on a company admin: told only to a person who is an admin now, while the task is open and its plan still waits at the spending rule. Plain words, the asker's name, no dollar figure.
+ * No admin reader wired, a reader that fails or a session that ended: no line (the row goes).
+ */
+async function adminReminderLineOf(deps: { store: Pick<DocumentStore, "get">; adminNotice: AttentionDeliveryDependencies["adminNotice"]; link: AttentionDeliveryDependencies["link"] }, orgId: OrgId, developerId: string, row: PendingRow, session: AgentSessionRecord | undefined): Promise<Line | undefined> {
+  const stillAdmin = deps.adminNotice === undefined ? false : await deps.adminNotice(orgId, developerId).catch(() => false);
+  if (!stillAdmin || session === undefined || session.endedAt !== undefined || session.subject.kind !== "task") return undefined;
+  const task = await deps.store.get(taskKey(session.subject.taskId)).catch(() => undefined);
+  if (task === undefined || !waitsOnAdminRule(task)) return undefined;
+  return { title: oneLine(session.title, TITLE_MAX) || "A task", status: oneLine(adminReminderWords(oneLine(hideEmailAddresses(row.remindedBy ?? ""), 80)), 300), link: deps.link?.(session), kind: PLAN_ADMIN_REMINDER };
+}
 
 /**
  * The line of a notice that is not a task's status. The admin notice has no session: it is told only to a person who is an admin now (read at delivery; no reader means no one), in its own fixed words. F2-B: an admin's stop is told to the
  * task's owner only, once, in plain words from the shared table, while the session is still open and theirs; not a "needs you": nobody is asked. Undefined (the row goes) for anyone else or an ended session.
  */
-async function noticeLineOf(deps: { sessions: SessionStore; adminNotice: AttentionDeliveryDependencies["adminNotice"]; access: AttentionDeliveryDependencies["access"]; link: AttentionDeliveryDependencies["link"] }, orgId: OrgId, developerId: string, row: PendingRow): Promise<Line | undefined> {
+async function noticeLineOf(deps: { store: Pick<DocumentStore, "get">; sessions: SessionStore; adminNotice: AttentionDeliveryDependencies["adminNotice"]; access: AttentionDeliveryDependencies["access"]; link: AttentionDeliveryDependencies["link"] }, orgId: OrgId, developerId: string, row: PendingRow): Promise<Line | undefined> {
   if (row.kind === "knowledge_read" || row.kind === "model_retiring") {
     const still = deps.adminNotice === undefined ? false : await deps.adminNotice(orgId, developerId).catch(() => false);
     return still ? { ...ADMIN_NOTICE_LINE[row.kind], kind: row.kind } : undefined;
   }
   const session = await deps.sessions.get(orgId, row.sessionId);
+  if (row.kind === PLAN_ADMIN_REMINDER) return await adminReminderLineOf(deps, orgId, developerId, row, session);
   const access = session === undefined ? undefined : await (deps.access ?? (async (_org, person, found) => (found.owner.developerId === person ? { owner: true } : undefined)))(orgId, developerId, session).catch(() => undefined);
   if (session === undefined || access?.owner !== true || session.endedAt !== undefined) return undefined;
   return { title: oneLine(session.title, TITLE_MAX) || "A task", status: oneLine(NOTICE_WORDS.stoppedByAdmin(oneLine(hideEmailAddresses(row.stoppedBy ?? ""), 80)), 200), link: deps.link?.(session), kind: STOPPED_BY_ADMIN };
@@ -846,7 +866,7 @@ async function resolvePendingRow(
   if (row.kind === "upkeep_paused") return resolveUpkeepRow(deps, orgId, developerId, row);
   // A notice that is not a task's status (the admin notice, an admin's stop) is told by its own checks, in its own fixed words.
   if (isNoticeKind(row.kind)) {
-    const line = await noticeLineOf({ sessions, adminNotice: deps.adminNotice, access: deps.access, link: deps.link }, orgId, developerId, row);
+    const line = await noticeLineOf({ store: deps.store, sessions, adminNotice: deps.adminNotice, access: deps.access, link: deps.link }, orgId, developerId, row);
     return line === undefined ? { state: "stale" } : { state: "current", line };
   }
   if (row.kind === "setup_broken") return resolveSetupBrokenRow(deps, orgId, developerId, row);

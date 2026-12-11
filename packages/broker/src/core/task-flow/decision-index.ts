@@ -10,7 +10,8 @@
 // Never a reason for a step to fail: a list that cannot be read falls back to the task's own person (and says so in the log, without a name), an id no row can be keyed by is left out, and a transition with no room
 // for more rows leaves the rest to the reconcile (`decisions.index_miss`).
 import { when, type DocumentKey, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
-import { WAITING_OWNERS_MAX, nominatesDecision, waitingRowDelete, waitingRowPut, type WaitingKind } from "../decisions/waiting-index.js";
+import { WAITING_OWNERS_MAX, adminWaitingDelete, adminWaitingPut, nominatesDecision, waitingRowDelete, waitingRowPut, type WaitingKind } from "../decisions/waiting-index.js";
+import { planNeedsAdmin } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import { readTask } from "./reads.js";
 import { iso, log } from "./support.js";
@@ -47,15 +48,38 @@ export async function decisionOwnersOf(deps: Deps, task: TaskLike): Promise<{ ow
  * The index steps for one change of a task, for the transaction of that change. `before` is the workflow the writer read (absent: none); `after` what it writes (absent, or `closing`: the task ends here). A change that
  * neither starts nor ends a wait makes none (and reads nothing); a close always removes. Starting or staying in a wait puts each owner's row at the new revision (a re-plan replaces the row it supersedes); ending one removes them.
  */
-export async function decisionIndexItems(deps: Deps, input: { task: TaskLike; before?: WorkflowFacts | undefined; after?: WorkflowFacts | undefined; closing?: boolean }): Promise<TransactItem[]> {
+export async function decisionIndexItems(deps: Deps, input: DecisionIndexInput): Promise<TransactItem[]> {
   return (await decisionIndexSteps(deps, input)).items;
 }
+
+/**
+ * One change of a task, for its index steps. `highUsd`: the plan's up-to figure as it stands AFTER this change (a plan commit writes the estimate in the same transaction, so the writer says it; absent: the task's stored estimate, if it
+ * has one in hand; unknown: the admins' pool row is left as it is, never removed on a guess). A close or an ended wait always removes the pool row.
+ */
+export interface DecisionIndexInput { task: TaskLike & { runEstimate?: { highUsd?: unknown } | undefined }; before?: WorkflowFacts | undefined; after?: WorkflowFacts | undefined; closing?: boolean; highUsd?: number | undefined }
 
 /** The index steps, and the People revision their fence holds when they carry one (`peopleFenceMoved` tells a commit that failed on that fence alone from one whose task moved on). */
 export interface DecisionIndexSteps { items: TransactItem[]; fenced?: { taskId: string; seen: number | "absent" } }
 
+/**
+ * The admins' pool step (a plan above the spending limit waits on every live company admin): put while the plan waits at the rule, removed in every other case (an ended wait, a new plan version under the limit, a close). A wait whose
+ * figure nobody knows here leaves the pool as it is.
+ */
+function adminPoolStep(deps: Deps, input: DecisionIndexInput, will: WaitingKind | undefined, when: { at: string; nowMs: number }): TransactItem[] {
+  const key = { companyId: deps.companyId, taskId: input.task.taskId };
+  const high = input.highUsd ?? (typeof input.task.runEstimate?.highUsd === "number" ? input.task.runEstimate.highUsd : undefined);
+  try {
+    if (will === undefined) return [adminWaitingDelete(key)];
+    if (will !== "document" || high === undefined) return [];
+    return [planNeedsAdmin(high) ? adminWaitingPut({ ...key, revision: input.after!.revision, ...when }) : adminWaitingDelete(key)];
+  } catch {
+    log(deps, { event: "decisions.index_row_refused", taskId: input.task.taskId });
+    return [];
+  }
+}
+
 /** As `decisionIndexItems`, with what the fence holds. */
-export async function decisionIndexSteps(deps: Deps, input: { task: TaskLike; before?: WorkflowFacts | undefined; after?: WorkflowFacts | undefined; closing?: boolean }): Promise<DecisionIndexSteps> {
+export async function decisionIndexSteps(deps: Deps, input: DecisionIndexInput): Promise<DecisionIndexSteps> {
   const was = nominatesDecision({ workflow: input.before });
   const will: WaitingKind | undefined = input.closing === true ? undefined : nominatesDecision({ workflow: input.after });
   // A close removes the rows whatever the workflow it read says: the task may have started waiting between that read and the close, and a closed task waits on no one.
@@ -74,6 +98,7 @@ export async function decisionIndexSteps(deps: Deps, input: { task: TaskLike; be
       log(deps, { event: "decisions.index_row_refused", taskId: input.task.taskId });
     }
   }
+  items.push(...adminPoolStep(deps, input, will, { at, nowMs }));
   if (will !== undefined && fence !== undefined && items.length > 0) {
     items.push(fence);
     return { items, ...(seen === undefined ? {} : { fenced: { taskId: input.task.taskId, seen } }) };

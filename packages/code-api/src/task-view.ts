@@ -67,6 +67,8 @@ const core = {
   starting: z.boolean().nullish(),
   /** The place in line while the task is queued (1 is next), with the sentence to show. */
   queue: loose({ place: z.number().nullish(), words: z.string().nullish() }).nullish(),
+  /** Only while a plan waits on a company admin (it is over the company's spending limit for one task) and this reader is not an admin: `words` (draw as they are), `admins` (display names, at most five), `moreAdmins` ("and N more"), `adminsLine`, `taskLink` (for "Copy task link") and `lastRemindedAt`. The button is the offer `task.remind-admins`. */
+  adminWait: loose({ words: z.string().nullish(), admins: z.array(z.string()).nullish(), moreAdmins: z.number().nullish(), adminsLine: z.string().nullish(), taskLink: z.string().nullish(), lastRemindedAt: z.string().nullish() }).nullish(),
 };
 
 /** What a work-list row carries of the view: the core, with the task's id and version. The row and the task page read the same status and headline. */
