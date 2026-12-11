@@ -6,7 +6,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 const b64 = (value: Buffer | string): string => Buffer.from(value).toString("base64url");
 const MAX_TOKEN_CHARS = 8192;
 
-export type JwtRefusal = "malformed" | "algorithm" | "signature" | "expired" | "not-yet-valid" | "audience";
+export type JwtRefusal = "malformed" | "algorithm" | "signature" | "expired" | "not-yet-valid" | "audience" | "issuer";
 
 export class JwtRefused extends Error {
   constructor(readonly reason: JwtRefusal) { super(`token refused: ${reason}`); this.name = "JwtRefused"; }

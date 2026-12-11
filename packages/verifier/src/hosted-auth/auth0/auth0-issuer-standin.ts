@@ -25,6 +25,8 @@ export type Auth0IssuerConfig = Readonly<{
   roleClaim: string;
   roleClaimShape: "string" | "array";
   accounts: readonly Auth0Account[];
+  /** The app's own origin (`http://app:4317`). When known, a `redirect_uri` (and a logout `returnTo`) must be on it: a code is only ever sent back to the app under test. Without it the weaker rule applies (an http or https address that is not a real hosted service). */
+  appOrigin?: string;
   accessTtlSeconds?: number;
   now?: () => number;
   record?: (line: StandInLedgerLine) => void;
@@ -40,9 +42,14 @@ const jsonError = (status: number, error: string, description: string): StandInA
 type PendingCode = { accountId: string; clientId: string; redirectUri: string; nonce: string | null; challenge: string | null; scope: string; audience: string | null; expiresAt: number };
 type AuthorizeRequest = { clientId: string; redirectUri: string; state: string | null; nonce: string | null; challenge: string | null; scope: string; audience: string | null; responseMode: "query" | "form_post" };
 
-/** A redirect target is an http or https URL whose host is not a real hosted service (a sign-in must never be sent out of the sandbox). */
-function allowedRedirect(value: string): boolean {
-  try { const url = new URL(value); return (url.protocol === "http:" || url.protocol === "https:") && realProviderOfHost(url.hostname) === null; } catch { return false; }
+/** A redirect target is an http or https URL whose host is not a real hosted service (a sign-in must never be sent out of the sandbox); with the app's origin known it must be exactly that origin. */
+function allowedRedirect(value: string, appOrigin: string | undefined): boolean {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    if (appOrigin !== undefined) return url.origin === new URL(appOrigin).origin;
+    return realProviderOfHost(url.hostname) === null;
+  } catch { return false; }
 }
 const pkceMatches = (verifier: string, challenge: string): boolean => sameText(createHash("sha256").update(verifier).digest("base64url"), challenge);
 
@@ -86,7 +93,7 @@ export function createAuth0IssuerHandler(config: Auth0IssuerConfig): StandInHand
     const get = (name: string): string | null => { const value = fields instanceof URLSearchParams ? fields.get(name) : fields[name]; return value === undefined || value === null || value === "" ? null : value; };
     const redirectUri = get("redirect_uri");
     if (get("client_id") !== config.clientId) return jsonError(400, "unauthorized_client", "unknown client");
-    if (redirectUri === null || !allowedRedirect(redirectUri)) return jsonError(400, "invalid_request", "redirect_uri is not allowed");
+    if (redirectUri === null || !allowedRedirect(redirectUri, config.appOrigin)) return jsonError(400, "invalid_request", "redirect_uri is not allowed");
     if (get("response_type") !== "code") return jsonError(400, "unsupported_response_type", "only the code flow is served");
     const challenge = get("code_challenge");
     if (challenge !== null && get("code_challenge_method") !== "S256") return jsonError(400, "invalid_request", "only S256 is served");
@@ -183,7 +190,7 @@ export function createAuth0IssuerHandler(config: Auth0IssuerConfig): StandInHand
 
   function logout(query: URLSearchParams): StandInAnswer {
     const returnTo = query.get("returnTo") ?? query.get("post_logout_redirect_uri");
-    if (returnTo !== null && allowedRedirect(returnTo)) return { status: 302, body: null, headers: { location: returnTo } };
+    if (returnTo !== null && allowedRedirect(returnTo, config.appOrigin)) return { status: 302, body: null, headers: { location: returnTo } };
     return { status: 200, body: null, html: "<!doctype html><html><body><p>Signed out</p></body></html>" };
   }
 
@@ -219,5 +226,6 @@ export function parseAuth0Section(value: unknown): Omit<Auth0IssuerConfig, "reco
   if (!Array.isArray(section.accounts) || section.accounts.length === 0) throw new Error("stand-in config: no accounts");
   const accounts = section.accounts.map((item: Record<string, unknown>) => ({ id: configText(item.id, "account id"), email: configText(item.email, "account email"), password: configText(item.password, "account password"), role: configText(item.role, "account role"), name: configText(item.name, "account name") }));
   return { issuer: configText(section.issuer, "issuer"), origin: configText(section.origin, "origin"), rsa: { privateKeyPem: configText(rsa.privateKeyPem, "rsa private key"), publicKeyPem: configText(rsa.publicKeyPem, "rsa public key"), kid: configText(rsa.kid, "rsa kid") },
-    clientId: configText(section.clientId, "client id"), clientSecret: configText(section.clientSecret, "client secret"), roleClaim: configText(section.roleClaim, "role claim"), roleClaimShape: section.roleClaimShape === "string" ? "string" : "array", accounts };
+    clientId: configText(section.clientId, "client id"), clientSecret: configText(section.clientSecret, "client secret"), roleClaim: configText(section.roleClaim, "role claim"), roleClaimShape: section.roleClaimShape === "string" ? "string" : "array", accounts,
+    ...(typeof section.appOrigin === "string" && section.appOrigin !== "" ? { appOrigin: new URL(section.appOrigin).origin } : {}) };
 }

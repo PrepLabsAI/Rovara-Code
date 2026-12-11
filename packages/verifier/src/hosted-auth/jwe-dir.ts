@@ -30,7 +30,7 @@ export function decryptSessionCookie(compact: string, secret: string): Decrypted
   try {
     const header = JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8")) as Record<string, unknown>;
     if (header.alg !== "dir" || header.enc !== "A256GCM") return null;
-    const decipher = createDecipheriv("aes-256-gcm", deriveSessionKey(secret), Buffer.from(parts[2]!, "base64url"));
+    const decipher = createDecipheriv("aes-256-gcm", deriveSessionKey(secret), Buffer.from(parts[2]!, "base64url"), { authTagLength: 16 });
     decipher.setAAD(Buffer.from(parts[0]!, "ascii"));
     decipher.setAuthTag(Buffer.from(parts[4]!, "base64url"));
     return { header, plaintext: Buffer.concat([decipher.update(Buffer.from(parts[3]!, "base64url")), decipher.final()]).toString("utf8") };

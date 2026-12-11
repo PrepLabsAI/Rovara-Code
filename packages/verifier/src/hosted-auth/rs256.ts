@@ -39,7 +39,7 @@ export function verifyRs256(token: string, publicKeyPem: string, options: Verify
     const aud = payload.aud;
     if (!(aud === options.audience || (Array.isArray(aud) && aud.includes(options.audience)))) throw new JwtRefused("audience");
   }
-  if (options.issuer !== undefined && payload.iss !== options.issuer) throw new JwtRefused("audience");
+  if (options.issuer !== undefined && payload.iss !== options.issuer) throw new JwtRefused("issuer");
   return payload;
 }
 

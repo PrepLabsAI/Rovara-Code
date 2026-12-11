@@ -277,6 +277,25 @@ describe("the Auth0 issuer", () => {
     expect(section.clientId).toMatch(/^rovara-/);
   });
 
+  it("sends a code only to the app's own origin when the app's origin is known: any other redirect, and a look-alike host, is refused and issues no code", async () => {
+    const { get, authorizeQuery, section, signInCode } = await started({ appOrigin: "http://app:4317" });
+    expect(section.appOrigin).toBe("http://app:4317");
+    for (const redirect of ["http://evil.example.test/callback", "http://app:4317.evil.example.test/callback", "http://app:4318/callback", "https://app:4317/callback", "http://app/callback", "http://user@evil.example.test:4317/callback"]) {
+      expect((await get(`/authorize?${authorizeQuery({ redirect_uri: redirect })}`)).status, redirect).toBe(400);
+    }
+    expect((await get(`/authorize?${authorizeQuery({ redirect_uri: `${REDIRECT}?next=%2Forders` })}`)).status).toBe(200);
+    const signedIn = await signInCode(0);
+    expect(signedIn.status).toBe(302);
+    expect(signedIn.location!.startsWith("http://app:4317/")).toBe(true);
+    // The form post is held to the same rule: a hand-made post with another redirect gets no code.
+    const forged = await get("/authorize/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...Object.fromEntries(authorizeQuery({ redirect_uri: "http://evil.example.test/cb" })), email: accounts[0]!.email, password: accounts[0]!.password }).toString() });
+    expect(forged.status).toBe(400);
+    expect(forged.headers.get("location")).toBeNull();
+    // A logout may return only to the app, too.
+    expect((await get("/v2/logout?returnTo=http%3A%2F%2Fevil.example.test%2F")).headers.get("location")).toBeNull();
+    expect((await get("/v2/logout?returnTo=http%3A%2F%2Fapp%3A4317%2F")).headers.get("location")).toBe("http://app:4317/");
+  });
+
   it("refuses a code twice, a code for another redirect, a wrong or missing verifier and a wrong client secret", async () => {
     const { signInCode, token, section, verifier } = await started();
     const ok = { grant_type: "authorization_code", client_id: section.clientId, redirect_uri: REDIRECT, code_verifier: verifier };
@@ -511,5 +530,25 @@ describe("Auth0: admin and member, base against candidate, with a minted session
     const base = await sideOf("base", "forged"); const candidate = await sideOf("candidate", "forged");
     expect(candidate.admin.signedIn).toBe(false);
     expect(signedInVerdict({ provider: "auth0", base, candidate, observations: { providerContact: [], unservedPaths: 0 } })).toEqual({ verdict: "couldnt_check", why: "sign-in-failed" });
+  });
+});
+
+describe("small token rules", () => {
+  it("opens a session cookie only with the full 16-byte tag (a shortened tag is refused)", () => {
+    const secret = randomBytes(32).toString("hex");
+    const cookie = encryptSessionCookie(JSON.stringify({ user: "x" }), secret, {});
+    expect(decryptSessionCookie(cookie, secret)?.plaintext).toBe(JSON.stringify({ user: "x" }));
+    const parts = cookie.split(".");
+    parts[4] = Buffer.from(parts[4]!, "base64url").subarray(0, 12).toString("base64url");
+    expect(decryptSessionCookie(parts.join("."), secret)).toBeNull();
+  });
+
+  it("names an issuer mismatch 'issuer' and an audience mismatch 'audience'", () => {
+    const key = generateRunRsaKey("k1");
+    const token = signRs256({ iss: "https://one.example.test/", aud: "client-1", exp: Math.floor(Date.now() / 1000) + 60 }, key.privateKeyPem, "k1");
+    const now = Math.floor(Date.now() / 1000);
+    expect(() => verifyRs256(token, key.publicKeyPem, { nowSeconds: now, issuer: "https://two.example.test/" })).toThrowError("token refused: issuer");
+    expect(() => verifyRs256(token, key.publicKeyPem, { nowSeconds: now, audience: "client-2" })).toThrowError("token refused: audience");
+    expect(verifyRs256(token, key.publicKeyPem, { nowSeconds: now, audience: "client-1", issuer: "https://one.example.test/" }).aud).toBe("client-1");
   });
 });

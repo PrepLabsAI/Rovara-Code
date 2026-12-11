@@ -112,7 +112,7 @@ export const auth0Provider: StandInProvider = {
     return {
       provider: "auth0", alias: AUTH0_STANDIN_ALIAS, port: tlsMode ? 443 : AUTH0_STANDIN_PORT, publicOrigin,
       serverConfig: { schema: STANDIN_CONFIG_SCHEMA, provider: "auth0", port: tlsMode ? 443 : AUTH0_STANDIN_PORT, publicOrigin, tls: null,
-        auth0: { issuer, origin: publicOrigin, rsa, clientId, clientSecret, roleClaim, roleClaimShape, accounts } },
+        auth0: { issuer, origin: publicOrigin, rsa, clientId, clientSecret, roleClaim, roleClaimShape, accounts, ...(input.appOrigin === undefined ? {} : { appOrigin: input.appOrigin }) } },
       runEnv, buildEnv, secrets: keys.values(), bridgeOrigins: [publicOrigin], fixedHostnames: tlsMode ? [AUTH0_STANDIN_ALIAS] : [],
       mintSignIn(roleRef: string): MintedSignIn | null {
         const account = accounts.find((item) => item.role === roleRef);
