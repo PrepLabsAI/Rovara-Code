@@ -114,7 +114,7 @@ function regular(raw: unknown): unknown {
   if (typeof entry["changedPaths"] === "string") entry["changedPaths"] = [entry["changedPaths"]];
   const models = entry["models"];
   if (typeof models === "string") entry["models"] = modelsOfLine(models);
-  else if (typeof models === "object" && models !== null && !Array.isArray(models)) entry["models"] = Object.entries(models).map(([step, model]) => ({ step, model }));
+  else if (typeof models === "object" && models !== null && !Array.isArray(models)) entry["models"] = Object.entries(models as Record<string, unknown>).map(([step, model]) => ({ step, model }));
   return entry;
 }
 

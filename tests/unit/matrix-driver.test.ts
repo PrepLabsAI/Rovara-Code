@@ -380,7 +380,8 @@ describe("the stop's action (T1)", () => {
     const observation = await runTrial(ctx, W3, 1);
     const pressed = presses(calls);
     expect(pressed).toHaveLength(1);
-    expect(pressed[0]).toMatchObject({ method: "POST", path: "/v1/dev/tasks/task-1/actions/step.retry", body: { requestId: expect.stringMatching(/^[0-9a-f-]{36}$/u) } });
+    expect(pressed[0]).toMatchObject({ method: "POST", path: "/v1/dev/tasks/task-1/actions/step.retry" });
+    expect(String(pressed[0]!.body?.["requestId"])).toMatch(/^[0-9a-f-]{36}$/u);
     expect(observation.stopPress).toEqual({ stopCode: "CHECKS_COULD_NOT_RUN", hadReason: true, hadAction: true, actionId: "step.retry", pressed: true, ok: true, httpStatus: 200, restarted: true });
     expect(observation.final?.pullRequestUrls).toEqual([PR]);
     const score = scoreTrial(W3, observation);

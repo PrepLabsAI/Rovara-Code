@@ -10,7 +10,6 @@ const cellOf = (id: string): Cell => CELLS.find((cell) => cell.id === id)!;
 const W1 = cellOf("W1");
 const W4 = cellOf("W4");
 const S3 = cellOf("S3");
-const W7 = cellOf("W7");
 
 const snapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
   rawState: "ready_to_merge", word: "needs_you", stopped: false, hasReason: false, hasAction: true, pullRequestUrls: ["https://github.com/o/r/pull/1"], proof: "proven", claimsDone: false, line: "Needs you", sessionUrl: "https://app.beta.example.test/s/ses_1", ...overrides,
