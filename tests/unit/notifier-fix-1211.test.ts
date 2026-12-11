@@ -1,11 +1,11 @@
 // ONE-PLAN 1211, the fixes of the notifier's review (N1 to N6): the Slack Approve button carries what the door judges (so a press from the notifier's own message is accepted), a change at the SAME version is told, the plan's document
 // link is said again, a late older edit never leaves stale words, and the mention is the task's current owner.
 import { vi, describe, expect, it } from "vitest";
-import { TaskActionValueSchema, WorkflowSnapshotSchema, createWorkflowSnapshot, stopOf, type MessagePart, type PlanCardView, type TaskView } from "@agentx/contracts";
+import { TaskActionValueSchema, TrackerWriteRefusedError, agentXError, WorkflowSnapshotSchema, createWorkflowSnapshot, stopOf, type MessagePart, type PlanCardView, type TaskView } from "@agentx/contracts";
 import { performRegistryAction, type ActionCaller, type ActionEnv, type PlanHost } from "../../packages/broker/src/core/task-actions/index.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { taskStandingFor, assembleTaskView } from "../../packages/broker/src/core/task-view/index.js";
-import { createNotifier, decideNotices, documentSeenStore, renderMessage, seenOf, type Binding, type Notice, type Sink } from "../../packages/broker/src/core/notifier/index.js";
+import { RETRY_ATTEMPTS_MAX, createNotifier, decideNotices, documentSeenStore, isPermanentRefusal, renderMessage, retryWaitMs, seenOf, type Binding, type Notice, type Sink } from "../../packages/broker/src/core/notifier/index.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { OWNER_KEY, NOW, TASK_ID, seed, taskOf } from "../support/task-actions-world.js";
 
@@ -129,8 +129,9 @@ describe("N4: the plan's document link is in the plan message", () => {
     const store = new MemoryDocumentStore();
     const binding: Binding = { kind: "slack", ref: "room", conversation: { channel: "slack", tenant: "T1", space: "C1", thread: "1.1" } };
     let view = at({ version: 1 });
+    const clock = { ms: 0 };
     const notifier = createNotifier({
-      viewOf: async () => view, bindings: async () => [binding], seen: documentSeenStore(store, () => 0), sinks: { slack: sink }, now: () => 0, log: () => undefined,
+      viewOf: async () => view, bindings: async () => [binding], seen: documentSeenStore(store, () => clock.ms), sinks: { slack: sink }, now: () => clock.ms, log: () => undefined,
       enrich: async (v) => { asked.push(v.id); if (fail) throw new Error("canvas down"); return { documentUrl: "https://example.slack.com/docs/F1" }; },
     });
     expect(await notifier.notify(TASK)).toMatchObject({ sent: 1 });
@@ -138,6 +139,7 @@ describe("N4: the plan's document link is in the plan message", () => {
     view = at({ version: 2, status: "needs_you", stage: "plan", card: card(), headline: "The plan is ready." });
     expect(await notifier.notify(TASK)).toMatchObject({ sent: 0, failed: 1 });
     fail = false;
+    clock.ms += 61_000;
     expect(await notifier.notify(TASK)).toMatchObject({ failed: 0 });
     expect(sent.at(-1)).toContain("The plan: https://example.slack.com/docs/F1");
   });
@@ -172,5 +174,68 @@ describe("N5: two runs for one task never leave the older words last", () => {
     gate!();
     await older;
     expect(landed.at(-1)).toContain("New words.");
+  });
+});
+
+describe("a failed delivery is retried with a growing wait, and not for ever", () => {
+  const binding: Binding = { kind: "slack", ref: "room", conversation: { channel: "slack", tenant: "T1", space: "C1", thread: "1.1" } };
+  function world(sendError: () => Error | undefined) {
+    const store = new MemoryDocumentStore();
+    const clock = { ms: 1_000_000 };
+    const attempts: string[] = [];
+    const logs: string[] = [];
+    let view = at({ version: 1 });
+    const sink: Sink = { send: async (_binding, notice) => { attempts.push(notice.target === "slack" ? notice.message.text : ""); const error = sendError(); if (error !== undefined) { throw error; } } };
+    const notifier = createNotifier({ viewOf: async () => view, bindings: async () => [binding], seen: documentSeenStore(store, () => clock.ms), sinks: { slack: sink }, now: () => clock.ms, log: (event) => { logs.push(event); } });
+    return { notifier, clock, attempts, logs, set: (over: Partial<TaskView>) => { view = at(over); } };
+  }
+
+  it("waits out a backoff between tries (owed, nothing sent), tries at once for a newer view, and gives up after its attempts: dropped, settled, never sent again", async () => {
+    const w = world(() => new Error("slack is down"));
+    expect(await w.notifier.notify(TASK)).toMatchObject({ failed: 1, owed: 1 });
+    expect(w.attempts).toHaveLength(1);
+    // Inside the wait: nothing is tried, and the place is still owed.
+    expect(await w.notifier.notify(TASK)).toMatchObject({ failed: 0, owed: 1, sent: 0 });
+    expect(w.attempts).toHaveLength(1);
+    // A change of the task is tried at once.
+    w.set({ version: 2, headline: "Newer words." });
+    await w.notifier.notify(TASK);
+    expect(w.attempts).toHaveLength(2);
+    let dropped = 0;
+    for (let round = 0; round < RETRY_ATTEMPTS_MAX + 2 && dropped === 0; round += 1) {
+      w.clock.ms += 3_700_000;
+      dropped = (await w.notifier.notify(TASK)).dropped ?? 0;
+    }
+    expect(dropped).toBe(1);
+    expect(w.logs).toContain("notifier.gave_up");
+    const tried = w.attempts.length;
+    w.clock.ms += 3_700_000;
+    expect(await w.notifier.notify(TASK)).toMatchObject({ sent: 0, owed: 0 });
+    expect(w.attempts).toHaveLength(tried);
+    // The wait doubles, up to an hour.
+    expect([1, 2, 3, 7, 8].map(retryWaitMs)).toEqual([60_000, 120_000, 240_000, 3_600_000, 3_600_000]);
+  });
+
+  it("a delivery that goes through clears the retry state, so the next failure starts again", async () => {
+    let fail = true;
+    const w = world(() => (fail ? new Error("down") : undefined));
+    await w.notifier.notify(TASK);
+    fail = false;
+    w.clock.ms += 120_000;
+    expect(await w.notifier.notify(TASK)).toMatchObject({ sent: 1, failed: 0, owed: 0 });
+  });
+
+  it("a refusal that will not pass (an archived channel, a refused token, a 4xx answer) is settled at once: logged, never retried, and the rest of the notices still go", async () => {
+    for (const refusal of [Object.assign(new Error("slack: is_archived"), { code: "is_archived" }), agentXError("FORBIDDEN", "no"), new TrackerWriteRefusedError("needs_write_access")]) {
+      const w = world(() => refusal);
+      expect(await w.notifier.notify(TASK)).toMatchObject({ failed: 0, owed: 0, sent: 0 });
+      expect(w.logs).toContain("notifier.sink_refused");
+      expect(w.attempts).toHaveLength(1);
+      w.clock.ms += 3_700_000;
+      await w.notifier.notify(TASK);
+      expect(w.attempts).toHaveLength(1);
+    }
+    expect(isPermanentRefusal(new Error("socket hang up"))).toBe(false);
+    expect(isPermanentRefusal(agentXError("RUNTIME_UNAVAILABLE", "down"))).toBe(false);
   });
 });

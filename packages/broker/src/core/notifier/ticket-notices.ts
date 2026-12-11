@@ -29,6 +29,15 @@ export function momentOfView(view: TaskView): TicketUpdateMoment | undefined {
   return "started";
 }
 
+/**
+ * Every moment the view says, oldest first. A pull request that opened and merged between two runs (or whose notice was retried after the merge) still gets its own "pull request opened" comment, with its link, BEFORE the merged one:
+ * the moment is said whenever the view holds a pull request, keyed by the set of requests, so it is said once.
+ */
+export function momentsOfView(view: TaskView): TicketUpdateMoment[] {
+  const main = momentOfView(view);
+  return view.status !== "queued" && view.prs.length > 0 && main !== "pr_opened" ? ["pr_opened", ...(main === undefined ? [] : [main])] : main === undefined ? [] : [main];
+}
+
 /** The claim name of a moment: once per moment, per set of pull requests for the pull request, per plan revision for the plan. */
 export function momentKeyOf(moment: TicketUpdateMoment, view: TaskView): string {
   if (moment === "pr_opened") return `pr_opened#${sha(view.prs.map((pr) => `${pr.repo}#${String(pr.number)}`).join(","))}`;
@@ -52,17 +61,15 @@ interface Draft {
   facts: TicketFacts;
   why: "change" | "loud";
   page: string | undefined;
-  moment: TicketUpdateMoment | undefined;
-  momentKey: string | undefined;
-  status: string | undefined;
+  /** The moments the view says, each with its claim name and the status the project moves the ticket to for it. */
+  moments: Array<{ moment: TicketUpdateMoment; key: string; status: string | undefined }>;
 }
 
 const own = (draft: Draft, key: string, text: string): TicketNotice => ({ target: "ticket", mode: "comment", why: draft.why, key, text });
 
-/** The status move of this moment, when the project moves statuses and names one for it. */
-function statusMove(draft: Draft): TicketNotice[] {
-  const { facts, moment, momentKey, status } = draft;
-  return facts.changeStatus && moment !== undefined && momentKey !== undefined && status !== undefined ? [{ target: "ticket", mode: "status", why: draft.why, key: `status#${momentKey}`, moment, status }] : [];
+/** The status moves of the moments, when the project moves statuses and names one for each. */
+function statusMoves(draft: Draft): TicketNotice[] {
+  return draft.moments.flatMap(({ moment, key, status }): TicketNotice[] => (draft.facts.changeStatus && status !== undefined ? [{ target: "ticket", mode: "status", why: draft.why, key: `status#${key}`, moment, status }] : []));
 }
 
 /** A task that waits in its person's queue, or was stopped at the re-check instead: its own sentence, one comment, no status move. */
@@ -74,16 +81,17 @@ function queueNotices(draft: Draft): TicketNotice[] {
   return out;
 }
 
-/** The fixed comment of a moment at `status_only`, with the status move folded into it when the project asks. */
+/** The fixed comment of each moment at `status_only`, with the status move folded into it when the project asks. */
 function momentNotices(draft: Draft): TicketNotice[] {
-  const { next, facts, moment, momentKey, status } = draft;
-  if (moment === undefined || momentKey === undefined) return [];
-  const words: MomentWords = {
-    title: facts.title, pullRequests: moment === "pr_opened" ? next.prs.map((pr) => pr.url) : [],
-    ...(facts.ready?.verdict === undefined ? {} : { verdict: facts.ready.verdict }), ...(facts.ready?.evalLine === undefined ? {} : { evalLine: facts.ready.evalLine }),
-    ...(moment === "pr_opened" && facts.trustLine !== undefined ? { setupLine: facts.trustLine } : {}),
-  };
-  return [{ target: "ticket", mode: "moment", why: draft.why, key: momentKey, moment, words, ...(facts.changeStatus && status !== undefined ? { status } : {}) }];
+  const { next, facts } = draft;
+  return draft.moments.map(({ moment, key, status }): TicketNotice => {
+    const words: MomentWords = {
+      title: facts.title, pullRequests: moment === "pr_opened" ? next.prs.map((pr) => pr.url) : [],
+      ...(facts.ready?.verdict === undefined ? {} : { verdict: facts.ready.verdict }), ...(facts.ready?.evalLine === undefined ? {} : { evalLine: facts.ready.evalLine }),
+      ...(moment === "pr_opened" && facts.trustLine !== undefined ? { setupLine: facts.trustLine } : {}),
+    };
+    return { target: "ticket", mode: "moment", why: draft.why, key, moment, words, ...(facts.changeStatus && status !== undefined ? { status } : {}) };
+  });
 }
 
 /** The thread above `status_only`: the root edited in place (its state is the view's), and a reply for each thing a person must act on or that was decided. */
@@ -97,7 +105,7 @@ function threadNotices(draft: Draft): TicketNotice[] {
   };
   const planReady = next.wait?.code === "PLAN_APPROVAL" || next.card !== undefined ? { key: `plan_ready#v${String(next.version)}`, at: next.updatedAt, ...(next.card === undefined ? {} : { card: next.card }), ...(next.adminWait === undefined ? {} : { adminWait: true }) } : undefined;
   const replies = renderReplies({ title: facts.title, level: facts.level, entries, taskUrl: page, proof, planReady }).filter((reply) => facts.since === undefined || reply.at >= facts.since);
-  return [...statusMove(draft), root, ...replies.map((draft2): TicketNotice => ({ target: "ticket", mode: "reply", why: draft.why, key: draft2.key, text: draft2.text, reserved: draft2.reserved }))];
+  return [...statusMoves(draft), root, ...replies.map((draft2): TicketNotice => ({ target: "ticket", mode: "reply", why: draft.why, key: draft2.key, text: draft2.text, reserved: draft2.reserved }))];
 }
 
 /** A stop, and going on again: one comment each per stop, whatever the level; and the setup warning. */
@@ -116,12 +124,11 @@ export function ticketNotices(input: { prev: Seen | undefined; next: TaskView; c
   const { prev, next } = input;
   const facts = input.ctx.ticket;
   if (facts === undefined) return [];
-  const moment = momentOfView(next);
   const draft: Draft = {
     prev, next, facts, why: LOUD.has(next.status) ? "loud" : "change", page: input.ctx.taskUrl === undefined ? undefined : plainHttpsLink(input.ctx.taskUrl),
-    moment, momentKey: moment === undefined ? undefined : momentKeyOf(moment, next), status: moment === undefined ? undefined : facts.statuses[moment],
+    moments: momentsOfView(next).map((moment) => ({ moment, key: momentKeyOf(moment, next), status: facts.statuses[moment] })),
   };
   // Off, or a session already tells the words: only the status move.
-  if (!facts.comments || facts.quiet) return statusMove(draft);
+  if (!facts.comments || facts.quiet) return statusMoves(draft);
   return [...queueNotices(draft), ...(facts.level === "status_only" ? momentNotices(draft) : threadNotices(draft)), ...stopNotices(draft)];
 }

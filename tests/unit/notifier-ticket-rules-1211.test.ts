@@ -259,6 +259,7 @@ describe("a write never fails the task", () => {
     w.tracker.comment = async (ref, body, scope, options) => { if (fail) throw new Error("the tracker is away"); return original(ref, body, scope, options); };
     expect((await w.tell({ version: 2 })).failed).toBe(1);
     fail = false;
+    w.advance(61);
     expect((await w.tell({ version: 2 })).failed).toBe(0);
     expect(w.comments()).toHaveLength(1);
   });

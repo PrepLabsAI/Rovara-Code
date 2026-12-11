@@ -8,7 +8,7 @@ import type { PlanSummaryFacts } from "../task-log/milestones.js";
 import { appendTaskLog, readTaskLog } from "../task-log/store.js";
 import type { Binding } from "./notifier.js";
 import type { TicketFacts } from "./ticket-facts.js";
-import { momentOfView } from "./ticket-notices.js";
+import { momentsOfView } from "./ticket-notices.js";
 
 export interface TicketFactsInputs {
   store: Pick<DocumentStore, "get" | "put" | "query">;
@@ -20,10 +20,10 @@ export interface TicketFactsInputs {
 }
 
 /** The setup facts of a ticket's task: the warning while the setup needs repair, and the evidence line for the pull request comment. */
-async function setupFactsOf(inputs: TicketFactsInputs, view: TaskView, project: string, moment: ReturnType<typeof momentOfView>): Promise<Pick<TicketFacts, "setupWarning" | "trustLine">> {
+async function setupFactsOf(inputs: TicketFactsInputs, view: TaskView, project: string, prOpened: boolean): Promise<Pick<TicketFacts, "setupWarning" | "trustLine">> {
   const { store, companyId } = inputs;
   const evidence = view.stage === "plan" || view.status === "queued" ? undefined : await setupEvidenceOf({ store, companyId }, project, view.id).catch(() => undefined);
-  const trustLine = moment === "pr_opened" ? await setupTrustLineOf({ store, companyId }, project, view.id).catch(() => undefined) : undefined;
+  const trustLine = prOpened ? await setupTrustLineOf({ store, companyId }, project, view.id).catch(() => undefined) : undefined;
   return {
     ...(evidence?.state === "broken" && evidence.recheckKey !== undefined ? { setupWarning: { key: `setup_paused#${evidence.recheckKey}`, text: setupBrokenWarningMessage(evidence.failedStep ?? "setup", inputs.setupUrl?.(project)) } } : {}),
     ...(trustLine === undefined ? {} : { trustLine }),
@@ -53,12 +53,12 @@ export function ticketFactsReader(inputs: TicketFactsInputs): (view: TaskView, b
     if (base === undefined || task === undefined || (task["orgId"] ?? task["companyId"]) !== companyId) return undefined;
     await keepPlanSummary(inputs, view);
     const project = typeof task["project"] === "string" ? task["project"] : binding.project;
-    const moment = momentOfView(view);
-    const ready = base.level === "status_only" && moment === "pr_opened" ? await readyFactsOf(store, view.id) : undefined;
+    const prOpened = momentsOfView(view).includes("pr_opened");
+    const ready = base.level === "status_only" && prOpened ? await readyFactsOf(store, view.id) : undefined;
     return {
       ...base, title: typeof task["title"] === "string" ? task["title"] : "", entries: await readTaskLog(store, companyId, view.id), workflow: task["workflow"] as TicketFacts["workflow"],
       ...(task["closedAt"] !== undefined && typeof task["queueStopped"] === "string" ? { queueStopped: task["queueStopped"] } : {}),
-      ...(await setupFactsOf(inputs, view, project, moment)), ...(ready === undefined ? {} : { ready }),
+      ...(await setupFactsOf(inputs, view, project, prOpened)), ...(ready === undefined ? {} : { ready }),
     };
   };
 }

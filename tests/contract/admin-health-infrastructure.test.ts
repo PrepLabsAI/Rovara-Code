@@ -199,7 +199,7 @@ describe("the health route's grants (A13)", () => {
       // SI-2: a saved-image rebuild's start record (kept 30 days) and its slot rows (a day past their lease) are small bookkeeping rows that expire on their own; no durable record shares their keys.
       "packages/broker/src/core/test-env/saved-env-run.ts", "packages/broker/src/core/test-env/saved-env-slots.ts",
       // Tickets that ask for work: a ticket's item (30 days while it waits, 400 once started), the event and change claims (30 and 7 days), the owner's notices (30 days), the poll's hourly read counts (2 hours), Rovara's notes of its own writes, and the ticket updates' claims and counts.
-      "packages/broker/src/core/intake/store.ts", "packages/broker/src/core/intake/poll.ts", "packages/broker/src/core/intake/notices.ts", "packages/broker/src/core/intake/own-writes.ts", "packages/broker/src/core/notifier/ticket-sink.ts",
+      "packages/broker/src/core/intake/store.ts", "packages/broker/src/core/intake/poll.ts", "packages/broker/src/core/intake/notices.ts", "packages/broker/src/core/intake/own-writes.ts", "packages/broker/src/core/notifier/ticket-sink.ts", "packages/broker/src/aws/core-job-services.ts",
       // L4-LP: the ticket updates' claims and counts moved unchanged into claims.ts; the ticket thread's state row (400 days) and the task log's rows (400 days) are new rows with their own retention.
       "packages/broker/src/core/ticket-updates/claims.ts", "packages/broker/src/core/task-log/store.ts",
       // Context sources: a project's pending and decided changes (90 days), the usage counters of one stage (3 days), the text a task kept from a source and its citations (14 days), and the request item of a

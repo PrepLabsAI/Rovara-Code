@@ -237,12 +237,12 @@ describe("createNotifier: one notifier decides, sends, and never goes silent abo
 
   it("a change reaches every place with the same status word and headline; a second notify of the same view sends nothing", async () => {
     const w = world([base, needsPlan]);
-    expect(await w.notifier.notify(TASK)).toEqual({ sent: 2, failed: 0, skipped: 0 });
+    expect(await w.notifier.notify(TASK)).toMatchObject({ sent: 2, failed: 0, skipped: 0 });
     expect(w.sent.map((s) => s.kind)).toEqual(["slack", "linear"]);
-    expect(await w.notifier.notify(TASK)).toEqual({ sent: 0, failed: 0, skipped: 0 });
+    expect(await w.notifier.notify(TASK)).toMatchObject({ sent: 0, failed: 0, skipped: 0 });
     w.next();
     const result = await w.notifier.notify(TASK);
-    expect(result).toEqual({ sent: 4, failed: 0, skipped: 0 });
+    expect(result).toMatchObject({ sent: 4, failed: 0, skipped: 0 });
     expect(w.sent.slice(2).map((s) => [s.kind, s.notice.mode])).toEqual([["slack", "edit"], ["slack", "post"], ["linear", "activity"], ["web", "feed"]]);
     const eventIds = w.sent.map((s) => s.eventId);
     expect(new Set(eventIds).size).toBe(eventIds.length);
@@ -252,7 +252,7 @@ describe("createNotifier: one notifier decides, sends, and never goes silent abo
     const w = world([base, needsPlan]);
     w.failing.add("linear");
     const first = await w.notifier.notify(TASK);
-    expect(first).toEqual({ sent: 1, failed: 1, skipped: 0 });
+    expect(first).toMatchObject({ sent: 1, failed: 1, skipped: 0 });
     expect(w.logs.some((l) => l.event === "notifier.sink_failed" && l.fields["target"] === "linear")).toBe(true);
     w.failing.delete("linear");
     const second = await w.notifier.notify(TASK);
@@ -262,13 +262,13 @@ describe("createNotifier: one notifier decides, sends, and never goes silent abo
 
   it("a task with no readable view says nothing", async () => {
     const notifier = createNotifier({ viewOf: async () => undefined, bindings: async () => [], seen: { read: async () => undefined, write: async () => undefined }, sinks: {}, now: () => 1, log: () => undefined });
-    expect(await notifier.notify(TASK)).toEqual({ sent: 0, failed: 0, skipped: 1 });
+    expect(await notifier.notify(TASK)).toMatchObject({ sent: 0, failed: 0, skipped: 1 });
   });
 
   it("a view that cannot be read at all is a counted failure, not an exception", async () => {
     const logs: string[] = [];
     const notifier = createNotifier({ viewOf: async () => { throw new Error("db"); }, bindings: async () => [], seen: { read: async () => undefined, write: async () => undefined }, sinks: {}, now: () => 1, log: (event) => logs.push(event) });
-    expect(await notifier.notify(TASK)).toEqual({ sent: 0, failed: 1, skipped: 0 });
+    expect(await notifier.notify(TASK)).toMatchObject({ sent: 0, failed: 1, skipped: 0 });
     expect(logs).toEqual(["notifier.read_failed"]);
   });
 

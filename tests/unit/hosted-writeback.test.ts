@@ -270,9 +270,11 @@ describe("a ticket write that fails never fails the task, and posts once", () =>
     await t.send(t.milestone("started"));
     expect(w.linear.writes).toEqual([]);
     // Told again (the next change, or the sweep that tells every task): the move lands, then the comment's own fault is told again the same way, until both have landed, and then nothing more.
+    w.clock.now += 5 * 60_000;
     await w.handlers.get(A)!.notify(t.taskId);
     expect(w.linear.moves(A)).toEqual(["In Progress"]);
     expect(commentIds(w, A)).toEqual([]);
+    w.clock.now += 10 * 60_000;
     await w.handlers.get(A)!.notify(t.taskId);
     expect(commentIds(w, A)).toEqual([oneShotId(t.taskId, "started")]);
     await w.handlers.get(A)!.notify(t.taskId);

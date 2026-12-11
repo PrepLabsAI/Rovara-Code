@@ -46,7 +46,10 @@ async function readState(deps: TicketUpdatesDependencies, orgId: OrgId, taskId: 
   };
 }
 
-/** What one write did, in fixed words (logged, and the claim's outcome). */
+/**
+ * What one write did, in fixed words (logged, and the claim's outcome). `busy` is NOT owed and NOT an error: another run holds the root's lease or is posting the root, or a quiet progress edit is inside its minute; nothing was written and
+ * the next run edits with the newest words (a stop, a plan waiting or the end never waits for the minute). `rate_limited` IS owed: the sink throws it, so the place retries it after the limit passes.
+ */
 export type TicketWriteOutcome = "posted" | "edited" | "unchanged" | "busy" | "rate_limited" | "edit_limit" | "no_comment_id" | "thread_elsewhere" | "needs_write_access" | "not_found" | "not_connected" | "refused" | "capped" | "no_root" | "already_sent";
 const fixed = (reason: string): TicketWriteOutcome => (reason === "needs_write_access" || reason === "not_found" || reason === "not_connected" ? reason : "refused");
 
@@ -302,7 +305,9 @@ export function linearCommentSink(deps: TicketUpdatesDependencies): Sink {
   return {
     async send(binding, notice, meta) {
       if (binding.kind !== "ticket" || notice.target !== "ticket") throw new Error("a ticket sink takes only ticket notices");
-      await writeTicketNotice(deps, binding, meta.taskId, notice, binding.ctx?.taskUrl);
+      const outcome = await writeTicketNotice(deps, binding, meta.taskId, notice, binding.ctx?.taskUrl);
+      // Over an hourly limit the notice is OWED, not done: it throws, so the place's `Seen` (and the stop it was last told of) is not moved past a comment that was never written, and it is tried again after the limit passes.
+      if (outcome === "rate_limited") throw new Error("the ticket write is over its limit for now");
     },
   };
 }
