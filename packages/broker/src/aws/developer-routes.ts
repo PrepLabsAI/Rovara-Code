@@ -1,6 +1,7 @@
 import { readingMembership, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { prepareTaskPeopleStart } from "../developer/task-people-start.js";
 import { companyMembershipFromDynamo } from "./company-check.js";
+import { withRequestMemo } from "./request-read-memo-client.js";
 import type { TaskPeopleDependencies } from "../developer/task-people.js";
 import { serverReadContext, type AbortableReadSender, type ServerKeyRead } from "./server-read-context.js";
 import { taskStartRequestRoute } from "./task-start-request-routes.js";
@@ -2232,11 +2233,14 @@ function optionalTaskDisplayDependencies(
 }
 
 export function developerTaskRouteDependencies(
-  deps: DeveloperRouteDependencies,
+  routeDeps: DeveloperRouteDependencies,
   caller: DeveloperCaller,
   initialSlackThread?: { teamId: string; channelId: string; threadTs: string },
   trustedCaller: DeveloperCaller | null = caller,
 ): DeveloperTaskRouteDependencies {
+  // LIST-SPEED 1211: every read these dependencies make of the task record, People list, project grant or workspace record is answered from the request's own memo while a list or a task read has one open (core/request-read-memo.ts); a write
+  // through them empties it. Outside such a request the client is used as it is.
+  const deps: DeveloperRouteDependencies = { ...routeDeps, documentClient: withRequestMemo(routeDeps.documentClient) };
   const taskWorkspace = (task: DeveloperTaskRecord) => callerWorkspace(deps, caller, task, task.share?.teamId);
   const workspaceForProject = async (project: string): Promise<SlackWorkspaceScope | undefined> => {
     if (!companySlackMode(deps)) return undefined;
