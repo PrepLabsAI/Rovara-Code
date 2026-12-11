@@ -45,9 +45,9 @@ function parseFirebase(base: StandInServerBase, firebase: Partial<FirebaseServer
 export function parseStandInServerConfig(raw: string): StandInServerConfig {
   let value: unknown;
   try { value = JSON.parse(raw); } catch { throw new Error("stand-in config is not JSON"); }
-  const config = value as (Partial<SupabaseServerConfig> & Partial<FirebaseServerConfig>) | null;
+  const config = value as Readonly<{ schema?: unknown; provider?: unknown; port?: number; publicOrigin?: string; tls?: Readonly<{ certFile: string; keyFile: string }> | null; supabase?: Partial<SupabaseServerConfig["supabase"]>; firebase?: Partial<FirebaseServerConfig["firebase"]> }> | null;
   if (typeof config !== "object" || config === null || config.schema !== STANDIN_CONFIG_SCHEMA) throw new Error("stand-in config has the wrong schema");
-  if (!PROVIDERS.includes(config.provider as (typeof PROVIDERS)[number])) throw new Error("stand-in config names a provider this image does not serve");
+  if (!(PROVIDERS as readonly unknown[]).includes(config.provider)) throw new Error("stand-in config names a provider this image does not serve");
   if (!Number.isInteger(config.port) || (config.port as number) < 1 || (config.port as number) > 65535) throw new Error("stand-in config: port is not valid");
   const tls = config.tls === null || config.tls === undefined ? null : { certFile: text(config.tls.certFile, "tls certificate"), keyFile: text(config.tls.keyFile, "tls key") };
   const base: StandInServerBase = { schema: STANDIN_CONFIG_SCHEMA, port: config.port as number, publicOrigin: text(config.publicOrigin, "public origin"), tls };

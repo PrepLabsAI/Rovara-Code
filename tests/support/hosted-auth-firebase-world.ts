@@ -28,7 +28,8 @@ export async function startFakeFirebaseEmulator(projectId: string): Promise<Fake
     const path = new URL(request.url ?? "/", "http://emulator").pathname;
     requests.push(`${request.method} ${path}`);
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk as Buffer);
-    const body = chunks.length === 0 ? {} : (JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, any>);
+    const raw = Buffer.concat(chunks).toString("utf8");
+    const body = String(request.headers["content-type"]).includes("json") && raw !== "" ? (JSON.parse(raw) as Record<string, any>) : {};
     if (path === "/") return send(response, 200, { authEmulator: { ready: true } });
     if (path.startsWith("/emulator/") && request.method === "DELETE") { users.length = 0; return send(response, 200, {}); }
     if (path === `/identitytoolkit.googleapis.com/v1/projects/${projectId}/accounts:batchCreate`) {
@@ -47,7 +48,7 @@ export async function startFakeFirebaseEmulator(projectId: string): Promise<Fake
       return send(response, 200, { kind: "identitytoolkit#GetAccountInfoResponse", ...(found.length === 0 ? {} : { users: found.map((user) => ({ localId: user.localId, email: user.email, customAttributes: JSON.stringify(user.claims) })) }) });
     }
     if (path === "/securetoken.googleapis.com/v1/token") {
-      const user = users.find((item) => `refresh-${item.localId}` === new URLSearchParams(Buffer.concat(chunks).toString("utf8")).get("refresh_token"));
+      const user = users.find((item) => `refresh-${item.localId}` === new URLSearchParams(raw).get("refresh_token"));
       return user === undefined ? send(response, 400, { error: { code: 400, message: "INVALID_REFRESH_TOKEN" } }) : send(response, 200, { id_token: idToken(user), user_id: user.localId });
     }
     send(response, 404, { error: { code: 404, message: "no such route" } });

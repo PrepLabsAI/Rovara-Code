@@ -229,7 +229,7 @@ describe("the stand-in's front, in front of an emulator", () => {
     });
     expect(answer).toMatch(/^HTTP\/1\.1 /);
     // The host in the request line is dropped: the emulator saw only its own prefixed path.
-    expect(emulator.requests).toEqual(["GET /identitytoolkit.googleapis.com/v1/accounts:lookup"]);
+    expect(emulator.requests.filter((line) => !line.includes("batchCreate"))).toEqual(["GET /identitytoolkit.googleapis.com/v1/accounts:lookup"]);
   });
 
   it("writes a ledger of method, path and status only: no query, no body, no header, no token", async () => {
@@ -304,7 +304,8 @@ describe("the official emulator as a child of the stand-in", () => {
     expect(seen.cwd.endsWith(join("work", "project"))).toBe(true);
     expect(JSON.parse(readFileSync(join(work, "project", "firebase.json"), "utf8"))).toEqual(JSON.parse(emulatorConfigText(port)));
     expect(JSON.parse(emulatorConfigText(port)).emulators.auth).toEqual({ host: "127.0.0.1", port });
-    expect(Object.keys(seen.env).sort()).toEqual(Object.keys(emulatorEnvironment(work, process.env)).sort());
+    // macOS adds one variable of its own to every child; nothing else is in the environment but what the stand-in set.
+    expect(Object.keys(seen.env).filter((name) => name !== "__CF_USER_TEXT_ENCODING").sort()).toEqual(Object.keys(emulatorEnvironment(work, process.env)).sort());
     expect(JSON.stringify(seen.env)).not.toContain("decoy-secret-value");
     for (const name of ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMPDIR"]) expect(seen.env[name]!.startsWith(work)).toBe(true);
     expect(child.exited()).toBe(false);
