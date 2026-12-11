@@ -484,11 +484,11 @@ function planChecksAddedHtml(context: Context): string {
   }).join("");
   const checks = summary.checks.map((check) => {
     const ids = plan.checks?.proves[check.checkId];
-    return `<li class="plan-added-check"><strong>${t(check.label)}</strong> ${t(check.does)}.${proofs(ids)}${check.direction === undefined ? "" : ` <span class="check-direction">This check ${t(check.direction)}.</span>`}${check.tried === undefined ? "" : ` ${t(check.tried)}.`}</li>`;
+    return `<li class="plan-added-check"><strong>${t(check.label)}</strong> ${t(check.does)}.${proofs(ids)}${check.direction === undefined ? "" : ` <span class="check-direction">This check ${t(check.direction)}.</span>`}${check.tried === undefined ? "" : ` ${t(check.tried)}.`}${check.command === undefined || check.command === "" ? "" : ` <details class="check-command"><summary>Command</summary><code>${t(check.command)}</code></details>`}</li>`;
   }).join("");
   return `<section id="${escapeHtml(`${context.input.anchor}-v${version}-added-checks`)}" class="plan-checks"><h3>Checks this plan adds <span class="as-proposed">(as proposed in this version)</span></h3>`
     + (scenarios === "" ? "" : `<h4>Browser and API scenarios</h4><ol class="plan-scenarios">${scenarios}</ol>`)
-    + (checks === "" ? "" : `<h4>Other checks</h4><ul class="plan-added-checks">${checks}</ul>`)
+    + (checks === "" ? "" : `<h4>Also checked</h4><ul class="plan-added-checks">${checks}</ul>`)
     + (summary.noneReason !== undefined && checks === "" ? `<p>No other checks apply: ${t(summary.noneReason)}</p>` : "")
     + "</section>";
 }
