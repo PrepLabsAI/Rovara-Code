@@ -43,7 +43,8 @@ describe("what a run proved becomes the profile", () => {
     expect(unit.path).toBe(".");
     expect(unit.build).toMatchObject({ state: "verified", evidence: { runId: "t1", commit: "a".repeat(40) } });
     // The run stored no baseline of failing tests, so Test is "not checked" with its reason, never "Works" (and push access, which the run never asked, is not claimed).
-    expect(unit.test).toMatchObject({ state: "missing", gap: { why: expect.stringMatching(/no baseline/u) } });
+    expect(unit.test?.state).toBe("missing");
+    expect(unit.test?.gap?.why).toMatch(/no baseline/u);
     expect(unit.test?.value).toBeUndefined();
     expect(unit.read?.value).not.toHaveProperty("canPush");
     expect(unit.app).toMatchObject({ state: "missing", gap: { fix: { id: "profile.run_setup" } } });

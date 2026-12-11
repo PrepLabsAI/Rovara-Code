@@ -109,7 +109,7 @@ describe("a claim is made only when it was proved (owner 2026-12-10: no Test 'Wo
 
   it("a profile stored before this rule is told honestly too: the baseline-less Test becomes not checked, every canPush is dropped, the rest and the object stay", async () => {
     const stored = await profileOf(files, { ".": fullRun({ test: { ...ok, tests: 0, minutes: 1, baselineRef: "baselines/c1" } }) });
-    const legacy: ProjectProfile = JSON.parse(JSON.stringify(stored));
+    const legacy = JSON.parse(JSON.stringify(stored)) as ProjectProfile;
     legacy.units[0]!.test = { state: "verified", source: "scan", value: { command: "npm test", tests: 0, minutes: 1, baselineRef: "" }, evidence };
     const told = honestProfile(legacy);
     expect(told.units[0]!.test).toMatchObject({ state: "missing", gap: { why: NO_BASELINE_WHY } });

@@ -18,7 +18,7 @@ import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-h
 import { blockedReview, plain } from "../support/task-actions-world.js";
 
 vi.mock("../../packages/broker/src/core/build-step/requirement-proof.js", async (original) => {
-  const actual = await original<typeof import("../../packages/broker/src/core/build-step/requirement-proof.js")>();
+  const actual = await original<{ proofSummaryOfTask: (...input: unknown[]) => unknown }>();
   return { ...actual, proofSummaryOfTask: vi.fn(actual.proofSummaryOfTask) };
 });
 const PROJECT: ProjectDefinition = {
@@ -89,7 +89,7 @@ describe("the task view carries the proof record", () => {
     expect(((await world.read())["view"] as { proof: ProofSummary }).proof).toEqual(view.proof);
     // the record is asked for with the task page's address as the proof link (the web app's origin, never the API's)
     const asked = vi.mocked(proofSummaryOfTask).mock.calls.at(-1)!;
-    expect(asked[3]).toEqual({ proofLink: expect.stringContaining(LINK) });
+    expect((asked[3] as { proofLink?: string }).proofLink).toContain(LINK);
     expect(JSON.stringify(asked[3])).not.toContain("api.example");
   });
 
@@ -174,7 +174,8 @@ describe("GET /v1/dev/projects/{project}/profile", () => {
     const missing = (await profileOf(world, world.own, "no-such-project"))!;
     expect(refused.statusCode).toBe(404);
     expect(missing.statusCode).toBe(404);
-    expect(JSON.parse(refused.body).error.message).toBe(JSON.parse(missing.body).error.message);
+    const words = (body: string) => (JSON.parse(body) as { error: { message: string } }).error.message;
+    expect(words(refused.body)).toBe(words(missing.body));
     expect(refused.body).not.toContain("AGENTS.md");
   });
 
