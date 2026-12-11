@@ -37,6 +37,9 @@ setup("sign in as admin", async ({ page }) => {
 const CONFIG = `export default { projects: [{ name: "setup", testMatch: /.*\\.setup\\.ts/ }, { name: "chromium", dependencies: ["setup"] }], use: { baseURL: "http://localhost:3000" } };`;
 const input = (over: Partial<RepoLoginInput> = {}): RepoLoginInput => ({ auth: auth(), files: { "package.json": PACKAGE, "seed.mjs": SEED }, runEnv: { PORT: "4317" }, roleRefs: ["admin", "member"], ...over });
 
+/** The login runs in a checkout folder the tests never read from: every state they use comes through `readState`. */
+const CHECKOUT = "/nonexistent-checkout";
+
 describe("reading the repo's login", () => {
   it("names the env a file reads, and the hosts of the URLs it names, never a value", () => {
     expect(envNamesRead('const a = process.env.E2E_PASSWORD; const { E2E_USER, OTHER_ONE: x } = process.env; ENV["SEED_TOKEN"]; os.environ.get("DJANGO_SU")').sort()).toEqual(["DJANGO_SU", "E2E_PASSWORD", "E2E_USER", "OTHER_ONE", "SEED_TOKEN"]);
@@ -169,7 +172,7 @@ describe("the hook keeps what the login holds", () => {
     const order: string[] = [];
     const planResult = planRepoLogin(input());
     const { repoLogin } = createRepoLogin({
-      planResult, runEnv: {}, form: FORM, run: async () => ({ exitCode: 0 }),
+      checkoutDir: CHECKOUT, planResult, runEnv: {}, form: FORM, run: async () => ({ exitCode: 0 }),
       register: (values) => { order.push(`register:${String(values.length)}`); },
     });
     const page = { goto: async () => { order.push("goto"); throw new Error("the page went away"); } };
@@ -182,7 +185,7 @@ describe("the hook keeps what the login holds", () => {
     const order: string[] = [];
     const planResult = planRepoLogin(input({ files: { "playwright.config.ts": CONFIG.replace('use: { baseURL: "http://localhost:3000" }', "use: {}"), "tests/auth.setup.ts": SETUP } }));
     const state = JSON.stringify({ cookies: [{ name: "sid", value: "value-of-the-admin-session", domain: "localhost", path: "/" }], origins: [] });
-    const { repoLogin } = createRepoLogin({ planResult, runEnv: {}, form: FORM, run: async () => ({ exitCode: 0 }), readState: async () => state, register: () => { order.push("register"); } });
+    const { repoLogin } = createRepoLogin({ checkoutDir: CHECKOUT, planResult, runEnv: {}, form: FORM, run: async () => ({ exitCode: 0 }), readState: async () => state, register: () => { order.push("register"); } });
     const context = { addCookies: async () => { order.push("addCookies"); throw new Error("no"); } };
     const done = await repoLogin(hookInput({}, context));
     expect(order).toEqual(["register", "addCookies"]);
@@ -191,7 +194,7 @@ describe("the hook keeps what the login holds", () => {
     expect(storageStateIssued("not json", "http://127.0.0.1:4317")).toEqual([]);
   });
   it("is refused, and holds nothing, for a refused plan", async () => {
-    const { repoLogin } = createRepoLogin({ planResult: { ok: false, reason: "ci_secret" }, runEnv: {}, form: FORM, run: async () => { throw new Error("must not run"); } });
+    const { repoLogin } = createRepoLogin({ checkoutDir: CHECKOUT, planResult: { ok: false, reason: "ci_secret" }, runEnv: {}, form: FORM, run: async () => { throw new Error("must not run"); } });
     expect(await repoLogin(hookInput({}, {}))).toEqual({ status: "refused" });
   });
 });
@@ -201,7 +204,7 @@ describe("the hook keeps what the login holds", () => {
 const roles = [{ profileId: "admin", roleRef: "admin", tenantRef: "tenant-a" }, { profileId: "member", roleRef: "member", tenantRef: "tenant-a" }];
 const recipe: SignedInRecipe = SignedInRecipeSchema.parse({
   schemaVersion: "signed-in-recipe/v1", origin: "project-profile", seedProfileId: E2E_ACCOUNTS_FILE_SEED_PROFILE, sessionPath: "a",
-  form: { path: "/login", emailLabel: "Email", passwordLabel: "Password", submitName: "Sign in" }, roles, network: "internal", egress: "none",
+  form: { path: "/login", emailLabel: "Email", passwordLabel: "Password", submitName: "Sign in" }, signedInMarker: { path: "/orders", by: { role: "heading", name: "Orders" } }, roles, network: "internal", egress: "none",
 });
 const exportButton = { role: "button", name: "Export CSV" } as const;
 const assertions: SignedInPageAssertion[] = [
@@ -231,7 +234,7 @@ async function runOnce(planInput: RepoLoginInput, seedExit = 0) {
   const secrets = createSignedInSecrets(material);
   const planResult = planRepoLogin({ ...planInput, runEnv: appEnv });
   const { repoLogin, record } = createRepoLogin({
-    planResult, runEnv: appEnv, form: recipe.form!,
+    checkoutDir: CHECKOUT, planResult, runEnv: appEnv, form: recipe.form!,
     // The sandbox's runner: the repo's `npm run db:seed` is the fixture's own seed script, run with exactly the run's env and the side's data dir.
     run: async ({ command }) => {
       commands.push(command);

@@ -3,7 +3,7 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow } from "@agentx/contracts";
+import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
 import { isTestPath } from "./verification-report.js";
 import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
@@ -80,8 +80,8 @@ const provenWordsOf = (row: ProofRow): string | undefined => {
   if (row.result !== "proven") return undefined;
   // THE one mapping (`provenByOfRuleKinds`): the kinds the rule says proved it, weakest label first; the same function the proof record uses, so the table and every surface say the same.
   if (row.ruleVerdict?.result === "proven") {
-    const method = provenByOfRuleKinds(row.ruleVerdict.provenBy, { simulatedSignIn: row.ruleVerdict.simulatedSignIn, scenarioSignedIn: row.ruleVerdict.scenarioSignedIn });
-    if (method !== "test") return `✅ ${PROVEN_BY_WORDS[method]}`;
+    const method = provenByOfRuleKinds(row.ruleVerdict.provenBy, { simulatedSignIn: row.ruleVerdict.simulatedSignIn, scenarioSignedIn: row.ruleVerdict.scenarioSignedIn, signedInStandIn: row.ruleVerdict.signIn?.by === "standin" });
+    if (method !== "test") return `✅ ${provenByWordFor(method, [{ signIn: row.ruleVerdict.signIn }])}`;
   }
   return row.basis === "file_content" ? `✅ ${PROVEN_BY_WORDS["file-read"]}` : undefined;
 };
@@ -96,7 +96,7 @@ const checkedResultWords = (row: ProofRow): string => ruledWords(row) ?? provenW
 /** ONE-PLAN 1210: the words of a row the proof record promoted to proven (a browser check that asserts what the requirement names, run on the candidate build, held): it names the check; none for any other row. */
 const promotedWords = (row: ProofRow, provenIds: ProvenFacts | undefined): string | undefined => {
   const fact = provenIds?.get(row.claimId);
-  return row.result === "proven" || fact === undefined ? undefined : `✅ ${PROVEN_BY_WORDS[fact.method]}${fact.labels.length === 0 ? "" : ` - ${fact.labels.slice(0, 2).map((label) => label.replace(/[|\r\n]/gu, " ")).join(", ")}`}`;
+  return row.result === "proven" || fact === undefined ? undefined : `✅ ${provenByWordFor(fact.method, [{ signIn: fact.signIn }])}${fact.labels.length === 0 ? "" : ` - ${fact.labels.slice(0, 2).map((label) => label.replace(/[|\r\n]/gu, " ")).join(", ")}`}`;
 };
 /** The words of a row the table marks proven but the proof record does not count as proven (a browser check that asserts it failed, or a file read for a requirement about behaviour): the record decides, so the row says what the record says. */
 const downgradedWords = (row: ProofRow, downgraded: DowngradedFacts | undefined): string | undefined => {
@@ -117,7 +117,7 @@ export function assertionFactsOf(workflow: WorkflowSnapshot, proof: ProofContext
 }
 
 /** The requirements the proof record counts as proven, each with HOW it was proven (`ProvenBy`) and the labels of the checks behind it. */
-export type ProvenFacts = ReadonlyMap<string, { method: ProvenBy; labels: readonly string[] }>;
+export type ProvenFacts = ReadonlyMap<string, { method: ProvenBy; labels: readonly string[]; signIn?: SignInMark | undefined }>;
 
 /** The requirements whose table row says proven and whose proof record does not: the id with the record's own reason (and whether a check that asserts it failed). */
 export type DowngradedFacts = ReadonlyMap<string, { why: string; failed: boolean }>;
@@ -127,7 +127,7 @@ function recordFactsOf(table: ProofTable, criteria: ReadonlySet<string>, claimTe
   const summary = buildProofSummary({ table, criteria, claimTexts, checkResults: [], pictures, ...assertionFacts });
   const proven = summary.requirements.filter((requirement) => requirement.status === "proven");
   // Each proven requirement with the labels of the checks behind it (a picture is never one): the table says which check proved it.
-  const facts: ProvenFacts = new Map(proven.map((requirement) => [requirement.id, { method: requirement.provenBy ?? "test", labels: requirement.evidence.filter((item) => item.kind !== "picture").map((item) => item.label) }]));
+  const facts: ProvenFacts = new Map(proven.map((requirement) => [requirement.id, { method: requirement.provenBy ?? "test", signIn: requirement.signIn, labels: requirement.evidence.filter((item) => item.kind !== "picture").map((item) => item.label) }]));
   const downgraded = new Map<string, { why: string; failed: boolean }>();
   for (const row of table.rows) {
     if (row.result !== "proven" || criteria.has(row.claimId) || facts.has(row.claimId)) continue;

@@ -285,7 +285,7 @@ describe("a signed-in check that did not run reads 'Could not check', never Prov
       assertions: [], roleChecks: [], claimText: CLAIM_TEXT, checkoutDir: roots[0]!, files: {}, startedServices: [], port: 4317, runId: "r", signal: AbortSignal.timeout(1000), makeDriver: () => { throw new Error("no driver"); },
     });
     expect(result.proof).toMatchObject({ status: "couldnt_check" });
-    expect(["host_failed", "recipe_refused", "no_session_path"]).toContain(result.proof.reason);
+    expect(["host_failed", "recipe_refused", "no_session_path", "session_path_not_available"]).toContain(result.proof.reason);
   });
 });
 

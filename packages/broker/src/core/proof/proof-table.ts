@@ -6,7 +6,7 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { PROOF_RULES_VERSION, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, isRefusalRequirement, isVisualRequirement, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, isRefusalRequirement, isVisualRequirement, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
@@ -92,6 +92,8 @@ export interface ProofRuleVerdict {
   simulatedSignIn: boolean;
   /** A scenario the plan names for this requirement (or one under it) runs signed in (it carries a session path): its browser proof is a signed-in one. */
   scenarioSignedIn?: boolean;
+  /** The signed-in check that proves it signed in through a Rovara stand-in for a hosted service (the mark, as data): it is then proven by the weaker `browser-signed-in-standin`. */
+  signIn?: SignInMark | undefined;
 }
 
 /**
@@ -218,13 +220,14 @@ export function pageCheckInputOf(plan: Pick<PlanDocument, "claims" | "pageChecks
   return verdicts.length === 0 ? {} : { pageChecks: verdicts };
 }
 
-const SIGNED_IN_PROVEN_LABEL = PROVEN_BY_WORDS["browser-signed-in"];
+/** The fixed phrase of a proven signed-in check: a stand-in sign-in says so, naming the service when the mark does. */
+const signedInProvenLabel = (signIn: SignInMark | undefined): string => (signIn?.by === "standin" ? provenByWordFor("browser-signed-in-standin", [{ signIn }]) : PROVEN_BY_WORDS["browser-signed-in"]);
 const SIGNED_IN_STATE: Readonly<Record<SignedInRequirementVerdict["result"], ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
 
 /** The signed-in evidence of the requirements in `covered`: one row per verdict. A proven one says so in the one fixed phrase; any other says what happened in the verdict's own fixed sentence ("Could not check: <reason>" when it did not run). */
 function signedInEvidenceFor(verdicts: readonly SignedInRequirementVerdict[] | undefined, covered: ReadonlySet<string>): ProofEvidence[] {
   return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId)).map((verdict): ProofEvidence => ({
-    kind: "signed_in", label: verdict.result === "proven" ? SIGNED_IN_PROVEN_LABEL : signedInProofWords(verdict.reason), state: SIGNED_IN_STATE[verdict.result],
+    kind: "signed_in", label: verdict.result === "proven" ? signedInProvenLabel(verdict.signIn) : signedInProofWords(verdict.reason), state: SIGNED_IN_STATE[verdict.result],
   }));
 }
 
@@ -663,7 +666,7 @@ export function ruleVerdictsOf(input: ProofTableInput, proof: TestProof | undefi
   // Rung 2: the plan's signed-out page checks are evidence of the `page` kind of the same rule, ranked by the same weakest-wins order; with no test rules live they are the only kind it judges.
   const pages = input.pageChecks?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
   // Rung 3: the plan's signed-in checks are evidence of the `signed_in` kind of the same rule, ranked by the same weakest-wins order.
-  const signedIn = input.signedIn?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
+  const signedIn = input.signedIn?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, signIn: verdict.signIn }));
   if (tests === undefined && (pages === undefined || pages.length === 0) && (signedIn === undefined || signedIn.length === 0)) return new Map();
   return new Map(requirementProofOf({ ...(tests === undefined ? {} : { tests }), ...(input.testRules?.scenarios === undefined ? {} : { scenarios: input.testRules.scenarios }), ...(pages === undefined || pages.length === 0 ? {} : { pages }), ...(signedIn === undefined || signedIn.length === 0 ? {} : { signedIn }) }).map((verdict) => [verdict.claimId, verdict] as const));
 }
@@ -682,7 +685,7 @@ function scenarioEvidenceOf(scenarioProves: Readonly<Record<string, readonly str
 /** The rule's verdict as the row keeps it (its fixed words, the kinds that proved it, whether the test simulates the sign-in). */
 function ruleVerdictOf(ruled: RequirementProofVerdict | undefined, claimText: string, scenarioSignedIn: boolean): ProofRuleVerdict | undefined {
   if (ruled === undefined) return undefined;
-  return { result: ruled.result, reason: ruled.reason, kind: ruled.kind, provenBy: ruled.provenBy, words: requirementProofWords(ruled), ...(ruled.review === undefined ? {} : { review: ruled.review }), simulatedSignIn: simulatesSignIn(claimText), ...(scenarioSignedIn ? { scenarioSignedIn: true } : {}) };
+  return { result: ruled.result, reason: ruled.reason, kind: ruled.kind, provenBy: ruled.provenBy, words: requirementProofWords(ruled), ...(ruled.review === undefined ? {} : { review: ruled.review }), simulatedSignIn: simulatesSignIn(claimText), ...(scenarioSignedIn ? { scenarioSignedIn: true } : {}), ...(ruled.signIn === undefined ? {} : { signIn: ruled.signIn }) };
 }
 
 /** The row's `designSections` member: only when some section names the requirement. */

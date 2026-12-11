@@ -337,7 +337,7 @@ describe.skipIf(!haveDjango)("django-session, with the real Django", () => {
       const appEnv = { ...signedInAppEnv(recipe, material, 4317), ROVARA_DATA_DIR: app.data, DJANGO_SETTINGS_MODULE: "proj.settings", DJ_ENGINE: engine };
       const run = (args: string[]) => execFileSync(realPython, args, { cwd: app.cwd, env: { PATH: process.env["PATH"]!, PYTHONPATH: app.cwd, ...appEnv, SECRET_KEY: material.signingSecret! } }).toString();
       run(["-m", "django", "migrate", "-v", "0"]);
-      const minter = createSignedInMinter({ stack: "django-session", cwd: app.cwd, secrets, appEnv, commands: { python: realPython } });
+      const minter = createSignedInMinter({ stack: "django-session", cwd: app.cwd, secrets, appEnv, commands: { python: realPython }, runner: createNodeSandboxRunner() });
       const before = await tree(app.cwd);
       for (const role of recipe.roles) {
         const account = material.accounts.find((item) => item.profileId === role.profileId)!;
@@ -390,7 +390,7 @@ describe("the minter's rules, on the express-jwt helper", () => {
     const recipe = recipeFor("express-jwt");
     const material = createSignedInRunMaterial(recipe);
     const secrets = createSignedInSecrets(material);
-    const minter = createSignedInMinter({ stack: "express-jwt", cwd: app.cwd, secrets, appEnv: {}, timeoutMs: 1_000 });
+    const minter = createSignedInMinter({ stack: "express-jwt", cwd: app.cwd, secrets, appEnv: {}, timeoutMs: 1_000, runner: createNodeSandboxRunner() });
     await expect(minter({ recipe, role: roles[0]!, account: material.accounts[0]!, signingSecret: material.signingSecret })).rejects.toMatchObject({ code: "timeout" });
     await expect(mintFor("express-jwt", files, { runner: { run: async () => ({ code: 0, timedOut: false, stdout: "ROVARA_MINT_OK {\"value\":\"has a space in it\"}\n", stderr: "" }) } })).rejects.toMatchObject({ code: "bad_output" });
     await expect(mintFor("express-jwt", files, { runner: { run: async () => ({ code: 0, timedOut: false, stdout: "some log line\n", stderr: "" }) } })).rejects.toMatchObject({ code: "bad_output" });
@@ -407,8 +407,8 @@ describe("the minter's rules, on the express-jwt helper", () => {
   });
 
   it("refuses a stack that has no helper, and has no minter for one", () => {
-    expect(() => createSignedInMinter({ stack: "rails-cookie" as SignedInStack, cwd: "/x", secrets: createSignedInSecrets({ signingSecret: "s", accounts: [] }), appEnv: {} })).toThrow();
-    expect(signedInMinterFor({ library: "express-session", stack: "express", sessionKind: "memory" }, { cwd: "/x", secrets: createSignedInSecrets({ signingSecret: "s", accounts: [] }), appEnv: {} })).toBeUndefined();
+    expect(() => createSignedInMinter({ stack: "rails-cookie" as SignedInStack, cwd: "/x", secrets: createSignedInSecrets({ signingSecret: "s", accounts: [] }), appEnv: {}, runner: createNodeSandboxRunner() })).toThrow();
+    expect(signedInMinterFor({ library: "express-session", stack: "express", sessionKind: "memory" }, { cwd: "/x", secrets: createSignedInSecrets({ signingSecret: "s", accounts: [] }), appEnv: {}, runner: createNodeSandboxRunner() })).toBeUndefined();
   });
 });
 
@@ -511,13 +511,13 @@ describe("helpers left behind by a stopped run", () => {
 
   it("sweeps on its own, for the caller to run before it publishes; a folder without helpers is left as it was", async () => {
     const app = await makeApp({ ...files, [`test/${stale}`]: "x", "test/other.js": "y" });
-    expect(await sweepStaleSignedInHelpers({ cwd: app.cwd })).toBe(1);
+    expect(await sweepStaleSignedInHelpers({ cwd: app.cwd, runner: createNodeSandboxRunner() })).toBe(1);
     expect(await readdir(join(app.cwd, "test"))).toEqual(["other.js"]);
-    expect(await sweepStaleSignedInHelpers({ cwd: app.cwd })).toBe(0);
+    expect(await sweepStaleSignedInHelpers({ cwd: app.cwd, runner: createNodeSandboxRunner() })).toBe(0);
     const empty = await makeApp({ ...files, "test/.gitkeep": "" });
-    expect(await sweepStaleSignedInHelpers({ cwd: empty.cwd })).toBe(0);
+    expect(await sweepStaleSignedInHelpers({ cwd: empty.cwd, runner: createNodeSandboxRunner() })).toBe(0);
     expect(await readdir(join(empty.cwd, "test"))).toEqual([".gitkeep"]);
-    expect(await sweepStaleSignedInHelpers({ cwd: join(app.cwd, "nowhere") })).toBe(0);
+    expect(await sweepStaleSignedInHelpers({ cwd: join(app.cwd, "nowhere"), runner: createNodeSandboxRunner() })).toBe(0);
   });
 
   it("a stale helper that cannot be removed fails the mint as couldn't check", async () => {
@@ -577,7 +577,7 @@ describe("a mint that fails reads as couldn't check, through R3-2's driver and r
     const material = createSignedInRunMaterial(recipe);
     const secrets = createSignedInSecrets(material);
     const app = await makeApp({ "package.json": "{}" }); // no jsonwebtoken here: the helper cannot start
-    const minter = createSignedInMinter({ stack: "express-jwt", cwd: app.cwd, secrets, appEnv: { ...signedInAppEnv(recipe, material, 4317), ROVARA_DATA_DIR: app.data } });
+    const minter = createSignedInMinter({ stack: "express-jwt", cwd: app.cwd, secrets, appEnv: { ...signedInAppEnv(recipe, material, 4317), ROVARA_DATA_DIR: app.data }, runner: createNodeSandboxRunner() });
     const context = { route: async () => undefined, addCookies: async () => undefined, close: async () => undefined, storageState: async () => ({ cookies: [], origins: [] }) };
     const browser = { newContext: async () => context } as unknown as Browser;
     const driver = createChromiumSignedInDriver({ browser, origin: "http://app:4317", app: { start: async () => "ready", stop: async () => undefined }, accounts: material.accounts, signingSecret: material.signingSecret, minter });

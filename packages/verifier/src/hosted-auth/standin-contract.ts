@@ -14,6 +14,7 @@
  *  7. The image: `environments/e2e-executor/Dockerfile` already ships `packages/verifier/dist`, so `dist/hosted-auth/standin-main.js` is in the executor image with no change.
  */
 
+/** The services Rovara has a stand-in for. The stand-in container's entry point imports this file and nothing but node built-ins (no contracts barrel), so the list is written here; a test holds it equal to the contracts' `HOSTED_SIGN_IN_PROVIDERS` (the mark of a result). */
 export const HOSTED_PROVIDER_IDS = ["supabase", "firebase", "auth0", "clerk"] as const;
 export type HostedProviderId = (typeof HOSTED_PROVIDER_IDS)[number];
 
@@ -113,7 +114,8 @@ export type PreparedStandIn = Readonly<{
 
 export type StandInAddresses = Readonly<{ ip: string }>;
 export type StandInRefusal = "real-provider-address" | "stand-in-failed" | "stand-in-not-ready" | "forbidden-value";
-export type StandInLedger = Readonly<{ requests: readonly { method: string; path: string; status: number }[]; ok: boolean }>;
+/** `issuedRegistered` is false when the credentials the container issued could not all be read and registered (a file that could not be read whole): the run is then "couldn't check". */
+export type StandInLedger = Readonly<{ requests: readonly { method: string; path: string; status: number }[]; ok: boolean; issuedRegistered?: boolean }>;
 
 /** The browser side: R3-2 hands the bridge the case's context. Anything not the app's origin or a named provider origin is aborted. */
 export interface ProviderBridge {
@@ -154,11 +156,4 @@ export function signedInVerdict(input: { provider: HostedProviderId; base: SideO
   if (!input.candidate.admin.assertionHolds) return { verdict: "not_proven", why: "not-true-on-candidate" };
   if (input.candidate.member.assertionHolds) return { verdict: "not_proven", why: "member-also-passes" };
   return { verdict: "proven", signIn: { by: "standin", provider: input.provider } };
-}
-
-const PROVIDER_NAMES: Readonly<Record<HostedProviderId, string>> = { supabase: "Supabase", firebase: "Firebase", auth0: "Auth0", clerk: "Clerk" };
-/** The words a proof carries for a "proven" verdict: it says a stand-in was used, never that the real provider was signed in to. */
-export function signedInProofWords(verdict: Extract<SignedInVerdict, { verdict: "proven" }>): string {
-  const name = PROVIDER_NAMES[verdict.signIn.provider];
-  return `Signed in as the admin and as the member through a Rovara sandbox stand-in for ${name}, not the real ${name} service. The stand-in applies the same role rule as the app reads; the real ${name} was not contacted.`;
 }

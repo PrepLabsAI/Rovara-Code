@@ -24,13 +24,18 @@ createServer((request, response) => {
       const form = new URLSearchParams(data);
       const account = accounts.find((item) => item.email === form.get("email") && item.password === form.get("password"));
       if (!account) return send(401, loginForm("<p>Wrong email or password</p>"));
+      // FIXTURE_FAKE_LOGIN: the form "works" (it moves the person off /login) but issues no session: the person is still signed out.
+      if (process.env.FIXTURE_FAKE_LOGIN) return send(302, "", { location: "/orders" });
       const cookie = signSession(secret, { email: account.email, role: account.roleRef });
       send(302, "", { location: "/orders", "set-cookie": `${COOKIE_NAME}=${cookie}; HttpOnly; Path=/; SameSite=Lax` });
     });
     return;
   }
   const session = readSession(secret, cookieOf(request));
+  // FIXTURE_FAKE_LOGIN: the orders page is public here (a signed-out person sees it, without the admin's button).
+  if (!session && process.env.FIXTURE_FAKE_LOGIN && url.pathname === "/orders") return send(200, shell(`<h1>Orders</h1><p>Order 1</p>`));
   if (!session) return send(302, "", { location: "/login" });
+  if (url.pathname === "/") return send(200, shell(`<h1>Home</h1><p>Signed in as ${session.role}</p><a href="/logout">Sign out</a>`));
   if (url.pathname === "/orders") {
     const exportButton = features.exportCsvFor === "all" || (features.exportCsvFor === "admin" && session.role === "admin") ? `<button type="button">Export CSV</button>` : "";
     // The logo comes from another origin: a signed-in browser must not load it.

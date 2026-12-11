@@ -6,7 +6,7 @@
 // element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary, type ProvenBy } from "@agentx/contracts";
+import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
 import type { NotTestedItem, ProofCheckResult, ProofEvidence, ProofRow, ProofScenarioRow, ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
@@ -105,6 +105,8 @@ export interface ProofAssertionInput {
   polarity: "positive" | "negative";
   /** How the assertion ran (owner 2026-12-10): a real browser signed in or out, or a test as a role with a mocked session (sign-in simulated), or a plain test. The proof says it beside "Proven". */
   method: Exclude<ProvenBy, "file-read">;
+  /** How a signed-in browser check signed in. A stand-in for a hosted service makes the method `browser-signed-in-standin` whatever `method` says: a stand-in is never worded as the real thing. */
+  signIn?: SignInMark | undefined;
   role?: string | undefined;
   /** Its result on the candidate build. */
   result: "pass" | "fail";
@@ -151,6 +153,11 @@ export const FILE_READ_NOT_TEXT_WORDS = "reading a file does not show what this 
 /** What the assertions say of one requirement: proven by these, or not proven and why (undefined: no assertion is recorded for it at all). */
 type AssertionVerdict = { proven: ProofAssertionInput[]; provenBy: ProvenBy } | { notProven: string } | undefined;
 
+/** The method an assertion is proven by: a signed-in check whose sign-in was a stand-in is the stand-in method, whatever the producer wrote. */
+const methodOfAssertion = (assertion: ProofAssertionInput): ProvenBy => (assertion.method === "browser-signed-in" && assertion.signIn?.by === "standin" ? "browser-signed-in-standin" : assertion.method);
+/** The stand-in mark of the assertions behind a requirement, when one of them signed in through a stand-in (the first names the service). */
+const signInOf = (assertions: readonly ProofAssertionInput[]): SignInMark | undefined => assertions.find((assertion) => methodOfAssertion(assertion) === "browser-signed-in-standin")?.signIn ?? undefined;
+
 /** The weakest way of a set of assertions (the last of `PROVEN_BY`): a requirement proven by a signed-in browser check and a plain test says "test", never more than every assertion behind it shows. */
 const weakestMethod = (methods: readonly ProvenBy[]): ProvenBy => PROVEN_BY.filter((method) => methods.includes(method)).at(-1) ?? "test";
 
@@ -166,7 +173,7 @@ function assertionVerdict(requirementId: string, text: string, input: ProofSumma
   if (missingRole !== undefined) return { notProven: `no check asserts it for the ${missingRole} role` };
   if (positives.every((assertion) => assertion.base === "not_run")) return { notProven: "couldn't check: the unchanged code was not run" };
   if (!positives.some((assertion) => assertion.base === "fail")) return { notProven: "it passes without the change" };
-  return { proven: named, provenBy: weakestMethod(named.map((assertion) => assertion.method)) };
+  return { proven: named, provenBy: weakestMethod(named.map(methodOfAssertion)) };
 }
 
 function evidenceOf(row: ProofRow, link: string): EvidenceRef[] {
@@ -206,7 +213,7 @@ function assertionEvidence(verdict: AssertionVerdict, row: ProofRow, link: strin
 }
 
 /** How a requirement the table proves says so: the one mapping from the kinds the rule says proved it (`provenByOfRuleKinds`: a test, a scenario, a signed-out page check, a signed-in check; the weakest label wins). A row with no rule verdict is a plain test. */
-const testMethodOf = (row: ProofRow): ProvenBy => (row.ruleVerdict?.result === "proven" ? provenByOfRuleKinds(row.ruleVerdict.provenBy, { simulatedSignIn: row.ruleVerdict.simulatedSignIn, scenarioSignedIn: row.ruleVerdict.scenarioSignedIn })
+const testMethodOf = (row: ProofRow): ProvenBy => (row.ruleVerdict?.result === "proven" ? provenByOfRuleKinds(row.ruleVerdict.provenBy, { simulatedSignIn: row.ruleVerdict.simulatedSignIn, scenarioSignedIn: row.ruleVerdict.scenarioSignedIn, signedInStandIn: row.ruleVerdict.signIn?.by === "standin" })
   : provenByOfRuleKinds(["test"], { simulatedSignIn: row.ruleVerdict?.simulatedSignIn }));
 
 function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: ProofRequirement; why: string | undefined } {
@@ -216,7 +223,7 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   const verdict = assertionVerdict(row.claimId, text, input);
   // The independent review of Rovara's test goes on the record with the requirement it was asked about, proven or not.
   const testReview = row.ruleVerdict?.review;
-  const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy): ProofRequirement => ({ id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(testReview === undefined ? {} : { testReview }) });
+  const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy, signIn?: SignInMark): ProofRequirement => ({ id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(signIn === undefined || provenBy !== "browser-signed-in-standin" ? {} : { signIn }), ...(testReview === undefined ? {} : { testReview }) });
   const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string } => {
     const reading = unprovenReading(row, verdict, pictures.length > 0, fileReadRefused);
     return { requirement: make(reading.status, pictures), why: reading.why };
@@ -228,12 +235,12 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   let fileReadRefused = false;
   if (rowCountsAsProven(row)) {
     // A requirement proven only by reading the file says so ("Proven: file contents read", the weakest method), and only a requirement about a document's or file's text may be proven that way.
-    if (row.basis !== "file_content") return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], testMethodOf(row)), why: undefined };
+    if (row.basis !== "file_content") return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], testMethodOf(row), row.ruleVerdict?.signIn), why: undefined };
     if (requirementIsAboutFileText(text)) return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], "file-read"), why: undefined };
     fileReadRefused = true;
   }
   const checks = assertionEvidence(verdict, row, link);
-  return checks === undefined || verdict === undefined || !("proven" in verdict) ? unproven(fileReadRefused) : { requirement: make("proven", [...checks, ...pictures], verdict.provenBy), why: undefined };
+  return checks === undefined || verdict === undefined || !("proven" in verdict) ? unproven(fileReadRefused) : { requirement: make("proven", [...checks, ...pictures], verdict.provenBy, signInOf(verdict.proven)), why: undefined };
 }
 
 /**

@@ -28,7 +28,7 @@ const SESSION_APP = join(process.cwd(), "tests/fixtures/signed-in-app");
 const auth = (over: Partial<AuthFacts> = {}): AuthFacts => ({ library: "express-session", stack: "express", sessionKind: "memory", env: [], signUp: false, repoLogin: [], confirmed: false, ...over });
 const roles = [{ profileId: "admin", roleRef: "admin", tenantRef: "tenant-a" }, { profileId: "member", roleRef: "member", tenantRef: "tenant-a" }];
 const recipeOf = (sessionPath: SessionPath): SignedInRecipe => SignedInRecipeSchema.parse({
-  schemaVersion: "signed-in-recipe/v1", origin: "project-profile", seedProfileId: E2E_ACCOUNTS_FILE_SEED_PROFILE, sessionPath, roles, network: "internal", egress: "none",
+  schemaVersion: "signed-in-recipe/v1", origin: "project-profile", seedProfileId: E2E_ACCOUNTS_FILE_SEED_PROFILE, sessionPath, signedInMarker: { path: "/orders", by: { role: "heading", name: "Orders" } }, roles, network: "internal", egress: "none",
   ...(sessionPath === "c" ? { secretEnv: "SESSION_SECRET", sessionCookieName: "app_session" } : { form: { path: "/login", emailLabel: "Email", passwordLabel: "Password", submitName: "Sign in" } }),
 });
 const exportButton = { role: "button", name: "Export CSV" } as const;

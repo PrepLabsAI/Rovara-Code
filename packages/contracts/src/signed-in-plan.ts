@@ -14,8 +14,9 @@ import { z } from "zod";
 import { isBrowserEvidenceRoute } from "./browser-evidence.js";
 import { E2E_SIGNED_IN_ROLES } from "./e2e-node.js";
 import { PAGE_EXPECTATIONS_MAX, PageExpectationSchema, isPositivePageExpectation, type PageAssertion } from "./page-checks.js";
-import { AuthFactsSchema } from "./project-profile.js";
+import { DispatchAuthFactsSchema } from "./project-profile.js";
 import type { ScenarioProofResult } from "./scenario-proof.js";
+import { SignInMarkSchema, type SignInMark } from "./sign-in-mark.js";
 import { SIGNED_IN_ASSERTIONS_MAX, SIGNED_IN_WORDS, SignedInSideSchema, signedInProofOf, signedInRoleCheckIssues, type SignedInProofInput, type SignedInReason, type SignedInRole, type SignedInRoleCheck, SessionPathSchema } from "./signed-in-check.js";
 
 /** Most signed-in checks a plan holds, and most units (requirements) a task runs: each unit starts the app on both sides. */
@@ -91,7 +92,8 @@ export const SignedInDispatchSchema = z.object({
   /** The requirements the checks prove, in the plan's own words (a requirement's text names what the check must name; the worker's runner reads it). The broker recomputes every verdict from the plan, never from these. */
   claims: z.array(z.object({ claimId: ClaimRef, text: z.string().min(1).max(500).regex(/^[^\p{Cc}\p{Cf}]*$/u, "one plain line") }).strict()).min(1).max(SIGNED_IN_CHECKS_MAX),
   app: SignedInDispatchAppSchema,
-  auth: AuthFactsSchema,
+  /** The named auth fields only (`pickAuthFacts`): an extra key of the profile is dropped here, not sent to the worker. */
+  auth: DispatchAuthFactsSchema,
 }).strict();
 export type SignedInDispatch = z.infer<typeof SignedInDispatchSchema>;
 /** What the broker reads from the profile for a dispatch: the verified app and its sign-in facts. */
@@ -108,7 +110,7 @@ export const SIGNED_IN_ROW_NOT_RUN_REASONS = [
 ] as const;
 export type SignedInRowNotRunReason = (typeof SIGNED_IN_ROW_NOT_RUN_REASONS)[number];
 export const SignedInUnitRowSchema = z.discriminatedUnion("status", [
-  z.object({ claimId: ClaimRef, status: z.literal("ran"), sessionPath: SessionPathSchema, sides: z.object({ base: SignedInSideSchema, candidate: SignedInSideSchema }).strict() }).strict(),
+  z.object({ claimId: ClaimRef, status: z.literal("ran"), sessionPath: SessionPathSchema, /** How the run signed in (a Rovara stand-in for a hosted service, or the app's own). Absent: the app's own. */ signIn: SignInMarkSchema.optional(), sides: z.object({ base: SignedInSideSchema, candidate: SignedInSideSchema }).strict() }).strict(),
   z.object({ claimId: ClaimRef, status: z.literal("not_run"), reason: z.enum(SIGNED_IN_ROW_NOT_RUN_REASONS) }).strict(),
 ]);
 export type SignedInUnitRow = z.infer<typeof SignedInUnitRowSchema>;
@@ -117,7 +119,7 @@ export const SIGNED_IN_ROWS_MAX = SIGNED_IN_CHECKS_MAX;
 // ---- the verdict of a requirement
 
 export type SignedInProofReason = SignedInReason | "worker_cannot_run" | "check_shape" | "too_many_checks" | "no_verdict" | "no_check_planned";
-export interface SignedInRequirementVerdict { claimId: string; result: ScenarioProofResult; reason: SignedInProofReason }
+export interface SignedInRequirementVerdict { claimId: string; result: ScenarioProofResult; reason: SignedInProofReason; /** How the check signed in; set for a stand-in, so that no surface words it as the real service. */ signIn?: SignInMark }
 
 const OWN_WORDS: Readonly<Record<"worker_cannot_run" | "check_shape" | "too_many_checks" | "no_verdict" | "no_check_planned", string>> = {
   worker_cannot_run: "Could not check: Rovara's signed-in browser check cannot run for this task yet.",
@@ -134,13 +136,13 @@ export const SIGNED_IN_PROOF_LABEL = "Browser check as a test admin and a test m
 
 const COULDNT: ReadonlySet<string> = new Set(["app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed", "sandbox_services_missing", "no_session_path", "host_failed"]);
 
-function verdictOfRow(entry: SignedInUnitEntry & { unit: SignedInUnit }, row: SignedInUnitRow | undefined): { result: ScenarioProofResult; reason: SignedInProofReason } {
+function verdictOfRow(entry: SignedInUnitEntry & { unit: SignedInUnit }, row: SignedInUnitRow | undefined): { result: ScenarioProofResult; reason: SignedInProofReason; signIn?: SignInMark } {
   if (row === undefined) return { result: "could_not_check", reason: "no_verdict" };
   if (row.status === "not_run") return { result: "could_not_check", reason: row.reason };
   const { unit } = entry;
   const input: SignedInProofInput = { claimText: unit.claimText, recipe: { roles: unit.roles }, assertions: unit.assertions, roleChecks: unit.roleChecks, base: row.sides.base, candidate: row.sides.candidate };
   const proof = signedInProofOf(input);
-  if (proof.status === "proven") return { result: "proven", reason: "proven" };
+  if (proof.status === "proven") return { result: "proven", reason: "proven", ...(row.signIn?.by === "standin" ? { signIn: row.signIn } : {}) };
   if (proof.status === "not_proven") return { result: proof.reason === "candidate_fails" ? "failed" : "checked_not_proven", reason: proof.reason };
   return { result: "could_not_check", reason: COULDNT.has(proof.reason) ? proof.reason : "no_verdict" };
 }
