@@ -5,7 +5,7 @@
 // What this file adds to the registry, and nothing else: the host's capabilities (the plan's card facts and its decision through the approval gate with the chat's method, the merge core's own press, the People moves) and the chat account
 // checks. Every right is still the registry's `who` rule and the engine's own.
 import {
-  AgentXError, WorkflowDecisionRequestSchema, companyLog, type ActionBinding, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type OrgId, type OrgRole, type ConfirmLines,
+  AgentXError, WorkflowDecisionRequestSchema, companyLog, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type OrgId, type OrgRole, type ConfirmLines,
 } from "@agentx/contracts";
 import { channelLinkFence } from "../core/channel/links.js";
 import { tenantIsCompanys } from "../core/channel/company.js";
@@ -16,7 +16,7 @@ import { logDecisionOmissions, projectDecisionCards } from "../core/decisions/pr
 import { WORKFLOW_DOCUMENT_KIND } from "../core/decisions/workflow-subject.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { approvalInputsOf, describeAction, performRegistryAction, type ApprovalInput, type ActionCaller, type ActionEnv, type MergeHost, type PeopleHost, type PlanFacts, type PlanHost } from "../core/task-actions/index.js";
-import { isRefusal, judgeNow, refusal } from "../core/task-actions/judge.js";
+import { isRefusal, judgeNow, refusal, type Judged } from "../core/task-actions/judge.js";
 import { parseBody } from "../core/task-flow/owner-round.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
@@ -31,6 +31,7 @@ import { hostedMergePressAsPerson, hostedMergeReadiness, hostedMergeStanding, ty
 import type { CompanyMembership, CoreDevWiring, DeployedCaller, DeployedDecisionCaller } from "./dev-routes.js";
 import type { CoreRuntime } from "./core-runtime.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
+import { withSharedDocumentLoads } from "../developer/plan-document-reader.js";
 
 /** What the hosted install gives the registry for a chat: the chat seam (which company a workspace is, which person an account is), the install's proof key, and the company's approval gate. */
 export interface TaskActionChat {
@@ -307,15 +308,37 @@ function versionFence(press: TaskDoorPress): { between: (task: TaskRecord) => Re
  * A move with a confirm is made only on the confirm the person said yes to: they send back its digest (what the heads, the risk and the limit shown were), and Code refuses a yes to any other (the registry checks it again before the write).
  * Either the press goes on (with the digest it carries, if the move has a confirm) or the answer is here: a refusal of the describe, the confirm to show, or the new confirm of a yes that is no longer to the one shown.
  */
-async function confirmStep(env: ActionEnv, caller: ActionCaller, press: TaskDoorPress, judged: { entry: { describe?: unknown }; binding: ActionBinding }): Promise<{ confirmDigest?: string } | { answer: TaskDoorAnswer }> {
+async function confirmStep(env: ActionEnv, caller: ActionCaller, press: TaskDoorPress, judged: Judged, reuse = true): Promise<{ confirmDigest?: string } | { answer: TaskDoorAnswer }> {
   if (judged.entry.describe === undefined) return {};
-  const described = await describeAction(env, caller, { actionId: press.actionId, taskId: press.taskId, binding: judged.binding, ...(press.values === undefined ? {} : { values: press.values }) });
+  // The press was judged a moment ago (`judgeNow`), so the describe does not judge it again; a confirm asked AGAIN after the move found its heads stale is described from a fresh judgment (`reuse` off), as it always was.
+  const described = await describeAction(env, caller, { actionId: press.actionId, taskId: press.taskId, binding: judged.binding, ...(press.values === undefined ? {} : { values: press.values }), ...(reuse ? { judged } : {}) });
   if (described.status === "refused") return { answer: { kind: "result", result: { status: "refused", ...refusal(described.code, described.reason) } } };
   if (described.confirm === undefined) return {};
   const digest = described.confirmDigest ?? "";
   if (press.confirmed !== true || press.confirmDigest === undefined) return { answer: { kind: "confirm", words: confirmWordsOf(described.confirm), digest, lines: described.confirm } };
   if (press.confirmDigest !== digest) return { answer: { kind: "confirm_changed", words: confirmWordsOf(described.confirm), digest, lines: described.confirm } };
   return { confirmDigest: press.confirmDigest };
+}
+
+/**
+ * One timing line per press of the door (`core_host.door_press`): the milliseconds of each step (the judgment, the confirm, the move) and the whole, with the action's id and how the press ended. Fixed words and numbers only: never a task, a
+ * person, a value or a body. A host with no log writes nothing, and a fault of the log never reaches the press.
+ */
+function pressTimer(log: TaskActionRoutesOptions["log"], actionId: string): { step<T>(name: "judge" | "confirm" | "perform", run: () => Promise<T>): Promise<T>; done(outcome: string): void } {
+  const started = performance.now();
+  const steps: Record<string, number> = {};
+  let written = false;
+  return {
+    async step(name, run) {
+      const begun = performance.now();
+      try { return await run(); } finally { steps[name] = Math.round(((steps[name] ?? 0) + (performance.now() - begun)) * 10) / 10; }
+    },
+    done(outcome) {
+      if (written || log === undefined) return;
+      written = true;
+      try { log({ component: "core-host", event: "core_host.door_press", action: actionId, outcome, totalMs: Math.round((performance.now() - started) * 10) / 10, steps }); } catch { /* the log never fails a press */ }
+    },
+  };
 }
 
 export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
@@ -426,7 +449,8 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     async taskDoor(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, press: TaskDoorPress): Promise<TaskDoorAnswer> {
       const companyId = membership.companyId;
       const key = `${companyId}|${deployed.principal.personId}|${press.taskId}|${press.actionId}|${press.requestId.toLowerCase()}`;
-      return await pressedOnce(key, async () => {
+      // One press loads each document (the plan) once, however many of its checks ask for it (the card's facts, the risk, the decision's own facts, the work breakdown).
+      return await pressedOnce(key, () => withSharedDocumentLoads(async () => {
         const refused = (reason: ReturnType<typeof refusal>): TaskDoorAnswer => ({ kind: "result", result: { status: "refused", ...reason } });
         if (!ORG_ID.test(companyId) || deployed.principal.companyId !== companyId) return refused(refusal("TASK_NOT_FOUND", "not_found"));
         const deps: TaskFlowDeps = { ...target.runtime.flow.deps, audit: auditViaCaller(target.runtime.flow.deps.audit, DOOR_VIA) };
@@ -435,26 +459,33 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
         if (env === undefined) return { kind: "not_served" };
         const caller = callerOf(deployed, membership.role);
         const fence = versionFence(press);
-        const judged = await judgeNow(env, caller, press, fence.between);
-        if (isRefusal(judged)) {
-          const moved = fence.moved();
-          return moved === undefined ? refused(judged) : { kind: "moved", version: moved };
-        }
-        const { binding } = judged;
-        const held = await confirmStep(env, caller, press, judged);
-        if ("answer" in held) return held.answer;
-        const confirmDigest = held.confirmDigest;
-        const result = await performRegistryAction(env, caller, {
-          actionId: press.actionId, taskId: press.taskId, binding, ...(press.values === undefined ? {} : { values: press.values }), ...(confirmDigest === undefined ? {} : { confirmDigest }),
-          requestKey: `door:${companyId}:${press.taskId}:${press.actionId}:${press.requestId.toLowerCase()}`, via: DOOR_VIA,
-        });
-        // A yes that the move itself found stale (the heads moved between the digest check and the move) is answered as every changed confirm is: with the confirm as it is now, and nothing done.
-        if (result.status === "refused" && result.reason === "stale" && confirmDigest !== undefined) {
-          const again = await confirmStep(env, caller, { ...press, confirmed: undefined }, judged);
-          if ("answer" in again && again.answer.kind === "confirm") return { kind: "confirm_changed", words: again.answer.words, digest: again.answer.digest, lines: again.answer.lines };
-        }
-        return { kind: "result", result };
-      });
+        const timing = pressTimer(options.log, press.actionId);
+        const answer = await (async (): Promise<TaskDoorAnswer> => {
+          const judged = await timing.step("judge", () => judgeNow(env, caller, press, fence.between));
+          if (isRefusal(judged)) {
+            const moved = fence.moved();
+            return moved === undefined ? refused(judged) : { kind: "moved", version: moved };
+          }
+          const { binding } = judged;
+          const held = await timing.step("confirm", () => confirmStep(env, caller, press, judged));
+          if ("answer" in held) return held.answer;
+          const confirmDigest = held.confirmDigest;
+          const result = await timing.step("perform", () => performRegistryAction(env, caller, {
+            actionId: press.actionId, taskId: press.taskId, binding, ...(press.values === undefined ? {} : { values: press.values }), ...(confirmDigest === undefined ? {} : { confirmDigest }),
+            requestKey: `door:${companyId}:${press.taskId}:${press.actionId}:${press.requestId.toLowerCase()}`, via: DOOR_VIA,
+            // The press was judged at the top of this one (who they are to the task, the rule, what is offered, the version they saw): it is not judged again, and the move's own call still refuses at the write what it refuses.
+            judged,
+          }));
+          // A yes that the move itself found stale (the heads moved between the digest check and the move) is answered as every changed confirm is: with the confirm as it is now, and nothing done.
+          if (result.status === "refused" && result.reason === "stale" && confirmDigest !== undefined) {
+            const again = await confirmStep(env, caller, { ...press, confirmed: undefined }, judged, false);
+            if ("answer" in again && again.answer.kind === "confirm") return { kind: "confirm_changed", words: again.answer.words, digest: again.answer.digest, lines: again.answer.lines };
+          }
+          return { kind: "result", result };
+        })().catch((error: unknown) => { timing.done("error"); throw error; });
+        timing.done(answer.kind === "result" ? answer.result.status : answer.kind);
+        return answer;
+      }));
     },
 
     /** A chat press, or the describe of one. Always an answer (a refusal is one); a throw means nothing was done and the chat may press again. */

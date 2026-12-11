@@ -3,7 +3,8 @@
 //
 // This file is the route's wire: the body, the answers and their words. Who may act, the stale-view fence and the one call into the move are the registry's and the host's (`task-action-routes.ts` `taskDoor`, `core/task-actions`); nothing is
 // decided here, and nothing is widened: a caller who may not act gets the refusal the move's old route gives (the same code, reason and `writes`).
-//   - 200 `{ view }`: the move was made (or is the same press made before: a double press acts once); the view is the task as it now stands for this reader. `{}` when it cannot be read again.
+//   - 200 `{ view }`: the move was made (or is the same press made before: a double press acts once); the view is the task as it now stands for this reader. `{}` when it cannot be read again, and for the plan's three decisions (`PAGE_READS_ITS_VIEW`),
+//     whose page reads the view itself right after: building the whole view again (the standing, the money, the card) was most of what Approve cost after the decision was made.
 //   - 200 `{ confirm, confirmDigest }`: the move waits for the person's yes (nothing was done); press again with `confirmed: true` and that `confirmDigest`: the yes is to THAT confirm.
 //   - 409 TASK_ACTION_STALE with `confirm` and `confirmDigest`: the confirm the person said yes to is not the one Code shows now (a merge's heads moved); nothing was done, the new confirm is here.
 //   - 409 TASK_ACTION_STALE with `version`: the task is no longer at the `version` the person saw (nothing was done).
@@ -56,6 +57,8 @@ const rethrowNotFound = (error: unknown): never[] => {
 };
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
 const KNOWN: ReadonlySet<string> = new Set(TASK_ACTION_IDS);
+/** The moves whose answer carries no view: the plan's three decisions. The page that pressed them reads the view itself next (it polls it), and the answer's `view` is optional in the route's contract. */
+const PAGE_READS_ITS_VIEW: ReadonlySet<string> = new Set(["plan.approve", "plan.request-changes", "plan.reject"]);
 
 export interface TaskActionDoorInput {
   /** The request's JSON body (judged here by the route's own schema: strict). */
@@ -88,6 +91,7 @@ export async function taskActionDoorAnswer(input: TaskActionDoorInput): Promise<
       const { result } = answer;
       if (result.status === "refused") throw agentXError(result.code, result.said ?? (result.reason === "not_yours" ? notAllowedWords(input.actionId) : REFUSAL_WORDS[result.reason]), { reason: result.reason, writes: result.writes });
       // Made (or the same press made before). The view is read again; a view that cannot be read leaves the press as an empty answer: the page reads the view itself.
+      if (PAGE_READS_ITS_VIEW.has(input.actionId)) return json(200, {});
       return json(200, await input.view().then((view) => ({ view }), () => ({})));
     }
   }

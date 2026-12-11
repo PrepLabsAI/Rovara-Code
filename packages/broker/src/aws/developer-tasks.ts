@@ -54,7 +54,7 @@ import type { TaskPeopleDisplayAdmission } from "../developer/task-people-displa
 import { EngineStampUnreadableError, involvedOnCore, isCoreTask, isCoreTaskThatExists, serveCoreTaskRoute, startOnCore, taskEntryOperation, type CoreTaskEntry } from "./engine-boundary.js";
 import { missingTaskWords } from "../core-host/task-route-answer.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
-import { isListReadBudget, readRowsInOrder } from "../core/ordered-reads.js";
+import { LIST_ROW_WINDOW, isListReadBudget, readRowsInWindow } from "../core/ordered-reads.js";
 import { TaskRowViewSchema, TaskStatusSchema, rowStandingOf } from "@agentx/contracts";
 import { type WorkflowSnapshot, clientNameOfRecord, typedStopOf } from "@agentx/contracts";
 import { STATUS_LABEL, actionWords } from "../core/notifier/words.js";
@@ -784,11 +784,11 @@ async function processListTaskPage(
 ): Promise<ListTasksResult | undefined> {
   let position = 0;
   let answer: ListTasksResult | undefined;
-  // A group of rows is read at the same time and its outcomes are applied in index order: the cursor only ever stands at the end of a run of rows that were all fully examined, and the first row that failed
+  // A window of rows is read at the same time and its outcomes are applied in index order: the cursor only ever stands at the end of a run of rows that were all fully examined, and the first row that failed
   // ends the page exactly where reading the rows one by one would have (the rows after it are read again by the next call). The first row of a request is read alone.
-  await readRowsInOrder(
+  await readRowsInWindow(
     rows,
-    { alone: () => state.completed === query.after, room: () => Math.min(query.limit - state.tasks.length, state.scanMax - state.scanned) },
+    { alone: () => state.completed === query.after, room: () => Math.min(query.limit - state.tasks.length, state.scanMax - state.scanned), most: LIST_ROW_WINDOW },
     (row) => examineRow(deps, caller, row, query, state),
     (row, result) => {
       if (result.status === "rejected") throw result.reason;

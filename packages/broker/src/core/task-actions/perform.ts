@@ -1,6 +1,6 @@
 // S1: `performRegistryAction`, what every surface's press goes through, in order (4.7):
 //   1. the caller is the person the HOST resolved (never a body); the audit sink names the surface (`via`), bound by the entry point and never read from the press;
-//   2. the task is read from the person's own company, who they are to it is read live and judged by the entry's rule (`judge`): not found / not yours / not offered / stale, all before any write;
+//   2. the task is read from the person's own company, who they are to it is read live and judged by the entry's rule (`judge`): not found / not yours / not offered / stale, all before any write (the web door judges the press once itself and hands that judgment on: `judged`);
 //   3. a move whose confirm was shown carries the digest of that confirm (`confirmDigest`): a missing one is `needs_input`, a different one `stale`, BEFORE any write, so a renderer that skipped the dialog cannot make the move;
 //   4. ONE call into the existing function, whose refusals become a stable code, reason and `writes` (an error that names none is `maybe`).
 // The same press twice is the same request id (derived from the press itself), so the engine's own idempotency answers it once.
@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { WorkflowTransitionError, type ActionBinding, type ActionResult, type ActionValues, type TaskActionId } from "@agentx/contracts";
 import { auditViaCaller } from "../audit-read/index.js";
 import { confirmDigestOf } from "./digest.js";
-import { isRefusal, judge, refusal, refusalOfError, type Refusal } from "./judge.js";
+import { isRefusal, judge, refusal, refusalOfError, type Judged, type Refusal } from "./judge.js";
 import type { ActionCaller, ActionEnv, Description } from "./types.js";
 
 export interface RegistryPress {
@@ -23,6 +23,11 @@ export interface RegistryPress {
   requestKey: string;
   /** The surface's name, bound by the entry point (`slack`): never read from a body. */
   via: string;
+  /**
+   * The judgment this entry point made of THIS press a moment ago (`judgeNow`: the task, who the person is to it, the entry's rule and what is offered now), so the press is not judged a second time. Only an entry point that judged the very press it
+   * passes on may set it, and its `binding` is then the one offered now; nothing else is skipped (the confirm's digest is still checked here, and the move's own call still refuses what it refuses at the write).
+   */
+  judged?: Judged | undefined;
 }
 
 /** A UUID derived from the press, so the same press is the same request id for the engine's own idempotency. */
@@ -44,7 +49,7 @@ function confirmRefusal(judged: { entry: { id: TaskActionId }; task: { taskId: s
 
 export async function performRegistryAction(env: ActionEnv, caller: ActionCaller, press: RegistryPress): Promise<ActionResult> {
   try {
-    const judged = await judge(env, caller, press);
+    const judged = press.judged ?? await judge(env, caller, press);
     if (isRefusal(judged)) return { status: "refused", ...judged };
     const { entry, task, standing, binding } = judged;
     const values = press.values ?? {};
