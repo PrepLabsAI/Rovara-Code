@@ -190,6 +190,7 @@ const PAGE_CHECK_REASON_WORDS: Readonly<Record<PageCheckProofReason, string>> = 
   negative_only: "only shows something is absent",
   does_not_name_requirement: "does not name the requirement",
   base_not_run: "did not run on the unchanged code",
+  needs_sign_in: "the page needs sign-in",
 };
 const PAGE_CHECK_STATE: Readonly<Record<PageCheckProofResult, ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
 

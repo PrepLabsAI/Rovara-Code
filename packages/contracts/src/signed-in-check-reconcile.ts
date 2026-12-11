@@ -10,7 +10,6 @@
 //   - `signedInSessionPathFor` below is superseded by `sessionPathOf` (R3-3, verifier/src/executor/signed-in-minters.ts) and `chooseSignedInPath` (verifier/src/host/signed-in-host-hooks.ts); kept for the recipe schema's own tests.
 // Browser-safe and pure: nothing here imports a Node module.
 
-import { BROWSER_EVIDENCE_ASSERTION_RESULTS, type BrowserEvidenceAssertionResult } from "./browser-evidence.js";
 import type { AuthSessionKind } from "./project-profile.js";
 import { PAGE_ASSERTION_ID, pageAssertionsNameTheClaim, isPositivePageExpectation, type PageAssertion } from "./page-checks.js";
 
@@ -18,8 +17,8 @@ import { PAGE_ASSERTION_ID, pageAssertionsNameTheClaim, isPositivePageExpectatio
 /** The id of one assertion of the plan's page checks: `pc1.1`, `pc2.3`. */
 export const SIGNED_IN_ASSERTION_ID = PAGE_ASSERTION_ID;
 /** The three results of one assertion on one side: `not_run` is "could not check". */
-export const SIGNED_IN_ASSERTION_RESULTS = BROWSER_EVIDENCE_ASSERTION_RESULTS;
-export type SignedInAssertionResult = BrowserEvidenceAssertionResult;
+export const SIGNED_IN_ASSERTION_RESULTS = ["pass", "fail", "not_run"] as const;
+export type SignedInAssertionResult = (typeof SIGNED_IN_ASSERTION_RESULTS)[number];
 /** One assertion of the plan: data only. */
 export type SignedInPageAssertion = PageAssertion;
 /** A positive assertion says something IS there (`visible`, `text`); a negative one (`hidden`) says it is not. */

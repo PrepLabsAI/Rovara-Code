@@ -15,6 +15,7 @@ import { TestAnswerRecordsSchema } from "./test-answer-labels.js";
 import { FLAKY_ON_RERUN_MAX } from "./test-flaky.js";
 import { ABSENT_ON_NEW_MAX, TestProofReasonSchema, TestProofVerdictSchema } from "./test-proof.js";
 import { TestServicesUsageRecordSchema } from "./test-services-usage.js";
+import { BROWSER_EVIDENCE_ASSERTION_RESULTS } from "./browser-evidence-assertion-results.js";
 
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
 const CountSchema = z.number().int().min(0).max(100_000_000);
@@ -773,7 +774,7 @@ function evidencePackV2Schemas(mode: Mode) {
     /** One entry per page of a visual check: the console and network trace of its before and after visit (M10). The id is the page's route, as in `pairs`. */
     traces: z.array(obj({ id: line(80), before: BrowserTraceSchema, after: BrowserTraceSchema })).max(EVIDENCE_PAIRS_MAX).optional(),
     /** Rung 2: the verdicts of the plan's page assertions on both sides, ids and results only (never a page's words). A visual check is never proof by itself: the page-check proof rule (`pageCheckProofOf`) reads these. */
-    assertions: z.array(obj({ id: z.string().regex(/^pc[1-9][0-9]?\.[1-9]$/u), before: z.enum(["pass", "fail", "not_run"]), after: z.enum(["pass", "fail", "not_run"]) })).max(20).optional(),
+    assertions: z.array(obj({ id: z.string().regex(/^pc[1-9][0-9]?\.[1-9]$/u), before: z.enum(BROWSER_EVIDENCE_ASSERTION_RESULTS), after: z.enum(BROWSER_EVIDENCE_ASSERTION_RESULTS) })).max(20).optional(),
     /** Rung 2: the digest of the page checks (the approved plan's `pageChecks`) the verdicts above answer; they are read only for a plan with this same digest. */
     assertionsFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
     attribution: z.enum(EVIDENCE_ATTRIBUTIONS).optional(),

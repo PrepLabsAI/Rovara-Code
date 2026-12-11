@@ -5,6 +5,7 @@
 // Slice 4 adds video on failure: a video of a page that failed or showed errors, only for a project whose recipe says its app shows fixture data only (a video cannot be masked frame by frame), never
 // for an app behind a login, kept under the evidence store's `webm` rules, and shown only as a download behind sign-in.
 // Browser-safe and pure: nothing here imports a Node module.
+import { BROWSER_EVIDENCE_ASSERTION_RESULTS, type BrowserEvidenceAssertionResult } from "./browser-evidence-assertion-results.js";
 import { z } from "zod";
 import { ArtifactRefSchema, EVIDENCE_ARTIFACT_MAX_BYTES, EVIDENCE_CHECKS_MAX, EVIDENCE_NOT_TESTED_MAX, type ArtifactRef, type EvidenceCheckV2, type EvidencePackV2 } from "./evidence.js";
 import { matchPolicyGlob, validPolicyPath, POLICY_PATTERN_MAX } from "./policy-glob.js";
@@ -429,9 +430,8 @@ type VideoOf<Video> = { video?: Video; videoNotKept?: BrowserEvidenceVideoNotKep
 export type BrowserEvidenceRouteResult<Shot, Video = Shot> =
   | ({ route: string; status: "shown"; before: Shot; after: Shot; consoleErrors: { before: Count; after: Count }; trace?: BrowserTracePair } & VideoOf<Video>)
   | ({ route: string; status: "not_run"; reason: BrowserEvidenceNotRunReason } & VideoOf<Video>);
-/** Rung 2: what the executor says of one page assertion on one side. `pass` and `fail` are verdicts; `not_run` is "could not check" (the app did not start, the page did not load, the run ran out of time). Never page text. */
-export const BROWSER_EVIDENCE_ASSERTION_RESULTS = ["pass", "fail", "not_run"] as const;
-export type BrowserEvidenceAssertionResult = (typeof BROWSER_EVIDENCE_ASSERTION_RESULTS)[number];
+/** Rung 2: what the executor says of one page assertion on one side (`browser-evidence-assertion-results.ts`). */
+export { BROWSER_EVIDENCE_ASSERTION_RESULTS, type BrowserEvidenceAssertionResult };
 /** One assertion of the plan's page checks, with its verdict on the base code and on the change, from the same run. The assertion's own words are the plan's, never repeated here. */
 export type BrowserEvidenceAssertionRow = { id: string; before: BrowserEvidenceAssertionResult; after: BrowserEvidenceAssertionResult };
 /** The most assertion rows a run holds (`PAGE_ASSERTIONS_MAX`, page-checks.ts). */

@@ -489,7 +489,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
           flags.scanned = true;
         }
         // Rung 2: the plan's assertions, on the page as the app painted it (before any mask or freeze), read-only. Only verdicts are kept. A page that is not the app's own answers nothing.
-        await checkAfterLoad(check, page, response?.status(), originOf(page.url()) === origin, left(), () => crashed);
+        await checkAfterLoad(check, page, response?.status(), originOf(page.url()) === origin, left(), () => crashed, url.pathname);
         if (response === null || response.status() >= 400 || originOf(page.url()) !== origin) return { ok: false, reason: "page_did_not_load" };
         // Sent back to the login page: the session did not hold, and the login form is not the picture of this page.
         if (input.signIn !== undefined && url.pathname !== input.signIn.form.path && new URL(page.url()).pathname === input.signIn.form.path) return { ok: false, reason: "capture_failed" };

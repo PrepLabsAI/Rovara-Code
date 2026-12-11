@@ -156,7 +156,7 @@ export const PAGE_CHECK_PROOF_RESULTS = ["proven", "checked_not_proven", "failed
 export type PageCheckProofResult = (typeof PAGE_CHECK_PROOF_RESULTS)[number];
 
 /** Why a requirement has its result: a fixed code, so a sentence is never built from a page's, a check's or a requirement's own words. These are the scenario rule's codes (`SCENARIO_PROOF_REASONS`) that a page check can reach. */
-export const PAGE_CHECK_PROOF_REASONS = ["failed_before_passes_now", "candidate_failed", "candidate_not_run", "passes_without_change", "negative_only", "does_not_name_requirement", "base_not_run"] as const;
+export const PAGE_CHECK_PROOF_REASONS = ["failed_before_passes_now", "candidate_failed", "candidate_not_run", "passes_without_change", "negative_only", "does_not_name_requirement", "base_not_run", "needs_sign_in"] as const;
 export type PageCheckProofReason = (typeof PAGE_CHECK_PROOF_REASONS)[number];
 
 /** The fixed sentences: the same words the scenario rule uses for the same reasons. */
@@ -168,6 +168,7 @@ export const PAGE_CHECK_PROOF_WORDS: Readonly<Record<PageCheckProofReason, strin
   negative_only: "Checked, not proven: the check only shows something is absent, and that is true without the change",
   does_not_name_requirement: "Checked, not proven: the check does not name what the requirement names",
   base_not_run: "Could not check: the check did not run on the unchanged code",
+  needs_sign_in: "Could not check: the page needs sign-in",
 };
 
 /** What the executor said of one assertion on each side of the run. A missing row is `not_run`. */
@@ -220,6 +221,8 @@ function verdictOfClaim(claim: { claimId: string; text: string }, linkedIds: str
   const mine = assertions.filter((assertion) => linkedIds.includes(checkIdOf(assertion)));
   const verdict = (result: PageCheckProofResult, reason: PageCheckProofReason, checkIds: string[] = linkedIds): PageCheckProofVerdict => ({ claimId: claim.claimId, result, reason, checkIds });
   // Rule 1: every linked assertion passed on the change. A failure is the requirement's failure; a missing verdict is never read as a pass.
+  // A signed-out visit that met a login page on the change says nothing about the change (never "it fails on the change").
+  if (mine.some((assertion) => resultOf(assertion.id).after === "needs_sign_in")) return verdict("could_not_check", "needs_sign_in");
   if (mine.some((assertion) => resultOf(assertion.id).after === "fail")) return verdict("failed", "candidate_failed");
   if (mine.some((assertion) => resultOf(assertion.id).after !== "pass")) return verdict("could_not_check", "candidate_not_run");
   // Rule 3: with no positive assertion, the requirement has only a negative to stand on, and a negative passes on the base build by nature.

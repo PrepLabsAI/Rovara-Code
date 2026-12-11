@@ -11,7 +11,7 @@ import type { ScenarioProofInput } from "../../packages/contracts/src/scenario-p
 import { ProofSummarySchema } from "../../packages/contracts/src/proof-record.js";
 import { proofParts, proofSection, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { proofSummaryOfParts, requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
-import { proofWithKeptTestRules, readKeptTestRules, runTestReviews, testReviewsKey, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { proofWithKeptTestRules, readKeptTestRules, reviewIsSettled, runTestReviews, testReviewsKey, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { reviewRovaraTest } from "../../packages/broker/src/core/build-step/test-review.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
@@ -232,12 +232,13 @@ describe("the proof table reads the rules (the wiring is live)", () => {
   });
 
   // Kills: a failed review still counting; the reviewer's words not reaching the row; the review not reaching the proof record.
-  it("a test that did not pass review reads Not proven with the reviewer's reason, in the section, the record and the counts", () => {
+  it("a test that did not pass review reads Not proven with the fixed sentence of the failed question, in the section, the record and the counts", () => {
     const proof = live({ "1": FAILED_REVIEW, "2": REVIEWED });
     const workflow = workflowOf();
     const parts = proofParts(workflow, proof, files)!;
     expect(parts.table.rows.find((row) => row.claimId === "1")!.result).toBe("passed");
-    expect(proofSection(workflow, proof, undefined, files)!(0).join("\n")).toContain("Not proven: Rovara's test didn't pass review (it fails on a missing import)");
+    expect(proofSection(workflow, proof, undefined, files)!(0).join("\n")).toContain("Not proven: Rovara's test didn't pass review (it does not fail on the old code for the right reason)");
+    expect(proofSection(workflow, proof, undefined, files)!(0).join("\n")).not.toContain("missing import");
     const record = proofSummaryOfParts(workflow, parts, proof, files);
     expect(record.requirements.find((entry) => entry.id === "1")).toMatchObject({ status: "not_proven", testReview: FAILED_REVIEW });
     expect(record.requirements.find((entry) => entry.id === "2")).toMatchObject({ status: "proven", provenBy: "test-simulated-sign-in", testReview: REVIEWED });
@@ -393,5 +394,100 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
     const kept = await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
     expect(kept?.reviews["1"]).toMatchObject({ ran: false });
+  });
+});
+
+// ---- 3.3 (12-11): a review that was not paid for is asked again, a bounded number of times; a paid answer is kept for good
+
+describe("runTestReviews asks again after a failure that was not paid for, at most three times", () => {
+  const outageThenRecovery = () => {
+    let up = false;
+    return { setUp: () => { up = true; }, call: async (): Promise<string> => { if (!up) throw new Error("outage"); return RECOVERED_REPLY; } };
+  };
+  const RECOVERED_REPLY = JSON.stringify({ checks: { pass: true, reason: "a" }, failsForRightReason: { pass: true, reason: "b" }, real: { pass: true, reason: "c" } });
+  const keptOf = async (deps: never) => readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
+
+  // Kills: an outage kept for good ("could not check" until the code changes); the next verification not asking again.
+  it("an outage is asked again on the next verification and the requirement can then be Proven", async () => {
+    const reviewer = outageThenRecovery();
+    const { deps, task } = world({ call: reviewer.call });
+    const workflow = workflowOf();
+    expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
+    expect((await keptOf(deps))?.reviews["1"]).toEqual({ ran: false, failure: "unavailable" });
+    reviewer.setUp();
+    expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
+    expect((await keptOf(deps))?.reviews["1"]).toMatchObject({ ran: true });
+    const proof = await proofWithKeptTestRules(deps, task, workflow, baseProof);
+    expect(proofParts(workflow, proof, files)!.table.rows.map((row) => row.result)).toEqual(["proven", "proven"]);
+    expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("already");
+  });
+
+  // Kills: a missing model or a call limit or a missing reviewer kept for good.
+  it("a missing reviewer, a missing model and a call limit are each asked again", async () => {
+    for (const failure of ["no_reviewer", "no_model", "call_limit", "task_call_limit", "cap", "refused", "unsupported"]) {
+      expect(reviewIsSettled({ ran: false, failure }, 1)).toBe(false);
+    }
+    const { deps, task, prompts } = world();
+    const call = (deps as { tierReviewCall?: unknown }).tierReviewCall;
+    delete (deps as { tierReviewCall?: unknown }).tierReviewCall;
+    const workflow = workflowOf();
+    await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
+    expect((await keptOf(deps))?.reviews["1"]).toEqual({ ran: false, failure: "no_reviewer" });
+    (deps as { tierReviewCall?: unknown }).tierReviewCall = call;
+    expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
+    expect(prompts).toHaveLength(2);
+    expect((await keptOf(deps))?.reviews["1"]).toMatchObject({ ran: true });
+  });
+
+  // Kills: a limit that is asked again for ever (each ask costs a meter call); the bound counted per run rather than per requirement.
+  it("after three asks the requirement stays 'could not check' and the meter is not asked a fourth time", async () => {
+    const { deps, task, metered } = world({ meter: async () => "no_room" });
+    const workflow = workflowOf();
+    const seen: number[] = [];
+    for (let run = 1; run <= 3; run += 1) {
+      expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
+      seen.push(metered.length);
+    }
+    expect(seen[0]).toBeGreaterThan(0);
+    expect(seen[1]).toBeGreaterThan(seen[0]!);
+    expect(seen[2]).toBeGreaterThan(seen[1]!);
+    expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("already");
+    expect(metered).toHaveLength(seen[2]!);
+    expect((await keptOf(deps))?.reviews["1"]).toEqual({ ran: false, failure: "cap" });
+    const proof = await proofWithKeptTestRules(deps, task, workflow, baseProof);
+    expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_checked"], ["passed", "review_not_checked"]]);
+  });
+
+  // Kills: a paid answer (one that ran, or that did not read) asked again.
+  it("an answer that ran, and an answer that did not read, are kept for good", async () => {
+    const malformed = world({ call: async () => "I think it is fine" });
+    const workflow = workflowOf();
+    await runTestReviews(malformed.deps, malformed.task, { workflow, proof: baseProof, read: files, files: patched });
+    expect((await keptOf(malformed.deps))?.reviews["1"]).toEqual({ ran: false, failure: "malformed" });
+    const before = malformed.prompts.length;
+    expect(await runTestReviews(malformed.deps, malformed.task, { workflow, proof: baseProof, read: files, files: patched })).toBe("already");
+    expect(malformed.prompts).toHaveLength(before);
+    expect(reviewIsSettled({ ran: false, failure: "too_large" }, 1)).toBe(true);
+    expect(reviewIsSettled({ ran: false, failure: "empty" }, 1)).toBe(true);
+    expect(reviewIsSettled({ ran: false, failure: "unavailable" }, 3)).toBe(true);
+    expect(reviewIsSettled({ ran: false, failure: "unavailable" }, 2)).toBe(false);
+    expect(reviewIsSettled(REVIEWED, 1)).toBe(true);
+  });
+
+  // Kills: re-asking the requirement that already ran when its sibling is retried (a second paid call).
+  it("only the requirement whose review failed is asked again", async () => {
+    let down = true;
+    const { deps, task, prompts } = world({ call: async (prompt) => { if (down && prompt.includes("refused")) throw new Error("outage"); return RECOVERED_REPLY; } });
+    const workflow = workflowOf();
+    await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
+    const first = await keptOf(deps);
+    expect(first?.reviews["1"]).toMatchObject({ ran: true });
+    expect(first?.reviews["2"]).toMatchObject({ ran: false });
+    down = false;
+    const asked = prompts.length;
+    await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
+    expect(prompts).toHaveLength(asked + 1);
+    expect(prompts[asked]).toContain("refused");
+    expect((await keptOf(deps))?.reviews["2"]).toMatchObject({ ran: true });
   });
 });

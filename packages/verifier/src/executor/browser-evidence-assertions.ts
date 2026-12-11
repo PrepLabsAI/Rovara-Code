@@ -11,6 +11,10 @@
 //
 // A failure is only said of a page that really had its time and really showed something. Too little time left for the wait (`ASSERTION_MIN_SETTLE_MS`), a wait that ran out, a page that crashed, and a blank page (an empty body, no content at all)
 // are "could not check": on the base code a failed positive is what proves a change, so a page that never got to paint is never a witness.
+//
+// Signed out: a visit that was sent to another page than the one asked for (a redirect to a login page), or that shows a password field (a login form in the page's place), has not shown the page. What it lacks says nothing about the change, so a
+// failed positive (and a passed negative) there is `needs_sign_in`, "could not check: the page needs sign-in", on whichever side it happens, and never "it fails on the change". A pass stays a pass. A page asked for at a login-like path is
+// expected to carry a login form, so only a redirect away from it counts there.
 import type { Locator, Page } from "playwright-core";
 import { PAGE_CHECK_ROLES, type PageAssertion } from "@agentx/contracts";
 import type { BrowserEvidenceAssertionResult } from "@agentx/contracts";
@@ -39,6 +43,25 @@ async function pageIsBlank(page: Page, stepMs: number): Promise<boolean> {
   } catch { return true; }
 }
 
+/** The paths a login page is usually served at: a visit asked for one of these is expected to show a login form. */
+const LOGIN_PATH = /(^|\/)(log-?in|sign-?in|sign-?up|register|auth|sso|session|account\/login)(\/|$)/iu;
+const pathOf = (url: string): string => { const path = new URL(url, "http://page.invalid").pathname.toLowerCase(); return path.length > 1 ? path.replace(/\/+$/u, "") : path; };
+
+/**
+ * Whether the page a signed-out visit ended on is a sign-in wall in place of the page asked for: it ended at another path than `requestedPath` (a redirect, by the server or by the app's own script after the load), or it shows a password
+ * field, unless the page asked for is itself a login page. A page that cannot be read is read as a wall (fail closed).
+ */
+async function showsSignInWall(page: Page, requestedPath: string | undefined, stepMs: number): Promise<boolean> {
+  try {
+    if (requestedPath !== undefined && pathOf(page.url()) !== pathOf(requestedPath)) return true;
+    if (requestedPath !== undefined && LOGIN_PATH.test(pathOf(requestedPath))) return false;
+    const passwords = page.locator('input[type="password"]');
+    const count = Math.min(await passwords.count(), MATCHES_MAX);
+    for (let index = 0; index < count; index += 1) if (await passwords.nth(index).isVisible({ timeout: stepMs })) return true;
+    return false;
+  } catch { return true; }
+}
+
 /** The Playwright locator of an assertion, or undefined for a role that is not on the fixed list (never a guess). */
 function locatorOf(page: Page, assertion: PageAssertion): Locator | undefined {
   const { by } = assertion;
@@ -63,7 +86,7 @@ async function someShown(locator: Locator, assertion: PageAssertion, stepMs: num
  * paints after the load event is not failed early; `hidden` is read once, after that wait. A locator that throws (the page went away, a step ran out of time) is "could not check", never a failure: a failed positive on the base code is
  * what proves a change, so it is only ever said of an answer the page really gave.
  */
-export async function evaluatePageAssertions(page: Page, assertions: readonly PageAssertion[], input: { status: number | undefined; settleMs: number; crashed?: (() => boolean) | undefined }): Promise<Map<string, BrowserEvidenceAssertionResult>> {
+export async function evaluatePageAssertions(page: Page, assertions: readonly PageAssertion[], input: { status: number | undefined; settleMs: number; crashed?: (() => boolean) | undefined; /** The path the visit asked for: a visit that ends elsewhere was redirected (a sign-in wall). */ requestedPath?: string | undefined }): Promise<Map<string, BrowserEvidenceAssertionResult>> {
   const verdicts = new Map<string, BrowserEvidenceAssertionResult>();
   if (assertions.length === 0) return verdicts;
   const unanswered = verdictWithoutLooking(input.status, input.settleMs);
@@ -81,16 +104,20 @@ export async function evaluatePageAssertions(page: Page, assertions: readonly Pa
   await settlePositives(assertions.filter((assertion) => assertion.kind !== "hidden"), hold, verdicts, Date.now() + Math.max(0, input.settleMs));
   // Negative assertions last, once, when the page has had its time to paint.
   for (const assertion of assertions) if (assertion.kind === "hidden") verdicts.set(assertion.id, await hold(assertion));
-  await withholdFalseAbsence(page, assertions, verdicts, input.crashed, stepMs);
+  await withholdFalseAbsence(page, assertions, verdicts, input.crashed, stepMs, input.requestedPath);
   return verdicts;
 }
 
-/** A page that crashed, or that shows nothing at all, has not answered anything: what it "failed" to show (and the "hidden" it passes by being empty) is "could not check". A pass stays a pass. */
-async function withholdFalseAbsence(page: Page, assertions: readonly PageAssertion[], verdicts: Map<string, BrowserEvidenceAssertionResult>, crashed: (() => boolean) | undefined, stepMs: number): Promise<void> {
+/**
+ * What the page could not show is never a failure: a page that crashed or shows nothing at all has not answered anything (its "failed" and the "hidden" it passes by being empty are "could not check"), and a page that is a sign-in wall in the
+ * place of the page asked for says "the page needs sign-in". A pass stays a pass.
+ */
+async function withholdFalseAbsence(page: Page, assertions: readonly PageAssertion[], verdicts: Map<string, BrowserEvidenceAssertionResult>, crashed: (() => boolean) | undefined, stepMs: number, requestedPath: string | undefined): Promise<void> {
   const falseAbsence = (assertion: PageAssertion): boolean => verdicts.get(assertion.id) === "fail" || (assertion.kind === "hidden" && verdicts.get(assertion.id) === "pass");
-  if (assertions.some(falseAbsence) && ((crashed?.() ?? false) || (await pageIsBlank(page, stepMs)))) {
-    for (const assertion of assertions) if (falseAbsence(assertion)) verdicts.set(assertion.id, "not_run");
-  }
+  if (!assertions.some(falseAbsence)) return;
+  const withhold = (reason: "not_run" | "needs_sign_in"): void => { for (const assertion of assertions) if (falseAbsence(assertion)) verdicts.set(assertion.id, reason); };
+  if ((crashed?.() ?? false) || (await pageIsBlank(page, stepMs))) withhold("not_run");
+  else if (await showsSignInWall(page, requestedPath, stepMs)) withhold("needs_sign_in");
 }
 
 /**
@@ -139,14 +166,14 @@ export function withVerdicts<Answer extends object>(answer: Answer, check: Asser
  * Evaluates the page's assertions right after it loaded, on the page as the app painted it (before any mask or freeze): read-only, bounded by a share of the page's time, only verdicts kept. A page that is not the app's own answers nothing, and an
  * evaluation that throws or runs out of time leaves its assertions `not_run`.
  */
-export async function checkAfterLoad(check: AssertionCheck | undefined, page: Page, status: number | undefined, ownOrigin: boolean, leftMs: number, crashed?: () => boolean): Promise<void> {
+export async function checkAfterLoad(check: AssertionCheck | undefined, page: Page, status: number | undefined, ownOrigin: boolean, leftMs: number, crashed?: () => boolean, requestedPath?: string): Promise<void> {
   if (check === undefined || !ownOrigin) return;
   const settleMs = Math.min(ASSERTION_SETTLE_MS, Math.floor(leftMs / 3));
   // Not enough time left for the page to paint what it will paint: nothing is concluded (the assertions stay `not_run`), except that a page that does not exist is still not there.
   if (settleMs < ASSERTION_MIN_SETTLE_MS && status !== 404 && status !== 410) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const evaluated = await Promise.race([evaluatePageAssertions(page, check.assertions, { status, settleMs, crashed }), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("assertions ran out of time")), Math.min(settleMs + 2_000, Math.max(1, leftMs))); })]);
+    const evaluated = await Promise.race([evaluatePageAssertions(page, check.assertions, { status, settleMs, crashed, requestedPath }), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("assertions ran out of time")), Math.min(settleMs + 2_000, Math.max(1, leftMs))); })]);
     for (const [id, verdict] of evaluated) check.verdicts.set(id, verdict);
   } catch { /* an assertion nobody evaluated is not_run */ } finally { if (timer !== undefined) clearTimeout(timer); }
 }
