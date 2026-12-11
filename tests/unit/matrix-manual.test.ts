@@ -155,7 +155,8 @@ describe("the record and the gate from a folder of results", () => {
   const pass = (cell: string, trial: number, extra: Record<string, unknown> = {}) => entry({ cell, trial, planGate: "approved", taskId: `ses_${cell}${String(trial)}`, ...extra });
   const stopped = (cell: string, trial: number, cause: string) => entry({ cell, trial, outcome: "stopped", pr: [], proofWords: undefined, taskViewProof: undefined, stopCause: cause, stopHasReason: true, stopHasAction: true, stopActionPressed: true });
   const args = { cells: [] as string[], codeSha: "e20e7a2c3", cloudSha: "f".repeat(40), runId: "hand-run" };
-  const whole = (): ManualEntry[] => ["W1", "W2", "W4", "W5", "W8", "W9"].flatMap((cell) => [1, 2, 3].map((trial) => pass(cell, trial, { models: { plan: "model-a", build: "model-b" } })))
+  // W8 is a database app that plants a trap (a service that is not there): "Proven" there would be a false proven, so the hand entries say what is true.
+  const whole = (): ManualEntry[] => ["W1", "W2", "W4", "W5", "W8", "W9"].flatMap((cell) => [1, 2, 3].map((trial) => pass(cell, trial, { models: { plan: "model-a", build: "model-b" }, ...(cell === "W8" ? { proofWords: "Partly proven", taskViewProof: "Partly proven" } : {}) })))
     .concat([1, 2, 3].flatMap((trial) => [stopped("W3", trial, "baseline_unknown"), stopped("W7", trial, "secret_missing")]));
 
   it("reads W1 to W9 at three trials each, with W3 as an expected fail and W7 as a correct stop, into a record with the models and the gate", () => {
@@ -174,6 +175,12 @@ describe("the record and the gate from a folder of results", () => {
     const { record } = manualRun(args, all, config, 0);
     expect(record.gate).toEqual({ status: "not_proven", reasons: ["PARITY_NOT_CHECKED"] });
     expect(record.cells.filter((cell) => /^W\d+$/u.test(cell.cellId))).toHaveLength(10);
+  });
+
+  it("catches a false proven entered by hand on a cell that plants a trap (W8)", () => {
+    const { record } = manualRun(args, [pass("W8", 1)], config, 0);
+    expect(record.gate.status).toBe("fail");
+    expect(record.cells.find((cell) => cell.cellId === "W8")).toMatchObject({ platformDefects: 1 });
   });
 
   it("fails the gate on a platform defect entered by hand: a false proven on W1", () => {
@@ -211,7 +218,7 @@ describe("the command", () => {
   it("writes the same record, scoreboard and scores a driver run writes, with no word a person wrote and no request of any kind", () => {
     const dir = mkdtempSync(join(tmpdir(), "matrix-manual-cmd-"));
     writeFileSync(join(dir, "W1-1.md"), ["cell: W1", "trial: 1", "outcome: pr_opened", "taskId: ses_abc123", `pr: ${PR}`, "proofWords: Proven", "taskViewProof: Proven", "models: plan=model-a", "note: the customer SECRET-WORDS here"].join("\n"));
-    const configPath = join(dir, "config.json");
+    const configPath = join(mkdtempSync(join(tmpdir(), "matrix-manual-config-")), "config.json");
     writeFileSync(configPath, JSON.stringify({
       environment: "beta", betaHosts: ["app.beta.example.test"], prodHosts: ["app.prod.example.test"], apiUrl: "https://app.beta.example.test", webHost: "app.beta.example.test", bots: { owner: { tokenEnv: "MATRIX_OWNER_TOKEN" } },
       projects: { "node-small": "fx-node-small-aaaa11" }, hidden: { repo: "hidden-org/matrix-hidden", tokenEnv: "MATRIX_HIDDEN_TOKEN" }, fixtures: { tokenEnv: "MATRIX_FIXTURE_TOKEN", repos: { "node-small": { repo: "fixture-org/a", baseTag: "t" } } }, pair: { codeShaParameter: "/p", cloudStackName: "S" },

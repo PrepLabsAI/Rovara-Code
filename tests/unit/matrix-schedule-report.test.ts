@@ -133,7 +133,8 @@ describe("the scoreboard", () => {
     const byId = (id: string) => withExpected.cells.find((cell) => cell.cellId === id)!;
     expect([stateOf(byId("W1")), stateOf(byId("W3"), ["W6"]), stateOf(byId("W6"), ["W6"]), stateOf(byId("W6"))]).toEqual(["green", "expected", "needs", "none"]);
     const html = renderScoreboard(withExpected, { webHost: "app.beta.example.test" });
-    expect(html).toContain(">EXPECTED FAIL</span> 2 expected fails");
+    expect(html).toContain(">EXPECTED FAIL</span>");
+    expect(html).toContain("2 expected fails");
     expect(html).toContain(">NEEDS PROJECT</span>");
     expect(html).toContain("Expected to fail: Known product gap");
     expect(html).toContain("<td><code>plan</code></td><td><code>model-a</code></td>");
