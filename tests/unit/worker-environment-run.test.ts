@@ -1,7 +1,7 @@
 // SESSION-1, the worker's Get ready run, with every outside thing a fake (no Docker, no model, no AWS, no money). What a person relies on: a repository whose scan is clean and whose lines pass costs nothing and opens no model
 // session, and finishes when the AI is not set up; the AI starts only for an install line that fails or a check that is not found; the final install lines are proved on a NEW sandbox and copy after the agent's own is
 // removed (residue is not "ready"); a tracked file an install line changed is put back and only that repository stops; a slow check never blocks; an ask names a thing, never a value.
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -67,6 +67,8 @@ interface Options {
   registryCheck?: NonNullable<EnvironmentRunInput["registryCheck"]>;
   /** The places the repositories' files name for every task's prompt (default: none looked for). */
   locations?: Array<{ repo: string; kind: "rule" | "skill" | "spec" | "runbook" | "keyDoc" | "mcp_server"; path?: string; name?: string }>;
+  /** M6a: runs inside a fake sandbox command, with the folder it ran in (a test writes the report a real check would). */
+  onExec?: (input: { cwd: string; command: string; sandbox: string }) => Promise<void>;
   /** Leave the port `removeCopyRoot` out, so the default removal runs; and put a read-only folder (as Go leaves in its module cache) in the clean copy. */
   defaultRemoval?: true;
 }
@@ -98,6 +100,7 @@ async function world(options: Options = {}) {
       const key = `${id}|${command}`;
       calls.set(key, (calls.get(key) ?? 0) + 1);
       order.push(`exec:${id}:${command}`);
+      await options.onExec?.({ cwd, command, sandbox: id });
       const code = options.exit?.({ sandbox: id, command, calls: calls.get(key)! }) ?? 0;
       opts.onData(Buffer.from(code !== 0 && options.tail !== undefined ? `${options.tail}\n` : "ok\n"));
       if (code === "timeout") throw new Error("timeout:600");
@@ -894,5 +897,81 @@ describe("a broker that does not know the repository of a command (SESSION-2)", 
     const sent = w.callbacks.filter((body) => body["kind"] === "journal").flatMap((body) => body["entries"] as Array<{ repo?: string }>);
     expect(sent.length).toBeGreaterThan(2);
     expect(sent.every((entry) => entry.repo !== undefined)).toBe(true);
+  });
+});
+
+
+// ONE-PLAN 1210 M6a: a test check that ran says which tests it ran, from its own report; only a report that can be believed for THIS run is sent (environment-test-summary.ts).
+describe("the tests a test check ran, from its own report", () => {
+  const JUNIT = '<testsuites><testsuite name="s" tests="3"><testcase classname="suite.alpha" name="test_ok" time="0.1"/><testcase classname="suite.alpha" name="test_bad" time="0.1"><failure message="boom">trace</failure></testcase><testcase classname="suite.alpha" name="test_skip"><skipped/></testcase></testsuite></testsuites>';
+  const PASSING = '<testsuites><testsuite name="s" tests="2"><testcase classname="suite.alpha" name="test_a" time="0.1"/><testcase classname="suite.alpha" name="test_b" time="0.1"/></testsuite></testsuites>';
+  const withReport = (xml: string, extra: Partial<Options> = {}, report = "reports/junit.xml"): Options => ({
+    scans: { web: { ...scanOf("web", ["npm ci"]), checks: [{ id: "unit", label: "unit", text: "npm test", kind: "test", reportPath: report, source: { kind: "scan" } }] } as never },
+    onExec: async ({ cwd, command, sandbox }) => { if (command === "npm test" && !sandbox.includes("-verify-")) { await mkdir(join(cwd, "reports"), { recursive: true }); await writeFile(join(cwd, "reports", "junit.xml"), xml); } },
+    ...extra,
+  });
+  const checkOf = (w: Awaited<ReturnType<typeof world>>) => (w.rows()[0]!["checks"] as Array<Record<string, unknown>>)[0]!;
+
+  it("a failing test check names its failing tests and counts, and the row still passes the broker's strict reading", async () => {
+    const w = await world(withReport(JUNIT, { exit: ({ command }) => (command === "npm test" ? 1 : 0) }));
+    await runEnvironmentSession(w.input);
+    expect(checkOf(w)["result"]).toMatchObject({ status: "failed" });
+    const tests = checkOf(w)["tests"] as { total: number; passed: number; failed: number; skipped: number; failedIds: string[] };
+    expect(tests).toMatchObject({ total: 3, passed: 1, failed: 1, skipped: 1 });
+    expect(tests.failedIds).toHaveLength(1);
+    expect(tests.failedIds[0]).toContain("test_bad");
+    expect(RepoResultBodySchema.safeParse(w.rows()[0]).success).toBe(true);
+  });
+  it("a passing test check counts its tests and names none failing", async () => {
+    const w = await world(withReport(PASSING));
+    await runEnvironmentSession(w.input);
+    expect(checkOf(w)["tests"]).toEqual({ total: 2, passed: 2, failed: 0, skipped: 0, failedIds: [] });
+  });
+  it("a report that disagrees with the exit code is not sent: a check that passed but names a failing test, and a check that failed but names none", async () => {
+    const passedButFailing = await world(withReport(JUNIT));
+    await runEnvironmentSession(passedButFailing.input);
+    expect(checkOf(passedButFailing)["tests"]).toBeUndefined();
+    const failedButClean = await world(withReport(PASSING, { exit: ({ command }) => (command === "npm test" ? 1 : 0) }));
+    await runEnvironmentSession(failedButClean.input);
+    expect(checkOf(failedButClean)["tests"]).toBeUndefined();
+  });
+  it("a report written before the check started (committed, or left by an earlier command) is not believed", async () => {
+    const w = await world(withReport(PASSING, { onExec: async ({ cwd, command, sandbox }) => {
+      if (command !== "npm test" || sandbox.includes("-verify-")) return;
+      await mkdir(join(cwd, "reports"), { recursive: true });
+      await writeFile(join(cwd, "reports", "junit.xml"), PASSING);
+      const old = new Date(Date.now() - 3_600_000);
+      await utimes(join(cwd, "reports", "junit.xml"), old, old);
+    } }));
+    await runEnvironmentSession(w.input);
+    expect(checkOf(w)["tests"]).toBeUndefined();
+  });
+  it("a report path that is a link out of the repository is not read", async () => {
+    const outside = await mkdtemp(join(tmpdir(), "env-outside-"));
+    roots.push(outside);
+    await writeFile(join(outside, "junit.xml"), PASSING);
+    const w = await world(withReport(PASSING, { onExec: async ({ cwd, command, sandbox }) => { if (command === "npm test" && !sandbox.includes("-verify-")) await symlink(outside, join(cwd, "reports")); } }));
+    await runEnvironmentSession(w.input);
+    expect(checkOf(w)["tests"]).toBeUndefined();
+  });
+  it("a check the scan found no report path for, and a check whose command the AI changed, say nothing about tests", async () => {
+    const none = await world({ onExec: async ({ cwd, command }) => { if (command === "npm test") { await mkdir(join(cwd, "reports"), { recursive: true }); await writeFile(join(cwd, "reports", "junit.xml"), PASSING); } } });
+    await runEnvironmentSession(none.input);
+    expect(checkOf(none)["tests"]).toBeUndefined();
+    const changed = await world({ ...withReport(PASSING), scans: { web: { ...scanOf("web", ["npm ci"]), checks: [{ id: "unit", label: "unit", text: "npm run other", kind: "test", reportPath: "reports/junit.xml", source: { kind: "scan" } }] } as never }, startedFrom: { web: "record" }, saved: { web: { install: ["npm ci"], checks: [["unit", "npm test"]] } } });
+    await runEnvironmentSession(changed.input);
+    expect(checkOf(changed)["tests"]).toBeUndefined();
+  });
+  it("a lint check is never read for tests, whatever it writes", async () => {
+    const w = await world({ ...withReport(PASSING), scans: { web: { ...scanOf("web", ["npm ci"]), checks: [{ id: "lint", label: "lint", text: "npm test", kind: "lint", reportPath: "reports/junit.xml", source: { kind: "scan" } }] } as never } });
+    await runEnvironmentSession(w.input);
+    expect(checkOf(w)["tests"]).toBeUndefined();
+  });
+  it("a broker one release older refuses the claims: the row is sent again without them and is recorded", async () => {
+    const w = await world(withReport(PASSING, { refuseRow: (body) => (body["checks"] as Array<Record<string, unknown>>).some((check) => check["tests"] !== undefined) }));
+    await runEnvironmentSession(w.input);
+    expect(w.rows()).toHaveLength(2);
+    expect(w.rows()[1]).toMatchObject({ outcome: "ok", verified: true });
+    expect((w.rows()[1]!["checks"] as Array<Record<string, unknown>>)[0]!["tests"]).toBeUndefined();
   });
 });

@@ -1,4 +1,4 @@
-517 record kinds: 171 company-scoped, 28 install-wide, 318 needs-company. 281 routes: 131 company-scoped, 12 install-wide, 138 needs-company.
+518 record kinds: 171 company-scoped, 28 install-wide, 319 needs-company. 281 routes: 131 company-scoped, 12 install-wide, 138 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -452,6 +452,7 @@ The membership-absent path and the seven original golden pairs keep their respon
 | record | entity:TASK_REVERT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_BASELINE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_BASELINE_LATEST | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
+| record | entity:TEST_ENV_BASELINE_SETUP_LATEST | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_DRAFT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_DRAFT_REFUSED | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_EDITED | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
@@ -1390,7 +1391,7 @@ L4 forward-writes (registration without a company; the operator copies were remo
 Internal directory/proof/callback scope is optional and runtime-validated. Company-mode senders derive it from authoritative task, project or workspace/thread records and authenticated membership where applicable; receivers recheck the workspace binding before token acquisition. Existing inventory forwarding rows are relocated without changing their family classification; the form refusal expression now uses the fixed `form` fallback. No storage-key family or record kind is added. Legacy PROJECT policy projections remain under their existing T1 inventory classification; the T4a project provider supplies company authority when present. Company activation and scoped IAM/secret access remain deferred to the integrated release owner.
 | forwarding | packages/broker/src/aws/slack-interactivity.ts:470:70:computed | [firstInputBlock(asRecord(payload.view)) &#124;&#124; "form"] | Runtime property name forwarding; family-bearing pk/entityType constructors are inventoried separately. | confirmationKey |
 | forwarding | packages/broker/src/aws/slack-workspace-binding.ts:21:3:pk | z.string().max(43) | Runtime binding row schema, not a stored key constructor; ratcheted explicitly. | pk:SLACK_TEAM |
-| forwarding | packages/broker/src/core/test-env/baseline-cache.ts:32:3:computed | [trustedBrand] | Runtime property name forwarding; family-bearing pk/entityType constructors are inventoried separately. | caller records consumed by packages/broker/src/core/test-env/baseline-cache.ts (trustedBrand) |
+| forwarding | packages/broker/src/core/test-env/baseline-cache.ts:34:3:computed | [trustedBrand] | Runtime property name forwarding; family-bearing pk/entityType constructors are inventoried separately. | caller records consumed by packages/broker/src/core/test-env/baseline-cache.ts (trustedBrand) |
 | forwarding | packages/broker/src/core/test-env/nightly.ts:61:109:sk | sk | Runtime sort component forwarded within the feeding partition; not an independent record family. | baselineLatestKey, projectPk |
 | forwarding | packages/broker/src/team-record/record.ts:155:45:sk | rowSk | Team record erase: the row key read back from the author pointer and the pointer's own key, both inside the same company-and-project partition; no new record family (team-record-code erase tests). | teamRecordPk via record.ts pkOf (TREC#, TRECA#) |
 | forwarding | packages/broker/src/team-record/record.ts:158:68:sk | rowSk | Team record erase: the row key read back from the author pointer and the pointer's own key, both inside the same company-and-project partition; no new record family (team-record-code erase tests). | teamRecordPk via record.ts pkOf (TREC#, TRECA#) |

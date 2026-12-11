@@ -13,7 +13,7 @@
 //   - sources are the BROKER's word (it re-reads the scan); this module reports lines as text only.
 import { lstat, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { SETUP_AGENT_LIMITS_MAX, agentXError, type PrivateInstallSkip, type SetupAgentLimits } from "@agentx/contracts";
+import { SETUP_AGENT_LIMITS_MAX, agentXError, type PrivateInstallSkip, type SetupAgentLimits, type SetupTestSummary } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { boundedReader, scanGuarded } from "@agentx/environment";
 import { trackedPathsOf } from "./environment-citations.js";
@@ -91,7 +91,7 @@ export interface EnvironmentRunResult { workflowMode: "SETUP_AGENT"; environment
 export interface SessionRow {
   outcome: "ok" | "limits" | "needs_you" | "failed"; reason?: string | undefined;
   install: Array<{ text: string }>;
-  checks: Array<{ id: string; label: string; text: string; kind?: string | undefined; result?: { status: "passed" | "failed" | "slow"; seconds: number } }>;
+  checks: Array<{ id: string; label: string; text: string; kind?: string | undefined; result?: { status: "passed" | "failed" | "slow"; seconds: number }; /** M6a: the tests this check ran, from its own report (a claim; the broker checks it before a baseline is stored). */ tests?: SetupTestSummary }>;
   asks: NotedAsk[]; verified: boolean; aiCents: number; notes: string[]; startedFrom: "record" | "draft" | "scan" | "none";
   noAutomatedTests?: { looked: string[] };
 }
@@ -168,7 +168,10 @@ async function sendRow(ctx: RunContext, repository: SetupAgentRepository, row: S
   const send = (body: Record<string, unknown>) => ctx.input.ports.callback({ kind: "repo_result", repo: repository.name, commit: repository.resolvedCommit!, ...body });
   const fallback = () => send({ startedFrom: row.startedFrom, outcome: "needs_you", reason: "needs_choice", install: [], checks: [], verified: false, asks: [], aiCents: row.aiCents, notes: [ROW_REFUSED_NOTE] });
   const withoutMembers = { ...row, asks: row.asks.map(({ scopes, detail, ...rest }) => { void scopes; void detail; return rest; }) };
-  return send({ ...row }).catch(() => (row.asks.some((ask) => ask.detail !== undefined || ask.scopes !== undefined) ? send(withoutMembers).catch(fallback) : fallback()));
+  // M6a: a broker one release older refuses the `tests` a check carries: the row is sent again without them (no baseline is stored then, and nothing else changes).
+  const withoutTests = { ...row, checks: row.checks.map(({ tests, ...rest }) => { void tests; return rest; }) };
+  const plain = (): Promise<unknown> => (row.asks.some((ask) => ask.detail !== undefined || ask.scopes !== undefined) ? send(withoutMembers).catch(fallback) : fallback());
+  return send({ ...row }).catch(() => (row.checks.some((check) => check.tests !== undefined) ? send(withoutTests).catch(plain) : plain()));
 }
 
 /** A repository the run could not reach (its time or AI budget used) is told to the person, one row each. */

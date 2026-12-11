@@ -123,6 +123,8 @@ export function testCapability(reading: UnitReading, run: UnitRun): Capability<T
   if (found === undefined) return reading.kind === "docs_site" ? notNeeded("scan") : missing("scan", "No test command was found.", fix(PROFILE_FIX.addTest));
   if (run.test === undefined) return missing(found.source, "The tests have not been run yet.", fix(PROFILE_FIX.runSetup));
   if (!run.test.ok) return missing(found.source, `The tests could not run${run.test.why === undefined ? "" : `: ${run.test.why}`}`, fix(PROFILE_FIX.fixSetup));
+  // Verified means the baseline is stored: a reference to it and a real count. A run that only saw the command exit has proved neither, and a baseline of "no tests" is not a baseline.
+  if (run.test.baselineRef === "" || run.test.tests < 1) return missing(found.source, "The tests ran, but the failing tests were not saved as a baseline.", fix(PROFILE_FIX.runSetup));
   return { state: "verified", source: found.source, evidence: run.test.evidence, value: { command: found.command, tests: run.test.tests, minutes: run.test.minutes, baselineRef: run.test.baselineRef } };
 }
 
