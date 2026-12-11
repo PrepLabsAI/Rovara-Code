@@ -1,11 +1,12 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
 import { createAuth0IssuerHandler, parseAuth0Section, type Auth0IssuerConfig } from "./auth0/auth0-issuer-standin.js";
 import { createClerkBackendHandler, parseClerkSection, type ClerkBackendConfig } from "./clerk/clerk-backend-standin.js";
 import { FIREBASE_TOOLS_CLI, startAuthEmulator, type EmulatorProcess } from "./firebase/firebase-emulator-process.js";
 import { createFirebaseProxyHandler, seedFirebaseAccounts, type FirebaseAccount } from "./firebase/firebase-standin.js";
+import { issuedCredentials } from "./standin-issued.js";
 import { createGoTrueHandler, type GoTrueAccount, type GoTrueHandler, type GoTrueLedgerLine } from "./supabase/gotrue-standin.js";
 
 // Package-free (node built-ins and sibling package-free files only): this runs in the stand-in container.
@@ -75,31 +76,61 @@ export function parseStandInServerConfig(raw: string): StandInServerConfig {
   }
 }
 
+const ISSUED_SCAN_BYTES = 256 * 1024;
+/** Watches one answer on its way out (without changing it) and gives `issued` the credentials in it. Only the first 256 KB of the body are read. */
+function noteIssued(response: ServerResponse, issued: (value: string) => void): void {
+  const chunks: Buffer[] = []; let size = 0;
+  let setCookie: string | readonly string[] | undefined; let location: string | undefined;
+  const take = (chunk: unknown): void => { if (size >= ISSUED_SCAN_BYTES) return; const piece = typeof chunk === "string" ? Buffer.from(chunk) : chunk instanceof Uint8Array ? Buffer.from(chunk) : null; if (piece !== null) { chunks.push(piece); size += piece.length; } };
+  const originalWriteHead = response.writeHead.bind(response) as (...args: unknown[]) => ServerResponse;
+  response.writeHead = ((...args: unknown[]): ServerResponse => {
+    const headers = args.find((arg) => typeof arg === "object" && arg !== null && !Array.isArray(arg)) as Record<string, unknown> | undefined;
+    for (const [name, value] of Object.entries(headers ?? {})) { if (name.toLowerCase() === "set-cookie") setCookie = value as string | string[]; if (name.toLowerCase() === "location") location = String(value); }
+    return originalWriteHead(...args);
+  }) as typeof response.writeHead;
+  const originalWrite = response.write.bind(response) as (...args: unknown[]) => boolean;
+  response.write = ((chunk: unknown, ...rest: unknown[]): boolean => { take(chunk); return originalWrite(chunk, ...rest); }) as typeof response.write;
+  const originalEnd = response.end.bind(response) as (...args: unknown[]) => ServerResponse;
+  response.end = ((chunk?: unknown, ...rest: unknown[]): ServerResponse => {
+    if (typeof chunk !== "function") take(chunk);
+    try {
+      const header = (name: string): string | string[] | undefined => { const value = response.getHeader(name); return typeof value === "number" ? String(value) : value; };
+      for (const value of issuedCredentials({ body: Buffer.concat(chunks).toString("utf8"), setCookie: setCookie ?? header("set-cookie"), location: location ?? (header("location") as string | undefined) })) issued(value);
+    } catch { /* noting what was issued never changes the answer */ }
+    return originalEnd(chunk, ...rest);
+  }) as typeof response.end;
+}
+
 export type RunningStandIn = Readonly<{ server: Server; port: number; close(): Promise<void> }>;
 /**
  * Starts the stand-in. `record` gets one line per request (method, path, status: never a body or a token). `host` is `0.0.0.0` in the container (its only network is the run's internal one) and
  * `127.0.0.1` in a test. `port: 0` picks a free one.
  */
-export async function startStandInServer(config: StandInServerConfig, options: { host: string; /** A test's free port (0); the container always uses the config's. */ port?: number; record: (line: GoTrueLedgerLine) => void; readFile?: (path: string) => Buffer }): Promise<RunningStandIn> {
+export async function startStandInServer(config: StandInServerConfig, options: { host: string; /** A test's free port (0); the container always uses the config's. */ port?: number; record: (line: GoTrueLedgerLine) => void; readFile?: (path: string) => Buffer;
+  /** Gets every credential the stand-in issues (a token, a code, a cookie value), as the answer leaves. The container writes them to a run-owned file so the host registers them as session secrets. */
+  issued?: (value: string) => void }): Promise<RunningStandIn> {
   const handler = handlerFor(config, options.record);
   const read = options.readFile ?? ((path: string) => readFileSync(path));
-  const server = config.tls === null ? createHttpServer((request, response) => { void handler(request, response); })
-    : createHttpsServer({ cert: read(config.tls.certFile), key: read(config.tls.keyFile), minVersion: "TLSv1.2" }, (request, response) => { void handler(request, response); });
+  const serve = (request: IncomingMessage, response: ServerResponse): void => { if (options.issued !== undefined) noteIssued(response, options.issued); void handler(request, response); };
+  const server = config.tls === null ? createHttpServer(serve)
+    : createHttpsServer({ cert: read(config.tls.certFile), key: read(config.tls.keyFile), minVersion: "TLSv1.2" }, serve);
   server.headersTimeout = 10_000; server.requestTimeout = 15_000; server.keepAliveTimeout = 5_000; server.maxHeadersCount = 50;
   await new Promise<void>((done, fail) => { server.once("error", fail); server.listen(options.port ?? config.port, options.host, () => { server.off("error", fail); done(); }); });
   const address = server.address();
   return { server, port: typeof address === "object" && address !== null ? address.port : config.port, close: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }) };
 }
 
+/** At most this many distinct credentials are written to `<provider>.issued` (a run signs a handful of accounts in a handful of times). */
+const ISSUED_FILE_VALUES = 2000;
 const EMULATOR_READY_TIMEOUT_MS = 60_000;
 const EMULATOR_WATCH_MS = 1000;
 
 /** Firebase's container main: the emulator first, then the run's accounts in it, then the front; the host sees `.ready` only when all three are up. If the emulator dies later the whole container exits, so the host reads "stand-in failed". */
-async function startFirebase(config: FirebaseServerConfig, options: { out: string; record: StandInLedgerWriter }): Promise<RunningStandIn> {
+async function startFirebase(config: FirebaseServerConfig, options: { out: string; record: StandInLedgerWriter; issued: (value: string) => void }): Promise<RunningStandIn> {
   const emulator: EmulatorProcess = await startAuthEmulator({ cli: FIREBASE_TOOLS_CLI, projectId: config.firebase.projectId, port: config.firebase.emulatorPort, workDir: join(options.out, "firebase"), timeoutMs: EMULATOR_READY_TIMEOUT_MS });
   try {
     await seedFirebaseAccounts(config.firebase);
-    const running = await startStandInServer(config, { host: "0.0.0.0", record: options.record });
+    const running = await startStandInServer(config, { host: "0.0.0.0", record: options.record, issued: options.issued });
     const watch = setInterval(() => { if (emulator.exited()) process.exit(1); }, EMULATOR_WATCH_MS);
     watch.unref();
     return { ...running, close: async () => { clearInterval(watch); await running.close(); await emulator.stop(); } };
@@ -113,7 +144,10 @@ export async function runStandInFromEnvironment(environment: NodeJS.ProcessEnv):
   const config = parseStandInServerConfig(readFileSync(configPath, "utf8"));
   const ledger = join(out, `${config.provider}.jsonl`);
   const record: StandInLedgerWriter = (line) => appendFileSync(ledger, `${JSON.stringify(line)}\n`);
-  const running = config.provider === "firebase" ? await startFirebase(config, { out, record }) : await startStandInServer(config, { host: "0.0.0.0", record });
+  const issuedFile = join(out, `${config.provider}.issued`);
+  const seen = new Set<string>();
+  const issued = (value: string): void => { if (seen.size < ISSUED_FILE_VALUES && !seen.has(value)) { seen.add(value); appendFileSync(issuedFile, `${JSON.stringify(value)}\n`); } };
+  const running = config.provider === "firebase" ? await startFirebase(config, { out, record, issued }) : await startStandInServer(config, { host: "0.0.0.0", record, issued });
   writeFileSync(join(out, `${config.provider}.ready`), "ready\n");
   return running;
 }

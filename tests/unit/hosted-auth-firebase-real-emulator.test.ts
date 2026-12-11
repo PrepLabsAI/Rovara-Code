@@ -12,7 +12,7 @@ import type { StandInPlan } from "../../packages/verifier/src/hosted-auth/standi
 
 /**
  * The same sign-in checks against the REAL emulator from `firebase-tools` and the REAL `firebase-admin`, when a directory with both installed is named in `ROVARA_FIREBASE_TOOLS_DIR` (`npm i firebase-tools firebase-admin`
- * there). The emulator needs no Java for Auth. CI that has no such directory skips this file; the executor image carries `firebase-tools` at `/opt/firebase-tools` for the stand-in container. Run on 2026-12-10 with
+ * there). The emulator needs no Java for Auth. The directory must be installed the way the image installs it: `npm ci --ignore-scripts --omit=dev` from `environments/e2e-executor/firebase-tools` (no install script runs, re2's included), so a pass here is a pass from the image's layout. CI that has no such directory skips this file; the executor image carries `firebase-tools` at `/opt/firebase-tools` for the stand-in container. Run on 2026-12-10 with
  * firebase-tools 15.39.0 and firebase-admin 14.6.0: all of it passed.
  */
 const toolsDir = process.env.ROVARA_FIREBASE_TOOLS_DIR;
@@ -24,7 +24,8 @@ const freePort = () => new Promise<number>((done) => { const probe = createServe
 
 describe.skipIf(toolsDir === undefined)("the real Firebase Auth emulator behind the stand-in's front, read by the real Admin SDK", () => {
   let emulator: EmulatorProcess; let front: RunningStandIn; let plan: StandInPlan; let config: FirebaseServerConfig; let target: string;
-  const require = createRequire(join(toolsDir ?? ".", "package.json"));
+  // Created when a test runs, never at collection: `createRequire` refuses a relative path, which is what a skipped suite (no tools directory) would give it.
+  const requireTools = (id: string): unknown => createRequire(join(toolsDir!, "package.json"))(id);
 
   beforeAll(async () => {
     plan = createFirebaseProvider().plan({ runId: "run-1", accounts, envNames: ["FIREBASE_PROJECT_ID", "FIREBASE_API_KEY"], cookieName: "__session", register: () => undefined });
@@ -47,8 +48,8 @@ describe.skipIf(toolsDir === undefined)("the real Firebase Auth emulator behind 
     return (await answer.json()) as { idToken: string; localId: string };
   };
   const adminAuth = (name: string) => {
-    const { initializeApp } = require("firebase-admin/app") as typeof import("firebase-admin/app");
-    const { getAuth } = require("firebase-admin/auth") as typeof import("firebase-admin/auth");
+    const { initializeApp } = requireTools("firebase-admin/app") as typeof import("firebase-admin/app");
+    const { getAuth } = requireTools("firebase-admin/auth") as typeof import("firebase-admin/auth");
     return getAuth(initializeApp({ projectId: config.firebase.projectId }, name));
   };
 

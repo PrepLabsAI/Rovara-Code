@@ -74,17 +74,17 @@ async function run(candidateVariant: CustomerVariant, mode: Mode, baseVariant: C
   const base = await side(baseVariant, mode, shared);
   const candidate = await side(candidateVariant, mode, shared);
   const observations: StandInObservations = { providerContact: [...shared.contact], unservedPaths: 0 };
-  const verdict = signedInVerdict({ base, candidate, observations });
+  const verdict = signedInVerdict({ provider: "firebase", base, candidate, observations });
   return { sides: { base, candidate }, observations, blocked: shared.blocked, calls: shared.emulatorCalls, registered: shared.registered, output: JSON.stringify({ mode, base, candidate, verdict, observations, calls: shared.emulatorCalls }) };
 }
-const verdictOf = (result: Run) => signedInVerdict({ base: result.sides.base, candidate: result.sides.candidate, observations: result.observations });
+const verdictOf = (result: Run) => signedInVerdict({ provider: "firebase", base: result.sides.base, candidate: result.sides.candidate, observations: result.observations });
 
 describe("signed in as a test admin and a test member through Rovara's Firebase stand-in", () => {
   it("proves the change by the app's own sign-in form: the export button is absent on base and shown to the admin only on the candidate", async () => {
     const result = await run("candidate", "form");
     expect(result.sides.base).toEqual({ admin: { signedIn: true, assertionHolds: false }, member: { signedIn: true, assertionHolds: false } });
     expect(result.sides.candidate).toEqual({ admin: { signedIn: true, assertionHolds: true }, member: { signedIn: true, assertionHolds: false } });
-    expect(verdictOf(result)).toEqual({ verdict: "proven" });
+    expect(verdictOf(result)).toEqual({ verdict: "proven", signIn: { by: "standin", provider: "firebase" } });
     expect(result.blocked).toEqual([]);
     expect(result.calls).toContain("POST /identitytoolkit.googleapis.com/v1/accounts:signInWithPassword");
     expect(result.calls.some((call) => /^POST \/identitytoolkit\.googleapis\.com\/v1\/projects\/demo-rovara-[0-9a-f]{6}\/accounts:lookup$/.test(call))).toBe(true);
@@ -92,7 +92,7 @@ describe("signed in as a test admin and a test member through Rovara's Firebase 
 
   it("proves it the same way with a session cookie Rovara mints (path c): no form, no sign-in call", async () => {
     const result = await run("candidate", "mint");
-    expect(verdictOf(result)).toEqual({ verdict: "proven" });
+    expect(verdictOf(result)).toEqual({ verdict: "proven", signIn: { by: "standin", provider: "firebase" } });
     expect(result.calls.some((call) => call.includes("signInWithPassword"))).toBe(false);
     expect(result.calls.some((call) => call.endsWith("accounts:lookup"))).toBe(true);
   });
@@ -211,7 +211,7 @@ describe("the browser bridge for the Google auth origins", () => {
     }
     expect(bridge.blockedProviderHosts()).toEqual(["acme-default-rtdb.firebaseio.com", "acme.firebaseapp.com", "firebaseinstallations.googleapis.com", "firestore.googleapis.com"]);
     const ok: SideObservation = { admin: { signedIn: true, assertionHolds: true }, member: { signedIn: true, assertionHolds: false } };
-    expect(signedInVerdict({ base: ok, candidate: ok, observations: { providerContact: bridge.blockedProviderHosts(), unservedPaths: 0 } })).toEqual({ verdict: "couldnt_check", why: "provider-address-blocked" });
+    expect(signedInVerdict({ provider: "firebase", base: ok, candidate: ok, observations: { providerContact: bridge.blockedProviderHosts(), unservedPaths: 0 } })).toEqual({ verdict: "couldnt_check", why: "provider-address-blocked" });
   });
 
   it("aborts every other origin, including the cloud metadata address and Google's other hosts", async () => {

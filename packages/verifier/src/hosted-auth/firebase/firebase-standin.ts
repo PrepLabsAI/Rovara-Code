@@ -8,8 +8,10 @@ import type { GoTrueHandler, GoTrueLedgerLine } from "../supabase/gotrue-standin
  * thing the run network can reach. It does three jobs the emulator does not do:
  *  - it gives the real Google names' paths (`/v1/accounts:signInWithPassword`, which is what the browser SDK asks `https://identitytoolkit.googleapis.com` for) the prefix the emulator routes by
  *    (`/identitytoolkit.googleapis.com/v1/...`), so the browser bridge can forward a request as it is;
- *  - it serves only the sign-in and token paths of the two Google auth services and the emulator-style paths the Admin SDK and `connectAuthEmulator` use: the emulator's own control routes
- *    (`/emulator/v1/...`: reset, config) answer 404, so nothing in the sandboxed app can wipe the run's accounts or change its project;
+ *  - it serves the paths of the two Google auth services (`identitytoolkit`, `securetoken`) and the emulator-style paths the Admin SDK and `connectAuthEmulator` use, and nothing else: the emulator's own
+ *    control routes (`/emulator/v1/...`: reset, config) answer 404, so nothing in the sandboxed app can wipe the run's accounts or change its project. The service paths include the ADMIN API
+ *    (`accounts:delete`, `accounts:update`, `accounts:batchGet` with `Authorization: Bearer owner`): they are reachable on purpose, because the app's Admin SDK needs them (`verifyIdToken(.., true)`,
+ *    `revokeRefreshTokens`, `setCustomUserClaims`). An app can therefore change or delete this run's accounts inside the run; the run's accounts are the run's own and are dropped with it, and nothing leaves the run.
  *  - it writes the ledger (method, path without the query, status) the host reads at the end; a 404 there is a path the stand-in does not serve.
  */
 export type FirebaseAccount = Readonly<{ localId: string; email: string; password: string; /** The custom claims the app reads (`role`, `admin`, ...). */ claims: Readonly<Record<string, unknown>> }>;

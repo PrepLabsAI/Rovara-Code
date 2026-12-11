@@ -62,25 +62,25 @@ async function run(candidateVariant: CustomerVariant, mode: Mode, baseVariant: C
   const base = await side(baseVariant, mode, shared);
   const candidate = await side(candidateVariant, mode, shared);
   const observations: StandInObservations = { providerContact: [...shared.contact], unservedPaths: 0 };
-  const verdict = signedInVerdict({ base, candidate, observations });
+  const verdict = signedInVerdict({ provider: "supabase", base, candidate, observations });
   const output = JSON.stringify({ mode, base, candidate, verdict, observations, mockCalls: shared.mockCalls });
   return { sides: { base, candidate }, observations, blocked: shared.blocked, mockCalls: shared.mockCalls, registered: shared.registered, output: `${output}|${JSON.stringify(verdict)}` };
 }
-const verdictOf = (result: Run) => signedInVerdict({ base: result.sides.base, candidate: result.sides.candidate, observations: result.observations });
+const verdictOf = (result: Run) => signedInVerdict({ provider: "supabase", base: result.sides.base, candidate: result.sides.candidate, observations: result.observations });
 
 describe("signed in as a test admin and a test member through Rovara's Supabase stand-in", () => {
   it("proves the change by the app's own sign-in form: the export button is absent on base and shown to the admin only on the candidate", async () => {
     const result = await run("candidate", "form");
     expect(result.sides.base).toEqual({ admin: { signedIn: true, assertionHolds: false }, member: { signedIn: true, assertionHolds: false } });
     expect(result.sides.candidate).toEqual({ admin: { signedIn: true, assertionHolds: true }, member: { signedIn: true, assertionHolds: false } });
-    expect(verdictOf(result)).toEqual({ verdict: "proven" });
+    expect(verdictOf(result)).toEqual({ verdict: "proven", signIn: { by: "standin", provider: "supabase" } });
     expect(result.blocked).toEqual([]);
     expect(result.mockCalls).toEqual(expect.arrayContaining(["POST /auth/v1/token", "GET /auth/v1/user"]));
   });
 
   it("proves it the same way with a session Rovara mints in the shape @supabase/ssr stores (path c): no form, no call to the token endpoint", async () => {
     const result = await run("candidate", "mint");
-    expect(verdictOf(result)).toEqual({ verdict: "proven" });
+    expect(verdictOf(result)).toEqual({ verdict: "proven", signIn: { by: "standin", provider: "supabase" } });
     expect([...new Set(result.mockCalls)]).toEqual(["GET /auth/v1/user"]);
   });
 
@@ -120,8 +120,8 @@ describe("signed in as a test admin and a test member through Rovara's Supabase 
   it("never reads a contact with a real provider as a pass, even when every sign-in and assertion looks right", () => {
     const good: SideObservation = { admin: { signedIn: true, assertionHolds: true }, member: { signedIn: true, assertionHolds: false } };
     const bad: SideObservation = { admin: { signedIn: true, assertionHolds: false }, member: { signedIn: true, assertionHolds: false } };
-    expect(signedInVerdict({ base: bad, candidate: good, observations: { providerContact: [], unservedPaths: 0 } })).toEqual({ verdict: "proven" });
-    expect(signedInVerdict({ base: bad, candidate: good, observations: { providerContact: ["abcdefghijklmnop.supabase.co"], unservedPaths: 0 } })).toEqual({ verdict: "couldnt_check", why: "provider-address-blocked" });
+    expect(signedInVerdict({ provider: "supabase", base: bad, candidate: good, observations: { providerContact: [], unservedPaths: 0 } })).toEqual({ verdict: "proven", signIn: { by: "standin", provider: "supabase" } });
+    expect(signedInVerdict({ provider: "supabase", base: bad, candidate: good, observations: { providerContact: ["abcdefghijklmnop.supabase.co"], unservedPaths: 0 } })).toEqual({ verdict: "couldnt_check", why: "provider-address-blocked" });
   });
 
   it("keeps every value made for the run out of the output, and tells the register about each of them", async () => {

@@ -1,4 +1,5 @@
 import { request as httpsRequest } from "node:https";
+import { issuedCredentials } from "./standin-issued.js";
 import { realProviderOfHost } from "./provider-origins.js";
 import type { BridgeContext, BridgeRoute, ProviderBridge } from "./standin-contract.js";
 
@@ -9,8 +10,8 @@ import type { BridgeContext, BridgeRoute, ProviderBridge } from "./standin-contr
  */
 export type BridgedOrigin = Readonly<{
   origin: string;
-  /** Where the stand-in is, resolved when the request is made (the container's address is only known after it starts). An `https:` target is a stand-in that serves TLS (a fixed provider name): it needs `trust`. */
-  target: () => string;
+  /** Where the stand-in is, resolved when the request is made (the container's address is only known after it starts; `null` before that, and the request is then aborted: nothing is guessed, and `0.0.0.0` would reach the executor's own loopback). An `https:` target is a stand-in that serves TLS (a fixed provider name): it needs `trust`. */
+  target: () => string | null;
   /** For an `https:` target: the run's own authority (the ONLY certificate authority used for it) and the name the stand-in's certificate carries. The connection goes to the target's address, never to a name. */
   trust?: TlsTrust;
 }>;
@@ -19,6 +20,8 @@ type BridgeFetchInit = { method: string; headers: Record<string, string>; body?:
 type BridgeFetchResponse = { status: number; headers: { get(name: string): string | null }; arrayBuffer(): Promise<ArrayBuffer> };
 export type ProviderBridgeInput = Readonly<{
   origins: readonly BridgedOrigin[];
+  /** Gets every credential the stand-in issued in an answer the browser is given (token, code, cookie value), before the page sees it: the slot registers them as session secrets. */
+  onIssued?: (value: string) => void;
   /** Test seam; the executor uses the global fetch. */
   fetchImpl?: (url: string, init: BridgeFetchInit) => Promise<BridgeFetchResponse>;
 }>;
@@ -64,7 +67,9 @@ export function createProviderBridge(input: ProviderBridgeInput): ProviderBridge
     const cors = { "access-control-allow-origin": appOrigin, vary: "origin", "access-control-allow-methods": ALLOWED_METHODS, "access-control-allow-headers": FORWARDED_REQUEST_HEADERS.join(", "), "access-control-max-age": "600" };
     if (request.method() === "OPTIONS") { await route.fulfill({ status: 204, headers: cors, body: Buffer.alloc(0) }); return; }
     // The path and query are appended as TEXT to the stand-in's own origin and the result is checked to still be that origin: a path such as `//elsewhere` cannot change the host.
-    const base = item.target().replace(/\/$/, "");
+    const target = item.target();
+    if (target === null) { await route.abort("blockedbyclient"); return; }
+    const base = target.replace(/\/$/, "");
     const destination = `${base}${url.pathname}${url.search}`;
     if (originOf(destination) !== originOf(base)) { await route.abort("blockedbyclient"); return; }
     // A TLS target is reached only with the run's own authority; one without it (or a trust given for a plain target) is a wiring mistake and nothing is sent.
@@ -78,6 +83,7 @@ export function createProviderBridge(input: ProviderBridgeInput): ProviderBridge
       const response = await doFetch(destination, { method: request.method(), headers, ...(body === null ? {} : { body }), redirect: "manual", signal: controller.signal, ...(item.trust === undefined ? {} : { tls: item.trust }) });
       const bytes = Buffer.from(await response.arrayBuffer());
       if (bytes.length > MAX_BODY_BYTES) { await route.abort("failed"); return; }
+      if (input.onIssued !== undefined) for (const value of issuedCredentials({ body: bytes.toString("utf8"), setCookie: response.headers.get("set-cookie") ?? undefined, location: response.headers.get("location") ?? undefined })) input.onIssued(value);
       // A redirect (the login answering with `302 <app callback>?code=...`) keeps its `location`; the browser's next request goes through this same route handler, so a target that is neither the app nor a named origin is aborted.
       const location = response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
       await route.fulfill({ status: response.status, headers: { ...cors, "content-type": response.headers.get("content-type") ?? "application/json", ...(location === null ? {} : { location }) }, body: bytes });

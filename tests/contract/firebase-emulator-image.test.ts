@@ -5,7 +5,7 @@ import { FIREBASE_TOOLS_CLI } from "../../packages/verifier/src/hosted-auth/fire
 // Lane R3-11: the executor image carries the official Firebase Auth emulator for the hosted-auth stand-in. Nothing is fetched when a run starts, so everything it needs is read from the Dockerfile and its own lockfile.
 const dockerfile = readFileSync("environments/e2e-executor/Dockerfile", "utf8");
 const manifest = JSON.parse(readFileSync("environments/e2e-executor/firebase-tools/package.json", "utf8")) as { dependencies: Record<string, string> };
-const lock = JSON.parse(readFileSync("environments/e2e-executor/firebase-tools/package-lock.json", "utf8")) as { lockfileVersion: number; packages: Record<string, { version?: string; resolved?: string; integrity?: string }> };
+const lock = JSON.parse(readFileSync("environments/e2e-executor/firebase-tools/package-lock.json", "utf8")) as { lockfileVersion: number; packages: Record<string, { version?: string; resolved?: string; integrity?: string; optional?: boolean; hasInstallScript?: boolean }> };
 const stages = dockerfile.split(/^(?=FROM )/m).filter((stage) => stage.startsWith("FROM "));
 
 describe("the Firebase Auth emulator in the executor image", () => {
@@ -31,6 +31,13 @@ describe("the Firebase Auth emulator in the executor image", () => {
     expect(stages[1]).toContain("COPY --from=build /opt/firebase-tools /opt/firebase-tools");
     expect(dockerfile).not.toMatch(/npm (i|install) [^\n]*firebase/);
     expect(dockerfile).not.toMatch(/firebase[^\n]*\|\s*(ba)?sh/);
+  });
+
+  it("installs with no install scripts, so re2 (an optional native package that needs one) is never built: it stays optional in the lockfile and the emulator is proven to start without it", () => {
+    // `--ignore-scripts` skips every package's install script, re2's among them. The Auth emulator must not need it: this holds while re2 is optional. The image CI (and `ROVARA_FIREBASE_TOOLS_DIR` in
+    // `hosted-auth-firebase-real-emulator.test.ts`, which must point at an install made with `npm ci --ignore-scripts` from this lockfile) starts the emulator from that layout.
+    const re2 = lock.packages["node_modules/re2"];
+    if (re2 !== undefined) { expect(re2.hasInstallScript).toBe(true); expect(re2.optional).toBe(true); }
   });
 
   it("starts the tool from the path the image puts it at, the file its own package.json names as the command", () => {

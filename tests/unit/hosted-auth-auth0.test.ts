@@ -432,7 +432,7 @@ describe("Auth0: the hard rules", () => {
     expect(await request("http://app:4317/orders")).toBe("continue");
     expect(standIn.observations().providerContact).toEqual(["acme.us.auth0.com", "login.auth0.com"]);
     const sides: SideObservation = { admin: { signedIn: true, assertionHolds: true }, member: { signedIn: true, assertionHolds: false } };
-    expect(signedInVerdict({ base: { admin: { signedIn: true, assertionHolds: false }, member: sides.member }, candidate: sides, observations: standIn.observations() })).toEqual({ verdict: "couldnt_check", why: "provider-address-blocked" });
+    expect(signedInVerdict({ provider: "auth0", base: { admin: { signedIn: true, assertionHolds: false }, member: sides.member }, candidate: sides, observations: standIn.observations() })).toEqual({ verdict: "couldnt_check", why: "provider-address-blocked" });
   });
 
   it("makes the stand-in the issuer in the browser's own routes: its origin is fulfilled from the container, any other is aborted", async () => {
@@ -499,17 +499,17 @@ describe("Auth0: admin and member, base against candidate, with a minted session
     const base = await sideOf("base", "own"); const candidate = await sideOf("candidate", "own");
     expect(base).toEqual({ admin: { signedIn: true, assertionHolds: false }, member: { signedIn: true, assertionHolds: false } });
     expect(candidate).toEqual({ admin: { signedIn: true, assertionHolds: true }, member: { signedIn: true, assertionHolds: false } });
-    expect(signedInVerdict({ base, candidate, observations: { providerContact: [], unservedPaths: 0 } })).toEqual({ verdict: "proven" });
+    expect(signedInVerdict({ provider: "auth0", base, candidate, observations: { providerContact: [], unservedPaths: 0 } })).toEqual({ verdict: "proven", signIn: { by: "standin", provider: "auth0" } });
   });
 
   it("does not prove a change that shows it to everyone", async () => {
     const base = await sideOf("base", "own"); const leak = await sideOf("leak", "own");
-    expect(signedInVerdict({ base, candidate: leak, observations: { providerContact: [], unservedPaths: 0 } })).toEqual({ verdict: "not_proven", why: "member-also-passes" });
+    expect(signedInVerdict({ provider: "auth0", base, candidate: leak, observations: { providerContact: [], unservedPaths: 0 } })).toEqual({ verdict: "not_proven", why: "member-also-passes" });
   });
 
   it("reads 'couldn't check' (never a pass) when the session was made with a key that is not the run's", async () => {
     const base = await sideOf("base", "forged"); const candidate = await sideOf("candidate", "forged");
     expect(candidate.admin.signedIn).toBe(false);
-    expect(signedInVerdict({ base, candidate, observations: { providerContact: [], unservedPaths: 0 } })).toEqual({ verdict: "couldnt_check", why: "sign-in-failed" });
+    expect(signedInVerdict({ provider: "auth0", base, candidate, observations: { providerContact: [], unservedPaths: 0 } })).toEqual({ verdict: "couldnt_check", why: "sign-in-failed" });
   });
 });

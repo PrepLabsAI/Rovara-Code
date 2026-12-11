@@ -1,14 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { auth0Provider } from "../../packages/verifier/src/hosted-auth/auth0/auth0-provider.js";
 import { createProviderBridge, type BridgedOrigin } from "../../packages/verifier/src/hosted-auth/provider-bridge.js";
-import type { BridgeRoute, StandInPlan } from "../../packages/verifier/src/hosted-auth/standin-contract.js";
+import { signedInProofWords, signedInVerdict, type BridgeRoute, type StandInPlan } from "../../packages/verifier/src/hosted-auth/standin-contract.js";
+import { issuedCredentials } from "../../packages/verifier/src/hosted-auth/standin-issued.js";
 import { parseStandInServerConfig, startStandInServer, type RunningStandIn } from "../../packages/verifier/src/hosted-auth/standin-server.js";
-import { prepareStandIn } from "../../packages/verifier/src/hosted-auth/standin-slot.js";
+import { checkStandInEnvironment, prepareStandIn } from "../../packages/verifier/src/hosted-auth/standin-slot.js";
 import { mintStandInTls, type StandInTls } from "../../packages/verifier/src/hosted-auth/standin-tls.js";
 
 // Lane OP-HOSTED-AUTH: an app that builds `https://${AUTH0_DOMAIN}` (nextjs-auth0 v4) is served over TLS with the run's own authority, and the BROWSER bridge now reaches that stand-in too, so a
@@ -222,5 +223,128 @@ describe("the slot wires the bridge to the TLS stand-in", () => {
     await prepared.standIn.browserBridge.install(context, APP);
     await request("http://standin-auth0:8080/.well-known/openid-configuration");
     expect(seen).toEqual([{ url: "http://172.30.0.9:8080/.well-known/openid-configuration", hasTls: false }]);
+  });
+});
+
+describe("the slot's hygiene and the credentials a stand-in issues", () => {
+  const prepare = async (extra: Partial<Parameters<typeof prepareStandIn>[0]> = {}, dockerOverride?: { run(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> }) => {
+    const runDir = mkdtempSync(join(tmpdir(), "slot-hygiene-"));
+    const registered: string[] = [];
+    const docker = dockerOverride ?? { async run(args: string[]) {
+      if (args[0] === "run") { writeFileSync(join(runDir, "standin", "out", "auth0.ready"), "ready\n"); return { code: 0, stdout: "id\n", stderr: "" }; }
+      if (args[0] === "inspect" && args[2] === "{{.State.Status}}") return { code: 0, stdout: "running\n", stderr: "" };
+      if (args[0] === "inspect") return { code: 0, stdout: "running 172.30.0.9\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    } };
+    const prepared = await prepareStandIn({ provider: auth0Provider, planInput: { runId: "run-h", accounts, envNames: V4_ENV, roleClaim: "roles" }, docker, runDir, executorImage: "img", network: "rvi-run-h", labelArgs: [],
+      register: (value) => registered.push(value), readyTimeoutMs: 200, sleep: async () => undefined, ...extra });
+    if (!prepared.ok) throw new Error("not prepared");
+    return { standIn: prepared.standIn, runDir, registered };
+  };
+
+  it("aborts a bridged request before the container has an address, and never sends it to 0.0.0.0", async () => {
+    const seen: string[] = [];
+    const { standIn } = await prepare({ bridgeFetch: async (url) => { seen.push(url); throw new Error("must not be called"); } });
+    const { context, request } = fakeContext();
+    await standIn.browserBridge.install(context, APP);
+    expect(await request(`https://${NAME}/.well-known/openid-configuration`)).toBe("abort");
+    expect(seen).toEqual([]);
+  });
+
+  it("deletes the config file (the run's secrets) when the container never started, and when it failed to start", async () => {
+    const never = await prepare();
+    const config = join(never.runDir, "standin", "config.json");
+    expect(existsSync(config)).toBe(true);
+    expect((await never.standIn.stop(new AbortController().signal)).ok).toBe(false);
+    expect(existsSync(join(never.runDir, "standin"))).toBe(false);
+
+    const failed = await prepare({}, { async run(args: string[]) { return args[0] === "run" ? { code: 125, stdout: "", stderr: "no" } : { code: 0, stdout: "", stderr: "" }; } });
+    expect(await failed.standIn.start(new AbortController().signal)).toEqual({ refused: "stand-in-failed" });
+    expect(existsSync(join(failed.runDir, "standin", "config.json"))).toBe(false);
+    await failed.standIn.stop(new AbortController().signal);
+    expect(existsSync(join(failed.runDir, "standin"))).toBe(false);
+  });
+
+  it("exports the environment check the runner calls on the recipe's merged environment", async () => {
+    expect(checkStandInEnvironment({ AUTH0_DOMAIN: "https://acme.us.auth0.com" })).toBe("real-provider-address");
+    expect(checkStandInEnvironment({ AUTH0_DOMAIN: NAME, DATABASE_URL: "postgres://db.internal/app" })).toBeNull();
+    const { standIn } = await prepare();
+    expect(standIn.checkEnvironment({ NEXT_PUBLIC_SUPABASE_URL: "https://abcdefghijklmnop.supabase.co" })).toBe("real-provider-address");
+  });
+
+  it("reads tokens, codes and cookie values out of an answer, and not the ordinary fields", () => {
+    const jwt = `${Buffer.from('{"alg":"RS256"}').toString("base64url")}.${Buffer.from('{"sub":"auth0|1","role":"admin"}').toString("base64url")}.${randomBytes(32).toString("base64url")}`;
+    const found = issuedCredentials({ body: JSON.stringify({ access_token: "access-token-value-1", id_token: jwt, refreshToken: "refresh-value-0001", expires_in: 86400, email: "someone@example.test", token_type: "Bearer", user: { id: "user-0001", session: { access_token: "nested-access-token" } } }),
+      setCookie: ["sb-session=cookie-value-1234; Path=/; HttpOnly"], location: "http://app:4317/auth/callback?code=code-value-abcdef&state=st-1" });
+    expect(found).toEqual(expect.arrayContaining(["access-token-value-1", jwt, "refresh-value-0001", "nested-access-token", "cookie-value-1234", "code-value-abcdef"]));
+    expect(found).toEqual(expect.arrayContaining([jwt.split(".")[2]!]));
+    expect(found).not.toContain("someone@example.test");
+    expect(found).not.toContain("Bearer");
+    expect(found).not.toContain("st-1");
+    expect(issuedCredentials({ body: "<html>not json</html>" })).toEqual([]);
+  });
+
+  it("registers what the browser is given: the code in a redirect and the tokens in an answer, before the page sees them", async () => {
+    const plan = planOf();
+    const config = parseStandInServerConfig(JSON.stringify(plan.serverConfig));
+    if (config.provider !== "auth0") throw new Error("not auth0");
+    const { running, tls } = await startTlsStandIn(plan);
+    const registered: string[] = [];
+    const bridge = createProviderBridge({ origins: [{ origin: plan.publicOrigin, target: () => `https://127.0.0.1:${running.port}`, trust: { caPem: tls.caCertificatePem, serverName: NAME } }], onIssued: (value) => registered.push(value) });
+    const { context, request } = fakeContext();
+    await bridge.install(context, APP);
+    const query = new URLSearchParams({ response_type: "code", client_id: config.auth0.clientId, redirect_uri: REDIRECT, scope: "openid", state: "s-1", nonce: "n-1" });
+    const page = await request(`https://${NAME}/authorize?${query}`);
+    if (typeof page !== "object") throw new Error("not served");
+    const hidden = Object.fromEntries([...page.text.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((match) => [match[1]!, match[2]!.replace(/&#(\d+);/g, (_all, char: string) => String.fromCharCode(Number(char)))]));
+    const login = await request(`https://${NAME}/authorize/login`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...hidden, email: accounts[0]!.email, password: accounts[0]!.password }).toString() });
+    if (typeof login !== "object") throw new Error("not served");
+    const code = new URL(login.headers.location!).searchParams.get("code")!;
+    expect(registered).toContain(code);
+  });
+
+  it("registers what the container issues to the app's server, from its own file, in the slot", async () => {
+    const plan = planOf();
+    const config = parseStandInServerConfig(JSON.stringify(plan.serverConfig));
+    if (config.provider !== "auth0") throw new Error("not auth0");
+    const tls = mintStandInTls({ hostnames: plan.fixedHostnames });
+    const dir = mkdtempSync(join(tmpdir(), "issued-"));
+    writeFileSync(join(dir, "leaf.pem"), tls.leafCertificatePem); writeFileSync(join(dir, "leaf.key"), tls.leafKeyPem);
+    const tlsConfig = parseStandInServerConfig(JSON.stringify({ ...plan.serverConfig, tls: { certFile: join(dir, "leaf.pem"), keyFile: join(dir, "leaf.key") } }));
+    const issuedPath = join(dir, "auth0.issued");
+    const running = await startStandInServer(tlsConfig, { host: "127.0.0.1", port: 0, record: () => undefined, issued: (value) => writeFileSync(issuedPath, `${JSON.stringify(value)}\n`, { flag: "a" }) });
+    closers.push(() => running.close());
+    // The container side: a sign-in and a code exchange (the app's server) leave the code and the tokens in the file.
+    const call = (path: string, body: string) => new Promise<{ status: number; text: string; location: string | undefined }>((done, fail) => {
+      const outgoing = httpsRequest({ host: "127.0.0.1", port: running.port, servername: NAME, ca: tls.caCertificatePem, path, method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "content-length": String(Buffer.byteLength(body)) } }, (response) => {
+        const chunks: Buffer[] = []; response.on("data", (chunk: Buffer) => chunks.push(chunk)); response.on("end", () => done({ status: response.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8"), location: response.headers.location }));
+      });
+      outgoing.on("error", fail); outgoing.end(body);
+    });
+    const authorize = new URLSearchParams({ response_type: "code", client_id: config.auth0.clientId, redirect_uri: REDIRECT, scope: "openid", state: "s-2", nonce: "n-2" });
+    const login = await call("/authorize/login", new URLSearchParams({ ...Object.fromEntries(authorize), email: accounts[0]!.email, password: accounts[0]!.password }).toString());
+    expect(login.status).toBe(302);
+    const code = new URL(login.location!).searchParams.get("code")!;
+    const exchanged = await call("/oauth/token", new URLSearchParams({ grant_type: "authorization_code", client_id: config.auth0.clientId, client_secret: config.auth0.clientSecret, code, redirect_uri: REDIRECT }).toString());
+    expect(exchanged.status).toBe(200);
+    const tokens = JSON.parse(exchanged.text) as { access_token: string; id_token: string };
+    const lines = readFileSync(issuedPath, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string);
+    expect(lines).toEqual(expect.arrayContaining([code, tokens.access_token, tokens.id_token]));
+
+    // The host side: the slot reads the file the container wrote and registers each value.
+    const { standIn, runDir, registered } = await prepare();
+    await standIn.start(new AbortController().signal);
+    writeFileSync(join(runDir, "standin", "out", "auth0.issued"), `${lines.map((line) => JSON.stringify(line)).join("\n")}\nnot-json\n`);
+    expect(await standIn.registerIssued()).toBe(new Set(lines).size);
+    expect(registered).toEqual(expect.arrayContaining([code, tokens.access_token, tokens.id_token]));
+    expect(await standIn.registerIssued()).toBe(0);
+  });
+
+  it("marks a proven verdict as made with a stand-in, and the words say so", () => {
+    const sides = { admin: { signedIn: true, assertionHolds: true }, member: { signedIn: true, assertionHolds: false } };
+    const verdict = signedInVerdict({ provider: "auth0", base: { admin: { signedIn: true, assertionHolds: false }, member: sides.member }, candidate: sides, observations: { providerContact: [], unservedPaths: 0 } });
+    expect(verdict).toEqual({ verdict: "proven", signIn: { by: "standin", provider: "auth0" } });
+    if (verdict.verdict !== "proven") throw new Error("not proven");
+    expect(signedInProofWords(verdict)).toMatch(/Rovara sandbox stand-in for Auth0, not the real Auth0 service/);
   });
 });
