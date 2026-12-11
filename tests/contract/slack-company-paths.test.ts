@@ -6,6 +6,7 @@ import { createSlackIngressHandler } from "../../packages/broker/src/aws/slack-i
 import { createSlackInteractivityHandler } from "../../packages/broker/src/aws/slack-interactivity.js";
 import { developerIdForSlackUser } from "../../packages/broker/src/aws/admin-actions.js";
 import { slackTokens } from "../../packages/testing/src/channel/slack-world.js";
+import { NOT_LINKED_SENTENCE } from "../../packages/broker/src/core/notifier/words.js";
 import { createBroker, loadSlackBroker } from "../support/slack-broker.js";
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa", B = "org_bbbbbbbbbbbbbbbbbbbb";
@@ -60,6 +61,22 @@ describe("company Slack entry points", () => {
     await h.send(text); await h.send(text);
     expect(h.claim).not.toHaveBeenCalled(); expect(h.queue).not.toHaveBeenCalled(); expect(h.pending).not.toHaveBeenCalled(); expect(h.post).not.toHaveBeenCalled();
     expect(h.notice).toHaveBeenCalledTimes(1); expect(h.notice.mock.calls[0]?.[0].user).toBe(USER); expect(h.notice.mock.calls[0]?.[0].text).toContain("link your Slack account to your Rovara account: <https://example.test/review/link/");
+  });
+  // ONE-PLAN 1210 (lane sources): the link notice is private; when it cannot reach the person the thread hears one short fixed line with no link, never nothing.
+  it("an unlinked person whose private notice cannot be delivered still hears one short public line (no link in it); a second mention is silent while the code lives", async () => {
+    const h = ingress(); h.members.clear();
+    h.notice.mockRejectedValueOnce(new Error("slack down"));
+    await h.send("hello"); await h.send("hello");
+    expect(h.post).toHaveBeenCalledTimes(1);
+    const sent = (h.post.mock.calls as unknown as Array<[{ text: string }]>)[0]![0].text;
+    expect(sent).toBe(NOT_LINKED_SENTENCE);
+    expect(sent).not.toContain("https://");
+    expect(h.claim).not.toHaveBeenCalled(); expect(h.queue).not.toHaveBeenCalled();
+  });
+  it("an install with no private sender says the same short line instead of silence", async () => {
+    const h = ingress(); h.members.clear(); (h.deps as { postEphemeral?: unknown }).postEphemeral = undefined;
+    await h.send("hello");
+    expect(h.post).toHaveBeenCalledTimes(1);
   });
   it("does not ask an unlinked person to link in an ordinary unrelated thread", async () => {
     const h = ingress(); h.members.clear(); h.deps.threadContinuation = async () => undefined as never;
