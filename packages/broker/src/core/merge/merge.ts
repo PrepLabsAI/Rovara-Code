@@ -679,6 +679,11 @@ export type MergePressResult = { status: "MERGED"; pullRequests: Array<{ reposit
 /** DEC 254zzz104: the method the audit names for a press made by a person on the Rovara website, whose standing the caller checked (no approver proof). */
 export const WEBSITE_PRESS_METHOD = "rovara-website-press";
 
+/** A merge is bound to what the person saw. With no heads named it would be "whatever is offered now", so it is refused before anything is read or written. */
+function requireHeadsShown(heads: unknown): void {
+  if (!Array.isArray(heads) || heads.length === 0) throw agentXError("TASK_ACTION_NEEDS_INPUT", MERGE_HEADS_REQUIRED, { reason: "needs_input", writes: "none" });
+}
+
 /**
  * Owner DEC 254zzz94/104: a person's press of Merge with NO approver proof. The CALLER has already decided the person may merge (the hosted Merge button: the website's own client, and the task owner, a co-owner,
  * a project admin or a company admin, read live) and holds the task's merge lock. Every other gate is the merge core's own, exactly as the proof-carrying press (deleted) ran them: the request made again from what tracking stored
@@ -694,8 +699,7 @@ export async function pressMergeAsPerson(
     expectedHeads: ReadonlyArray<{ repositoryId: string; number: number; headSha: string }>; risk?: MergeRisk["level"] | undefined;
   },
 ): Promise<MergePressResult> {
-  // A merge is bound to what the person saw. With no heads named it would be "whatever is offered now", so it is refused before anything is read or written.
-  if (!Array.isArray(input.expectedHeads) || input.expectedHeads.length === 0) throw agentXError("TASK_ACTION_NEEDS_INPUT", MERGE_HEADS_REQUIRED, { reason: "needs_input", writes: "none" });
+  requireHeadsShown(input.expectedHeads);
   const prepared = await prepareMerge(deps, input);
   if (input.risk !== undefined && input.risk !== prepared.risk.level) throw agentXError("MERGE_NOT_READY", M.changedAfterConfirm);
   // The approvers point's own count still holds: a merge that needs more than one approver is never one person's press.
