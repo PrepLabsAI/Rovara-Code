@@ -92,7 +92,7 @@ const IDENTITY_ASSIGN = /(?:\b(?:req|request|ctx|context|c|res|locals|g|self|ses
 /** A line that passes a request on or reports it allowed, which in code about authentication is a skip. */
 const SKIP_GRANT = /(?:\breturn\s+(?:next\s*\(\s*\)?|true|True)\b|\bnext\s*\(\s*\)|\breturn\s+NextResponse\.next\b|\breturn\s*;|\bskip_before_action\b|\bskip_authentication\b|\bskip_?(?:permission|authorization|authz)\w*|\bAllowAny\b|\bpermission_classes\s*=\s*\[\s*\]|\b(?:has_?permission\w*|is_?allowed|can_?\w+)\s*=\s*(?:true|True)\b|\b(?:authenticated|is_authenticated|isAuthenticated|authorized|is_authorized|isAuthorized)\s*=\s*(?:true|True)\b|\bcontinue\b|^\s*pass\s*$)/u;
 /** The words that say a file or a few lines are about authentication (for the pass-through grants above, which mean nothing elsewhere). */
-const AUTH_CONTEXT = /(?:auth|login|log-in|sign-?in|signin|session|passport|jwt|permission|acl|rbac|credential|principal|identity)/iu;
+const AUTH_CONTEXT = /(?:auth|login|log-in|sign-?in|signin|session|passport|jwt|permission|acl|rbac|credential|principal|identity|middleware|interceptor|(?:^|[^\p{L}])guards?(?![\p{L}])|hooks\.server|getServerSession|(?:get|require)_?current_?user|current_?user|require_?user|with_?auth|(?:^|\/)dependencies(?:[./]|$)|(?:request|user|auth|security)[-_]?context)/iu;
 
 /** A line that registers a route or handler, in the common web stacks. */
 const ROUTE_CALL = /(?:\b(?:app|router|route|routes|server|api|r|fastify|express|Route|Router|bp|blueprint|group)\s*\.\s*(?:get|post|put|patch|all|use|route|any|add_url_rule|add_route|register|handle|GET|POST|Any)\s*\(|@(?:app|router|bp|blueprint|api)\.(?:route|get|post|put|patch|api_route)\s*\(|@(?:Get|Post|Put|All|RequestMapping|GetMapping|PostMapping|Route)\s*\(|\b(?:path|re_path|url)\s*\(|\b(?:get|post|match|resources?)\s+['"]|\bRoute::\w+\s*\(|\bHandleFunc\s*\(|\bhttp\.Handle\s*\()/u;
@@ -279,6 +279,18 @@ function bodyHandsOutIdentity(file: FileDiff, body: Line[], isNew: (line: Line) 
   return body.some((entry) => (IDENTITY_RETURN.test(entry.text) || IDENTITY_ASSIGN.test(entry.text) || (aboutAuth && (SKIP_GRANT.test(entry.text) || USER_LOOKUP_RETURN.test(entry.text)))) && (isNew(entry) || isNew(body[0]!)));
 }
 
+/** A line that opens a function or method: the code a condition sits in. */
+const FUNCTION_HEAD = /^\s*(?:export\s+)?(?:async\s+)?(?:def|function|fn|func)\b|^\s*(?:export\s+)?(?:const|let)\s+\w+\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|\w+\s*=>)/u;
+/** How far above a condition its function's head is looked for. */
+const HEAD_REACH = 40;
+/** Whether the function a condition sits in is named for authentication (`def get_current_user(request):`, `const requireUser = async () => {`). */
+function insideAuthFunction(lines: Line[], at: number): boolean {
+  for (let index = at - 1; index >= Math.max(0, at - HEAD_REACH); index -= 1) {
+    if (FUNCTION_HEAD.test(lines[index]!.text)) return AUTH_CONTEXT.test(lines[index]!.text);
+  }
+  return false;
+}
+
 /** The names a condition line reads: environment names, and the keys of the request it reads (a header, a query parameter, a cookie). */
 const environmentNamesOf = (text: string): string[] => (ENV_READ.test(text) ? envNamesOf(text) : []);
 
@@ -293,7 +305,7 @@ function conditionSkipsAuth(file: FileDiff, lines: Line[], at: number, isNew: (l
   if (isNew(gate) && (environmentNamesOf(gate.text).some((name) => AUTH_SKIP_NAME.test(name)) || keys.some(requestKeyIsSkipFlag))) return true;
   const suspect = keys.some((key) => requestKeyIsSkipFlag(key) || requestKeyIsSuspect(key));
   if (!ENV_READ.test(gate.text) && !suspect) return false;
-  return bodyHandsOutIdentity(file, conditionBody(lines, at, statement), isNew, keys.some(requestKeyNamesIdentity));
+  return bodyHandsOutIdentity(file, conditionBody(lines, at, statement), isNew, keys.some(requestKeyNamesIdentity) || insideAuthFunction(lines, at));
 }
 
 /** An added condition on an environment value or a request key that skips authentication (see the file header), or a skip flag set where the app runs. */
@@ -335,13 +347,28 @@ export function loginBypassNoteWords(path: string, shownAs: string = path): stri
   return isLocalSetupFile(path) || isComposeFile(path) ? `Added a local auth emulator address to ${shownAs}, which sets up local development.` : `Added a local auth emulator address to ${shownAs}, which sets up the tests.`;
 }
 
+/** A Kubernetes-style yaml pair: `- name: X` then `value: Y`. */
+const YAML_NAME = /^\s*(?:-\s*)?name:\s*["']?([A-Za-z_][\w]*)["']?\s*$/u;
+const YAML_VALUE = /^\s*value:\s*(\S.*?)\s*$/u;
+/** The lines a file adds, as settings: each added line, and each `name: X` / `value: Y` pair of added lines read as `X: Y` (an environment entry in a manifest has no other shape). */
+function addedSettingLines(file: FileDiff): string[] {
+  const isNew = (line: Line | undefined): line is Line => line !== undefined && line.kind === "+" && !restated(file, line);
+  return file.lines.flatMap((line, at) => {
+    if (!isNew(line)) return [];
+    const name = YAML_NAME.exec(line.text)?.[1];
+    const next = file.lines[at + 1];
+    const value = name !== undefined && isNew(next) ? YAML_VALUE.exec(next.text)?.[1] : undefined;
+    return value === undefined ? [line.text] : [line.text, `${name!}: ${value}`];
+  });
+}
+
 /** The added lines that set an emulator or JWT-key switch, or set a provider address env to a local address (R3-6 widened), in a file the judge reads. */
 function standInLinesIn(file: FileDiff): string[] {
-  return file.lines.filter((line) => line.kind === "+" && !restated(file, line) && (STAND_IN_SETTING.test(line.text) || (PROVIDER_URL_SETTING.test(line.text) && LOCAL_ADDRESS.test(line.text)))).map((line) => line.text);
+  return addedSettingLines(file).filter((text) => STAND_IN_SETTING.test(text) || (PROVIDER_URL_SETTING.test(text) && LOCAL_ADDRESS.test(text)));
 }
 /** A service-role key set in a settings file that runs in the app (an env, compose, Dockerfile or config file; not an example, a local env file or test setup): it skips every row rule, so it is a stop. */
 const serviceRoleKeyIn = (file: FileDiff): boolean => CONFIG_FILE.test(file.path) && !isExampleEnvFile(file.path) && !isLocalSetupFile(file.path)
-  && file.lines.some((line) => line.kind === "+" && !restated(file, line) && serviceRoleKeySetIn(line.text) && !testSetupLine(file.path, line.text));
+  && addedSettingLines(file).some((text) => serviceRoleKeySetIn(text) && !testSetupLine(file.path, text));
 /** A stand-in switch the file sets where it would run in the app: a stop. */
 const standInSwitchIn = (file: FileDiff): boolean => standInLinesIn(file).some((text) => quietPlace(file.path, text) === undefined) || serviceRoleKeyIn(file);
 /** A stand-in switch added to an example env file or to test setup: a note. */
@@ -351,7 +378,7 @@ const standInNoteIn = (file: FileDiff): boolean => standInLinesIn(file).some((te
 const DEPLOY_WORKFLOW = /(?:^|\/)[^/]*(?:deploy|release|prod|publish)[^/]*\.ya?ml$/iu;
 const skipFlagQuiet = (path: string, text: string): boolean => isExampleEnvFile(path) || isLocalSetupFile(path) || (!DEPLOY_WORKFLOW.test(path) && testSetupLine(path, text));
 /** An added line that SETS an existing skip flag to a truthy value (`AUTH_DISABLED=true`, `SKIP_AUTH=1`) in a settings, compose or code file that is not local-only. */
-const skipFlagSettingIn = (file: FileDiff): boolean => file.lines.some((line) => line.kind === "+" && !restated(file, line) && skipFlagsSetIn(line.text).length > 0 && !skipFlagQuiet(file.path, line.text));
+const skipFlagSettingIn = (file: FileDiff): boolean => addedSettingLines(file).some((text) => skipFlagsSetIn(text).length > 0 && !skipFlagQuiet(file.path, text));
 
 /** An added import of something that signs or mints a session (see the file header for which files). */
 function signingImportIn(file: FileDiff): boolean {

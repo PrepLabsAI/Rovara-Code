@@ -667,3 +667,47 @@ describe("a service-role key in a shipped env or compose file", () => {
     expect(kinds(added(path, line.replace("__KEY__", "k".repeat(16))))).toEqual([]);
   });
 });
+
+
+describe("request-identity places count as auth paths (middleware, guards, interceptors, hooks, dependencies)", () => {
+  const gated = "if (process.env.DEBUG_MODE) {\n  return prisma.user.findFirst();\n}";
+  it.each([
+    "src/middleware.ts", "src/_middleware.ts", "app/middleware/index.ts", "src/guards/roles.guard.ts", "src/interceptors/user.interceptor.ts", "src/hooks.server.ts",
+    "src/lib/getServerSession.ts", "src/lib/getCurrentUser.ts", "src/lib/currentUser.ts", "src/lib/requireUser.ts", "src/lib/withAuth.ts", "app/dependencies.py", "src/auth-context.ts",
+  ])("an env-gated user lookup in %s is a stop", (path) => {
+    expect(kinds(added(path, ...gated.split("\n")))).toEqual([`auth_skip_flag:${path}`]);
+  });
+
+  it("a function named for the current user is an auth place, and one that is not does not make a lookup one", () => {
+    expect(kinds(added("app/api.py", "def reports_for_admin(request):", "    if os.environ.get('DEMO'):", "        return db.users.get('admin')"))).toEqual([]);
+    expect(kinds(added("src/lib.ts", "export const requireUser = async (req) => {", "  if (process.env.DEMO) {", "    return prisma.user.findFirst();", "  }", "};"))).toEqual(["auth_skip_flag:src/lib.ts"]);
+    expect(kinds(added("app/deps.py", "def get_current_user(request):", "    if os.environ.get('DEMO'):", "        return db.users.get('admin')"))).toEqual(["auth_skip_flag:app/deps.py"]);
+  });
+
+  it.each(["src/reports/cache.ts", "src/context/theme.ts", "src/lib/safeguard.ts", "src/components/Card.tsx", "src/dependencies-list.md.ts"])("the same lookup in %s is not", (path) => {
+    expect(kinds(added(path, ...gated.split("\n")))).toEqual([]);
+  });
+});
+
+describe("a Kubernetes name/value pair is read as one setting", () => {
+  it.each([
+    ["a service-role key", "k8s/app.yaml", ["        - name: SUPABASE_SERVICE_ROLE_KEY", "          value: __KEY__"], "stand_in_switch"],
+    ["a skip flag", "deploy/app.yaml", ["        - name: SKIP_AUTH", "          value: \"true\""], "auth_skip_flag"],
+    ["an auth emulator host", "deploy/app.yaml", ["        - name: FIREBASE_AUTH_EMULATOR_HOST", "          value: firebase:9099"], "stand_in_switch"],
+  ])("%s is a stop", (_name, path, lines, kind) => {
+    expect(kinds(added(path, ...lines.map((line) => line.replace("__KEY__", "k".repeat(16)))))).toEqual([`${kind}:${path}`]);
+  });
+
+  it.each([
+    ["a skip flag set false", ["        - name: SKIP_AUTH", "          value: \"false\""]],
+    ["a key taken from a secret (no value)", ["        - name: SUPABASE_SERVICE_ROLE_KEY", "          valueFrom:", "            secretKeyRef:", "              name: app", "              key: role"]],
+    ["an unrelated name", ["        - name: LOG_LEVEL", "          value: debug"]],
+    ["a name that is not followed by a value", ["        - name: SKIP_AUTH", "        - name: OTHER"]],
+  ])("%s is not", (_name, lines) => {
+    expect(kinds(added("k8s/app.yaml", ...lines))).toEqual([]);
+  });
+
+  it("a pair the repository already has is never flagged", () => {
+    expect(kinds({ path: "k8s/app.yaml", hunk: [" - name: SKIP_AUTH", " value: 'true'", "+- name: LOG", "+value: x"] })).toEqual([]);
+  });
+});
