@@ -8,6 +8,7 @@
 import { GetParametersCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { loadBrokerNamesParameter, type ParameterReader } from "./broker-names-parameter.js";
 import { loadBrokerWithSdkTracing } from "./sdk-tracing.js";
+import { WARMED_UP, isWarmUpEvent } from "./warm-up.js";
 
 export type BrokerLambdaHandler = (event: unknown, context: unknown) => Promise<unknown>;
 
@@ -32,6 +33,8 @@ export function createBrokerLambdaHandler(dependencies: BrokerBootDependencies):
       if (typeof loaded.handler !== "function") throw new Error("the broker module has no handler");
       return loaded.handler as BrokerLambdaHandler;
     });
+    // The scheduled ping (COLD-START, warm-up.ts): everything above is what it keeps loaded; the broker's own handler is not asked.
+    if (isWarmUpEvent(event)) { await broker; return WARMED_UP; }
     return (await broker)(event, context);
   };
 }
