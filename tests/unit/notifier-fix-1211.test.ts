@@ -17,7 +17,7 @@ const waiting = () => {
 };
 const hostedAccess = () => ({ ...createOwnerTaskAccess(), canAct: async () => true, ownerActing: async (principal: { personId: string }, task: { ownerKey: string }) => (principal.personId === asker ? { actorId: task.ownerKey } : undefined), projectAdministers: async () => false });
 const card = (over: Record<string, unknown> = {}): PlanCardView => ({
-  kind: "plan", label: "Plan to approve", title: "Add a retry flag", asked: "add a retry flag", willDo: "Add the flag.", requirements: [{ id: "R1", text: "A retry flag exists", proof: "test", how: "Test: the flag retries.", baseExpectation: "fails_today" }], requirementsMore: 0,
+  kind: "plan", label: "Plan to approve", title: "Add a retry flag", asked: "add a retry flag", willDo: "Add the flag.", requirements: [{ id: "R1", text: "A retry flag exists", proof: "test", how: "Test: the flag retries.", baseExpectation: "fails_today" }], requirementsMore: 0, requirementsTotal: 1,
   files: [], filesMore: 0, wontTouch: [], risk: { word: "Low", reason: "one file" }, rows: { changes: "One file", risk: "Low: one file" }, nextStep: "After you approve, Rovara writes the code.",
   characters: 100, fullCharacters: 100, tooBig: false, approval: { state: "needs_you" }, ...over,
 }) as unknown as PlanCardView;

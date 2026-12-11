@@ -12,7 +12,7 @@ import { PAGE, PR_VIEW, ticketWorld, type TicketWorld } from "../support/ticket-
 
 const PR_READY: Partial<TaskView> = { stage: "pull_request", status: "needs_you", headline: "Ready to merge.", prs: [PR_VIEW] };
 const CARD = {
-  kind: "plan", label: "Plan to approve", title: "Refunds fail", asked: "refunds fail", willDo: "Fix the refund path.", requirements: [{ id: "R1", text: "Refunds over 100 work", proof: "test", how: "Test: refunds over 100 are paid.", baseExpectation: "fails_today" }], requirementsMore: 0,
+  kind: "plan", label: "Plan to approve", title: "Refunds fail", asked: "refunds fail", willDo: "Fix the refund path.", requirements: [{ id: "R1", text: "Refunds over 100 work", proof: "test", how: "Test: refunds over 100 are paid.", baseExpectation: "fails_today" }], requirementsMore: 0, requirementsTotal: 1,
   files: [], filesMore: 0, wontTouch: [], risk: { word: "Low", reason: "one file" }, cost: { lowUsd: 0.4, highUsd: 0.9 }, limitUsd: 5, rows: { changes: "One file", risk: "Low: one file" }, nextStep: "After you approve, Rovara writes the code.",
   characters: 100, fullCharacters: 100, tooBig: false, approval: { state: "needs_you" },
 } as unknown as PlanCardView;

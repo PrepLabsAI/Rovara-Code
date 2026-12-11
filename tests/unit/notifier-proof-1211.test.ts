@@ -34,6 +34,6 @@ describe("the notifier's view carries the task page's proof record", () => {
     await notifier.notify(TASK_ID);
     const said = calls.map((call) => ("body" in call ? call.body : "")).join("\n");
     expect(asked).toContain(TASK_ID);
-    expect(said).toContain(proofLineForChannels(page)!);
+    expect(said).toContain(proofLineForChannels(page));
   });
 });

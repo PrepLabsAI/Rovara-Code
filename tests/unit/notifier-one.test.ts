@@ -17,7 +17,7 @@ const base: TaskView = {
 };
 const at = (over: Partial<TaskView>): TaskView => ({ ...base, ...over });
 /** The plan card of a low risk plan: the view's Approve is a button only with it (a plan that needs a line on why or an acceptance is decided on the page). */
-const PLAN_CARD = { kind: "plan", label: "Plan to approve", title: "Add CSV export", asked: "x", willDo: "x", requirements: [{ id: "R1", text: "x", proof: "test", how: "Test: x.", baseExpectation: "fails_today" }], requirementsMore: 0, files: [], filesMore: 0, wontTouch: [], risk: { word: "Low", reason: "one file" }, rows: { changes: "x", risk: "Low: x" }, nextStep: "x", characters: 10, fullCharacters: 10, tooBig: false, approval: { state: "needs_you" } } as never;
+const PLAN_CARD = { kind: "plan", label: "Plan to approve", title: "Add CSV export", asked: "x", willDo: "x", requirements: [{ id: "R1", text: "x", proof: "test", how: "Test: x.", baseExpectation: "fails_today" }], requirementsMore: 0, requirementsTotal: 1, files: [], filesMore: 0, wontTouch: [], risk: { word: "Low", reason: "one file" }, rows: { changes: "x", risk: "Low: x" }, nextStep: "x", characters: 10, fullCharacters: 10, tooBig: false, approval: { state: "needs_you" } } as never;
 const needsPlan = at({ version: 2, status: "needs_you", headline: "The plan is ready for your approval.", move: { who: "you" }, action: { id: "plan.approve", label: "Approve plan", allowed: true, binding: { revision: 2, digest: "a".repeat(64) } }, card: PLAN_CARD, wait: { code: "PLAN_APPROVAL" } });
 const stopped = at({
   version: 5, stage: "build", status: "stopped", headline: "The install needs NPM_TOKEN for a private registry.", move: { who: "you" },
