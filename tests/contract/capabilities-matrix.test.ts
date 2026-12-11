@@ -1,6 +1,6 @@
 // ROLES (Code PR 1, rows added by PR 2a): the one table of who may do what (`@preplabsai/rovara-code-api`, `capabilities.ts`). The grid below is the SPEC of the TABLE, written by hand from what the six tables it replaced allowed (canDecide's
-// mark_ready_anyway, projectAllows edit_settings, TASK_ACTION_ROLES, the task-action `who` rules, the setup risk approver and the test-environment approver), BEFORE the table was written. The table reads the words every source
-// uses (administrator, developer, granted, channel ...); a SITE keeps the words its own readers have always given it (markReadyAnyway: maintainer, contributor, viewer; tests/unit/core-merge-proof-hold.test.ts). Y = may, . = may not.
+// plan decisions, projectAllows edit_settings, TASK_ACTION_ROLES, the task-action `who` rules, the setup risk approver and the test-environment approver), BEFORE the table was written. The table reads the words every source
+// uses (administrator, developer, granted, channel ...); a SITE keeps the words its own readers have always given it (plan decisions: maintainer, contributor, viewer). Y = may, . = may not.
 // Nothing about a person is read here from a store: `standingOf` takes the facts a site just read, and `can` answers yes or no for one row.
 import { describe, expect, it } from "vitest";
 import { CAPABILITIES, can, standingOf, type CapabilityId, type StandingFacts } from "@preplabsai/rovara-code-api";
@@ -35,7 +35,6 @@ const GRID: Readonly<Record<CapabilityId, string>> = {
   "task.stop":                           "YY. .... YYYY ... .",
   "task.plan.decide":                    "YY. Y... YYYY ... .",
   "task.people_view":                    "YY. .... YYYY YYY .",
-  "task.mark_ready_anyway":              "YY. Y... Y... ... .",
   "company.records.read":                "YY. .... .... ... .",
   "company.records.set":                 "YY. .... .... ... .",
   "project.saved_env":                   "... Y... .... ... .",
@@ -142,11 +141,11 @@ describe("who can do what: the table", () => {
     for (const id of ["project.setup.approve_high", "project.saved_env", "project.setup.reject"] as const) expect(can(both, id, { project: "web" }).allowed).toBe(true);
   });
 
-  it("refuses a project role held on another project, and a task owner whose project role is for another project", () => {
+  it("refuses a project role held on another project, and lets a task owner decide their own plan whatever their role elsewhere", () => {
     const elsewhere = standingOf(person({ project: { name: "other", role: "administrator" } }));
     expect(can(elsewhere, "project.saved_env", { project: "web" })).toEqual({ allowed: false, reason: "not_allowed" });
     const ownerElsewhere = standingOf(person({ project: { name: "other", role: "contributor" }, taskRelation: "owner" }));
-    expect(can(ownerElsewhere, "task.mark_ready_anyway", { project: "web" }).allowed).toBe(false);
+    expect(can(ownerElsewhere, "task.plan.decide", { project: "web" }).allowed).toBe(true); // the person who asked decides their own plan whatever their role on another project
   });
 
   it("refuses another company's person, whatever the role", () => {
@@ -155,7 +154,7 @@ describe("who can do what: the table", () => {
 
   it("refuses another company's task owner too (a task row)", () => {
     const owner = standingOf(person({ companyId: "co-2", taskRelation: "owner", project: { name: "web", role: "contributor" } }));
-    expect(can(owner, "task.mark_ready_anyway", { companyId: "co-1", project: "web" })).toEqual({ allowed: false, reason: "other_company" });
+    expect(can(owner, "task.plan.decide", { companyId: "co-1", project: "web" })).toEqual({ allowed: false, reason: "other_company" });
     expect(can(owner, "task.act", { companyId: "co-1" })).toEqual({ allowed: false, reason: "other_company" });
   });
 
@@ -197,7 +196,7 @@ describe("who can do what: words the table does not know hold nothing", () => {
   it("reads the words the sources use: administrator and maintainer are project admins, developer and contributor contribute, and Code's served `granted` and `channel` contribute", () => {
     for (const word of ["administrator", "maintainer", "project_admin"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), "project.saved_env", { project: "web" }).allowed).toBe(true);
     for (const word of ["developer", "contributor", "granted", "channel", "collaborator", "viewer"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), "project.saved_env", { project: "web" }).allowed).toBe(false);
-    for (const word of ["developer", "contributor", "granted", "channel"]) expect(can(standingOf(person({ project: { name: "web", role: word }, taskRelation: "owner" })), "task.mark_ready_anyway", { project: "web" }).allowed).toBe(true);
+    for (const word of ["developer", "contributor", "granted", "channel"]) expect(can(standingOf(person({ project: { name: "web", role: word }, taskRelation: "owner" })), "task.plan.decide", { project: "web" }).allowed).toBe(true);
   });
 
   it("reads maintainer and project_admin as the project admin on the company, people and connection project rows", () => {

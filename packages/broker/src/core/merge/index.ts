@@ -17,6 +17,5 @@ export * from "./order-watch.js";
 export * from "./defaults.js";
 export * from "./resolver.js";
 export * from "./linked.js";
-export * from "./proof-hold.js";
 export * from "./summary-check.js";
 export * from "./solo-owner.js";

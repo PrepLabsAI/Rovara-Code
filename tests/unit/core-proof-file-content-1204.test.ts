@@ -273,7 +273,7 @@ describe("the headline says whose checks passed, and the Check says it is still 
     expect(running.status).toBe("in_progress");
     expect(running.text.indexOf("Still running")).toBeGreaterThan(-1);
     expect(running.text.indexOf("Still running")).toBeLessThan(running.text.indexOf("Rovara's checks passed"));
-    const done = rovaraCheckOf({ ...base, proof: { kind: "proceed" as const, provenCount: 0, warns: false, reasons: [], relaxed: false }, ci: "passing" });
+    const done = rovaraCheckOf({ ...base, proof: { kind: "proceed" as const, provenCount: 0 }, ci: "passing" });
     expect(done.status).toBe("completed");
     expect(done.text).not.toContain("Still running");
   });

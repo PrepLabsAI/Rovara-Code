@@ -40,7 +40,7 @@ import type { TaskRecord } from "../core/task-flow/records.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { decideTaskRead } from "../core/task-flow/read-rule.js";
 import { taskNotFound } from "../core/task-flow/access.js";
-import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, proofHoldOf, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
+import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
 import { readMergeTracking, recoveryRowKey } from "../core/merge/store.js";
 import { branchStatusOf, type BranchStatus } from "../core/branch-sync/branch-status.js";
 import { noteOf, readBranchNotes } from "../core/branch-sync/branch-note.js";
@@ -375,7 +375,7 @@ async function pressUpdate(input: HostedMergeInput, wiring: HostedMergeWiring, t
 }
 
 /**
- * G1204-168: why each open draft pull request of the task is a draft (`draftStateOf`, from what tracking last read and the change proof's hold), the head the reason was read for (the page sends it back with the press), and
+ * G1204-168: why each open draft pull request of the task is a draft (`draftStateOf`, from what tracking last read), the head the reason was read for (the page sends it back with the press), and
  * whether "Mark ready for review" is offered: only to someone who may merge, and only while the task itself allows it (`gate`: not closed, not held on a scope question) and the reason allows it. A read that fails says nothing (the merge card's own words stand).
  */
 type DraftLine = { repositoryId: string; number: number; headSha: string; code: string; words: string; canMarkReady: boolean; whyNot?: string };
@@ -394,7 +394,7 @@ async function draftLinesOf(input: HostedMergeInput, deps: MergeDependencies, re
     const lines: DraftLine[] = [];
     for (const item of (await readMergeTracking(deps.store, task.taskId, input.companyId)).slice(0, MAX_PULL_REQUESTS)) {
       if (item.state !== "open" || !item.draft) continue;
-      const state = draftStateOf(item, await proofHoldOf(deps, { taskId: task.taskId, orgId: input.companyId }, item, { failClosed: true }));
+      const state = draftStateOf(item);
       if (state !== undefined) lines.push(draftLineOf(item, state, mayPress, gate));
     }
     return lines;

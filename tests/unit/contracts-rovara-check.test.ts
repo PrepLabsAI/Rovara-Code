@@ -8,18 +8,9 @@ const T0 = Date.parse("2026-11-15T10:00:00.000Z");
 const base: RovaraCheckInput = { proof: { kind: "not_judged" }, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: T0, nowMs: T0 + 60_000 };
 const of = (over: Partial<RovaraCheckInput>) => rovaraCheckOf({ ...base, ...over });
 type Proof = RovaraCheckInput["proof"];
-const PROCEED = { kind: "proceed", warns: false, relaxed: false, provenCount: 2, reasons: [] } satisfies Proof;
-const HELD: Proof = { kind: "held", reasons: ["proof_failed"], provenCount: 0 };
+const PROCEED = { kind: "proceed", provenCount: 2 } satisfies Proof;
 
 describe("the conclusion table (O48)", () => {
-  it("a proof warning (preset warns, or the hold relaxed) is still success, and says so", () => {
-    const warned = of({ proof: { ...PROCEED, warns: true, reasons: ["changed_code_not_run"] } });
-    expect(warned.conclusion).toBe("success");
-    expect(warned.text).toContain("no test ran the changed code");
-    const relaxed = of({ proof: { ...PROCEED, warns: true, relaxed: true, reasons: ["proof_failed"] } });
-    expect(relaxed.conclusion).toBe("success");
-    expect(relaxed.text).toContain("More than 10%");
-  });
   it("ready with nothing proven claims no proof: the title is only 'Ready'", () => {
     expect(of({ proof: { ...PROCEED, provenCount: 0 } })).toMatchObject({ conclusion: "success", title: "Ready" });
   });
@@ -30,13 +21,14 @@ describe("the conclusion table (O48)", () => {
     ["No CI", { ci: "none" }],
     ["sandbox only by choice", { ciMode: "sandbox_only", ci: "none" }],
     ["sandbox only by choice, CI passing", { ciMode: "sandbox_only", ci: "passing" }],
-  ] as const)("%s: neutral, whatever the proof says when it is not a hold", (_label, over) => {
+  ] as const)("%s: neutral, whatever the proof says", (_label, over) => {
     for (const proof of [PROCEED, { kind: "not_judged" }] satisfies Proof[]) {
       expect(of({ ...over, proof })).toMatchObject({ status: "completed", conclusion: "neutral" });
     }
   });
-  it("a failed full suite is failure even with an override of the proof hold (the override is for the proof only)", () => {
-    expect(of({ proof: HELD, override: { by: "Priya" }, fullSuite: "failed" }).conclusion).toBe("failure");
+  it("a failed full suite is failure, with or without a proof", () => {
+    expect(of({ proof: PROCEED, fullSuite: "failed" }).conclusion).toBe("failure");
+    expect(of({ fullSuite: "failed" }).conclusion).toBe("failure");
   });
 });
 
@@ -44,20 +36,15 @@ describe("words and bounds", () => {
   it("the name is 'Rovara'", () => {
     expect(ROVARA_CHECK_NAME).toBe("Rovara");
   });
-  it("the override name is made inert: no mention, no link, no markup, bounded", () => {
-    const hostile = of({ proof: HELD, override: { by: `@everyone [x](https://evil.example) <img src=x> ${"a".repeat(500)}` } });
-    expect(hostile.title).not.toMatch(/@everyone|https:\/\/evil|<img/u);
-    expect(Array.from(hostile.title).length).toBeLessThanOrEqual(ROVARA_CHECK_TITLE_MAX);
-  });
   it.each([
     ["unknown proof kind", { proof: { kind: "maybe" } }],
-    ["unknown reason", { proof: { kind: "held", reasons: ["because"], provenCount: 0 } }],
+    ["the old held kind", { proof: { kind: "held", reasons: ["because"], provenCount: 0 } }],
     ["unknown ci", { ci: "green" }],
     ["unknown full suite", { fullSuite: "half" }],
     ["unknown problem", { problem: "oops" }],
     ["clock not a number", { nowMs: "soon" }],
     ["negative proven count", { proof: { ...PROCEED, provenCount: -1 } }],
-    ["override name not a string", { proof: HELD, override: { by: 42 } }],
+    ["an old override field", { proof: PROCEED, override: { by: 42 } }],
   ])("bad input (%s) is a fixed neutral refusal, never a throw or a guess, and echoes nothing", (_label, over) => {
     const refused = rovaraCheckOf({ ...base, ...(over as object) });
     expect(refused).toMatchObject({ status: "completed", conclusion: "neutral" });
@@ -95,7 +82,7 @@ describe("the verdict in the Check (L4-C B4)", () => {
   // Mutant C1: the verdict changes a conclusion. Killed by the loop: every input gives the same status and conclusion with and without a verdict.
   it("never changes the status or the conclusion, for any input of the table", () => {
     const inputs: Array<Partial<RovaraCheckInput>> = [
-      {}, { proof: PROCEED }, { proof: { ...PROCEED, warns: true, reasons: ["changed_code_not_run"] } }, { proof: HELD }, { proof: HELD, override: { by: "Priya" } }, { problem: "rovara_problem" }, { problem: "not_run" },
+      {}, { proof: PROCEED }, { problem: "rovara_problem" }, { problem: "not_run" },
       { ci: "unreadable" }, { ci: "none" }, { fullSuite: "failed" }, { fullSuite: "pending", proof: PROCEED }, { fullSuite: "not_run", proof: PROCEED }, { ciMode: "sandbox_only", proof: PROCEED }, { stopped: true }, { nowMs: T0 + ROVARA_CHECK_STALE_MS + 1 },
     ];
     for (const over of inputs) {
@@ -115,7 +102,7 @@ describe("the verdict in the Check (L4-C B4)", () => {
       expect(dropped).toEqual(plain);
       expect(JSON.stringify(dropped)).not.toContain("hide");
     }
-    // Even for a held draft: a malformed verdict never turns a failure into a neutral Check.
-    expect(of({ proof: HELD, verdict: { ...verdict, heading: "a<b" } }).conclusion).toBe("failure");
+    // Even for a failed full suite: a malformed verdict never turns a failure into a neutral Check.
+    expect(of({ fullSuite: "failed", verdict: { ...verdict, heading: "a<b" } }).conclusion).toBe("failure");
   });
 });
