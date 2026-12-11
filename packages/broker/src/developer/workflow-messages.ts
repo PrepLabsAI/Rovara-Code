@@ -6,7 +6,7 @@ import {
   CI_FIX_ROUNDS_MAX, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, rovaraWords, readStepEnd, stepEndStoredReasons, type StepEndStep, isPlanUnreadableBlockReason, workflowFixRounds, isCiFixBlockReason, isBranchSyncBlockReason, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_KEEP_PULL_REQUESTS_NOTE, WORKFLOW_RESOLVE_FINDINGS_MAX, openReviewFindings, redactText, workflowKeepPullRequestsOffered, sendBackProblems, workflowIsReviewOnly, workflowReviewsSawPartialDiff, workflowCheckResultBroken, workflowSelectedChecks, workflowSendBackOffered, workflowApplicationEvidenceCodes, workflowReadmitsApplicationRound, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { PLAN_UNREADABLE_NEXT, budgetExhaustedWords, planUnreadableWords, splitTextAtLines, typedStopOf, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
+import { PLAN_UNREADABLE_NEXT, budgetExhaustedWords, legacyWorkflowStopOf, planUnreadableWords, splitTextAtLines, typedStopOf, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
 import { stopSentence } from "../core/notifier/words.js";
 import { GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
@@ -824,7 +824,8 @@ function implementBlocked(context: WorkflowMessageContext, exits: ReturnType<typ
   return { text: workflow.blockReason === WORKFLOW_BLOCK_REASONS.noCodeChanged ? WORKFLOW_BLOCK_REASONS.noCodeChanged
     // A spending limit stopped the run: its own words (which limit, and to raise it, then Continue), never "Something went wrong on Rovara's side".
     // The limit's fixed words, never the stored reason: that one carries the figures ("about $X spent of $Y", "went $X over"), and a channel shows no dollars (the plan card and the Linear stop leave them out the same way).
-    : workflowStopOf(workflow) !== undefined ? slackText(budgetExhaustedWords(workflowStopOf(workflow)!.limit))
+    // A stop a task was blocked with before the one ceiling carries the old words: read by them (`legacyWorkflowStopOf`), so it says the limit too and never falls to its stored figures.
+    : (workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow)) !== undefined ? slackText(budgetExhaustedWords((workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow))!.limit))
     // CANCELDUP: a stop the owner asked for already reads "Coding was stopped before it finished. Choose Retry ..."; saying it twice is noise.
     : stoppedByOwner(workflow.blockReason) ? plainBlockReason(workflow.blockReason)
     : `Coding stopped before it finished. ${plainBlockReason(workflow.blockReason)}`,

@@ -4,13 +4,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  NOT_ALLOWED_WORDS, WorkflowSnapshotSchema, blockWorkflow, createWorkflowSnapshot, stopWords, type TaskViewCore,
+  NOT_ALLOWED_WORDS, WorkflowSnapshotSchema, blockWorkflow, createWorkflowSnapshot, PLAN_CRITIC_BLOCK_HEADER, spentOfLimitWords, stopWords, withFigureWords, type TaskViewCore,
 } from "@agentx/contracts";
 import { projectTaskViewCore, stateOf, type StandingFacts } from "../../packages/broker/src/core/task-view/index.js";
 import { planCardViewOf } from "../../packages/broker/src/core/task-view/plan-card.js";
 import { approvalInputsOf } from "../../packages/broker/src/core/task-actions/effects/plan.js";
 import { confirmWordsOf } from "../../packages/broker/src/core-host/task-action-routes.js";
-import { changeRequestOf, createDecisionService } from "../../packages/broker/src/services/decisions.js";
+import { changeRequestOf, changeRequestPointsOf, createDecisionService } from "../../packages/broker/src/services/decisions.js";
 import { planFeedbackOf } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { workflowMessage } from "../../packages/broker/src/developer/workflow-messages.js";
@@ -119,26 +119,27 @@ describe("M4: the refusal sentence says what the registry allows", () => {
 describe("M5: asking for changes hands the plan check's standing points to the planner", () => {
   const blocking = [{ severity: "blocking" as const, text: "The migration drops the table." }, { severity: "note" as const, text: "A shorter name." }, { severity: "blocking" as const, text: "The retry loop never ends." }];
 
-  it("changeRequestOf: the person's words, then each standing blocking point on the one line; notes stay out", () => {
-    const text = changeRequestOf({ outcome: "request_changes", reason: "Please keep it small" }, { critique: critiqueOf(blocking) as never });
-    expect(text).toContain("Please keep it small");
-    expect(text).toContain("(1) The migration drops the table.");
-    expect(text).toContain("(2) The retry loop never ends.");
-    expect(text).not.toContain("A shorter name.");
-    expect(text).not.toContain("\n");
+  it("changeRequestOf is the person's words alone; the standing blocking points are kept apart, notes stay out", () => {
+    const attempt = { outcome: "request_changes", reason: "Please keep it small" };
+    const before = { critique: critiqueOf(blocking) as never };
+    expect(changeRequestOf(attempt, before)).toBe("Please keep it small");
+    const points = changeRequestPointsOf(attempt, before);
+    expect(points).toEqual(["The migration drops the table.", "The retry loop never ends."]);
   });
 
   it("no standing points, an approval or a revised plan add nothing", () => {
-    expect(changeRequestOf({ outcome: "request_changes", reason: "Smaller" }, { critique: critiqueOf([{ severity: "note", text: "x" }]) as never })).toBe("Smaller");
-    expect(changeRequestOf({ outcome: "request_changes", reason: "Smaller" }, {})).toBe("Smaller");
-    expect(changeRequestOf({ outcome: "approve", reason: "ok" }, { critique: critiqueOf(blocking) as never })).toBe("ok");
+    const attempt = { outcome: "request_changes", reason: "Smaller" };
+    expect(changeRequestOf(attempt, { critique: critiqueOf([{ severity: "note", text: "x" }]) as never })).toBe("Smaller");
+    expect(changeRequestPointsOf(attempt, { critique: critiqueOf([{ severity: "note", text: "x" }]) as never })).toEqual([]);
+    expect(changeRequestPointsOf(attempt, {})).toEqual([]);
+    expect(changeRequestPointsOf({ outcome: "approve", reason: "ok" }, { critique: critiqueOf(blocking) as never })).toEqual([]);
     // The plan was revised for the points since: they are about an earlier version.
-    expect(changeRequestOf({ outcome: "request_changes", reason: "Smaller" }, { critique: critiqueOf(blocking, { revisions: 1 }) as never })).toBe("Smaller");
+    expect(changeRequestPointsOf(attempt, { critique: critiqueOf(blocking, { revisions: 1 }) as never })).toEqual([]);
   });
 
   it("a point with a secret in it is redacted, and each point is cut to one short line", () => {
     const key = ["sk", "ant", "api03", "A".repeat(40)].join("-");
-    const text = changeRequestOf({ outcome: "request_changes", reason: "" }, { critique: critiqueOf([{ severity: "blocking", text: `Prints ${key}\nand\n${"y".repeat(600)}` }]) as never });
+    const [text = ""] = changeRequestPointsOf({ outcome: "request_changes", reason: "" }, { critique: critiqueOf([{ severity: "blocking", text: `Prints ${key}\nand\n${"y".repeat(600)}` }]) as never });
     expect(text).not.toContain(key);
     expect(text).not.toContain("\n");
     expect(text.length).toBeLessThan(700);
@@ -184,12 +185,14 @@ describe("M5: asking for changes hands the plan check's standing points to the p
     // What is kept for the planner, and what the planner's next run is told.
     const feedback = await planFeedbackOf(w.h.deps, w.taskId);
     expect(feedback.join("\n")).toContain("Keep it small");
-    expect(feedback.join("\n")).toContain("The migration drops the table.");
-    expect(feedback.join("\n")).toContain("The retry loop never ends.");
+    // The plan check's points are never part of the owner's own stored words.
+    expect(feedback.join("\n")).not.toContain("The migration drops the table.");
     await w.h.flow.sweepOnce();
     const revision = await nextJob(w);
     const prompt = JSON.stringify(revision.invocation);
     expect(prompt).toContain("Keep it small");
+    // They reach the planner as the critic's advice, under its header, for this revision.
+    expect(prompt).toContain(PLAN_CRITIC_BLOCK_HEADER);
     expect(prompt).toContain("The migration drops the table.");
     expect(prompt).toContain("The retry loop never ends.");
     expect(prompt).not.toContain("A shorter name.");
@@ -215,5 +218,15 @@ describe("M6: a channel never prints dollars on a spending stop", () => {
     const message = workflowMessage({ taskId: TASK, workflow: overBlocked, taskPageUrl: "https://app.rovara.example/s/ses_1" })!;
     expect(message.text).not.toMatch(/\$/u);
     expect(message.text).toContain("Keep going?");
+  });
+
+  it("a task blocked by the words a task limit stop had before the one ceiling reads the same way, with no dollars", () => {
+    const legacy = "Stopped: this task reached its own spending limit. A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.";
+    const reason = withFigureWords(legacy, spentOfLimitWords(stop.spentMicros, stop.limitMicros));
+    expect(reason).toMatch(/\$/u);
+    const old = { ...running, state: "BLOCKED" as const, stage: "IMPLEMENT" as const, blockReason: reason, stop };
+    const message = workflowMessage({ taskId: TASK, workflow: old, taskPageUrl: "https://app.rovara.example/s/ses_1" })!;
+    expect(message.text).not.toMatch(/\$/u);
+    expect(message.text).toContain("this task reached its own spending limit");
   });
 });
