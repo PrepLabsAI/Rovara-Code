@@ -18,6 +18,12 @@ export type SignedInMinter = (input: { recipe: SignedInRecipe; role: SignedInRol
 /** Path `b`: signs the account up through the app's own form on this page (R3-4). True when the app accepted it. */
 export type SignedInSignUp = (input: { page: Page; origin: string; recipe: SignedInRecipe; role: SignedInRole; account: Pick<E2EExecutorAccount, "email" | "password"> }) => Promise<boolean>;
 
+/**
+ * Path `a`, the repo's own test login (R3-5, signed-in-repo-login.ts): signs the role in on this page or context by what the repository already has (its Playwright setup project, its seed). `refused` is a login the run will not use
+ * (it reads a CI secret, or names a URL that is not the local app), and `failed` one that did not work: both read as "couldn't check". `issued` lists values the login held that must be registered (a seed's own password).
+ */
+export type SignedInRepoLogin = (input: { side: SignedInSideName; context: BrowserContext; page: Page; origin: string; recipe: SignedInRecipe; role: SignedInRole }) => Promise<Readonly<{ status: "ok" | "failed" | "refused"; issued?: readonly SignedInIssuedValue[] }>>;
+
 export type SignedInChromiumInput = Readonly<{
   browser: Browser;
   /** The app's own origin: `http://app:4317` on the e2e host's run network, loopback in a test. */
@@ -27,6 +33,8 @@ export type SignedInChromiumInput = Readonly<{
   signingSecret?: string | undefined;
   minter?: SignedInMinter;
   signUp?: SignedInSignUp;
+  /** Path a through the repo's own login (R3-5). Without it, path a signs the run's accounts in through the recipe's form. */
+  repoLogin?: SignedInRepoLogin;
   /** Test seam: the guard. Defaults to the one for `origin`. */
   guard?: EgressGuard;
 }>;
@@ -105,7 +113,7 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
     egressAttempts: (side: SignedInSideName) => input.app.egressAttempts?.(side) ?? 0,
     blockedBrowserRequests: () => guard.blocked(),
 
-    async signIn({ path, recipe, roleProfileId }: { side: SignedInSideName; path: SessionPath; recipe: SignedInRecipe; roleProfileId: string }): Promise<SignedInSignInResult<Session>> {
+    async signIn({ side, path, recipe, roleProfileId }: { side: SignedInSideName; path: SessionPath; recipe: SignedInRecipe; roleProfileId: string }): Promise<SignedInSignInResult<Session>> {
       const role = recipe.roles.find((item) => item.profileId === roleProfileId);
       const account = accountOf(roleProfileId);
       if (role === undefined || account === undefined) return { status: "failed" };
@@ -122,6 +130,17 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
           return { status: "ok", session: { context, recipe }, issued: [minted] };
         }
         const page = await context.newPage();
+        if (path === "a" && input.repoLogin !== undefined) {
+          const done = await input.repoLogin({ side, context, page, origin, recipe, role });
+          if (done.status !== "ok") {
+            await context.close().catch(() => undefined);
+            // `refused` is a login Rovara will not use: "unavailable", which the check reports as "couldn't check".
+            return done.status === "refused" ? { status: "unavailable", issued: done.issued ?? [] } : { status: "failed", issued: done.issued ?? [] };
+          }
+          const issued = [...(done.issued ?? []), ...await issuedBy(context)];
+          await page.close().catch(() => undefined);
+          return { status: "ok", session: { context, recipe }, issued };
+        }
         if (path === "b" && !(await input.signUp!({ page, origin, recipe, role, account }))) { await context.close().catch(() => undefined); return { status: "failed" }; }
         if (!(await formSignIn(page, recipe, account))) { await context.close().catch(() => undefined); return { status: "failed" }; }
         const issued = await issuedBy(context);
