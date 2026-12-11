@@ -50,9 +50,10 @@ describe("the one route table", () => {
     // TE-H1 BROWSER-EVIDENCE (Code API 1.43): three app rows, GET, PUT and DELETE /v1/app/projects/{project}/browser-evidence (a project's browser-evidence recipe; company owner or admin only), after the per-repo rules rows (114 became 117). The PUT and DELETE rows carry schemas, so the version moves (1.42 became 1.43).
     // ONE-PLAN 1210 (M3): one more developer row, GET /v1/dev/tasks/{taskId}/view (the task view alone, with an ETag), 235 became 236; Code API 1.44.
     // ONE-PLAN 1210 (action door): one more developer row, POST /v1/dev/tasks/{taskId}/actions/{actionId} (the task view's one action door; tasks:act, with a request and a response schema), 236 became 237; Code API 1.46.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([237, 117]);
+    // OP-LATER-DELETE (12-11): the app row GET /v1/app/tasks/{taskId}/feature-choices is deleted (nothing calls it since the plan card lost its feature line), 117 became 116. A plain `full` row: no schema, the 1.47 digest is untouched.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([237, 116]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("2319fa6bfb6f2b5ab8088f25fc8244b7ebf6f36d5d46867af6a1a6c5f771aad1");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("a75c18aa15c50623313a312714a5684cfe80513d92a838715275d6517ba0cd08");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("6bbccb4d929bbb19ef30d2c350f3c8bcc4b1fded6db7204a15d65b2558ed0eb6");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {
