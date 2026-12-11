@@ -7,7 +7,8 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import type { SessionCompanyRole, SessionMembers, SessionProjectRole } from "../../packages/broker/src/core/sessions/access.js";
-import { INBOX_PAGE_MAX, INBOX_READ_IDS_MAX, inboxIdOf, inboxKey, inboxPartition, inboxRow, queueAttention } from "../../packages/broker/src/core/notify/index.js";
+import { queueAttention } from "../support/queue-attention.js";
+import { INBOX_PAGE_MAX, INBOX_READ_IDS_MAX, inboxIdOf, inboxKey, inboxPartition, inboxRow } from "../../packages/broker/src/core/notify/index.js";
 import { createInboxRoutes } from "../../packages/broker/src/core-host/inbox-routes.js";
 import { createCoreDevRoutes, NOT_FOR_SCRIPT_TOKENS, NOT_ON_THE_CORE_YET, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { createCoreHostApp } from "../../packages/broker/src/core-host/index.js";

@@ -18,7 +18,6 @@ import { dispatchRowKey, taskKey } from "../../packages/broker/src/core/task-flo
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { reviewRoundOf, standingFactsOf, stateOf, taskStandingFor } from "../../packages/broker/src/core/task-view/index.js";
-import { PENDING_PK } from "../../packages/broker/src/core/notify/index.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
@@ -395,9 +394,10 @@ describe("a blocked review reads Needs you with a reason that tells the two apar
 // ---- an admin's stop tells the owner once; the owner's own stop tells nobody
 
 describe("a company admin who is not the owner stops the owner's task", () => {
-  const pendingRows = async (world: Awaited<ReturnType<typeof hosted>>) => (await world.world.store.query({ pk: PENDING_PK })).items.filter((row) => row["kind"] === "stopped_by_admin");
+  // What the stop leaves on the task for the notifier to tell the owner from (once): the admin's name, only when the stopper is not the owner.
+  const pendingRows = async (world: Awaited<ReturnType<typeof hosted>>) => [(await world.world.store.get({ pk: `DEVTASK#${world.taskId}`, sk: "META" }))?.["personStop"] as { byAdmin?: string } | undefined].filter((mark) => mark?.byAdmin !== undefined);
 
-  it("writes ONE notice for the owner with the admin's name, none for the owner's own stop, and the task reads Stopped, never Needs you", async () => {
+  it("marks the stop with the admin's name for the owner's notice, none for the owner's own stop, and the task reads Stopped, never Needs you", async () => {
     const own = await hosted();
     await own.put(wf({ stage: "IMPLEMENT", state: "RUNNING", revision: 4 }), { sessionId: taskSessionId(own.taskId) });
     expect((await own.routes.route(post(`/v1/dev/tasks/${own.taskId}/cancel`, { requestId: randomUUID() }), own.own))?.statusCode).toBe(200);
@@ -414,7 +414,7 @@ describe("a company admin who is not the owner stops the owner's task", () => {
     expect(task.statusView.state).not.toBe("needs_you");
     const rows = await pendingRows(world);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ kind: "stopped_by_admin", stoppedBy: "Alex Admin", developerId: developerIdOf(world.own.principal) });
+    expect(rows[0]).toMatchObject({ byAdmin: "Alex Admin" });
     // the same request again is one stop, so still one notice
     await world.routes.route(post(`/v1/dev/tasks/${world.taskId}/cancel`, { requestId }), admin);
     expect(await pendingRows(world)).toHaveLength(1);

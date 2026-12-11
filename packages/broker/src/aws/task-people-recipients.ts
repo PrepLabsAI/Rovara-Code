@@ -1,12 +1,12 @@
 // Web task channel: the task's People as attention recipients. A core task on AWS keeps its People list at `DEVTASK#<task>/PEOPLE` (the broker's own record, written by the People commit); an entry
-// names a person by the sign-in developer id the hosted core uses as the principal's person id. The notices (`queueAttention`) name people by `developerIdOf(principal)`, so each entry is mapped to that
+// names a person by the sign-in developer id the hosted core uses as the principal's person id. The notices name people by `developerIdOf(principal)`, so each entry is mapped to that
 // id here, with the deployment's own identity provider. Only ids come out: the queue keeps pointers and delivery and the inbox check each person's live access, so a stale or odd entry tells nobody
 // anything they may not read. Anything that does not read as expected (not this company's task, a malformed list, a failing read) is "nobody extra": the task's own person is told as before.
 import type { AgentSessionRecord, DocumentStore } from "@agentx/contracts";
 import { taskKey } from "../developer/task-records.js";
 import { HOSTED_IDENTITY_PROVIDER } from "../core-host/hosted-modules.js";
 import { developerIdOf } from "../core/sessions/create.js";
-import type { PeopleOf, PeopleRecipients } from "../core/notify/attention.js";
+import type { PeopleOf, PeopleRecipients } from "../core/notifier/web-people.js";
 
 /** Most People entries read from one list. */
 export const PEOPLE_RECIPIENTS_MAX = 50;

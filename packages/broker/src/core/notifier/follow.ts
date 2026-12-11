@@ -2,7 +2,7 @@
 //   - a chat thread (Slack): the conversation the task was started from (`core/channel/threads.ts`), reached only when the thread's tenant is the task's company's, the person who started it is served, and the thread's link still serves
 //     (the same three rules every thread message has always had: `reachThread`);
 //   - a Linear agent session: the session the work was delegated in, remembered by intake when it starts or finds the task (`rememberLinearSession`);
-//   - the web follower: none here. A person's web notices are the task page's own live read and the inbox rows (`core/notify`), so the notifier has no web place to write to until the inbox moves onto it.
+//   - the web followers: each person `people` names now (`web-people.ts`: the owner and co-owners, the followers and commenters, the admins of a plan that waits on one), told in their inbox, their chat and their email by the web sink.
 // A task of another company, or one with no session, has no followers.
 import { orgScoped, when, type ChannelAdapter, type DocumentKey, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { taskKey } from "../task-flow/keys.js";
@@ -12,6 +12,7 @@ import { personIsServed, tenantIsCompanys, type ChannelCompanyOf, type ChannelMe
 import { readTaskThread, type TaskThread } from "../channel/threads.js";
 import type { Binding } from "./notifier.js";
 import type { RenderContext } from "./render.js";
+import type { WebPerson } from "./web-people.js";
 import { ticketBindingOf } from "./follow-ticket.js";
 import type { TicketUpdatesDependencies } from "../ticket-updates/origin.js";
 
@@ -35,6 +36,8 @@ export interface FollowDeps {
   isMember?: ChannelMemberRule | undefined;
   /** The ticket write-back (the Linear sink's comment mode): the ticket a task started from follows it too, where the company has a tracker connection. Absent: no ticket is written to. */
   tickets?: TicketUpdatesDependencies | undefined;
+  /** The people who follow the task on the web now (`webPeople` in the host): a person who is no longer one is not here, so they are told nothing. */
+  people?: ((task: { taskId: string; sessionId: string; record: Record<string, unknown> }) => Promise<WebPerson[]>) | undefined;
   /** The task's page on the web, when the install has one (an https address). */
   pageOf?: ((task: { taskId: string; sessionId?: string | undefined; project?: string | undefined }) => string | undefined) | undefined;
   log?: Log | undefined;
@@ -113,6 +116,8 @@ export function followersOf(deps: FollowDeps): (taskId: string) => Promise<Bindi
     const linear = await deps.store.get(linearSessionKey(deps.orgId, sessionId));
     const session = linear !== undefined && linear["orgId"] === deps.orgId && typeof linear["linearSessionId"] === "string" ? linear["linearSessionId"] : undefined;
     if (session !== undefined) found.push({ kind: "linear", ref: session, sessionId: session, ctx });
+    const web = await deps.people?.({ taskId, sessionId, record: task }).catch((error: unknown) => { deps.log?.("notifier.people_failed", { task: taskId, error: error instanceof Error ? error.name : "unknown" }); return [] as WebPerson[]; });
+    for (const person of web ?? []) found.push({ kind: "web", ref: person.id, personId: person.id, sessionId, role: person.role, ctx });
     const ticket = await ticketOf(deps, { taskId, task, sessionId, quiet: session !== undefined, ctx });
     if (ticket !== undefined) found.push(ticket);
     return found;

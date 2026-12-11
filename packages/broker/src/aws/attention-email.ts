@@ -147,7 +147,7 @@ export interface AttentionEmailParts {
   /** The person's own address (a notice's `address` seam), over one company's store. */
   addressFor: (store: Pick<DocumentStore, "get">) => (orgId: OrgId, developerId: string) => Promise<string | undefined>;
   /** The reverse index's write (a notice service's `remember`), over one company's store. */
-  rememberFor: (store: Pick<DocumentStore, "get" | "put">) => (change: SessionChange) => Promise<void>;
+  rememberFor: (store: Pick<DocumentStore, "get" | "put">) => (change: Pick<SessionChange, "orgId" | "sessionId" | "session">) => Promise<void>;
   /** Per-person links (a notice's `emailLinks`). */
   links: (orgId: OrgId, developerId: string) => AttentionEmailLinks;
   /** The key that verifies a signed link (`POST /v1/app/notify/unsubscribe`). */

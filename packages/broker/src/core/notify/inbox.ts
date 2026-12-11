@@ -1,4 +1,4 @@
-// The in-app inbox (web task channel C7): what waits for one person, newest first, read from the rows `queueAttention` keeps for them (`inbox-rows.ts`).
+// The in-app inbox (web task channel C7): what waits for one person, newest first, read from the rows the notifier's web sink keeps for them (`inbox-rows.ts`).
 //
 // A row is never shown on its own say-so. Each one is checked again against the session now: the person's company is the caller's (a row of another company, or one that is not theirs, is skipped), the session
 // still exists and is a task, it still stands in the state the row was written for, and the person may still READ it (`access`, the session level read live). A person who lost access, a task that moved on, or a

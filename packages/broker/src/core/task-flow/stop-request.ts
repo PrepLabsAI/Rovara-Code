@@ -12,7 +12,7 @@
 // transaction BEFORE the stop runs, so a
 // repeat (or a race of two) stops nothing more and answers the task as it is now; the same id used for another action on the task is refused.
 import { createHash } from "node:crypto";
-import { DeveloperTaskActionRequestSchema, INDEX_EXPIRY_ATTRIBUTE, agentXError, change, notAllowedWords, when, type OrgRole, type TransactItem } from "@agentx/contracts";
+import { DeveloperTaskActionRequestSchema, agentXError, change, notAllowedWords, when, type OrgRole, type TransactItem } from "@agentx/contracts";
 import { roleMay } from "../../developer/role-may.js";
 import { recordAudit, stageAudit } from "./admission.js";
 import { taskNotFound } from "./access.js";
@@ -24,29 +24,13 @@ import type { TaskRecord } from "./records.js";
 import { readWorkspace } from "./stage-machine.js";
 import { readSetupCheck, stopSetupCheck } from "../workspace/task-less-check-stop.js";
 import { hashJson, iso, newId } from "./support.js";
-import { STOPPED_BY_ADMIN, pendingRowKey } from "../notify/pending-keys.js";
-import { developerIdOf } from "../sessions/create.js";
 import { taskKey } from "./keys.js";
 import { cancelWaitingOnStop } from "./task-queue.js";
 import { locateWorkspace, workspaceKeys } from "./workspace-location.js";
 
-/** The task row's mark of a person's Stop (`TaskRecord.personStop`): when, and the workflow revision it was made at (none for a task with no workflow). */
-function personStopItem(deps: TaskFlowDeps, task: TaskRecord): TransactItem {
-  return { kind: "update", key: taskKey(task.taskId), ops: [change.set("personStop", { at: iso(deps), ...(task.workflow === undefined ? {} : { revision: task.workflow.revision }) })], condition: when.present() };
-}
-
-/**
- * F2-B: when a company admin who is not the task's owner stops the owner's task, the owner is told ONCE (a pending row of the attention queue, written in the stop's own claim, so one stop request is one notice), in plain words
- * and with no "needs you". The owner's own stop, and a co-owner's, tell nobody. A task with no session has nowhere to tell. The name is the admin's display name; delivery makes it safe.
- */
-function ownerNoticeItems(deps: TaskFlowDeps, task: TaskRecord, caller: StopCaller, authority: StopAuthority): TransactItem[] {
-  if (authority === "owner" || task.sessionId === undefined) return [];
-  const developerId = developerIdOf({ provider: task.provider, personId: task.developerId });
-  const nowMs = (deps.now?.() ?? new Date()).getTime();
-  return [{ kind: "put", item: {
-    ...pendingRowKey(task.companyId, developerId, task.sessionId, STOPPED_BY_ADMIN), entityType: "NOTIFY_PENDING", orgId: task.companyId, developerId, sessionId: task.sessionId, kind: STOPPED_BY_ADMIN,
-    at: new Date(nowMs).toISOString(), stoppedBy: caller.principal.displayName, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + 3 * 86_400,
-  } }];
+/** The task row's mark of a person's Stop (`TaskRecord.personStop`): when, the workflow revision, and (F2-B) the name of a company admin who is not the owner, whom the one notifier tells the owner of, once (`aws/hosted-notifier.ts`). */
+function personStopItem(deps: TaskFlowDeps, task: TaskRecord, byAdmin?: string): TransactItem {
+  return { kind: "update", key: taskKey(task.taskId), ops: [change.set("personStop", { at: iso(deps), ...(task.workflow === undefined ? {} : { revision: task.workflow.revision }), ...(byAdmin === undefined ? {} : { byAdmin }) })], condition: when.present() };
 }
 
 export const STOP_NOT_YOURS = notAllowedWords("task.stop");
@@ -132,8 +116,7 @@ export async function stopTaskOnRequest(deps: TaskFlowDeps, caller: StopCaller, 
   const claim = await deps.store.transact([
     { kind: "put", item: { ...requestKey, entityType: "IDEMPOTENCY", action: "cancel", payloadHash: CANCEL_PAYLOAD_HASH, taskId: task.taskId, requestId: request.requestId, operationId: workspace?.activeOperationId ?? null }, condition: when.absent() },
     // F2-B: the mark that a person stopped it (the standing reads Stopped while nothing has started the work again). Written with the claim, so a stop that was claimed is one that is marked.
-    personStopItem(deps, task),
-    ...ownerNoticeItems(deps, task, caller, authority),
+    personStopItem(deps, task, authority === "owner" ? undefined : caller.principal.displayName),
     // The owner's live access fence (a People revision) joins the claim, so a change of who owns the task between the check and the claim refuses it.
     ...standing.fence,
     // The event's id is made from the claim's own key, so one claim is one event whatever the owner key or the request id spelling does (a repeat finds the claim and never gets here).

@@ -60,6 +60,7 @@ import { createPriceTableMetering } from "../../packages/broker/src/ports/policy
 import type { ChatThreads } from "../../packages/broker/src/core-host/chat-threads.js";
 import { createDeveloperTaskBroker, MAYA, OMAR, type memoryS3 } from "./developer-task-broker.js";
 import type { FakeDynamoDb } from "./fake-dynamodb.js";
+import { queueAttention } from "./queue-attention.js";
 
 const adapters = vi.hoisted(() => ({ modules: [] as CoreAdapterModule[] }));
 vi.mock("../../packages/broker/src/core-host/code-modules.js", async (original) => ({ ...await original<object>(), codeAdapterModules: () => adapters.modules }));
@@ -214,7 +215,7 @@ export async function createCoreBrowserBroker(options: CoreBrowserBrokerOptions 
               const task = await store.get({ pk: `DEVTASK#${(session.subject.kind === "task" ? session.subject.taskId : "")}`, sk: "META" }) as unknown as Parameters<JourneyApplicationPorts["results"]["notice"]>[0] | undefined;
               return task === undefined ? undefined : await flow.deps.applicationE2E?.results.notice(task);
             } });
-          const sessions = createSessionService({ store, facts: createTaskFactsSource(flow.deps), cost: { costUsd: async () => 0 }, notices, now: clock });
+          const sessions = createSessionService({ store, facts: createTaskFactsSource(flow.deps), cost: { costUsd: async () => 0 }, onChange: [async (change) => { await queueAttention({ store, now: clock }, change); }], now: clock });
           return { "merge-tracking": { pass: async () => ({}) }, "session-sweep": { pass: async ({ budgetMs }) => ({ ...await sessions.sweep({ companyId, budgetMs }) }) }, "notify-deliver": { pass: async ({ budgetMs }) => ({ ...await notices.deliver({ companyId, deadlineMs: world!.clock.now + budgetMs }) }) } };
         },
       });

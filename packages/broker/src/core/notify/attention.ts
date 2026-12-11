@@ -2,9 +2,9 @@
 // through the plug-in registry: the `channel` adapters (`ChannelAdapter.deliver(ChannelEvent)`) and the `email` point (`EmailSender.send`), never through a provider's own code. Code's email point sends nothing
 // (decision 101), so in Code notices go through the chats; the hosted product plugs its email service into the same point.
 //
-//   queue    When a session's summary commits a change into a state that asks someone to act (Needs you, Paused: needs more budget, Ready to merge, Failed) or is over (Merged, Closed), `queueAttention` writes one
-//            pending row per person to tell: the owner, and the people the summary names as needed. A later change of the same kind for the same person and session replaces the row, so nothing piles up. The
-//            person's open pages hear a realtime hint (ids only).
+//   queue    The one notifier's web sink (`notifier/web-sink.ts`) writes one pending row and one inbox row per person to tell (`writeQueuedRows`), from the task's view: who is told, and when, is `notifier/decide.ts`'s. A later
+//            notice of the same kind for the same person and session replaces the row, so nothing piles up. The person's open pages hear a realtime hint (ids only). The notices that have no task view (admin, upkeep, setup) are
+//            queued below.
 //   deliver  The session sweep calls `deliverAttention`. Each person gets at most one message per target every `NOTIFY_BATCH_MINUTES`: everything pending is batched into it. Their quiet hours hold what is not
 //            urgent until they end; a digest time holds it for one list a day (`schedule.ts`). Before anything is sent, each row is checked again: the session still exists, it still stands in the state the row
 //            was written for, and the person may still READ it. Rows that fail any check are dropped silently.
@@ -16,12 +16,11 @@
 import { createHash } from "node:crypto";
 import { applicationNoticeText } from "../e2e/application-notices.js";
 import {
-  NOTICE_WORDS, OrgIdSchema, adminReminderWords, DOCUMENT_STORE_LIMITS, companyScoped, EmailError, INDEX_EXPIRY_ATTRIBUTE, NOTIFY_BATCH_MINUTES, NOTIFY_ITEMS_MAX, UPKEEP_NOTICE_WORDS, agentSessionKey, change, defaultNotifyChannel, effectiveNotify, hideEmailAddresses, isPlainEmailAddress, isRealtimeNotice,
+  NOTICE_WORDS, OrgIdSchema, adminReminderWords, DOCUMENT_STORE_LIMITS, companyScoped, EmailError, INDEX_EXPIRY_ATTRIBUTE, NOTIFY_BATCH_MINUTES, NOTIFY_ITEMS_MAX, UPKEEP_NOTICE_WORDS, change, defaultNotifyChannel, effectiveNotify, hideEmailAddresses, isPlainEmailAddress, isRealtimeNotice,
   sessionTaskStatus, taskStatusText, upkeepMonthOf, upkeepSubjectId, upkeepSubjectOf, when,
-  type AgentSessionRecord, type ChannelAdapter, type ChannelEvent, type ConversationRef, type DocumentStore, type EmailSender, type OrgId, type RealtimeEntry, type RealtimePublisher, type RegistryView,
+  type AgentSessionRecord, type ChannelAdapter, type ChannelEvent, type DocumentStore, type EmailSender, type OrgId, type RealtimeEntry, type RealtimePublisher, type RegistryView,
   type SessionSummary, type SortKeyRange, type StoredDocument, type UpkeepPauseReason,
 } from "@agentx/contracts";
-import type { SessionChange } from "../sessions/summary.js";
 import { SessionStore } from "../sessions/store.js";
 import { upkeepExpiryOf, upkeepNoticeKey } from "../upkeep/keys.js";
 import { taskKey } from "../task-flow/keys.js";
@@ -36,6 +35,7 @@ import { setupAdminNoticeWords } from "../setup-agent/recheck-rows.js";
 import { STALE_WAIT_CLOSE_AFTER_DAYS } from "../stale-wait/timings.js";
 import { staleWaitNoteOf, staleWaitStatus, type StaleWaitNote } from "./stale-wait-words.js";
 import { sendChatEvent } from "../notifier/sender.js";
+import { sessionPeople, type PeopleOf } from "../notifier/web-people.js";
 
 type Log = (entry: Record<string, unknown>) => void;
 
@@ -93,38 +93,6 @@ export function attentionKindOf(summary: Pick<SessionSummary, "status" | "lastRu
 
 // ---- queue
 
-/** The session's followers (the hosted product's `FOLLOWER#<person>` rows on the session's partition), at most `RECIPIENTS_MAX`. A row that is not shaped like a person is left out. */
-async function followersOf(store: Pick<DocumentStore, "query">, session: AgentSessionRecord): Promise<string[]> {
-  const key = agentSessionKey(session.orgId, session.sessionId, "FOLLOWER#");
-  const page = await store.query({ pk: key.pk, sk: { op: "beginsWith", prefix: "FOLLOWER#" }, limit: RECIPIENTS_MAX });
-  return page.items.flatMap((item) => (/^FOLLOWER#[a-f0-9]{64}$/u.test(item.sk) ? [item.sk.slice("FOLLOWER#".length)] : []));
-}
-
-/**
- * The task's People list as the host reads it (web task channel): the co-owners and the commenters, as attention ids (the ids the queue's rows and the inbox use). Absent: only the task's own person, as before.
- * A host that has People says who: nothing here reads a role by itself, and a name on the list is no more than a person to ask again about (delivery and the inbox check each person's live access).
- */
-export interface PeopleRecipients { owners: readonly string[]; commenters: readonly string[] }
-export type PeopleOf = (session: AgentSessionRecord) => Promise<PeopleRecipients>;
-
-const PERSON = /^[a-f0-9]{64}$/u;
-const personIds = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && PERSON.test(id)) : []);
-
-/**
- * Who is told about a change of this kind: the owner and, for a wait or a pause, the people the summary names as needed; the session's followers for a failure and for the end. A closed task tells only its followers
- * (a merged one tells its owner too). People (web task channel): the task's co-owners are told like its owner, and its commenters like its followers (a failure and the end).
- */
-export async function attentionRecipients(store: Pick<DocumentStore, "query">, session: AgentSessionRecord, summary: SessionSummary, kind: AttentionKind, people?: PeopleRecipients): Promise<string[]> {
-  const owner = session.owner.developerId;
-  const named = summary.needsPeople.filter((id) => PERSON.test(id));
-  const followers = kind === "failed" || kind === "done" ? await followersOf(store, session) : [];
-  const ownerToo = kind !== "done" || sessionTaskStatus(summary).state === "merged";
-  const coOwners = ownerToo ? personIds(people?.owners) : [];
-  const commenters = kind === "failed" || kind === "done" ? personIds(people?.commenters) : [];
-  const told = [...(ownerToo ? [owner] : []), ...coOwners, ...(kind === "needs_you" || kind === "paused" ? named : []), ...followers, ...commenters];
-  return [...new Set(told)].slice(0, RECIPIENTS_MAX);
-}
-
 /**
  * Tells each person's open pages that what waits for them changed, so they read again. A hint only: the notice carries the session id and the kind, never a title, a person's words or a secret
  * (`attentionNotice`). Never throws (a push is never a reason for the queue to fail).
@@ -133,7 +101,7 @@ export function attentionNotice(sessionId: string, kind: AttentionKind): { type:
   return { type: "attention.changed", sessionId, kind };
 }
 
-async function publishAttentionChanged(realtime: Pick<RealtimePublisher, "publish"> | undefined, companyId: string, people: readonly string[], sessionId: string, kind: AttentionKind): Promise<void> {
+export async function publishAttentionChanged(realtime: Pick<RealtimePublisher, "publish"> | undefined, companyId: string, people: readonly string[], sessionId: string, kind: AttentionKind): Promise<void> {
   if (realtime === undefined || people.length === 0) return;
   const notice = attentionNotice(sessionId, kind);
   if (!isRealtimeNotice(notice)) return;
@@ -141,33 +109,10 @@ async function publishAttentionChanged(realtime: Pick<RealtimePublisher, "publis
   try { await realtime.publish({ companyId, entries, deadline: Date.now() + 1_000 }); } catch { /* a push never fails the queue */ }
 }
 
-function queueableAttentionKind(change: SessionChange): AttentionKind | undefined {
-  if (change.session.subject.kind !== "task") return undefined;
-  const kind = attentionKindOf(change.summary);
-  if (kind === undefined) return undefined;
-  // A summary written before the status model has no `display`; its first refresh counts as unchanged, so nobody is told again about work already waiting.
-  if ((change.previous as { display?: unknown }).display === undefined) return undefined;
-  // An ended session is only ever told as done or failed (no ended session is listed as needing anyone).
-  if (change.session.endedAt !== undefined && kind !== "done" && kind !== "failed") return undefined;
-  const before = sessionTaskStatus(change.previous), after = sessionTaskStatus(change.summary);
-  if (before.state === after.state && before.reason === after.reason) return undefined;
-  return kind;
-}
-
-// The task's People, when the host keeps them: a list that cannot be read tells the others as before (and says so in fixed words), it never holds the queue back.
-async function readTaskPeople(deps: { peopleOf?: PeopleOf; log?: Log }, change: SessionChange): Promise<PeopleRecipients | undefined> {
-  if (deps.peopleOf === undefined) return undefined;
-  try {
-    return await deps.peopleOf(change.session);
-  } catch {
-    (deps.log ?? (() => undefined))({ event: "attention.people_failed", sessionId: change.sessionId });
-    return undefined;
-  }
-}
-
-async function writeQueuedRows(
+/** One pending row (what the delivery drains) and one inbox row per person, for a session's kind. `pending: false` (a host that can message nobody) keeps only the inbox rows. The one writer of both: the web sink and the stale-wait notice. */
+export async function writeQueuedRows(
   deps: { store: Pick<DocumentStore, "put">; log?: Log; pending?: boolean },
-  change: SessionChange,
+  at: { orgId: OrgId; sessionId: string; at: string },
   kind: AttentionKind,
   people: readonly string[],
   nowMs: number,
@@ -175,36 +120,16 @@ async function writeQueuedRows(
 ): Promise<void> {
   for (const developerId of people) {
     if (deps.pending !== false) await deps.store.put({
-      item: { ...(staleWait === undefined ? pendingKey : pendingStaleWaitKey)(change.orgId, developerId, change.sessionId, kind), entityType: "NOTIFY_PENDING", orgId: change.orgId, developerId, sessionId: change.sessionId, kind, at: change.at, ...(staleWait === undefined ? {} : { staleWait: staleWait.note, staleWaitRevision: staleWait.revision }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
+      item: { ...(staleWait === undefined ? pendingKey : pendingStaleWaitKey)(at.orgId, developerId, at.sessionId, kind), entityType: "NOTIFY_PENDING", orgId: at.orgId, developerId, sessionId: at.sessionId, kind, at: at.at, ...(staleWait === undefined ? {} : { staleWait: staleWait.note, staleWaitRevision: staleWait.revision }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
     });
-    if (kind !== "upkeep_paused" && kind !== "setup_broken") await putInboxRow(deps.store, deps.log, { orgId: change.orgId, developerId, sessionId: change.sessionId, kind, at: change.at, nowMs }, INDEX_EXPIRY_ATTRIBUTE);
+    if (kind !== "upkeep_paused" && kind !== "setup_broken") await putInboxRow(deps.store, deps.log, { orgId: at.orgId, developerId, sessionId: at.sessionId, kind, at: at.at, nowMs }, INDEX_EXPIRY_ATTRIBUTE);
   }
 }
 
 /**
- * After a refresh committed: when the session moved into a state someone is told about, one pending row per person. Only task sessions. Never throws: a notification is never a reason for a refresh to fail.
- * Use it as a session change hook.
- */
-export async function queueAttention(deps: { store: Pick<DocumentStore, "put" | "query">; now?: () => Date; log?: Log; realtime?: Pick<RealtimePublisher, "publish"> | undefined; peopleOf?: PeopleOf; /** `false`: write only the in-app inbox rows (a host that can message nobody keeps no queue). */ pending?: boolean }, change: SessionChange): Promise<number> {
-  try {
-    const kind = queueableAttentionKind(change);
-    if (kind === undefined) return 0;
-    const onTask = await readTaskPeople(deps, change);
-    const people = await attentionRecipients(deps.store, change.session, change.summary, kind, onTask);
-    const nowMs = (deps.now ?? (() => new Date()))().getTime();
-    await writeQueuedRows(deps, change, kind, people, nowMs);
-    await publishAttentionChanged(deps.realtime, change.orgId, people, change.sessionId, kind);
-    return people.length;
-  } catch (error) {
-    (deps.log ?? ((entry) => console.log(JSON.stringify({ component: "broker", ...entry }))))({ event: "attention.queue_failed", sessionId: change.sessionId, error: error instanceof Error ? error.name : "unknown" });
-    return 0;
-  }
-}
-
-/**
- * A task that has waited on a person for days (core/stale-wait): the reminder, the notice that it closes tomorrow, or the last reminder of a task that was not closed. It rides the same queue as every other "needs you": one pending
- * row and one inbox row per person, in the state the session stands in now, so it is batched, held for quiet hours, tried again and told through the same chats (the thread the task started in included) and email. The row names the
- * note (`staleWait`), and delivery puts its words on the status line. Only a session that stands in a state somebody is asked to act on gets one: any other answers 0. Never throws. Answers how many people were queued.
+ * A task that has waited on a person for days (core/stale-wait): the reminder, the notice that it closes tomorrow, or the last reminder of a task that was not closed. It is written the way the notifier's web sink writes a notice
+ * (`writeQueuedRows`), in the state the session stands in now, so it is batched, held for quiet hours, tried again and told through the same chats and email. The row names the note (`staleWait`), and delivery puts its words on the status
+ * line. Only a session that stands in a state somebody is asked to act on gets one: any other answers 0. The owner and co-owners are told (the followers too for a failure). Never throws. Answers how many people were queued.
  */
 export async function queueStaleWaitNotice(
   deps: { store: Pick<DocumentStore, "put" | "query">; now?: () => Date; log?: Log; realtime?: Pick<RealtimePublisher, "publish"> | undefined; peopleOf?: PeopleOf; pending?: boolean },
@@ -216,11 +141,8 @@ export async function queueStaleWaitNotice(
     const kind = attentionKindOf(session.summary);
     if (kind === undefined || kind === "done") return 0;
     const nowMs = (deps.now ?? (() => new Date()))().getTime();
-    const at = new Date(nowMs).toISOString();
-    const changed: SessionChange = { orgId: session.orgId, sessionId: session.sessionId, at, session, summary: session.summary, previous: session.summary, summaryRevision: 0, statusChanged: false, stepChanged: false, ended: false };
-    const onTask = await readTaskPeople(deps, changed);
-    const people = await attentionRecipients(deps.store, session, session.summary, kind, onTask);
-    await writeQueuedRows(deps, changed, kind, people, nowMs, { note: input.note, revision: input.revision });
+    const people = (await sessionPeople(deps.store, session, deps.peopleOf)).filter((person) => person.role === "owner" || kind === "failed").map((person) => person.id);
+    await writeQueuedRows(deps, { orgId: session.orgId, sessionId: session.sessionId, at: new Date(nowMs).toISOString() }, kind, people, nowMs, { note: input.note, revision: input.revision });
     await publishAttentionChanged(deps.realtime, session.orgId, people, session.sessionId, kind);
     return people.length;
   } catch (error) {
@@ -228,6 +150,7 @@ export async function queueStaleWaitNotice(
     return 0;
   }
 }
+
 
 /**
  * Lead 4 N1: nightly upkeep stopped at its limit (the gateway refused an upkeep call with `upkeep_paused`, or the limit read says so before one was made). Tells the project's admins ONCE per company, project,
@@ -347,15 +270,10 @@ export interface AttentionDeliveryDependencies {
   now: () => number;
   /** The address of a session's page, built by the surface that serves it; undefined when there is none (the message then has no link). */
   link?: (session: AgentSessionRecord) => string | undefined;
-  /** Fewer places than the cap of one person's targets (the chosen ones and the conversations of starts) to tell in one sweep; it never raises the cap. A test lowers it. */
+  /** Fewer places than the cap of one person's targets (the chosen ones) to tell in one sweep; it never raises the cap. A test lowers it. */
   maxTargets?: number;
   /** A line added after the list (how to open a task when the surface has no address to link). Fixed words, set by the install. */
   footer?: string;
-  /**
-   * The conversation a session was started from, and the person who started it (`core/channel/threads.ts`). What that person is told about the session goes to that conversation as well as to their chosen targets: it
-   * answers them where they asked, so a channel that may not message first (`proactive` false) is still used for it. Absent: no session has one.
-   */
-  thread?: (orgId: OrgId, sessionId: string) => Promise<{ conversation: ConversationRef; personId: string } | undefined>;
   /**
    * Owner decision 131: which company a chat tenant belongs to (as the channel sink's `companyOf`). A target whose conversation is in another company's tenant (or
    * nobody's) is never sent to: it counts as unreachable. Absent: one company, whose every tenant is.
@@ -568,9 +486,7 @@ interface ResolvedPersonRows {
 interface PersonRoutes {
   targets: NotifyTarget[];
   routes: string[];
-  chosen: Set<string>;
   address: string | undefined;
-  appliesTo: (tkey: string, row: PendingRow) => boolean;
 }
 interface BatchSummary {
   shown: Line[];
@@ -867,27 +783,6 @@ async function resolvePersonRows(
   return { current, allowedSessions, stale };
 }
 
-async function resolveThreadSessions(
-  threadFn: AttentionDeliveryDependencies["thread"],
-  orgId: OrgId,
-  developerId: string,
-  current: ReadonlyArray<{ row: PendingRow }>,
-): Promise<Map<string, { target: NotifyTarget; sessions: Set<string> }>> {
-  // Where each session's change is also told: the conversation it was started from, when this person started it.
-  const threadSessions = new Map<string, { target: NotifyTarget; sessions: Set<string> }>();
-  if (threadFn === undefined) return threadSessions;
-  const sessionIds = new Set(current.filter(({ row }) => row.kind !== "upkeep_paused" && row.kind !== "knowledge_read" && row.kind !== "model_retiring" && row.kind !== "setup_broken").map(({ row }) => row.sessionId));
-  for (const sessionId of sessionIds) {
-    const thread = await threadFn(orgId, sessionId).catch(() => undefined);
-    if (thread === undefined || thread.personId !== developerId) continue;
-    const target: NotifyTarget = { channel: thread.conversation.channel, conversation: thread.conversation };
-    const found = threadSessions.get(targetKey(target)) ?? { target, sessions: new Set<string>() };
-    found.sessions.add(sessionId);
-    threadSessions.set(targetKey(target), found);
-  }
-  return threadSessions;
-}
-
 async function resolvePersonRoutes(
   deps: AttentionDeliveryDependencies,
   email: EmailSender | undefined,
@@ -897,20 +792,16 @@ async function resolvePersonRoutes(
   current: ReadonlyArray<{ row: PendingRow }>,
   log: Log,
 ): Promise<PersonRoutes> {
-  const threadSessions = await resolveThreadSessions(deps.thread, orgId, developerId, current);
   // Chat or email, as the person chose: email only when the email point can send and they have an address of their own; an email choice that cannot be sent falls back to the chats.
-  const chatReachable = prefs.targets.length > 0 || threadSessions.size > 0;
+  const chatReachable = prefs.targets.length > 0;
   const rawAddress = email?.capabilities.available === true && deps.address !== undefined ? await deps.address(orgId, developerId).catch(() => undefined) : undefined;
   const address = rawAddress !== undefined && isPlainEmailAddress(rawAddress) ? rawAddress : undefined;
   const goes = effectiveNotify({ channel: prefs.channel ?? defaultNotifyChannel(chatReachable), slackLinked: chatReachable, emailAvailable: address !== undefined, emailUnsubscribed: prefs.emailUnsubscribed });
-  const chosen = new Set(goes.slack ? prefs.targets.map((target) => targetKey(target)) : []);
-  const wanted: NotifyTarget[] = goes.slack ? [...prefs.targets, ...[...threadSessions.values()].map(({ target }) => target).filter((target) => !chosen.has(targetKey(target)))] : [];
+  const wanted: NotifyTarget[] = goes.slack ? prefs.targets : [];
   const targets = wanted.slice(0, Math.min(NOTIFY_TARGETS_MAX * 2, deps.maxTargets ?? Number.POSITIVE_INFINITY));
-  if (targets.length < wanted.length) log({ event: "attention.thread_targets_truncated", dropped: wanted.length - targets.length });
+  if (targets.length < wanted.length) log({ event: "attention.targets_truncated", dropped: wanted.length - targets.length });
   const routes = [...targets.map((target) => targetKey(target)), ...(goes.email ? [EMAIL_TARGET] : [])];
-  // A target tells the person about every row when they chose it (email included), and only about the sessions started there when it is the conversation of a start.
-  const appliesTo = (tkey: string, row: PendingRow): boolean => tkey === EMAIL_TARGET || chosen.has(tkey) || threadSessions.get(tkey)?.sessions.has(row.sessionId) === true;
-  return { targets, routes, chosen, address, appliesTo };
+  return { targets, routes, address };
 }
 
 function batchModeOf(digest: boolean, allDone: boolean, allNotice: boolean): "digest" | "done" | "notice" | "attention" {
@@ -1061,14 +952,13 @@ async function checkChatTarget(
   orgId: OrgId,
   tkey: string,
   target: NotifyTarget | undefined,
-  chosen: ReadonlySet<string>,
   log: Log,
 ): Promise<{ adapter: ChannelAdapter | undefined; unreachable: boolean }> {
   const adapter: ChannelAdapter | undefined = target === undefined ? undefined : deps.registry.get("channel", target.channel);
-  // A channel nobody serves, or one that cannot message first (for a target the person chose; a conversation of a start is a reply), will not succeed by trying again: it is counted as unreachable and marked, never retried.
+  // A channel nobody serves, or one that cannot message first, will not succeed by trying again: it is counted as unreachable and marked, never retried.
   const otherCompany = target !== undefined && !(await tenantIsCompanys(deps.companyOf, orgId, target.channel, target.conversation.tenant));
   if (otherCompany) log({ event: "attention.other_company", channel: target.channel });
-  const unreachable = adapter === undefined || otherCompany || (!adapter.capabilities.proactive && chosen.has(tkey));
+  const unreachable = adapter === undefined || otherCompany || !adapter.capabilities.proactive;
   return { adapter, unreachable };
 }
 
@@ -1086,7 +976,7 @@ async function deliverEmailRoute(ctx: PersonDeliveryContext, owed: ReadonlyArray
 
 async function deliverChatRoute(ctx: PersonDeliveryContext, tkey: string, owed: ReadonlyArray<{ row: PendingRow; line: Line }>): Promise<{ attempted: boolean; sent: boolean }> {
   const target = ctx.personRoutes.targets.find((entry) => targetKey(entry) === tkey);
-  const checked = await checkChatTarget(ctx.deps, ctx.orgId, tkey, target, ctx.personRoutes.chosen, ctx.log);
+  const checked = await checkChatTarget(ctx.deps, ctx.orgId, tkey, target, ctx.log);
   if (checked.unreachable) {
     ctx.outcome.unreachable += 1;
     for (const { row } of owed) row.done.add(tkey);
@@ -1104,7 +994,7 @@ async function deliverPersonRoutes(ctx: PersonDeliveryContext, late: () => boole
   let attempted = false;
   for (const tkey of ctx.personRoutes.routes) {
     if (late()) break;
-    const owed = ctx.current.filter(({ row }) => ctx.personRoutes.appliesTo(tkey, row) && !row.done.has(tkey));
+    const owed = ctx.current.filter(({ row }) => !row.done.has(tkey));
     if (owed.length === 0) continue;
     const step = tkey === EMAIL_TARGET ? await deliverEmailRoute(ctx, owed) : await deliverChatRoute(ctx, tkey, owed);
     if (step.attempted) attempted = true;
@@ -1124,18 +1014,18 @@ async function finalizePersonDelivery(
   dropRow: (row: PendingRow) => Promise<unknown>,
 ): Promise<void> {
   const { deps, orgId, developerId, digest, nowMs, current, personRoutes, next, outcome, log } = ctx;
-  const { routes, appliesTo } = personRoutes;
+  const { routes } = personRoutes;
   if (sentSomething) {
     outcome.people += 1;
     next.lastAt = nowMs;
     if (digest) next.digestDay = digestSlotDay(prefs, nowMs);
   }
   // When every target still owed waits for a retry, the person is not due again before the first of them.
-  const waiting = routes.filter((tkey) => current.some(({ row }) => appliesTo(tkey, row) && !row.done.has(tkey))).map((tkey) => next.retryAt[tkey]);
+  const waiting = routes.filter((tkey) => current.some(({ row }) => !row.done.has(tkey))).map((tkey) => next.retryAt[tkey]);
   if (!sentSomething && waiting.length > 0 && waiting.every((at) => at !== undefined && at > nowMs)) next.waitUntil = Math.min(...(waiting as number[]));
   // What each target received is marked on the rows; an event already sent has a stable id, so a mark that fails is only logged.
   for (const { row } of current) {
-    if (routes.every((tkey) => !appliesTo(tkey, row) || row.done.has(tkey))) { await dropRow(row); continue; }
+    if (routes.every((tkey) => row.done.has(tkey))) { await dropRow(row); continue; }
     await deps.store.update({ key: row.key, ops: [change.set("doneTargets", [...row.done])], condition: when.and(when.present(), when.eq("at", row.at)) }).catch((error: unknown) => log({ event: "attention.mark_failed", error: errorName(error) }));
   }
   await deps.store.put({

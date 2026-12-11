@@ -14,6 +14,7 @@ import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { createMergeTrackingService, createMilestoneService, createNoticeService, createSessionService } from "../../packages/broker/src/services/index.js";
 import { TASK_ID, mergeWorld } from "./merge-world.js";
 import { createHarness } from "./task-flow-harness.js";
+import { queueAttention } from "./queue-attention.js";
 
 export const ORG = TEST_COMPANY as OrgId;
 export const OWNER = testOwnerPrincipal();
@@ -94,7 +95,7 @@ export async function host(options: { repositories?: readonly string[] } = {}) {
   });
   const notices = createNoticeService({ store: h.store, registry, now: () => new Date(clock.ms), footer: FOOTER, link: (session) => `https://host.example.test/sessions/${session.sessionId}` });
   const state = { facts: { companyId: ORG, taskId: TASK_ID, project: "web", ownerDeveloperId: OWNER_ID, runStatus: "RUNNING", workflow: { stage: "IMPLEMENT", state: "RUNNING" }, step: "Coding", updatedAt: at } as SessionTaskFacts };
-  const sessions = createSessionService({ store: h.store, facts: { read: async () => state.facts }, cost: { costUsd: async () => 0 }, notices, now: () => new Date(clock.ms) });
+  const sessions = createSessionService({ store: h.store, facts: { read: async () => state.facts }, cost: { costUsd: async () => 0 }, onChange: [async (change) => { await queueAttention({ store: h.store, now: () => new Date(clock.ms) }, change); }], now: () => new Date(clock.ms) });
   return { world, h, registry, chat, clock, tracking, sessions, notices, state, people, requested };
 }
 
