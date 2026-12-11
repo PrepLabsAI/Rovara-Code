@@ -213,38 +213,45 @@ export async function setProjectMemberRole(deps: AdminActionDependencies, admin:
   const current = await projectGrant(deps, project, developerId, companyId);
   const from: ProjectRoleChange["from"] = current === undefined ? "none" : WORD_OF_GRANT[current.role];
   if (from === role) return { outcome: "already_member", role };
-  if (from === "maintainer") {
-    const maintainers = (await listProjectMembers(deps, project, companyId)).filter((member) => member.role === "administrator" && member.developerId !== developerId);
-    if (maintainers.length === 0) throw agentXError("CONFIG_INVALID", LAST_MAINTAINER_WORDS);
-  }
+  if (from === "maintainer") await requireAnotherMaintainer(deps, project, developerId, companyId);
   const record = rawOutboxPut(deps.tableName, stageAuditOf(audit({ from, to: role })));
-  const stored = GRANT_OF_WORD[role];
   const now = new Date(deps.now()).toISOString();
   try {
-    if (current === undefined) {
-      await deps.documentClient.send(new TransactWriteCommand({ TransactItems: [
-        { Put: {
-          TableName: deps.tableName,
-          Item: { ...grantKeyFor(companyId, developerId, project), entityType: "MEMBERSHIP", ownerKey: developerId, projectName: project, role: stored, grantId: randomUUID(), grantedBy: admin, grantedAt: now },
-          ConditionExpression: "attribute_not_exists(pk)",
-        } },
-        { Put: { TableName: deps.tableName, Item: { ...projectMemberKey(project, developerId, companyId), entityType: "PROJECT_MEMBER", role: stored, grantedAt: now } } },
-        record,
-      ] }));
-      return { outcome: "granted", from, to: role };
-    }
-    const change = { UpdateExpression: "SET #role = :to, roleChangedAt = :at, roleChangedBy = :by", ConditionExpression: "#role = :from", ExpressionAttributeNames: { "#role": "role" }, ExpressionAttributeValues: { ":to": stored, ":from": current.role, ":at": now, ":by": admin } };
-    await deps.documentClient.send(new TransactWriteCommand({ TransactItems: [
-      { Update: { TableName: deps.tableName, Key: grantKeyFor(companyId, developerId, project), ...change } },
-      { Update: { TableName: deps.tableName, Key: projectMemberKey(project, developerId, companyId), ...change } },
-      record,
-    ] }));
-    return { outcome: role === "maintainer" ? "promoted" : "demoted", from, to: role };
+    await deps.documentClient.send(new TransactWriteCommand({ TransactItems: current === undefined ? newGrantItems(deps, admin, project, developerId, companyId, role, now, record) : roleChangeItems(deps, admin, project, developerId, companyId, current.role, role, now, record) }));
   } catch (error) {
     if (!conditionFailed(error)) throw error;
     // Someone changed this grant between the read and the write: say so rather than guess which of the two won.
     throw agentXError("CHANGE_STALE", "This person's role changed while you were changing it. Reload and try again.");
   }
+  return { outcome: current === undefined ? "granted" : role === "maintainer" ? "promoted" : "demoted", from, to: role };
+}
+
+type RawPut = ReturnType<typeof rawOutboxPut>;
+
+/** A maintainer is lowered only while another one stays: the project's maintainers, counted from the project's side of each grant, without this person. */
+async function requireAnotherMaintainer(deps: AdminActionDependencies, project: string, developerId: string, companyId: string): Promise<void> {
+  const others = (await listProjectMembers(deps, project, companyId)).filter((member) => member.role === "administrator" && member.developerId !== developerId);
+  if (others.length === 0) throw agentXError("CONFIG_INVALID", LAST_MAINTAINER_WORDS);
+}
+
+/** A person with no grant gets both rows of one, at the role asked, and the audit record, in one transaction. */
+function newGrantItems(deps: AdminActionDependencies, admin: { issuer: string; subject: string }, project: string, developerId: string, companyId: string, role: ProjectRoleWord, now: string, record: RawPut) {
+  const stored = GRANT_OF_WORD[role];
+  return [
+    { Put: { TableName: deps.tableName, Item: { ...grantKeyFor(companyId, developerId, project), entityType: "MEMBERSHIP", ownerKey: developerId, projectName: project, role: stored, grantId: randomUUID(), grantedBy: admin, grantedAt: now }, ConditionExpression: "attribute_not_exists(pk)" } },
+    { Put: { TableName: deps.tableName, Item: { ...projectMemberKey(project, developerId, companyId), entityType: "PROJECT_MEMBER", role: stored, grantedAt: now } } },
+    record,
+  ];
+}
+
+/** A person with a grant has the role on both rows changed, each conditioned on the role it was read at, and the audit record, in one transaction. */
+function roleChangeItems(deps: AdminActionDependencies, admin: { issuer: string; subject: string }, project: string, developerId: string, companyId: string, was: "administrator" | "developer", role: ProjectRoleWord, now: string, record: RawPut) {
+  const change = { UpdateExpression: "SET #role = :to, roleChangedAt = :at, roleChangedBy = :by", ConditionExpression: "#role = :from", ExpressionAttributeNames: { "#role": "role" }, ExpressionAttributeValues: { ":to": GRANT_OF_WORD[role], ":from": was, ":at": now, ":by": admin } };
+  return [
+    { Update: { TableName: deps.tableName, Key: grantKeyFor(companyId, developerId, project), ...change } },
+    { Update: { TableName: deps.tableName, Key: projectMemberKey(project, developerId, companyId), ...change } },
+    record,
+  ];
 }
 
 /** The most people the "who can I add" list holds, and the most member rows one read looks at. */
@@ -261,38 +268,46 @@ export async function listProjectCandidates(deps: AdminActionDependencies, proje
   if (deps.signInTableName === undefined) return undefined;
   const company = requireNamedCompany(companyId);
   const onProject = new Set((await listProjectMembers(deps, project, company)).map((member) => member.developerId));
+  const eligible = await plainMemberIds(deps, deps.signInTableName, company, onProject);
+  const named = await namedCandidates(deps, eligible.ids.slice(0, PROJECT_CANDIDATES_MAX));
+  return { candidates: named.sort((a, b) => a.name.localeCompare(b.name, "en") || a.developerId.localeCompare(b.developerId)), complete: eligible.complete && eligible.ids.length <= PROJECT_CANDIDATES_MAX };
+}
+
+/** The ids of the company's live plain members who are not in `except`, read from the company's own member list; `complete` is false when the read stopped at its row limit. */
+async function plainMemberIds(deps: AdminActionDependencies, table: string, company: string, except: ReadonlySet<string>): Promise<{ ids: string[]; complete: boolean }> {
   const pk = companyScoped(company, "MEMBERS");
-  const eligible: string[] = [];
+  const ids: string[] = [];
   let start: Record<string, unknown> | undefined;
-  let rows = 0, complete = true;
+  let rows = 0;
   do {
     const page = await deps.documentClient.send(new QueryCommand({
-      TableName: deps.signInTableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :member)", ExpressionAttributeValues: { ":pk": pk, ":member": "MEMBER#" }, ConsistentRead: true,
+      TableName: table, KeyConditionExpression: "pk = :pk AND begins_with(sk, :member)", ExpressionAttributeValues: { ":pk": pk, ":member": "MEMBER#" }, ConsistentRead: true,
       ...(start === undefined ? {} : { ExclusiveStartKey: start }),
     })) as { Items?: Array<Record<string, unknown>>; LastEvaluatedKey?: Record<string, unknown> };
     for (const item of page.Items ?? []) {
       rows += 1;
       const personId = item.personId;
-      if (item.pk !== pk || item.entityType !== "COMPANY_MEMBER_VIEW" || item.companyId !== company || typeof personId !== "string" || item.sk !== `MEMBER#${personId}`) continue;
-      if (item.role !== "member" || item.revokedAt !== undefined || onProject.has(personId)) continue;
-      eligible.push(personId);
+      const own = item.pk === pk && item.entityType === "COMPANY_MEMBER_VIEW" && item.companyId === company && typeof personId === "string" && item.sk === `MEMBER#${personId}`;
+      if (own && item.role === "member" && item.revokedAt === undefined && !except.has(personId)) ids.push(personId);
     }
     start = page.LastEvaluatedKey;
-    if (start !== undefined && rows >= CANDIDATE_ROWS_MAX) { complete = false; break; }
+    if (start !== undefined && rows >= CANDIDATE_ROWS_MAX) return { ids, complete: false };
   } while (start !== undefined);
-  if (eligible.length > PROJECT_CANDIDATES_MAX) complete = false;
+  return { ids, complete: true };
+}
+
+/** Each person with the name they signed in under (a person with no readable name, or who was removed, is left out), a few at a time. */
+async function namedCandidates(deps: AdminActionDependencies, ids: readonly string[]): Promise<Array<{ developerId: string; name: string }>> {
   const named: Array<{ developerId: string; name: string }> = [];
-  const wanted = eligible.slice(0, PROJECT_CANDIDATES_MAX);
-  for (let at = 0; at < wanted.length; at += CANDIDATE_NAME_BATCH) {
-    const names = await Promise.all(wanted.slice(at, at + CANDIDATE_NAME_BATCH).map(async (developerId) => {
+  for (let at = 0; at < ids.length; at += CANDIDATE_NAME_BATCH) {
+    const names = await Promise.all(ids.slice(at, at + CANDIDATE_NAME_BATCH).map(async (developerId) => {
       const record = await signInItem(deps, { pk: `DEVELOPER#${developerId}`, sk: "META" });
-      if (record === undefined || record.revoked === true) return undefined;
-      const name = profileDisplayName(record as Parameters<typeof profileDisplayName>[0]);
+      const name = record === undefined || record.revoked === true ? undefined : profileDisplayName(record);
       return name === undefined ? undefined : { developerId, name };
     }));
     for (const one of names) if (one !== undefined) named.push(one);
   }
-  return { candidates: named.sort((a, b) => a.name.localeCompare(b.name, "en") || a.developerId.localeCompare(b.developerId)), complete };
+  return named;
 }
 
 /** Revoked where the grant lives for `companyId` (the caller's LIVE membership): the company's own partition. */

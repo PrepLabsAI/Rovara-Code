@@ -8,6 +8,9 @@ const PLAIN_VERSION = /^\d{1,4}(?:\.\d{1,4}){0,2}$/u;
 /** The most languages the page lists. */
 export const LANGUAGES_FOUND_MAX = 12;
 
+/** The one plain version the scan's files pin for a language's tool, or none. */
+const pinnedVersions = (scan: ScanRepo, tool: string): string[] => scan.versions.filter((version) => version.tool === tool && PLAIN_VERSION.test(version.spec.trim())).map((version) => version.spec.trim());
+
 /** Each language the scans found, in the order the repositories were scanned, with its version where the files pin one plain number: "Python 3.12", "Node 20", "Go". Empty when none was found or no scan could be read. */
 export function languagesFoundOf(scans: readonly ScanRepo[] | undefined): string[] {
   const found = new Map<string, Set<string>>();
@@ -16,8 +19,8 @@ export function languagesFoundOf(scans: readonly ScanRepo[] | undefined): string
       const name = LANGUAGE_NAMES[ecosystem.id];
       if (name === undefined) continue;
       const versions = found.get(name) ?? new Set<string>();
+      for (const version of pinnedVersions(scan, ecosystem.id)) versions.add(version);
       found.set(name, versions);
-      for (const version of scan.versions) if (version.tool === ecosystem.id && PLAIN_VERSION.test(version.spec.trim())) versions.add(version.spec.trim());
     }
   }
   return [...found].flatMap(([name, versions]) => (versions.size === 0 ? [name] : [...versions].map((version) => `${name} ${version}`))).slice(0, LANGUAGES_FOUND_MAX);

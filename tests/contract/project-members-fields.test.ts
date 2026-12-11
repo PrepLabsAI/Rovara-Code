@@ -196,7 +196,9 @@ describe("PUT members/{person} with { role }", () => {
     const w = shop();
     const byAdmin = await w.put(ADMIN, "shop", MAINT, { role: "contributor" });
     expect(byAdmin.status).toBe(400);
-    expect(byAdmin.body).toMatchObject({ error: { code: "CONFIG_INVALID", message: expect.stringContaining("A project needs at least one maintainer. Make someone else a maintainer first.") } });
+    const refusal = byAdmin.body.error as { code: string; message: string };
+    expect(refusal.code).toBe("CONFIG_INVALID");
+    expect(refusal.message).toContain("A project needs at least one maintainer. Make someone else a maintainer first.");
     expect((await w.put(MAINT, "shop", MAINT, { role: "contributor" })).status).toBe(400);
     expect(w.storedRole(MAINT, "shop")).toBe("administrator");
     expect(w.sideRole(MAINT, "shop")).toBe("administrator");

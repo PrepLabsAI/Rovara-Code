@@ -1,7 +1,7 @@
 // MB-FIELDS (mocks 12-11, Cloud's Home, How we work and Lessons screens): the fields Code names where it really holds the data, and ABSENT where it does not. What each is made from is said in its test.
 import { describe, expect, it } from "vitest";
 import {
-  HOW_WE_WORK_WHEN_WORDS, HowWeWorkViewSchema, LessonViewSchema, PLAYBOOK_FILE_PATH, TaskViewNeedsSchema, lessonKey, type AuditEvent, type AuditSink, type OrgId, type ProjectDefinition, type TaskViewCore,
+  HOW_WE_WORK_WHEN_WORDS, HowWeWorkViewSchema, LessonViewSchema, PLAYBOOK_FILE_PATH, TaskViewNeedsSchema, lessonKey, type AuditSink, type OrgId, type ProjectDefinition, type TaskViewCore,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { languagesFoundOf } from "../../packages/broker/src/core/playbook/languages-found.js";
@@ -107,7 +107,7 @@ describe("rules made from lessons, and the languages, on the service's page", ()
   });
   it("another company's lesson with the same id names nothing here (the lesson is read from this company's own partition)", async () => {
     const w = world();
-    await putLesson(w.store, "OTHER-COMPANY-TITLE", "org_bbbbbbbbbbbbbbbbbbbb" as OrgId);
+    await putLesson(w.store, "OTHER-COMPANY-TITLE", "org_bbbbbbbbbbbbbbbbbbbb");
     await addTeamRule(w.store, COMPANY, "payments", { lessonId: LESSON, paragraph: "Mine.", stages: ["PLAN"] }, () => T0);
     const { view } = await w.service.state("payments");
     expect(JSON.stringify(view)).not.toContain("OTHER-COMPANY-TITLE");
