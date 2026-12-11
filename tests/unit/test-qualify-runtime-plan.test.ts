@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ec2WorkerBootScript, Ec2RuntimeBindingSchema } from "../../packages/contracts/src/session.js";
 import { canonicalJson } from "../../packages/contracts/src/index.js";
 import { ec2Binding } from "../../packages/cli/src/setup/project-add.js";
-import { classifyGetObjectFailure, describeRegisteredRows, parseQualifyArgs, planTestQualification, qualificationBinding, roleNameFromArn, renderQualificationUserData, runTestQualification, type QualificationEffects, type QualificationFacts } from "../../scripts/test-qualify-runtime.js";
+import { BETA_ENTRY, assertTargetAccount, classifyGetObjectFailure, describeRegisteredRows, formatQualificationPlan, parseQualifyArgs, planTestQualification, resolveQualifyTarget, qualificationBinding, roleNameFromArn, renderQualificationUserData, runTestQualification, type QualificationEffects, type QualificationFacts } from "../../scripts/test-qualify-runtime.js";
 
 const ENV = "agentxlivetest123";
 const RUN_ID = "0b6e6f0e-5d3b-4f0e-9d3a-2f1c4b7a8e90";
@@ -15,6 +15,7 @@ const INSTANCE_ID = "i-0123456789abcdef0";
 const PREFLIGHT_KEY = `e2e-runtime/${RUN_ID}/preflight.json`;
 const bootScript = readFileSync(new URL("../../packages/worker/ec2/boot.sh", import.meta.url), "utf8");
 
+const BETA_REFUSAL = /only targets the allowlisted BETA installation/;
 const input = { env: ENV, profile: "agentx-test", region: "us-east-1", runId: RUN_ID, workspaceId: WORKSPACE_ID };
 const plan = (overrides: Partial<typeof input> = {}, allowlist?: readonly string[]) => planTestQualification({ ...input, ...overrides }, allowlist);
 
@@ -143,6 +144,86 @@ describe("parseQualifyArgs", () => {
     expect(() => parseQualifyArgs(["apply", "--env", ENV, "--profile", "p"])).toThrow("unexpected argument apply");
     expect(() => parseQualifyArgs(["--env", ENV, "--profile", "p", "--instance-type", "x"])).toThrow("unknown option --instance-type");
     expect(() => parseQualifyArgs(["--env", ENV, "--env", ENV, "--profile", "p"])).toThrow("--env was given twice");
+  });
+});
+
+describe("the beta allowlist entry", () => {
+  // An AWS documentation placeholder stands for beta here: the public repository holds only the digest of the real id (see BETA_ENTRY).
+  const BETA = "123456789012";
+  const OTHER = "111122223333";
+  const beta = { ...BETA_ENTRY, accountSha256: createHash("sha256").update(BETA).digest("hex") };
+  const resolve = (overrides: { env?: string; profile?: string; account?: string | undefined } = {}, allowlist: readonly string[] = [ENV]) =>
+    resolveQualifyTarget({ env: "production", profile: "rovara-beta", account: BETA, ...overrides }, allowlist, beta);
+
+  it("accepts the beta account with its own profile in a dry run: the plan is made and names BETA, with no AWS call", () => {
+    const args = parseQualifyArgs(["--env", "production", "--profile", "rovara-beta", "--account", BETA]);
+    expect(args).toEqual({ env: "production", profile: "rovara-beta", region: "us-east-1", apply: false, account: BETA });
+    const target = resolve(args);
+    expect(target).toMatchObject({ env: "production", installation: "BETA", account: BETA });
+    const planInput = { ...input, env: target.env, profile: args.profile, installation: target.installation };
+    const steps = planTestQualification(planInput, [target.env]);
+    expect(steps.map((step) => step.id)).toEqual(plan().map((step) => step.id));
+    expect(formatQualificationPlan(steps, planInput)).toMatch(/^BETA qualification plan for production /);
+  });
+
+  it("refuses an unknown account, a missing one, and (by the shipped digest) every placeholder id", () => {
+    expect(() => resolve({ account: OTHER })).toThrow(/not the allowlisted one/);
+    expect(() => resolve({ account: "000000000000" })).toThrow(/not the allowlisted one/);
+    expect(() => resolve({ account: undefined })).toThrow(/--account <12 digits> is required/);
+    // The shipped entry refuses every placeholder id too.
+    expect(() => resolveQualifyTarget({ env: "production", profile: "rovara-beta", account: BETA }, [ENV])).toThrow(/not the allowlisted one/);
+  });
+
+  it("refuses an allowlisted name with the wrong account, and an account given for a TEST name", () => {
+    expect(() => resolve({ env: "production", account: OTHER })).toThrow(BETA_REFUSAL);
+    expect(() => resolve({ env: ENV, account: BETA })).toThrow("--account is only for the beta installation");
+    expect(() => resolve({ env: ENV, account: OTHER })).toThrow("--account is only for the beta installation");
+    expect(resolve({ env: ENV, account: undefined })).toMatchObject({ env: ENV, installation: "TEST" });
+  });
+
+  it("refuses every profile that is not listed, and any other name", () => {
+    for (const profile of ["agentx-test", "agentx-admin", "default", "rovara-beta-ro", "rovara-beta-proof-runner", ""]) expect(() => resolve({ profile })).toThrow(/is not allowlisted for it/);
+    expect(() => resolve({ env: "staging" })).toThrow("only targets allowlisted TEST installations");
+    // The TEST file can never admit the beta name: listing it there does not skip the account and profile checks.
+    expect(() => resolve({ account: OTHER }, [ENV, "production"])).toThrow(BETA_REFUSAL);
+    expect(() => resolve({ profile: "agentx-test" }, [ENV, "production"])).toThrow(/is not allowlisted for it/);
+    // The plan itself still refuses the name when it is not handed the allowlist the target resolved.
+    expect(() => plan({ env: "production" })).toThrow("only targets allowlisted TEST installations");
+  });
+
+  it("maps the legacy stacks and the SSM prefix explicitly, and refuses a part it does not map", () => {
+    const target = resolve();
+    expect(target.stackName("control-plane")).toBe("AgentXControlPlane");
+    expect(target.stackName("foundation")).toBe("AgentXProductionFoundation");
+    expect(target.stackName("runtime")).toBe("AgentXProductionRuntime");
+    expect(() => target.stackName("gateway")).toThrow(/maps no stack for gateway/);
+    expect(target.settingsPrefix).toBe("/agentx/production/");
+    expect(target.derivesCatalogFromName).toBe(false);
+    // A TEST name keeps the named-environment derivation.
+    const test = resolve({ env: ENV, account: undefined });
+    expect(test.stackName("control-plane")).toBe(`agentx-${ENV}-control-plane`);
+    expect(test.settingsPrefix).toBe(`/agentx/${ENV}/`);
+  });
+
+  it("checks sts get-caller-identity against the account before any write (STS mocked)", async () => {
+    const target = resolve();
+    await expect(assertTargetAccount(target, async () => BETA)).resolves.toBeUndefined();
+    await expect(assertTargetAccount(target, async () => OTHER)).rejects.toThrow(/nothing was created/);
+    await expect(assertTargetAccount(target, async () => undefined)).rejects.toThrow(/nothing was created/);
+    // A TEST target has no account and makes no STS read.
+    let reads = 0;
+    await assertTargetAccount(resolve({ env: ENV, account: undefined }), async () => { reads += 1; return OTHER; });
+    expect(reads).toBe(0);
+  });
+
+  // With the real ids in the environment (the public repository holds neither): the shipped entry admits beta and refuses the release account.
+  const realBeta = process.env["TEST_QUALIFY_BETA_ACCOUNT"];
+  const realRelease = process.env["TEST_QUALIFY_RELEASE_ACCOUNT"];
+  it.skipIf(realBeta === undefined || realRelease === undefined)("the shipped entry admits the beta account and refuses the release account (real ids from the environment)", () => {
+    expect(resolveQualifyTarget({ env: "production", profile: "rovara-beta", account: realBeta }, [ENV])).toMatchObject({ installation: "BETA", account: realBeta });
+    expect(() => resolveQualifyTarget({ env: "production", profile: "rovara-beta", account: realRelease }, [ENV])).toThrow(BETA_REFUSAL);
+    expect(() => resolveQualifyTarget({ env: "production", profile: "agentx-test", account: realRelease }, [ENV])).toThrow(/is not allowlisted for it/);
+    expect(() => resolveQualifyTarget({ env: ENV, profile: "agentx-test", account: realRelease }, [ENV])).toThrow("--account is only for the beta installation");
   });
 });
 
