@@ -135,7 +135,7 @@ const projectSetupRuntime = createReadinessGatedProjectSetupRuntime(containedRun
   controlPlaneUrl: requiredEnvironment("AGENTX_CONTROL_PLANE_URL"),
 }));
 // Rung 3: this host's signed-in runner (`signedInUnitRunnerOf`). NONE is built yet, so it is undefined, `task.signedInRunner.v1` is not advertised, and a plan is never asked for signed-in checks. When a real runner is built it is set here, and the
-// feature is listed on /ping for exactly as long as it is set (a worker without one keeps every signed-in row "Could not check", which holds back requirements a plain test would have proved).
+// feature is listed on /ping for exactly as long as it is set (a worker without one keeps every signed-in row "Couldn't check", which holds back requirements a plain test would have proved).
 const signedInUnitRunner: SignedInUnitRunner | undefined = undefined as SignedInUnitRunner | undefined;
 const applicationChecks = createApplicationChecksFeatureMonitor({ environment: process.env });
 applicationChecks.start();

@@ -473,7 +473,7 @@ async function forWorkerFeatures(
       workspaceId: invocation.workspaceId,
     }));
   }
-  // Rung 3: the signed-in checks guidance goes only to a worker that has a real signed-in runner (`task.signedInRunner.v1`); any other would keep every signed-in row "Could not check".
+  // Rung 3: the signed-in checks guidance goes only to a worker that has a real signed-in runner (`task.signedInRunner.v1`); any other would keep every signed-in row "Couldn't check".
   const unsigned = withoutSignedInChecks(planned, features);
   const qualified = withoutPlanQuality(unsigned, features);
   if (qualified !== unsigned) {

@@ -27,7 +27,7 @@ export interface ApplicationPlanningPorts {
   /** ONE-PLAN 1210: how the project's app signs people in, from the project profile (R3-1); undefined when the profile has none. Judged by `sessionPathOf` into what the planner is offered. A read that fails is "nothing known". */
   authFacts?(task: ApplicationTask): Promise<AuthFacts | undefined>;
   /**
-   * Whether a real signed-in runner exists for this install's workers. The planner is offered signed-in scenarios (`sessionPath` and `role`) ONLY when it is true: with no runner every signed-in row reads "Could not check", and weakest-wins
+   * Whether a real signed-in runner exists for this install's workers. The planner is offered signed-in scenarios (`sessionPath` and `role`) ONLY when it is true: with no runner every signed-in row reads "Couldn't check", and weakest-wins
    * then holds back a requirement a plain test would have proved. Absent (every host today): false, the planner is told nothing about signing in and plans as before.
    */
   signedInRunner?: boolean;
@@ -47,7 +47,7 @@ const MAX_SETUP_BYTES = 24 * 1024 * 1024;
 const unknown = (reason: string): Extract<FeatureE2EPlanningContextResult, { status: "unknown" }> => ({ status: "unknown", reason });
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
-/** The signed-in offer for the profile's auth facts, only when a real signed-in runner exists (with none every signed-in row reads "Could not check"): otherwise nothing, and the planner plans as before. */
+/** The signed-in offer for the profile's auth facts, only when a real signed-in runner exists (with none every signed-in row reads "Couldn't check"): otherwise nothing, and the planner plans as before. */
 const signedInOfferWhenRunnable = (ports: Pick<ApplicationPlanningPorts, "signedInRunner">, auth: AuthFacts | undefined) => (ports.signedInRunner === true ? signedInOfferOf(auth) : undefined);
 
 /** The approved setup is source only after its bytes, issuer, policy, repository, proposal and candidate have all been verified. */

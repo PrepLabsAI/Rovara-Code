@@ -214,7 +214,7 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean): stri
 ].join("\n");
 
 /**
- * A planning prompt as a worker that has no signed-in runner gets it: without the signed-in checks guidance. Such a worker keeps every signed-in row "Could not check", and weakest-wins would then hold back a requirement a plain test proves, so the planner is
+ * A planning prompt as a worker that has no signed-in runner gets it: without the signed-in checks guidance. Such a worker keeps every signed-in row "Couldn't check", and weakest-wins would then hold back a requirement a plain test proves, so the planner is
  * not asked for `signedInChecks` unless the executing worker lists `task.signedInRunner.v1`.
  */
 export function withoutSignedInChecksText(prompt: string): string {

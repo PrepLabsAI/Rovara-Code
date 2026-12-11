@@ -169,7 +169,7 @@ describe("the proof rule", () => {
   it("a signed-out visit that met a login page is 'could not check: the page needs sign-in', never a failure of the change", () => {
     expect(run([{ id: "pc1.1", before: "needs_sign_in", after: "needs_sign_in" }])).toEqual({ claimId: "1", result: "could_not_check", reason: "needs_sign_in", checkIds: ["pc1"] });
     expect(run([{ id: "pc1.1", before: "fail", after: "needs_sign_in" }])).toMatchObject({ result: "could_not_check", reason: "needs_sign_in" });
-    expect(PAGE_CHECK_PROOF_WORDS.needs_sign_in).toBe("Could not check: the page needs sign-in");
+    expect(PAGE_CHECK_PROOF_WORDS.needs_sign_in).toBe("Couldn't check: the page needs sign-in");
     // A wall only on the base code is a base that did not answer: nothing is proven, and it is not the change's failure either.
     expect(run([{ id: "pc1.1", before: "needs_sign_in", after: "pass" }])).toMatchObject({ result: "could_not_check", reason: "base_not_run" });
     // A page that really shows content and lacks the element still fails the change.
