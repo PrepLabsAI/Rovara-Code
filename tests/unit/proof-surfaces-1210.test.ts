@@ -32,7 +32,7 @@ describe("the description's Proven line carries the record's checks sentence", (
 
 describe("passed never sits beside 0 proven (the shared checks sentence)", () => {
   const checks = (...results: Array<"pass" | "fail" | "failing_before" | "could_not_run">) => results.map((result, index) => ({ name: `check ${String(index)}`, result, link: "" }));
-  const proven = { id: "1", text: "Adds", status: "proven" as const, evidence: [{ kind: "check" as const, label: "t", link: "" }] };
+  const proven = { id: "1", text: "Adds", status: "proven" as const, provenBy: "test" as const, evidence: [{ kind: "check" as const, label: "t", link: "" }] };
   const unproven = { id: "2", text: "Multiplies", status: "not_checked" as const, evidence: [] };
   it("no requirement proven: the clean checks are said to prove nothing, in every surface's words", () => {
     expect(proofChecksSentence(record({ checks: checks("pass", "pass", "pass") }))).toBe("3 checks ran clean, but none of them proves a requirement.");
@@ -53,8 +53,8 @@ describe("passed never sits beside 0 proven (the shared checks sentence)", () =>
 
 describe("the merge box's proof line", () => {
   it("proven: the plain count, no choices", () => {
-    const proven = record({ level: "proven", requirements: [{ id: "1", text: "Adds", status: "proven", evidence: [{ kind: "check", label: "pytest unit tests", link: "" }] }], checks: [{ name: "pytest unit tests", result: "pass", link: "" }] });
-    expect(mergeBoxProofLine(proven)).toBe("Proof: Proven 1 of 1. Checks: 1 passed.");
+    const proven = record({ level: "proven", requirements: [{ id: "1", text: "Adds", status: "proven", provenBy: "test", evidence: [{ kind: "check", label: "pytest unit tests", link: "" }] }], checks: [{ name: "pytest unit tests", result: "pass", link: "" }] });
+    expect(mergeBoxProofLine(proven)).toBe("Proof: Proven 1 of 1. Proven: test - pytest unit tests. Checks: 1 passed.");
   });
   it("not proven: the sentence, the two choices, and the checks, never 'Proven 0 of 2'", () => {
     const words = mergeBoxProofLine(record());

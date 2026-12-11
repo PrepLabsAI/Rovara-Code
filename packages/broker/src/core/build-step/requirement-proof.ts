@@ -77,7 +77,7 @@ function failingTestsOf(read: EvidencePackRead | undefined): Map<string, string[
 export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnType<typeof proofParts>, proof: ProofContext | undefined, files: ChangedFilesRead | undefined, extra: { baseline?: ProofBaseline | undefined; proofLink?: string | undefined; notChecked?: readonly NotCheckedItem[] | undefined; setupFilesExcluded?: number | undefined } = {}): ProofSummary {
   const changed = files?.files ?? [];
   return buildProofSummary({
-    table: parts?.table ?? { rows: [], notTested: [] }, criteria: parts?.criteria, claimTexts: parts?.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows, pictures: parts?.pictures,
+    table: parts?.table ?? { rows: [], notTested: [] }, criteria: parts?.criteria, claimTexts: parts?.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows, pictures: parts?.pictures, ...parts?.assertionFacts,
     baseline: extra.baseline, failingTests: failingTestsOf(proof?.evidence?.read), proofLink: extra.proofLink, notChecked: extra.notChecked,
     ...(files === undefined || workflow.candidate === undefined ? {} : {
       candidate: {
@@ -92,7 +92,7 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
 async function storedBaselineOf(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<ProofBaseline | undefined> {
   const failed = proofCheckResults(workflow).filter((result) => result.status === "FAILED").map((result) => result.checkId);
   if (failed.length === 0) return undefined;
-  const entries = await alreadyFailingForResults({ store: deps.store, now: () => (deps.now?.() ?? new Date()).getTime(), env: process.env }, { companyId: deps.companyId, project: task.project, taskId: task.taskId });
+  const entries = await alreadyFailingForResults({ store: deps.store, now: () => (deps.now?.() ?? new Date()).getTime() }, { companyId: deps.companyId, project: task.project, taskId: task.taskId });
   return entries.length === 0 ? undefined : { knownFailingCheckIds: new Set(), failingTestsByCheck: new Map(failed.map((checkId) => [checkId, baselineIdsFor(checkId, entries)])) };
 }
 

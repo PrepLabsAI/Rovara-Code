@@ -161,7 +161,7 @@ export function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[
   return parts.table.rows.filter((row) => parts.criteria?.has(row.claimId) !== true).map((row) => {
     const reason = row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason;
     // ONE-PLAN 1210: the proof record's rule is the only one (proof-summary.ts): a requirement a passed check covers, or a picture of its page proves, is proven (a row that was already proven keeps what it says), so the verdict's count, the table's words and the task page's count agree.
-    if (row.result !== "proven" && parts.provenIds?.has(row.claimId) === true) return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: "proven" as const };
+    if (row.result !== "proven" && parts.provenIds?.has(row.claimId) === true) return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: "proven" as const, provenBy: parts.provenIds?.get(row.claimId)?.method };
     // A requirement none of whose checks could run is "not proven (its check couldn't run)", never "not tested"; one whose only checks were already failing before the change is "not proven (already failing before this change)", never failed.
     const noVerdict = row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked");
     const alreadyFailing = noVerdict && allAlreadyFailing(row.evidence);
@@ -253,7 +253,7 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     ...((): Pick<PrVerdictInput, "used"> => { const used = context.lessonsUsed; return used === undefined || used.count <= 0 ? {} : { used: { lessons: used.count, wikiPages: 0 } }; })(),
   };
   // ONE-PLAN 1210 (PLAN.md 5.5): the description's Proven line ends with the proof record's checks sentence, the words the task page, Slack and Linear say.
-  return prVerdictOf({ ...verdictInput, ...(parts === undefined ? {} : { proof: buildProofSummary({ table: parts.table, criteria: parts.criteria, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: context.proof?.scenarioRows, pictures: parts.pictures }) }) });
+  return prVerdictOf({ ...verdictInput, ...(parts === undefined ? {} : { proof: buildProofSummary({ table: parts.table, criteria: parts.criteria, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: context.proof?.scenarioRows, pictures: parts.pictures, ...parts.assertionFacts }) }) });
 }
 
 // ---- drawers

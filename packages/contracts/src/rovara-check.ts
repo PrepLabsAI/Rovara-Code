@@ -21,6 +21,7 @@
 // neutral refusal that echoes nothing, never a throw and never a guess.
 import { z } from "zod";
 import { inertEvidenceText } from "./evidence-inert.js";
+import { PROVEN_BY_WORDS } from "./proof-words.js";
 import type { ChangeRequestStatus } from "./plugins/code-host.js";
 import { PROOF_HOLD_REASONS, PROOF_HOLD_WORDS, proofHoldLine, type ProofHoldReason } from "./test-proof.js";
 import { NO_CI_OWN_CHECKS_WORDS } from "./rovara-code.js";
@@ -153,7 +154,7 @@ function finish(input: { status: RovaraCheckPayload["status"]; conclusion?: Rova
 function proofLines(proof: z.infer<typeof RovaraCheckInputSchema>["proof"]): string[] {
   if (proof.kind === "not_judged") return ["Not judged yet."];
   if (proof.kind === "held") return [proofHoldLine(proof.reasons)];
-  const lines = [proof.provenCount > 0 ? `Proven: ${String(proof.provenCount)} ${proof.provenCount === 1 ? "test fails" : "tests fail"} on the old code and ${proof.provenCount === 1 ? "passes" : "pass"} with the change.` : "Not held."];
+  const lines = [proof.provenCount > 0 ? `${PROVEN_BY_WORDS.test}. ${String(proof.provenCount)} ${proof.provenCount === 1 ? "test fails" : "tests fail"} on the old code and ${proof.provenCount === 1 ? "passes" : "pass"} with the change.` : "Not held."];
   if (proof.warns && proof.reasons.length > 0) lines.push(`Not proven: ${proof.reasons.map((reason: ProofHoldReason) => PROOF_HOLD_WORDS[reason]).join("; ")}.`);
   if (proof.relaxed) lines.push(RELAXED_WORDS);
   return lines;

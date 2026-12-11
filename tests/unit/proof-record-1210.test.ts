@@ -1,16 +1,16 @@
-// ONE-PLAN 1210 (PLAN.md 5.5, Appendix A.4, milestone M4): the proof of a task is ONE record. Every requirement links to the evidence that covers it; a requirement is proven when a passed check covers it (a file read for a
-// document, a picture of its page for a visual one); "passed" is never said beside "0 proven"; and what nothing covers is said plainly ("Not proven: no check covers N requirements"). The plan check that cannot block is in
+// ONE-PLAN 1210 (PLAN.md 5.5, Appendix A.4, milestone M4): the proof of a task is ONE record. Every requirement links to the evidence that covers it; a requirement is proven only by a passing check that verifies it (a test, a file read
+// for a document, or a browser assertion on the thing it names, run on the candidate build; a picture alone never proves it); "passed" is never said beside "0 proven"; and what nothing covers is said plainly ("Not proven: no check covers N requirements"). The plan check that cannot block is in
 // tests/integration/plan-check-advisory-1210.test.ts.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY_PROOF, addBrowserEvidenceToPack, builtinFileCheckCommand, checkCounts, consistentProof, mergeBoxProofWords, proofChecksSentence, proofCounts, proofLevelFor, proofLine, proofRequirementsSentence, unprovenRequirements,
+  EMPTY_PROOF, addBrowserEvidenceToPack, builtinFileCheckCommand, checkCounts, consistentProof, mergeBoxProofWords, proofChecksSentence, proofCounts, proofLevelFor, proofLine, proofRequirementsSentence, PICTURE_ONLY_WORDS, PROVEN_BY, PROVEN_BY_WORDS, provedByWords, unprovenRequirements,
   type BrowserEvidenceOutcome, type EvidencePackV2, type PlanDocument, type ProofRequirement, type ProofSummary,
 } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { buildProofTable } from "../../packages/broker/src/core/proof/proof-table.js";
 import { proofCheckResults, proofParts } from "../../packages/broker/src/core/proof/proof-section.js";
-import { NOT_TOLD_APART_WORDS, buildProofSummary, pictureProves, rowCountsAsProven, type ProofPictureInput } from "../../packages/broker/src/core/proof/proof-summary.js";
+import { NOT_TOLD_APART_WORDS, buildProofSummary, rowCountsAsProven, type ProofAssertionInput, type ProofPictureInput } from "../../packages/broker/src/core/proof/proof-summary.js";
 import { browserPicturesOf } from "../../packages/broker/src/core/proof/proof-pictures.js";
 import { requirementsOf } from "../../packages/broker/src/core/proof/pull-request-layout.js";
 import { requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
@@ -38,7 +38,7 @@ function workflowWith(proposed: Array<{ id: string; label: string; command: unkn
 }
 const task = { title: "Change" } as never;
 const proofLineOf = (body: string) => body.split("\n").find((line) => line.startsWith("**Proven**")) ?? "";
-const requirement = (id: string, status: ProofRequirement["status"], withEvidence = status === "proven"): ProofRequirement => ({ id, text: `Requirement ${id}`, status, evidence: withEvidence ? [{ kind: "check", label: "A check", link: "" }] : [] });
+const requirement = (id: string, status: ProofRequirement["status"], withEvidence = status === "proven"): ProofRequirement => ({ id, text: `Requirement ${id}`, status, ...(status === "proven" ? { provenBy: "test" as const } : {}), evidence: withEvidence ? [{ kind: "check", label: "A check", link: "" }] : [] });
 const summaryOf = (requirements: ProofRequirement[], checks: ProofSummary["checks"] = []): ProofSummary => ({ level: proofLevelFor(requirements, checks), requirements, checks, pictures: [], notChecked: [] });
 const passCheck = { name: "Unit tests", result: "pass" as const, link: "" };
 
@@ -112,9 +112,9 @@ describe("a docs change is proven by a file read", () => {
     const parts = proofParts(workflow, proof, readme)!;
     const record = buildProofSummary({ table: parts.table, criteria: parts.criteria, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow) });
     expect(record.level).toBe("proven");
-    expect(record.requirements).toMatchObject([{ id: "1", status: "proven", evidence: [{ kind: "file" }] }]);
+    expect(record.requirements).toMatchObject([{ id: "1", status: "proven", provenBy: "test", evidence: [{ kind: "file" }] }]);
     expect(record.checks).toMatchObject([{ result: "pass" }]);
-    expect(proofLine(record)).toBe("Proven: 1 of 1 requirement. Checks: 1 passed.");
+    expect(proofLine(record)).toBe("Proven: 1 of 1 requirement. Proven: test - README.md contains the new line. Checks: 1 passed.");
     const body = workflowPullRequestBody(task, workflow, "# Plan\n", undefined, { changedFiles: readme, proof });
     expect(proofLineOf(body)).toContain("1 of 1 requirements proven.");
     expect(body).not.toContain("Not proven: no check covers");
@@ -176,40 +176,158 @@ describe("a requirement a check proves is proven, and one nothing covers is said
   });
 });
 
-describe("a visual requirement is proven by a picture of its page", () => {
-  const plan = planOf({ claims: [{ id: "1", text: "An admin sees an Export button on /orders" }, { id: "2", text: "The export file has the table's columns" }], checks: { proposed: [], proves: {} } });
+const PLAN_DIGEST = "a".repeat(64);
+describe("visual proof (FABLE-VISUAL-PROOF-1210): a picture never proves; an assertion that names the thing, fails on the base and passes on the candidate does", () => {
+  const plan = planOf({ claims: [{ id: "1", text: "An admin sees an Export button on /orders; a member does not" }, { id: "2", text: "The export file has the table's columns" }], checks: { proposed: [], proves: {} } });
   const picture = (overrides: Partial<ProofPictureInput> = {}): ProofPictureInput => ({ page: "/orders", before: "evidence:aaa", after: "evidence:bbb", consoleErrors: { before: 0, after: 0 }, failedRequests: { before: 0, after: 0 }, ...overrides });
   const table = () => buildProofTable({ plan, checkResults: [], scenarioRows: [], testProof: undefined, candidateDigest: undefined });
+  const positive = (overrides: Partial<ProofAssertionInput> = {}): ProofAssertionInput => ({ requirementId: "1", check: "Orders page test", target: "Export button", polarity: "positive", method: "browser-signed-in", result: "pass", base: "fail", ranAgainst: DIGEST, frozenWith: PLAN_DIGEST, ...overrides });
+  const negative = (overrides: Partial<ProofAssertionInput> = {}): ProofAssertionInput => positive({ check: "Member orders page test", polarity: "negative", base: "pass", role: "member", ...overrides });
+  const build = (assertions: ProofAssertionInput[], extra: Partial<Parameters<typeof buildProofSummary>[0]> = {}) => buildProofSummary({ table: table(), checkResults: [], pictures: [picture()], assertions, candidateDigest: DIGEST, planDigest: PLAN_DIGEST, ...extra });
 
-  it("counts a picture of the page the requirement names as its proof, and leaves the non-visual requirement uncovered", () => {
-    const record = buildProofSummary({ table: table(), checkResults: [], pictures: [picture()] });
-    expect(record.requirements).toMatchObject([{ id: "1", status: "proven", evidence: [{ kind: "picture", link: "evidence:bbb" }] }, { id: "2", status: "not_checked", evidence: [] }]);
-    expect(record.pictures).toMatchObject([{ page: "/orders", before: "evidence:aaa", after: "evidence:bbb", consoleErrors: { before: 0, after: 0 } }]);
-    expect(record.level).toBe("partly_proven");
-    expect(record.notChecked.map((gap) => gap.what).join(" ")).not.toContain("Export button");
+  it("a picture alone means not proven: it is attached to the requirement and every surface says 'no check asserts this'", () => {
+    const record = buildProofSummary({ table: table(), checkResults: [{ checkId: "t0", label: "Unit tests", status: "PASS" }], pictures: [picture()], candidateDigest: DIGEST, planDigest: PLAN_DIGEST });
+    expect(record.requirements).toMatchObject([{ id: "1", status: "not_checked", evidence: [{ kind: "picture", link: "evidence:bbb" }] }, { id: "2", status: "not_checked", evidence: [] }]);
+    expect(record.level).not.toBe("proven");
+    expect(record.notChecked.map((gap) => gap.why)).toContain(PICTURE_ONLY_WORDS);
+    expect(PICTURE_ONLY_WORDS).toBe("Not proven: no check asserts this. Picture attached.");
+    expect(unprovenRequirements(record)[0]).toMatchObject({ id: "1", why: PICTURE_ONLY_WORDS });
+    expect(proofRequirementsSentence(record)).toBe("Not proven: no check covers 2 requirements. 1 requirement has a picture attached, but no check asserts it.");
   });
 
-  it("does not count a picture of a page that logs more errors or fails more requests than before, of another page, or one the plan does not tie to the requirement", () => {
-    for (const bad of [picture({ consoleErrors: { before: 0, after: 1 } }), picture({ failedRequests: { before: 0, after: 2 } }), picture({ page: "/settings" }), picture({ after: "" })]) {
-      expect(buildProofSummary({ table: table(), checkResults: [], pictures: [bad] }).requirements[0]!.status).toBe("not_checked");
+  it("an assertion that names the element, passes on the candidate and FAILS on the base proves it, and the requirement says which check", () => {
+    const record = build([positive()]);
+    expect(record.requirements[0]).toMatchObject({ id: "1", status: "proven", evidence: [{ kind: "browser", label: "Orders page test: Export button" }, { kind: "picture" }] });
+    expect(record.requirements[1]).toMatchObject({ id: "2", status: "not_checked" });
+    expect(provedByWords(record)).toBe("Proven: signed-in browser check - Orders page test: Export button.");
+    expect(proofLine(record)).toContain("Proven: signed-in browser check - Orders page test: Export button.");
+  });
+
+  it("every Proven says HOW, in the owner's exact words, from the method stored on the record", () => {
+    const words = { "browser-signed-in": "Proven: signed-in browser check", "browser-signed-out": "Proven: browser check (signed out)", "test-simulated-sign-in": "Proven: test (sign-in simulated)", test: "Proven: test" } as const;
+    expect(PROVEN_BY_WORDS).toEqual(words);
+    for (const method of PROVEN_BY) {
+      const record = build([positive({ method })]);
+      expect(record.requirements[0]).toMatchObject({ status: "proven", provenBy: method });
+      expect(provedByWords(record)).toBe(`${words[method]} - Orders page test: Export button.`);
+      expect(proofLine(record)).toContain(`${words[method]} - Orders page test: Export button.`);
+      expect(mergeBoxProofWords(record).sentence).not.toBe("");
     }
-    expect(pictureProves("1", "The export file has the table's columns", picture())).toBe(false);
-    expect(pictureProves("2", "The export file has the table's columns", picture(), new Map([["2", ["/orders"]]]))).toBe(true);
   });
 
-  it("flows from a browser run's pack to the verdict: the count, the table's words and the task page agree that it is proven", () => {
+  it("a requirement proven by several assertions says the weakest way among them", () => {
+    const record = build([positive({ method: "browser-signed-in" }), positive({ method: "test", check: "Orders unit test", target: "Export button" })]);
+    expect(record.requirements[0]).toMatchObject({ status: "proven", provenBy: "test" });
+  });
+
+  it("a record that says proven but not how reads as not proven, never as a bare Proven", () => {
+    const bare: ProofSummary = { level: "proven", requirements: [{ id: "1", text: "Adds", status: "proven", evidence: [{ kind: "check", label: "t", link: "" }] }], checks: [{ name: "t", result: "pass", link: "" }], pictures: [], notChecked: [] };
+    expect(consistentProof(bare).requirements[0]?.status).toBe("not_checked");
+    expect(proofRequirementsSentence(bare)).not.toMatch(/^Proven/u);
+    expect(provedByWords(bare)).toBeUndefined();
+  });
+
+  it("two methods on one record say both, strongest first", () => {
+    const record: ProofSummary = { level: "proven", requirements: [
+      { id: "1", text: "A", status: "proven", provenBy: "test", evidence: [{ kind: "check", label: "unit", link: "" }] },
+      { id: "2", text: "B", status: "proven", provenBy: "browser-signed-out", evidence: [{ kind: "browser", label: "login page", link: "" }] },
+    ], checks: [{ name: "unit", result: "pass", link: "" }], pictures: [], notChecked: [] };
+    expect(provedByWords(record)).toBe("Proven: browser check (signed out) - login page. Proven: test - unit.");
+  });
+
+  it("an assertion that passes on the base build too is not proven: it does not need the change", () => {
+    const record = build([positive({ base: "pass" })]);
+    expect(record.requirements[0]).toMatchObject({ status: "not_proven" });
+    expect(record.notChecked.map((gap) => gap.why).join(" ")).toContain("passes without the change");
+  });
+
+  it("a base build that did not run means 'couldn't check', never proven", () => {
+    const record = build([positive({ base: "not_run" })]);
+    expect(record.requirements[0]).toMatchObject({ status: "not_proven" });
+    expect(record.notChecked.map((gap) => gap.why).join(" ")).toContain("couldn't check");
+  });
+
+  it("a negative assertion alone (only 'not visible') never proves, however it ran", () => {
+    expect(build([negative({ base: "fail" }), negative()]).requirements[0]).toMatchObject({ status: "not_proven" });
+    expect(build([negative()]).notChecked.map((gap) => gap.why).join(" ")).toContain("negative assertion");
+  });
+
+  it("a negative assertion counts beside a positive that proves it", () => {
+    expect(build([positive({ role: "admin" }), negative()]).requirements[0]).toMatchObject({ status: "proven" });
+  });
+
+  it("every role the requirement names needs an assertion that holds for it", () => {
+    const roles = new Map([["1", ["admin", "member"]]]);
+    expect(build([positive({ role: "admin" })], { requirementRoles: roles }).requirements[0]).toMatchObject({ status: "not_proven" });
+    expect(build([positive({ role: "admin" })], { requirementRoles: roles }).notChecked.map((gap) => gap.why).join(" ")).toContain("member role");
+    expect(build([positive({ role: "admin" }), negative()], { requirementRoles: roles }).requirements[0]).toMatchObject({ status: "proven" });
+  });
+
+  it("an assertion that fails means not proven, even beside a passing one", () => {
+    expect(build([positive({ result: "fail" })]).requirements[0]).toMatchObject({ status: "not_proven" });
+    expect(build([positive(), negative({ result: "fail" })]).requirements[0]).toMatchObject({ status: "not_proven" });
+  });
+
+  it("an assertion that passes on a different element than the one named means not proven", () => {
+    const record = build([positive({ target: "Download link" }), positive({ target: "Exp" })]);
+    expect(record.requirements[0]).toMatchObject({ status: "not_proven" });
+    expect(record.notChecked.map((gap) => gap.why).join(" ")).toContain("does not name");
+  });
+
+  it("an assertion for another build or frozen with another plan proves nothing; neither does one for another requirement", () => {
+    expect(build([positive({ ranAgainst: "d".repeat(64) })]).requirements[0]!.status).toBe("not_checked");
+    expect(build([positive({ frozenWith: "b".repeat(64) })]).requirements[0]!.status).toBe("not_checked");
+    expect(build([positive({ requirementId: "2" })]).requirements[0]!.status).toBe("not_checked");
+    expect(build([positive()], { planDigest: undefined }).requirements[0]!.status).toBe("not_checked");
+    expect(build([positive()], { candidateDigest: undefined }).requirements[0]!.status).toBe("not_checked");
+  });
+
+  it("a passing check that is not linked to a requirement stays 'passed': the requirement is not proven and no row says proven", () => {
+    const record = buildProofSummary({ table: table(), checkResults: [{ checkId: "t0", label: "Unit tests", status: "PASS" }], candidateDigest: DIGEST, planDigest: PLAN_DIGEST });
+    expect(record.checks).toMatchObject([{ name: "Unit tests", result: "pass" }]);
+    expect(record.requirements.map((requirement) => requirement.status)).toEqual(["not_checked", "not_checked"]);
+    expect(record.level).toBe("not_proven");
+    expect(proofChecksSentence(record)).toBe("1 check ran clean, but it does not prove a requirement.");
+  });
+
+  it("proven with a failing check means not proven: the level, the words and the merge box never say proven", () => {
+    const proven = requirement("1", "proven");
+    expect(proofLevelFor([proven], [{ result: "pass" }])).toBe("proven");
+    expect(proofLevelFor([proven], [{ result: "pass" }, { result: "fail" }])).toBe("not_proven");
+    expect(proofLevelFor([proven, requirement("2", "not_checked")], [{ result: "fail" }])).toBe("not_proven");
+    const record: ProofSummary = { level: "proven", requirements: [proven], checks: [{ name: "lint", result: "fail", link: "" }], pictures: [], notChecked: [] };
+    expect(proofRequirementsSentence(record)).toBe("Not proven: a check failed. 1 of 1 requirement had passing evidence.");
+    expect(mergeBoxProofWords(record)).toEqual({ sentence: "Not proven: a check failed. 1 of 1 requirement had passing evidence.", canAskForChecks: true });
+    expect(consistentProof(record).level).toBe("not_proven");
+  });
+
+  it("a browser run's picture is read from the pack and shown beside the requirement, and the verdict still says not proven", () => {
     const ref = (seed: string) => ({ kind: "jpeg" as const, sha256: seed.repeat(64).slice(0, 64), bytes: 500, retentionClass: "evidence-std" as const });
     const outcome: BrowserEvidenceOutcome = { isolation: "sandbox", durationMs: 3_000, notShown: [], moreNotShown: 0, routes: [{ route: "/orders", status: "shown", before: ref("a"), after: ref("b"), consoleErrors: { before: 0, after: 0 } }] };
     const basePack: EvidencePackV2 = { schemaVersion: 2, candidate: { digest: CODE.digest, repositories: [] }, producer: { edition: "code", isolation: "sandbox" }, level: { reached: "sandbox_only", required: [] }, result: "verified", checks: [], notTested: [] };
-    const pack = addBrowserEvidenceToPack(basePack, outcome);
-    const read = { status: "v2" as const, pack, newer: { unknownFields: [] } } as never;
+    const read = { status: "v2" as const, pack: addBrowserEvidenceToPack(basePack, outcome), newer: { unknownFields: [] } } as never;
     expect(browserPicturesOf(read, CODE.digest)).toMatchObject([{ page: "/orders", consoleErrors: { before: 0, after: 0 } }]);
     expect(browserPicturesOf(read, DIGEST)).toEqual([]);
     const workflow = workflowWith([{ id: "t0", label: "Unit tests", command: { cwd, executable: "node", args: ["--version"], timeoutSeconds: 30 } }]);
-    const proof = { plan: planOf({ claims: [plan.claims[0]!], checks: { proposed: [], proves: {} } }), planOnly: true, evidence: { read, mode: "link" } } as never;
-    const parts = proofParts(workflow, proof, undefined)!;
-    expect(requirementsOf(parts)).toMatchObject([{ id: "1", result: "proven" }]);
-    expect(requirementSummaryOf(parts)).toMatchObject({ total: 1, proven: 1 });
+    const parts = proofParts(workflow, { plan: planOf({ claims: [plan.claims[0]!], checks: { proposed: [], proves: {} } }), planOnly: true, evidence: { read, mode: "link" } } as never, undefined)!;
+    expect(parts.pictures).toHaveLength(1);
+    expect(requirementsOf(parts)).toMatchObject([{ id: "1", result: "not_tested" }]);
+    expect(requirementSummaryOf(parts)).toMatchObject({ total: 1, proven: 0 });
+  });
+
+  it("flows from the plan's frozen assertion to the verdict and the table: proven only with it, and the row names the check", () => {
+    const planned = workflowWith([{ id: "t0", label: "Unit tests", command: { cwd, executable: "node", args: ["--version"], timeoutSeconds: 30 } }], {}, { artifacts: [{ id: "plan-1", type: "plan", version: 1, producer: "planner", createdAt: now, sha256: PLAN_DIGEST, objectKey: `tasks/${taskId}/plan-1.json`, format: "structured" }] });
+    const one = planOf({ claims: [plan.claims[0]!], checks: { proposed: [], proves: {} } });
+    const without = proofParts(planned, { plan: one, planOnly: true } as never, undefined)!;
+    expect(requirementsOf(without)).toMatchObject([{ id: "1", result: "not_tested" }]);
+    const withIt = proofParts(planned, { plan: one, planOnly: true, assertions: [positive({ ranAgainst: CODE.digest })], assertionRoles: new Map([["1", ["admin"]]]) } as never, undefined)!;
+    expect(requirementsOf(withIt)).toMatchObject([{ id: "1", result: "not_tested" }]);
+    const roleOk = proofParts(planned, { plan: one, planOnly: true, assertions: [positive({ ranAgainst: CODE.digest, role: "admin" })], assertionRoles: new Map([["1", ["admin"]]]) } as never, undefined)!;
+    expect(requirementsOf(roleOk)).toMatchObject([{ id: "1", result: "proven" }]);
+    expect(requirementSummaryOf(roleOk)).toMatchObject({ total: 1, proven: 1 });
+    expect(roleOk.render(0).requirements.join("\n")).toContain("✅ Proven: signed-in browser check - Orders page test: Export button");
+    const frozenElsewhere = proofParts(planned, { plan: one, planOnly: true, assertions: [positive({ ranAgainst: CODE.digest, frozenWith: "b".repeat(64) })] } as never, undefined)!;
+    expect(requirementsOf(frozenElsewhere)).toMatchObject([{ id: "1", result: "not_tested" }]);
   });
 });
 

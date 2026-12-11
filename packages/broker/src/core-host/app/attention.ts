@@ -3,7 +3,7 @@
 // a worker's or a person's.
 import {
   CI_FIX_ROUNDS_MAX, CI_STATE_WORDS, blockReasonSentence, rovaraWords, WORKFLOW_BLOCK_REASONS, redactText, workflowFixRounds,
-  mergeBoxProofWords, proofChecksSentence, type MergeTrackingItem, type ProofSummary, type TaskStatus, type WorkflowSnapshot,
+  mergeBoxProofWords, proofChecksSentence, provedByWords, type MergeTrackingItem, type ProofSummary, type TaskStatus, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { AttentionView } from "../../core/page-views.js";
 import { readyToMerge, type ProjectCiMode } from "../../core/merge/merge-tracking.js";
@@ -88,7 +88,7 @@ function blockedDisplay(task: TaskRecord, workflow: WorkflowSnapshot, current: N
  */
 export function mergeBoxProofLine(summary: ProofSummary): string {
   const words = mergeBoxProofWords(summary);
-  const checks = proofChecksSentence(summary) ?? "";
+  const checks = [provedByWords(summary), proofChecksSentence(summary)].filter((part): part is string => part !== undefined).join(" ");
   return [`Proof: ${words.sentence.replace(/\.$/u, "")}.`, ...(words.canAskForChecks ? ["Ask for more checks, or mark it ready anyway."] : []), ...(checks === "" ? [] : [checks])].join(" ");
 }
 

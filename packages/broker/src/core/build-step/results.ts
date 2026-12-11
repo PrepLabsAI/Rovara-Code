@@ -176,7 +176,7 @@ async function measuredResultsOf(deps: TaskFlowDeps, task: Pick<TaskRecord, "pro
   // A failed check that fails only on tests the stored baseline says failed before is "failing before, unchanged": it does not stop the task. The baseline is read only when such a check exists (and only while the four results are on).
   const maybeOld = results.some((result) => result.status === "FAILED" && result.alreadyFailing !== true && result.broken !== true && result.programNotFound !== true && result.neverStarted !== true);
   if (!maybeOld) return results;
-  const baseline = await alreadyFailingForResults({ store: deps.store, now: () => (deps.now?.() ?? new Date()).getTime(), env: process.env }, { companyId: deps.companyId, project: task.project, taskId: task.taskId });
+  const baseline = await alreadyFailingForResults({ store: deps.store, now: () => (deps.now?.() ?? new Date()).getTime() }, { companyId: deps.companyId, project: task.project, taskId: task.taskId });
   const mustFail = new Set(Object.entries(predicted ?? {}).filter(([, expected]) => expected === "fail").map(([id]) => id));
   return withFailingBeforeUnchanged(results, entries, baseline, mustFail);
 }

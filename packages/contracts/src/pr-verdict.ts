@@ -23,8 +23,8 @@ import { NOT_VERIFIED_WORDS, TEST_RESULT_WORDS, skippedResultOf } from "./check-
 import { inertEvidenceText } from "./evidence-inert.js";
 import type { EvidenceDependency } from "./evidence.js";
 import { EVIDENCE_FALLBACK_REASON_WORDS, EVIDENCE_TIERS } from "./evidence.js";
-import type { ProofSummary } from "./proof-record.js";
-import { proofChecksSentence } from "./proof-words.js";
+import type { ProofSummary, ProvenBy } from "./proof-record.js";
+import { proofChecksSentence, provenByWordsOf } from "./proof-words.js";
 import { TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, type TestingReason, type TestingResult, type TestingRowStatus } from "./verification-result.js";
 
 // ---- inputs
@@ -47,6 +47,8 @@ export interface VerdictRequirement {
   /** Raw text: made inert here. */
   text: string;
   result: VerdictRequirementResult;
+  /** `proven` only: how it was proven (owner 2026-12-10). Absent: a plain test, the only way the requirement table itself proves a row. */
+  provenBy?: ProvenBy | undefined;
   notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed" | "doubted_by_plan_check" | undefined;
   /** Every check that names it only READS files: nothing was run for it. The headline says "Checks ran: 2 of 2 passed (they read files)" ("No tests ran" only when no check ran), or "proven by reading the changed file", never "checks passed" beside "0 proven". */
   readOnly?: true | undefined;
@@ -603,7 +605,11 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
     parts.push(...rerunPart(input.rerun));
     if (input.requirementsPending === true) parts.push("Requirements are being checked against the latest change.");
     else if (requirements === undefined || counts === undefined) parts.push(noRequirementsWords(input));
-    else parts.push(...requirementWords(counts, input.notChanging));
+    else {
+      // The count, then HOW the proven ones were proven (owner 2026-12-10), then what else the requirements say.
+      const [count, ...others] = requirementWords(counts, input.notChanging);
+      parts.push(count ?? "", ...provenByWordsOf(requirements.filter((requirement) => provenRequirementCount([requirement]).proven === 1).map((requirement) => requirement.provenBy ?? "test")), ...others);
+    }
     if (evalCheck !== undefined && evalCheck.label !== "Not run") parts.push(`${evalCheck.label}.`);
     // Only when a check did not simply pass: a description whose checks all passed says nothing more than it did (the table below lists them).
     const recorded = input.proof === undefined || input.proof.checks.every((check) => check.result === "pass") ? undefined : proofChecksSentence(input.proof);

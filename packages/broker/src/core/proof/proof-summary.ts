@@ -2,10 +2,11 @@
 // Every requirement links to the evidence that covers it, the checks and pictures are listed, and `notChecked` says honestly what nothing covers. The pull request description, the task view, Slack and Linear all render from this record
 // (contracts `proof-words.ts`), so "Ready to merge" cannot stand beside "0 of 2 proven".
 //
-// A requirement is PROVEN when a passed check covers it and the proof table has no doubt about that pass (`rowCountsAsProven`): a test that fails without the change, a file read for a text edit in a document, a scenario that drove the app. A picture whose page the requirement names proves a
-// visual requirement when the page does not log more errors than before (`pictureProves`). A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
+// A requirement is PROVEN only by a passing check that verifies it: a test that fails without the change (`rowCountsAsProven`), a file read for a text edit in a document, a scenario that drove the app, or a browser assertion on the
+// element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
+// requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { proofLevelFor, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary } from "@agentx/contracts";
+import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary, type ProvenBy } from "@agentx/contracts";
 import type { NotTestedItem, ProofCheckResult, ProofEvidence, ProofRow, ProofScenarioRow, ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
@@ -48,7 +49,14 @@ export interface ProofSummaryInput {
   checkResults: readonly ProofCheckResult[];
   scenarioRows?: readonly ProofScenarioRow[] | undefined;
   pictures?: readonly ProofPictureInput[] | undefined;
-  /** Requirement id to the pages whose picture covers it, when the plan says so. Without it a picture covers a visual requirement that names its page. */
+  /** The browser assertions recorded for the requirements (see `ProofAssertionInput`); only those that ran against `candidateDigest` count. */
+  assertions?: readonly ProofAssertionInput[] | undefined;
+  /** The digest of the task's candidate build and of the approved plan the assertions were frozen with. Without them no assertion counts. */
+  candidateDigest?: string | undefined;
+  planDigest?: string | undefined;
+  /** The roles each requirement names (written into the approved plan): an assertion must exist and hold for every one of them. */
+  requirementRoles?: ReadonlyMap<string, readonly string[]> | undefined;
+  /** Requirement id to the pages whose picture is shown beside it, when the plan says so. Without it a picture is shown beside a requirement that names its page. */
   pictureCovers?: ReadonlyMap<string, readonly string[]> | undefined;
   baseline?: ProofBaseline | undefined;
   /** The failing test ids of each failed check in this run (from the evidence pack), compared with `baseline.failingTestsByCheck`. */
@@ -71,21 +79,73 @@ export function rowCountsAsProven(row: ProofRow): boolean {
   return row.result === "proven" && !row.evidence.some((item) => item.notProvenReason !== undefined);
 }
 
-const VISUAL_WORDS = /\b(?:page|pages|screen|screens|button|buttons|banner|modal|dialog|layout|colou?rs?|fonts?|icons?|logo|headings?|labels?|tabs?|menu|sidebar|navbar|header|footer|link|links|images?|styles?|styled|looks?|displays?|displayed|shows?|shown|visible|appears?|renders?|rendered|sees?|screenshot)\b/iu;
-/** Whether a requirement is about what a person sees (so a picture can prove it). */
-export const isVisualRequirement = (text: string): boolean => VISUAL_WORDS.test(text);
-
 /** The last path segment of a page (`/admin/orders?x=1` is `orders`), lower case: what a requirement names a page by. */
 const pageName = (page: string): string => (page.split(/[?#]/u)[0] ?? "").split("/").filter((part) => part !== "").at(-1)?.toLowerCase() ?? "";
 
-/** A picture proves a requirement that is visual and names its page (or the plan says it covers it), and only when the page does not log more errors or fail more requests than before. */
-export function pictureProves(requirementId: string, text: string, picture: ProofPictureInput, covers?: ReadonlyMap<string, readonly string[]>): boolean {
+/** A picture of the page a requirement names (or the plan says covers it): shown as evidence beside the requirement, whatever else is true of it. It never proves anything. */
+export function pictureShownFor(requirementId: string, text: string, picture: ProofPictureInput, covers?: ReadonlyMap<string, readonly string[]>): boolean {
   if (picture.after === "") return false;
-  if (picture.consoleErrors.after > picture.consoleErrors.before || picture.failedRequests.after > picture.failedRequests.before) return false;
   if (covers?.get(requirementId)?.includes(picture.page) === true) return true;
   const name = pageName(picture.page);
   const lower = text.toLowerCase();
-  return isVisualRequirement(text) && (lower.includes(picture.page.toLowerCase()) || (name !== "" && new RegExp(`(?:^|[^\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?:$|[^\\p{L}\\p{N}])`, "iu").test(lower)));
+  return lower.includes(picture.page.toLowerCase()) || (name !== "" && new RegExp(`(?:^|[^\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?:$|[^\\p{L}\\p{N}])`, "iu").test(lower));
+}
+
+/**
+ * What a project test or browser check asserted for one requirement, as the run records it (FABLE-VISUAL-PROOF-1210 C.1). The assertion is frozen with the approved plan (`frozenWith` is the plan's digest, so the coder cannot
+ * edit it) and runs on BOTH builds: `base` is its result on the unchanged code, `result` on the candidate. A requirement is proven only if every assertion held on the candidate and a positive one FAILED on the base (the existing
+ * `expectOnBase: "fail"` rule). A negative assertion (`polarity: "negative"`, "not visible") passes on the base by nature and never proves alone. `role` is the role the assertion ran as, when the requirement names roles.
+ */
+export interface ProofAssertionInput {
+  requirementId: string;
+  /** The check's name: the proof says which check proved the requirement. */
+  check: string;
+  /** What it asserted on: "Export CSV button". It must be named by the requirement's own words to count for it. */
+  target: string;
+  polarity: "positive" | "negative";
+  /** How the assertion ran (owner 2026-12-10): a real browser signed in or out, or a test as a role with a mocked session (sign-in simulated), or a plain test. The proof says it beside "Proven". */
+  method: ProvenBy;
+  role?: string | undefined;
+  /** Its result on the candidate build. */
+  result: "pass" | "fail";
+  /** Its result on the unchanged code: `not_run` when the base app did not start (then nothing is proven: "couldn't check"). */
+  base: "pass" | "fail" | "not_run";
+  /** The digest of the candidate build it ran against; an assertion for any other build is ignored. */
+  ranAgainst: string;
+  /** The digest of the approved plan the assertion was written into; one frozen with any other plan is ignored. */
+  frozenWith: string;
+}
+
+const TARGET_MIN = 3;
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+/** Whether the requirement's own words name the thing the assertion was made on: an assertion on any other element or text proves nothing for it. */
+export function requirementNamesTarget(requirementText: string, target: string): boolean {
+  const flat = target.replace(/\s+/gu, " ").trim();
+  if (flat.length < TARGET_MIN) return false;
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegExp(flat).replace(/ /gu, "\\s+")}(?:$|[^\\p{L}\\p{N}])`, "iu").test(requirementText);
+}
+
+const ASSERTION_FAILED_WORDS = "a check that asserts it failed";
+
+/** What the assertions say of one requirement: proven by these, or not proven and why (undefined: no assertion is recorded for it at all). */
+type AssertionVerdict = { proven: ProofAssertionInput[]; provenBy: ProvenBy } | { notProven: string } | undefined;
+
+/** The weakest way of a set of assertions (the last of `PROVEN_BY`): a requirement proven by a signed-in browser check and a plain test says "test", never more than every assertion behind it shows. */
+const weakestMethod = (methods: readonly ProvenBy[]): ProvenBy => PROVEN_BY.filter((method) => methods.includes(method)).at(-1) ?? "test";
+
+function assertionVerdict(requirementId: string, text: string, input: ProofSummaryInput): AssertionVerdict {
+  const mine = (input.assertions ?? []).filter((assertion) => assertion.requirementId === requirementId && input.candidateDigest !== undefined && assertion.ranAgainst === input.candidateDigest && input.planDigest !== undefined && assertion.frozenWith === input.planDigest);
+  if (mine.length === 0) return undefined;
+  if (mine.some((assertion) => assertion.result === "fail")) return { notProven: ASSERTION_FAILED_WORDS };
+  const named = mine.filter((assertion) => requirementNamesTarget(text, assertion.target));
+  if (named.length === 0) return { notProven: "the check asserted something the requirement does not name" };
+  const positives = named.filter((assertion) => assertion.polarity === "positive");
+  if (positives.length === 0) return { notProven: "only a negative assertion (not visible) was made, and it passes without the change" };
+  const missingRole = (input.requirementRoles?.get(requirementId) ?? []).find((role) => !named.some((assertion) => assertion.role === role));
+  if (missingRole !== undefined) return { notProven: `no check asserts it for the ${missingRole} role` };
+  if (positives.every((assertion) => assertion.base === "not_run")) return { notProven: "couldn't check: the unchanged code was not run" };
+  if (!positives.some((assertion) => assertion.base === "fail")) return { notProven: "it passes without the change" };
+  return { proven: named, provenBy: weakestMethod(named.map((assertion) => assertion.method)) };
 }
 
 function evidenceOf(row: ProofRow, link: string): EvidenceRef[] {
@@ -105,17 +165,37 @@ function whyNotProven(row: ProofRow): string {
   return "no check or scenario covers it";
 }
 
+/** The verdict's reason, when the assertions say the requirement is not proven. */
+const verdictWhy = (verdict: AssertionVerdict): string | undefined => (verdict !== undefined && "notProven" in verdict ? verdict.notProven : undefined);
+
+/** Why a requirement is not proven, and whether a check ran for it: a picture alone is evidence beside the requirement, never a check for it. */
+function unprovenReading(row: ProofRow, verdict: AssertionVerdict, hasPicture: boolean): { status: ProofRequirement["status"]; why: string } {
+  const reason = verdictWhy(verdict);
+  const checked = row.result === "failed" || row.result === "partly_tested" || row.result === "passed" || reason !== undefined;
+  return { status: checked ? "not_proven" : "not_checked", why: reason ?? (hasPicture && row.result === "not_tested" ? PICTURE_ONLY_WORDS : whyNotProven(row)) };
+}
+
+/** Assertions on the thing the requirement names, frozen with the plan, held on the candidate and failing on the base: the checks that prove it. They never override a failure of the table's own checks. */
+function assertionEvidence(verdict: AssertionVerdict, row: ProofRow, link: string): EvidenceRef[] | undefined {
+  if (verdict === undefined || !("proven" in verdict) || (row.result !== "not_tested" && row.result !== "passed")) return undefined;
+  return [...new Set(verdict.proven.map((assertion) => clean(`${assertion.check}: ${assertion.target}`, NAME_MAX)))].map((label) => ({ kind: "browser" as const, label, link }));
+}
+
 function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: ProofRequirement; why: string | undefined } {
   const text = clean(input.claimTexts?.get(row.claimId) ?? row.requirement, TEXT_MAX);
-  if (rowCountsAsProven(row)) return { requirement: { id: row.claimId, text, status: "proven", evidence: evidenceOf(row, input.proofLink ?? "") }, why: undefined };
-  // A picture of the page the requirement names proves a visual requirement no check proved. It never overrides a failure.
-  if (row.result === "not_tested" || row.result === "passed") {
-    const picture = (input.pictures ?? []).find((candidate) => pictureProves(row.claimId, text, candidate, input.pictureCovers));
-    if (picture !== undefined) return { requirement: { id: row.claimId, text, status: "proven", evidence: [...evidenceOf(row, input.proofLink ?? ""), { kind: "picture", label: clean(`Picture of ${picture.page}`, NAME_MAX), link: picture.after }] }, why: undefined };
-  }
-  // A check ran for it and does not prove it: "not proven". Nothing covers it, or its checks could not run: "not checked".
-  const checkedButNotProven = row.result === "failed" || row.result === "partly_tested" || row.result === "passed";
-  return { requirement: { id: row.claimId, text, status: checkedButNotProven ? "not_proven" : "not_checked", evidence: [] }, why: whyNotProven(row) };
+  const link = input.proofLink ?? "";
+  const pictures: EvidenceRef[] = (input.pictures ?? []).filter((candidate) => pictureShownFor(row.claimId, text, candidate, input.pictureCovers)).map((picture) => ({ kind: "picture" as const, label: clean(`Picture of ${picture.page}`, NAME_MAX), link: picture.after }));
+  const verdict = assertionVerdict(row.claimId, text, input);
+  const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy): ProofRequirement => ({ id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }) });
+  const unproven = (): { requirement: ProofRequirement; why: string } => {
+    const reading = unprovenReading(row, verdict, pictures.length > 0);
+    return { requirement: make(reading.status, pictures), why: reading.why };
+  };
+  // A failing assertion for the requirement: not proven, whatever else passed.
+  if (verdictWhy(verdict) === ASSERTION_FAILED_WORDS) return unproven();
+  if (rowCountsAsProven(row)) return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], "test"), why: undefined };
+  const checks = assertionEvidence(verdict, row, link);
+  return checks === undefined || verdict === undefined || !("proven" in verdict) ? unproven() : { requirement: make("proven", [...checks, ...pictures], verdict.provenBy), why: undefined };
 }
 
 /**
