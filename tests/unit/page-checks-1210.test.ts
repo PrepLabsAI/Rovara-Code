@@ -1,7 +1,7 @@
 // Rung 2 of the zero-setup browser proof (G4, G5, G8, G9): the plan's page checks are data, linked to requirement ids, frozen with the plan's digest, and the proof rule reads the executor's verdicts.
 // Proved here: the schema (role and text locators only, no test id or selector, signed-out pages, caps); the plan member (claim ids checked, canonical bytes move with it, a design may not carry one); the executor's wire (plan,
 // line and the run's rows); the rule (fails before and passes now names the requirement: proven; negative alone, passes on both, wrong element, base not run: not proven or could not check).
-import { BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BrowserEvidenceExecutorLineSchema, BrowserEvidenceExecutorPlanSchema, BrowserEvidencePageChecksPayloadSchema, PageChecksSchema, WORKER_INVOCATION_FEATURES, pageAssertionsNameTheClaim, canonicalPlanJson,
+import { BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BrowserEvidenceExecutorLineSchema, BrowserEvidenceExecutorPlanSchema, BrowserEvidencePageChecksPayloadSchema, PageChecksSchema, WORKER_INVOCATION_FEATURES, pageAssertionsNameTheClaim, canonicalPlanJson, PAGE_CHECK_PROOF_WORDS,
   checkedBrowserEvidenceCaptured, decodeBrowserEvidenceExecutorPlan, encodeBrowserEvidenceExecutorPlan, pageAssertionsOf, pageCheckLines, pageCheckProofOf, pageChecksNotNamingTheirClaims, parsePlanDocument, planDocumentMarkdown, readCanonicalPlan,
   type PageCheck, type PageAssertionOutcome } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
@@ -163,6 +163,17 @@ describe("the proof rule", () => {
     const both = check({ expect: [exportButton, { kind: "hidden", by: { text: "Archive" } }] });
     expect(run([{ id: "pc1.1", before: "fail", after: "pass" }, { id: "pc1.2", before: "pass", after: "pass" }], [both])).toMatchObject({ result: "proven" });
     expect(run([{ id: "pc1.1", before: "fail", after: "pass" }, { id: "pc1.2", before: "pass", after: "fail" }], [both])).toMatchObject({ result: "failed", reason: "candidate_failed" });
+  });
+
+  // Kills (12-11, 3.7): a page that showed the login page on both sides reading "it fails on the change"; a base wall with a candidate that shows the page proving; a "needs sign-in" read as a pass.
+  it("a signed-out visit that met a login page is 'could not check: the page needs sign-in', never a failure of the change", () => {
+    expect(run([{ id: "pc1.1", before: "needs_sign_in", after: "needs_sign_in" }])).toEqual({ claimId: "1", result: "could_not_check", reason: "needs_sign_in", checkIds: ["pc1"] });
+    expect(run([{ id: "pc1.1", before: "fail", after: "needs_sign_in" }])).toMatchObject({ result: "could_not_check", reason: "needs_sign_in" });
+    expect(PAGE_CHECK_PROOF_WORDS.needs_sign_in).toBe("Could not check: the page needs sign-in");
+    // A wall only on the base code is a base that did not answer: nothing is proven, and it is not the change's failure either.
+    expect(run([{ id: "pc1.1", before: "needs_sign_in", after: "pass" }])).toMatchObject({ result: "could_not_check", reason: "base_not_run" });
+    // A page that really shows content and lacks the element still fails the change.
+    expect(run([{ id: "pc1.1", before: "needs_sign_in", after: "fail" }])).toMatchObject({ result: "failed", reason: "candidate_failed" });
   });
 
   it("a positive that passes on both sides is not proof (it passes without the change)", () => {

@@ -197,6 +197,7 @@ const PAGE_CHECK_REASON_WORDS: Readonly<Record<PageCheckProofReason, string>> = 
   negative_only: "only shows something is absent",
   does_not_name_requirement: "does not name the requirement",
   base_not_run: "did not run on the unchanged code",
+  needs_sign_in: "the page needs sign-in",
 };
 const PAGE_CHECK_STATE: Readonly<Record<PageCheckProofResult, ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
 
@@ -228,7 +229,7 @@ function signedInEvidenceFor(verdicts: readonly SignedInRequirementVerdict[] | u
   }));
 }
 
-/** The requirement ids the plan's signed-in scenarios prove: a scenario that names a session path is a signed-in one (the plan card's offer), whatever its proof says. */
+/** The requirement ids the plan's signed-in scenarios prove: a scenario that names a session path is a signed-in one (the plan card's offer), whatever its proof says. A requirement is labelled by its OWN scenarios only, never by one that proves a requirement under it. */
 function signedInScenarioClaimIds(plan: Pick<PlanDocument, "e2e" | "scenarioProves">): string[] {
   const signed = new Set((plan.e2e?.scenarios ?? []).filter((scenario) => scenario.sessionPath !== undefined).map((scenario) => scenario.scenarioId));
   return Object.entries(plan.scenarioProves ?? {}).filter(([scenarioId]) => signed.has(scenarioId)).flatMap(([, ids]) => [...ids]);
@@ -808,7 +809,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const designSections = input.designLinks?.get(claim.id);
     // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
     const notProvenWhy = whyNotProvenOf(claim, ancestors, result, ruled, evidence, checksUsed);
-    const ruleVerdict = ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).some((id) => covered.has(id)));
+    const ruleVerdict = ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id));
     // A requirement the rule proves is proven by a test that failed on the original code: never "the tests could not load there".
     const basis = ruled?.result === "proven" ? {} : basisOf(result, provenOnEvidence, has("proven"), suiteProves);
     rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...designSectionsField(designSections), ...(ruleVerdict === undefined ? {} : { ruleVerdict }) });

@@ -8,7 +8,7 @@ import { z } from "zod";
  *  2. `failsForRightReason`: does it fail on the old code for the right reason (an assertion about the requirement, not a load error or an unrelated failure)?
  *  3. `real`: is it a real test, not rigged to pass (no always-true asserts, no mocking the thing under test, no skipped branches)?
  *
- * All three must pass, or the requirement reads "Not proven: Rovara's test didn't pass review (<reason>)". A reviewer that could not run (a model error, a spending limit, an answer that does not
+ * All three must pass, or the requirement reads "Not proven: Rovara's test didn't pass review (<fixed sentence for the failed question>)". A reviewer that could not run (a model error, a spending limit, an answer that does not
  * read) is "not checked", never proven. The verdict and its reasons are kept on the proof record (`ProofRequirement.testReview`). Pure zod, browser-safe.
  */
 
@@ -63,7 +63,7 @@ export function firstFailedReview(verdict: TestReviewVerdict): { question: TestR
   return question === undefined ? undefined : { question, reason: verdict[question].reason };
 }
 
-/** The sentence of a test that did not pass review. The reason is the reviewer's own one line (cut); with none, the question that failed says it. */
+/** The sentence of a test that did not pass review: a fixed sentence keyed by the question that failed (the reason code). The reviewer's own words (`reason`) are kept on the record and are never part of this sentence, so no model text reaches a page or a pull request. */
 const QUESTION_WORDS: Readonly<Record<TestReviewQuestion, string>> = {
   checks: "it does not check what the requirement asks",
   failsForRightReason: "it does not fail on the old code for the right reason",
@@ -72,5 +72,5 @@ const QUESTION_WORDS: Readonly<Record<TestReviewQuestion, string>> = {
 export function testReviewFailureWords(verdict: TestReviewVerdict): string {
   const failed = firstFailedReview(verdict);
   if (failed === undefined) throw new Error("the review passed");
-  return `Not proven: Rovara's test didn't pass review (${failed.reason === "" ? QUESTION_WORDS[failed.question] : failed.reason})`;
+  return `Not proven: Rovara's test didn't pass review (${QUESTION_WORDS[failed.question]})`;
 }

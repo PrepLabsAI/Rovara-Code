@@ -22,7 +22,7 @@ import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from
  *      and expect a refusal (a role word and a refusal expectation, in a file that imports a source file the change touched). It is proven only when that test also fails on the original code and passes now (T1 to T3),
  *      and only with the review (T6). A test that renders the screen does not prove it, and this test does not prove the screen's half ("a member does not see it"), which is proven separately by T4 and T5.
  *  T6. (Every requirement a test Rovara wrote carries.) The independent review (`test-review-verdict.ts`): a separate model call, not the builder, answers three questions about the test, and all three
- *      must pass. A failed question is "Not proven: Rovara's test didn't pass review (<reason>)". Not yet asked is `review_not_asked` (the caller asks, then runs the rule again); a review that could not
+ *      must pass. A failed question is "Not proven: Rovara's test didn't pass review (<fixed sentence for that question>)". Not yet asked is `review_not_asked` (the caller asks, then runs the rule again); a review that could not
  *      run is `review_not_checked`, never proven. The coder wrote both the code and the test, so someone else reads the test.
  *
  * Only a requirement that a check carrying Rovara's own tests is linked to has a verdict here: a check with no changed test behind it (the project's existing tests, CI, a linter) is none of this rule's

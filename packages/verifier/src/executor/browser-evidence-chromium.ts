@@ -23,7 +23,7 @@ import {
   type BrowserEvidenceExecutorSignIn, type BrowserEvidenceSignInValues, type PageAssertion,
 } from "@agentx/contracts";
 import type { BrowserEvidenceCaptureAnswer, BrowserEvidenceDriver, BrowserEvidenceSide } from "./browser-evidence.js";
-import { assertionCheckFor, checkAfterLoad, withVerdicts, type AssertionCheck } from "./browser-evidence-assertions.js";
+import { assertionCheckFor, checkAfterLoad, signedOutPathOf, withVerdicts, type AssertionCheck } from "./browser-evidence-assertions.js";
 
 /** The e2e capture's JPEG quality and screenshot timeout (web-runtime.ts). */
 const SCREENSHOT_QUALITY = 70;
@@ -489,7 +489,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
           flags.scanned = true;
         }
         // Rung 2: the plan's assertions, on the page as the app painted it (before any mask or freeze), read-only. Only verdicts are kept. A page that is not the app's own answers nothing.
-        await checkAfterLoad(check, page, response?.status(), originOf(page.url()) === origin, left(), () => crashed);
+        await checkAfterLoad(check, page, response?.status(), originOf(page.url()) === origin, left(), () => crashed, signedOutPathOf(input.signIn, url));
         if (response === null || response.status() >= 400 || originOf(page.url()) !== origin) return { ok: false, reason: "page_did_not_load" };
         // Sent back to the login page: the session did not hold, and the login form is not the picture of this page.
         if (input.signIn !== undefined && url.pathname !== input.signIn.form.path && new URL(page.url()).pathname === input.signIn.form.path) return { ok: false, reason: "capture_failed" };

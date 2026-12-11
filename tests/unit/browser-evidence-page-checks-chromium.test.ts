@@ -137,6 +137,67 @@ describe.skipIf(skipWithoutChromium)("page checks in a real Chromium", () => {
     expect(verdicts[0]).toMatchObject({ claimId: "1", result: "could_not_check" });
   }, 120_000);
 
+  // 3.7 (12-11): a SIGNED-OUT visit sent to the login page shows the login page on BOTH sides. The failed positive there is not "it fails on the change": it is "could not check: the page needs sign-in". Only that: a password field on the page asked
+  // for, a redirect to a page that is not a login page, and any signed-in visit keep their failures.
+  describe("a page that needs sign-in", () => {
+    it("a redirect to the login page is 'needs sign-in' on both sides, for a positive and for a negative alike", async () => {
+      const checks: PageCheck[] = [{ id: "pc1", proves: ["1"], route: "/members", expect: [exportButton, { kind: "hidden", by: { role: "button", name: "Archive" } }] }];
+      const { run, verdicts } = await runChecks(checks);
+      expect(run.assertions).toEqual([{ id: "pc1.1", before: "needs_sign_in", after: "needs_sign_in" }, { id: "pc1.2", before: "needs_sign_in", after: "needs_sign_in" }]);
+      expect(verdicts[0]).toMatchObject({ claimId: "1", result: "could_not_check", reason: "needs_sign_in" });
+    }, 120_000);
+
+    it("a same-origin redirect to a page that is not a login page (a dashboard) keeps its failure: the page answered", async () => {
+      const { run, verdicts } = await runChecks([{ id: "pc1", proves: ["1"], route: "/moved", expect: [{ kind: "visible", by: { role: "button", name: "Download all" } }] }]);
+      expect(run.assertions).toEqual([{ id: "pc1.1", before: "fail", after: "fail" }]);
+      expect(verdicts[0]).toMatchObject({ result: "failed", reason: "candidate_failed" });
+    }, 120_000);
+
+    it("a password field on the page asked for itself is never a wall: the page's own failure stays a failure", async () => {
+      const { run, verdicts } = await runChecks([{ id: "pc1", proves: ["1"], route: "/gated", expect: [exportButton] }]);
+      expect(run.assertions).toEqual([{ id: "pc1.1", before: "fail", after: "fail" }]);
+      expect(verdicts[0]).toMatchObject({ result: "failed", reason: "candidate_failed" });
+    }, 120_000);
+
+    it("a login page asked for by name keeps its verdicts: its own form is expected there", async () => {
+      const { run } = await runChecks([{ id: "pc1", proves: ["1"], route: "/login", expect: [{ kind: "visible", by: { role: "button", name: "Log in" } }, exportButton] }]);
+      expect(run.assertions).toEqual([{ id: "pc1.1", before: "pass", after: "pass" }, { id: "pc1.2", before: "fail", after: "fail" }]);
+    }, 120_000);
+
+    it("the rule applies to a signed-out visit only: with no signed-out path a password field and a redirect change nothing", async () => {
+      const context = await browser!.newContext();
+      try {
+        const page = await context.newPage();
+        const asked = pageAssertionsOf([{ id: "pc1", proves: ["1"], route: "/", expect: [{ kind: "visible", by: { text: "Continue" } }, exportButton] }]);
+        const settings = '<h1>Settings</h1><input type="password"><button>Continue</button>';
+        // A settings page with a password field (signed in, or any page that is the one asked for): its real failure is a failure, whatever the field.
+        await page.setContent(settings);
+        expect([...await evaluatePageAssertions(page, asked, { status: 200, settleMs: ASSERTION_MIN_SETTLE_MS })]).toEqual([["pc1.1", "pass"], ["pc1.2", "fail"]]);
+        // The same page where the visit is signed out but asked for another path: about:blank is not a login page by path, and the field makes it one.
+        expect([...await evaluatePageAssertions(page, asked, { status: 200, settleMs: ASSERTION_MIN_SETTLE_MS, signedOutPath: "/orders" })].map(([, verdict]) => verdict)).toEqual(["pass", "needs_sign_in"]);
+        // Landed elsewhere on a page with no password field and no login path: a failure.
+        await page.setContent("<h1>Dashboard</h1><button>Continue</button>");
+        expect([...await evaluatePageAssertions(page, asked, { status: 200, settleMs: ASSERTION_MIN_SETTLE_MS, signedOutPath: "/orders" })].map(([, verdict]) => verdict)).toEqual(["pass", "fail"]);
+      } finally { await context.close(); }
+    }, 120_000);
+
+    it("the driver reads no wall for a signed-in visit: checkAfterLoad without a signed-out path leaves a real failure on a page with a password field", async () => {
+      const context = await browser!.newContext();
+      try {
+        const page = await context.newPage();
+        await page.setContent('<h1>Settings</h1><input type="password">');
+        const make = () => ({ assertions: pageAssertionsOf([{ id: "pc1", proves: ["1"], route: "/settings", expect: [exportButton] }]), verdicts: new Map<string, "pass" | "fail" | "not_run" | "needs_sign_in">() });
+        const signedIn = make();
+        await checkAfterLoad(signedIn, page, 200, true, 3 * ASSERTION_MIN_SETTLE_MS);
+        expect(signedIn.verdicts.get("pc1.1")).toBe("fail");
+        const signedOut = make();
+        await checkAfterLoad(signedOut, page, 200, true, 3 * ASSERTION_MIN_SETTLE_MS, undefined, "/settings");
+        // Landed at about:blank, not the path asked for, with a password field: a signed-out visit that met a login form.
+        expect(signedOut.verdicts.get("pc1.1")).toBe("needs_sign_in");
+      } finally { await context.close(); }
+    }, 120_000);
+  });
+
   describe("a page that loads near its deadline", () => {
     /** The late page (it paints its button 600 ms after the load event) opened on the candidate's app, and the verdict `checkAfterLoad` gives with `leftMs` left. */
     async function verdictWith(leftMs: number, route = "/late") {

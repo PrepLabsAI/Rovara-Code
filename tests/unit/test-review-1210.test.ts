@@ -3,8 +3,8 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_PROOF, ProofRecordSchema, proofLevelFor } from "../../packages/contracts/src/proof-record.js";
 import { TEST_REVIEW_REASON_MAX, firstFailedReview, oneLineReason, readTestReviewVerdict, testReviewFailureWords, testReviewPasses } from "../../packages/contracts/src/test-review-verdict.js";
-import { reviewRovaraTest, testReviewPrompt, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
-import { TierReviewCapError, type CheckingModel, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
+import { SENT_UNANSWERED, reviewRovaraTest, testReviewPrompt, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
+import { TierReviewCapError, TierReviewNoRetry, type CheckingModel, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 
 const PASS = { checks: { pass: true, reason: "asserts the Export CSV button" }, failsForRightReason: { pass: true, reason: "assertion failed on the old page" }, real: { pass: true, reason: "renders the real page" } };
 const MODEL: CheckingModel = { model: { provider: "p", modelId: "m" } as CheckingModel["model"], sameModelAsChecked: false };
@@ -100,6 +100,15 @@ describe("the reviewer call", () => {
     expect(await reviewRovaraTest(input({ call: throwing(new Error("boom")), timeoutMs: 5_000 }))).toMatchObject({ ran: false });
     expect(await reviewRovaraTest(input({}, "I think it is fine"))).toEqual({ ran: false, failure: "malformed" });
     expect(await reviewRovaraTest(input({}, { checks: PASS.checks }))).toEqual({ ran: false, failure: "malformed" });
+  });
+
+  // Kills (12-11): a call that was sent and timed out (it may be paid for) read as an outage and asked again; an outage before any request went out read as paid.
+  it("a call sent and not answered in time is kept as paid; a failure before any request went out is an outage", async () => {
+    const hangs: TierReviewCall = ({ signal }) => new Promise<string>((_resolve, reject) => { signal.addEventListener("abort", () => reject(new Error("aborted"))); });
+    expect(await reviewRovaraTest(input({ call: hangs, timeoutMs: 30 }))).toEqual({ ran: false, failure: SENT_UNANSWERED });
+    expect(await reviewRovaraTest(input({ call: async () => { throw new TierReviewNoRetry(); }, timeoutMs: 5_000 }))).toEqual({ ran: false, failure: SENT_UNANSWERED });
+    expect(await reviewRovaraTest(input({ call: async () => { throw new Error("connection refused"); }, timeoutMs: 5_000 }))).toEqual({ ran: false, failure: "unavailable" });
+    expect(await reviewRovaraTest(input({ meter: async () => "unavailable" }))).toEqual({ ran: false, failure: "unavailable" });
   });
 
   // Kills: a fenced JSON reply not being read (models fence), and a fenced reply with extra text being refused.

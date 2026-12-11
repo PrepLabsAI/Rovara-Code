@@ -8,7 +8,8 @@
 // WHO        A separate model call (`reviewRovaraTest`), on the model the checking stage's rule picks, through the install's `tierReviewCall`, metered by the install's `tierReviewMeter` and counted in the per-head and per-task caps
 //            of reviewer calls (`tier-review-budget.ts`) exactly as the lighter flow's reviewers are. No review runs without a meter answer: an install with no `tierReviewMeter` has no review ("could not check"), never an unmetered one.
 // FAIL CLOSED A reviewer that is not wired, a missing meter, a refusal, a limit, a timeout or an answer that does not read is recorded as `{ ran: false, failure }` and read as "could not check": never proven. A review that was paid for
-//            is kept in a row of its own and never asked again for the same code. A proof the worker stamped with the rules version (`PROOF_RULES_VERSION`) and that has NO kept row (a read before the review ran, a throw before the
+//            (an answer, an answer that did not read, or a call sent and not answered in time) is kept in a row of its own and never asked again for the same code. A review that was NOT paid for (an outage, a missing model or reviewer, a refused model, a spending or
+//            call limit) is asked again on the next verification of the same code, at most `TEST_REVIEW_ATTEMPTS_MAX` times for a requirement (the attempts are counted in the row); after that it stays "could not check". A proof the worker stamped with the rules version (`PROOF_RULES_VERSION`) and that has NO kept row (a read before the review ran, a throw before the
 //            row was written, a row that does not read) is read by the table with the rules live and nothing reviewed: "review pending", never Proven (`proof-table.ts` `testRequirementInputOf`). Only a proof with no stamp (verified
 //            before the rules) keeps the old reading.
 import { PROOF_RULES_VERSION, readTestReviewVerdict, TestProofSchema, type ChangedTestSource, type DocumentKey, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
@@ -23,7 +24,7 @@ import { isTestPath } from "../proof/verification-report.js";
 import { REVIEW_PATCH_MAX_CHARS } from "../decisions/tier-reviewer.js";
 import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnswer } from "./tier-review-calls.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
-import { reviewRovaraTest, type TestReviewResults } from "./test-review.js";
+import { reviewRovaraTest, SENT_UNANSWERED, type TestReviewResults } from "./test-review.js";
 
 /** Where the reviews of a candidate are kept. */
 export const testReviewsKey = (workspace: DocumentKey, candidateDigest: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEWS#${candidateDigest}` });
@@ -32,7 +33,22 @@ export const testReviewsKey = (workspace: DocumentKey, candidateDigest: string):
 const SOURCE_FILE_MAX_CHARS = 12_000;
 const SOURCES_MAX_CHARS = 120_000;
 
+/** How many times one requirement's review is asked for the same code when the asking fails without an answer. After this many it stays "could not check". */
+export const TEST_REVIEW_ATTEMPTS_MAX = 3;
+
+/** The failures that are final for the same code: the answer was paid for but did not read (`malformed`), or the code itself cannot be reviewed (nothing to read, too much to read), or a call was sent and not answered in time (`sent_unanswered`: it may be paid for). Every other failure is an outage before any request went out, a missing model or reviewer, a refused model or a limit: not paid for, so asked again. */
+const FINAL_FAILURES: ReadonlySet<string> = new Set(["malformed", "empty", "too_large", SENT_UNANSWERED]);
+
+/** A kept review that is never asked again: a review that ran, a paid failure, or any failure that has been asked `TEST_REVIEW_ATTEMPTS_MAX` times. */
+export const reviewIsSettled = (outcome: TestReviewOutcome, attempts: number): boolean => outcome.ran || FINAL_FAILURES.has(outcome.failure) || attempts >= TEST_REVIEW_ATTEMPTS_MAX;
+
 type KeptRules = NonNullable<ProofContext["testRules"]>;
+/** What the row keeps: the rules the table reads, and how many times each requirement's review was asked (a row without the count was asked once). */
+interface KeptRow { rules: KeptRules; attempts: Record<string, number> }
+/** Whether the review kept for this requirement is settled: kept, and a review that ran, a paid failure, or one asked the most times. A requirement with no kept review is not settled. */
+const isSettledIn = (kept: KeptRow, claimId: string): boolean => { const outcome = kept.rules.reviews[claimId]; return outcome !== undefined && reviewIsSettled(outcome, kept.attempts[claimId] ?? 1); };
+/** Whether anything kept for this code is still owed another ask. */
+const hasUnsettled = (kept: KeptRow): boolean => Object.keys(kept.rules.reviews).some((claimId) => !isSettledIn(kept, claimId));
 
 /** The lines a patch adds, without the diff's own marks: what the change put into a test file, as text. */
 export function addedTextOf(patch: string): string {
@@ -64,25 +80,34 @@ const outcomeOf = (value: unknown): TestReviewOutcome | undefined => {
   return undefined;
 };
 
-/** The reviews kept for this code, read back whole or not at all (a row that does not read is no row: the requirement then reads "nobody has reviewed Rovara's test yet"). Never throws. */
-export async function readKeptTestRules(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, candidateDigest: string): Promise<KeptRules | undefined> {
+/** The row kept for this code, read back whole or not at all (a row that does not read is no row: the requirement then reads "nobody has reviewed Rovara's test yet"). Never throws. */
+async function readKeptRow(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, candidateDigest: string): Promise<KeptRow | undefined> {
   try {
     const row = await deps.store.get(testReviewsKey(workspace, candidateDigest));
     if (row === undefined || row["candidateDigest"] !== candidateDigest || row["reviews"] === null || typeof row["reviews"] !== "object" || !Array.isArray(row["testSources"])) return undefined;
     const reviews: Record<string, TestReviewOutcome> = {};
+    const counted = row["attempts"] !== null && typeof row["attempts"] === "object" ? row["attempts"] as Record<string, unknown> : {};
+    const attempts: Record<string, number> = {};
     for (const [claimId, value] of Object.entries(row["reviews"] as Record<string, unknown>)) {
       const outcome = outcomeOf(value);
       if (outcome === undefined) return undefined;
       reviews[claimId] = outcome;
+      const count = counted[claimId];
+      attempts[claimId] = typeof count === "number" && Number.isInteger(count) && count >= 1 ? count : 1;
     }
     const testSources = (row["testSources"] as unknown[]).flatMap((entry): ChangedTestSource[] => {
       const source = entry as { path?: unknown; source?: unknown };
       return typeof source.path === "string" && typeof source.source === "string" ? [{ path: source.path, source: source.source }] : [];
     });
-    return { reviews, testSources };
+    return { rules: { reviews, testSources }, attempts };
   } catch {
     return undefined;
   }
+}
+
+/** The reviews kept for this code, read back whole or not at all. Never throws. */
+export async function readKeptTestRules(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, candidateDigest: string): Promise<KeptRules | undefined> {
+  return (await readKeptRow(deps, workspace, candidateDigest))?.rules;
 }
 
 /** The proof context with the rules live for this code (the kept reviews and test text). With none kept it is unchanged: a stamped proof is then read with nothing reviewed by the table itself (fail closed), an unstamped one as it always was. */
@@ -143,7 +168,7 @@ export interface TestReviewRunInput {
 
 /**
  * Asks the independent review for every requirement the pure rule has taken as far as it, once for the task's current code, and keeps the answers (and the text of the test files the rules read) in a row of their own. Idempotent:
- * a row that is already kept is not asked again. Never throws. A reviewer, model or meter that fails is kept as `{ ran: false }` ("could not be reviewed"); whatever stops the row being written at all leaves it unwritten, and a proof
+ * a review that is already kept and settled (it ran, was paid for, or has been asked the most times) is not asked again; one that failed without an answer is asked on the next verification. Never throws. A reviewer, model or meter that fails is kept as `{ ran: false }` ("could not be reviewed"); whatever stops the row being written at all leaves it unwritten, and a proof
  * stamped with the rules version then reads "review pending", never proven (the next verification asks again). Logged by name only.
  */
 export function runTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<"reviewed" | "already" | "not_applicable" | "unavailable"> {
@@ -151,9 +176,11 @@ export function runTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: Test
 }
 
 /** The independent review for each requirement the rule says is owed one (a test of Rovara's own carries it); a requirement with nothing owed is not in the answer. */
-async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, parts: ReturnType<typeof proofParts>, digest: string): Promise<Record<string, TestReviewOutcome>> {
+async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, parts: ReturnType<typeof proofParts>, digest: string, kept: KeptRow | undefined): Promise<Record<string, TestReviewOutcome>> {
   const { workflow, proof } = input;
-  const owed = (parts?.table.rows ?? []).filter((row) => row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked");
+  // A requirement whose kept review is settled is not asked again; one whose review failed without an answer is (until it has been asked the most times).
+  const owed = (parts?.table.rows ?? []).filter((row) => row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked"
+    && !(kept !== undefined && isSettledIn(kept, row.claimId)));
   const reviews: Record<string, TestReviewOutcome> = {};
   if (owed.length === 0 || proof === undefined) return reviews;
   const checking = await checkingModelOf(deps, task.workspaceId).catch(() => undefined);
@@ -169,24 +196,37 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   return reviews;
 }
 
+
+/** Writes the row for this code: what was kept before, with the answers just asked put over it and their attempts counted. */
+async function keepReviews(deps: TaskFlowDeps, workspace: DocumentKey, digest: string, input: { kept: KeptRow | undefined; asked: Record<string, TestReviewOutcome>; testSources: ChangedTestSource[] }): Promise<void> {
+  const reviews: Record<string, TestReviewOutcome> = {};
+  for (const [claimId, outcome] of Object.entries(input.kept?.rules.reviews ?? {})) if (outcome !== undefined) reviews[claimId] = outcome;
+  const attempts: Record<string, number> = { ...(input.kept?.attempts ?? {}) };
+  for (const [claimId, outcome] of Object.entries(input.asked)) { reviews[claimId] = outcome; attempts[claimId] = (input.kept?.attempts[claimId] ?? 0) + 1; }
+  const json = (value: unknown): never => JSON.parse(JSON.stringify(value)) as never;
+  await deps.store.put({ item: { ...testReviewsKey(workspace, digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: digest, reviewedAt: (deps.now?.() ?? new Date()).toISOString(), reviews: json(reviews), attempts: json(attempts), testSources: json(input.testSources) } });
+}
+
 async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<"reviewed" | "already" | "not_applicable" | "unavailable"> {
   const { workflow, proof, read } = input;
   const digest = workflow.candidate?.digest;
   if (proof === undefined || digest === undefined || proof.plan === undefined) return "not_applicable";
   try {
     const location = await workspaceKeys(deps, task.workspaceId);
-    if (await readKeptTestRules(deps, location.workspaceKey, digest) !== undefined) return "already";
+    const kept = await readKeptRow(deps, location.workspaceKey, digest);
+    if (kept !== undefined && !hasUnsettled(kept)) return "already";
     const testSources = testSourcesOf(input.files);
     const live: KeptRules = { reviews: {}, testSources };
     const parts = proofParts(workflow, withTestRules(proof, live), read);
     // No requirement is carried by a test of Rovara's own: the rules have nothing to say, so nothing is asked and nothing is kept (every read of the proof is then what it was).
     if (!(parts?.table.rows ?? []).some((row) => row.ruleVerdict !== undefined && row.ruleVerdict.kind !== "page" && row.ruleVerdict.kind !== "signed_in")) return "not_applicable";
-    const reviews = await askOwedReviews(deps, task, input, parts, digest);
-    await deps.store.put({ item: { ...testReviewsKey(location.workspaceKey, digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: digest, reviewedAt: (deps.now?.() ?? new Date()).toISOString(), reviews: JSON.parse(JSON.stringify(reviews)) as never, testSources: JSON.parse(JSON.stringify(testSources)) as never } });
+    const asked = await askOwedReviews(deps, task, input, parts, digest, kept);
+    // What was kept and unsettled is no longer owed a review by the rule (the plan or proof moved on): nothing to ask, nothing to write.
+    if (kept !== undefined && Object.keys(asked).length === 0) return "already";
+    await keepReviews(deps, location.workspaceKey, digest, { kept, asked, testSources });
     return "reviewed";
   } catch (error) {
     log(deps, { event: "test_review.not_kept", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
     return "unavailable";
   }
 }
-
