@@ -54,7 +54,7 @@ export type SessionNoteRefusal = "closed" | "no_workflow" | "full";
 export interface SessionNoteInput {
   taskId: string; source: "app" | "linear"; developerId: string; name: string; isOwner: boolean; sessionId: string; messageId: string; text: string;
   /** Where the person sent it from, and the chat's or tracker's own name for it (where the "Seen" receipt goes). Absent: the website's, as before channels. */
-  channel?: "web" | "slack" | "linear"; replyRef?: string;
+  channel?: "web" | "slack" | "linear" | "github"; replyRef?: string;
 }
 
 /**

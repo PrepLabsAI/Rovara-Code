@@ -113,7 +113,14 @@ export interface LinearAgentPrompt { activityId: string; sessionId: string; stop
 export type LinearAgentPromptReader = (input: { activityId: string; signal?: AbortSignal | undefined }) => Promise<LinearAgentPrompt | undefined>;
 
 /** Posts one activity into a Linear agent session; true when Linear took it, false when it did not (an id already used, or a refusal that is not about the token). */
-export type LinearAgentActivityPort = (input: { sessionId: string; activityId: string; type: "thought" | "response" | "elicitation"; body: string; signal?: AbortSignal | undefined }) => Promise<boolean>;
+export type LinearAgentActivityPort = (input: LinearAgentActivityInput) => Promise<boolean>;
+/**
+ * One activity, by Linear's typed kinds (verified against Linear's agent-interaction guide, 2026-12-10): `thought` (progress), `elicitation` (waits for the person: Linear shows "awaiting input"), `response` (an answer; completes
+ * the turn) and `error` (the session shows as errored; any later activity recovers it) carry a body; `action` carries a step name, its parameter and, when known, its result.
+ */
+export type LinearAgentActivityInput =
+  | { sessionId: string; activityId: string; type: "thought" | "response" | "elicitation" | "error"; body: string; signal?: AbortSignal | undefined }
+  | { sessionId: string; activityId: string; type: "action"; action: string; parameter: string; result?: string | undefined; signal?: AbortSignal | undefined };
 
 /** What one history entry did to the things asked about (the label, the assignee, the delegate): nothing (undefined), or whether it ADDED one (and took none away) or only took one away. */
 function touchOf(entry: Record<string, unknown>, act: { labelIds: ReadonlySet<string>; assignedTo?: string | undefined; delegatedTo?: string | undefined }): { add: boolean } | undefined {
@@ -589,9 +596,13 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
    * One activity in a Linear agent session (`agentActivityCreate`): `thought` (progress), `response` (an answer; completes the turn) or `elicitation` (waits for the person). `activityId` is the caller's UUID, so the same
    * post again is the same activity (Linear refuses a repeat of an id: read as "not posted again", false). Only an app token may post (Linear refuses a personal key); a refusal for the token is a `TrackerWriteRefusedError`.
    */
-  const agentActivity: LinearAgentActivityPort = async ({ sessionId, activityId, type, body, signal }) => {
+  const agentActivity: LinearAgentActivityPort = async (activity) => {
+    const { sessionId, activityId, signal } = activity;
     if (!AGENT_ID.test(sessionId) || !AGENT_ID.test(activityId)) throw agentXError("CONFIG_INVALID", "An agent activity needs a session and an activity id.");
-    const written = await call(AGENT_ACTIVITY_MUTATION, { input: { agentSessionId: sessionId, id: activityId, content: { type, body: cut(body, LINEAR_AGENT_ACTIVITY_MAX_CHARS) } } }, signal);
+    const content = activity.type === "action"
+      ? { type: "action", action: cut(activity.action, 200), parameter: cut(activity.parameter, LINEAR_AGENT_ACTIVITY_MAX_CHARS), ...(activity.result === undefined ? {} : { result: cut(activity.result, LINEAR_AGENT_ACTIVITY_MAX_CHARS) }) }
+      : { type: activity.type, body: cut(activity.body, LINEAR_AGENT_ACTIVITY_MAX_CHARS) };
+    const written = await call(AGENT_ACTIVITY_MUTATION, { input: { agentSessionId: sessionId, id: activityId, content } }, signal);
     if (!("errors" in written)) return rec(written.data["agentActivityCreate"])["success"] === true;
     if (isPermissionAnswer(written.errors)) throw new TrackerWriteRefusedError("needs_write_access");
     return false;
