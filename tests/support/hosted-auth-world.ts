@@ -94,7 +94,7 @@ export function testBrowser(origin: string) {
   async function visit(path: string, init: RequestInit = {}): Promise<{ path: string; html: string }> {
     let target = path; let method = init.method ?? "GET"; let body = init.body;
     for (let hops = 0; hops < 6; hops += 1) {
-      const response = await fetch(`${origin}${target}`, { method, body, redirect: "manual", headers: { cookie: cookieHeader(), ...(body === undefined ? {} : { "content-type": "application/x-www-form-urlencoded" }) } });
+      const response = await fetch(`${origin}${target}`, { method, ...(body === undefined ? {} : { body }), redirect: "manual", headers: { cookie: cookieHeader(), ...(body === undefined ? {} : { "content-type": "application/x-www-form-urlencoded" }) } });
       take(response);
       const next = response.headers.get("location");
       if (response.status >= 300 && response.status < 400 && next !== null) { target = next; method = "GET"; body = undefined; continue; }

@@ -11,6 +11,9 @@ export const REAL_PROVIDER_HOSTS: Readonly<Record<HostedProviderId, readonly Reg
   clerk: [/(^|\.)clerk\.accounts\.dev$/i, /(^|\.)clerk\.com$/i, /(^|\.)accounts\.dev$/i],
 };
 
+/** The frontend-API host of the publishable key Rovara mints for a Clerk run (lane R3-13). It resolves nowhere; the browser bridge answers it. */
+export const CLERK_SANDBOX_FRONTEND_HOST = "clerk.sandbox.test";
+
 /** The provider whose real service answers on `host`, or null. */
 export function realProviderOfHost(host: string): HostedProviderId | null {
   const name = host.toLowerCase().replace(/\.$/, "");
@@ -26,6 +29,19 @@ export function hostOfUrlLike(value: string): string | null {
   return host === "" ? null : host.toLowerCase();
 }
 
+/**
+ * A Clerk publishable key is `pk_(live|test)_` plus base64 of `<frontend-api host>$`: the key itself names the real service the SDK will call. One that names any host but the sandbox's is a real
+ * instance's key, whatever the variable is called, so it is found here with the other real addresses. Returns the host, or null when the value is not such a key or is the sandbox's own.
+ */
+export function realClerkHostOfKey(value: string): string | null {
+  const match = /^pk_(?:live|test)_([A-Za-z0-9+/_-]{8,}={0,2})$/.exec(value.trim());
+  if (match === null) return null;
+  const decoded = Buffer.from(match[1]!, "base64").toString("utf8");
+  if (!decoded.endsWith("$")) return null;
+  const host = decoded.slice(0, -1).toLowerCase();
+  return host === CLERK_SANDBOX_FRONTEND_HOST || host === "" ? null : host;
+}
+
 export type RealProviderRefusal = Readonly<{ name: string; host: string; provider: HostedProviderId }>;
 
 /**
@@ -35,6 +51,8 @@ export type RealProviderRefusal = Readonly<{ name: string; host: string; provide
 export function findRealProviderAddresses(environment: Readonly<Record<string, string>>): RealProviderRefusal[] {
   const found: RealProviderRefusal[] = [];
   for (const [name, value] of Object.entries(environment)) {
+    const keyHost = realClerkHostOfKey(value);
+    if (keyHost !== null) found.push({ name, host: keyHost, provider: "clerk" });
     for (const candidate of value.match(/[a-z][a-z0-9+.-]*:\/\/[^\s,;"'<>]+/gi) ?? []) {
       const host = hostOfUrlLike(candidate);
       const provider = host === null ? null : realProviderOfHost(host);

@@ -133,7 +133,7 @@ describe("the Supabase plan", () => {
   it("writes a container config the container's own parser accepts, with the accounts' roles", () => {
     const plan = planOf();
     const config = parseStandInServerConfig(JSON.stringify(plan.serverConfig));
-    expect(config.supabase.accounts.map((account) => account.role)).toEqual(["admin", "member"]);
+    expect(config.provider === "supabase" ? config.supabase.accounts.map((account) => account.role) : null).toEqual(["admin", "member"]);
     expect(() => parseStandInServerConfig(JSON.stringify({ ...plan.serverConfig, schema: "other" }))).toThrow(/schema/);
     expect(() => parseStandInServerConfig(JSON.stringify({ ...plan.serverConfig, provider: "clerk" }))).toThrow(/provider/);
   });
@@ -212,7 +212,7 @@ describe("the GoTrue stand-in", () => {
   it("serves no sign-up, no admin API and no other path", async () => {
     const { call, key } = await started();
     for (const [method, path] of [["POST", "/auth/v1/signup"], ["GET", "/auth/v1/admin/users"], ["POST", "/auth/v1/admin/users"], ["GET", "/rest/v1/profiles"], ["POST", "/auth/v1/recover"], ["GET", "/auth/v1/authorize?provider=github"]]) {
-      const answer = await call(path!, { method, body: method === "POST" ? "{}" : undefined, key });
+      const answer = await call(path!, { method, ...(method === "POST" ? { body: "{}" } : {}), key });
       expect([404], `${method} ${path}`).toContain(answer.status);
       expect(await answer.json()).toMatchObject({ msg: GOTRUE_NOT_SERVED_MESSAGE });
     }

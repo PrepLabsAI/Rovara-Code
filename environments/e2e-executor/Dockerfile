@@ -33,6 +33,10 @@ COPY packages/contracts packages/contracts
 COPY packages/verifier packages/verifier
 RUN npx tsc -b packages/contracts packages/verifier --pretty false
 RUN npm prune --omit=dev --workspaces
+# The official Firebase Auth emulator for the hosted-auth stand-in (lane R3-11): firebase-tools at one exact version from its own lockfile, installed with no install scripts, nothing fetched at run time.
+# The Auth emulator needs no Java; the Firestore emulator does and is not in this image.
+COPY environments/e2e-executor/firebase-tools/package.json environments/e2e-executor/firebase-tools/package-lock.json /opt/firebase-tools/
+RUN npm ci --prefix /opt/firebase-tools --ignore-scripts --omit=dev --no-audit --no-fund
 
 FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
 
@@ -42,6 +46,7 @@ COPY --from=build /opt/agentx/node_modules ./node_modules
 COPY --from=build /opt/agentx/packages/code-api ./packages/code-api
 COPY --from=build /opt/agentx/packages/contracts ./packages/contracts
 COPY --from=build /opt/agentx/packages/verifier ./packages/verifier
+COPY --from=build /opt/firebase-tools /opt/firebase-tools
 
 # Chromium and the system libraries it needs, as root. `npm ci --ignore-scripts` ran no install script of
 # playwright-core, so the browser comes from this explicit step: npx finds the locked 1.63.0 in node_modules

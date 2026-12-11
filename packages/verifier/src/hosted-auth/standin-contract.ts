@@ -27,6 +27,15 @@ export type StandInPlanInput = Readonly<{
   envNames: readonly string[];
   /** A cookie name the app's own code sets (`cookieOptions: { name }`), when it does; otherwise the library's derivation is used. */
   cookieName?: string;
+  /**
+   * Lane R3-12/13 hints from the profile (all optional; a provider that does not use one ignores it). `roleClaim` is where the app's own code reads the role: an exact claim name for Auth0 (often a URL),
+   * a dotted path inside the session token for Clerk (`metadata.role`). `roleClaimShape` is whether the app reads a string or a list. `authFlavors` names the SDKs the app uses (Auth0:
+   * `express-openid-connect`, `nextjs-auth0-v3`, `nextjs-auth0-v4`), so only their session cookies are minted; none given means every flavor. `appOrigin` is the app's own origin (a Clerk token's `azp`).
+   */
+  roleClaim?: string;
+  roleClaimShape?: "string" | "array";
+  authFlavors?: readonly string[];
+  appOrigin?: string;
   /** The executor's session-secret register: every value the provider makes for the run is told to it the moment it exists. */
   register(value: string): void;
   /** Test seam: where the run's random bytes come from. */
@@ -63,7 +72,11 @@ export type StandInPlan = Readonly<{
   fixedHostnames: readonly string[];
   /** The cookies path (c) sets for one account, or null when this provider cannot mint a session. */
   mintSignIn(roleRef: string): MintedSignIn | null;
+  /** What the container needs when the small default (128 MB, 64 processes, half a CPU, 15 s to be ready) is not enough: a provider that runs a real emulator (Firebase) says so here. Every field is capped by the slot. */
+  runtime?: StandInRuntime;
 }>;
+/** Container limits and the time to be ready. The slot refuses a value above its own cap, so a provider cannot ask for the machine. */
+export type StandInRuntime = Readonly<{ memoryMb: number; pids: number; cpus: number; readyTimeoutMs: number }>;
 
 export interface StandInProvider {
   readonly id: HostedProviderId;
@@ -89,6 +102,8 @@ export type PreparedStandIn = Readonly<{
   mintSignIn(roleRef: string): MintedSignIn | null;
   /** Refuses a final environment (the recipe's and the stand-in's merged) that holds a real hosted service's address. Names and hosts only in the answer. */
   checkEnvironment(environment: Readonly<Record<string, string>>): StandInRefusal | null;
+  /** Registers, as session secrets, the credentials the stand-in has issued so far (tokens, codes, cookie values) that the container noted; returns how many were new. The runner calls it between steps; `stop` calls it last. */
+  registerIssued(): Promise<number>;
   /** Feeds a host the app tried to reach (from the sinkhole's ledger) into the observations; only a real provider's host counts. */
   recordAppEgress(host: string): void;
   start(signal: AbortSignal): Promise<StandInAddresses | { refused: StandInRefusal }>;
@@ -120,8 +135,10 @@ export type SideObservation = Readonly<{
   admin: Readonly<{ signedIn: boolean; assertionHolds: boolean }>;
   member: Readonly<{ signedIn: boolean; assertionHolds: boolean }>;
 }>;
+/** How the sign-in behind a verdict was made. Always a Rovara stand-in: nothing downstream may label it a sign-in to the real provider. */
+export type SignInMark = Readonly<{ by: "standin"; provider: HostedProviderId }>;
 export type SignedInVerdict = Readonly<
-  | { verdict: "proven" }
+  | { verdict: "proven"; signIn: SignInMark }
   | { verdict: "not_proven"; why: "already-true-on-base" | "not-true-on-candidate" | "member-also-passes" }
   | { verdict: "couldnt_check"; why: "sign-in-failed" | "provider-address-blocked" }>;
 
@@ -129,12 +146,19 @@ export type SignedInVerdict = Readonly<
  * The rule of the prototype and the plan: the change is proven only when, signed in as the admin, the assertion FAILS on base and HOLDS on the candidate, and the member does not get it on the candidate.
  * A sign-in that failed on any of the four sides, or any contact with a real provider address, is "couldn't check", whatever the assertions say: never a pass.
  */
-export function signedInVerdict(input: { base: SideObservation; candidate: SideObservation; observations: StandInObservations }): SignedInVerdict {
+export function signedInVerdict(input: { provider: HostedProviderId; base: SideObservation; candidate: SideObservation; observations: StandInObservations }): SignedInVerdict {
   if (input.observations.providerContact.length > 0) return { verdict: "couldnt_check", why: "provider-address-blocked" };
   const sides = [input.base.admin, input.base.member, input.candidate.admin, input.candidate.member];
   if (!sides.every((side) => side.signedIn)) return { verdict: "couldnt_check", why: "sign-in-failed" };
   if (input.base.admin.assertionHolds) return { verdict: "not_proven", why: "already-true-on-base" };
   if (!input.candidate.admin.assertionHolds) return { verdict: "not_proven", why: "not-true-on-candidate" };
   if (input.candidate.member.assertionHolds) return { verdict: "not_proven", why: "member-also-passes" };
-  return { verdict: "proven" };
+  return { verdict: "proven", signIn: { by: "standin", provider: input.provider } };
+}
+
+const PROVIDER_NAMES: Readonly<Record<HostedProviderId, string>> = { supabase: "Supabase", firebase: "Firebase", auth0: "Auth0", clerk: "Clerk" };
+/** The words a proof carries for a "proven" verdict: it says a stand-in was used, never that the real provider was signed in to. */
+export function signedInProofWords(verdict: Extract<SignedInVerdict, { verdict: "proven" }>): string {
+  const name = PROVIDER_NAMES[verdict.signIn.provider];
+  return `Signed in as the admin and as the member through a Rovara sandbox stand-in for ${name}, not the real ${name} service. The stand-in applies the same role rule as the app reads; the real ${name} was not contacted.`;
 }
