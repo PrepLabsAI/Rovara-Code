@@ -24,6 +24,7 @@
 // One record list per provider (`rovara` is Rovara's own Bedrock account, `openai` and `anthropic` are the providers' lists read with Rovara's own discovery key, `openrouter` holds only the
 // OpenRouter models Rovara has decided to try: one in use, or the same model as one another source offers; OpenRouter keeps its full live list as its own item, openrouter-catalog.ts).
 // A provider with no Rovara key is skipped and reported as such (model-catalog-daily.ts); its catalog stays as the last run left it.
+import { POLICY_DEFAULT_MODELS } from "@preplabsai/rovara-gateway-client/rovara-ai-models";
 import { record, whole } from "./model-gateway-token.js";
 import { MODEL_DISPLAY_NAME_MAX, gatewayDisplayName } from "./model-display-name.js";
 
@@ -191,7 +192,8 @@ export function modelState(model: CatalogModel, hidden: boolean | undefined, now
   if (hidden === true) return "hidden";
   if (now !== undefined && shutDown(model, now)) return "retired";
   // Rovara's own Bedrock list is the truth for what exists: a seed the list no longer shows is missing, not offered (it was only ever offered "by name"). Another provider's seeds stay offered (a saved choice keeps working).
-  if (source === "rovara" && model.origin === "seed" && model.goneAt !== undefined) return "missing";
+  // A model the policy names as a step's default is never missing for that reason: a list that came back short (a first run, a partial answer) must not leave a step with no default.
+  if (source === "rovara" && model.origin === "seed" && model.goneAt !== undefined && !POLICY_DEFAULT_MODELS.includes(model.name)) return "missing";
   if (model.access !== undefined) return "unavailable";
   if (probeFailed(model)) return "failed";
   // A seed with no exact price on Rovara's own Bedrock is still offered: a price in doubt never refuses a call (price-doubt.ts, D7); the gateway charges the conservative price and logs the doubt. A discovered model with no price is not offered.

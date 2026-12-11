@@ -59,7 +59,8 @@ describe("a model this account cannot call is not offered, and its row says why"
     expect(accessMissing({ agreement: "AVAILABLE", authorization: "AUTHORIZED", entitlement: "AVAILABLE", region: "AVAILABLE" })).toBe(false);
     expect(accessMissing({ agreement: "AVAILABLE", authorization: "NOT_AUTHORIZED", entitlement: "AVAILABLE", region: "AVAILABLE" })).toBe(true);
     expect(accessMissing({ agreement: "AVAILABLE", authorization: "AUTHORIZED", entitlement: "NOT_AVAILABLE", region: "AVAILABLE" })).toBe(true);
-    expect(accessMissing({ agreement: "PENDING", authorization: "AUTHORIZED", entitlement: "AVAILABLE", region: "AVAILABLE" })).toBe(true);
+    expect(accessMissing({ agreement: "PENDING", authorization: "AUTHORIZED", entitlement: "AVAILABLE", region: "AVAILABLE" })).toBe(false);
+    expect(accessMissing({ agreement: "AVAILABLE", authorization: "AUTHORIZED", entitlement: "AVAILABLE", region: "NOT_AVAILABLE" })).toBe(true);
     expect(accessMissing({ agreement: "ERROR", authorization: null, entitlement: null, region: null })).toBe(false);
     expect(availabilityOf({ agreementAvailability: { status: "AVAILABLE", errorMessage: "provider text" }, authorizationStatus: "AUTHORIZED", entitlementAvailability: "AVAILABLE", regionAvailability: "lower case" })).toEqual({ agreement: "AVAILABLE", authorization: "AUTHORIZED", entitlement: "AVAILABLE", region: null });
     expect(foundationIdOf("us.anthropic.claude-opus-5-5")).toBe("anthropic.claude-opus-5-5");

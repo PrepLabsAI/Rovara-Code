@@ -1,7 +1,8 @@
 // Access and quota (Rovara's own Bedrock only): the facts that keep a model out of the offered list when this account cannot call it, whatever the list shows. Two reads, both free and read-only:
 //
-//   access  GetFoundationModelAvailability for the model's foundation id: the account's authorization, the model's entitlement and agreement, and the Region's availability. Anything that says "not yet" or "not here"
-//           (not authorized, not entitled, agreement not available or pending, not in this Region) is `no_access`. A word Bedrock does not give, or a read that fails, concludes nothing.
+//   access  GetFoundationModelAvailability for the model's foundation id: the account's authorization, the model's entitlement and the Region's availability. Anything that says "not here"
+//           (not authorized, not entitled, not in this Region) is `no_access`. The AGREEMENT is read and never decides: a Marketplace model subscribes on its first call, so one never called in this account reads
+//           NOT_AVAILABLE or PENDING and must still be probed (the probe, not this read, finds out). A word Bedrock does not give, or a read that fails, concludes nothing.
 //   quota   Service Quotas for Bedrock: the on-demand tokens- or requests-per-minute rows whose name carries the model's own name. When there is at least one such row and every one is 0, the model is `no_quota`.
 //           A model with no matching row concludes nothing (many models have no per-model row). The match is by NAME, because Service Quotas has no model id: a row it cannot attach to a model never blocks one.
 //
@@ -24,7 +25,7 @@ export const foundationIdOf = (id: string): string => id.replace(/^(?:us|eu|apac
 
 /** Whether the availability says the account cannot call the model now. Only a word that says so counts; an unknown or missing word is no verdict. */
 export function accessMissing(a: Availability): boolean {
-  return a.authorization === "NOT_AUTHORIZED" || a.entitlement === "NOT_AVAILABLE" || a.region === "NOT_AVAILABLE" || a.agreement === "NOT_AVAILABLE" || a.agreement === "PENDING";
+  return a.authorization === "NOT_AUTHORIZED" || a.entitlement === "NOT_AVAILABLE" || a.region === "NOT_AVAILABLE";
 }
 
 const words = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]+/gu, " ").trim();
@@ -34,13 +35,11 @@ function quotaKeyOf(model: Pick<CatalogModel, "displayName">): string | undefine
   const key = words(model.displayName.replace(/\([^)]*\)/gu, ""));
   return key.length >= 3 ? key : undefined;
 }
-/** Whether the model's quota is zero: at least one per-minute row carries its name and every such row is 0. */
+/** Whether the model's quota is zero: at least one per-minute row ends in the model's own name (the whole name, so `kimi k2` is not the row of `kimi k2 thinking`) and every such row is 0. */
 export function quotaMissing(model: Pick<CatalogModel, "displayName">, rows: readonly QuotaRow[]): boolean {
   const key = quotaKeyOf(model);
   if (key === undefined) return false;
-  // The name is whole words, and not the front of a longer version (`kimi k3` is not the row of `kimi k3 1`).
-  const own = new RegExp(`(?:^| )${key.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?! \\d)(?: |$)`, "u");
-  const matching = rows.filter((row) => /per minute/u.test(words(row.name)) && own.test(words(row.name)));
+  const matching = rows.filter((row) => { const name = words(row.name); return /per minute/u.test(name) && (name === key || name.endsWith(` ${key}`)); });
   return matching.length > 0 && matching.every((row) => row.value === 0);
 }
 

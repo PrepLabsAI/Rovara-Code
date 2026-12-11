@@ -56,7 +56,7 @@ export interface CatalogJobPorts {
   now: () => number;
   log: (line: { event: string } & Record<string, string | number | boolean>) => void;
 }
-export const CATALOG_LOG = Object.freeze({ run: "catalog_run", discoveryFailed: "catalog_discovery_failed", saveFailed: "catalog_save_failed", skipped: "catalog_skipped", daily: CATALOG_DAILY_EVENT, baselineBroken: "catalog_baseline_broken", accessUnread: "catalog_access_unread" });
+export const CATALOG_LOG = Object.freeze({ run: "catalog_run", discoveryFailed: "catalog_discovery_failed", saveFailed: "catalog_save_failed", skipped: "catalog_skipped", daily: CATALOG_DAILY_EVENT, baselineBroken: "catalog_baseline_broken", accessUnread: "catalog_access_unread", nothingOffered: "catalog_nothing_offered" });
 
 const seedsOf = (source: CatalogSource, config: CatalogJobConfig): ReadonlyMap<string, string> =>
   source === "rovara" ? config.rovaraSeeds : source === "openrouter" ? new Map() : new Map((source === "openai" ? OPENAI_KEY_AGENT_MODELS : ANTHROPIC_KEY_AGENT_MODELS).map((name) => [name, name]));
@@ -141,6 +141,16 @@ async function withAccess(source: CatalogSource, models: CatalogModel[], ports: 
   return checked.models;
 }
 
+/** The operator's dated retirements; none when they cannot be read (the provider's own dates still apply). */
+async function readRetirements(ports: CatalogJobPorts): Promise<OperatorRetirements> {
+  try { return await (ports.retirements?.() ?? Promise.resolve({})); } catch { return {}; }
+}
+/** Rovara's own catalog never replaces one that offered models with one that offers none (a short or wrong list): the previous state stands. */
+function offersNothingNew(source: CatalogSource, previous: CatalogSnapshot | undefined, models: readonly CatalogModel[], now: number): boolean {
+  const offers = (list: readonly CatalogModel[] | undefined): boolean => list?.some((m) => modelOffered(m, undefined, now, source)) ?? false;
+  return source === "rovara" && !offers(models) && offers(previous?.models);
+}
+
 export async function runCatalogSource(source: CatalogSource, config: CatalogJobConfig, ports: CatalogJobPorts, forced: ReadonlySet<string>): Promise<CatalogRunCounts | typeof SKIPPED | undefined> {
   const store = ports.stores[source];
   const previous = await store.load();
@@ -154,13 +164,15 @@ export async function runCatalogSource(source: CatalogSource, config: CatalogJob
   const { openRouter, policies } = source === "openrouter" ? await openRouterPlan(ports, previous, forced, now) : { openRouter: undefined, policies: new Map<string, OpenRouterPolicy>() };
   const { found, merged } = await listProvider(source, config, ports, previous, openRouter, now);
   if (merged === undefined) return undefined;
-  let retirements: OperatorRetirements = {};
-  try { retirements = await (ports.retirements?.() ?? Promise.resolve({})); } catch { /* No operator dates this run: the provider's own still apply. */ }
-  const priced = await withAccess(source, await applyPrices(withRetirements(source, merged.models, retirements), source, ports.prices, now), ports, now);
+  const priced = await withAccess(source, await applyPrices(withRetirements(source, merged.models, await readRetirements(ports)), source, ports.prices, now), ports, now);
   const send = sender(source, config, ports);
   const probing: Probing = send === undefined ? "no_key" : "on";
   const probes = send === undefined ? { models: priced, ran: 0, passed: 0, failed: 0, spentMicros: 0, skipped: 0 }
     : await runProbes(priced, { source, send, spend: ports.spend, now: ports.now, dailyCapMicros: config.dailyCapMicros ?? PROBE_DAILY_CAP_MICROS_DEFAULT, forced, ...(source === "openrouter" ? { openRouterPolicy: (name: string) => policies.get(name) } : {}) });
+  if (offersNothingNew(source, previous, probes.models, now)) {
+    ports.log({ event: CATALOG_LOG.nothingOffered, source, reason: "kept_previous", detail: `${String(probes.models.length)} models` });
+    return undefined;
+  }
   const next: CatalogSnapshot = { version: (previous?.version ?? 0) + 1, source, savedAt: now, models: probes.models };
   if (!await store.save(next, previous?.version ?? 0)) { ports.log({ event: CATALOG_LOG.saveFailed, source, reason: "version_moved", detail: "compare and set" }); return undefined; }
   const daily = catalogDailyLine(previous, probes.models, now, { source, probing });

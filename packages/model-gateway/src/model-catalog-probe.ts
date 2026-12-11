@@ -199,7 +199,8 @@ export interface ProbeOutcome { models: CatalogModel[]; ran: number; passed: num
  */
 export function probeDue(model: CatalogModel, forced?: ReadonlySet<string>, now?: number): boolean {
   if (model.price === undefined || (model.goneAt !== undefined && model.origin !== "seed")) return false;
-  // Bedrock says this account cannot call the model (no access, no quota): a probe would only be refused, and costs a request; it is read again when the verdict lifts.
+  // An operator's request is answered first. Otherwise, when Bedrock says this account cannot call the model (no access, no quota) a probe would only be refused and costs a request; it is read again when the verdict lifts.
+  if (forced?.has(model.name) === true) return true;
   if (model.access !== undefined) return false;
   if (forced?.has(model.name) === true || model.probe === undefined || model.probe.version !== model.version) return true;
   // A probe the provider refused (the account cannot call the model yet, for example a quota still at zero) is tried again a week later, so the model comes back by itself the day access is granted.

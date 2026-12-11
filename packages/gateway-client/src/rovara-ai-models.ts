@@ -13,6 +13,8 @@ export const ROVARA_AI_US_CONVERSE_MODELS: string = "qwen.qwen3-coder-480b-a35b-
 export const POLICY_FLAT_PRICED_MODELS: readonly string[] = ["claude-sonnet-5-5","claude-opus-5-5"];
 /** The models the policy holds back (not offered), in policy order. */
 export const POLICY_HELD_MODELS: readonly string[] = ["claude-fable-5-2","us.openai.gpt-6.1-terra","us.openai.gpt-6.2-sol","us.openai.gpt-6-luna"];
+/** The models the policy names as a default for a step (one name each, in step order): the catalog never hides one because a list came back short. */
+export const POLICY_DEFAULT_MODELS: readonly string[] = ["claude-sonnet-5-5","claude-haiku-5-5"];
 /** The day the stop-gap ratings were written. */
 export const POLICY_RATINGS_AS_OF = "2026-12-06";
 export interface PolicyRatingRow { readonly order: number; readonly jobs: Readonly<Partial<Record<"plan_check" | "code_review" | "security_review" | "build" | "quick", "full" | "light" | "none">>> }

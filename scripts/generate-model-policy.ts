@@ -30,6 +30,8 @@ export function renderModelPolicySource(register: ReleaseModelRegister = RELEASE
     `export const POLICY_FLAT_PRICED_MODELS: readonly string[] = ${JSON.stringify(releaseFlatPricedModels(register))};`,
     "/** The models the policy holds back (not offered), in policy order. */",
     `export const POLICY_HELD_MODELS: readonly string[] = ${JSON.stringify(releaseHeldModels(register)?.split(",") ?? [])};`,
+    "/** The models the policy names as a default for a step (one name each, in step order): the catalog never hides one because a list came back short. */",
+    `export const POLICY_DEFAULT_MODELS: readonly string[] = ${JSON.stringify([...new Set(Object.values(register.defaults))])};`,
     "/** The day the stop-gap ratings were written. */",
     `export const POLICY_RATINGS_AS_OF = ${JSON.stringify(register.ratingsAsOf)};`,
     "export interface PolicyRatingRow { readonly order: number; readonly jobs: Readonly<Partial<Record<\"plan_check\" | \"code_review\" | \"security_review\" | \"build\" | \"quick\", \"full\" | \"light\" | \"none\">>> }",
