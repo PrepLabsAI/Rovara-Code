@@ -30,6 +30,7 @@ import type { StoredSecondOpinion } from "../second-review/store.js";
 import { blockTaskWorkflow, commitWorkflow, runDispatchRow } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { approvedCodingPlan } from "./plan-input.js";
+import { browserNotRunPart } from "./browser-evidence-part.js";
 import { DETECTED_CHECK_ID, recordDetectedChecks } from "./detected-checks.js";
 import { excusableProposedIds, regressedCheckLabels, reviewOnlyMarks, verificationResultsOf, withDisputedChecks } from "./check-results.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
@@ -355,7 +356,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
       if (changed !== undefined) next = { ...next, flow: changed };
     }
     // Proof and evidence (lane L12): the verification is recorded, so the run's evidence is assembled for this code. Informational and bounded; a fault changes nothing.
-    await deps.keepEvidence?.({ task, operation, workflow, candidateDigest: candidate.digest, checks: checks.data.checks }).catch((error: unknown) => log(deps, { event: "build_step.evidence_not_kept", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" }));
+    await deps.keepEvidence?.({ task, operation, workflow, candidateDigest: candidate.digest, checks: checks.data.checks, ...await browserNotRunPart(deps, task, workflow, operation) }).catch((error: unknown) => log(deps, { event: "build_step.evidence_not_kept", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" }));
     // Plan-checked test changes: judged once per code (see `builtTestChanges`). A change the plan did not name, before the coder's one extra turn, blocks here as a code fault: the send-back that follows is that turn.
     const testJudged = await builtTestChanges(deps, task, workflow, candidate.digest, reported);
     testChanges = testJudged?.record;

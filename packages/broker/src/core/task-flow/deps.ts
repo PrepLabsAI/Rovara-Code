@@ -16,6 +16,7 @@ import type {
   AgentXErrorCode,
   Autonomy,
   AuditSink,
+  BrowserEvidenceNotRunReason,
   BrowserEvidenceRecipe,
   CheckEntry,
   EvidencePack,
@@ -442,7 +443,7 @@ export interface TaskFlowDeps {
    * Lane L12: keeps the evidence of a run whose checks were just recorded for a candidate (the proof page and the pull request read it). Informational: called best effort after the verification is recorded, and
    * a fault or a slow store changes nothing about the task. Absent: no evidence is kept. `dropBrowserUploadOnly`: the run's checks were not recorded (a coding run whose application checks were queued instead), so nothing is kept; only the run's browser-evidence hand-off is removed now.
    */
-  keepEvidence?: (input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[]; dropBrowserUploadOnly?: true }) => Promise<unknown>;
+  keepEvidence?: (input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[]; dropBrowserUploadOnly?: true; browserNotRun?: BrowserEvidenceNotRunReason }) => Promise<unknown>;
   /**
    * The evidence pack kept for exactly this code of this task (its per-check outcomes, test counts and failing tests), for the review's summary of what the checks showed. Read only, best effort: absent, or no pack, and the review is
    * told the checks' names and outcomes the workflow recorded instead.
@@ -469,7 +470,10 @@ export interface TaskFlowDeps {
    * Absent: nothing is asked, and the description is exactly what it was.
    */
   browserEvidence?: {
-    recipe(task: TaskRecord): Promise<BrowserEvidenceRecipe | undefined>;
+    /** `context.plan`: the task's approved plan, when it is read (N3: the pages its requirements name, for a recipe derived from the project's verified profile). */
+    recipe(task: TaskRecord, context?: { plan?: PlanDocument | undefined }): Promise<BrowserEvidenceRecipe | undefined>;
+    /** N3: the fixed reason the task's browser proof could not be tried (`app_not_started`: the project has an app and no proven start), or undefined. Asked only when no recipe was sent. Never a setting to ask for. */
+    couldntCheck?(task: TaskRecord, context?: { plan?: PlanDocument | undefined }): Promise<BrowserEvidenceNotRunReason | undefined>;
     linesOf(task: TaskRecord, candidateDigest: string): Promise<readonly string[]>;
   };
   /** The design review stage. Absent: no task enters it. */

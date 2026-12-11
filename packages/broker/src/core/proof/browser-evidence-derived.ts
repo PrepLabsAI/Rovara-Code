@@ -1,0 +1,82 @@
+// ONE-PLAN 1210, N3 (zero-setup browser proof): the browser recipe comes from the project's VERIFIED profile, so no person saves one.
+//   - The start, the port and the ready path are the ones Get ready PROVED: it ran the start command on a clean copy, the port answered, and the ready path returned 2xx (profile `app` capability `verified`, with its run as evidence).
+//   - The pages come from the task's approved plan: the pages its requirements (claims) name, each as `{ path, files: ["**"] }` (a plan-named page is shown whenever the change touches anything). The caps are TE-H1's own: the recipe
+//     holds at most `BROWSER_EVIDENCE_RECIPE_ROUTES_MAX` routes and a run shows at most `BROWSER_EVIDENCE_ROUTES_MAX` (`pickChangedRoutes`), the rest listed as "not shown".
+//   - A recipe a person saved still wins (`effectiveRecipe`, browser-evidence-recipe.ts): this file is asked only when none is saved.
+//   - No proven start: nothing runs. When the plan names pages, the proof says "Couldn't check: Rovara could not start the app" (`app_not_started`). There is no setup ask, here or anywhere on this path.
+//   - Masks, caps and "no credentials" are TE-H1's: a derived recipe never carries a sign-in, a video or its own mask list (the default masks always apply).
+// Pure: the caller reads the profile and the plan.
+import {
+  BROWSER_EVIDENCE_RECIPE_ROUTES_MAX, BrowserEvidenceRecipeSchema, isBrowserEvidenceRoute,
+  type BrowserEvidenceRecipe, type PlanClaim, type PlanDocument, type ProjectProfile, type UnitProfile,
+} from "@agentx/contracts";
+
+/** The first path segments that are never a page of the app: an API, and the folders a plan names files by. */
+const NOT_A_PAGE = new Set(["api", "src", "packages", "tests", "test", "node_modules", "mnt", "usr", "etc", "var", "tmp", "home", "opt"]);
+/** A `/path` the text names: not part of a word, a URL, a file path or a fraction; ends before a file extension. Sentence punctuation after it is allowed. */
+const PATH_IN_TEXT = /(?<![A-Za-z0-9_.:/\\~[\]-])\/[A-Za-z0-9_~[\]-]+(?:\/[A-Za-z0-9_~[\]-]+)*(?![A-Za-z0-9_~[\]/-]|\.[A-Za-z0-9])/gu;
+const CLAIMS_READ_MAX = 500;
+
+function claimTexts(claims: readonly PlanClaim[], out: string[] = []): string[] {
+  for (const claim of claims) {
+    if (out.length >= CLAIMS_READ_MAX) break;
+    out.push(claim.text);
+    if (claim.children !== undefined) claimTexts(claim.children, out);
+  }
+  return out;
+}
+
+/**
+ * The pages the plan's requirements name, in the order they are named, each once. Only a path a recipe may hold (`isBrowserEvidenceRoute`), never an API path or a folder a plan names files by, and at most the recipe's own cap.
+ * A plan that names none (or no plan) gives none.
+ */
+export function planPages(plan: Pick<PlanDocument, "claims"> | undefined): string[] {
+  if (plan === undefined) return [];
+  const seen = new Set<string>();
+  for (const text of claimTexts(plan.claims)) {
+    for (const match of text.matchAll(PATH_IN_TEXT)) {
+      const path = match[0];
+      const first = path.split("/")[1] ?? "";
+      if (!isBrowserEvidenceRoute(path) || NOT_A_PAGE.has(first.toLowerCase())) continue;
+      seen.add(path);
+      if (seen.size >= BROWSER_EVIDENCE_RECIPE_ROUTES_MAX) return [...seen];
+    }
+  }
+  return [...seen];
+}
+
+/** The units of a profile that run an app: a unit whose Run-the-app capability is not "not needed" (a library, a docs-only folder). A unit deeper than a repository's top folder is not one a recipe can start from. */
+const appUnitsOf = (profile: ProjectProfile): UnitProfile[] => profile.units.filter((unit) => unit.app !== undefined && unit.app.state !== "not_needed" && !unit.path.includes("/"));
+
+export type DerivedBrowserRecipe =
+  | { status: "derived"; recipe: BrowserEvidenceRecipe }
+  /** The project has an app and nothing proved it starts: nothing runs, and the proof says so. */
+  | { status: "not_started" }
+  /** Nothing to say (no profile, no app, no pages named, or more than one proven app and no way to tell which a plan page belongs to). */
+  | { status: "none" };
+
+/**
+ * The recipe a task's browser run uses when a person saved none. `pages` are the plan's (`planPages`). A recipe is derived only from a start Get ready PROVED (verified, not flagged stale by a later drift, with its run as
+ * evidence); with several proven apps nothing is guessed. An unproven app with pages named is `not_started`.
+ */
+export function deriveBrowserRecipe(input: { profile: ProjectProfile | undefined; pages: readonly string[] }): DerivedBrowserRecipe {
+  if (input.profile === undefined || input.pages.length === 0) return { status: "none" };
+  const units = appUnitsOf(input.profile);
+  if (units.length === 0) return { status: "none" };
+  const proven = units.filter((unit) => unit.app?.state === "verified" && unit.app.stale !== true && unit.app.evidence !== undefined && unit.app.value !== undefined);
+  if (proven.length === 0) return { status: "not_started" };
+  if (proven.length > 1) return { status: "none" };
+  const unit = proven[0]!;
+  const app = unit.app!.value!;
+  const repository = unit.path === "." ? undefined : unit.path;
+  const framework = app.framework === "nextjs" ? "nextjs" as const : undefined;
+  const base = {
+    startCommand: app.start, port: app.port,
+    routes: input.pages.slice(0, BROWSER_EVIDENCE_RECIPE_ROUTES_MAX).map((path) => ({ path, files: ["**"] })),
+    ...(framework === undefined ? {} : { framework }), ...(repository === undefined ? {} : { repository }),
+  };
+  // The ready path is the page that answered 2xx; a path a recipe cannot hold is left out (the capture then waits on the port alone), never a reason to drop the proven start.
+  const withReady = BrowserEvidenceRecipeSchema.safeParse({ ...base, readyPath: app.health });
+  const parsed = withReady.success ? withReady : BrowserEvidenceRecipeSchema.safeParse(base);
+  return parsed.success ? { status: "derived", recipe: parsed.data } : { status: "none" };
+}

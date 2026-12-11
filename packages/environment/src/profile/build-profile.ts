@@ -155,8 +155,10 @@ export function appCapability(reading: UnitReading, run: UnitRun, context: Profi
   if (blocker !== undefined) return missing("scan", blocker.why, blocker.fix);
   if (run.app === undefined) return missing(candidate?.confidence === "low" ? "compose" : "scan", "The app has not been started yet.", fix(PROFILE_FIX.runSetup));
   if (!run.app.ok) return missing("scan", `Could not start the app${run.app.why === undefined ? "" : ` (${run.app.why})`}.`, fix(PROFILE_FIX.setStart));
+  // N3: the framework the repository's own files name for this start (a browser recipe maps page files to routes by it); none when the run's start is not one of the detector's.
+  const named = reading.appStart.find((entry) => entry.runnable && entry.start === run.app!.start && entry.port === run.app!.port && entry.health === run.app!.health);
   const services = (run.services ?? []).filter((service) => service.healthy).map((service) => service.name);
-  return { state: "verified", source: "scan", evidence: run.app.evidence, value: { start: run.app.start, port: run.app.port, health: run.app.health, pages: run.app.pages, services, env: reading.env.map((entry) => ({ ...entry })) } };
+  return { state: "verified", source: "scan", evidence: run.app.evidence, value: { start: run.app.start, port: run.app.port, health: run.app.health, pages: run.app.pages, services, env: reading.env.map((entry) => ({ ...entry })), ...(named === undefined ? {} : { framework: named.framework }) } };
 }
 
 // ---- CI

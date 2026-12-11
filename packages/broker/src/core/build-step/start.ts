@@ -266,7 +266,7 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   // No check is selected and the plan did not say none applies: the test commands Rovara detected stand in when the builder's own cannot be replayed (detected-checks.ts).
   const detectedChecks = await detectedChecksPart(deps, task, workflow, readiness);
   // TE-H1: a project with a saved recipe has its changed pages photographed at the end of the coding run too (best effort). No recipe: nothing is added. A worker without the feature is sent none of it (dispatch.ts) and still runs the task.
-  const browser = await browserEvidencePart(deps, task, "IMPLEMENT");
+  const browser = await browserEvidencePart(deps, task, "IMPLEMENT", workflow);
   const payload = jsonOf({
     ...(baselineSource ? { workflowE2EBaselineSource: true } : {}),
     ...browser.payload,
@@ -365,7 +365,7 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
   const readiness = selected.map((check) => check.command);
   // Lane L12: a rerun of the checks also saves the raw parts of its evidence (test reports, coverage) for the pack, when this install keeps evidence. TE-H1 browser evidence (DEC 241): and, for a project whose owner set a recipe, asks the worker
   // to photograph the changed pages (the one function a coding run uses too); a worker without the feature is refused the step by `requires` below, never sent a field it cannot read.
-  const browser = await browserEvidencePart(deps, task, "CHECKS");
+  const browser = await browserEvidencePart(deps, task, "CHECKS", workflow);
   // The task's pinned environment: a verification run whose first commands are the environment's checks is told its selection, budget and dependencies.
   const testPlan = await testPlanFor(deps, task, "CHECKS", readiness);
   if (typeof testPlan === "string") {

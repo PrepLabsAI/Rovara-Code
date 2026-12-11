@@ -2,9 +2,10 @@
 // person still has to answer); this file turns it into the `UnitRun` the profile builder reads, with the run as evidence, then reads the repository at the run's commit through its code host (one tree read, the bounded reader
 // the scan uses) and builds the profile of the unit the run covered. Best effort: the run's report never waits on, or fails because of, this.
 //
-// What the run did NOT prove stays missing and is listed as "Not checked" (P5): a Get ready run does not start the app, so Run-the-app stays missing with its fix until a later run proves it; the test COUNT and the
+// What the run did NOT prove stays missing and is listed as "Not checked" (P5). N3: a Get ready run now also STARTS the app on its clean copy (worker `environment-run-app.ts`) and reports the start, the port, the ready path and the 2xx
+// status in the row's `app`; that is what makes Run-the-app verified. A row with no `app` (the start was not tried, did not answer, or the run was an older worker) leaves it missing with its fix. The test COUNT and the
 // baseline are not in a run's row, so a verified Test carries `tests: 0` (not counted) and an empty `baselineRef` (no baseline stored yet).
-import { boundedReader, profileProject, type StepProof, type UnitRun } from "@agentx/environment";
+import { boundedReader, detectAppStart, profileProject, type RepositoryReader, type StepProof, type UnitRun } from "@agentx/environment";
 import type { CapabilityEvidence, DocumentStore, OrgId } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { changeProjectProfile } from "./profile-store.js";
@@ -22,6 +23,8 @@ export interface ProfileRow {
   verified: boolean;
   checks: ReadonlyArray<{ id: string; text: string; kind?: string | undefined; result?: { status: "passed" | "failed" | "slow"; seconds: number } | undefined }>;
   asks: ReadonlyArray<{ kind?: string | undefined; name?: string | undefined }>;
+  /** N3: the app start the run saw answer 2xx on its clean copy (only on a verified row). */
+  app?: { start: string; port: number; health: string; status: number } | undefined;
 }
 
 const WORDS: Readonly<Record<string, string>> = Object.freeze({
@@ -42,6 +45,8 @@ export function unitRunOfRow(row: ProfileRow, evidence: CapabilityEvidence, now:
     ...(installRan ? { install: { ok: !failedInstall, evidence, ...(failedInstall ? { why: WORDS["install_failed"]! } : {}) } } : {}),
     ...(stepOf(build, evidence) === undefined ? {} : { build: stepOf(build, evidence)! }),
     ...(testStep === undefined || test?.result === undefined ? {} : { test: { ...testStep, tests: 0, minutes: Math.ceil(test.result.seconds / 60), baselineRef: "" } }),
+    // N3: only a verified row's start counts, and only a 2xx answer (the row schema holds both; checked again here, the profile is what a browser run later reads).
+    ...(row.app === undefined || !row.verified || row.app.status < 200 || row.app.status > 299 ? {} : { app: { ok: true, evidence, start: row.app.start, port: row.app.port, health: row.app.health, pages: [row.app.health] } }),
     cleanCopy: row.verified,
     access: { canPush: true, evidence: { ...evidence, at: now } },
   };
@@ -54,6 +59,20 @@ async function readerAt(handle: ScanRepositoryHandle, commit: string) {
   const paths = tree.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path);
   const bounded = boundedReader(paths, (path) => handle.host.fileAtRevision(handle.repository, path, commit, handle.scope, { maxBytes: FILE_MAX_BYTES, timeoutMs: HOST_TIMEOUT_MS }));
   return tree.complete ? bounded.reader : { ...bounded.reader, truncated: true };
+}
+
+/**
+ * N3: a row's app start counts only when the repository's OWN files name it (the detector's runnable candidate with the same command, port and page): the profile's start later runs in a sandbox, so it is never text a report alone
+ * brought. A row whose start is not one of the candidates is read as a row with no app start (Run-the-app stays missing).
+ */
+async function rowWithNamedApp(row: ProfileRow, reader: RepositoryReader): Promise<ProfileRow> {
+  const app = row.app;
+  if (app === undefined) return row;
+  const named = (await detectAppStart(reader).catch(() => [])).some((entry) => entry.runnable && entry.start === app.start && entry.port === app.port && entry.health === app.health);
+  if (named) return row;
+  const { app: _app, ...rest } = row;
+  void _app;
+  return rest;
 }
 
 export interface RecordProfileDeps { store: Pick<DocumentStore, "get" | "put">; now: () => number; secretsStored: (project: string) => Promise<ReadonlySet<string>> }
@@ -71,7 +90,7 @@ export async function recordRunInProfile(deps: RecordProfileDeps, input: { orgId
     const evidence: CapabilityEvidence = { runId: input.taskId, commit: input.row.commit, at, logLink: `/projects/${input.project}/setup/runs/${input.taskId}` };
     const secretsStored = await deps.secretsStored(input.project).catch(() => new Set<string>());
     const qualify = (path: string): string => (input.repositoryCount <= 1 ? path : path === "." ? input.row.repo : `${input.row.repo}/${path}`);
-    const profile = await profileProject({ projectId: input.project, reader, scan: input.scan, runs: { ".": unitRunOfRow(input.row, evidence, at) }, context: { secretsStored }, now: at, only: ["."] });
+    const profile = await profileProject({ projectId: input.project, reader, scan: input.scan, runs: { ".": unitRunOfRow(await rowWithNamedApp(input.row, reader), evidence, at) }, context: { secretsStored }, now: at, only: ["."] });
     const mine = profile.units.map((unit) => ({ ...unit, path: qualify(unit.path) }));
     const next = await changeProjectProfile(deps.store, input.orgId, input.project, (current) => {
       const kept = (current?.units ?? []).filter((unit) => !mine.some((fresh) => fresh.path === unit.path));

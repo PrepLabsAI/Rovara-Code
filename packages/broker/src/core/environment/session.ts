@@ -344,6 +344,17 @@ export function askOf(ask: RepoResultBody["asks"][number]): RepoResultBody["asks
   void _host; void _scopes;
   return { ...rest, ...(host === undefined ? {} : { host }), scopes, why: packageKeyWords(ask.detail, packageRegistryName(host), scopes) };
 }
+/**
+ * N3: what the run saw when it STARTED the repository's app on the clean copy: the start command it ran, the port, the ready path and the status the page answered (2xx only; a start that did not answer is not reported).
+ * The profile accepts it only when the repository's own files name the same start (environment `appCapability`), so the command here is evidence, never a command Rovara will later run on the worker's word.
+ */
+export const REPORTED_APP_START = z.object({
+  start: z.string().min(1).max(500).regex(/^[^\p{Cc}\p{Cf}]*$/u).refine(unredacted, "no secret in the command"),
+  port: z.number().int().min(1_024).max(65_535),
+  health: z.string().min(1).max(500).regex(/^\/[^\p{Cc}\p{Cf}\s?#]*$/u),
+  status: z.number().int().min(200).max(299),
+}).strict();
+export type ReportedAppStart = z.infer<typeof REPORTED_APP_START>;
 /** The body of the worker's `repo_result` callback. Strict: nothing else is read. */
 export const RepoResultBodySchema = z.object({
   kind: z.literal("repo_result"), repo: z.string().min(1).max(200), commit: z.string().regex(/^[a-f0-9]{40,64}$/u), startedFrom: z.enum(["record", "draft", "scan", "none"]),
@@ -351,6 +362,7 @@ export const RepoResultBodySchema = z.object({
   install: z.array(ReportedLine).max(ENVIRONMENT_LIMITS.install), checks: z.array(ReportedCheck).max(ENVIRONMENT_LIMITS.checks),
   noAutomatedTests: z.object({ looked: z.array(z.enum(ENVIRONMENT_TEST_PLACES)).max(ENVIRONMENT_TEST_PLACES.length) }).strict().optional(),
   verified: z.boolean(), asks: z.array(ReportedAsk).max(10), aiCents: z.number().int().min(0).max(10_000), notes: z.array(z.string().max(400)).max(10),
+  app: REPORTED_APP_START.optional(),
 }).strict();
 export type RepoResultBody = z.infer<typeof RepoResultBodySchema>;
 
@@ -445,6 +457,8 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
     install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at, looked: body.noAutomatedTests.looked } }),
     // A line the scan reported is plain by construction; the worker's own lines are checked again here, and a row never says verified for lines other than the ones that ran.
     verified: body.verified && !refused, asks: body.asks.map(askOf), aiCents: body.aiCents, notes, at,
+    // N3: an app start is kept only on a row that is itself verified (the clean copy proved the install and the checks first).
+    ...(body.app === undefined || !body.verified || refused ? {} : { app: body.app }),
     ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(review === undefined ? {} : { review }), ...(image === undefined ? {} : { image }),
   };
 }

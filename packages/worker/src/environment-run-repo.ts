@@ -18,6 +18,7 @@ import type { SessionRow } from "./environment-run.js";
 import { defaultCopyRoot, seedPackageCache } from "./environment-run-git.js";
 import { removeTree } from "./registry-guard.js";
 import { packageKeyAsk, packageKeyOfFailure, type PackageKeyRow } from "./package-key-files.js";
+import { proveAppStart, type AppStartFact } from "./environment-run-app.js";
 
 /** The longest one check may run while getting ready (W-PREP's ten-minute rule), and the longest one install line. */
 export const CHECK_SECONDS = 600;
@@ -43,6 +44,8 @@ interface Work {
   outcome: SessionRow["outcome"];
   reason?: string | undefined;
   verified?: boolean;
+  /** N3: the app start the clean copy saw answer 2xx. */
+  app?: AppStartFact | undefined;
 }
 const commitOf = (repository: SetupAgentRepository): string => repository.resolvedCommit!;
 
@@ -330,6 +333,7 @@ async function verifyOnCleanCopy(ctx: RunContext, repository: SetupAgentReposito
     fresh = freshSandbox(ctx, repository, copyRoot, directory);
     for (const line of work.install) if (await runLine(fresh, line.text, directory) !== 0) return failNote(work, "The install lines did not pass again on a clean copy of the code.");
     await runCheckResults(ctx, fresh, work, directory);
+    await startApp(ctx, fresh, work, repository, directory);
     return true;
   } catch {
     return failNote(work, "Rovara could not check the install lines on a clean copy.");
@@ -337,6 +341,18 @@ async function verifyOnCleanCopy(ctx: RunContext, repository: SetupAgentReposito
     await fresh?.sandbox.dispose().catch(() => undefined);
     await (ports.removeCopyRoot ?? removeTree)(copyRoot).catch(() => undefined);
   }
+}
+
+/**
+ * N3: with the install and the checks done on the clean copy, start the repository's own start command there and see whether its ready path answers 2xx (environment-run-app.ts). Best effort: whatever happens, the repository's
+ * row stands; only an answer is reported. The fresh sandbox is disposed right after, which ends the app.
+ */
+async function startApp(ctx: RunContext, fresh: ReturnType<typeof freshSandbox>, work: Work, repository: SetupAgentRepository, directory: string): Promise<void> {
+  if (ctx.over() || ctx.appStarts.get(repository.name) === undefined) return;
+  work.app = await proveAppStart({
+    candidate: ctx.appStarts.get(repository.name),
+    exec: (command, seconds, onData) => fresh.shell.operations.exec(command, directory, { onData, timeout: seconds }).then((result) => result.exitCode, () => null),
+  }).catch(() => undefined);
 }
 
 function freshSandbox(ctx: RunContext, repository: SetupAgentRepository, copyRoot: string, directory: string) {
@@ -384,6 +400,8 @@ function rowOf(ctx: RunContext, work: Work, aiStart: number): SessionRow {
     outcome: work.outcome, ...(work.reason === undefined ? {} : { reason: work.reason }), install: work.install, checks: work.checks,
     ...(noTests ? { noAutomatedTests: { looked: lookedPlaces(work.scan) } } : {}),
     asks: work.asks, verified: work.verified === true, aiCents: spentSince(ctx, aiStart), notes: work.notes, startedFrom: startedFrom(work),
+    // N3: only a row the clean copy verified carries the start (the broker keeps it on a verified row only, too).
+    ...(work.app !== undefined && work.verified === true ? { app: work.app } : {}),
   };
 }
 

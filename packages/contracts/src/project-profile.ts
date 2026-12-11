@@ -46,7 +46,8 @@ export type BuildCapability = { toolchain: Record<string, string>; install: stri
 /** `baselineRef` is an object-store key, never the baseline inline. */
 export type TestCapability = { command: string; tests: number; minutes: number; baselineRef: string };
 export type AppEnvKind = "rovara_makes" | "safe_fake" | "person";
-export type AppCapability = { start: string; port: number; health: string; pages: string[]; services: string[]; env: { name: string; kind: AppEnvKind }[] };
+/** `framework` (N3): the framework the proven start belongs to (`nextjs`, `django`, ...), as the app-start detector named it; a browser recipe may map page files to routes by it. Absent on a profile written before N3. */
+export type AppCapability = { start: string; port: number; health: string; pages: string[]; services: string[]; env: { name: string; kind: AppEnvKind }[]; framework?: string | undefined };
 export type CiCapability = { required: string[]; statusesReadable: boolean; logsReadable: boolean; medianMinutes?: number | undefined };
 
 const ReadValue: z.ZodType<ReadCapability, unknown> = z.looseObject({ rules: strings(200), canPush: z.boolean() });
@@ -57,6 +58,7 @@ const TestValue: z.ZodType<TestCapability, unknown> = z.looseObject({ command: z
 const AppValue: z.ZodType<AppCapability, unknown> = z.looseObject({
   start: z.string().max(2000), port: z.number().int().min(1).max(65_535), health: z.string().max(2048), pages: strings(100), services: strings(50),
   env: listOf(z.looseObject({ name: z.string().min(1).max(256), kind: z.enum(["rovara_makes", "safe_fake", "person"]) }), 200),
+  framework: maybe(z.string().max(64)),
 });
 const CiValue: z.ZodType<CiCapability, unknown> = z.looseObject({ required: strings(100), statusesReadable: z.boolean(), logsReadable: z.boolean(), medianMinutes: maybe(z.number().nonnegative()) });
 

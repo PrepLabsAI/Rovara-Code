@@ -11,12 +11,11 @@
 //   - `verified` is true only when the final install lines, run in a NEW sandbox on a NEW copy cloned at the pinned commit (the agent's sandbox removed first, a "fresh" one that shares its id or workspace refused), all exit 0;
 //   - the AI spends at most the run's total and at most a per-repository cap (a cap, not a floor); a repository the run budget cannot reach ends `needs_you: run_budget_used`;
 //   - sources are the BROKER's word (it re-reads the scan); this module reports lines as text only.
-import { lstat, readFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { relative } from "node:path";
 import { SETUP_AGENT_LIMITS_MAX, agentXError, type PrivateInstallSkip, type SetupAgentLimits } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
-import { boundedReader, scanGuarded } from "@agentx/environment";
-import { trackedPathsOf } from "./environment-citations.js";
+import { scanGuarded, type AppStartCandidate } from "@agentx/environment";
+import { trackedReader, type AppStartFact } from "./environment-run-app.js";
 import type { ModelPrice } from "./model-price.js";
 import type { SetupAgentRepository, TrackedFilesVerdict, setupAgentSessionParts } from "./sandbox-shell.js";
 import { assertCommitsMatch, setupRepositoriesOf, type SetupCommits, type SetupManifestRepository } from "./environment-manifest.js";
@@ -48,6 +47,8 @@ export interface EnvironmentRunPorts {
   locations?: (repositories: ReadonlyArray<{ name: string; path: string }>) => Promise<ReadonlyArray<PromptLocationItem>>;
   /** The free scan of one repository's clone (`scanRepository` over its tracked files). */
   scanRepo(directory: string, repo: string, commit: string): Promise<ScanRepo>;
+  /** N3: the repository's own start for its top folder (`appStartOfClone`), read before any command ran. Absent: the app is not started and the row carries no `app`. */
+  appStart?: ((directory: string, repo: string, commit: string) => Promise<AppStartCandidate | undefined>) | undefined;
   /** The trusted copies of each repository's `.git`, taken before the first command ran (the sandbox can write the repositories' own `.git`, so the clean copy is never made from them). `dispose` removes them. */
   trustedCopy: { make(directory: string, name: string): Promise<string>; /** The preparation's package cache, copied before the first command ran; undefined when there is none. */ cache?(root: string): Promise<string | undefined>; dispose(): Promise<void> };
   /** A new clone of `repo` at `commit`, made from the TRUSTED git directory into `destination` (a folder that did not exist). Returns the new repository's directory. */
@@ -94,6 +95,8 @@ export interface SessionRow {
   checks: Array<{ id: string; label: string; text: string; kind?: string | undefined; result?: { status: "passed" | "failed" | "slow"; seconds: number } }>;
   asks: NotedAsk[]; verified: boolean; aiCents: number; notes: string[]; startedFrom: "record" | "draft" | "scan" | "none";
   noAutomatedTests?: { looked: string[] };
+  /** N3: the start the run saw answer 2xx on the clean copy (only on a verified row). */
+  app?: AppStartFact;
 }
 
 export async function runEnvironmentSession(input: EnvironmentRunInput): Promise<EnvironmentRunResult> {
@@ -127,6 +130,8 @@ async function readBeforeAnyCommand(ctx: RunContext, planned: readonly SetupAgen
   for (const repository of planned) {
     ctx.packageKeys.set(repository.name, await packageKeysBeforeInstall({ repositoryRoot: repository.directory, repo: repository.name, recorded: ctx.input.privateInstall?.find((entry) => entry.repo === repository.name) }));
     ctx.scans.set(repository.name, await ctx.input.ports.scanRepo(repository.directory, repository.name, repository.resolvedCommit!));
+    // N3: read with the same trust as the scan (before any command, so no customer code has touched the files); best effort, never a reason to fail the repository.
+    ctx.appStarts.set(repository.name, await ctx.input.ports.appStart?.(repository.directory, repository.name, repository.resolvedCommit!).catch(() => undefined));
     await ctx.input.ports.trustedCopy.make(repository.directory, repository.name).then((path) => { ctx.trusted.set(repository.name, path); }, () => undefined);
   }
   await reportLocations(ctx, planned);
@@ -168,7 +173,12 @@ async function sendRow(ctx: RunContext, repository: SetupAgentRepository, row: S
   const send = (body: Record<string, unknown>) => ctx.input.ports.callback({ kind: "repo_result", repo: repository.name, commit: repository.resolvedCommit!, ...body });
   const fallback = () => send({ startedFrom: row.startedFrom, outcome: "needs_you", reason: "needs_choice", install: [], checks: [], verified: false, asks: [], aiCents: row.aiCents, notes: [ROW_REFUSED_NOTE] });
   const withoutMembers = { ...row, asks: row.asks.map(({ scopes, detail, ...rest }) => { void scopes; void detail; return rest; }) };
-  return send({ ...row }).catch(() => (row.asks.some((ask) => ask.detail !== undefined || ask.scopes !== undefined) ? send(withoutMembers).catch(fallback) : fallback()));
+  const members = row.asks.some((ask) => ask.detail !== undefined || ask.scopes !== undefined);
+  const rest = () => (members ? send(withoutMembers).catch(fallback) : fallback());
+  // A broker one release older reads the row strictly and refuses the app start (`app`): the row is then sent again without it (the profile keeps Run-the-app missing, as it was).
+  const { app: _app, ...withoutApp } = row;
+  void _app;
+  return send({ ...row }).catch(() => (row.app === undefined ? rest() : send(members ? { ...withoutApp, asks: withoutMembers.asks } : withoutApp).catch(fallback)));
 }
 
 /** A repository the run could not reach (its time or AI budget used) is told to the person, one row each. */
@@ -268,11 +278,6 @@ export const ENVIRONMENT_RUN_LIMITS = (budgetCents: number): SetupAgentLimits =>
 
 /** The production scan of a clone: its tracked files (git, at the pinned commit) through the bounded reader and the guarded thread. A file that is a link or too big is never read. */
 export async function scanClone(directory: string, repo: string, commit: string): Promise<ScanRepo> {
-  const tracked = (await trackedPathsOf([{ name: repo, directory, resolvedCommit: commit }])).get(repo) ?? new Set<string>();
-  const bounded = boundedReader([...tracked], async (path) => {
-    const full = join(directory, path);
-    const info = await lstat(full).catch(() => undefined);
-    return info?.isFile() === true && info.size <= 256 * 1024 ? readFile(full, "utf8").catch(() => undefined) : undefined;
-  });
+  const bounded = await trackedReader(directory, repo, commit);
   return scanGuarded(bounded.reader, { repo, commit });
 }

@@ -4,8 +4,13 @@
 //   - A recipe with a sign-in or a video is treated as NO recipe on a hosted company for now: the saved sign-in callback (`browser-evidence-sign-in`) and the video feature are not wired here, so a worker asked for them would fail the step.
 //     Such a recipe is simply not sent (logged by name only); a plain recipe (start command, port, pages) is.
 //   - `linesOf`: the pull request's text lines for exactly this code (the keeper's pack read back, never an image, an address of one or a digest), with the web app's page of the task's session as the link.
+// N3 (zero setup): with NO saved recipe, the recipe is derived from the project's VERIFIED profile (core/proof/browser-evidence-derived.ts): the start Get ready proved, and the pages the task's plan names. A recipe a person saved still wins.
+//   A project whose app was never proved to start sends nothing, and its proof says "Couldn't check: Rovara could not start the app" (`couldntCheck`); there is no setup ask.
 // The upload callback itself is the core's (`services/callbacks.ts`, action `browser-evidence`): it needs the operation's own capability, and judges the operation (live CHECKS operation that was sent the recipe) in the company's own store.
 import { effectiveRecipe } from "../core/proof/browser-evidence-recipe.js";
+import { deriveBrowserRecipe, planPages, type DerivedBrowserRecipe } from "../core/proof/browser-evidence-derived.js";
+import { readProjectProfile } from "../core/environment/profile-store.js";
+import type { BrowserEvidenceNotRunReason, PlanDocument } from "@agentx/contracts";
 import { sessionPageUrl } from "../core/decisions/open-path.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { createHostedEvidence, type HostedEvidenceOptions } from "./hosted-evidence.js";
@@ -18,17 +23,30 @@ export interface HostedBrowserEvidenceOptions extends HostedEvidenceOptions {
 /** The flow's `browserEvidence` seam for one company. */
 export function hostedBrowserEvidence(options: HostedBrowserEvidenceOptions): NonNullable<TaskFlowDeps["browserEvidence"]> {
   const evidence = createHostedEvidence(options);
+  /** What the project's verified profile and the plan's pages say, when no recipe is saved. Fail-closed: a profile that does not read is no profile. */
+  const derivedFor = async (task: { project: string }, context: { plan?: PlanDocument | undefined } | undefined): Promise<DerivedBrowserRecipe> =>
+    deriveBrowserRecipe({ profile: await readProjectProfile(options.store, options.companyId, task.project), pages: planPages(context?.plan) });
   return {
-    async recipe(task) {
+    async recipe(task, context) {
       // The company's own store only; a task of another company is never answered with this company's recipe.
       if (task.companyId !== options.companyId) return undefined;
       const effective = await effectiveRecipe({ store: options.store, orgId: options.companyId, project: task.project, fromConfig: undefined });
-      if (effective === undefined) return undefined;
+      if (effective === undefined) {
+        // N3: nothing saved by a person: the recipe Get ready's proven start and the plan's pages make (never a sign-in, a video or a mask of its own).
+        const derived = await derivedFor(task, context);
+        return derived.status === "derived" ? derived.recipe : undefined;
+      }
       if (effective.recipe.signIn !== undefined || effective.recipe.video !== undefined) {
         options.log({ companyId: options.companyId, component: "evidence", event: "evidence.browser_recipe_not_supported_on_hosted" });
         return undefined;
       }
       return effective.recipe;
+    },
+    async couldntCheck(task, context): Promise<BrowserEvidenceNotRunReason | undefined> {
+      if (task.companyId !== options.companyId) return undefined;
+      // A person's saved recipe (even one this hosted company cannot run yet) is theirs: it is never second-guessed here.
+      if (await effectiveRecipe({ store: options.store, orgId: options.companyId, project: task.project, fromConfig: undefined }) !== undefined) return undefined;
+      return (await derivedFor(task, context)).status === "not_started" ? "app_not_started" : undefined;
     },
     async linesOf(task, candidateDigest) {
       if (task.companyId !== options.companyId) return [];
