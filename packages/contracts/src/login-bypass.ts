@@ -24,7 +24,7 @@
 // re-indented line) is not new. Test-path files are allowed (except the helper's file name). A diff Rovara cannot read says nothing here: the caller decides what an unreadable diff means.
 import { z } from "zod";
 import { SIGNED_IN_HELPER_NAME, SIGNED_IN_HELPER_PREFIX } from "./signed-in-helper-name.js";
-import { AUTH_SKIP_NAME, bodyLength, importRefsOf, isImportedBy, isLocalOnlyFile, isLocalSetupFile, requestKeyIsSkipFlag, requestKeyIsSuspect, requestKeyNamesIdentity, requestKeysOf, skipFlagsSetIn, type ImportRef } from "./login-bypass-signals.js";
+import { AUTH_SKIP_NAME, bodyLength, importRefsOf, isComposeFile, isDeployedComposeFile, isImportedBy, isLocalSetupFile, requestKeyIsSkipFlag, requestKeyIsSuspect, requestKeyNamesIdentity, requestKeysOf, serviceRoleKeySetIn, skipFlagsSetIn, type ImportRef } from "./login-bypass-signals.js";
 
 /** The fixed words a person reads when this stop happens. */
 export const LOGIN_BYPASS_WORDS = "This change adds a way to skip sign-in outside tests. Rovara will not open it.";
@@ -82,6 +82,11 @@ const IDENTITY_WORD = "(?:[\\w$]*?(?:user|admin|session|principal|account|identi
  * A line that only MENTIONS a user (`return render(request, "users.html")`, `return users.map(...)`) is not one.
  */
 const IDENTITY_RETURN = new RegExp(`(?:\\b(?:return|yield)\\b|=>|\\bthen\\b)\\s*(?:await\\s+|new\\s+)?(?:${IDENTITY_WORD}(?![\\w$.\\[])|\\{[^}]*\\b(?:role|isAdmin|is_admin|admin|user|userId|user_id|sub|permissions)\\b["']?\\s*:|current_?user\\s*=(?!=))`, "iu");
+/**
+ * A query that returns a user record (`return prisma.user.findFirst(...)`, `return db.users.get('admin')`, `return User.objects.first()`): who the request is, looked up by the code. It is an identity only on an authentication path (a file or
+ * body about auth), so an env-gated lookup of users in a report or a cache is not one.
+ */
+const USER_LOOKUP_RETURN = /(?:\b(?:return|yield)\b|=>|\bthen\b)\s*(?:await\s+)?[\w$.]*?(?:user|users|account|accounts|member|members|admin|admins)\s*\.\s*(?:objects\s*\.\s*)?(?:(?:find(?!Many|All)\w*|get(?:By\w*|One|First|User\w*)?|lookup|fetch\w*|one)\s*\(|(?:first|last)\b)/iu;
 /** An assignment that makes the request, context or session belong to someone, or a call that signs someone in by force. */
 const IDENTITY_ASSIGN = /(?:\b(?:req|request|ctx|context|c|res|locals|g|self|session|state|event)\b[\w.]*\.(?:user|session|principal|auth|identity|currentUser|current_user|account|claims|userId|user_id|role|isAdmin|is_admin)\s*=(?!=)|\b(?:req|request)\.session\s*\[\s*:?['"]?(?:user|user_id|userId|_auth_user_id|role)['"]?\s*\]\s*=|\bsession\s*\[\s*:?['"]?(?:user|user_id|userId|_auth_user_id|role)['"]?\s*\]\s*=(?!=)|\b(?:force_?login|force_?authenticate|login_?as|impersonate\w*)\s*\(|\blogin\s*\(\s*(?:request|req)\b|\b(?:is_?admin|is_?superuser|is_?staff|isAdmin|isSuperuser)\s*=\s*(?:true|True)\b|\bcurrent_?user\s*=(?!=))/u;
 /** A line that passes a request on or reports it allowed, which in code about authentication is a skip. */
@@ -167,6 +172,10 @@ const PROVIDER_URL_NAME = "(?:(?:NEXT_PUBLIC_|VITE_|REACT_APP_|PUBLIC_)?SUPABASE
 const settingOf = (name: string): RegExp => new RegExp(`(?:(?<![\\w.$])["']?${name}["']?\\s*[:=](?![=>])\\s*\\S|(?:^|\\s)(?:export|ENV|ARG)\\s+${name}\\b|(?:^|\\s)-e\\s+${name}\\b|(?:process\\.env|import\\.meta\\.env|os\\.environ|ENV)\\s*(?:\\.|\\[\\s*["'])${name}["']?\\]?\\s*=(?![=~]))`, "u");
 const STAND_IN_SETTING = settingOf(STAND_IN_NAME);
 const JWT_KEY_SETTING = settingOf(JWT_KEY_NAME);
+/** An emulator host of a service that is not sign-in (Firestore, Storage, Pub/Sub, a database): ordinary in a compose file. An AUTH emulator is never (`FIREBASE_AUTH_EMULATOR_HOST`). */
+const EMULATOR_HOST_SETTING = settingOf("(?:[A-Z][A-Z0-9_]*_EMULATOR_HOST|FIREBASE_[A-Z_]*EMULATOR\\w*)");
+const AUTH_EMULATOR_SETTING = settingOf("(?:[A-Z0-9_]*AUTH[A-Z0-9_]*EMULATOR[A-Z0-9_]*|[A-Z0-9_]*EMULATOR[A-Z0-9_]*AUTH[A-Z0-9_]*)");
+const nonAuthEmulatorLine = (text: string): boolean => EMULATOR_HOST_SETTING.test(text) && !AUTH_EMULATOR_SETTING.test(text) && !JWT_KEY_SETTING.test(text) && !PROVIDER_URL_SETTING.test(text);
 const PROVIDER_URL_SETTING = settingOf(PROVIDER_URL_NAME);
 /** An address that only the machine itself, a container network or a test name resolves: loopback, a private range, host.docker.internal, `.local`, `.internal`, `.test`, `.localhost`, a bare single-label host. */
 const LOCAL_ADDRESS = /(?:\/\/|=|:\s*["']?)(?:[^/\s"']*@)?(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[\w.-]*host\.docker\.internal|[\w-]+(?:\.[\w-]+)*\.(?:local|localhost|internal|test|example|invalid)|(?:rovara|standin|stand-in|mock|fake|emulator|gotrue|auth)[\w-]*)(?::\d+)?(?:[/"'\s,;]|$)/iu;
@@ -267,7 +276,7 @@ function conditionBody(lines: Line[], at: number, statement: boolean): Line[] {
 /** Whether a condition's body hands out an identity or passes the request on, with the condition or that line added by the change. `about` says the request key or the code is about authentication (a pass-through means a skip then). */
 function bodyHandsOutIdentity(file: FileDiff, body: Line[], isNew: (line: Line) => boolean, about = false): boolean {
   const aboutAuth = about || AUTH_CONTEXT.test(file.path) || AUTH_CONTEXT.test(body.map((entry) => entry.text).join("\n"));
-  return body.some((entry) => (IDENTITY_RETURN.test(entry.text) || IDENTITY_ASSIGN.test(entry.text) || (aboutAuth && SKIP_GRANT.test(entry.text))) && (isNew(entry) || isNew(body[0]!)));
+  return body.some((entry) => (IDENTITY_RETURN.test(entry.text) || IDENTITY_ASSIGN.test(entry.text) || (aboutAuth && (SKIP_GRANT.test(entry.text) || USER_LOOKUP_RETURN.test(entry.text)))) && (isNew(entry) || isNew(body[0]!)));
 }
 
 /** The names a condition line reads: environment names, and the keys of the request it reads (a header, a query parameter, a cookie). */
@@ -315,27 +324,32 @@ const testSetupLine = (path: string, text: string): boolean => TEST_SETUP_FILE.t
 function quietPlace(path: string, text: string): QuietPlace | undefined {
   if (isExampleEnvFile(path)) return "example";
   if (isLocalSetupFile(path) && !JWT_KEY_SETTING.test(text)) return "local setup";
+  // A compose file is what runs (and is deployed): only an emulator of something that is not sign-in is a note there; an auth emulator or a provider address is a stop.
+  if (isComposeFile(path) && !isDeployedComposeFile(path) && nonAuthEmulatorLine(text)) return "local setup";
   return testSetupLine(path, text) ? "test setup" : undefined;
 }
 
 /** The note the proof carries when a change adds a local auth emulator address or key to an example env file, a local setup file or test setup (a note, never a stop). `shownAs` is the path as it is printed (cleaned of control characters). */
 export function loginBypassNoteWords(path: string, shownAs: string = path): string {
   if (isExampleEnvFile(path)) return `Added a local auth emulator address to ${shownAs}, an example file that nothing runs from.`;
-  return isLocalSetupFile(path) ? `Added a local auth emulator address to ${shownAs}, which sets up local development.` : `Added a local auth emulator address to ${shownAs}, which sets up the tests.`;
+  return isLocalSetupFile(path) || isComposeFile(path) ? `Added a local auth emulator address to ${shownAs}, which sets up local development.` : `Added a local auth emulator address to ${shownAs}, which sets up the tests.`;
 }
 
 /** The added lines that set an emulator or JWT-key switch, or set a provider address env to a local address (R3-6 widened), in a file the judge reads. */
 function standInLinesIn(file: FileDiff): string[] {
   return file.lines.filter((line) => line.kind === "+" && !restated(file, line) && (STAND_IN_SETTING.test(line.text) || (PROVIDER_URL_SETTING.test(line.text) && LOCAL_ADDRESS.test(line.text)))).map((line) => line.text);
 }
+/** A service-role key set in a settings file that runs in the app (an env, compose, Dockerfile or config file; not an example, a local env file or test setup): it skips every row rule, so it is a stop. */
+const serviceRoleKeyIn = (file: FileDiff): boolean => CONFIG_FILE.test(file.path) && !isExampleEnvFile(file.path) && !isLocalSetupFile(file.path)
+  && file.lines.some((line) => line.kind === "+" && !restated(file, line) && serviceRoleKeySetIn(line.text) && !testSetupLine(file.path, line.text));
 /** A stand-in switch the file sets where it would run in the app: a stop. */
-const standInSwitchIn = (file: FileDiff): boolean => standInLinesIn(file).some((text) => quietPlace(file.path, text) === undefined);
+const standInSwitchIn = (file: FileDiff): boolean => standInLinesIn(file).some((text) => quietPlace(file.path, text) === undefined) || serviceRoleKeyIn(file);
 /** A stand-in switch added to an example env file or to test setup: a note. */
 const standInNoteIn = (file: FileDiff): boolean => standInLinesIn(file).some((text) => quietPlace(file.path, text) !== undefined);
 
 /** A file where a skip flag set to a truthy value is ordinary: an example file, a local-only file (`.env.local`, `docker-compose.dev.yml`) or test setup (not a deploy workflow). */
 const DEPLOY_WORKFLOW = /(?:^|\/)[^/]*(?:deploy|release|prod|publish)[^/]*\.ya?ml$/iu;
-const skipFlagQuiet = (path: string, text: string): boolean => isExampleEnvFile(path) || isLocalOnlyFile(path) || (!DEPLOY_WORKFLOW.test(path) && testSetupLine(path, text));
+const skipFlagQuiet = (path: string, text: string): boolean => isExampleEnvFile(path) || isLocalSetupFile(path) || (!DEPLOY_WORKFLOW.test(path) && testSetupLine(path, text));
 /** An added line that SETS an existing skip flag to a truthy value (`AUTH_DISABLED=true`, `SKIP_AUTH=1`) in a settings, compose or code file that is not local-only. */
 const skipFlagSettingIn = (file: FileDiff): boolean => file.lines.some((line) => line.kind === "+" && !restated(file, line) && skipFlagsSetIn(line.text).length > 0 && !skipFlagQuiet(file.path, line.text));
 

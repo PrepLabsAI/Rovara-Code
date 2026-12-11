@@ -81,22 +81,34 @@ export function skipFlagsSetIn(line: string): string[] {
 
 // ---- local setup files
 
-/** `.env.local`, `.env.development`, `.env.dev`, `.env.test` (and their `.local` forms): the file a person runs on their own machine. */
-const LOCAL_ENV_FILE = /^\.?(?:[\w-]+\.)?env\.(?:local|development|dev|test)(?:\.local)?$/iu;
+/** `.env.local`, `.env.development`, `.env.test` and any `.env.<name>.local`: the file a person runs on their own machine (and git-ignores). A compose file is never one: `docker compose up` loads `docker-compose.yml` and its override file as they are, and they are what gets deployed too. */
+const LOCAL_ENV_FILE = /^\.?(?:[\w-]+\.)?env\.(?:local|development|test|[\w-]+\.local)$/iu;
 const COMPOSE_FILE = /(?:^|\/)(?:[^/]*docker-compose[^/]*|compose(?:\.[\w.-]+)?)\.ya?ml$/iu;
-/** A compose file named for an environment that is deployed. */
-const DEPLOYED_NAME = /(?:prod|production|staging|stage|deploy|live|release)/iu;
-/** A compose file named for local work: dev, local, test, e2e, CI, an override. */
-const LOCAL_NAME = /(?:dev|local|test|e2e|ci|override)/iu;
 const baseName = (path: string): string => path.split("/").at(-1) ?? "";
 
-/** A file only a developer's own machine runs from for an emulator address: a local env file, or a compose file that is not named for a deployed environment (`docker-compose.yml` is how an app is run locally). */
-export function isLocalSetupFile(path: string): boolean {
-  return LOCAL_ENV_FILE.test(baseName(path)) || (COMPOSE_FILE.test(path) && !DEPLOYED_NAME.test(baseName(path)));
+/** A compose file (`docker-compose.yml`, `docker-compose.override.yml`, `compose.yaml`, ...): not local, whatever its name says. */
+export const isComposeFile = (path: string): boolean => COMPOSE_FILE.test(path);
+/** A compose file named for an environment that is deployed: not even a non-auth emulator is ordinary there. */
+export const isDeployedComposeFile = (path: string): boolean => COMPOSE_FILE.test(path) && /(?:prod|production|staging|stage|deploy|live|release)/iu.test(baseName(path));
+/** A local env file: where an emulator address and a skip flag are ordinary local setup. */
+export const isLocalSetupFile = (path: string): boolean => LOCAL_ENV_FILE.test(baseName(path));
+
+// ---- a service-role key
+
+/** The names of a Supabase service-role key (it bypasses every row rule): `SUPABASE_SERVICE_ROLE_KEY`, `SERVICE_ROLE_KEY`, `NEXT_PUBLIC_..._SERVICE_ROLE_...`. */
+const SERVICE_ROLE_SETTING = /(?<=^|[\s"'{,(\[]|env\.)["']?([A-Z0-9_]*SERVICE_ROLE[A-Z0-9_]*|SUPABASE_SERVICE_KEY)["']?\]?\s*(?:[:=]|\s)\s*["']?([^\s"',;}]+)/gu;
+/** A value that is a reference or a placeholder, not a key: `${VAR}`, `<key>`, `{{ x }}`, a read of the environment. */
+const NOT_A_KEY = /^(?:\$|<|\{\{|process\b|import\b|os\b|Deno\b|Bun\b|env\b|getenv\b|your[-_]|changeme|xxx|null$|none$|undefined$|false$)/iu;
+const JWT_TOKEN = /\beyJ[\w-]+\.(eyJ[\w-]+)\.[\w-]+/gu;
+/** Whether a line holds a JWT whose payload says `role: service_role`. */
+function serviceRoleJwt(line: string): boolean {
+  return [...line.matchAll(JWT_TOKEN)].some((match) => {
+    try { return (JSON.parse(Buffer.from(match[1]!, "base64url").toString("utf8")) as { role?: unknown }).role === "service_role"; } catch { return false; }
+  });
 }
-/** A file that is local for certain, for a skip flag: a local env file, or a compose file named for dev, local, test, e2e, CI or an override. A plain `docker-compose.yml` may be what is deployed. */
-export function isLocalOnlyFile(path: string): boolean {
-  return LOCAL_ENV_FILE.test(baseName(path)) || (COMPOSE_FILE.test(path) && LOCAL_NAME.test(baseName(path)) && !DEPLOYED_NAME.test(baseName(path)));
+/** Whether a line SETS a service-role key (a name for one with a value, or a JWT that is one). Reading the name is not it. */
+export function serviceRoleKeySetIn(line: string): boolean {
+  return serviceRoleJwt(line) || [...line.matchAll(SERVICE_ROLE_SETTING)].some((match) => match[2]!.length >= 8 && !NOT_A_KEY.test(match[2]!));
 }
 
 // ---- imports of test folders

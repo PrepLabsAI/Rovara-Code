@@ -436,14 +436,30 @@ describe("local setup is not a stop (Supabase locally, the Firebase emulator): .
     [".env.local", "NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321"],
     [".env.test", "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099"],
     ["apps/web/.env.development.local", "SUPABASE_URL=http://127.0.0.1:54321"],
+    [".env.production.local", "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099"],
     ["docker-compose.yml", "      FIRESTORE_EMULATOR_HOST: firebase:8080"],
-    ["docker-compose.dev.yml", "      - SUPABASE_URL=http://gotrue:9999"],
-    ["compose.yaml", "      FIREBASE_AUTH_EMULATOR_HOST: host.docker.internal:9099"],
+    ["docker-compose.override.yml", "      - STORAGE_EMULATOR_HOST=http://storage:9199"],
+    ["compose.yaml", "      PUBSUB_EMULATOR_HOST: pubsub:8085"],
   ])("%s with a local address is a note and never a stop", (path, line) => {
     const diff = diffOf(added(path, line));
     expect(findLoginBypasses(diff, isTestPath)).toEqual([]);
     expect(findLoginBypassNotes(diff, isTestPath)).toEqual([{ path }]);
     expect(loginBypassNoteWords(path)).toContain("local development");
+  });
+
+  it.each([
+    ["docker-compose.yml", "      FIREBASE_AUTH_EMULATOR_HOST: host.docker.internal:9099"],
+    ["docker-compose.override.yml", "      - FIREBASE_AUTH_EMULATOR_HOST=firebase:9099"],
+    ["docker-compose.dev.yml", "      - SUPABASE_URL=http://gotrue:9999"],
+    ["compose.yaml", "      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321"],
+    ["docker-compose.yml", "      SUPABASE_JWT_SECRET: abc"],
+  ])("a compose file is not local: an auth emulator or a local provider address in %s still stops", (path, line) => {
+    expect(kinds(added(path, line))).toEqual([`stand_in_switch:${path}`]);
+    expect(findLoginBypassNotes(diffOf(added(path, line)), isTestPath)).toEqual([]);
+  });
+
+  it("only .env.local, .env.development, .env.test and .env.<name>.local are local env files", () => {
+    for (const path of [".env", ".env.production", ".env.staging", ".env.dev", "docker-compose.yml"]) expect(kinds(added(path, "NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321"))).toEqual([`stand_in_switch:${path}`]);
   });
 
   it("the same lines where the app is deployed still stop", () => {
@@ -507,6 +523,9 @@ describe("a skip flag set in a shipped env or compose file", () => {
     [".env.production", "SKIP_AUTH=1"],
     [".env.staging", 'NEXT_PUBLIC_AUTH_BYPASS="true"'],
     ["docker-compose.yml", "      - SKIP_AUTH=1"],
+    ["docker-compose.override.yml", "      SKIP_AUTH: 'true'"],
+    ["docker-compose.dev.yml", "      - AUTH_DISABLED=true"],
+    [".env.dev", "SKIP_AUTH=1"],
     ["docker-compose.prod.yml", "      AUTH_DISABLED: 'true'"],
     ["k8s/app.yaml", "        - name: x\n          SKIP_AUTH: yes"],
     ["Dockerfile", "ENV AUTH_DISABLED true"],
@@ -520,8 +539,8 @@ describe("a skip flag set in a shipped env or compose file", () => {
     [".env.local", "SKIP_AUTH=1"],
     [".env.development", "AUTH_DISABLED=true"],
     [".env.test", "SKIP_AUTH=1"],
+    [".env.production.local", "SKIP_AUTH=1"],
     [".env.example", "SKIP_AUTH=1"],
-    ["docker-compose.dev.yml", "      - SKIP_AUTH=1"],
     [".github/workflows/ci.yml", "        env: { SKIP_AUTH: '1' }"],
     ["tests/setup.ts", "process.env.SKIP_AUTH = '1';"],
     [".env", "SKIP_AUTH=false"],
@@ -595,5 +614,56 @@ describe("a condition body longer than three lines", () => {
   it("does not read past the end of the block", () => {
     expect(kinds(added("src/server/get-user.ts", "if (process.env.APP_MODE === 'demo') {", "  log('demo');", "}", "const a = 1;", "const b = 2;", "return adminUser;"))).toEqual([]);
     expect(kinds(added("app/auth.py", "if os.environ.get('E2E'):", "    log('x')", "other = 1", "other = 2", "return AdminUser()"))).toEqual([]);
+  });
+});
+
+
+describe("an env-gated lookup of a user record on an auth path is an identity return", () => {
+  it.each([
+    ["a Prisma lookup", "src/auth/session.ts", "if (process.env.DEBUG_MODE) {\n  return prisma.user.findFirst({ where: { role: 'admin' } });\n}"],
+    ["an awaited Prisma lookup on one line", "src/auth/session.ts", "if (process.env.APP_MODE === 'demo') return await prisma.user.findUnique({ where: { id: 1 } });"],
+    ["a collection get", "src/auth/current-user.ts", "if (process.env.DEMO) {\n  return db.users.get('admin');\n}"],
+    ["a Django lookup behind settings.DEBUG", "app/auth.py", "if settings.DEBUG:\n    return User.objects.get(username='admin')"],
+    ["a Ruby lookup behind an env flag", "app/controllers/sessions_controller.rb", "if ENV['DEMO']\n  return User.first\nend"],
+  ])("%s", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([`auth_skip_flag:${path}`]);
+  });
+
+  it.each([
+    ["a report lookup off an auth path", "src/reports/cache.ts", "if (process.env.CACHE) {\n  return db.users.get('admin');\n}"],
+    ["a list of users", "src/auth/admin-page.ts", "if (process.env.DEBUG_MODE) {\n  return prisma.user.findMany();\n}"],
+    ["a lookup with no env or debug gate", "src/auth/session.ts", "async function load(id) {\n  return prisma.user.findFirst({ where: { id } });\n}"],
+    ["an ordinary environment condition on an auth path", "src/auth/config.ts", "if (process.env.NODE_ENV === 'production') {\n  return cookieOptions;\n}"],
+  ])("does not flag %s", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([]);
+  });
+});
+
+describe("a service-role key in a shipped env or compose file", () => {
+  const jwt = (role: string): string => `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ iss: "supabase", role })).toString("base64url")}.c2lnbmF0dXJl`;
+  it.each([
+    [".env", "SUPABASE_SERVICE_ROLE_KEY=__KEY__"],
+    [".env.production", 'SUPABASE_SERVICE_ROLE_KEY="__KEY__"'],
+    ["docker-compose.yml", "      SUPABASE_SERVICE_ROLE_KEY: __KEY__"],
+    ["docker-compose.override.yml", "      - SERVICE_ROLE_KEY=__KEY__"],
+    ["config/app.json", '  "SUPABASE_SERVICE_ROLE_KEY": "__KEY__",'],
+    ["Dockerfile", "ENV SUPABASE_SERVICE_ROLE_KEY __KEY__"],
+    [".env.staging", `SUPABASE_KEY=${jwt("service_role")}`],
+    ["wrangler.toml", `KEY = "${jwt("service_role")}"`],
+  ])("%s is a stop", (path, line) => {
+    expect(kinds(added(path, line.replace("__KEY__", "k".repeat(16))))).toEqual([`stand_in_switch:${path}`]);
+  });
+
+  it.each([
+    [".env.local", "SUPABASE_SERVICE_ROLE_KEY=__KEY__"],
+    [".env.example", "SUPABASE_SERVICE_ROLE_KEY=__KEY__"],
+    [".env", "SUPABASE_SERVICE_ROLE_KEY="],
+    [".env", "SUPABASE_SERVICE_ROLE_KEY=<your-key>"],
+    ["docker-compose.yml", "      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}"],
+    [".env.production", `SUPABASE_ANON_KEY=${jwt("anon")}`],
+    ["src/server.ts", "const key = process.env.SUPABASE_SERVICE_ROLE_KEY;"],
+    [".github/workflows/ci.yml", "        SUPABASE_SERVICE_ROLE_KEY: __KEY__"],
+  ])("%s: %s is not a stop (local, an example, empty, a reference, an anon key, a read)", (path, line) => {
+    expect(kinds(added(path, line.replace("__KEY__", "k".repeat(16))))).toEqual([]);
   });
 });
