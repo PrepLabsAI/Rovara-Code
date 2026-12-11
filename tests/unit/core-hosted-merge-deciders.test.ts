@@ -16,7 +16,7 @@ import { inboxPartition } from "../../packages/broker/src/core/notify/inbox-rows
 import { createCostLedger } from "../../packages/broker/src/core/cost/ledger.js";
 import { readTaskMoney } from "../../packages/broker/src/core/cost/task-money.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
-import { writeQueuedRows } from "../../packages/broker/src/core/notify/attention.js";
+import { writeQueuedRows } from "../../packages/broker/src/core/notifier/index.js";
 import { chargeReceipt } from "./charge-receipt-fixture.js";
 
 afterEach(() => { uninstallCiFixDecider(); uninstallBranchSyncDeciders(); vi.restoreAllMocks(); });
