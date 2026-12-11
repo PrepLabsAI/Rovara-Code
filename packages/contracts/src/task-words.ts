@@ -402,6 +402,7 @@ export const ACTION_WORDS: Readonly<Record<TaskActionId, { label: string; done: 
   "people.set-role": { label: "Change role", done: "Role changed." },
   "people.take-ownership": { label: "Take ownership", done: "You are now the owner." },
   "task.remind-admins": { label: "Remind the admins", done: "Reminded the admins." },
+  "design.first": { label: "Design first", done: "Design review is on. Rovara is writing the requirements and the design first." },
 };
 
 /**
@@ -434,6 +435,7 @@ export const NOT_ALLOWED_WORDS: Readonly<Record<TaskActionId | "task.message", s
   "people.set-role": "Only the task's owner can change a person's role on this task.",
   "people.take-ownership": "Only a person on this task's People list can take ownership of it.",
   "task.remind-admins": "Only the person who asked, or a co-owner, can remind the admins.",
+  "design.first": "Only the person who asked, a project maintainer or a company admin can ask for the design first.",
   "task.message": "Only the task's owner can message Rovara while it works.",
 };
 /** What a person who may not take this move is told; any other (or no) move is the owner's plain refusal. */

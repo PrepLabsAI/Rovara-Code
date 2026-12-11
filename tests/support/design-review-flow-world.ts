@@ -17,6 +17,7 @@ import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/c
 import { fromDocument, type OperationRecord, type TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { designAnswerMove, retryBlockedReview, designFirstOf } from "../../packages/broker/src/core/design-review/actions.js";
 import { createDesignReviewSteps } from "../../packages/broker/src/core/design-review/steps.js";
+import { designAtRequirements } from "../../packages/broker/src/core/design-review/second-look.js";
 import { putSlotKey, readSlotCeiling } from "../../packages/broker/src/core/design-review/slot-keys.js";
 import { writeDesignReviewSetting } from "../../packages/broker/src/core/design-review/playbook-store.js";
 import type { DesignReviewRuntime } from "../../packages/broker/src/core/design-review/round-ports.js";
@@ -118,6 +119,12 @@ export function plannedStructured(w: World, operation: OperationRecord, plan: Pl
   return { kind: "planned", artifact: { id: crypto.randomUUID(), type: "plan", version, sha256: sha(text), producer: "agentx-worker-untrusted", objectKey, createdAt: NOW, format: "structured" } };
 }
 
+/** A Full task's requirements as a structured document (the numbered lines the second decision point counts), saved the way the planner's own tool saves it. */
+export function plannedRequirements(w: World, operation: OperationRecord, plan: PlanDocument, version: number) {
+  const planned = plannedStructured(w, operation, plan, version);
+  return { ...planned, artifact: { ...planned.artifact, type: "requirements" } };
+}
+
 /** The owner's approval of the document waiting, as the gate's subject applies it (the engine's own move), with the row for the next planning step. */
 export async function approve(w: World): Promise<void> {
   const task = await taskOf(w);
@@ -179,6 +186,8 @@ export async function toDesignPhase(w: World, reasons: string[] = ["new_api"]): 
 export function makeGate(w: World) {
   const subject = createWorkflowDocumentSubject({
     store: w.h.store, riskOf: (_task, workflow) => designRiskOf(workflow, undefined) ?? "low", checkDecision: ({ workflow, attempt }) => checkDesignApproval(workflow, attempt),
+    // Design review's second decision point, wired as `services/decisions.ts` wires it.
+    afterDecision: ({ task, before, after }) => designAtRequirements(w.h.deps, { taskId: String(task["taskId"]), project: String(task["project"]) }, before, after, after.updatedAt),
     onDecided: ({ taskId, before, after, attempt, at, approver, risk }) => {
       if (after.stage === "IMPLEMENT" && after.state === "READY" && before.stage !== "IMPLEMENT") return [dispatchRowItem(w.h.deps, taskId, after.revision, "IMPLEMENT", at)];
       if (after.stage !== "PLAN" || after.state !== "READY" || before.stage === "PLAN") return [];
