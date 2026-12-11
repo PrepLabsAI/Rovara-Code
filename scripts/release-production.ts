@@ -593,10 +593,8 @@ export async function releaseProduction(
     "cdk.out/agentx-production-runtime-outputs.json",
   ]);
 
-  // MACHINE-IMAGE (owner pick 10, PROD-CHECKLIST F3): the pipeline's own stack is part of every release, beta and production alike, so no environment waits for a hand deploy and none boots stock while another
-  // boots the baked image. Like the bake below it never fails the release: a failure only logs the same line, and the workers boot from the stock image as before.
-  try { deployMachineImageStack(runner, options, foundation); }
-  catch (error) { process.stdout.write(`\n${MACHINE_IMAGE_NOT_BAKED_LINE}: the ${MACHINE_IMAGE_STACK_NAME} stack could not be deployed: ${error instanceof Error ? error.message : String(error)}\n`); }
+  // MACHINE-IMAGE (owner pick 10, PROD-CHECKLIST F3): the pipeline's own stack is part of every release, beta and production alike (never fails the release).
+  deployMachineImageStack(runner, options, foundation);
   // MACHINE-IMAGE: starts the bake of the AMI holding these images and pins the one an earlier release started. It never fails the release: the import and every read are inside this promise
   // chain, and a throw anywhere only logs MACHINE-IMAGE-NOT-BAKED (the literal is repeated here because the import that holds the constant is itself inside the chain).
   await import("./release-machine-image.js")
@@ -879,8 +877,10 @@ export function machineImageDeployArguments(region: string, profile: string | un
   ];
 }
 
+/** Like the bake step after it, this never fails the release: a failure only logs the same line, and the workers boot from the stock image as before. */
 function deployMachineImageStack(runner: Runner, options: ReleaseOptions, foundation: StackDescription): void {
-  runner.run("npx", machineImageDeployArguments(options.region, options.profile, foundation));
+  try { runner.run("npx", machineImageDeployArguments(options.region, options.profile, foundation)); }
+  catch (error) { process.stdout.write(`\n${MACHINE_IMAGE_NOT_BAKED_LINE}: the ${MACHINE_IMAGE_STACK_NAME} stack could not be deployed: ${error instanceof Error ? error.message : String(error)}\n`); }
 }
 
 function usage(): string {
