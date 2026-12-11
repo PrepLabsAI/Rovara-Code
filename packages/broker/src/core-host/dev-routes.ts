@@ -132,7 +132,7 @@ import { createTaskActionRoutes, type TaskActionChat } from "./task-action-route
 import { isTicketUpdatesPath, routeHostedTicketUpdates, type HostedTicketUpdatesWiring } from "./ticket-updates-routes.js";
 import { isProjectSecretsPath, routeHostedProjectSecrets, type HostedProjectSecretsWiring } from "./project-secrets-routes.js";
 import { isIntakePath, routeHostedIntake, type HostedIntakeAppWiring } from "./intake-routes.js";
-import { roleMay } from "../developer/role-may.js";
+import { roleMay, taskMay } from "../developer/role-may.js";
 import { allInOrder, readTimer, timed, type ReadRoute, type ReadTimer } from "./read-timing.js";
 
 async function applicationReadProjection(runtime: CoreRuntime, record: TaskRecord, personId: string) {
@@ -550,6 +550,14 @@ async function liveOwnerKey(target: Mounted, task: TaskRecord, caller: DeployedC
     return undefined;
   }
 }
+/**
+ * Which of a stop's actions THIS reader may press, from their own live roles: adding a project secret is an owner's or admin's move (`project.secrets.write`); every other action is the task owner's (`task.act`, the person it runs for).
+ * A reader who may not still sees the stop and who can act. A throw while reading People is "not the owner".
+ */
+async function stopActionRule(target: Mounted, task: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<(actionId: string) => boolean> {
+  const owner = await isLiveCoOwner(target, task, caller, membership).catch(() => false);
+  return (actionId) => (actionId === "secret.add" ? roleMay(membership.role, "project.secrets.write") : taskMay(membership.role, "task.act", owner ? "owner" : undefined));
+}
 async function isLiveCoOwner(target: Mounted, task: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<boolean> {
   return await liveOwnerKey(target, task, caller, membership) !== undefined;
 }
@@ -876,7 +884,7 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
     timed(timer, "evidence", () => taskBrowserEvidence(ctx, record)),
   ]);
   // Blocked says why and what to do next (the failed check and the end of its output, or a missing project secret); nothing for a task that is not blocked.
-  const blocked = await hostedBlockedWhy(target.runtime.flow.deps, target.blobs, record, maySeeTaskMoney(target, record, ctx.caller, ctx.membership)).catch(() => undefined);
+  const blocked = await hostedBlockedWhy(target.runtime.flow.deps, target.blobs, record, maySeeTaskMoney(target, record, ctx.caller, ctx.membership), await stopActionRule(target, record, ctx.caller, ctx.membership)).catch(() => undefined);
   return json(200, { task: { ...view, ...(testing === undefined ? {} : { testing }), ...(blocked === undefined ? {} : { blocked }), ...(evidence === undefined ? {} : { evidence }), ...e2e } });
 }
 

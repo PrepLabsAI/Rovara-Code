@@ -91,6 +91,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.43": "64256b8a52b4cb19888892fa50238d32c7ea022bcbc0bfcf63a7d15faee30f26",
   // 1.44 (ONE-PLAN 1210 M3): the row `tasks.view` (GET /v1/dev/tasks/{taskId}/view), and `view` on the task read and on every task list row; `href` on an action, `questions` on a wait, `canMessage` and `firstStepStarted` on the view.
   "1.44": "44c1eb7e72dcb9bb6e70d451b1804ef10282d054fcb112e5768b70776ad639d4",
+  // 1.45 (ONE-PLAN STOPS): the task read's `blocked` member names `stop` (the typed stop of an unplanned failure: code, params, cause, fixer, action, attempts, evidence, incidentRef), optional and read tolerantly. Code first: an older client ignores it.
+  "1.45": "27ed581bcb765460eacf39cc49d06da7cc9049b2ea3b75cd28a6d1f020bbe674",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

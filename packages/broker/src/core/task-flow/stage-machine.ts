@@ -9,12 +9,10 @@ import { workspaceKeys, locateWorkspace } from "./workspace-location.js";
 // A step is: [task.workflow := next (if revision = r)] + [workspace := BUSY under a new fence] + [the operation and its staged message]
 // + [whatever else must commit with it, such as resolving the dispatch row]. If the transaction does not apply, nothing happened.
 import { createHash } from "node:crypto";
-import { RUN_PRICE_REFUSED_MESSAGE } from "@agentx/model-runtime/provider-failure";
 import {
   AgentXError,
   agentXError,
-  GATEWAY_STOPS, RUN_PRICE_ROSE_MESSAGE, gatewayStopOfText, type Stop,
-  ROVARA_AI_PAUSED_MESSAGE,
+  type Stop, type TypedStop,
   WORKFLOW_BLOCK_REASONS,
   WorkflowSnapshotSchema,
   WorkflowTransitionError,
@@ -74,6 +72,7 @@ import { isExplicitPath } from "../../rovara-code/explicit-path.js";
 import type { StepOutcome } from "./outcome.js";
 import { knowledgeCommitToStore } from "../meta-repo/prepare-meta.js";
 import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, customerErrorWords, modelFailureWords, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
+import { GATEWAY_REFUSALS, planUnreadableStop, workflowStepStop } from "./step-stops.js";
 import { setupAgentWireOf } from "../environment/run-state.js"; import { setupOutcomeLogOf } from "../prepare/outcome.js";
 import { endSetupAgentTask } from "../environment/end.js";
 import { endWikiBuildTask } from "../wiki-build/end.js";
@@ -422,12 +421,12 @@ export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next:
 }
 
 /** The workflow, blocked with a reason the owner reads. A task that moved on is left alone. */
-export async function blockTaskWorkflow(deps: TaskFlowDeps, taskId: string, expectedRevision: number, reason: string, stop?: Stop): Promise<void> {
+export async function blockTaskWorkflow(deps: TaskFlowDeps, taskId: string, expectedRevision: number, reason: string, stop?: Stop, typedStop?: TypedStop): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;
   if (task === undefined || task.closeOperationId !== undefined || task.closedAt !== undefined || workflow === undefined || workflow.revision !== expectedRevision || workflow.state === "COMPLETE") return;
   try {
-    await commitWorkflow(deps, task, blockWorkflow(workflow, reason, iso(deps), { stop }));
+    await commitWorkflow(deps, task, blockWorkflow(workflow, reason, iso(deps), { stop, typedStop }));
   } catch (error) {
     if (!(error instanceof WorkflowTransitionError)) throw error;
   }
@@ -743,9 +742,10 @@ export async function queueFirstRun(deps: TaskFlowDeps, task: TaskRecord): Promi
  */
 async function pauseInstallTask(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: { status: string; error?: string | undefined }): Promise<boolean> {
   // Fixed gateway stops end the step with their own plain words, and the step waits for Retry: the install pause, a run whose price authorization no longer fits the call (a Retry mints a fresh one), and the gateway's table of company stops (GATEWAY_STOPS: no monthly AI limit, DEC 254zzz491).
-  const stop = gatewayStopOfText(ended.error), reason = stop !== undefined ? GATEWAY_STOPS[stop].message : [ROVARA_AI_PAUSED_MESSAGE, RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE].find((words) => ended.error === `MODEL_NOT_ALLOWED: ${words}`);
+  const refusal = GATEWAY_REFUSALS.find((entry) => ended.error === entry.words || ended.error === `MODEL_NOT_ALLOWED: ${entry.words}`);
+  const reason = refusal?.words;
   if (ended.status !== "FAILED" || reason === undefined || task.workflow === undefined || operation.workflowRevision !== task.workflow.revision) return false;
-  await blockStoppedStep(deps, task.taskId, operation, reason);
+  await blockStoppedStep(deps, task.taskId, operation, reason, undefined, refusal?.stop);
   return true;
 }
 
@@ -850,7 +850,9 @@ async function handleWorkflowStepFailure(
   // A model call that did not go through is one sentence of its own (`The planning step stopped: the AI model call didn't go through. ...`); any other error follows "Rovara stopped while ...", without its code.
   const modelWords = ended.error === undefined ? undefined : modelFailureWords(ended.error, operation.workflowMode === "UNDERSTAND" ? undefined : "planning");
   const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : keepGoing !== undefined ? stopWords(keepGoing) : redactBlockReason(modelWords ?? `Rovara stopped while ${what}${detail}`, 500);
-  await blockTaskWorkflow(deps, task.taskId, workflow.revision, reason, keepGoing);
+  // A failed planning or reading step is a stop with a code, a cause and a move; a limit pause and a re-approval are planned gates, never stops.
+  const typedStop = workflowStepStop(reapproval || keepGoing !== undefined, ended.error, operation);
+  await blockTaskWorkflow(deps, task.taskId, workflow.revision, reason, keepGoing, typedStop);
   if (reapproval) await settleLiveSteerReapproval(liveSteerDeps(deps), task, ended.error);
 }
 
@@ -1013,7 +1015,7 @@ async function applyReadingStepOutcome(
   }
   if (mode === "PLAN" && outcome?.kind === "plan_unreadable") {
     // The answer could not be read and the automatic second run is spent: planning blocks, with the problems kept for Retry planning (and a fixed category for the owner's message).
-    const next = blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.planUnreadable, iso(deps));
+    const next = blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.planUnreadable, iso(deps), { typedStop: planUnreadableStop(outcome.autoRetried === true) });
     await commitWorkflow(deps, task, next, [], [change.set("planUnreadable", toDocument({ workflowRevision: next.revision, errors: outcome.errors, category: outcome.category, ...(outcome.autoRetried === true ? { autoRetried: true } : {}) }))]);
     return true;
   }

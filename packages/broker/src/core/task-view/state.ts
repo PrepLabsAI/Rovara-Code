@@ -15,7 +15,7 @@ export type SystemWait = "no_machine" | "rate_limit" | "allowance" | "slack_chec
 
 /** The part of the workflow snapshot the rule reads. */
 export type StandingWorkflow = Pick<WorkflowSnapshot, "stage" | "state" | "path" | "definitionVersion" | "revision">
-  & Partial<Pick<WorkflowSnapshot, "outcome" | "blockReason" | "reviewPhase" | "fixSource" | "fixRounds" | "designReview" | "critique" | "accessCheckWaitSince">>;
+  & Partial<Pick<WorkflowSnapshot, "outcome" | "blockReason" | "reviewPhase" | "fixSource" | "fixRounds" | "designReview" | "critique" | "accessCheckWaitSince" | "blockStop" | "verification" | "candidate" | "checkPolicy">>;
 
 export interface StandingFacts {
   workflow?: StandingWorkflow | undefined;
