@@ -1,9 +1,10 @@
 // C-DISCOVER: the snapshot's shared definition (one module for the gateway and the broker): the call price on Rovara's own mix, the facts-only first two steps of the proposal rule, the strict wire reading and the
 // plain-word messages. Each test is a promise to a company: a model it cannot call is never proposed, the price is the real one, a stored snapshot reads back as written, and a word never carries provider text.
 import { describe, expect, it } from "vitest";
-import { BEDROCK_DISCOVERY_ACTIONS, CALL_MIX_TOKENS, callPriceMicros, parseReachableModel, parseReachableSnapshot, proposalInput, reachableMessage, reachableStale, REACHABLE_REASONS, REACHABLE_REFRESH_AFTER_MS, sourceMessage, SOURCE_REASONS,
+import { BEDROCK_DISCOVERY_ACTIONS, CALL_MIX_TOKENS, callPriceMicros, parseReachableModel, parseReachableSnapshot, proposalInput, reachableHasPromptCache, reachableMessage, reachableStale, REACHABLE_REASONS, REACHABLE_REFRESH_AFTER_MS, sourceMessage, SOURCE_REASONS,
   type ReachableModel, type ReachableSnapshot } from "../../packages/gateway-client/src/reachable-models.js";
 import { CALL_MIX } from "../../packages/broker/src/core/cost/token-profile.js";
+import { modelHasPromptCache } from "../../packages/contracts/src/models-node.js";
 
 const CID = `org_${"a".repeat(20)}`;
 const NOW = Date.parse("2026-12-07T12:00:00Z");
@@ -21,6 +22,17 @@ describe("the price of one call on Rovara's own mix", () => {
     expect(callPriceMicros({ inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000, cacheReadMicrosPerMTok: 300_000, cacheWriteMicrosPerMTok: 3_750_000 }))
       .toBe(Math.round((4_000 * 3_000_000 + 1_200 * 15_000_000 + 40_000 * 300_000 + 4_000 * 3_750_000) / 1e6));
     expect(callPriceMicros({ inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000 })).toBe(Math.round((4_000 * 3_000_000 + 1_200 * 15_000_000 + 40_000 * 3_000_000 + 4_000 * 3_000_000) / 1e6));
+  });
+  it("prices a model with no prompt cache at full input on the cached tokens, and a Claude model with its cache prices", () => {
+    const listed = { inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000, cacheReadMicrosPerMTok: 300_000, cacheWriteMicrosPerMTok: 3_750_000 };
+    const flat = Math.round((4_000 * 3_000_000 + 1_200 * 15_000_000 + 40_000 * 3_000_000 + 4_000 * 3_000_000) / 1e6);
+    expect(callPriceMicros(listed, { source: "openai", id: "gpt-5.2" })).toBe(flat);
+    expect(callPriceMicros(listed, { source: "openrouter", id: "anthropic/claude-sonnet-4-6" })).toBe(flat);
+    expect(callPriceMicros(listed, { source: "anthropic", id: "claude-sonnet-4-6" })).toBe(Math.round((4_000 * 3_000_000 + 1_200 * 15_000_000 + 40_000 * 300_000 + 4_000 * 3_750_000) / 1e6));
+  });
+  it("names the same models as the broker's cache rule", () => {
+    const cases = [["anthropic", "anthropic", "claude-sonnet-4-6"], ["bedrock", "amazon-bedrock", "us.anthropic.claude-sonnet-4-6"], ["bedrock", "amazon-bedrock", "us.amazon.nova-pro-v1:0"], ["openai", "openai", "gpt-5.2"], ["openrouter", "openrouter", "anthropic/claude-sonnet-4-6"]] as const;
+    for (const [source, provider, id] of cases) expect(reachableHasPromptCache({ source, id })).toBe(modelHasPromptCache({ provider, modelId: id }));
   });
 });
 

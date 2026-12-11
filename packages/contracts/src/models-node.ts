@@ -145,6 +145,12 @@ function bedrockCompany(id: string): ModelCompany {
 }
 
 /**
+ * Whether calls to this model carry a prompt cache. Only Claude does (the Anthropic key, or Bedrock InvokeModel): every other model goes through Converse or Chat Completions, which drop the cache markers
+ * (model-gateway `rovara-ai-call.ts` `converseCall`, `server.ts`), so a call on one reads nothing from a cache. The one rule every cost mix prices by.
+ */
+export const modelHasPromptCache = (model: { provider: string; modelId: string }): boolean => /^(?:anthropic|amazon-bedrock)$/iu.test(model.provider) && /(?:^|\.)claude-/iu.test(model.modelId);
+
+/**
  * The company that trained a model, whichever route reaches it: an Anthropic id over Bedrock or OpenRouter is
  * still Anthropic's. Bedrock's own vendors (Amazon Nova, Meta, Mistral, DeepSeek, OpenAI, Qwen, Cohere) are read from the id, with or without a region prefix.
  * Anything unrecognised is `other`, so a "different company" check never treats two

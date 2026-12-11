@@ -121,12 +121,18 @@ export function sourceMessage(reason: SourceReason): string {
 /** One Rovara call, in tokens: about 4K fresh input, 40K cached input, 4K cache write and 1.2K output (the broker's own CALL_MIX, pinned equal by a test). */
 export const CALL_MIX_TOKENS = Object.freeze({ input: 4_000, output: 1_200, cacheRead: 40_000, cacheWrite: 4_000 });
 /**
- * The price of one call on that mix, in micro-dollars. A model with no cached-input price pays its input price on the cached tokens; one with no cache-write price pays its input price on the write
- * tokens (design 2.3). Never negative; a model with no price has none.
+ * Whether calls to this model carry a prompt cache: only Claude on the Anthropic key or Bedrock InvokeModel (the broker's `modelHasPromptCache`, pinned equal by a test; this package cannot import the broker's contracts).
+ * Every other route drops the cache markers.
  */
-export function callPriceMicros(prices: Pick<ReachablePrices, "inputMicrosPerMTok" | "outputMicrosPerMTok" | "cacheReadMicrosPerMTok" | "cacheWriteMicrosPerMTok">): number {
-  const read = prices.cacheReadMicrosPerMTok ?? prices.inputMicrosPerMTok;
-  const write = prices.cacheWriteMicrosPerMTok ?? prices.inputMicrosPerMTok;
+export const reachableHasPromptCache = (model: Pick<ReachableModel, "source" | "id">): boolean => (model.source === "anthropic" || model.source === "bedrock") && /(?:^|\.)claude-/iu.test(model.id);
+/**
+ * The price of one call on that mix, in micro-dollars. A model with no cached-input price pays its input price on the cached tokens; one with no cache-write price pays its input price on the write
+ * tokens (design 2.3). A model named (`model`) that has no prompt cache pays its input price on both, whatever cache prices its list shows. Never negative; a model with no price has none.
+ */
+export function callPriceMicros(prices: Pick<ReachablePrices, "inputMicrosPerMTok" | "outputMicrosPerMTok" | "cacheReadMicrosPerMTok" | "cacheWriteMicrosPerMTok">, model?: Pick<ReachableModel, "source" | "id">): number {
+  const cached = model === undefined || reachableHasPromptCache(model);
+  const read = cached ? prices.cacheReadMicrosPerMTok ?? prices.inputMicrosPerMTok : prices.inputMicrosPerMTok;
+  const write = cached ? prices.cacheWriteMicrosPerMTok ?? prices.inputMicrosPerMTok : prices.inputMicrosPerMTok;
   const total = CALL_MIX_TOKENS.input * prices.inputMicrosPerMTok + CALL_MIX_TOKENS.output * prices.outputMicrosPerMTok + CALL_MIX_TOKENS.cacheRead * read + CALL_MIX_TOKENS.cacheWrite * write;
   return Math.round(total / 1_000_000);
 }
@@ -160,7 +166,7 @@ const whyNot = (model: ReachableModel, nowMs: number): DropWhy | undefined => {
 /** A model that passed the facts, as a candidate with its price on Rovara's call mix. */
 function candidateOf(model: ReachableModel & { prices: ReachablePrices }): ProposalCandidate {
   return {
-    source: model.source, name: model.name, id: model.id, identity: model.identity, prices: model.prices, callPriceMicros: callPriceMicros(model.prices), structuredOutput: model.structuredOutput as "strict" | "tool",
+    source: model.source, name: model.name, id: model.id, identity: model.identity, prices: model.prices, callPriceMicros: callPriceMicros(model.prices, model), structuredOutput: model.structuredOutput as "strict" | "tool",
     ...(model.displayName === undefined ? {} : { displayName: model.displayName }), ...(model.maker === undefined ? {} : { maker: model.maker }),
     ...(model.launchedAt === undefined ? {} : { launchedAt: model.launchedAt }), ...(model.contextTokens === undefined ? {} : { contextTokens: model.contextTokens }),
     ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }), ...(model.routing === undefined ? {} : { routing: model.routing }),

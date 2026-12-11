@@ -13,9 +13,9 @@
 import { type DocumentStore, type OrgId, type PlanDocument } from "@agentx/contracts";
 import { planChangedFiles, pathsIn } from "../decisions/plan-facts.js";
 import { calibratedProfiles } from "./calibration.js";
-import { estimateTask, type EstimateStages, type TaskEstimate } from "./estimate-service.js";
+import { estimateTask, modelOf, type EstimateStages, type TaskEstimate } from "./estimate-service.js";
 import type { StageTokens } from "./stage-tokens.js";
-import { PLANNING_CALL_STAGES, defaultProfiles, planSizeFrom, startSizeOf, tokenWeight, type PlanSize, type ProfilePath } from "./token-profile.js";
+import { PLANNING_CALL_STAGES, defaultProfiles, planSizeFrom, pricedFor, startSizeOf, tokenWeight, type PlanSize, type ProfilePath } from "./token-profile.js";
 
 /** The files a request names (a path or a file name in its words), at least 1: all Start knows of how big the task is. */
 export const requestFilesNamed = (requestText: string | undefined): number => Math.max(1, requestText === undefined ? 1 : pathsIn(requestText).length);
@@ -35,7 +35,7 @@ export const PLANNING_SCALE_MAX = 4;
  * How much the planning stages that have RUN used, against the budget for them at the Start size (understand and plan; the plan check too once it has run): the factor the later stages' static budgets are scaled by.
  * Undefined when nothing was read (no receipt) or the budget is empty: the budgets then stand unscaled.
  */
-export function planningScale(path: ProfilePath, requestFiles: number, actual: StageTokens | undefined): number | undefined {
+export function planningScale(path: ProfilePath, requestFiles: number, actual: StageTokens | undefined, planningModel?: { provider: string; modelId: string }): number | undefined {
   if (actual === undefined) return undefined;
   const budget = defaultProfiles(path, startSizeOf(requestFiles));
   let used = 0, planned = 0;
@@ -43,7 +43,7 @@ export function planningScale(path: ProfilePath, requestFiles: number, actual: S
     const tokens = actual[stage];
     if (tokens === undefined || tokens.calls === 0) continue;
     used += tokenWeight(tokens);
-    planned += tokenWeight(budget[stage].typical);
+    planned += tokenWeight(pricedFor(budget[stage].typical, planningModel));
   }
   if (used === 0 || planned === 0) return undefined;
   return Math.min(PLANNING_SCALE_MAX, Math.max(PLANNING_SCALE_MIN, used / planned));
@@ -63,7 +63,7 @@ export async function priceRestOfTask(deps: { store: Pick<DocumentStore, "query"
   const requestFiles = requestFilesNamed(input.requestText);
   const size = planSizeOf(input.plan, requestFiles);
   const profiles = await calibratedProfiles(deps, { orgId: input.orgId, project: input.project, path: input.path, size });
-  const scale = profiles === undefined ? planningScale(input.path, requestFiles, input.planningTokens) : undefined;
+  const scale = profiles === undefined ? planningScale(input.path, requestFiles, input.planningTokens, modelOf(input.stages.plan)) : undefined;
   const estimate = estimateTask({ path: input.path, scope: "rest", stages: input.stages, size, options: input.options, profiles, scale, mutationCheck: input.mutationCheck });
   return { estimate, size, requestFiles, scale };
 }
