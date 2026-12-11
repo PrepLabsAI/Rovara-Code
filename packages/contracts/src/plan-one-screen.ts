@@ -120,7 +120,7 @@ export const PLAN_CARD_APPROVAL_STATES = ["needs_you", "waiting_on"] as const;
  * One input the approve door will require of THIS plan before it approves (`reason` for a high risk plan, `left_out_ack` when the plan leaves a request out, `limit_ack` when approving raises the run limit). Derived from the same function the door
  * validates with, so the card cannot ask for more or less than the door does. `text` is a line of words, `tick` is a box to tick (or an amount to accept).
  */
-export const PLAN_CARD_APPROVAL_FIELD_IDS = ["reason", "left_out_ack", "limit_ack", "checks", "trust_checks"] as const;
+export const PLAN_CARD_APPROVAL_FIELD_IDS = ["reason", "left_out_ack", "limit_ack", "checks", "trust_checks", "override_reason", "problems_seen"] as const;
 /**
  * `pick_many` (ONE-PLAN 1210 UX): a list of options to tick, sent as a list of the option values. `checks` is "Optional checks to run" (an unticked one does not run; `selected` is what the plan chose) and `trust_checks` is "Checks the plan
  * check doubted: trust any of these" (a ticked one counts as proof; `selected` is always false). Neither is required. The web can offer exactly what Slack offers, from the same list the door validates with.
@@ -132,7 +132,7 @@ export const PlanCardApprovalFieldSchema = z.object({ id: z.enum(PLAN_CARD_APPRO
   /** For a `pick_many`: the options to tick, and the most that may be ticked. */
   options: z.array(PlanCardApprovalOptionSchema).max(100).optional(), max: z.number().int().min(0).max(100).optional() }).strict();
 export type PlanCardApprovalField = z.infer<typeof PlanCardApprovalFieldSchema>;
-export const PlanCardApprovalSchema = z.object({ state: z.enum(PLAN_CARD_APPROVAL_STATES), waitingOn: oneLine(200).optional(), fields: z.array(PlanCardApprovalFieldSchema).max(5).optional() }).strict();
+export const PlanCardApprovalSchema = z.object({ state: z.enum(PLAN_CARD_APPROVAL_STATES), waitingOn: oneLine(200).optional(), fields: z.array(PlanCardApprovalFieldSchema).max(7).optional() }).strict();
 export type PlanCardApproval = z.infer<typeof PlanCardApprovalSchema>;
 
 /** The card as the task view serves it: the card and where this reader stands. */

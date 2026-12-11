@@ -32,7 +32,7 @@ import { documentSummaryLines } from "../../developer/workflow-messages.js";
 import { breakLinearKeys, normalizeIssueKey, sealLinearText } from "./linear-close.js";
 import { inertPlanLine, publicSummaryLine } from "./inert-text.js";
 import { reviewGateLines, reviewSameModelOf } from "./review-model-lines.js";
-import { ROVARA_PULL_REQUEST_CLOSING, ROVARA_PULL_REQUEST_CLOSING_NO_APPROVAL, lessonsUsedLines, requiredReviewDidNotClear, rovaraPullRequestBody, rovaraPullRequestVerdict, rovaraStatusLines, type PullRequestBodyContext } from "./pull-request-body.js";
+import { ROVARA_PULL_REQUEST_CLOSING, ROVARA_PULL_REQUEST_CLOSING_NO_APPROVAL, lessonsUsedLines, overrideSection, requiredReviewDidNotClear, rovaraPullRequestBody, rovaraPullRequestVerdict, rovaraStatusLines, type PullRequestBodyContext } from "./pull-request-body.js";
 
 /** The task as the description needs it. */
 export interface PullRequestBodyTask {
@@ -238,12 +238,15 @@ export function workflowPullRequestStatusLines(workflow: WorkflowSnapshot, conte
     return rovaraStatusLines(workflow, proofLines.length === 0 ? context ?? {} : { ...context, proofLines }, (listed) => workflowReviewLines(workflow, listed, context?.acceptedBy)).map((line) => hideEmailAddresses(line));
   }
   const checks = [...(workflow.checkPolicy?.required ?? []), ...(workflow.checkPolicy?.proposed ?? []), ...(workflow.checkPolicy?.optional ?? [])];
+  // Owner decision 2026-12-11: a safety check gone past with a typed reason is said first, by name (never hidden by the lists below).
+  const gonePast = overrideSection(context?.overrideLines).filter((line) => line !== "");
   const passed = (workflow.verification?.results ?? []).filter((result) => result.status === "PASS")
     // A proposed check's label is model-written: one line, redacted and made inert like a plan line, as every label is.
     .map((result) => `${inertPlanLine(redactText(checks.find((check) => check.id === result.checkId)?.label ?? result.checkId).replace(/\s+/gu, " "))} passed${result.madeByRovara === true ? ` (${GENERAL_FAKE_MADE_NOTE})` : ""}`);
   const reviewOnly = workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy);
   // S3: also the path the status block is rewritten by after a pushed fix, so no line reaches GitHub with an email address.
   return [
+    ...gonePast,
     ...(reviewOnly ? reviewOnlyStatusLines(workflow) : [`Checks: ${passed.length > 0 ? passed.join(", ") : "none recorded"}`]),
     ...workflowReviewLines(workflow, WORKFLOW_PULL_REQUEST_ACCEPTED_LISTED, context?.acceptedBy),
     ...(context?.secondReviewLines ?? []),

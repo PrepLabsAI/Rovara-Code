@@ -1,5 +1,5 @@
 // Gaps 5, 12 and 10g: the one place a workflow task's thread post is worded. Each (stage, state) has one brief,
-import { workflowCheckResultCleared, PULL_REQUEST_STARTS_AS_DRAFT_WORDS, PULL_REQUEST_READY_LATER_WORDS } from "@agentx/contracts";
+import { OVERRIDE_WORDS, isLoginBypassHold, workflowCheckResultCleared, PULL_REQUEST_STARTS_AS_DRAFT_WORDS, PULL_REQUEST_READY_LATER_WORDS } from "@agentx/contracts";
 // plain message (at most 1,200 visible characters), and every blocked step carries its ways out as buttons. Every
 // value from a record, the model or a reviewer is redacted where it is free text, cut short and escaped here.
 import {
@@ -225,6 +225,9 @@ const plainPublishFailure = (category: string) => PUBLISH_FAILURES[category] ?? 
  * One line of free text from a reviewer or the model: on one line, redacted, cut short, escaped, and never a link: a
  * zero-width joiner follows each `://` and the `www` of `www.`, so Slack does not turn a bare address into one.
  */
+/** The line a surface that cannot type a reason adds to a login-bypass hold: where the release is (the task page). Nothing for another stop. */
+const holdNote = (blockReason: string | undefined): string => (isLoginBypassHold(blockReason) ? ` ${OVERRIDE_WORDS.holdOnPage}` : "");
+
 export function cleanLine(text: string, limit: number): string {
   const line = redactText(text).replace(/\s+/g, " ").trim()
     .replaceAll("://", "://‍")
@@ -592,7 +595,8 @@ function verifyBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
   }
   // N4: the change adds a way to skip sign-in outside tests. The stop says so in its own fixed words and offers the send back that removes it; nothing is opened.
   if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassAdded || workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassStopped || workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassUnchecked) {
-    return { text: `${plainBlockReason(workflow.blockReason)} Nothing was sent to GitHub.`, buttons: [...exits.sendBack(), exits.close] };
+    // Owner decision 2026-12-11: a hold for a person may be released, with a typed reason, by the people who may approve: it is said where a surface cannot type one (the page has the move).
+    return { text: `${plainBlockReason(workflow.blockReason)} Nothing was sent to GitHub.${holdNote(workflow.blockReason)}`, buttons: [...exits.sendBack(), exits.close] };
   }
   // Rewritten history can't be checked again: a new task is the way on.
   if (rovaraWords(workflow.blockReason) === WORKFLOW_HISTORY_REWRITTEN_MESSAGE) {

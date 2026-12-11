@@ -21,6 +21,7 @@ import { E2EQualifiedRoundSchema } from "./e2e.js";
 import { isNoCodeChangedReason, type NoChangeFindings } from "./no-change-findings.js";
 import { unplannedTestChangeProblems } from "./test-changes.js";
 import { loginBypassProblems } from "./login-bypass.js";
+import { OVERRIDE_REASON_MAX, OVERRIDE_REASON_MIN } from "./override.js";
 
 export interface WorkflowOwnerAuthority { actorId: string; ownerIds: readonly string[] }
 
@@ -853,6 +854,11 @@ export const WorkflowDecisionRequestSchema = z.object({
   acknowledgedRunLimitUsd: z.number().nonnegative().max(100_000).optional(),
   /** Approving a coding plan that lists parts under "Not in this plan": the person accepted that they are left out. The broker refuses the approval without it. */
   acknowledgedNotInPlan: z.literal(true).optional(),
+  /**
+   * Owner decision 2026-12-11: approving a plan whose plan check still stands with blocking problems ("Approve anyway"): the reason the person typed (at least OVERRIDE_REASON_MIN characters), how many problems they saw and the digest of the
+   * list they saw. The gate refuses it unless the plan check's blocking problems are exactly that list now. It is never sent to the engine: the decision's own reason carries "Approved anyway by <name>: <reason>".
+   */
+  overridePlanCheck: z.object({ reason: z.string().min(OVERRIDE_REASON_MIN).max(OVERRIDE_REASON_MAX), problemCount: z.number().int().min(1).max(100), problemsDigest: DigestSchema }).strict().optional(),
 }).strict().refine((request) => request.artifactDigest !== undefined, { message: "a workflow decision must name the current artifact digest", path: ["artifactDigest"] })
   .superRefine((request, context) => {
     if (request.selectedOptionalCheckIds !== undefined && new Set(request.selectedOptionalCheckIds).size !== request.selectedOptionalCheckIds.length) {

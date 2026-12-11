@@ -10,6 +10,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import type { ChangedFileEntry } from "../proof/verification-report.js";
 import { reportedDiffRead } from "./changed-files.js";
+import { noteHeldHead, releasedHoldOf } from "../task-flow/overrides.js";
 
 export interface BuiltLoginBypass {
   /** What the workflow keeps: a record to write, `null` to drop the one it holds (a clean build), undefined to leave it as it is. */
@@ -48,17 +49,28 @@ export async function builtLoginBypass(
   try {
     const diff = await read();
     if (diff === undefined) { log(deps, { event: "build_step.login_bypass_unjudged", taskId: task.taskId, why: "no_diff_reader" }); return undefined; }
-    const findings = loginBypassFindingsOf(diff.files);
-    if (findings.length === 0 && !diff.complete) return unchecked(deps, task, "diff_unreadable");
+    const found = loginBypassFindingsOf(diff.files);
+    // Owner decision 2026-12-11: a person who may approve the plan released the hold for THIS code, with a reason and their name (`hold-release.ts`). The release passes exactly the findings that person saw (the same file and kind) on this very
+    // code, and a change that could not be read only when the release was for a change that could not be read; anything else the diff holds is judged as it always was.
+    const released = found.length === 0 && diff.complete ? undefined : await releasedHoldOf(deps.store, task.taskId, candidateDigest).catch(() => undefined); // an unreadable release is no release: the hold stands
+    const findings = released === undefined ? found : found.filter((finding) => !(released.files ?? []).some((seen) => seen.path === finding.path && seen.kind === finding.kind));
+    if (released !== undefined && findings.length === 0 && (found.length > 0 || (released.files ?? []).length === 0)) {
+      log(deps, { event: "build_step.login_bypass_released", taskId: task.taskId, findings: found.length });
+      // The hold is gone for these findings; the record of them is dropped like a clean build's (other code is judged afresh).
+      return { record: workflow.loginBypass === undefined ? undefined : null };
+    }
+    if (findings.length === 0 && !diff.complete) return await unchecked(deps, task, candidateDigest, "diff_unreadable");
     return decideLoginBypass(workflow.loginBypass, candidateDigest, findings);
   } catch (error) {
-    return unchecked(deps, task, error instanceof Error ? error.name : "unknown");
+    return await unchecked(deps, task, candidateDigest, error instanceof Error ? error.name : "unknown");
   }
 }
 
 /** The held result: the diff could not be read, so nobody has looked at it for a way past sign-in. The record is left as it is. */
-function unchecked(deps: TaskFlowDeps, task: TaskRecord, why: string): BuiltLoginBypass {
+async function unchecked(deps: TaskFlowDeps, task: TaskRecord, candidateDigest: string, why: string): Promise<BuiltLoginBypass> {
   log(deps, { event: "build_step.login_bypass_unchecked", taskId: task.taskId, why });
+  // The diff head the hold is for is noted beside the task (the workflow's record needs a finding), so a person may release it; best effort, and when it fails the hold stands as before.
+  await noteHeldHead(deps.store, task.taskId, candidateDigest, deps.now?.() ?? new Date()).catch(() => undefined);
   return { record: undefined, block: "unchecked" };
 }
 

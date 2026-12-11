@@ -26,7 +26,7 @@ export const STANDING_NEEDS_ROLE_WORDS: Readonly<Record<string, string>> = { tas
 export const STANDING_ROLE_WORDS: Readonly<Record<string, string>> = { task_owner: "task owner", co_owner: "co-owner", project_admin: "project admin", company_admin: "company admin" };
 /** The action ids Code offers today. An offer whose id is not in the reader's list is skipped, never a failure. */
 export const STANDING_ACTION_IDS: readonly string[] = [
-  "plan.approve", "plan.request-changes", "plan.reject",
+  "plan.approve", "plan.approve-anyway", "plan.request-changes", "plan.reject", "hold.release",
   "step.retry", "work.send-back", "findings.resolve",
   "feedback.fix", "feedback.dismiss", "feedback.answer",
   "feedback.retry-review", "pull-request.keep", "task.close",

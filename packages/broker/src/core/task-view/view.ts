@@ -9,7 +9,7 @@
 import {
   ROLE_WORDS, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
-  stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
+  isLoginBypassHold, stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { typedBlockStopOf } from "./blocked-why.js";
 import { stopRefOf } from "./stop-ref.js";
@@ -87,13 +87,16 @@ const asAction = (offer: ActionOffer): TaskViewAction => ({ id: offer.id, label:
 interface Moves { primary: readonly string[]; secondary: readonly string[] }
 /** The moves each gate offers, first match first (the registry's own ids, `task-actions.ts`). */
 const GATE_MOVES: Readonly<Record<string, Moves>> = {
-  PLAN_APPROVAL: { primary: ["plan.approve"], secondary: ["plan.request-changes", "plan.reject"] },
+  // While the plan check's blocking problems lock Approve, Ask for changes is the first move (it is how the problems get fixed) and "Approve anyway" (a typed reason, on the record) is beside it.
+  PLAN_APPROVAL: { primary: ["plan.approve", "plan.request-changes"], secondary: ["plan.request-changes", "plan.approve-anyway", "plan.reject"] },
   QUESTION: { primary: ["task.answer", "feedback.answer"], secondary: ["task.close"] },
   REVIEW_FINDINGS: { primary: ["findings.resolve", "feedback.fix", "work.send-back", "feedback.answer"], secondary: ["work.send-back", "feedback.dismiss", "pull-request.keep"] },
   TASK_LIMIT_REACHED: { primary: ["task.continue"], secondary: ["task.close"] },
   READY_TO_MERGE: { primary: ["task.merge"], secondary: ["task.close"] },
   STOPPED_BY_PERSON: { primary: ["step.retry"], secondary: ["task.close"] },
   STOP: { primary: ["step.retry", "feedback.retry-review", "task.review", "work.send-back"], secondary: ["work.send-back", "task.close"] },
+  /** A build the login-bypass gate holds for a person: send it back to remove the bypass, release the hold with a typed reason (the people who may approve), or close. */
+  STOP_HOLD: { primary: ["work.send-back", "hold.release"], secondary: ["hold.release", "task.close"] },
   STOP_CLOSE: { primary: ["task.close"], secondary: [] },
   /** A failed install: Try again (the step's own retry, when the reader is offered it), then the close. "See what failed" is a link the view adds. */
   STOP_INSTALL: { primary: ["step.retry"], secondary: ["task.close"] },
@@ -173,8 +176,9 @@ function stopOf({ facts, state }: ViewInput): StopDraft | undefined {
   if (state.pill !== "decision" || workflow?.state !== "BLOCKED" || blockedIsGate(facts)) return undefined;
   // The stop the engine typed where the block happened (or the missing secret a failed check names) is the stop the page shows: the same code, params, cause and fixer as the `blocked` record's, never re-guessed from where the step is.
   const typed = facts.runLost === true || facts.askedRole === "project_admin" ? undefined : typedBlockStopOf(workflow);
-  if (typed !== undefined) return { code: typed.code, cause: clip(sentence(typed.cause), VIEW_STOP_CAUSE_MAX), moves: "STOP", typed };
-  return { code: blockedCodeOf(facts), cause: causeOf(state.status, workflow.blockReason), moves: "STOP" };
+  const moves = isLoginBypassHold(workflow.blockReason) && workflow.stage === "VERIFY" ? "STOP_HOLD" : "STOP";
+  if (typed !== undefined) return { code: typed.code, cause: clip(sentence(typed.cause), VIEW_STOP_CAUSE_MAX), moves, typed };
+  return { code: blockedCodeOf(facts), cause: causeOf(state.status, workflow.blockReason), moves };
 }
 
 /** Who fixes an untyped stop: the words table's own fixer for its code, so the page and every other surface name the same one. */

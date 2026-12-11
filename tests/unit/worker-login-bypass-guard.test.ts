@@ -205,3 +205,20 @@ describe("the worker follows shipped code's imports into a test folder, and read
     await expect(assertNoLoginBypass(r.git, on, off)).rejects.toThrow(LOGIN_BYPASS_WORDS);
   });
 });
+
+describe("a finding a named approver released (owner decision 2026-12-11)", () => {
+  const FLAG = { "src/auth/session.ts": SESSION_TS.replace("  return req.user;", `${BYPASS_LINE}\n  return req.user;`) };
+  it("passes exactly the released file and kind", async () => {
+    const r = await repo();
+    const commit = await r.commit(FLAG);
+    await expect(assertNoLoginBypass(r.git, commit, r.base, [{ path: "src/auth/session.ts", kind: "auth_skip_flag" }])).resolves.toBeUndefined();
+  });
+  it("still stops a release for another file, and what the commit adds beside the released one", async () => {
+    const r = await repo();
+    const commit = await r.commit(FLAG);
+    await expect(assertNoLoginBypass(r.git, commit, r.base, [{ path: "src/other.ts", kind: "auth_skip_flag" }])).rejects.toThrow(LOGIN_BYPASS_WORDS);
+    await expect(assertNoLoginBypass(r.git, commit, r.base, [])).rejects.toThrow(LOGIN_BYPASS_WORDS);
+    const more = await r.commit({ "src/routes.ts": "router.post('/test/login', (req, res) => res.json({}));\n" });
+    await expect(assertNoLoginBypass(r.git, more, commit, [{ path: "src/auth/session.ts", kind: "auth_skip_flag" }])).rejects.toThrow(loginBypassRefusal({ path: "src/routes.ts", kind: "auth_skip_flag" }));
+  });
+});

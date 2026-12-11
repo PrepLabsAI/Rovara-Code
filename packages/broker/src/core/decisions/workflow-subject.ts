@@ -10,9 +10,10 @@
 import { createHash } from "node:crypto";
 import { LOCAL_OWNER_PROVIDER } from "../../ports/policy-defaults.js";
 import {
-  NOT_IN_PLAN_REFUSAL, WorkflowDecisionRequestSchema, WorkflowSnapshotSchema, WorkflowTransitionError, change, decideWorkflow, when,
-  type DecisionRisk, type DocumentKey, type DocumentStore, type OrgId, type PolicySubject, type Principal, type TransactItem, type WorkflowArtifact, type WorkflowOwnerAuthority, type WorkflowSnapshot,
+  NOT_IN_PLAN_REFUSAL, OVERRIDE_REASON_MAX, OVERRIDE_REFUSALS, WorkflowDecisionRequestSchema, approvedAnywayLine, overrideNameOf, overrideReasonOf, redactText, WorkflowSnapshotSchema, WorkflowTransitionError, change, decideWorkflow, when,
+  type DecisionRisk, type DocumentKey, type JsonObject, type DocumentStore, type OrgId, type PlanCheckOverride, type PolicySubject, type Principal, type TransactItem, type WorkflowArtifact, type WorkflowOwnerAuthority, type WorkflowSnapshot,
 } from "@agentx/contracts";
+import { overrideItem, listDigestOf, type OverrideRow } from "../task-flow/overrides.js";
 import { WORKFLOW_BREAKDOWN_REFUSALS } from "../../developer/workflow-actions.js";
 import { standingBlockingTexts } from "../../rovara-code/critique-lines.js";
 import { SubjectRefusal, type AppliedDecision, type DecisionAttempt, type DecisionSubject, type LoadedSubject } from "./approval-gate.js";
@@ -49,6 +50,8 @@ export interface WorkflowDecisionDetails {
   acknowledgedRunLimitUsd?: number;
   /** The person accepted that the parts the plan lists under "Not in this plan" are left out. A surface's word, checked against `notInPlan`. */
   acknowledgedNotInPlan?: true;
+  /** "Approve anyway": the typed reason and what the person saw of the plan check's blocking problems. Checked against the plan check now (`refuseBlockedPlan`); never sent to the engine. */
+  overridePlanCheck?: PlanCheckOverride;
   /** What the plan leaves out, read from the checked document (a surface's copy is dropped). An approval of a plan that lists any needs `acknowledgedNotInPlan`. */
   notInPlan?: readonly string[];
   /** The decided plan's own decisions, read from the checked document; needed when `answers` is given. */
@@ -57,9 +60,22 @@ export interface WorkflowDecisionDetails {
   noChangeNeeded?: unknown;
 }
 
-/** The plan check's blocking problems lock Approve on every door; nothing is recorded. */
-function refuseBlockedPlan(outcome: string, workflow: WorkflowSnapshot): void {
-  if (outcome === "approve" && planBlockingProblems(workflow).length > 0) throw new SubjectRefusal("invalid_outcome", PLAN_BLOCKED_WORDS);
+/**
+ * The plan check's blocking problems lock Approve on every door; nothing is recorded. The one way past is an "Approve anyway" (owner decision 2026-12-11): a typed reason of at least `OVERRIDE_REASON_MIN` characters that names how many
+ * problems the person saw and the digest of the list they saw, both checked against the plan check as it stands NOW (a list that changed since is stale). Returns the override when the approval goes past the lock; undefined when nothing was locked.
+ */
+function refuseBlockedPlan(outcome: string, workflow: WorkflowSnapshot, given: PlanCheckOverride | undefined): PlanCheckOverride | undefined {
+  const problems = outcome === "approve" ? planBlockingProblems(workflow) : [];
+  if (given === undefined) {
+    if (problems.length > 0) throw new SubjectRefusal("invalid_outcome", PLAN_BLOCKED_WORDS);
+    return undefined;
+  }
+  // An override of nothing: it was for another version of the plan check, or for another outcome.
+  if (problems.length === 0) throw new SubjectRefusal("stale", OVERRIDE_REFUSALS.changed);
+  if (overrideReasonOf(given.reason) === undefined) throw new SubjectRefusal("invalid", [...given.reason].length > OVERRIDE_REASON_MAX ? OVERRIDE_REFUSALS.reasonLong : OVERRIDE_REFUSALS.reasonShort);
+  if (given.problemCount !== problems.length) throw new SubjectRefusal("stale", OVERRIDE_REFUSALS.countWrong);
+  if (given.problemsDigest !== listDigestOf(problems)) throw new SubjectRefusal("stale", OVERRIDE_REFUSALS.changed);
+  return { reason: overrideReasonOf(given.reason)!, problemCount: problems.length, problemsDigest: given.problemsDigest };
 }
 
 /** A plan that leaves parts of the request out is approved only by a person who accepted that, whatever surface asks: the stored plan says what is left out, the surface only says it was accepted. */
@@ -172,6 +188,28 @@ function decisionLogItems(task: Record<string, unknown>, taskId: string, workflo
   return logged;
 }
 
+/** The words the engine records for the decision: the person's own, or the fixed default, or (an override) "Approved anyway by <name>: <reason>". */
+function decisionReasonOf(given: string | undefined, decision: "APPROVE" | "REJECT" | "REQUEST_CHANGES", overridden: PlanCheckOverride | undefined, approver: Principal): string {
+  if (overridden !== undefined) return approvedAnywayLine(approver.displayName, overridden.reason).slice(0, 500);
+  return given ?? (decision === "APPROVE" ? "Approved." : decision === "REJECT" ? "Rejected." : "Changes requested.");
+}
+
+/** The row and the audit event of an approval that went past the plan check's lock (none for an ordinary approval). */
+function planOverrideRecord(input: { taskId: string; requestId: string; approver: Principal; at: string; workflow: WorkflowSnapshot; artifactDigest: string; overridden: PlanCheckOverride | undefined; basis: "TASK_OWNER" | "PROJECT_ADMIN" | undefined }) {
+  const { overridden } = input;
+  if (overridden === undefined) return { items: [] as TransactItem[], audit: [] as Array<{ eventId: string; action: "decision.approved_anyway"; details: JsonObject }> };
+  const row: OverrideRow = {
+    kind: "plan_check", taskId: input.taskId, requestId: input.requestId, personId: input.approver.personId, name: overrideNameOf(input.approver.displayName), reason: overridden.reason, at: input.at,
+    revision: input.workflow.revision, artifactDigest: input.artifactDigest, problemCount: overridden.problemCount, problemsDigest: overridden.problemsDigest,
+  };
+  return {
+    items: [overrideItem(row, new Date(input.at))],
+    audit: [{ eventId: `override:plan_check:${input.requestId}`, action: "decision.approved_anyway" as const, details: {
+      reason: redactText(overridden.reason), name: row.name, problems: overridden.problemCount, problemsDigest: overridden.problemsDigest, revision: input.workflow.revision, artifactDigest: input.artifactDigest, ...(input.basis === undefined ? {} : { as: input.basis }),
+    } }],
+  };
+}
+
 async function approveApplicationPlan(options: WorkflowSubjectOptions, attempt: DecisionAttempt, task: Record<string, unknown>, before: WorkflowSnapshot, after: WorkflowSnapshot, artifact: WorkflowArtifact | undefined, at: string) {
   return attempt.outcome === "approve" && artifact !== undefined && options.applicationPlanning !== undefined
     ? options.applicationPlanning.approve({ task: { ...task, workflow: before } as ApplicationTask, before, after, artifact, at })
@@ -252,7 +290,7 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
       const details: WorkflowDecisionDetails = { ...surface, ...(facts === undefined || facts === "unreadable" ? {} : facts) };
       refuseUnacceptedLeftOut(attempt.outcome, details);
       // Owner decision 2026-12-11: the plan check's blocking problems lock Approve on every door; nothing is written (`plan_approved` is never recorded).
-      refuseBlockedPlan(attempt.outcome, workflow);
+      const overridden = refuseBlockedPlan(attempt.outcome, workflow, details.overridePlanCheck);
       const decision = attempt.outcome === "approve" ? "APPROVE" : attempt.outcome === "reject" ? "REJECT" : "REQUEST_CHANGES";
       // The work breakdown of the plan being approved (spec 059): derived from the stored document the approval binds by its digest. A digest the surface sent must be that one; a plan with none takes none.
       let workBreakdownDigest = details.workBreakdownDigest;
@@ -272,7 +310,7 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
       }
       const request = WorkflowDecisionRequestSchema.safeParse({
         requestId: attempt.requestId, expectedRevision: attempt.seen.revision, decision, artifactDigest: attempt.seen.artifactDigest,
-        reason: attempt.reason ?? (decision === "APPROVE" ? "Approved." : decision === "REJECT" ? "Rejected." : "Changes requested."),
+        reason: decisionReasonOf(attempt.reason, decision, overridden, approver),
         ...(details.answers === undefined ? {} : { answers: details.answers }), ...(details.includedCommentIds === undefined ? {} : { includedCommentIds: details.includedCommentIds }),
         ...(details.selectedOptionalCheckIds === undefined ? {} : { selectedOptionalCheckIds: details.selectedOptionalCheckIds }),
         ...trustedChecksField(details),
@@ -308,10 +346,13 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
       // The decision is in the task log in the same transaction: what was decided on (its code), who decided and from where. The approver is the one the Approvers seam verified, and the surface is the
       // method the proof came through, never a field of the request.
       const logged = decisionLogItems(task, taskId, workflow, attempt, approver, at);
+      // Going past the plan check's lock is recorded with the person's name: a row beside the task (read for the pull request and the proof) and an audit event of its own, beside the decision's.
+      const gonePast = planOverrideRecord({ taskId, requestId: attempt.requestId, approver, at, workflow, artifactDigest: attempt.seen.artifactDigest, overridden, basis: actors[0]?.actor.role });
       return {
         ops: [...workflowWriteOps(workflow, after).ops, change.set("updatedAt", at), ...(await decidedTaskOpsOf(options, { task, before: workflow, after, attempt }))],
-        extra: [...extra, ...logged],
+        extra: [...extra, ...logged, ...gonePast.items],
         result: { workflow: after },
+        audit: gonePast.audit,
       };
     },
   };

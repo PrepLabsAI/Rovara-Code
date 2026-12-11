@@ -15,7 +15,7 @@ import { WORKFLOW_DOCUMENT_CARD_KINDS } from "../core/decisions/performer.js";
 import { logDecisionOmissions, projectDecisionCards } from "../core/decisions/project.js";
 import { WORKFLOW_DOCUMENT_KIND } from "../core/decisions/workflow-subject.js";
 import { developerIdOf } from "../core/sessions/create.js";
-import { approvalInputsOf, describeAction, performRegistryAction, type ApprovalInput, type ActionCaller, type ActionEnv, type MergeHost, type PeopleHost, type PlanFacts, type PlanHost } from "../core/task-actions/index.js";
+import { approvalInputsOf, overrideInputsOf, describeAction, performRegistryAction, type ApprovalInput, type ActionCaller, type ActionEnv, type MergeHost, type PeopleHost, type PlanFacts, type PlanHost } from "../core/task-actions/index.js";
 import { isRefusal, judgeNow, refusal } from "../core/task-actions/judge.js";
 import { parseBody } from "../core/task-flow/owner-round.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
@@ -142,6 +142,8 @@ export function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring
     ...planFactsHostFor(input),
     async decide(decision) {
       if (decision.binding.digest === undefined) return { status: "refused", reason: "stale" };
+      // A chat cannot take a typed reason, so it never goes past the plan check's lock: the registry does not offer it there, and a decision that carries one is refused here too.
+      if (decision.overridePlanCheck !== undefined) return { status: "refused", reason: "method_not_allowed" };
       const gate = await chat.gateFor(stamped(runtime), companyId);
       const outcome = decision.outcome;
       const token = chatPressToken(chat.proofKey, {
@@ -182,6 +184,7 @@ export function webPlanHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWir
         requestId: decision.requestId, expectedRevision: decision.binding.revision, artifactDigest: decision.binding.digest,
         decision: decision.outcome === "approve" ? "APPROVE" : decision.outcome === "reject" ? "REJECT" : "REQUEST_CHANGES",
         reason: decision.reason ?? WEB_APPROVAL_REASON,
+        ...(decision.overridePlanCheck === undefined ? {} : { overridePlanCheck: decision.overridePlanCheck }),
         ...(decision.selectedOptionalCheckIds === undefined ? {} : { selectedOptionalCheckIds: decision.selectedOptionalCheckIds }),
         ...(decision.trustedCheckIds === undefined || decision.trustedCheckIds.length === 0 ? {} : { trustedCheckIds: decision.trustedCheckIds }),
         ...(decision.acknowledgedRunLimitUsd === undefined ? {} : { acknowledgedRunLimitUsd: decision.acknowledgedRunLimitUsd }),
@@ -343,7 +346,8 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     if (roundCap === undefined || target.runtime.flow.deps.access.ownerActing === undefined) return undefined;
     const merge = (relink?.merge ?? ((host: MergeHost | undefined) => host))(mergeHostFor({ runtime: target.runtime, flow: deps, wiring: target.wiring, membership, now: options.now, audit: deps.audit, log: options.log }));
     const people = (relink?.people ?? ((host: PeopleHost | undefined) => host))(peopleHostFor(target.wiring, target.runtime));
-    return { deps, options: { roundCap }, ...(plan === undefined ? {} : { plan }), ...(merge === undefined ? {} : { merge }), ...(people === undefined ? {} : { people }) };
+    // The web's plan host is the one that takes typed reasons (the chat's does not): "Approve anyway" and "Release the hold" are offered only there, and Slack is given a link to the page.
+    return { deps, options: { roundCap }, ...(plan === undefined ? {} : { plan }), ...(plan?.decidesHighRisk === true ? { takesReasons: true as const } : {}), ...(merge === undefined ? {} : { merge }), ...(people === undefined ? {} : { people }) };
   }
 
   async function standingOf(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions, web = false): Promise<TaskStanding | undefined> {
@@ -414,7 +418,8 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
       const plan = webPlanHostFor({ runtime: target.runtime, wiring: target.wiring, deployed });
       if (plan === undefined) return undefined;
       const facts = await plan.facts(callerOf(deployed, membership.role), task);
-      return facts === undefined ? undefined : approvalInputsOf(plan, facts, task);
+      // A plan the check's problems lock offers the inputs of "Approve anyway" (the reason, and the tick that names how many problems were seen) before the ones Approve would ask: the card draws what the door will ask.
+      return facts === undefined ? undefined : [...overrideInputsOf(task), ...approvalInputsOf(plan, facts, task)];
     },
 
     /**
