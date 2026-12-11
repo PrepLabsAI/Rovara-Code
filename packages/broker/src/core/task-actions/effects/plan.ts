@@ -64,14 +64,20 @@ const limitWords = (proposed: number): string => `Accept a run limit of ${dollar
  * One input the approve door requires of a plan before it approves: `reason` (a design with an open blocker, or a high risk plan the host decides), `left_out_ack` (the plan leaves a request out) and `limit_ack` (approving raises the run limit).
  * THE one place that says which of them a plan needs: the form the door describes, the checks `performApprove` makes and the plan card's `approval.fields` all read this list, so none can ask for more or less than another.
  */
-export interface ApprovalInput { id: "reason" | "left_out_ack" | "limit_ack"; kind: "text" | "tick"; label: string; required: true }
+export interface ApprovalInput {
+  id: "reason" | "left_out_ack" | "limit_ack"; kind: "text" | "tick"; label: string; required: true;
+  /** For a tick: the exact value the door expects when it is ticked (`yes`, or the proposed run limit as a plain number string), so no client parses it out of the label. */
+  value?: string;
+}
+/** The value of a ticked "left out" box. */
+export const LEFT_OUT_VALUE = "yes";
 export function approvalInputsOf(host: { decidesHighRisk?: true | undefined } | undefined, facts: PlanFacts | undefined): ApprovalInput[] {
   if (facts === undefined) return [];
   const inputs: ApprovalInput[] = [];
   if (facts.reasonRequired === true) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.blocker, required: true });
   else if (highDecidedBy(host, facts)) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.high, required: true });
-  if (leavesOut(facts)) inputs.push({ id: "left_out_ack", kind: "tick", label: LEFT_OUT_TICK, required: true });
-  if (raisesLimit(facts)) inputs.push({ id: "limit_ack", kind: "tick", label: limitWords(facts.runLimit!.proposedUsd), required: true });
+  if (leavesOut(facts)) inputs.push({ id: "left_out_ack", kind: "tick", label: LEFT_OUT_TICK, required: true, value: LEFT_OUT_VALUE });
+  if (raisesLimit(facts)) inputs.push({ id: "limit_ack", kind: "tick", label: limitWords(facts.runLimit!.proposedUsd), required: true, value: String(facts.runLimit!.proposedUsd) });
   return inputs;
 }
 const needs = (inputs: readonly ApprovalInput[], id: ApprovalInput["id"]): boolean => inputs.some((input) => input.id === id);
@@ -113,7 +119,7 @@ function approveFields(env: ActionEnv, task: TaskRecord, facts: PlanFacts | unde
   // A plan that leaves parts out is a question put to the person: what it leaves out (each ask and why, as the plan wrote it), then one required tick box. The same list and tick the web card shows.
   const shown = (facts?.notInPlan ?? []).slice(0, 5).map((line) => inert(line, 280)).filter((line) => line !== "");
   const leftOut = inputs.find((input) => input.id === "left_out_ack");
-  if (leftOut !== undefined) fields.push({ kind: "choice", id: "left_out_ack", label: "Left out of this plan", required: true, checkbox: true, heading: LEFT_OUT_HEADING, ...(shown.length === 0 ? {} : { lines: shown }), options: [{ value: "yes", label: leftOut.label }] });
+  if (leftOut !== undefined) fields.push({ kind: "choice", id: "left_out_ack", label: "Left out of this plan", required: true, checkbox: true, heading: LEFT_OUT_HEADING, ...(shown.length === 0 ? {} : { lines: shown }), options: [{ value: leftOut.value ?? LEFT_OUT_VALUE, label: leftOut.label }] });
   return fields;
 }
 
@@ -143,7 +149,7 @@ function approvalConfirm(facts: PlanFacts, proposed: number | undefined, high: b
 /** A plan that leaves parts of the request out is approved only after the person accepted that; what goes to the decision when it did. */
 function requireLeftOutAcceptance(inputs: readonly ApprovalInput[], values: ActionValues): { acknowledgedNotInPlan?: true } {
   if (!needs(inputs, "left_out_ack")) return {};
-  if (textOf(values, "left_out_ack") !== "yes") throw agentXError("TASK_ACTION_NEEDS_INPUT", "accept that the parts left out of this plan are left out first", { reason: "needs_input", writes: "none" });
+  if (textOf(values, "left_out_ack") !== LEFT_OUT_VALUE) throw agentXError("TASK_ACTION_NEEDS_INPUT", "accept that the parts left out of this plan are left out first", { reason: "needs_input", writes: "none" });
   return { acknowledgedNotInPlan: true };
 }
 

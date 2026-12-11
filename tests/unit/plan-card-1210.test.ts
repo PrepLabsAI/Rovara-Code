@@ -389,8 +389,8 @@ describe("the fields the approve door will require, listed on the card", () => {
     const inputs = approvalInputsOf({ decidesHighRisk: true }, facts as never);
     expect(inputs).toEqual([
       { id: "reason", kind: "text", label: "A line on why you approve this high risk plan", required: true },
-      { id: "left_out_ack", kind: "tick", label: "I accept that these parts are left out", required: true },
-      { id: "limit_ack", kind: "tick", label: "Accept a run limit of $20.00", required: true },
+      { id: "left_out_ack", kind: "tick", label: "I accept that these parts are left out", required: true, value: "yes" },
+      { id: "limit_ack", kind: "tick", label: "Accept a run limit of $20.00", required: true, value: "20" },
     ]);
     const view = planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), core, inputs);
     expect(view?.approval).toEqual({ state: "needs_you", fields: inputs });
@@ -413,6 +413,20 @@ describe("the fields the approve door will require, listed on the card", () => {
     // The door's own form lists the same ids, in the same order.
     const form = await describeApprove(press(host, {}).env, {} as never, { workflow: undefined } as never);
     expect(form.spec.fields.map((field) => field.id)).toEqual(inputs.map((input) => input.id));
+  });
+
+  it("is accepted when each field is sent with the value the card lists, with no parsing of a label", async () => {
+    const host = hostFor(facts);
+    const inputs = approvalInputsOf(host, facts as never);
+    const sent = Object.fromEntries(inputs.map((input) => [input.id, input.value ?? "Reviewed the schema change."]));
+    expect(sent).toEqual({ reason: "Reviewed the schema change.", left_out_ack: "yes", limit_ack: "20" });
+    expect(await performApprove(press(host, sent) as never)).toEqual({ status: "started" });
+    // A fractional limit travels as a plain number string, and the door takes exactly it.
+    const fractional = { ...facts, runLimit: { currentUsd: 5, proposedUsd: 12.5 } };
+    const inputsOf = approvalInputsOf(hostFor(fractional), fractional as never);
+    expect(inputsOf.find((input) => input.id === "limit_ack")?.value).toBe("12.5");
+    expect(await performApprove(press(hostFor(fractional), { ...sent, limit_ack: "12.5" }) as never)).toEqual({ status: "started" });
+    await expect(performApprove(press(hostFor(fractional), sent) as never)).rejects.toMatchObject({ code: "TASK_ACTION_NEEDS_INPUT" });
   });
 
   it("asks for nothing a plan does not need: a plain plan is approved with no values and lists no fields", async () => {

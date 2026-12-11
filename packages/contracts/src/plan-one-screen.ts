@@ -116,7 +116,9 @@ export const PLAN_CARD_APPROVAL_STATES = ["needs_you", "waiting_on"] as const;
  * validates with, so the card cannot ask for more or less than the door does. `text` is a line of words, `tick` is a box to tick (or an amount to accept).
  */
 export const PLAN_CARD_APPROVAL_FIELD_IDS = ["reason", "left_out_ack", "limit_ack"] as const;
-export const PlanCardApprovalFieldSchema = z.object({ id: z.enum(PLAN_CARD_APPROVAL_FIELD_IDS), kind: z.enum(["text", "tick"]), label: oneLine(200), required: z.boolean() }).strict();
+export const PlanCardApprovalFieldSchema = z.object({ id: z.enum(PLAN_CARD_APPROVAL_FIELD_IDS), kind: z.enum(["text", "tick"]), label: oneLine(200), required: z.boolean(),
+  /** For a tick: the exact value to send (`yes`, or the proposed run limit as a plain number string), so a client never parses it out of the label. */
+  value: oneLine(40).optional() }).strict();
 export type PlanCardApprovalField = z.infer<typeof PlanCardApprovalFieldSchema>;
 export const PlanCardApprovalSchema = z.object({ state: z.enum(PLAN_CARD_APPROVAL_STATES), waitingOn: oneLine(200).optional(), fields: z.array(PlanCardApprovalFieldSchema).max(3).optional() }).strict();
 export type PlanCardApproval = z.infer<typeof PlanCardApprovalSchema>;
