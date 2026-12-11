@@ -48,7 +48,12 @@ export type TaskViewQueue = { place: number; words?: string | undefined };
  * What a "needs you" item on Home carries beside the task's own row: WHY it needs this reader (one fixed sentence) and the main move. `actionId` is set only when the move is low risk and this reader may press it from Home (a low-risk plan approve
  * or a low-risk merge): Home then sends that id through the one task action door. Otherwise `href` opens the task, where the full card or proof is. Exactly one of the two is present.
  */
-export type TaskViewNeeds = { reason: string; actionId?: string | undefined; actionLabel?: string | undefined; href?: string | undefined };
+export type TaskViewNeeds = {
+  reason: string; actionId?: string | undefined; actionLabel?: string | undefined; href?: string | undefined;
+  /** A question row only, and only when the gate asks exactly one question that has fixed choices (two to four): the choices to answer with, and the question they answer (`questionId`). Absent for a free-text question or for several questions. */
+  options?: Array<{ id: string; label: string }> | undefined;
+  questionId?: string | undefined;
+};
 
 /**
  * A plan that waits on a company admin because it is over the spending limit for one task (ADMIN_WAIT_WORDS): for the asker, a co-owner and every reader who is not an admin. `admins` are display names only, at most `ADMIN_NAMES_MAX`, and
@@ -136,7 +141,10 @@ const CostSchema: z.ZodType<TaskViewCost, unknown> = z.looseObject({
 });
 const ApprovalSchema: z.ZodType<TaskViewApproval, unknown> = z.looseObject({ by: PersonRefSchema, at: maybe(z.string().max(64)) });
 const QueueSchema: z.ZodType<TaskViewQueue, unknown> = z.looseObject({ place: z.number().int().positive(), words: maybe(shortText(300)) });
-export const TaskViewNeedsSchema: z.ZodType<TaskViewNeeds, unknown> = z.looseObject({ reason: shortText(200), actionId: maybe(TaskViewActionIdSchema), actionLabel: maybe(shortText(60)), href: maybe(z.string().max(2048)) });
+export const TaskViewNeedsSchema: z.ZodType<TaskViewNeeds, unknown> = z.looseObject({
+  reason: shortText(200), actionId: maybe(TaskViewActionIdSchema), actionLabel: maybe(shortText(60)), href: maybe(z.string().max(2048)),
+  options: listOf(z.looseObject({ id: z.string().min(1).max(128), label: shortText(80) }), 4).transform((choices) => (choices.length === 0 ? undefined : choices)), questionId: maybe(z.string().min(1).max(128)),
+});
 const MergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unknown> = z.looseObject({
   couldNotCheck: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), askToFix: maybe(TaskViewActionSchema),
 });

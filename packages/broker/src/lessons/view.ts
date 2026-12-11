@@ -109,6 +109,14 @@ function fromPeople(ids: readonly string[], person: (id: string) => LessonPerson
   return [...named.values(), ...(former ? [{ name: FORMER }] : [])];
 }
 
+/** The most records a lesson's provenance keeps (`sourceEvents` is cut there): a lesson at the cap has seen at least that many, so no count is said. */
+const SOURCE_EVENTS_KEPT = 50;
+/** "Seen N times": the distinct records the lesson was learned from. None for a lesson learned from no record (a person's own note), and none at the cap, where the real number is unknown. */
+export function seenTimesOf(lesson: Pick<Lesson, "provenance">): { seenTimes?: number } {
+  const seen = new Set(lesson.provenance.sourceEvents).size;
+  return seen >= 1 && seen < SOURCE_EVENTS_KEPT ? { seenTimes: seen } : {};
+}
+
 function toView(lesson: Lesson, ctx: Context): LessonView {
   const checks = lesson.citationChecks ?? [];
   const citations: LessonView["citations"] = lesson.citations.map((citation, index): LessonView["citations"][number] => {
@@ -136,6 +144,7 @@ function toView(lesson: Lesson, ctx: Context): LessonView {
     citations,
     from: fromPeople(lesson.provenance.authors, ctx.person),
     measured: lesson.provenance.measured, supportTasks: new Set(lesson.provenance.supportTasks).size,
+    ...seenTimesOf(lesson),
     ...(pending ? { needs: needsOf(lesson, ctx.required(lesson), ctx.groups, ctx.eligible, ctx.person) } : {}),
     // Who approved is for people who decide; a reader sees the lesson, not its approvers.
     approvals: ctx.canDecide ? lesson.approvals.map((a) => ({ by: ctx.person(a.by), at: a.at, mode: a.mode })) : [],
@@ -245,10 +254,11 @@ export async function buildLessonsView(deps: LessonViewDeps, caller: LessonCalle
   };
 }
 
-/** The three lists the developer API pages through (lane LM8): what waits for a person, what is used, and what was removed. */
-export const LESSON_PAGE_LISTS = ["proposed", "approved", "retired"] as const;
+/** The lists the developer API pages through (lane LM8): what waits for a person, what is used, what was removed, and what was only noticed. */
+export const LESSON_PAGE_LISTS = ["proposed", "approved", "retired", "noticed"] as const;
 export type LessonPageList = (typeof LESSON_PAGE_LISTS)[number];
-const PAGE_STATUSES: Record<LessonPageList, Lesson["status"][]> = { proposed: ["pending"], approved: ["active", "stale"], retired: ["retired", "expired", "rejected"] };
+/** `noticed`: lessons Rovara collected and has not put in front of people yet (the tab counts them as `queued`): seen, not yet proposed. */
+const PAGE_STATUSES: Record<LessonPageList, Lesson["status"][]> = { proposed: ["pending"], approved: ["active", "stale"], retired: ["retired", "expired", "rejected"], noticed: ["candidate"] };
 /** One page of a list: at most 50 lessons (owner decision 2026-11-17: lessons are read a few at a time). */
 export const LESSON_PAGE_MAX = 50;
 /** Where the next page starts: just after this lesson, in the list's order (newest change first, then id). Opaque to the caller. */

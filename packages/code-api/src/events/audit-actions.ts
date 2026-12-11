@@ -171,6 +171,7 @@ export const CODE_AUDIT_ACTIONS = [
   "project.archived",
   "project.browser_evidence_cleared",
   "project.browser_evidence_set",
+  "project.member_role_changed",
   "project.restored",
   "project.rules_set",
   "project.second_review_narrowed",

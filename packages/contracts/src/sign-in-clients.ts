@@ -276,16 +276,29 @@ export const PROJECT_MEMBER_ROLE_WORDS: Readonly<Record<ProjectMemberRole, { lab
 };
 export const projectMemberRoleOf = (grant: "administrator" | "developer"): ProjectMemberRole => (grant === "administrator" ? "maintainer" : "contributor");
 
-/** `GET /v1/dev/client/projects/{project}/members` (projects:members). `projectRole` is the grant in the words people read (`projectMemberRoleOf`); `role` is the stored grant, unchanged. */
+/**
+ * `GET /v1/dev/client/projects/{project}/members` (projects:members). `projectRole` is the grant in the words people read (`projectMemberRoleOf`); `role` is the stored grant, unchanged; `grantedAt` is when the grant was made (null for a grant that kept no time).
+ * Only a project maintainer, a company owner or admin reads this, so the three members below are for exactly the people who may change members: `grantableRoles` are the roles this reader may give (a maintainer and a company admin may give both), `canAdd` says
+ * this reader may add people, and `candidates` are the company's plain members (an owner or admin already has full access) who are not on the project yet, by name; `candidatesComplete` is false when that list was cut. All four are optional: an older Code sends none.
+ */
 export interface ClientProjectMembersResponse {
   project: string;
   members: Array<{ developerId: string; name: string; role: "administrator" | "developer"; projectRole?: ProjectMemberRole; grantedAt: string | null }>;
+  grantableRoles?: ProjectMemberRole[];
+  canAdd?: boolean;
+  candidates?: Array<{ developerId: string; name: string }>;
+  candidatesComplete?: boolean;
 }
 
-/** `PUT` or `DELETE /v1/dev/client/projects/{project}/members/{developer}` (projects:members). */
+/**
+ * `PUT` or `DELETE /v1/dev/client/projects/{project}/members/{developer}` (projects:members). A PUT with no body adds the person as a contributor, as before. A PUT with `{ role: "contributor" | "maintainer" }` sets the person's role (a maintainer is the project
+ * administrator grant). Only a project maintainer or a company owner or admin may; a project always keeps one maintainer; every role change is audited (`project.member_role_changed`).
+ */
 export interface ClientProjectMemberChangeResponse {
   project: string;
   developerId: string;
-  /** PUT: granted (or already was); DELETE: revoked, or was not a member. */
-  outcome: "granted" | "already_member" | "revoked" | "not_member";
+  /** PUT: granted (a new grant), promoted or demoted (a role change), or already_member (already that role); DELETE: revoked, or was not a member. */
+  outcome: "granted" | "already_member" | "revoked" | "not_member" | "promoted" | "demoted";
+  /** PUT: the person's role now. */
+  projectRole?: ProjectMemberRole;
 }

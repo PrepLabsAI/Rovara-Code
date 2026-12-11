@@ -359,6 +359,40 @@ describe("lists and paging", () => {
   });
 });
 
+describe("the noticed list and seenTimes (MB-FIELDS)", () => {
+  const seen = (...events: string[]) => ({ provenance: { ...draft().provenance, supportTasks: [], authors: ["ann"], sourceEvents: events } });
+  it("noticed lists the lessons Rovara collected and has not put in front of people, for the people who decide only; each says how many records it was learned from", async () => {
+    const w = await setUp();
+    await put(w, A, lesson(A, "les_anot0001", { status: "candidate", ...seen("e1", "e2", "e3") }), lesson(A, "les_anot0002", { status: "candidate", ...seen() }), lesson(A, "les_apend001", { status: "pending" }), lesson(A, "les_aaaa1111", { status: "active" }));
+    const { api: target } = api(w);
+    const listed = await call(target, "a-maint", "GET", `${P}/lessons`, undefined, { list: "noticed" });
+    expect(listed.ok).toBe(true);
+    const lessons = (listed.ok ? listed.body["lessons"] : []) as Array<{ id: string; status: string; seenTimes?: number; usedInTasks?: number }>;
+    expect(lessons.map((one) => one.id).sort()).toEqual(["les_anot0001", "les_anot0002"]);
+    expect(lessons.every((one) => one.status === "candidate" && one.usedInTasks === undefined)).toBe(true);
+    expect(lessons.find((one) => one.id === "les_anot0001")?.seenTimes).toBe(3);
+    expect(lessons.find((one) => one.id === "les_anot0002")).not.toHaveProperty("seenTimes");
+    for (const one of lessons) expect(LessonViewSchema.safeParse(one).success).toBe(true);
+  });
+  it("NEGATIVE: a reader who does not decide gets nothing from the noticed list, and another company's noticed lessons are never listed", async () => {
+    const w = await setUp();
+    await put(w, A, lesson(A, "les_anot0001", { status: "candidate" }));
+    await put(w, B, lesson(B, "les_bnot0001", { status: "candidate" }));
+    const { api: target } = api(w);
+    expect(await call(target, "a-contrib", "GET", `${P}/lessons`, undefined, { list: "noticed" })).toMatchObject({ ok: false, code: "FORBIDDEN" });
+    expect(await call(target, "a-out", "GET", `${P}/lessons`, undefined, { list: "noticed" })).toMatchObject({ ok: false });
+    const listed = await call(target, "a-admin", "GET", `${P}/lessons`, undefined, { list: "noticed" });
+    expect(listed.ok && (listed.body["lessons"] as Array<{ id: string }>).map((one) => one.id)).toEqual(["les_anot0001"]);
+  });
+  it("seenTimes also reads on the approved list, from the same records", async () => {
+    const w = await setUp();
+    await put(w, A, lesson(A, "les_aaaa1111", { status: "active", ...seen("e1", "e2") }));
+    const { api: target } = api(w);
+    const listed = await call(target, "a-contrib", "GET", `${P}/lessons`, undefined, { list: "approved" });
+    expect(listed.ok && (listed.body["lessons"] as Array<{ seenTimes?: number }>)[0]?.seenTimes).toBe(2);
+  });
+});
+
 describe("decisions on one lesson", () => {
   it("approve takes the version read, goes live, and is audited; a stale version is a conflict; a reader cannot approve", async () => {
     const w = await setUp();

@@ -77,7 +77,15 @@ export function needsOf(core: Pick<TaskViewCore, "status" | "wait" | "stop" | "a
   const move = core.action;
   const offer = move === undefined || !move.allowed ? undefined : facts.offers.find((entry) => entry.id === move.id);
   const low = offer !== undefined && ((move!.id === "plan.approve" && offer.risk === "routine") || (move!.id === "task.merge" && facts.mergeRisk === "low"));
-  return low ? { reason, actionId: offer.id, actionLabel: offer.label } : { reason, href: taskPagePath(facts.taskId) };
+  return low ? { reason, actionId: offer.id, actionLabel: offer.label } : { reason, href: taskPagePath(facts.taskId), ...questionChoices(core.wait) };
+}
+
+/** The choices of a question row, when the gate asks exactly one question that has two to four fixed options. A free-text question, or several questions at once, has none: Home then only opens the task. */
+function questionChoices(wait: TaskViewCore["wait"]): Pick<TaskViewNeeds, "options" | "questionId"> {
+  const questions = wait?.code === "QUESTION" ? wait.questions ?? [] : [];
+  const only = questions.length === 1 ? questions[0] : undefined;
+  const options = only?.options ?? [];
+  return only === undefined || options.length < 2 || options.length > 4 ? {} : { questionId: only.id, options: options.map((option) => ({ id: option.id, label: option.label })) };
 }
 
 /**
