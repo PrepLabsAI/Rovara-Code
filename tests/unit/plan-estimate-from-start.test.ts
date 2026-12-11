@@ -1,6 +1,6 @@
 // A Quick plan card says the figure the task started with (one source for the start box and the plan card), and the limit follows it; a plan that has to be priced afresh says "updated after planning". A Full plan is priced from its own size instead (plan-pricing-from-plan.test.ts): its Start covers planning alone.
 import { describe, expect, it } from "vitest";
-import { RunEstimateSchema, type PreviewV2 } from "@agentx/contracts";
+import { RunEstimateSchema, planCardCostRow, type PreviewV2 } from "@agentx/contracts";
 import { developerTaskView } from "../../packages/broker/src/core-host/app/task-view.js";
 import { taskViewOf } from "../../packages/broker/src/core/task-flow/reads.js";
 import { blockedReview, seed, taskOf as actionTaskOf } from "../support/task-actions-world.js";
@@ -9,7 +9,6 @@ import { planDocument } from "../support/plan-documents.js";
 import { sonnetStages } from "../support/estimate-stages.js";
 import { runEstimateFromStart, runEstimateOf, limitAfterApproval } from "../../packages/broker/src/core/cost/estimate.js";
 import { cardOfItem, type DecisionItem } from "../../packages/broker/src/core/decisions/project.js";
-import { costLine } from "../../packages/broker/src/developer/plan-one-screen.js";
 
 const av = <T>(value: T) => ({ state: "available" as const, value });
 const basis = (kind: "default" | "history", samples: number) => ({ kind, samples });
@@ -56,10 +55,9 @@ describe("the words of an estimate that was updated after planning", () => {
     expect(cardOfItem(plan({ lowUsd: 4, highUsd: 9.96, updatedAfterPlanning: true }))!.card.next.text).toContain("updated after planning: usually about $4.00, up to $9.96");
   });
 
-  it("the plan page says the same", () => {
+  it("the plan card says the same range, in its own words (ONE-PLAN 1210 3.5)", () => {
     const base = runEstimateOf({ typicalMicros: 4_000_000, upToMicros: 9_960_000, modelPriced: true, basis: { kind: "default", samples: 0 }, path: "FULL", stages: [] });
-    expect(costLine(base)).toBe("usually about $4.00, up to $9.96");
-    expect(costLine({ ...base, updatedAfterPlanning: true })).toBe("updated after planning: usually about $4.00, up to $9.96");
+    expect(planCardCostRow({ cost: { lowUsd: base.lowUsd, highUsd: base.highUsd } })).toBe("About $4.00 to $9.96");
   });
 });
 

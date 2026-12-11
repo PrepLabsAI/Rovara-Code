@@ -214,6 +214,6 @@ export function blockedWhyOf(input: { workflow: WorkflowSnapshot | undefined; ta
   const ask = input.autofixAsk !== undefined && input.autofixAsk.workflowRevision === workflow.revision ? input.autofixAsk : undefined;
   const why = failed.broken ? `The check "${failed.name}" could not run.` : `The check "${failed.name}" failed.`;
   // Why Rovara asked a person instead of fixing it by itself (its record, for this blocked revision), in the card's own words.
-  const asked = ask === undefined ? "" : ` ${autoFixAskReasonSentence(ask.reason, ask.capUsd)}`;
+  const asked = ask === undefined ? "" : ` ${autoFixAskReasonSentence(ask.reason, ask.capUsd, true, ask.codes)}`;
   return { kind: "checks_failed", reason: cut(`${why}${asked}`), ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions], ...failedCheckMember(failed, output) };
 }

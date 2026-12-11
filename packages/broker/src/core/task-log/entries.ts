@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { CHAT_METHOD_PREFIX } from "../../ports/policy-defaults.js";
 import {
   TASK_LOG_ENTRIES_MAX, TASK_LOG_PERSON_MAX, TASK_LOG_PLAN_LINES_MAX, TASK_LOG_PLAN_LINE_MAX, TASK_LOG_PLAN_NEEDED_MAX, TASK_LOG_PULL_REQUESTS_MAX, TASK_LOG_TEXT_MAX, TaskLogEntrySchema, redactText,
-  type CodeMilestone, type DesignQuestion, type TaskLogEntry, type TaskLogSurface, type TicketUpdateMoment,
+  type CodeMilestone, type DesignQuestion, type PlanOneScreen, type TaskLogEntry, type TaskLogSurface, type TicketUpdateMoment,
 } from "@agentx/contracts";
 
 export { TASK_LOG_ENTRIES_MAX };
@@ -60,12 +60,12 @@ export function pullRequestEntryOf(milestone: Pick<CodeMilestone, "at" | "pullRe
 }
 
 /** The plan summary of the plan waiting for review: the card's lines (redacted and bounded again here), its risk tier, without private cost figures. One per plan revision. */
-export function planSummaryEntryOf(input: { revision: number; at: string; needed: string; lines: readonly string[]; risk: string; estimate?: string | undefined }): TaskLogEntry | undefined {
+export function planSummaryEntryOf(input: { revision: number; at: string; needed: string; lines: readonly string[]; risk: string; estimate?: string | undefined; card?: PlanOneScreen | undefined }): TaskLogEntry | undefined {
   const needed = cleanLogText(input.needed, TASK_LOG_PLAN_NEEDED_MAX);
   const lines = input.lines.map((line) => cleanLogText(line, TASK_LOG_PLAN_LINE_MAX)).filter((line) => line !== "").slice(0, TASK_LOG_PLAN_LINES_MAX);
   if (needed === "" || lines.length === 0) return undefined;
   const risk = input.risk === "low" || input.risk === "medium" ? input.risk : "high";
-  return TaskLogEntrySchema.parse({ key: `plan:r${String(input.revision)}`, at: iso(input.at), kind: "plan_summary", revision: input.revision, needed, lines, risk });
+  return TaskLogEntrySchema.parse({ key: `plan:r${String(input.revision)}`, at: iso(input.at), kind: "plan_summary", revision: input.revision, needed, lines, risk, ...(input.card === undefined ? {} : { card: input.card }) });
 }
 
 /** What the log keeps of a question put to a person, whichever flow asked it (Understand's `IntentQuestion` is one as it is; a design question is read through `designAskLogQuestions`). */

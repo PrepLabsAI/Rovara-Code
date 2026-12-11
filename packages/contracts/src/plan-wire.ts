@@ -139,6 +139,8 @@ const planShape = {
   noChangeNeeded: WireNoChangeSchema.optional(),
   checks: z.array(WireCheckSchema).optional().describe("the checks that prove the claims; leave out when none applies, and then give noChecksReason"),
   noChecksReason: z.string().optional().describe("one sentence saying why no check applies"),
+  proofInWords: z.array(z.object({ claimId: z.string(), words: z.string() }).strict()).optional().describe("for each top-level claim a check proves: one plain sentence, at most 90 characters, saying what the proof does"),
+  noCheck: z.array(z.object({ claimId: z.string(), kind: z.enum(["appearance", "other", "hosted_auth"]), reason: z.string() }).strict()).optional().describe("for each top-level claim no check can prove: why (appearance when it is about how something looks)"),
 };
 
 const RequirementsWireSchema = z.object(commonShape).strict();
@@ -159,7 +161,7 @@ function present(entry: Json): Json {
 }
 
 /** The optional lists a strict provider may fill with an empty list to say "none": an empty one is the same as one left out (the reader wants at least one entry in each). */
-const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks"];
+const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks", "proofInWords", "noCheck"];
 /** The plan's own `risks` is required (it may hold "None"); only the design's `risks` is optional. */
 const isOptionalList = (key: string, inside: string | undefined): boolean => OPTIONAL_LISTS.includes(key) && (key !== "risks" || inside === "design");
 
@@ -241,6 +243,15 @@ export function planFromWire(args: unknown): Json {
   set("decisions", wire["decisions"]);
   set("notInPlan", wire["notInPlan"]);
   set("expectedTestChanges", wire["expectedTestChanges"]);
+  // The answer tool lists these by claim; the document keys them by claim ID (a repeated claim keeps its first entry).
+  const byClaim = (value: unknown, entry: (item: Json) => unknown): Json | undefined => {
+    if (!Array.isArray(value)) return undefined;
+    const keyed = new Map<string, unknown>();
+    for (const item of value.filter(isRecord)) if (typeof item["claimId"] === "string" && !keyed.has(item["claimId"])) keyed.set(item["claimId"], entry(item));
+    return keyed.size === 0 ? undefined : Object.fromEntries(keyed);
+  };
+  set("proofInWords", byClaim(wire["proofInWords"], (item) => item["words"]));
+  set("noCheck", byClaim(wire["noCheck"], (item) => present({ kind: item["kind"], reason: item["reason"] })));
   set("setupChanges", Array.isArray(wire["setupChanges"]) ? (wire["setupChanges"] as unknown[]).filter(isRecord).map((item) => setupChangeOf(item as unknown as WireSetupChange)) : wire["setupChanges"]);
   set("workBreakdown", isRecord(wire["workBreakdown"]) ? { schemaVersion: 1, ...wire["workBreakdown"] } : wire["workBreakdown"]);
   set("noChangeNeeded", wire["noChangeNeeded"]);

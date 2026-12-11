@@ -274,6 +274,10 @@ export { formatUsdMicrodollars } from "./money-format.js";
 
 // Lane A G1: versioned project intent, preserved but not set by legacy settings writes.
 export * from "./test-proof.js";
+export * from "./test-review-verdict.js";
+export * from "./test-requirement-proof.js";
+export * from "./scenario-proof.js";
+export * from "./requirement-proof-rule.js";
 export * from "./rovara-check.js";
 // TE-B5a: the one table of who may decide what (task owner, maintainer, admin).
 export * from "./real-model-check.js";
@@ -593,3 +597,5 @@ export * from "./task-view-words.js";
 export * from "./project-profile.js";
 export * from "./model-register.js";
 export * from "./release-model-register.js";
+export * from "./proof-words.js";
+export * from "./test-output-ids.js";

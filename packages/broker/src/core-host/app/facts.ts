@@ -6,6 +6,7 @@ import { TASK_STAMP_ABSENT, type SessionTaskFacts, type TaskFactsSource, type Ta
 import { taskKey } from "../../core/task-flow/keys.js";
 import { readTask, taskViewOf } from "../../core/task-flow/reads.js";
 import { stateOf, standingFactsOf, type StandingFacts, type TaskState } from "../../core/task-view/index.js";
+import { proofSummaryOfTask } from "../../core/build-step/requirement-proof.js";
 import { attentionOf } from "./attention.js";
 import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
@@ -64,7 +65,7 @@ export function createTaskFactsSource(deps: Pick<TaskFlowDeps, "store" | "compan
       const workflow = task.workflow;
       const failed = view.failure;
       // Lane L12: Rovara's ask and where the pull request stands, in the words the page uses.
-      const attention = await attentionOf(deps, task);
+      const attention = await attentionOf({ ...deps, proofSummary: async (read) => proofSummaryOfTask(deps as TaskFlowDeps, read, read.workflow) }, task);
       return {
         companyId, taskId, project: task.project, ownerDeveloperId: developerIdOf({ provider: task.provider, personId: task.developerId }),
         ...(task.closedAt === undefined ? {} : { closedAt: task.closedAt }),

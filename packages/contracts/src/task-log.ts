@@ -6,6 +6,7 @@
 // Every text in it is already redacted, one bounded block, and free of control characters when it is written; a surface that draws it still makes it inert for its own place (mentions, links, markup).
 // This file depends on nothing but zod and the ticket moments, so the browser and the broker both import it.
 import { z } from "zod";
+import { PlanOneScreenSchema } from "./plan-one-screen.js";
 import { TICKET_UPDATE_MOMENTS } from "./ticket-updates.js";
 
 /** The kinds of entry, closed: a new kind is a contract change. */
@@ -47,6 +48,8 @@ export const TaskLogEntrySchema = z.discriminatedUnion("kind", [
   z.object({
     ...Base, kind: z.literal("plan_summary"), revision: z.number().int().min(0), needed: PlainText(TASK_LOG_PLAN_NEEDED_MAX),
     lines: z.array(PlainText(TASK_LOG_PLAN_LINE_MAX)).min(1).max(TASK_LOG_PLAN_LINES_MAX), risk: z.enum(["low", "medium", "high"]), estimate: PlainText(80).optional(),
+    /** The plan card (`PlanOneScreen`, built without file names or cost): the one shape a ticket draws (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 3.5). An entry written before it has none and is drawn from `needed` and `lines`. */
+    card: PlanOneScreenSchema.optional(),
   }).strict(),
   z.object({
     ...Base, kind: z.literal("question"), questionId: IdSchema, round: z.number().int().min(0), text: PlainText(TASK_LOG_TEXT_MAX),

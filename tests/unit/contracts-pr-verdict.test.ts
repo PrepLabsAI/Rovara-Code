@@ -157,7 +157,7 @@ describe("rule V2: proven means proven", () => {
   // Mutant X3: a requirement marked proven that carries a not-proven reason (a Rovara-made mock) is counted in "n of m proven". Killed here.
   it("a pass against a Rovara-made mock is counted as passed, never proven, even when the row says proven", () => {
     const v = verdict({ requirements: [{ id: "R1", text: "one", result: "proven" }, { id: "R2", text: "two", result: "proven", notProvenReason: "made_by_rovara" }, { id: "R3", text: "three", result: "passed", notProvenReason: "agent_replies_unconfirmed" }] });
-    expect(v.lines.proven).toBe("1 of 3 requirements proven. 2 checked, not proven.");
+    expect(v.lines.proven).toBe("1 of 3 requirements proven. Proven: test. 2 checked, not proven.");
     expect(v.drawers.requirements).toBe("Requirements and proof: 1 of 3 proven, 2 checked, not proven");
     expect(kinds(v)).toContain("requirement_not_proven");
     expect(v.items.find((item) => item.kind === "requirement_not_proven")!.lines.join("\n")).toContain("Rovara-made mock");
@@ -166,14 +166,14 @@ describe("rule V2: proven means proven", () => {
     const v = verdict({ requirements: [
       { id: "R1", text: "a", result: "proven" }, { id: "R2", text: "b", result: "failed" }, { id: "R3", text: "c", result: "partly_tested" }, { id: "R4", text: "d", result: "not_tested" }, { id: "R5", text: "e", result: "passed" },
     ] });
-    expect(v.lines.proven).toBe("1 of 5 requirements proven. 1 failed. 1 only partly tested. 1 not tested. 1 checked, not proven.");
+    expect(v.lines.proven).toBe("1 of 5 requirements proven. Proven: test. 1 failed. 1 only partly tested. Not proven: no check covers 1 requirement. 1 checked, not proven.");
     expect(v.drawers.requirements).toBe("Requirements and proof: 1 of 5 proven, 1 failed, 1 checked, not proven, 1 partly tested, 1 not tested");
   });
   // G1204-66: a requirement whose checks passed, with no before-and-after proof, is "passed": the line says it, so "0 of 1 proven" never reads as "no check passed".
   it("says how many requirements passed their checks without being proven", () => {
     expect(verdict({ requirements: [{ id: "1", text: "a", result: "passed" }] }).lines.proven).toBe("0 of 1 requirements proven. 1 checked, not proven.");
-    expect(verdict({ requirements: [{ id: "1", text: "a", result: "passed" }, { id: "2", text: "b", result: "passed" }, { id: "3", text: "c", result: "proven" }] }).lines.proven).toBe("1 of 3 requirements proven. 2 checked, not proven.");
-    expect(verdict({ requirements: [{ id: "1", text: "a", result: "proven" }] }).lines.proven).toBe("1 of 1 requirements proven.");
+    expect(verdict({ requirements: [{ id: "1", text: "a", result: "passed" }, { id: "2", text: "b", result: "passed" }, { id: "3", text: "c", result: "proven" }] }).lines.proven).toBe("1 of 3 requirements proven. Proven: test. 2 checked, not proven.");
+    expect(verdict({ requirements: [{ id: "1", text: "a", result: "proven" }] }).lines.proven).toBe("1 of 1 requirements proven. Proven: test.");
   });
   // G1204-68: the plan's "Not changing" items are counted beside the requirements, so the line and the plan card agree on what the plan listed.
   it("counts the plan's Not changing items that a check covers, beside the requirements", () => {
@@ -197,7 +197,7 @@ describe("rule V2: proven means proven", () => {
     expect(verdict({ requirements: undefined, planRecorded: true, checks: [pass("Lint")] }).lines.proven).toContain("1 of 1 check passed.");
     expect(verdict({ requirements: undefined, planRecorded: true, checks: [] }).lines.proven).toBe("The plan's requirements are not matched to individual checks.");
     // A real requirement table still wins over the flag.
-    expect(verdict({ requirements: [{ id: "R1", text: "a", result: "proven" }], planRecorded: true }).lines.proven).toBe("1 of 1 requirements proven.");
+    expect(verdict({ requirements: [{ id: "R1", text: "a", result: "proven" }], planRecorded: true }).lines.proven).toBe("1 of 1 requirements proven. Proven: test.");
   });
 });
 

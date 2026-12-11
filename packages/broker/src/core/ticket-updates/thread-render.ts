@@ -6,7 +6,7 @@
 // were recorded before the project chose its level (`since`) are not drawn: the choice applies to what happens after it.
 //
 // Everything written here is already redacted when the log was written and is made inert again for the ticket (no mention, no markup, no link but a plain https address Rovara vouches for), one bounded block.
-import { TASK_LOG_SURFACE_WORDS, type TaskLogEntry, type TaskLogEntryOf, type TicketUpdateLevel } from "@agentx/contracts";
+import { PLAN_CARD_WORDS, TASK_LOG_SURFACE_WORDS, planCardPlainLines, type PlanOneScreen, type TaskLogEntry, type TaskLogEntryOf, type TicketUpdateLevel } from "@agentx/contracts";
 import { inertTicketLine, inertTicketTitle, plainHttpsLink } from "./text.js";
 
 export const ROOT_MAX_CHARS = 6_000;
@@ -34,6 +34,9 @@ export function whenWords(at: string): string {
   const two = (n: number): string => String(n).padStart(2, "0");
   return `${MONTHS[date.getUTCMonth()]!} ${String(date.getUTCDate())} ${two(date.getUTCHours())}:${two(date.getUTCMinutes())} UTC`;
 }
+
+/** The plan card as a ticket draws it: the plain-text layout of the card (no money, a ticket is read by everyone on it), each line made inert. */
+export const planCardTicketLines = (card: PlanOneScreen): string[] => planCardPlainLines(card, { cost: false }).map((line) => (line === "" ? "" : inertTicketLine(line, 300)));
 
 const MOMENT_STATE = { started: "Working on it", plan_ready: "Waiting for plan approval", pr_opened: "Pull request open, waiting for review", merged: "Merged", closed: "Closed" } as const;
 const OUTCOME_WORDS = { approved: "approved", changes_requested: "changes requested", rejected: "rejected" } as const;
@@ -78,6 +81,17 @@ const bounded = (lines: readonly string[], max: number): string => {
   return [...text].length <= max ? text : `${[...text].slice(0, max - 1).join("").trimEnd()}…`;
 };
 
+/** The plan in the root comment: the card's lines, or (a plan entry written before the card) its older summary lines and risk. */
+const planRootLines = (plan: TaskLogEntryOf<"plan_summary">): string[] => (plan.card === undefined
+  ? [`Plan: ${inertTicketLine(plan.needed, 300)}`, ...plan.lines.map((line, at) => `${String(at + 1)}. ${inertTicketLine(line, 200)}`), `Risk: ${plan.risk}.`]
+  : planCardTicketLines(plan.card));
+
+/** The "plan ready" reply: the card and where to decide it, or (no card) the older one-line notice. */
+function planReadyReply(plan: TaskLogEntryOf<"plan_summary"> | undefined, title: string, page: string): string {
+  if (plan?.card === undefined) return `Plan ready for review: "${inertTicketTitle(title)}".${plan === undefined ? "" : ` Risk: ${plan.risk}.`} Approve or ask for changes ${page}`;
+  return bounded([...planCardTicketLines(plan.card), `${PLAN_CARD_WORDS.approve} or ${PLAN_CARD_WORDS.askForChanges.toLowerCase()} ${page}`], REPLY_MAX_CHARS);
+}
+
 export interface RootInput { title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined }
 
 /** The root comment: what the ticket reads first. */
@@ -87,8 +101,7 @@ export function renderRoot(input: RootInput): string {
   const lines = [`Rovara: "${inertTicketTitle(input.title)}"`, `State: ${state.words} (since ${whenWords(state.at)})`];
   const plan = of(entries, "plan_summary").at(-1);
   if (plan !== undefined && input.level !== "decisions") {
-    lines.push(`Plan: ${inertTicketLine(plan.needed, 300)}`, ...plan.lines.map((line, at) => `${String(at + 1)}. ${inertTicketLine(line, 200)}`));
-    lines.push(`Risk: ${plan.risk}.`);
+    lines.push(...planRootLines(plan));
   }
   const decisions = entries.filter((entry): entry is TaskLogEntryOf<"answer"> | TaskLogEntryOf<"approval"> => entry.kind === "answer" || entry.kind === "approval");
   if (decisions.length > 0) {
@@ -140,7 +153,7 @@ export function renderReplies(input: { title: string; level: TicketUpdateLevel; 
     if (newest?.moment === "plan_ready") {
       const plan = of(entries, "plan_summary").at(-1);
       const settled = of(entries, "approval").some((entry) => entry.at >= newest.at && entry.what !== "pull_request");
-      if (!settled) replies.push({ key: newest.key, reserved: true, at: newest.at, text: `Plan ready for review: "${inertTicketTitle(input.title)}".${plan === undefined ? "" : ` Risk: ${plan.risk}.`} Approve or ask for changes ${page}` });
+      if (!settled) replies.push({ key: newest.key, reserved: true, at: newest.at, text: planReadyReply(plan, input.title, page) });
     }
     for (const entry of of(entries, "pr")) {
       const links = [...new Set(entry.urls.flatMap((url) => plainHttpsLink(url) ?? []))];

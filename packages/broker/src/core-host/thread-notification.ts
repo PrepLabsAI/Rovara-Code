@@ -28,6 +28,8 @@ import { taskKey } from "../core/task-flow/keys.js";
 import { workflowMessage } from "../developer/workflow-messages.js";
 import { agentSessionKey } from "@agentx/contracts";
 import { currentDocumentType } from "../core/decisions/workflow-subject.js";
+import { planCardOf } from "../core/task-view/plan-card.js";
+import type { TaskRecord } from "../core/task-flow/records.js";
 import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
 import type { ChatThreads } from "./chat-threads.js";
 
@@ -116,6 +118,12 @@ export function hostedThreadHandler(input: HostedThreadHandlerInputs): CodeMiles
       if (artifact === undefined || artifact.format !== "structured") return false;
       const loaded = await loadWorkflowDocument((key) => documents.readArtifact(key), artifact, {});
       return loaded?.format !== "structured" || (loaded.plan.notInPlan?.length ?? 0) > 0;
+    },
+    // The same card the task view serves (`planCardOf`), read for a chat: no file names (a channel's readers are not each proved to read source), and the cost range of the task's own estimate.
+    planCard: async (taskId) => {
+      const task = await documents.store.get(taskKey(taskId));
+      if (task?.["companyId"] !== companyId) return undefined;
+      return planCardOf((key) => documents.readArtifact(key), task as unknown as TaskRecord, { paths: false, money: { limitUsd: undefined } });
     },
     document: async (taskId, workflow, thread) => {
       const task = await documents.store.get(taskKey(taskId));

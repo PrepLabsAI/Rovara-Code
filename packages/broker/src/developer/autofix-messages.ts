@@ -101,13 +101,18 @@ const CODE_SENTENCES: Readonly<Record<AutoFixCode, string>> = Object.freeze({
   "snapshot-failed": "Rovara could not capture the changed code, even after it repaired what it could and tried again.",
 });
 
+/** The words for a failed check Rovara could not tell was failing before the change (wording agreed with the stops lane). */
+export const UNKNOWN_BEFORE_WORDS = "This check also failed before your change? Rovara couldn't tell.";
+
 /** One failure code as a sentence for the card. */
 export function autoFixCodeSentence(code: AutoFixCode): string {
   return E2E_OWNER_SENTENCES.groupSentence(code) ?? CODE_SENTENCES[code];
 }
 
 /** Why Rovara asked, in a sentence that names the limit, the cap or the budget it hit. */
-export function autoFixAskReasonSentence(reason: AutoFixRecordedAskReason, _capUsd?: number, failedOnOriginal = true): string {
+export function autoFixAskReasonSentence(reason: AutoFixRecordedAskReason, _capUsd?: number, failedOnOriginal = true, codes?: readonly AutoFixCode[]): string {
+  // ONE-PLAN 1210: a failed check with nothing to say whether it failed before the change (no stored baseline of its failing tests) asks in these words, the question a person can answer.
+  if (reason === "unclear-fault" && codes?.length === 1 && codes[0] === "check-failed-cause-unknown") return UNKNOWN_BEFORE_WORDS;
   switch (reason) {
     case "needs-a-person": return "Only a person can fix this; new code or a retry would not.";
     case "original-code-also-fails": return failedOnOriginal ? "The same checks also fail on the original code, so new code may not fix it." : "The original code could not be checked, so I can't tell whether new code would fix it.";
@@ -186,7 +191,7 @@ export function autoFixCardLines(workflow: Pick<WorkflowSnapshot, "decisions" | 
     const failed = current.codes.filter((code) => code === "dispatch-exhausted" || code === "run-lost").map((code) => autoFixCodeSentence(code));
     if (failed.length > 0) lines.push(`${bold("What failed:")} ${failed.join(" ")}`);
     // "Also fails on the original code" is said only when a scenario really failed there; a round that could not run says so instead.
-    lines.push(`${bold("Why I'm asking you:")} ${autoFixAskReasonSentence(current.reason, current.capUsd, groups.length === 0 || groups.some((group) => group.original === "failed"))}`);
+    lines.push(`${bold("Why I'm asking you:")} ${autoFixAskReasonSentence(current.reason, current.capUsd, groups.length === 0 || groups.some((group) => group.original === "failed"), current.codes)}`);
     lines.push(...disputedCheckLines(workflow, current.reason));
     if (groups.length > 0) {
       lines.push(bold("Not decided yet:"));

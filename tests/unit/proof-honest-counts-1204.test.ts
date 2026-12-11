@@ -43,12 +43,12 @@ const bodyOf = (plan: PlanDocument) => workflowPullRequestBody({ title: "Docs" }
 
 describe("the headline says the proof, not only that the checks passed (G1204-173)", () => {
   it("is the one count the Proven line gives", () => {
-    expect(checksPassedProofWords({ proven: 0, total: 14 })).toBe(`${VERDICT_RESULT_WORDS.checks_passed} · 0 of 14 requirements proven`);
+    expect(checksPassedProofWords({ proven: 0, total: 14 })).toBe("Not proven · 0 of 14 requirements proven");
     expect(checksPassedProofWords({ proven: 3, total: 4 })).toBe(`${VERDICT_RESULT_WORDS.checks_passed} · 3 of 4 requirements proven`);
   });
-  it("the walk's pull request: checks passed, requirement not proven, and the heading and the Proven line agree", () => {
+  it("the walk's pull request: requirement not proven (the heading never says checks passed beside 0 proven), and the heading and the Proven line agree", () => {
     const body = bodyOf(PLAN);
-    expect(headingOf(body)).toContain("checks passed · 0 of 1 requirements proven");
+    expect(headingOf(body)).toContain("Not proven · 0 of 1 requirements proven");
     expect(body).toContain("**Proven** 0 of 1 requirements proven.");
     expect(headingOf(body)).not.toMatch(/checks passed$/u);
   });

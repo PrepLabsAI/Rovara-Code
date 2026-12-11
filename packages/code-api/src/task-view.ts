@@ -81,6 +81,20 @@ export const TaskViewWireSchema = loose({
   updatedAt: z.string().nullish(),
   /** Whether THIS reader may message the task now. Absent: this Code does not say. */
   canMessage: z.boolean().nullish(),
+  /**
+   * The plan card, only while the task waits on the approval of its requirements, design or plan (`wait.code` PLAN_APPROVAL). `kind` is requirements, design or plan; `label`, `asked`, `willDo`, `title`, the `requirements` (each with its `how` sentence and
+   * `baseExpectation`), the finished `rows` (changes, wontTouch, risk, cost), `nextStep` and `approval` (`needs_you`, or `waiting_on` with its sentence and no buttons) are Code's words: draw them as they are. Absent in every other state.
+   */
+  card: loose({
+    kind: z.string().nullish(), label: z.string().nullish(), title: z.string().nullish(), asked: z.string().nullish(), willDo: z.string().nullish(),
+    requirements: z.array(loose({ id: z.string().nullish(), text: z.string().nullish(), proof: z.string().nullish(), how: z.string().nullish(), baseExpectation: z.string().nullish(), countsWith: z.string().nullish(), noCheck: z.string().nullish() })).nullish(),
+    requirementsMore: z.number().nullish(), files: z.array(z.string()).nullish(), filesMore: z.number().nullish(), wontTouch: z.array(z.string()).nullish(), notInPlan: z.array(z.string()).nullish(),
+    risk: loose({ word: z.string().nullish(), reason: z.string().nullish() }).nullish(),
+    limitUsd: z.number().nullish(), cost: loose({ lowUsd: z.number().nullish(), highUsd: z.number().nullish() }).nullish(), minutes: loose({ low: z.number().nullish(), high: z.number().nullish() }).nullish(),
+    rows: loose({ changes: z.string().nullish(), wontTouch: z.string().nullish(), risk: z.string().nullish(), cost: z.string().nullish() }).nullish(),
+    nextStep: z.string().nullish(), characters: z.number().nullish(), fullCharacters: z.number().nullish(), tooBig: z.boolean().nullish(),
+    approval: loose({ state: z.string().nullish(), waitingOn: z.string().nullish() }).nullish(),
+  }).nullish(),
 });
 export type TaskViewWire = z.infer<typeof TaskViewWireSchema>;
 

@@ -91,6 +91,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.43": "64256b8a52b4cb19888892fa50238d32c7ea022bcbc0bfcf63a7d15faee30f26",
   // 1.44 (ONE-PLAN 1210 M3): the row `tasks.view` (GET /v1/dev/tasks/{taskId}/view), and `view` on the task read and on every task list row; `href` on an action, `questions` on a wait, `canMessage` and `firstStepStarted` on the view.
   "1.44": "44c1eb7e72dcb9bb6e70d451b1804ef10282d054fcb112e5768b70776ad639d4",
+  // 1.45 (ONE-PLAN 1210 plan card): `card` on the task view, only while the task waits on the approval of its requirements, design or plan (what was asked, what Rovara will do, each requirement with its proof sentence, the rows, the next step, and where this reader stands on it).
+  "1.45": "93b16cff4a8393ab4bfca19b3c8a28e1724126d505c7d28a1d4cee266e7141e7",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

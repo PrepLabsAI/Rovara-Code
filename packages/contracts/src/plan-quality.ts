@@ -37,6 +37,10 @@ export const PLAN_QUALITY_CODES = [
   "check-base-mismatch",
   /** A scenario that proves a Not changing entry fails on the unchanged code (written by the grounding round). */
   "scenario-base-mismatch",
+  /** A top-level requirement has neither a check with a proof sentence (`proofInWords`) nor an explicit "no check" with a reason (`noCheck`): the approval card has nothing honest to say under "How we'll prove it". */
+  "proof-sentence-missing",
+  /** A requirement about who may do or see something (a role or permission) has no claim that a person without it is refused when calling the action directly (the server, not the screen), and no explicit "no check, reads Not proven" for it. A hidden button is not a locked door. */
+  "permission-server-claim-missing",
   /** The plan is more than fits on one screen (about 1,500 characters): shown on the card, never blocks and is not revised by itself. */
   "plan-too-big",
 ] as const;
@@ -81,6 +85,8 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "check-broken-on-base": true,
   "check-base-mismatch": true,
   "scenario-base-mismatch": true,
+  "proof-sentence-missing": true,
+  "permission-server-claim-missing": true,
   "plan-too-big": false,
 };
 
@@ -333,6 +339,16 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
         planner: `scenario-base-mismatch: scenario ${idList(input.scenarioIds)}${which} fails on the unchanged app although it proves a Not changing entry. Correct its expected values from the current code.`,
       };
     }
+    case "proof-sentence-missing":
+      return {
+        owner: `${claimWords(input.claimIds)} has no sentence saying how it will be proved, and the plan does not say there is no check for it.`,
+        planner: `proof-sentence-missing: ${idList(input.claimIds)} has neither a proofInWords sentence nor a noCheck reason. For each top-level claim a check proves, add proofInWords (the claim's ID and one plain sentence of at most 90 characters saying what the proof does). For each top-level claim no check can prove, add noCheck (the claim's ID, kind "appearance" when it is about how something looks or "other", and a reason).`,
+      };
+    case "permission-server-claim-missing":
+      return {
+        owner: `${claimWords(input.claimIds)} is about who may do something, but the plan only proves what a person sees. It does not prove that someone without the role is refused when they call it directly.`,
+        planner: `permission-server-claim-missing: ${idList(input.claimIds)} is a role or permission requirement. Plan it as two claims: (a) a person without the role does not see it (the screen) and (b) a person without the role is refused when they call it directly (the server or API). Add claim (b) with a check that calls the action as that person and expects a refusal (proofInWords \"calls <action> as a member and expects a refusal\", expectOnBase \"fail\"). If no check can prove (b), still add the claim and give it noCheck with kind \"other\" and a reason, so it reads Not proven.`,
+      };
     case "plan-too-big":
       return {
         owner: planTooBigSentence(input.count ?? 0),

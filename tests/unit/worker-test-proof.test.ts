@@ -4,7 +4,7 @@
 import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type CheckEntry, type ProjectCommand } from "../../packages/contracts/src/index.js";
+import { PROOF_RULES_VERSION, TestProofWriteSchema, type CheckEntry, type ProjectCommand } from "../../packages/contracts/src/index.js";
 import { CheckNotRunError, type CheckPlan } from "../../packages/worker/src/verification/checks.js";
 import { RunnerKillUnconfirmedError } from "../../packages/worker/src/collected-process.js";
 import { AgentFilesRestoreError, isUnconfirmedStop, ORIGINAL_CODE_REF } from "../../packages/worker/src/verification/original-code.js";
@@ -56,6 +56,9 @@ describe("TESTPROOF", () => {
     const proof = await runTestProof(proofOptions(made, { calls }));
     expect(calls).toEqual([]);
     expect(proof).toMatchObject({ status: "no_changed_tests", note: "no_changed_tests", items: [], changedTests: { added: 0, changed: 0, deleted: 1 } });
+    // Every proof the worker writes now carries the rules version, so a read before the review of Rovara's tests fails closed (core/proof/proof-table.ts); the strict writer schema accepts it.
+    expect(proof.proofRules).toBe(PROOF_RULES_VERSION);
+    expect(TestProofWriteSchema.safeParse(proof).success).toBe(true);
   });
 
   // 6

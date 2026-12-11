@@ -261,6 +261,7 @@ describe("claim-not-covered and claim-static-only", () => {
         proposed: [check("proposed-1", "New line present", "grep", ["-q", "Prod release proof 2026-11-29\\.$", "README.md"]), check("proposed-2", "Original last sentence still present", "grep", ["-q", "we'll be happy to help\\.$", "README.md"])],
         proves: { "proposed-1": ["1.1.1"], "proposed-2": ["nc1"] },
       },
+      proofInWords: { "1": "reads README.md and finds the new line at the end" },
     });
     expect(autoRevisableFindings(quality(readme, { needs: { docsOnly: true } }), true)).toEqual([]);
     expect(quality(readme, { needs: { docsOnly: true } })).toEqual([]);
@@ -281,7 +282,8 @@ describe("claim-not-covered and claim-static-only", () => {
     const old = planDocument();
     expect(readCanonicalPlan(canonicalPlanJson(old))).toEqual(old);
     const findings = quality(old);
-    expect(findings).toMatchObject([{ code: "claim-not-covered", claimIds: ["1.1", "2", "nc1"] }]);
+    // An old plan has no proof sentences either: the new finding names its two requirements (a plan stored before the card is only read, never sent back).
+    expect(findings).toMatchObject([{ code: "claim-not-covered", claimIds: ["1.1", "2", "nc1"] }, { code: "proof-sentence-missing", claimIds: ["1", "2"] }]);
     expect(findings.every((finding) => PlanQualityFindingSchema.safeParse(finding).success)).toBe(true);
     expect(quality(codingPlan({ checks: { proposed: [], noneReason: "Docs-only change.", proves: {} } })).map((finding) => finding.code)).toEqual(["checks-waived"]);
   });
@@ -319,7 +321,7 @@ describe("e2e-kind-unavailable and e2e-target-unavailable", () => {
     ]);
     expect(gaps[1]!.ownerSentence).toContain("no usable test account is registered");
     expect(findings.slice(0, gaps.length).every((finding) => finding.code === "e2e-target-unavailable")).toBe(true);
-    expect(revisablePlanQualityFindings(findings).every((finding) => finding.code.startsWith("claim-") || finding.code.startsWith("mock-"))).toBe(true);
+    expect(revisablePlanQualityFindings(findings).every((finding) => finding.code.startsWith("claim-") || finding.code.startsWith("mock-") || finding.code === "proof-sentence-missing")).toBe(true);
   });
 
 });
@@ -334,7 +336,7 @@ describe("the same findings for every path, in the stored shape", () => {
     const full = quality(plan, { ...input, path: "FULL" } as never);
     expect(quick).toEqual(full);
     expect(quick).toEqual(quality(plan, input));
-    expect(new Set(codesOf(quick))).toEqual(new Set(["e2e-target-unavailable", "mock-missing-for-target", "check-command-lint", "claim-not-covered", "claim-static-only"]));
+    expect(new Set(codesOf(quick))).toEqual(new Set(["e2e-target-unavailable", "mock-missing-for-target", "check-command-lint", "claim-not-covered", "claim-static-only", "proof-sentence-missing"]));
     for (const finding of quick) expect(PlanQualityFindingSchema.parse(finding)).toEqual(finding);
   });
 

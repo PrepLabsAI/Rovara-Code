@@ -138,12 +138,12 @@ describe("the diff tier is recorded at publish time (beta 2026-12-08)", () => {
       reviews: ["CRITIC", "SECURITY"].map((role) => ({ operationId: "11111111-1111-4111-8111-111111111111", candidateDigest: task.workflow!.candidate!.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: at })), flow: task.workflow!.flow });
     const proven = workflowPullRequestBody({ title: "Docs" }, workflow, "# Plan\n", undefined, { changedFiles: files, proof: { plan, planOnly: true, checkBaseRuns: failedOnBase(plan) } });
     expect(proven).toContain("1 of 1 requirements proven.");
-    expect(proven).toContain("proven by reading the file");
+    expect(proven).toContain("Proven: file contents read");
     expect(proven).not.toContain("its checks only read files; nothing ran the code");
     // The same body from the forecast alone stays strict.
     const forecastOnly = workflowPullRequestBody({ title: "Docs" }, { ...workflow, flow: (await asBeforeFirstRead(w)).workflow!.flow }, "# Plan\n", undefined, { changedFiles: files, proof: { plan, planOnly: true, checkBaseRuns: failedOnBase(plan) } });
     expect(forecastOnly).toContain("its checks only read files; nothing ran the code");
-    expect(forecastOnly).not.toContain("proven by reading the file");
+    expect(forecastOnly).not.toContain("Proven: file contents read");
   });
 
   it("forecast only (no kept diff, no host read) stays strict: the tier is not recorded and the change is not documents only", async () => {

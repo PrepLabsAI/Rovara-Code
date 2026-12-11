@@ -1,4 +1,4 @@
-518 record kinds: 171 company-scoped, 28 install-wide, 319 needs-company. 281 routes: 131 company-scoped, 12 install-wide, 138 needs-company.
+519 record kinds: 171 company-scoped, 28 install-wide, 320 needs-company. 281 routes: 131 company-scoped, 12 install-wide, 138 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -451,6 +451,7 @@ The membership-absent path and the seven original golden pairs keep their respon
 | record | entity:TASK_PERSON_INVITE_EXECUTION | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TASK_REVERT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_BASELINE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
+| record | entity:TEST_REVIEWS | needs-company | State table | no | - | Rung 1 (core/build-step/test-review-run.ts): the independent review of each test Rovara wrote in its own change, kept once per candidate under the workspace partition (`TEST_REVIEWS#<candidate digest>`), with the text the change added to its test files. Holds fixed review outcomes and reviewer one-line reasons (cut), never a person. Read only by the task's own workspace key. T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_BASELINE_LATEST | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_BASELINE_SETUP_LATEST | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_DRAFT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
@@ -1006,7 +1007,7 @@ A hit means a query does not itself prove per-row company isolation. It is not a
 | forwarding | packages/broker/src/core/chains/runner.ts:544:76:pk | row["pk"] | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | attemptKey, chainKey, chainRunKey, chainRunsByChainKey, chainRunsByProjectKey, openChainRunKey, runKey, stepTaskKey |
 | forwarding | packages/broker/src/core/chains/runner.ts:544:91:sk | row["sk"] | Runtime sort component forwarded within the feeding partition; not an independent record family. | attemptKey, chainKey, chainRunKey, chainRunsByChainKey, chainRunsByProjectKey, openChainRunKey, runKey, stepTaskKey |
 | forwarding | packages/broker/src/core/chains/store.ts:84:58:pk | chainDirectoryKey(orgId, "chn_x").pk | Projects the partition supplied by the named key constructor; no new family. | agentGuardrailsKey, chainDirectoryKey, chainKey, chainNameKey |
-| forwarding | packages/broker/src/core/channel/thread-notices.ts:127:137:sk | key | Runtime sort component forwarded within the feeding partition; not an independent record family. | claimKey, planCardKey, taskKey |
+| forwarding | packages/broker/src/core/channel/thread-notices.ts:134:137:sk | key | Runtime sort component forwarded within the feeding partition; not an independent record family. | claimKey, planCardKey, taskKey |
 | forwarding | packages/broker/src/core/ci-fix/ci-fix.ts:219:5:computed | [input.ttlAttribute ?? INDEX_EXPIRY_ATTRIBUTE] | Runtime property name forwarding; family-bearing pk/entityType constructors are inventoried separately. | ciEvidenceKey |
 | forwarding | packages/broker/src/core/cost/ledger.ts:132:73:sk | entry.entryId | Runtime sort component forwarded within the feeding partition; not an independent record family. | costPartition |
 | forwarding | packages/broker/src/core/decisions/approval-gate.ts:217:60:sk | proofKey | Runtime sort component forwarded within the feeding partition; not an independent record family. | approvalProofKey, approvalProofMarkerKey, approvalRecordKey, spentOnceKey |

@@ -97,7 +97,7 @@ describe("A: a passing suite run with tests added to the planned test file prove
     expect(proofLine(body)).toContain("4 of 4 requirements proven.");
     expect(body).not.toContain("can't prove it");
     expect(body).not.toContain("Checked, not proven");
-    expect(body).toContain("| 1: clampNumber function limits value to [min, max] range | Core package tests pass (passed) | ✅ proven |");
+    expect(body).toContain("| 1: clampNumber function limits value to [min, max] range | Core package tests pass (passed) | ✅ Proven: test |");
     expect(body).toContain(TESTS_RAN_PROOF_EXPLANATION);
   });
 

@@ -1,6 +1,9 @@
 // What a task tells the chat thread it was started from: the plan's approval card (by risk) and three milestone lines. The decision gate, the approvers and the sink are the real ones over the memory
 // store (the work seam that hands a press to the gate is a small one in this file); the chat adapter is a fake and no chat tool is named. A decision pressed in the chat goes through the same gate as the web app's.
 import { describe, expect, it, vi } from "vitest";
+import { planCardPlainText, type PlanOneScreen } from "@agentx/contracts";
+import { planOneScreen } from "../../packages/broker/src/developer/plan-one-screen.js";
+import { planDocument } from "../support/plan-documents.js";
 import {
   change, createWorkflowSnapshot, submitWorkflowArtifact, type ActorRef, type ChannelDecision, type ChannelEvent, type CodeMilestone, type ConversationRef, type DecisionRisk, type JsonValue, type OrgId, type WorkflowSnapshot,
 } from "@agentx/contracts";
@@ -46,6 +49,8 @@ function waitingWorkflow(): WorkflowSnapshot {
 }
 
 interface WorldOptions {
+  /** The plan card of the document waited on (ONE-PLAN 1210); absent: the older line. */
+  planCard?: (taskId: string) => Promise<PlanOneScreen | undefined>;
   e2e?: (taskId: string, taskPageUrl?: string) => Promise<unknown[] | undefined>;
   risk?: DecisionRisk;
   /** The approvers take a decision made in the chat (default yes). */
@@ -101,6 +106,7 @@ async function world(options: WorldOptions = {}) {
     ...(options.registry === true ? { taskActions: { plan: true } } : {}),
     ...(options.log === undefined ? {} : { log: options.log }),
     ...(options.document === undefined ? {} : { document: options.document }),
+    ...(options.planCard === undefined ? {} : { planCard: options.planCard }),
   });
   return { store, adapter, deliveries, risk, gate, sink, handler, deps };
 }
@@ -136,6 +142,34 @@ async function card(w: Awaited<ReturnType<typeof world>>) {
   const event = ofType(w.deliveries, "approval_request").at(-1) as (ChannelEvent & { data: { requestId: string; text: string; actions?: Array<{ decision: string }>; taskUrl?: string; expectedRevision: number; artifactDigest: string } }) | undefined;
   return event;
 }
+
+describe("the plan card carries the card's own words (ONE-PLAN 1210 3.5)", () => {
+  const sample = planOneScreen(planDocument({ title: "Retry failed payments", noCheck: { "1": { kind: "other", reason: "A wording change." }, "2": { kind: "appearance", reason: "Judged by eye." } } }), { kind: "plan", risk: "Medium", paths: false });
+
+  it("says exactly the card's plain text, with no older plan wording, and keeps the buttons and the approval wired through the gate", async () => {
+    const w = await world({ risk: "medium", planCard: async () => sample });
+    const event = await card(w);
+    expect(event?.data.text.startsWith(planCardPlainText(sample))).toBe(true);
+    expect(event?.data.text).not.toContain("Risk: medium");
+    expect(event?.data.text).not.toContain("is ready for review");
+    expect(event?.data.actions?.map((action) => action.decision)).toEqual(["APPROVE", "REQUEST_CHANGES"]);
+    expect((event?.data.actions as Array<{ label: string }>).map((action) => action.label)).toEqual(["Approve and build", "Ask for changes"]);
+    await w.sink.decision(decisionFor(event!.data.requestId, { expectedRevision: event!.data.expectedRevision }));
+    expect(await approvals(w)).toBe(1);
+  });
+
+  it("is refused to a person who may not decide exactly as before: the card changes no permission", async () => {
+    const w = await world({ risk: "medium", planCard: async () => sample });
+    const event = await card(w);
+    await w.sink.decision(decisionFor(event!.data.requestId, { expectedRevision: event!.data.expectedRevision, actor: STRANGER_ACTOR }));
+    expect(await approvals(w)).toBe(0);
+  });
+
+  it("falls back to the older line when the task has no card", async () => {
+    const w = await world({ risk: "medium", planCard: async () => undefined });
+    expect((await card(w))?.data.text).toContain("Risk: medium");
+  });
+});
 
 describe("the plan card, by risk", () => {
   for (const risk of ["low", "medium"] as const) {

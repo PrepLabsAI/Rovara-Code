@@ -124,7 +124,7 @@ export function riskTierOf(kind: DecisionKind, inputs: TierInputs, locks: Decisi
       if (plan === undefined) throw new Error("plan inputs missing");
       raiseForAccessChange(tally, plan.accessChange);
       planRules(tally, plan.files);
-      if (plan.untestedClaims > 0) tally.raise("medium", `${plural(plan.untestedClaims, "claim has", "claims have")} no planned proof.`);
+      if (plan.untestedClaims > 0) tally.raise("medium", `${plural(plan.untestedClaims, "requirement has", "requirements have")} no planned proof.`);
       // What a plan changes or how it is proved, when it cannot be read from the plan, is never assumed to be nothing.
       if (plan.unread === true) tally.raise("medium", "The plan's files or the checks that prove it could not be read.");
       raiseForPlanProblems(tally, plan.planProblems);

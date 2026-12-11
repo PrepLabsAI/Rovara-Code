@@ -1,0 +1,76 @@
+import { z } from "zod";
+
+/**
+ * The independent review of a test Rovara wrote in its own change (owner decision, 2026-12-10). The test counts as proof of a requirement ONLY after a reviewer that is a separate model call, not the
+ * builder, passes it. The reviewer sees only the requirement, the test file diff and the base and candidate test-proof results, and answers three questions, each with a one-line reason:
+ *
+ *  1. `checks`: does the test really check what the requirement asks (the named element or text, the named role)?
+ *  2. `failsForRightReason`: does it fail on the old code for the right reason (an assertion about the requirement, not a load error or an unrelated failure)?
+ *  3. `real`: is it a real test, not rigged to pass (no always-true asserts, no mocking the thing under test, no skipped branches)?
+ *
+ * All three must pass, or the requirement reads "Not proven: Rovara's test didn't pass review (<reason>)". A reviewer that could not run (a model error, a spending limit, an answer that does not
+ * read) is "not checked", never proven. The verdict and its reasons are kept on the proof record (`ProofRequirement.testReview`). Pure zod, browser-safe.
+ */
+
+export const TEST_REVIEW_QUESTIONS = ["checks", "failsForRightReason", "real"] as const;
+export type TestReviewQuestion = (typeof TEST_REVIEW_QUESTIONS)[number];
+
+/** The longest reason kept. A reason is a model's words: one line, cut, and never more than this on any page. */
+export const TEST_REVIEW_REASON_MAX = 160;
+
+/** One line, no control or format characters, cut at the limit. Nothing a model wrote reaches a page in any other shape. */
+export function oneLineReason(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, TEST_REVIEW_REASON_MAX).trim();
+}
+
+const AnswerSchema = z.object({ pass: z.boolean(), reason: z.string().max(TEST_REVIEW_REASON_MAX).transform((value) => oneLineReason(value)) }).strict();
+export type TestReviewAnswer = z.infer<typeof AnswerSchema>;
+
+/** What the reviewer answered. A pass with no reason is accepted; a refusal with no reason is not (a "no" has to say why). */
+export const TestReviewVerdictSchema = z.object({
+  checks: AnswerSchema,
+  failsForRightReason: AnswerSchema,
+  real: AnswerSchema,
+}).strict().superRefine((verdict, context) => {
+  for (const question of TEST_REVIEW_QUESTIONS) {
+    if (!verdict[question].pass && verdict[question].reason === "") context.addIssue({ code: "custom", path: [question, "reason"], message: "a question that fails needs a reason" });
+  }
+});
+export type TestReviewVerdict = z.infer<typeof TestReviewVerdictSchema>;
+
+/** The verdict as the record keeps it: the reviewer's answers, or that it could not run. */
+export type TestReviewOutcome = { ran: true; verdict: TestReviewVerdict } | { ran: false; failure: string };
+
+/** Reads a reviewer's reply. The reply is untrusted: anything that is not exactly the three answers is `undefined` (the review did not run). A reason longer than the limit is cut, not refused. */
+export function readTestReviewVerdict(reply: unknown): TestReviewVerdict | undefined {
+  if (reply === null || typeof reply !== "object" || Array.isArray(reply)) return undefined;
+  if (Object.keys(reply).some((key) => !(TEST_REVIEW_QUESTIONS as readonly string[]).includes(key))) return undefined;
+  const cut = Object.fromEntries(TEST_REVIEW_QUESTIONS.map((question) => {
+    const answer = (reply as Record<string, unknown>)[question];
+    const reason = answer !== null && typeof answer === "object" ? (answer as { reason?: unknown }).reason : undefined;
+    return [question, answer !== null && typeof answer === "object" && typeof reason === "string" ? { ...answer, reason: oneLineReason(reason) } : answer];
+  }));
+  const parsed = TestReviewVerdictSchema.safeParse(cut);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** All three questions passed. */
+export const testReviewPasses = (verdict: TestReviewVerdict): boolean => TEST_REVIEW_QUESTIONS.every((question) => verdict[question].pass);
+
+/** The first question that failed, in the order asked, with its reason. */
+export function firstFailedReview(verdict: TestReviewVerdict): { question: TestReviewQuestion; reason: string } | undefined {
+  const question = TEST_REVIEW_QUESTIONS.find((asked) => !verdict[asked].pass);
+  return question === undefined ? undefined : { question, reason: verdict[question].reason };
+}
+
+/** The sentence of a test that did not pass review. The reason is the reviewer's own one line (cut); with none, the question that failed says it. */
+const QUESTION_WORDS: Readonly<Record<TestReviewQuestion, string>> = {
+  checks: "it does not check what the requirement asks",
+  failsForRightReason: "it does not fail on the old code for the right reason",
+  real: "it is not a real test",
+};
+export function testReviewFailureWords(verdict: TestReviewVerdict): string {
+  const failed = firstFailedReview(verdict);
+  if (failed === undefined) throw new Error("the review passed");
+  return `Not proven: Rovara's test didn't pass review (${failed.reason === "" ? QUESTION_WORDS[failed.question] : failed.reason})`;
+}
