@@ -126,10 +126,11 @@ describe("the machine image pipeline", () => {
     expect(statements.every((s) => s.Effect === "Allow")).toBe(true);
   });
 
-  it("is mounted only when asked for, in the legacy install", () => {
+  it("is part of the legacy install's app, with no switch (owner pick 10), and not of a named environment's", () => {
     const names = (context: Record<string, unknown>) => buildAgentXApp(context).node.children.filter(Stack.isStack).map((s) => s.stackName);
-    expect(names({})).not.toContain("AgentXMachineImage");
+    expect(names({})).toContain("AgentXMachineImage");
     expect(names({ agentxMachineImage: "enabled" })).toContain("AgentXMachineImage");
+    expect(names({ agentxEnv: "staging" })).not.toContain("AgentXMachineImage");
   }, 240_000);
 });
 

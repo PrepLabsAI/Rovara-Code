@@ -35,6 +35,7 @@ import {
 import type { Construct } from "constructs";
 import { CORE_DISPATCHER_TIMEOUT_SECONDS, CORE_BROKER_TIMEOUT_SECONDS, E2E_ARTIFACT_RETENTION_DAYS, EVIDENCE_RETENTION_DAYS, E2E_ARTIFACT_RETENTION_TAG_KEY, E2E_ARTIFACT_RETENTION_TAG_VALUE, HEALTH_ALARM_SUFFIXES, INDEX_EXPIRY_ATTRIBUTE, OUTBOX_PENDING_INDEX, WORKER_SETTING_PARAMETERS, WORKFLOW_DISPATCH_DUE_INDEX, WORKSPACE_PROJECT_INDEX, WORKSPACE_SESSION_STATE_INDEX, TEST_SERVICES_SETTING_VARIABLE, TEST_SERVICE_IMAGES_SETTING_VARIABLE, EGRESS_ADDRESSES_PARAMETER_PATTERN, EGRESS_ADDRESSES_VARIABLE, NAT_EGRESS_ADDRESSES_OUTPUT, WORKER_SANDBOX_EGRESS_DEFAULT, WORKER_SANDBOX_EGRESS_SETTING_VARIABLE, WORKER_SANDBOX_EGRESS_VALUES, modelGatewayCaCertParameterName, modelGatewayWorkerEntryParameterName } from "@agentx/contracts";
 import { API_ACCESS_LOG_FORMAT } from "./api-access-log.js";
+import { ApiWarmUp } from "./warm-up.js";
 import { addApiAlarms, apiThrottleOf, type ApiThrottle } from "./api-throttle.js";
 import { inApiAddressStack } from "./api-address.js";
 import { EgressAlarms } from "./egress-alarms.js";
@@ -1062,6 +1063,9 @@ export class ControlPlaneStack extends Stack {
       // DEC 254zk: the channel API's company factory needs the environment's name too (it already has STATE_TABLE_NAME and SLACK_ADAPTER_TEAM_ID); "" while off.
       channelAdapters.ingress.addEnvironment("AGENTX_ENV", naming.env ?? "production");
     }
+    // COLD-START (owner pick 9): a five-minute ping keeps the broker, and below the sign-in function, loaded; the same on every environment (infra/lib/warm-up.ts).
+    const apiWarmUp = new ApiWarmUp(this, "ApiWarmUp", this);
+    apiWarmUp.add("Broker", broker);
     if (taskParameters !== undefined) {
       // The helper the dispatcher invokes to have the broker's role redo an expired model check (core-engine.ts): it runs as the broker's role, so the task key's "only the broker signs" is unchanged.
       const modelAccess = new BrokerModelAccess(this, "BrokerModelAccess", { broker, stateTableName: state.tableName, reservedConcurrency: BROKER_MODEL_ACCESS_RESERVED_CONCURRENCY });
@@ -1072,6 +1076,8 @@ export class ControlPlaneStack extends Stack {
         // app.ts gives it only to the legacy deployment (production to the API) and only where the release names one (beta); absent, the template is unchanged.
         envLabel: props?.signInEnvLabel,
       });
+      // The sign-in function is the broker's second hop: it joins the ping.
+      apiWarmUp.add("SignIn", developerSignIn.function);
       // The dispatcher's lessons people port (a worker step's source lessons need the project roster): the sign-in table's name and two projected GetItem reads of it, from the real table, both layouts, no switch.
       connectDispatcherLessonsPeople(this, dispatcher, developerSignIn.table);
       // #1612: init and upgrade make the install's own company and move its records, with the operator's own credentials; they find the sign-in table here.

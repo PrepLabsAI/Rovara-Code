@@ -59,7 +59,7 @@ describe("the merge box's proof line", () => {
   it("not proven: the sentence, the two choices, and the checks, never 'Proven 0 of 2'", () => {
     const words = mergeBoxProofLine(record());
     expect(words).toContain("Proof: Not proven: no check covers 2 requirements.");
-    expect(words).toContain("Ask for more checks, or mark it ready anyway.");
+    expect(words).toContain("Ask for more checks.");
     expect(words).toContain("1 check ran, but it does not prove a requirement. Checks: 1 already failing before this change.");
     expect(words).not.toMatch(/\bpassed\b/u);
     expect(words).not.toMatch(/Proven 0 of/u);

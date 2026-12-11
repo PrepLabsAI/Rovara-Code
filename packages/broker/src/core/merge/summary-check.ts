@@ -1,9 +1,9 @@
 // TE-B4: the one "Rovara" Check on each pull request head, kept by the tracking pass (testing plan O48).
 //
-// After a tracking pass has read a pull request (and judged its change proof, TE-B5), `syncSummaryCheck` works out the Check for the head (contracts' pure `rovaraCheckOf`) and writes it to the code host
+// After a tracking pass has read a pull request, `syncSummaryCheck` works out the Check for the head (contracts' pure `rovaraCheckOf`) and writes it to the code host
 // only when it changed. A new head gets a new run; the old head's run is left as it is. The write uses the host's own narrow Check permission: an install that has not granted it answers
 // `no_permission`, and the pull request body stays the only summary (asked again after an hour). When Rovara stops following a task, `stopSummaryChecks` sets any run still in progress, and
-// any held failure (whose "mark ready anyway" can no longer be reached), to neutral once, so a required Check never hangs or blocks for good; the same happens to a pull request's open run when
+// any failure it still holds open, to neutral once, so a required Check never hangs or blocks for good; the same happens to a pull request's open run when
 // the gate is switched off. A source whose facts or proof read throws is a Rovara problem (neutral), never a failure. Everything here is best effort: a failure is logged and never fails the pass.
 //
 // One small record per pull request, not part of the tracking item (its digest and stored shape are untouched), in the company's own partition:
@@ -14,7 +14,6 @@ import {
   agentRerunOutcome, companyScoped, rovaraCheckOf, type ChangeRequestStatus, type CodeHost, type DocumentStore, type HostScope, type OrgId, type ReadBudget, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckPayload, type RovaraCheckProblem, type RovaraCheckVerdict,
 } from "@agentx/contracts";
 import { plain } from "./store.js";
-import { readProofHold } from "./proof-hold.js";
 import type { MergeTask } from "./seams.js";
 
 /** What the verdict source is asked: the task and the pull request head the Check is being written for. */
@@ -135,26 +134,11 @@ export interface SummaryCheckPass {
   headByRovara: boolean;
   /** The pull request is ready for review as Rovara reads it, for this head, while the task waits for the merge (a head of a fix round or a sync is not ready: Rovara is still working). */
   ready: boolean;
-  /** The pass judged the proof with a `ProofHoldSource`. False: there is no proof hold, so a ready pull request is simply ready. */
-  proofHoldOn: boolean;
 }
 
-/** The proof part of the Check, from what TE-B5 recorded for this head. */
-async function proofOf(deps: SummaryCheckDependencies, pass: SummaryCheckPass): Promise<{ proof: RovaraCheckInput["proof"]; override?: { by: string } }> {
-  const judged = await readProofHold(deps.store, pass.task, { repositoryId: pass.pullRequest.repositoryId, number: pass.pullRequest.number, headSha: pass.status.headRevision });
-  if (judged !== undefined) {
-    const { record } = judged;
-    if (record.holds) {
-      // A hold names its reasons; one that names none is not read as any particular reason (never a guess): the head reads as not judged.
-      if (record.reasons.length === 0) return { proof: { kind: "not_judged" } };
-      const override = judged.override === undefined ? undefined : { by: (await deps.source.personName?.(pass.task.orgId, judged.override.actorId).catch(() => undefined)) ?? "" };
-      return { proof: { kind: "held", reasons: record.reasons, provenCount: record.provenCount }, ...(override === undefined ? {} : { override }) };
-    }
-    return { proof: { kind: "proceed", warns: record.warns, relaxed: record.relaxed, provenCount: record.provenCount, reasons: record.warns ? record.reasons : [] } };
-  }
-  // Nothing judged for this head: with no proof hold a ready pull request is ready; with one, a pull request that was never a draft was never judged and says only "Ready".
-  if (pass.ready && (!pass.proofHoldOn || !pass.status.draft)) return { proof: { kind: "proceed", warns: false, relaxed: false, provenCount: 0, reasons: [] } };
-  return { proof: { kind: "not_judged" } };
+/** The proof part of the Check: a pull request that is ready is ready; anything else is not judged yet. (The change proof's hold is gone: the merge box says what is proven and the person decides.) */
+function proofOf(pass: SummaryCheckPass): { proof: RovaraCheckInput["proof"] } {
+  return { proof: pass.ready ? { kind: "proceed", provenCount: 0 } : { kind: "not_judged" } };
 }
 
 /** A rerun of the builder's own tests for the candidate that did not all pass: the Check says so and is never "Ready". Nothing for a rerun that passed, none, or one for an earlier candidate. */
@@ -170,7 +154,7 @@ export async function syncSummaryCheck(deps: SummaryCheckDependencies, pass: Sum
   try {
     if (pass.codeHost.upsertSummaryCheck === undefined || pass.status.state !== "open") return "off";
     if (!(await deps.source.enabled(pass.task))) {
-      // The gate was switched off: a run this pull request still has open (in progress, or a held failure) is finished as neutral once, so the switch-off never leaves a required Check hanging.
+      // The gate was switched off: a run this pull request still has open (in progress, or a failure) is finished as neutral once, so the switch-off never leaves a required Check hanging.
       const open = summaryCheckRecordOf(await deps.store.get(summaryCheckKey(pass.task.orgId, pass.task.taskId, pass.pullRequest.repositoryId, pass.pullRequest.number)), pass.task.orgId, pass.task.taskId);
       if (open !== undefined && stillOpen(open)) await finishOpen(deps, { url: pass.repositoryUrl, codeHost: pass.codeHost }, pass.scope, open, pass.budget);
       return "off";
@@ -187,14 +171,12 @@ export async function syncSummaryCheck(deps: SummaryCheckDependencies, pass: Sum
     // A source that cannot say what it knows is a Rovara problem: neutral, never a failure and never a guess.
     let unreadable = false;
     const facts = await (async () => deps.source.facts?.({ task: pass.task, repositoryId: pass.pullRequest.repositoryId, number: pass.pullRequest.number, headSha: head }))().catch(() => { unreadable = true; return undefined; });
-    const read = await proofOf(deps, pass).catch(() => { unreadable = true; return { proof: { kind: "not_judged" as const } }; });
-    const { proof } = read;
-    const override = "override" in read ? read.override : undefined;
+    const { proof } = proofOf(pass);
     const problem = unreadable ? "rovara_problem" : facts?.problem ?? (pass.headByRovara ? undefined : "not_run");
     // The verdict is only words: a source that cannot give it leaves the Check as it was (never a different conclusion, never a problem of its own).
     const verdict = await readVerdict(deps.source.verdict, { task: pass.task, repositoryId: pass.pullRequest.repositoryId, number: pass.pullRequest.number, headSha: head });
     const payload = rovaraCheckOf({
-      proof, ...(override === undefined ? {} : { override }), ...(problem === undefined ? {} : { problem }), ...(verdict === undefined ? {} : { verdict }),
+      proof, ...(problem === undefined ? {} : { problem }), ...(verdict === undefined ? {} : { verdict }),
       ci: pass.ci, ciMode: pass.ciMode, fullSuite: facts?.fullSuite ?? "not_needed", firstSeenAtMs, nowMs: now, ...agentRerunFieldOf(pass.task.workflow),
     });
     const detailsUrl = httpsOnly(deps.source.detailsUrl?.(pass.task));
@@ -223,7 +205,7 @@ export interface StopDependencies extends SummaryCheckDependencies {
   scope(orgId: OrgId): HostScope;
 }
 
-/** A run that may still hold a required Check: in progress, or a held failure. */
+/** A run that may still hold a required Check: in progress, or a failure. */
 const stillOpen = (record: SummaryCheckRecord): boolean => record.runId !== undefined && (record.status === "in_progress" || record.conclusion === "failure");
 
 /** Finishes one open run as neutral ("Rovara stopped following this pull request") and records it. False when the host refused the write. */
@@ -236,7 +218,7 @@ async function finishOpen(deps: SummaryCheckDependencies, home: { url: string; c
   return true;
 }
 
-/** Rovara stopped following the task: every run of it still in progress, and every held failure (its "mark ready anyway" is no longer reachable), is set to neutral, once. Best effort: never throws. Returns how many were finished. */
+/** Rovara stopped following the task: every run of it still in progress, and every failure it still holds open, is set to neutral, once. Best effort: never throws. Returns how many were finished. */
 export async function stopSummaryChecks(deps: StopDependencies, task: MergeTask & { orgId: OrgId }): Promise<number> {
   let finished = 0;
   try {

@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   GENERAL_FAKE_LABEL, GENERAL_FAKE_NOT_RUN_SENTENCES, GeneralFakesSettingSchema, ProjectDefinitionSchema, TestProofSchema,
-  generalFakesPayloadOf, generalFakesRoundLine, proofHolds, workerProjectDefinition, type TestProof,
+  generalFakesPayloadOf, generalFakesRoundLine, workerProjectDefinition, type TestProof,
 } from "@agentx/contracts";
 import { withGeneralFakeFacts } from "../../packages/worker/src/verification/test-proof.js";
 import { definition } from "../support/task-flow-harness.js";
@@ -64,12 +64,6 @@ describe("never proof", () => {
     for (const madeByRovara of ["broken", [{ checkId: "readiness:0", served: 0 }], [{ checkId: "readiness:0", served: 1 }, { checkId: "readiness:0", served: 2 }]]) {
       expect(TestProofSchema.safeParse({ ...proof(), madeByRovara }).success, JSON.stringify(madeByRovara)).toBe(false);
     }
-  });
-
-  it("the hold rule never counts a fake-answered proving check", () => {
-    const facts = { proof: proof() };
-    expect(proofHolds({ facts, mode: "hold" }).provenCount).toBe(1);
-    expect(proofHolds({ facts: { proof: proof({ madeByRovara: [{ checkId: "readiness:0", served: 1 }] }) }, mode: "hold" }).provenCount).toBe(0);
   });
 
 });

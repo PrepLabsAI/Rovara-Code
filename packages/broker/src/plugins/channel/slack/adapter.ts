@@ -31,8 +31,8 @@ export interface SlackChannelOptions {
 }
 
 const EXPIRED_WORDS = (taskUrl: string | undefined): string => `That button expired. Open the task page to ask for changes${taskUrl === undefined ? " in Rovara." : `: ${taskUrl}`}`;
-const OTHER_PERSON_WORDS = "That box was opened by someone else, so nothing was sent. Press Request changes yourself.";
-const UNREADABLE_WORDS = "That box could not be read, so nothing was sent. Press Request changes again.";
+const OTHER_PERSON_WORDS = "That box was opened by someone else, so nothing was sent. Press Ask for changes yourself.";
+const UNREADABLE_WORDS = "That box could not be read, so nothing was sent. Press Ask for changes again.";
 
 export class SlackChannel implements ChannelAdapter {
   readonly capabilities = SLACK_CAPABILITIES;

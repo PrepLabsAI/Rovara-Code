@@ -26,7 +26,7 @@ export const VALUE_KEYS: readonly string[] = [
   "rovaraModelGatewayOfferedPrices", "rovaraModelGatewayProviderSecretNames", "rovaraAiSourceKinds", "rovaraCodeSha",
 ];
 /** Flags for stacks that exist only in the deployment that predates environments (no boundary applies there). */
-export const LEGACY_ONLY_FLAGS: readonly string[] = ["agentxBetaAccess", "agentxBetaDomain", "agentxMachineImage"];
+export const LEGACY_ONLY_FLAGS: readonly string[] = ["agentxBetaAccess", "agentxBetaDomain"];
 
 const walk = (dir: string): string[] => readdirSync(dir).flatMap((name) => {
   const path = join(dir, name);
