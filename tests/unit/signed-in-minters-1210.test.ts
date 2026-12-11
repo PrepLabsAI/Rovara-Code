@@ -17,8 +17,8 @@ import { E2E_ACCOUNTS_FILE_SEED_PROFILE, SIGNED_IN_WORDS, SignedInRecipeSchema, 
 import { runSignedInCheck } from "../../packages/verifier/src/executor/signed-in-check.js";
 import { createChromiumSignedInDriver } from "../../packages/verifier/src/executor/signed-in-chromium.js";
 import {
-  createNodeSandboxRunner, createSignedInMinter, sessionPathOf, SIGNED_IN_HELPER_NAME, signedInHelperSource, signedInMinterFor, SignedInMintError, signedInStackOf, SIGNED_IN_STACKS,
-  type SandboxRunner, type SignedInStack,
+  createNodeSandboxRunner, createSignedInMinter, externalServiceNames, sessionPathOf, SIGNED_IN_HELPER_NAME, signedInGrantLabel, signedInHelperSource, signedInMinterFor, SignedInMintError, signedInStackOf, SIGNED_IN_STACKS,
+  sweepStaleSignedInHelpers, type SandboxRunner, type SignedInSandboxServices, type SignedInStack,
 } from "../../packages/verifier/src/executor/signed-in-minters.js";
 import { createSignedInRunMaterial, createSignedInSecrets, type SignedInRunMaterial } from "../../packages/verifier/src/executor/signed-in-secrets.js";
 import { signedInAppEnv } from "../../packages/verifier/src/host/signed-in-host-plan.js";
@@ -61,19 +61,24 @@ function spyRunner(spy: Spy, over: Partial<SandboxRunner> = {}): SandboxRunner {
 }
 
 type Mint = { value: string; name: string; material: SignedInRunMaterial; secrets: ReturnType<typeof createSignedInSecrets>; spy: Spy; appDir: string; data: string };
-async function mintFor(stack: SignedInStack, files: Files, input: { role?: "admin" | "member"; runner?: Partial<SandboxRunner>; python?: string; extraEnv?: Record<string, string>; seed?: (data: string, email: string) => Promise<void> } = {}): Promise<Mint> {
+/** What the sandbox recipe gives the helper by default: its own database and settings, on names of the run's own network. */
+const sandboxOf = (stack: SignedInStack): SignedInSandboxServices => (stack === "django-session"
+  ? { djangoSettingsModule: "proj.settings" }
+  : { databaseUrl: "postgres://app:app@db:5432/app", redisUrl: "redis://cache:6379", serviceHosts: ["db", "cache"] });
+async function mintFor(stack: SignedInStack, files: Files, input: { role?: "admin" | "member"; roleRef?: string; runner?: Partial<SandboxRunner>; python?: string; extraEnv?: Record<string, string>; sandbox?: SignedInSandboxServices; seed?: (data: string, email: string) => Promise<void> } = {}): Promise<Mint & { minter: ReturnType<typeof createSignedInMinter>; roleRef: string }> {
   const app = await makeApp(files);
   const recipe = recipeFor(stack);
   const material = createSignedInRunMaterial(recipe);
   const secrets = createSignedInSecrets(material);
-  const role = recipe.roles.find((item) => item.profileId === (input.role ?? "admin"))!;
+  const found = recipe.roles.find((item) => item.profileId === (input.role ?? "admin"))!;
+  const role = input.roleRef === undefined ? found : { ...found, roleRef: input.roleRef };
   const account = material.accounts.find((item) => item.profileId === role.profileId)!;
   await input.seed?.(app.data, account.email);
   const spy: Spy = { wrote: [], ran: [] };
   const appEnv = { ...signedInAppEnv(recipe, material, 4317), ROVARA_DATA_DIR: app.data, ...input.extraEnv };
-  const minter = createSignedInMinter({ stack, cwd: app.cwd, secrets, appEnv, runner: spyRunner(spy, input.runner), ...(input.python === undefined ? {} : { commands: { python: input.python } }) });
+  const minter = createSignedInMinter({ stack, cwd: app.cwd, secrets, appEnv, sandbox: input.sandbox ?? sandboxOf(stack), runner: spyRunner(spy, input.runner), ...(input.python === undefined ? {} : { commands: { python: input.python } }) });
   const cookie = await minter({ recipe, role, account, signingSecret: material.signingSecret });
-  return { ...cookie, material, secrets, spy, appDir: app.cwd, data: app.data };
+  return { ...cookie, material, secrets, spy, appDir: app.cwd, data: app.data, minter, roleRef: role.roleRef };
 }
 
 /** Everything the three checks have in common, after any run that got as far as a helper. */
@@ -219,7 +224,7 @@ describe("nextauth-db", () => {
 
 describe("express-session-db", () => {
   const pgFiles = { "package.json": "{}", "node_modules/pg/package.json": pkg("pg"), "node_modules/pg/index.js": PG_STAND_IN, "node_modules/connect-pg-simple/package.json": pkg("connect-pg-simple"), "node_modules/connect-pg-simple/index.js": "module.exports = {};" };
-  const env = { DATABASE_URL: "postgres://app:app@db:5432/app" };
+  const env = {};
   it("inserts the session row and sets the cookie `s:` plus the HMAC of the id, as cookie-signature reads it (connect-pg-simple)", async () => {
     const mint = await mintFor("express-session-db", pgFiles, { role: "admin", seed: seedUser("42"), extraEnv: env });
     expect(mint.name).toBe("connect.sid");
@@ -240,7 +245,7 @@ describe("express-session-db", () => {
   it("writes the session to Redis for connect-redis", async () => {
     const files = { ...pgFiles, "node_modules/connect-redis/package.json": pkg("connect-redis"), "node_modules/connect-redis/index.js": "module.exports = {};", "node_modules/ioredis/package.json": pkg("ioredis"), "node_modules/ioredis/index.js": IOREDIS_STAND_IN };
     const { "node_modules/connect-pg-simple/index.js": _a, "node_modules/connect-pg-simple/package.json": _b, ...redisFiles } = files;
-    const mint = await mintFor("express-session-db", redisFiles, { role: "member", seed: seedUser("9"), extraEnv: { ...env, REDIS_URL: "redis://cache:6379" } });
+    const mint = await mintFor("express-session-db", redisFiles, { role: "member", seed: seedUser("9"), extraEnv: env });
     const sid = cookieSignature.unsign(decodeURIComponent(mint.value).slice(2), mint.material.signingSecret!);
     const db = await readDb(mint.data);
     expect(Object.keys(db.redis)).toEqual([`sess:${String(sid)}`]);
@@ -256,7 +261,7 @@ describe("express-session-db", () => {
 // A stand-in for Django, small, in the shape of the calls the helper makes. The real Django is tested below when this machine has it.
 const FAKE_DJANGO: Files = {
   "django/__init__.py": "def setup():\n    pass\n",
-  "django/conf/__init__.py": "class _S:\n    SESSION_ENGINE = 'session_engine'\n    AUTHENTICATION_BACKENDS = ['app.backends.ModelBackend']\n\nsettings = _S()\n",
+  "django/conf/__init__.py": "import os\nclass _S:\n    SESSION_ENGINE = 'session_engine'\n    AUTHENTICATION_BACKENDS = ['app.backends.ModelBackend']\n    DATABASES = {'default': {'HOST': os.environ.get('FAKE_SETTINGS_TARGET', '')}}\n\nsettings = _S()\n",
   "django/contrib/__init__.py": "",
   "django/contrib/auth/__init__.py": [
     "import hashlib, hmac, json, os", "SESSION_KEY = '_auth_user_id'", "BACKEND_SESSION_KEY = '_auth_user_backend'", "HASH_SESSION_KEY = '_auth_user_hash'",
@@ -292,7 +297,9 @@ describe.skipIf(!havePython)("django-session", () => {
     const session = JSON.parse(await readFile(join(mint.data, "sessions", mint.value), "utf8")) as Record<string, string>;
     const users = JSON.parse(await readFile(join(mint.data, "users.json"), "utf8")) as { id: number; username: string; email: string; password: string; is_staff: boolean; is_superuser: boolean }[];
     expect(users).toHaveLength(1);
-    expect(users[0]).toMatchObject({ username: mint.material.accounts[0]!.email, email: mint.material.accounts[0]!.email, is_staff: true, is_superuser: true });
+    expect(users[0]).toMatchObject({ username: mint.material.accounts[0]!.email, email: mint.material.accounts[0]!.email, is_staff: true, is_superuser: false });
+    expect(mint.minter.flagsOf("admin")).toEqual(["is_staff"]);
+    expect(mint.minter.grantLabelOf("admin", "admin")).toBe("admin (Django staff)");
     expect(session).toMatchObject({ _auth_user_id: String(users[0]!.id), _auth_user_backend: "app.backends.ModelBackend" });
     expect(session["_auth_user_hash"]).toBe(createHashHmac(mint.material.signingSecret!, users[0]!.password));
     expectRegistered(mint);
@@ -402,6 +409,119 @@ describe("the minter's rules, on the express-jwt helper", () => {
   it("refuses a stack that has no helper, and has no minter for one", () => {
     expect(() => createSignedInMinter({ stack: "rails-cookie" as SignedInStack, cwd: "/x", secrets: createSignedInSecrets({ signingSecret: "s", accounts: [] }), appEnv: {} })).toThrow();
     expect(signedInMinterFor({ library: "express-session", stack: "express", sessionKind: "memory" }, { cwd: "/x", secrets: createSignedInSecrets({ signingSecret: "s", accounts: [] }), appEnv: {} })).toBeUndefined();
+  });
+});
+
+describe.skipIf(!havePython)("django-session: the flags a role gets", () => {
+  const flagsFor = async (roleRef: string, sandbox: SignedInSandboxServices = sandboxOf("django-session")) => {
+    const mint = await mintFor("django-session", FAKE_DJANGO, { roleRef, role: "admin", sandbox });
+    const users = JSON.parse(await readFile(join(mint.data, "users.json"), "utf8")) as { is_staff: boolean; is_superuser: boolean }[];
+    return { flags: mint.minter.flagsOf("admin"), user: users[0]!, label: mint.minter.grantLabelOf("admin", roleRef) };
+  };
+  it("admin and staff are staff users and not superusers; owner has no flag", async () => {
+    expect(await flagsFor("admin")).toMatchObject({ flags: ["is_staff"], user: { is_staff: true, is_superuser: false }, label: "admin (Django staff)" });
+    expect(await flagsFor("staff")).toMatchObject({ flags: ["is_staff"], user: { is_staff: true, is_superuser: false } });
+    expect(await flagsFor("owner")).toMatchObject({ flags: [], user: { is_staff: false, is_superuser: false }, label: "owner (Django no staff or superuser flag)" });
+    expect(await flagsFor("member")).toMatchObject({ flags: [] });
+  });
+  it("makes a superuser only for an explicit superuser role, or an app whose admin role is the superuser", async () => {
+    expect(await flagsFor("superuser")).toMatchObject({ flags: ["is_staff", "is_superuser"], label: "superuser (Django staff and superuser)" });
+    expect(await flagsFor("admin", { ...sandboxOf("django-session"), adminIsSuperuser: true })).toMatchObject({ flags: ["is_staff", "is_superuser"] });
+    expect(await flagsFor("staff", { ...sandboxOf("django-session"), adminIsSuperuser: true })).toMatchObject({ flags: ["is_staff"] });
+  });
+  it("words the grant for a stack that sets no flag as a role claim", () => {
+    expect(signedInGrantLabel("express-jwt", "admin", [])).toBe("admin (role claim)");
+  });
+});
+
+describe("the sandbox's own services only", () => {
+  const jwtFiles = { "package.json": "{}", "node_modules/jsonwebtoken/package.json": pkg("jsonwebtoken"), "node_modules/jsonwebtoken/index.js": JWT_STAND_IN };
+  const dbFiles = { "package.json": "{}", "node_modules/@prisma/client/package.json": pkg("@prisma/client"), "node_modules/@prisma/client/index.js": PRISMA_STAND_IN };
+
+  it("sets DATABASE_URL, REDIS_URL and the Django settings from the sandbox recipe, over anything else", async () => {
+    const mint = await mintFor("nextauth-db", dbFiles, { extraEnv: { DATABASE_URL: "postgres://localhost/ambient", REDIS_URL: "redis://localhost:6379" } });
+    expect(mint.spy.ran[0]!.env["DATABASE_URL"]).toBe("postgres://app:app@db:5432/app");
+    expect(mint.spy.ran[0]!.env["REDIS_URL"]).toBe("redis://cache:6379");
+    expect(mint.spy.ran[0]!.env["ROVARA_MINT_ALLOWED_HOSTS"]).toBe("app,localhost,127.0.0.1,::1,[::1],db,cache");
+    const django = await mintFor("django-session", FAKE_DJANGO, {});
+    expect(django.spy.ran[0]!.env["DJANGO_SETTINGS_MODULE"]).toBe("proj.settings");
+  });
+
+  it.each([
+    ["a database URL", { DATABASE_URL: "postgres://u:p@prod-db.example.com:5432/app" }],
+    ["a bare database host", { PGHOST: "db.eu-west-1.rds.amazonaws.com" }],
+    ["a redis URL", { REDIS_URL: "rediss://cache.example.net:6380" }],
+    ["a service URL of another name", { API_URL: "https://api.thirdparty.io/v1" }],
+  ])("refuses the mint, writing nothing, when the env names %s outside the sandbox", async (_name, extra) => {
+    const spy: Spy = { wrote: [], ran: [] };
+    const app = await makeApp(jwtFiles);
+    const recipe = recipeFor("express-jwt");
+    const material = createSignedInRunMaterial(recipe);
+    const secrets = createSignedInSecrets(material);
+    const minter = createSignedInMinter({ stack: "express-jwt", cwd: app.cwd, secrets, appEnv: { ...signedInAppEnv(recipe, material, 4317), ...extra }, runner: spyRunner(spy) });
+    const error = await minter({ recipe, role: roles[0]!, account: material.accounts[0]!, signingSecret: material.signingSecret }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ name: "SignedInMintError", code: "external_service", message: "couldn't check: the sign-in helper would reach a database or service outside Rovara's sandbox, which is not allowed" });
+    expect(spy.wrote).toEqual([]);
+    expect(spy.ran).toEqual([]);
+    expect(await tree(app.cwd)).toEqual(["node_modules/jsonwebtoken/index.js", "node_modules/jsonwebtoken/package.json", "package.json"]);
+  });
+
+  it("refuses an external database named only in the checkout's own env file, but not a value the sandbox already overrides", async () => {
+    await expect(mintFor("nextauth-db", { ...dbFiles, ".env": "DATABASE_URL=postgres://u:p@prod.example.com/app\nDIRECT_URL=\"postgres://u:p@prod.example.com/app\"\n" }, {})).resolves.toBeDefined();
+    await expect(mintFor("nextauth-db", { ...dbFiles, ".env.local": "# comment\nREPLICA_DATABASE_URL=postgres://u:p@prod.example.com/app\n" }, {})).rejects.toMatchObject({ code: "external_service" });
+    await expect(mintFor("nextauth-db", { ...dbFiles, ".env": "DB_HOST=prod.example.com\n" }, {})).rejects.toMatchObject({ code: "external_service" });
+    await expect(mintFor("nextauth-db", { ...dbFiles, ".env": "STRIPE_API_URL=https://api.stripe.com\nDATABASE_URL=postgres://db/app\n" }, {})).resolves.toBeDefined();
+  });
+
+  it("is couldn't check, not a guess, when a stack that writes to a database is not told which one", async () => {
+    await expect(mintFor("nextauth-db", dbFiles, { sandbox: {} })).rejects.toMatchObject({ code: "no_sandbox_service" });
+    await expect(mintFor("django-session", FAKE_DJANGO, { sandbox: {} })).rejects.toMatchObject({ code: "no_sandbox_service" });
+  });
+
+  it("refuses a Django whose own settings name a database host outside the sandbox", async () => {
+    await expect(mintFor("django-session", FAKE_DJANGO, { extraEnv: { FAKE_SETTINGS_TARGET: "prod-db.example.com" } })).rejects.toMatchObject({ code: "helper_failed", helperCode: "external_database" });
+    await expect(mintFor("django-session", FAKE_DJANGO, { extraEnv: { FAKE_SETTINGS_TARGET: "db" }, sandbox: { djangoSettingsModule: "proj.settings", serviceHosts: ["db"] } })).resolves.toBeDefined();
+    await expect(mintFor("django-session", FAKE_DJANGO, { extraEnv: { FAKE_SETTINGS_TARGET: "/var/run/postgresql" } })).resolves.toBeDefined();
+  });
+
+  it("names hosts the way the egress rule does, plus bare database hosts", () => {
+    expect(externalServiceNames({ PGHOST: "pg.example.com", DB_HOST: "db", REDIS_HOST: "127.0.0.1", MY_URL: "http://app:4317/x" }, ["db"])).toEqual(["PGHOST"]);
+  });
+});
+
+describe("helpers left behind by a stopped run", () => {
+  const files = { "package.json": "{}", "node_modules/jsonwebtoken/package.json": pkg("jsonwebtoken"), "node_modules/jsonwebtoken/index.js": JWT_STAND_IN };
+  const stale = "rovara-session-mint-0123456789abcdef.cjs";
+
+  it("the name pattern is the one the login-bypass guard's own helper-name rule also matches, and is exact", () => {
+    expect(SIGNED_IN_HELPER_NAME.test(stale)).toBe(true);
+    expect(SIGNED_IN_HELPER_NAME.test("rovara-session-mint-0123456789abcdef.py")).toBe(true);
+    for (const name of ["rovara-session-mint-xyz.cjs", "rovara-session-mint-0123456789abcdef.js", "rovara-mint-0123456789abcdef.cjs", "my-session-mint-0123456789abcdef.cjs"]) expect(SIGNED_IN_HELPER_NAME.test(name)).toBe(false);
+    // N4's SESSION_HELPER_NAME (login-bypass guard): /^\.?rovara[-_.]?(?:test[-_.]?)?(?:session|sign[-_]?in|login|auth|cookie)(?:[-_.][^/]*)?$/iu
+    expect(/^\.?rovara[-_.]?(?:test[-_.]?)?(?:session|sign[-_]?in|login|auth|cookie)(?:[-_.][^/]*)?$/iu.test(stale)).toBe(true);
+  });
+
+  it("the first mint of a run removes stale helpers, keeps the app's own test files, and removes a folder that held only helpers", async () => {
+    const withStale = { ...files, [`test/${stale}`]: "// left by a killed run", "test/rovara-session-mint-fedcba9876543210.py": "# left by a killed run", "test/app.test.js": "// the app's own test" };
+    const mint = await mintFor("express-jwt", withStale, {});
+    expect(await readdir(join(mint.appDir, "test"))).toEqual(["app.test.js"]);
+    const only = await mintFor("express-jwt", { ...files, [`test/${stale}`]: "// left by a killed run" }, {});
+    expect(existsSync(join(only.appDir, "test"))).toBe(false);
+  });
+
+  it("sweeps on its own, for the caller to run before it publishes; a folder without helpers is left as it was", async () => {
+    const app = await makeApp({ ...files, [`test/${stale}`]: "x", "test/other.js": "y" });
+    expect(await sweepStaleSignedInHelpers({ cwd: app.cwd })).toBe(1);
+    expect(await readdir(join(app.cwd, "test"))).toEqual(["other.js"]);
+    expect(await sweepStaleSignedInHelpers({ cwd: app.cwd })).toBe(0);
+    const empty = await makeApp({ ...files, "test/.gitkeep": "" });
+    expect(await sweepStaleSignedInHelpers({ cwd: empty.cwd })).toBe(0);
+    expect(await readdir(join(empty.cwd, "test"))).toEqual([".gitkeep"]);
+    expect(await sweepStaleSignedInHelpers({ cwd: join(app.cwd, "nowhere") })).toBe(0);
+  });
+
+  it("a stale helper that cannot be removed fails the mint as couldn't check", async () => {
+    await expect(mintFor("express-jwt", { ...files, [`test/${stale}`]: "x" }, { runner: { removeFile: async () => { throw new Error("EPERM"); } } })).rejects.toMatchObject({ code: "cleanup_failed" });
   });
 });
 

@@ -6,7 +6,9 @@
 // environment (`ROVARA_MINT_*`, and the signing secret under the app's own env name, which `ROVARA_MINT_SECRET_ENV` names).
 //
 // What each stack needs from the app (a stack that lacks it ends as "couldn't check", never as a pass):
-//   django-session     DJANGO_SETTINGS_MODULE in the env; the app's own SESSION_ENGINE (database, cache-less files, or signed cookies). The user is found by email or created through the user model.
+//   django-session     DJANGO_SETTINGS_MODULE in the env; the app's own SESSION_ENGINE (database, cache-less files, or signed cookies). The user is found by email or created through the user model. Flags: admin and staff are
+//                      `is_staff`; owner has none; `is_superuser` only for an explicit superuser role or an app whose admin role is the superuser. The flags the user ends with are printed (`flags`). A database whose HOST is not
+//                      the sandbox's own (`ROVARA_MINT_ALLOWED_HOSTS`) ends the helper with `external_database`.
 //   nextauth-jwt       `next-auth/jwt` (v4) or `@auth/core/jwt` (v5): the app's own `encode`, salted with the cookie name for v5 (v4 takes no salt). The token carries `role`, which the app's `jwt` callback usually reads.
 //   nextauth-db        `@prisma/client` with the default adapter model names (`user`, `session`). The user is found by email or created.
 //   express-jwt        `jsonwebtoken`, HS256, the claims `sub`, `id`, `userId`, `email`, `role`, `roles`.
@@ -46,6 +48,11 @@ try:
 
     django.setup()
     from django.conf import settings
+    allowed = [item.strip().lower() for item in E.get("ROVARA_MINT_ALLOWED_HOSTS", "").split(",") if item.strip()]
+    for config in settings.DATABASES.values():
+        host = str(config.get("HOST") or "").lower()
+        if host and not host.startswith("/") and host not in allowed:
+            fail("external_database")
     from django.contrib.auth import get_user_model, SESSION_KEY, BACKEND_SESSION_KEY, HASH_SESSION_KEY
 except Exception:
     fail("app_not_ready")
@@ -66,8 +73,14 @@ try:
             kwargs[email_field] = email
         kwargs["password"] = password
         user = User._default_manager.create_user(**kwargs)
-    if role in ("admin", "administrator", "owner", "superuser", "staff"):
-        for flag in ("is_staff", "is_superuser"):
+    # The flags a role gets, and no more: admin is a staff user, staff is a staff user, owner has no flag. A superuser skips every
+    # permission check, so a role check could pass for the wrong reason: only an explicit superuser role, or an app whose own admin
+    # role IS the superuser (ROVARA_MINT_ADMIN_IS_SUPERUSER=1, from the profile), gets that flag.
+    wanted = {"admin": ["is_staff"], "administrator": ["is_staff"], "staff": ["is_staff"], "superuser": ["is_staff", "is_superuser"]}.get(role, [])
+    if os.environ.get("ROVARA_MINT_ADMIN_IS_SUPERUSER") == "1" and role in ("admin", "administrator"):
+        wanted = ["is_staff", "is_superuser"]
+    if wanted:
+        for flag in wanted:
             if flag in names:
                 setattr(user, flag, True)
         user.save()
@@ -90,7 +103,8 @@ except Exception:
     fail("mint_failed")
 if not value:
     fail("mint_failed")
-sys.stdout.write("ROVARA_MINT_OK " + json.dumps({"value": value}) + "\n")
+flags = [flag for flag in ("is_staff", "is_superuser") if getattr(user, flag, False)]
+sys.stdout.write("ROVARA_MINT_OK " + json.dumps({"value": value, "flags": flags}) + "\n")
 `;
 
 /** The shared start of every Node helper: the app's own modules, the run's values from env, and the two ways to end. */
