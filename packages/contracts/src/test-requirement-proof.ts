@@ -1,0 +1,273 @@
+import type { TestProofItem } from "./test-proof.js";
+import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from "./test-review-verdict.js";
+
+/**
+ * The proof rule for a requirement carried by a test in the task's own change ("Rung 1" of the zero-setup design). A pure function: it reads no file, no store and no clock.
+ *
+ * The worker's TESTPROOF already runs the change's new or changed tests on the original code and says, per check, what happened there. That verdict is informational for the check's own
+ * result and stays so. What changes is the proof LEVEL of the requirement a check is linked to (`plan.checks.proves`):
+ *
+ *  T1. The check passed on the candidate. A failure there fails the claim; no result is "could not check".
+ *  T2. TESTPROOF measured an ASSERTION failing on the original code (`proves_change`). A load failure (`load_failure_on_old`, `test_missing_on_old`) never proves: a test of a brand-new
+ *      component fails to load whatever it asserts. A failure TESTPROOF could not tell (`unrecognized_failure_on_old`), a timeout, a stop or no proof at all is "could not check".
+ *      A test that passed on the original code too proves nothing ("it passes without the change").
+ *  T3. Weakening blocks: a skip that rose among the tests the change did not touch, or a test that ran on the original code and is gone from the new run (TestProofWeakening), is "checked, not
+ *      proven". A check TESTPROOF could not compare says nothing here: only a weakening it MEASURED blocks.
+ *  T4. (Visual requirements only.) Rule N, names the thing: a changed test file names what the requirement names inside a role, text, label or test-id query or an expectation (a quoted text of
+ *      the requirement, else a word of three letters or more that is not a generic one) and imports a source file the change touched.
+ *  T5. (Visual requirements only.) A negative alone never proves: "member does not see it" passes on the original code. The naming test file needs a positive expectation or query beside it.
+ *  T6. (Every requirement a test Rovara wrote carries.) The independent review (`test-review-verdict.ts`): a separate model call, not the builder, answers three questions about the test, and all three
+ *      must pass. A failed question is "Not proven: Rovara's test didn't pass review (<reason>)". Not yet asked is `review_not_asked` (the caller asks, then runs the rule again); a review that could not
+ *      run is `review_not_checked`, never proven. The coder wrote both the code and the test, so someone else reads the test.
+ *
+ * Only a requirement that a check carrying Rovara's own tests is linked to has a verdict here: a check with no changed test behind it (the project's existing tests, CI, a linter) is none of this rule's
+ * business and its proof is unchanged (the proof table's own reading).
+ *
+ * Reading the test source is best effort and fails safe: whatever it cannot tell, it does not count as naming or as a positive expectation, so the claim reads "checked, not proven" and
+ * never over-proves. A requirement about access (a handler refuses a member) is not visual: it needs T1 to T3 only, since "refused" is itself an assertion that fails on the original code.
+ */
+
+export const TEST_REQUIREMENT_REASONS = [
+  "test_failed_before_passes_now",
+  "test_failed_now",
+  "test_not_run",
+  "test_passes_without_change",
+  "test_needed_new_code",
+  "test_old_run_unclear",
+  "test_weakened_existing",
+  "test_does_not_name_requirement",
+  "test_not_about_the_change",
+  "test_negative_only",
+  "review_not_asked",
+  "review_not_checked",
+  "review_failed",
+] as const;
+export type TestRequirementReason = (typeof TEST_REQUIREMENT_REASONS)[number];
+
+/** The fixed sentences. Each is plain words with no test, claim or file text in it. */
+export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, string>> = {
+  test_failed_before_passes_now: "Test in the change: failed before, passes now",
+  test_failed_now: "Test in the change: it fails on the change",
+  test_not_run: "Could not check: the test did not run on the change",
+  test_passes_without_change: "Checked, not proven: the test also passes without the change",
+  test_needed_new_code: "Checked, not proven: on the unchanged code the test could not load, so it did not show the requirement failing",
+  test_old_run_unclear: "Could not check: the run on the unchanged code gave no clear answer",
+  test_weakened_existing: "Checked, not proven: the change weakened an existing test",
+  test_does_not_name_requirement: "Checked, not proven: the test does not name what the requirement names",
+  test_not_about_the_change: "Checked, not proven: the test does not use the code the change touched",
+  test_negative_only: "Checked, not proven: the test only shows something is absent, and that is true without the change",
+  review_not_asked: "Could not check: nobody has reviewed Rovara's test yet",
+  review_not_checked: "Could not check: Rovara's test could not be reviewed",
+  /** The start of the sentence; `testRequirementSentence` adds the reviewer's one line. */
+  review_failed: "Not proven: Rovara's test didn't pass review",
+};
+
+export type TestRequirementResult = "proven" | "checked_not_proven" | "failed" | "could_not_check";
+
+export interface TestRequirementClaim {
+  claimId: string;
+  text: string;
+  /** The requirement is about what a person sees: rules T4 to T6 apply. */
+  visual: boolean;
+}
+
+export interface TestRequirementCheckResult {
+  /** The plan's check id. */
+  checkId: string;
+  status: "PASS" | "FAILED" | "UNKNOWN";
+}
+
+/** A TESTPROOF item, under the plan's check id (the caller maps `readiness:<n>` to it, as the proof table does). */
+export type TestRequirementItem = Pick<TestProofItem, "verdict" | "reason"> & { checkId: string };
+
+/** What TESTPROOF measured of a check's untouched tests (`TestProofWeakening`), under the plan's check id. */
+export interface TestRequirementWeakening {
+  checkId: string;
+  skippedBefore: number;
+  skippedAfter: number;
+  absentOnNewCount: number;
+}
+
+export interface ChangedTestSource {
+  path: string;
+  /** The file's text on the candidate, cut to a sane size by the caller. */
+  source: string;
+}
+
+export interface TestRequirementInput {
+  claims: readonly TestRequirementClaim[];
+  /** The plan's `checks.proves`: check id to the claim ids it proves. */
+  checkProves: Readonly<Record<string, readonly string[]>>;
+  checkResults: readonly TestRequirementCheckResult[];
+  proofItems: readonly TestRequirementItem[];
+  weakening: readonly TestRequirementWeakening[];
+  /** The test files the change added or changed. */
+  changedTests: readonly ChangedTestSource[];
+  /** The non-test files the change touched. */
+  changedSources: readonly string[];
+  /** The independent review of the test per claim id (`reviewRovaraTest`); a claim with no entry was not asked. */
+  reviews: Readonly<Record<string, TestReviewOutcome | undefined>>;
+}
+
+export interface TestRequirementVerdict {
+  claimId: string;
+  result: TestRequirementResult;
+  reason: TestRequirementReason;
+  checkIds: string[];
+  /** The review this verdict rests on, kept on the proof record: present when a review ran or could not run. */
+  review?: TestReviewOutcome | undefined;
+}
+
+/** The sentence of a verdict: the fixed one, and for a review that failed, the reviewer's own one line. */
+export function testRequirementSentence(verdict: Pick<TestRequirementVerdict, "reason" | "review">): string {
+  if (verdict.reason === "review_failed" && verdict.review?.ran === true && !testReviewPasses(verdict.review.verdict)) return testReviewFailureWords(verdict.review.verdict);
+  return TEST_REQUIREMENT_WORDS[verdict.reason];
+}
+
+// ---- reading a test's source (best effort, fails safe)
+
+/** Calls whose string arguments name what the test looks for. The role argument of `getByRole` is not a name; its `name:` option is. */
+const NAME_CALL = /\b(?:(?:get|query|find)(?:All)?By(?:Text|LabelText|Label|PlaceholderText|Placeholder|Title|AltText|DisplayValue|TestId)|toHaveTextContent|toHaveText|toContainText|toHaveAccessibleName|toHaveValue|hasText)\s*\(([^)]{0,300})\)/gu;
+const ROLE_NAME = /\bname\s*:\s*(\/(?:\\.|[^/\n])+\/[a-z]*|"(?:\\.|[^"\n])*"|'(?:\\.|[^'\n])*'|`[^`\n]*`)/gu;
+const STRING_OR_REGEX = /"((?:\\.|[^"\n])*)"|'((?:\\.|[^'\n])*)'|`([^`\n]*)`|\/((?:\\.|[^/\n])+)\/[a-z]*/gu;
+const NEGATION = /\.not\.|\bnot\s*\.|toBeNull|toBeUndefined|toBeHidden|toBeFalsy|toHaveCount\(\s*0\s*\)|toHaveLength\(\s*0\s*\)|not_to|assert\s+not\b|assertNot|assertFalse|\.toBe\(\s*false\s*\)/u;
+const POSITIVE_QUERY = /\b(?:get|find)(?:All)?By(?:Role|Text|LabelText|Label|PlaceholderText|TestId|Title|DisplayValue|AltText)\b/u;
+const POSITIVE_MATCHER = /toBeInTheDocument|toBeVisible|toHaveTextContent|toHaveText\b|toContainText|toHaveAccessibleName|toBeEnabled|toBeAttached|toHaveValue|toBeTruthy|toBeDefined|toHaveLength\(\s*[1-9]/u;
+
+/** Words a requirement uses of any control, which say nothing of the one it names. */
+const GENERIC_WORDS: ReadonlySet<string> = new Set([
+  "the", "and", "for", "with", "not", "are", "can", "see", "sees", "seen", "show", "shows", "shown", "user", "users", "page", "pages", "button", "buttons", "link", "links", "only", "when",
+  "that", "this", "from", "have", "has", "should", "must", "able", "click", "clicks", "view", "views", "into", "onto", "their", "them", "any", "all", "its", "who", "own", "one", "new",
+]);
+
+const normalised = (text: string) => text.replace(/\s+/gu, " ").trim().toLowerCase();
+const wordsOf = (text: string): string[] => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 0);
+const singular = (word: string) => (word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word);
+
+function quotedTextsOf(claimText: string): string[] {
+  return [...claimText.matchAll(/"([^"]+)"|“([^”]+)”/gu)].map((match) => normalised(match[1] ?? match[2] ?? "")).filter((text) => text.length > 0);
+}
+
+/** The text of every string or regular-expression literal inside `span`, regex source with its escapes dropped. */
+function literalsOf(span: string): string[] {
+  return [...span.matchAll(STRING_OR_REGEX)].map((match) => normalised((match[1] ?? match[2] ?? match[3] ?? (match[4] ?? "").replace(/\\(.)/gu, "$1")).replace(/[\\^$]/gu, "")));
+}
+
+/** The statements of a test source: cut at `;` and where a new test block starts, so a negation belongs to its own statement only. */
+function statementsOf(source: string): string[] {
+  return source.split(/;|\n(?=\s*(?:it|test|describe|def|func)\b)/u).map((part) => part.trim()).filter((part) => part.length > 0);
+}
+
+/** The name-bearing literals of a statement: arguments of a text, label or test-id query or matcher, and a `name:` option. */
+function namingLiteralsOf(statement: string): string[] {
+  const literals: string[] = [];
+  for (const match of statement.matchAll(NAME_CALL)) literals.push(...literalsOf(match[1] ?? ""));
+  for (const match of statement.matchAll(ROLE_NAME)) literals.push(...literalsOf(match[1] ?? ""));
+  return literals;
+}
+
+function literalNames(literal: string, claim: TestRequirementClaim, quoted: readonly string[]): boolean {
+  if (quoted.length > 0) return quoted.some((text) => literal.includes(text));
+  const claimWords = new Set(wordsOf(claim.text).filter((word) => word.length >= 3 && !GENERIC_WORDS.has(word)).flatMap((word) => [word, singular(word)]));
+  return wordsOf(literal.replace(/[-_]+/gu, " ")).some((word) => word.length >= 3 && !GENERIC_WORDS.has(word) && (claimWords.has(word) || claimWords.has(singular(word))));
+}
+
+/** Whether a statement is a positive look for the named thing: not negated, and either an expectation of presence or a `get`/`find` query (which throws when the thing is absent). */
+function isPositive(statement: string): boolean {
+  if (NEGATION.test(statement)) return false;
+  return POSITIVE_QUERY.test(statement) || POSITIVE_MATCHER.test(statement);
+}
+
+/** How a test file stands to a claim: which statements name what it names, and whether one of them is positive. */
+function namingOf(file: ChangedTestSource, claim: TestRequirementClaim, quoted: readonly string[]): { names: boolean; positive: boolean } {
+  let names = false;
+  let positive = false;
+  for (const statement of statementsOf(file.source)) {
+    if (!namingLiteralsOf(statement).some((literal) => literalNames(literal, claim, quoted))) continue;
+    names = true;
+    if (isPositive(statement)) positive = true;
+  }
+  return { names, positive };
+}
+
+const stemOf = (path: string): string => {
+  const parts = path.replace(/\.[^./]+$/u, "").split("/");
+  const last = parts[parts.length - 1] ?? "";
+  return last === "index" ? (parts[parts.length - 2] ?? "") : last;
+};
+
+/** The modules a test file imports, as the last segment of each specifier. */
+function importedStemsOf(source: string): Set<string> {
+  const stems = new Set<string>();
+  for (const match of source.matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"']+)["']/gu)) stems.add(stemOf(match[1] ?? ""));
+  for (const match of source.matchAll(/^\s*(?:from|import)\s+([\w.]+)/gmu)) stems.add((match[1] ?? "").split(".").pop() ?? "");
+  return stems;
+}
+
+const importsChangedSource = (file: ChangedTestSource, changedSources: readonly string[]): boolean => {
+  const stems = importedStemsOf(file.source);
+  return changedSources.some((path) => stemOf(path) !== "" && stems.has(stemOf(path)));
+};
+
+// ---- the verdict
+
+type Verdict = Omit<TestRequirementVerdict, "claimId" | "checkIds">;
+const verdictOf = (result: TestRequirementResult, reason: TestRequirementReason): Verdict => ({ result, reason });
+
+/**
+ * The checks linked to the claim that carry Rovara's own tests: the change added or changed a test file, and TESTPROOF has an item for the check that is not "not a test runner". A linter, a type check, the
+ * project's existing suite with no new test behind it and CI are not here, so a claim only they prove keeps the proof it has today.
+ */
+function backedChecksOf(claimId: string, input: TestRequirementInput): string[] {
+  if (input.changedTests.length === 0) return [];
+  return Object.entries(input.checkProves)
+    .filter(([checkId, claimIds]) => claimIds.includes(claimId) && input.proofItems.some((item) => item.checkId === checkId && item.verdict !== "not_applicable"))
+    .map(([checkId]) => checkId);
+}
+
+/** T1 to T3: what the linked checks and TESTPROOF say, for any requirement. */
+function measuredVerdict(checkIds: readonly string[], input: TestRequirementInput): Verdict | undefined {
+  const status = (checkId: string) => input.checkResults.find((result) => result.checkId === checkId)?.status;
+  if (checkIds.some((checkId) => status(checkId) === "FAILED")) return verdictOf("failed", "test_failed_now");
+  if (checkIds.some((checkId) => status(checkId) !== "PASS")) return verdictOf("could_not_check", "test_not_run");
+  const weakened = input.weakening.some((entry) => checkIds.includes(entry.checkId) && (entry.skippedAfter > entry.skippedBefore || entry.absentOnNewCount > 0));
+  const items = input.proofItems.filter((item) => checkIds.includes(item.checkId));
+  if (items.some((item) => item.verdict === "proves_change" && item.reason === "assertion_failed_on_old")) return weakened ? verdictOf("checked_not_proven", "test_weakened_existing") : undefined;
+  if (items.some((item) => item.verdict === "could_not_run_on_old" && (item.reason === "load_failure_on_old" || item.reason === "test_missing_on_old"))) return verdictOf("checked_not_proven", "test_needed_new_code");
+  if (items.some((item) => item.verdict === "does_not_prove")) return verdictOf("checked_not_proven", "test_passes_without_change");
+  return verdictOf("could_not_check", "test_old_run_unclear");
+}
+
+/** T4 and T5: a visual requirement's test has to name the thing, be about the change and hold a positive expectation. */
+function visualVerdict(claim: TestRequirementClaim, input: TestRequirementInput): Verdict | undefined {
+  const quoted = quotedTextsOf(claim.text);
+  const naming = input.changedTests.map((file) => ({ file, ...namingOf(file, claim, quoted) })).filter((entry) => entry.names);
+  if (naming.length === 0) return verdictOf("checked_not_proven", "test_does_not_name_requirement");
+  const aboutChange = naming.filter((entry) => importsChangedSource(entry.file, input.changedSources));
+  if (aboutChange.length === 0) return verdictOf("checked_not_proven", "test_not_about_the_change");
+  return aboutChange.some((entry) => entry.positive) ? undefined : verdictOf("checked_not_proven", "test_negative_only");
+}
+
+/** T6: the independent review. Every other rule has to pass first, so a test that fails them is never paid for a review. */
+function reviewVerdict(claimId: string, input: TestRequirementInput): { verdict: Verdict; review?: TestReviewOutcome } {
+  const review = input.reviews[claimId];
+  if (review === undefined) return { verdict: verdictOf("could_not_check", "review_not_asked") };
+  if (!review.ran) return { verdict: verdictOf("could_not_check", "review_not_checked"), review };
+  return { verdict: testReviewPasses(review.verdict) ? verdictOf("proven", "test_failed_before_passes_now") : verdictOf("checked_not_proven", "review_failed"), review };
+}
+
+/**
+ * One verdict per claim that a check carrying Rovara's own tests is linked to, in the order of `claims`. Any other claim has none here (its proof is the proof table's own reading). The checks of one
+ * claim are judged together: the claim is only as proven as its weakest link, and a failure of any is the claim's failure.
+ */
+export function testRequirementProofOf(input: TestRequirementInput): TestRequirementVerdict[] {
+  const verdicts: TestRequirementVerdict[] = [];
+  for (const claim of input.claims) {
+    const checkIds = backedChecksOf(claim.claimId, input);
+    if (checkIds.length === 0) continue;
+    const early = measuredVerdict(checkIds, input) ?? (claim.visual ? visualVerdict(claim, input) : undefined);
+    const decided = early === undefined ? reviewVerdict(claim.claimId, input) : { verdict: early };
+    verdicts.push({ claimId: claim.claimId, ...decided.verdict, checkIds, ...(decided.review === undefined ? {} : { review: decided.review }) });
+  }
+  return verdicts;
+}

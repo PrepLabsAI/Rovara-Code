@@ -3,6 +3,7 @@
 // "Ready to merge" beside "0 of 2 proven" cannot be rendered. Display contract, read TOLERANTLY (P4). Pure zod, browser-safe.
 import { z } from "zod";
 import { TaskViewActionSchema, type TaskViewAction } from "./task-view-action.js";
+import { TestReviewVerdictSchema, type TestReviewOutcome } from "./test-review-verdict.js";
 import { listOf, maybe, shortText } from "./tolerant-read.js";
 
 export const PROOF_LEVELS = ["proven", "partly_proven", "not_proven", "could_not_run"] as const;
@@ -19,7 +20,9 @@ export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 export type EvidenceRef = { kind: EvidenceKind; label: string; link: string };
 export const EvidenceRefSchema: z.ZodType<EvidenceRef, unknown> = z.looseObject({ kind: z.enum(EVIDENCE_KINDS), label: shortText(120), link: z.string().max(2048) });
 
-export type ProofRequirement = { id: string; text: string; status: RequirementStatus; evidence: EvidenceRef[] };
+/** `testReview`: the independent review of a test Rovara wrote in its own change, kept with the requirement it was asked about: the three answers with their reasons, or that the review could not run (`failure`, a fixed word). */
+export type ProofTestReview = TestReviewOutcome;
+export type ProofRequirement = { id: string; text: string; status: RequirementStatus; evidence: EvidenceRef[]; testReview?: ProofTestReview | undefined };
 export type ProofCheck = { name: string; command?: string | undefined; result: CheckResult; reason?: string | undefined; link: string };
 export type ProofPicture = { page: string; before?: string | undefined; after: string; consoleErrors: { before: number; after: number }; failedRequests: { before: number; after: number } };
 export type NotCheckedItem = { what: string; why: string; fix?: TaskViewAction | undefined };
@@ -38,7 +41,8 @@ export type ProofRecord = ProofSummary;
 
 const count = z.number().int().nonnegative();
 const beforeAfter = z.looseObject({ before: count, after: count });
-const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20) });
+const TestReviewSchema: z.ZodType<ProofTestReview, unknown> = z.union([z.object({ ran: z.literal(true), verdict: TestReviewVerdictSchema }).strict(), z.object({ ran: z.literal(false), failure: z.string().min(1).max(40) }).strict()]);
+const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), testReview: maybe(TestReviewSchema) });
 const CheckSchema: z.ZodType<ProofCheck, unknown> = z.looseObject({ name: shortText(120), command: maybe(shortText(1000)), result: z.enum(CHECK_RESULTS), reason: maybe(shortText(300)), link: z.string().max(2048) });
 const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({ page: shortText(300), before: maybe(z.string().max(2048)), after: z.string().max(2048), consoleErrors: beforeAfter, failedRequests: beforeAfter });
 const NotCheckedSchema: z.ZodType<NotCheckedItem, unknown> = z.looseObject({ what: shortText(200), why: shortText(300), fix: maybe(TaskViewActionSchema) });

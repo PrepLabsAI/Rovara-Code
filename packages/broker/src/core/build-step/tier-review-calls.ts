@@ -139,7 +139,7 @@ export async function checkingModelOf(deps: Pick<TaskFlowDeps, "stepModels" | "s
 }
 
 /** The text of a model's answer as JSON: the whole text, or the one fenced block in it. Anything else is returned as the text itself, which the readers refuse (malformed fails closed). */
-function jsonIn(text: string): unknown {
+export function jsonIn(text: string): unknown {
   const fenced = /```(?:json)?\s*\n([\s\S]*?)\n```/u.exec(text);
   for (const candidate of [text.trim(), fenced?.[1]?.trim()]) {
     if (candidate === undefined || candidate === "") continue;
@@ -199,7 +199,7 @@ export interface GrownReviewResult {
 const ROUND_STOPPING_FAILURES: ReadonlySet<string | undefined> = new Set(["cap", "call_limit", "task_call_limit"]);
 
 /** The one word a review call that threw is told as: the task's limit, the call count, a model that cannot be asked, or an outage. */
-const failureOf = (error: unknown): string => error instanceof TierReviewCapError ? "cap" : error instanceof TierReviewCallLimit ? (error.scope === "task" ? "task_call_limit" : "call_limit") : error instanceof TierReviewUnsupported ? "unsupported" : "unavailable";
+export const failureOf = (error: unknown): string => error instanceof TierReviewCapError ? "cap" : error instanceof TierReviewCallLimit ? (error.scope === "task" ? "task_call_limit" : "call_limit") : error instanceof TierReviewUnsupported ? "unsupported" : "unavailable";
 
 /** One review, bounded in time. Fails closed: an answer that is not `{findings: [{text, mustFix}]}` did not complete. */
 async function oneReview(call: TierReviewCall, model: ModelSelection | undefined, role: GrownReviewRole, prompt: string, timeoutMs: number, meter?: (prompt: string) => Promise<TierMeterAnswer>): Promise<GrownReviewResult> {
