@@ -93,7 +93,7 @@ describe("the trace recorder", () => {
       expect(safeTracePath("/invitations")).toBe("/invitations");
       expect(safeTracePath("/api/orders/pending")).toBe("/api/orders/pending");
       expect(safeTracePath("/settings/notification")).toBe("/settings/notification");
-      expect(safeTracePath("/settings/notification-preferences")).toBe("/settings/notification-preferences");
+      expect(safeTracePath("/settings/email-preferences")).toBe("/settings/email-preferences");
       expect(safeTracePath("/assets/index-4f8a9c2b.js")).toBe("/assets/index-4f8a9c2b.js");
       expect(safeTraceText("failed https://app.test/api/orders/pending now")).toBe("failed https://app.test/api/orders/pending now");
     });
