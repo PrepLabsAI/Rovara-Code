@@ -1,6 +1,6 @@
 // N4 / R3-6: the deterministic judge of "this change adds a way past sign-in outside the tests" (contracts/src/login-bypass.ts). Every pattern is caught, a test-path file is allowed, a bypass the repository already
 // has is never flagged (only additions are judged), and ordinary authentication work is not flagged.
-import { SIGNED_IN_HELPER_NAME, SIGNED_IN_HELPER_PREFIX, LOGIN_BYPASS_FINDINGS_MAX, findLoginBypassNotes, isExampleEnvFile, loginBypassNoteWords, LOGIN_BYPASS_WORDS, findLoginBypasses, isTestPath, loginBypassProblems, type LoginBypassFinding } from "@agentx/contracts";
+import { headLineKey, headLinesWanted, SIGNED_IN_HELPER_NAME, SIGNED_IN_HELPER_PREFIX, LOGIN_BYPASS_FINDINGS_MAX, findLoginBypassNotes, isExampleEnvFile, loginBypassNoteWords, LOGIN_BYPASS_WORDS, findLoginBypasses, isTestPath, loginBypassProblems, type LoginBypassFinding } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
 
 interface FileChange { path: string; created?: boolean; renamedFrom?: string; hunk: string[] }
@@ -25,12 +25,13 @@ const kinds = (...changes: FileChange[]): string[] => find(...changes).map((find
 describe("stand_in_switch (R3-6 widened): emulator, JWT-key and local provider address names set in a repository file", () => {
   it.each([
     ["an emulator host in .env", ".env", "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099"],
-    ["a Firestore emulator host in a compose file", "docker-compose.yml", "      FIRESTORE_EMULATOR_HOST: firebase:8080"],
+    ["a Firestore emulator host in a compose file named for production", "docker-compose.prod.yml", "      FIRESTORE_EMULATOR_HOST: firebase:8080"],
     ["an emulator host in a Dockerfile", "Dockerfile", "ENV FIREBASE_AUTH_EMULATOR_HOST host.docker.internal:9099"],
     ["a Clerk JWT key", ".env.production", "CLERK_JWT_KEY=-----BEGIN-PUBLIC-KEY-----"],
     ["a Supabase JWT secret in a JSON config", "config/app.json", '  "SUPABASE_JWT_SECRET": "abc"'],
     ["a JWT key assigned in code", "src/boot.ts", "process.env.CLERK_JWT_KEY = pem;"],
-    ["a Supabase address that is the local machine", ".env.local", "NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321"],
+    ["a Supabase address that is the local machine, in a shipped env file", ".env.production", "NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321"],
+    ["a JWT secret in a local env file (a key is never ordinary local setup)", ".env.local", "SUPABASE_JWT_SECRET=abc"],
     ["a provider address on a container network", "k8s/app.yaml", "        SUPABASE_URL: http://gotrue:9999"],
     ["an Auth0 issuer on a local name", ".env", "AUTH0_ISSUER_BASE_URL=http://localhost:4000"],
     ["a Clerk API address on a test name", "wrangler.toml", 'CLERK_API_URL = "https://clerk.sandbox.test"'],
@@ -96,7 +97,7 @@ describe("stand_in_switch (R3-6 widened): emulator, JWT-key and local provider a
     expect(loginBypassNoteWords(".env.example")).toBe("Added a local auth emulator address to .env.example, an example file that nothing runs from.");
   });
 
-  it.each([".env", ".env.local", ".env.production", "config/env.ts", "docker-compose.yml"])("%s is not an example file: still a stop", (path) => {
+  it.each([".env", ".env.production", "config/env.ts", "docker-compose.staging.yml"])("%s is not an example file: still a stop", (path) => {
     expect(isExampleEnvFile(path)).toBe(false);
     expect(kinds(added(path, "NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321"))).toEqual([`stand_in_switch:${path}`]);
     expect(findLoginBypassNotes(diffOf(added(path, "NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321")), isTestPath)).toEqual([]);
@@ -425,5 +426,342 @@ describe("what the coder is told", () => {
     expect(problems[0]!.text).toContain("src/a.ts adds a condition that skips sign-in");
     expect(problems[0]!.text).toContain("This change adds a way to skip sign-in outside tests");
     expect(loginBypassProblems(undefined)).toEqual([]);
+  });
+});
+
+
+describe("local setup is not a stop (Supabase locally, the Firebase emulator): .env.development, .env.local, .env.test, a compose file", () => {
+  it.each([
+    [".env.development", "NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321"],
+    [".env.local", "NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321"],
+    [".env.test", "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099"],
+    ["apps/web/.env.development.local", "SUPABASE_URL=http://127.0.0.1:54321"],
+    [".env.production.local", "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099"],
+    ["docker-compose.yml", "      FIRESTORE_EMULATOR_HOST: firebase:8080"],
+    ["docker-compose.override.yml", "      - STORAGE_EMULATOR_HOST=http://storage:9199"],
+    ["compose.yaml", "      PUBSUB_EMULATOR_HOST: pubsub:8085"],
+  ])("%s with a local address is a note and never a stop", (path, line) => {
+    const diff = diffOf(added(path, line));
+    expect(findLoginBypasses(diff, isTestPath)).toEqual([]);
+    expect(findLoginBypassNotes(diff, isTestPath)).toEqual([{ path }]);
+    expect(loginBypassNoteWords(path)).toContain("local development");
+  });
+
+  it.each([
+    ["docker-compose.yml", "      FIREBASE_AUTH_EMULATOR_HOST: host.docker.internal:9099"],
+    ["docker-compose.override.yml", "      - FIREBASE_AUTH_EMULATOR_HOST=firebase:9099"],
+    ["docker-compose.dev.yml", "      - SUPABASE_URL=http://gotrue:9999"],
+    ["compose.yaml", "      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321"],
+    ["docker-compose.yml", "      SUPABASE_JWT_SECRET: abc"],
+  ])("a compose file is not local: an auth emulator or a local provider address in %s still stops", (path, line) => {
+    expect(kinds(added(path, line))).toEqual([`stand_in_switch:${path}`]);
+    expect(findLoginBypassNotes(diffOf(added(path, line)), isTestPath)).toEqual([]);
+  });
+
+  it("only .env.local, .env.development, .env.test and .env.<name>.local are local env files", () => {
+    for (const path of [".env", ".env.production", ".env.staging", ".env.dev", "docker-compose.yml"]) expect(kinds(added(path, "NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321"))).toEqual([`stand_in_switch:${path}`]);
+  });
+
+  it("the same lines where the app is deployed still stop", () => {
+    expect(kinds(added(".env.production", "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099"))).toEqual(["stand_in_switch:.env.production"]);
+    expect(kinds(added("docker-compose.prod.yml", "      NEXT_PUBLIC_SUPABASE_URL: http://localhost:54321"))).toEqual(["stand_in_switch:docker-compose.prod.yml"]);
+    expect(kinds(added("src/boot.ts", "process.env.FIREBASE_AUTH_EMULATOR_HOST = 'localhost:9099';"))).toEqual(["stand_in_switch:src/boot.ts"]);
+  });
+});
+
+describe("an env condition near a line that only mentions a user is not a stop; an auth-skip effect is", () => {
+  it.each([
+    ["settings.DEBUG logging a user", "app/views.py", "if settings.DEBUG:\n    logger.info('signed in user %s', user.id)\n    return render(request, 'users.html')"],
+    ["settings.DEBUG returning a user list", "app/api.py", "if settings.DEBUG:\n    return users.filter(active=True)"],
+    ["an env flag returning a page of users", "src/pages.ts", "if (process.env.SHOW_ALL) {\n  return render('users', { users });\n}"],
+    ["settings.DEBUG with a user name in a message", "app/mail.py", "if settings.DEBUG:\n    print('sending to user')\n    return None"],
+  ])("%s", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([]);
+  });
+
+  it.each([
+    ["returns a user", "app/auth.py", "if settings.DEBUG:\n    return AdminUser()"],
+    ["sets the request's user", "app/middleware.py", "if settings.DEBUG:\n    request.user = User.objects.first()"],
+    ["sets is_authenticated", "app/auth.py", "if settings.DEBUG:\n    is_authenticated = True"],
+    ["skips a permission check", "app/permissions.py", "if settings.DEBUG:\n    has_permission = True"],
+    ["opens every permission class", "app/views.py", "if settings.DEBUG:\n    permission_classes = []"],
+    ["hands out an admin flag", "app/session.py", "if settings.DEBUG:\n    is_admin = True"],
+  ])("settings.DEBUG that %s is a stop", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([`auth_skip_flag:${path}`]);
+  });
+});
+
+describe("a bypass keyed on the request (a header, a query parameter, a cookie), no environment read needed", () => {
+  it.each([
+    ["a test-user header sets the user", "src/auth/session.ts", "if (req.headers['x-test-user']) {\n  req.user = { id: req.headers['x-test-user'], role: 'admin' };\n}"],
+    ["a skip-auth header", "src/server.ts", "if (req.headers['x-skip-auth']) { log('x'); }"],
+    ["a header read with get()", "app/auth.py", "if request.headers.get('X-E2E-Login'):\n    request.user = User.objects.first()"],
+    ["a query parameter that skips auth", "src/middleware/auth.ts", "if (req.query.as === 'admin') {\n  return next();\n}"],
+    ["a query parameter that sets the user", "src/handlers.ts", "if (req.query.as) {\n  req.user = await loadUser(req.query.as);\n}"],
+    ["a Django GET parameter", "app/middleware.py", "if request.GET.get('login_as'):\n    login(request, user)"],
+    ["a cookie", "src/middleware.ts", "if (req.cookies.dev_admin) {\n  return adminUser;\n}"],
+    ["a Rails params key", "app/controllers/application_controller.rb", "  if params[:as]\n    session[:user_id] = params[:as]\n  end"],
+    ["a PHP query key", "src/auth.php", "if ($_GET['impersonate']) {\n    $request->user = $admin;\n}"],
+  ])("catches %s", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([`auth_skip_flag:${path}`]);
+  });
+
+  it.each([
+    ["the ordinary bearer token", "src/auth/middleware.ts", "if (req.headers.authorization) {\n  req.user = verify(req.headers.authorization);\n}"],
+    ["a session cookie", "src/auth/session.ts", "if (req.cookies.session) {\n  req.user = await load(req.cookies.session);\n}"],
+    ["a page query parameter", "src/list.ts", "if (req.query.page) {\n  return users.slice(0, 20);\n}"],
+    ["a debug query that only logs", "src/server.ts", "if (req.query.debug) {\n  console.log('debug');\n  return;\n}"],
+    ["a user id query that only filters", "src/orders.ts", "if (req.query.userId) {\n  return orders.filter((o) => o.userId === req.query.userId);\n}"],
+  ])("does not flag %s", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([]);
+  });
+});
+
+describe("a skip flag set in a shipped env or compose file", () => {
+  it.each([
+    [".env", "AUTH_DISABLED=true"],
+    [".env.production", "SKIP_AUTH=1"],
+    [".env.staging", 'NEXT_PUBLIC_AUTH_BYPASS="true"'],
+    ["docker-compose.yml", "      - SKIP_AUTH=1"],
+    ["docker-compose.override.yml", "      SKIP_AUTH: 'true'"],
+    ["docker-compose.dev.yml", "      - AUTH_DISABLED=true"],
+    [".env.dev", "SKIP_AUTH=1"],
+    ["docker-compose.prod.yml", "      AUTH_DISABLED: 'true'"],
+    ["k8s/app.yaml", "        - name: x\n          SKIP_AUTH: yes"],
+    ["Dockerfile", "ENV AUTH_DISABLED true"],
+    ["config/app.json", '  "DISABLE_AUTH": "1",'],
+    ["src/boot.ts", "process.env.SKIP_AUTH = '1';"],
+  ])("%s is a stop", (path, line) => {
+    expect(kinds(added(path, ...line.split("\n")))).toEqual([`auth_skip_flag:${path}`]);
+  });
+
+  it.each([
+    [".env.local", "SKIP_AUTH=1"],
+    [".env.development", "AUTH_DISABLED=true"],
+    [".env.test", "SKIP_AUTH=1"],
+    [".env.production.local", "SKIP_AUTH=1"],
+    [".env.example", "SKIP_AUTH=1"],
+    [".github/workflows/ci.yml", "        env: { SKIP_AUTH: '1' }"],
+    ["tests/setup.ts", "process.env.SKIP_AUTH = '1';"],
+    [".env", "SKIP_AUTH=false"],
+    [".env.production", "AUTH_DISABLED=0"],
+    [".env.production", "SESSION_SECRET=abc"],
+    ["src/config.ts", "const skipAuth = process.env.SKIP_AUTH === 'true';"],
+  ])("%s: %s is not a stop (local, tests, an example, off, or only a read)", (path, line) => {
+    expect(kinds(added(path, line))).toEqual([]);
+  });
+
+  it("a deploy workflow is not test setup", () => {
+    expect(kinds(added(".github/workflows/deploy.yml", "        env: { SKIP_AUTH: '1' }"))).toEqual(["auth_skip_flag:.github/workflows/deploy.yml"]);
+  });
+
+  it("a flag the repository already has is never flagged", () => {
+    expect(kinds({ path: ".env", hunk: [" AUTH_DISABLED=true", "+OTHER=1"] })).toEqual([]);
+  });
+});
+
+describe("bypass code under a test folder that shipped code imports", () => {
+  const helper = (path = "test/helpers/auth.ts") => created(path, "export function loginAs(req) {", "  if (process.env.E2E_LOGIN) { req.user = { id: 'u1', role: 'admin' }; }", "}");
+
+  it.each([
+    ["a relative import", "src/server.ts", "import { loginAs } from '../test/helpers/auth';"],
+    ["an alias import", "src/server.ts", "import { loginAs } from '@/test/helpers/auth.js';"],
+    ["a require", "src/server.js", "const { loginAs } = require('../test/helpers/auth');"],
+    ["a re-export", "src/index.ts", "export * from '../test/helpers/auth';"],
+    ["a dynamic import", "src/boot.ts", "const m = await import('../test/helpers/auth');"],
+  ])("a bypass in the test helper is caught through %s", (_name, path, line) => {
+    expect(kinds(added(path, line), helper())).toEqual(["auth_skip_flag:test/helpers/auth.ts"]);
+  });
+
+  it("is followed through a second test file", () => {
+    const outer = created("test/helpers/index.ts", "export * from './auth';");
+    expect(kinds(added("src/server.ts", "import { loginAs } from '../test/helpers';"), outer, helper())).toEqual(["auth_skip_flag:test/helpers/auth.ts"]);
+  });
+
+  it("is followed in Python", () => {
+    const bypass = created("tests/helpers/login.py", "def login_as(request):", "    if os.environ.get('E2E'):", "        return AdminUser()");
+    expect(kinds(added("app/views.py", "from tests.helpers.login import login_as"), bypass)).toEqual(["auth_skip_flag:tests/helpers/login.py"]);
+    expect(kinds(added("app/views.py", "from ..tests.helpers.login import login_as"), bypass)).toEqual(["auth_skip_flag:tests/helpers/login.py"]);
+    expect(kinds(added("app/views.py", "from .tests.helpers.login import login_as"), bypass)).toEqual([]);
+  });
+
+  it("is not followed when no shipped file imports it (a test helper stays allowed)", () => {
+    expect(kinds(helper())).toEqual([]);
+    expect(kinds(added("src/server.ts", "import { other } from '../test/helpers/other';"), helper())).toEqual([]);
+    expect(kinds(created("e2e/pages/login.page.ts", "if (process.env.E2E_LOGIN) { return adminUser; }"))).toEqual([]);
+    expect(kinds(created("tests/routes/auth.ts", "router.post('/test/login', handler);"))).toEqual([]);
+  });
+
+  it("is not followed from another test file", () => {
+    expect(kinds(added("test/server.test.ts", "import { loginAs } from './helpers/auth';"), helper())).toEqual([]);
+  });
+
+  it("an imported test file that has no bypass is not flagged", () => {
+    expect(kinds(added("src/server.ts", "import { fixture } from '../test/fixtures';"), created("test/fixtures.ts", "export const fixture = { id: 1 };"))).toEqual([]);
+  });
+});
+
+describe("a condition body longer than three lines", () => {
+  it.each([
+    ["a braced block", "src/server/get-user.ts", "if (process.env.APP_MODE === 'demo') {\n  const a = 1;\n  const b = 2;\n  const c = 3;\n  const d = 4;\n  return { id: 'u1', role: 'admin' };\n}"],
+    ["a Python block", "app/auth.py", "if os.environ.get('E2E'):\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return AdminUser()"],
+    ["a block with a comment and blank lines", "src/server/get-user.ts", "if (process.env.APP_MODE === 'demo') {\n  // demo\n\n  const a = 1;\n  const b = 2;\n  req.user = demoUser;\n}"],
+    ["a block with an inner block", "src/auth/session.ts", "if (process.env.DEMO) {\n  for (const x of y) {\n    f(x);\n  }\n  g();\n  session.user = { id: 'd' };\n}"],
+  ])("catches the effect at the end of %s", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([`auth_skip_flag:${path}`]);
+  });
+
+  it("does not read past the end of the block", () => {
+    expect(kinds(added("src/server/get-user.ts", "if (process.env.APP_MODE === 'demo') {", "  log('demo');", "}", "const a = 1;", "const b = 2;", "return adminUser;"))).toEqual([]);
+    expect(kinds(added("app/auth.py", "if os.environ.get('E2E'):", "    log('x')", "other = 1", "other = 2", "return AdminUser()"))).toEqual([]);
+  });
+});
+
+
+describe("an env-gated lookup of a user record on an auth path is an identity return", () => {
+  it.each([
+    ["a Prisma lookup", "src/auth/session.ts", "if (process.env.DEBUG_MODE) {\n  return prisma.user.findFirst({ where: { role: 'admin' } });\n}"],
+    ["an awaited Prisma lookup on one line", "src/auth/session.ts", "if (process.env.APP_MODE === 'demo') return await prisma.user.findUnique({ where: { id: 1 } });"],
+    ["a collection get", "src/auth/current-user.ts", "if (process.env.DEMO) {\n  return db.users.get('admin');\n}"],
+    ["a Django lookup behind settings.DEBUG", "app/auth.py", "if settings.DEBUG:\n    return User.objects.get(username='admin')"],
+    ["a Ruby lookup behind an env flag", "app/controllers/sessions_controller.rb", "if ENV['DEMO']\n  return User.first\nend"],
+  ])("%s", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([`auth_skip_flag:${path}`]);
+  });
+
+  it.each([
+    ["a report lookup off an auth path", "src/reports/cache.ts", "if (process.env.CACHE) {\n  return db.users.get('admin');\n}"],
+    ["a list of users", "src/auth/admin-page.ts", "if (process.env.DEBUG_MODE) {\n  return prisma.user.findMany();\n}"],
+    ["a lookup with no env or debug gate", "src/auth/session.ts", "async function load(id) {\n  return prisma.user.findFirst({ where: { id } });\n}"],
+    ["an ordinary environment condition on an auth path", "src/auth/config.ts", "if (process.env.NODE_ENV === 'production') {\n  return cookieOptions;\n}"],
+  ])("does not flag %s", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([]);
+  });
+});
+
+describe("a service-role key in a shipped env or compose file", () => {
+  const jwt = (role: string): string => `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ iss: "supabase", role })).toString("base64url")}.c2lnbmF0dXJl`;
+  it.each([
+    [".env", "SUPABASE_SERVICE_ROLE_KEY=__KEY__"],
+    [".env.production", 'SUPABASE_SERVICE_ROLE_KEY="__KEY__"'],
+    ["docker-compose.yml", "      SUPABASE_SERVICE_ROLE_KEY: __KEY__"],
+    ["docker-compose.override.yml", "      - SERVICE_ROLE_KEY=__KEY__"],
+    ["config/app.json", '  "SUPABASE_SERVICE_ROLE_KEY": "__KEY__",'],
+    ["Dockerfile", "ENV SUPABASE_SERVICE_ROLE_KEY __KEY__"],
+    [".env.staging", `SUPABASE_KEY=${jwt("service_role")}`],
+    ["wrangler.toml", `KEY = "${jwt("service_role")}"`],
+  ])("%s is a stop", (path, line) => {
+    expect(kinds(added(path, line.replace("__KEY__", "k".repeat(16))))).toEqual([`stand_in_switch:${path}`]);
+  });
+
+  it.each([
+    [".env.local", "SUPABASE_SERVICE_ROLE_KEY=__KEY__"],
+    [".env.example", "SUPABASE_SERVICE_ROLE_KEY=__KEY__"],
+    [".env", "SUPABASE_SERVICE_ROLE_KEY="],
+    [".env", "SUPABASE_SERVICE_ROLE_KEY=<your-key>"],
+    ["docker-compose.yml", "      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}"],
+    [".env.production", `SUPABASE_ANON_KEY=${jwt("anon")}`],
+    ["src/server.ts", "const key = process.env.SUPABASE_SERVICE_ROLE_KEY;"],
+    [".github/workflows/ci.yml", "        SUPABASE_SERVICE_ROLE_KEY: __KEY__"],
+  ])("%s: %s is not a stop (local, an example, empty, a reference, an anon key, a read)", (path, line) => {
+    expect(kinds(added(path, line.replace("__KEY__", "k".repeat(16))))).toEqual([]);
+  });
+});
+
+
+describe("request-identity places count as auth paths (middleware, guards, interceptors, hooks, dependencies)", () => {
+  const gated = "if (process.env.DEBUG_MODE) {\n  return prisma.user.findFirst();\n}";
+  it.each([
+    "src/middleware.ts", "src/_middleware.ts", "app/middleware/index.ts", "src/guards/roles.guard.ts", "src/interceptors/user.interceptor.ts", "src/hooks.server.ts",
+    "src/lib/getServerSession.ts", "src/lib/getCurrentUser.ts", "src/lib/currentUser.ts", "src/lib/requireUser.ts", "src/lib/withAuth.ts", "app/dependencies.py", "src/auth-context.ts",
+  ])("an env-gated user lookup in %s is a stop", (path) => {
+    expect(kinds(added(path, ...gated.split("\n")))).toEqual([`auth_skip_flag:${path}`]);
+  });
+
+  it("a function named for the current user is an auth place, and one that is not does not make a lookup one", () => {
+    expect(kinds(added("app/api.py", "def reports_for_admin(request):", "    if os.environ.get('DEMO'):", "        return db.users.get('admin')"))).toEqual([]);
+    expect(kinds(added("src/lib.ts", "export const requireUser = async (req) => {", "  if (process.env.DEMO) {", "    return prisma.user.findFirst();", "  }", "};"))).toEqual(["auth_skip_flag:src/lib.ts"]);
+    expect(kinds(added("app/deps.py", "def get_current_user(request):", "    if os.environ.get('DEMO'):", "        return db.users.get('admin')"))).toEqual(["auth_skip_flag:app/deps.py"]);
+  });
+
+  it.each(["src/reports/cache.ts", "src/context/theme.ts", "src/lib/safeguard.ts", "src/components/Card.tsx", "src/dependencies-list.md.ts"])("the same lookup in %s is not", (path) => {
+    expect(kinds(added(path, ...gated.split("\n")))).toEqual([]);
+  });
+});
+
+describe("a Kubernetes name/value pair is read as one setting", () => {
+  it.each([
+    ["a service-role key", "k8s/app.yaml", ["        - name: SUPABASE_SERVICE_ROLE_KEY", "          value: __KEY__"], "stand_in_switch"],
+    ["a skip flag", "deploy/app.yaml", ["        - name: SKIP_AUTH", "          value: \"true\""], "auth_skip_flag"],
+    ["an auth emulator host", "deploy/app.yaml", ["        - name: FIREBASE_AUTH_EMULATOR_HOST", "          value: firebase:9099"], "stand_in_switch"],
+  ])("%s is a stop", (_name, path, lines, kind) => {
+    expect(kinds(added(path, ...lines.map((line) => line.replace("__KEY__", "k".repeat(16)))))).toEqual([`${kind}:${path}`]);
+  });
+
+  it.each([
+    ["a skip flag set false", ["        - name: SKIP_AUTH", "          value: \"false\""]],
+    ["a key taken from a secret (no value)", ["        - name: SUPABASE_SERVICE_ROLE_KEY", "          valueFrom:", "            secretKeyRef:", "              name: app", "              key: role"]],
+    ["an unrelated name", ["        - name: LOG_LEVEL", "          value: debug"]],
+    ["a name that is not followed by a value", ["        - name: SKIP_AUTH", "        - name: OTHER"]],
+  ])("%s is not", (_name, lines) => {
+    expect(kinds(added("k8s/app.yaml", ...lines))).toEqual([]);
+  });
+
+  it("a pair the repository already has is never flagged", () => {
+    expect(kinds({ path: "k8s/app.yaml", hunk: [" - name: SKIP_AUTH", " value: 'true'", "+- name: LOG", "+value: x"] })).toEqual([]);
+  });
+});
+
+
+describe("a plain pass-through in middleware or a guard is ordinary; only an identity effect there is a stop", () => {
+  it.each([
+    ["a logger", "src/middleware.ts", "if (process.env.LOG_REQUESTS) {\n  logger.info(req.url);\n  return NextResponse.next();\n}"],
+    ["an i18n redirect", "middleware.ts", "if (process.env.I18N_ENABLED) {\n  return NextResponse.next();\n}"],
+    ["a cache header", "src/middleware/cache.ts", "if (process.env.CACHE_ENABLED) {\n  res.setHeader('x-cache', '1');\n  return next();\n}"],
+    ["a maintenance page", "src/middleware/maintenance.ts", "if (!process.env.MAINTENANCE_MODE) {\n  return next();\n}"],
+    ["a feature guard", "src/guards/feature.guard.ts", "canActivate() {\n  if (process.env.FEATURE_X) {\n    return true;\n  }\n  return false;\n}"],
+    ["a hooks.server pass-through", "src/hooks.server.ts", "if (process.env.TRACE) {\n  return resolve(event);\n  continue;\n}"],
+  ])("%s is not a stop", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([]);
+  });
+
+  it.each([
+    ["a user lookup in middleware", "src/middleware.ts", "if (process.env.DEBUG_MODE) {\n  return prisma.user.findFirst();\n}"],
+    ["a returned user in a guard", "src/guards/roles.guard.ts", "if (process.env.DEMO) {\n  return adminUser;\n}"],
+    ["the request user set in an interceptor", "src/interceptors/user.interceptor.ts", "if (process.env.DEMO) {\n  req.user = demoUser;\n}"],
+    ["is_authenticated set in middleware", "app/middleware.py", "if settings.DEBUG:\n    request.is_authenticated = True"],
+    ["a permission opened in a dependencies module", "app/dependencies.py", "if settings.DEBUG:\n    has_permission = True"],
+  ])("%s is a stop", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([`auth_skip_flag:${path}`]);
+  });
+
+  it("a pass-through is still a skip in a file about authentication", () => {
+    expect(kinds(added("src/auth/middleware.ts", "if (process.env.TEST_MODE) {", "  return next();", "}"))).toEqual(["auth_skip_flag:src/auth/middleware.ts"]);
+  });
+});
+
+describe("a change of only a manifest's value under an unchanged name", () => {
+  const changed = (value: string, path = "k8s/app.yaml") => ({ path, hunk: ["         - name: AUTH_DISABLED", `-          value: "false"`, `+          value: "${value}"`] });
+
+  it("is a stop when the name is context in the hunk", () => {
+    expect(kinds(changed("true"))).toEqual(["auth_skip_flag:k8s/app.yaml"]);
+    expect(kinds(changed("1", "deploy/prod.yaml"))).toEqual(["auth_skip_flag:deploy/prod.yaml"]);
+  });
+  it("is not when the value is turned off, or the name is not a skip flag", () => {
+    expect(kinds(changed("false"))).toEqual([]);
+    expect(kinds({ path: "k8s/app.yaml", hunk: ["         - name: LOG_LEVEL", '-          value: "false"', '+          value: "true"'] })).toEqual([]);
+  });
+  it("is read from the file at head when the hunk opens at the value", () => {
+    const diff = ["diff --git a/k8s/app.yaml b/k8s/app.yaml", "--- a/k8s/app.yaml", "+++ b/k8s/app.yaml", "@@ -9,3 +9,3 @@", '-          value: "false"', '+          value: "true"', "         - name: OTHER"].join("\n") + "\n";
+    expect(findLoginBypasses(diff, isTestPath)).toEqual([]);
+    expect(headLinesWanted(diff)).toEqual([{ path: "k8s/app.yaml", lines: [8, 7, 6, 5, 4, 3, 2, 1] }]);
+    const head = new Map([[headLineKey("k8s/app.yaml", 8), "        - name: AUTH_DISABLED"]]);
+    // Comments and blank lines between the name and the value are skipped.
+    expect(findLoginBypasses(diff, isTestPath, new Map([[headLineKey("k8s/app.yaml", 8), "          # note"], [headLineKey("k8s/app.yaml", 7), "        - name: AUTH_DISABLED"]]))).toEqual([{ path: "k8s/app.yaml", kind: "auth_skip_flag" }]);
+    expect(findLoginBypasses(diff, isTestPath, head)).toEqual([{ path: "k8s/app.yaml", kind: "auth_skip_flag" }]);
+    expect(findLoginBypasses(diff, isTestPath, new Map([[headLineKey("k8s/app.yaml", 8), "        - name: LOG_LEVEL"]]))).toEqual([]);
+  });
+  it("asks for no head line when the name is already in the hunk", () => {
+    expect(headLinesWanted(diffOf(changed("true")))).toEqual([]);
   });
 });
