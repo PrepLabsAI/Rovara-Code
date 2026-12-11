@@ -10,12 +10,6 @@ const BUILT_TAG = /^(?:ctx-[0-9a-f]{64}|pipe-[0-9a-f]{8}-[0-9a-f]{9})$/u;
 const CONTEXT_SHA256 = /^[0-9a-f]{64}$/u;
 const URI = /^([0-9]{12})\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com\/([a-z0-9][a-z0-9._/-]*)$/u;
 
-export const PULL_BETA_MODEL_GATEWAY_ACTIONS = [
-  "ecr:BatchCheckLayerAvailability",
-  "ecr:BatchGetImage",
-  "ecr:DescribeImages",
-  "ecr:GetDownloadUrlForLayer",
-] as const;
 
 export interface Repository {
   uri: string;
@@ -132,20 +126,3 @@ export async function removeDir(ports: Ports, dir: string): Promise<void> {
   await ports.exec("rm", ["-rf", dir]);
 }
 
-/**
- * Repository policy for beta's gateway image repository so Code's production gateway build role can pull beta's digest
- * cross-account with its own credentials (read-only). Applied once in the beta account.
- */
-export function betaModelGatewayPullPolicy(productionBuildRoleArn: string): { Version: string; Statement: Array<Record<string, unknown>> } {
-  return {
-    Version: "2012-10-17",
-    Statement: [
-      {
-        Sid: "ProductionCodeReleasePull",
-        Effect: "Allow",
-        Principal: { AWS: productionBuildRoleArn },
-        Action: [...PULL_BETA_MODEL_GATEWAY_ACTIONS],
-      },
-    ],
-  };
-}
