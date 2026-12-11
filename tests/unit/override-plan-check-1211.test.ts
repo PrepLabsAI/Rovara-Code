@@ -3,11 +3,11 @@
 //   an approver goes past the lock; a plain member and a removed maintainer are refused and nothing is written;
 //   a missing or short reason, a wrong count, a stale plan version or problem list are refused and nothing is written;
 //   the approval is in the audit and on the pull request body ("Approved anyway by <name>: <reason>"), never hidden;
-//   Slack gets no way to type the reason: the plan card says where to do it (the link to the task page).
+//   Slack gets no way to type the reason: the one notifier's plan message says where to do it (the link to the task page); that is tested in notifier-page-words-1211.test.ts.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  OVERRIDE_REASON_MIN, OVERRIDE_WORDS, WorkflowSnapshotSchema, approvedAnywayLine, createWorkflowSnapshot, submitWorkflowArtifact, type ActionResult, type WorkflowSnapshot,
+  OVERRIDE_REASON_MIN, WorkflowSnapshotSchema, approvedAnywayLine, createWorkflowSnapshot, submitWorkflowArtifact, type ActionResult, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
@@ -19,7 +19,6 @@ import { overrideLinesOf, overridesOf, listDigestOf, rewriteOverrideBody } from 
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { rovaraStatusLines } from "../../packages/broker/src/core/proof/pull-request-body.js";
-import { registryPlanCard } from "../../packages/broker/src/core/channel/thread-task-actions.js";
 import { OWNER_KEY, NOW, TASK_ID, blockedReview, report, seed, taskOf, type Seeded } from "../support/task-actions-world.js";
 
 const ASKER = "local-owner";
@@ -232,22 +231,5 @@ describe("the override is shown, never hidden", () => {
 
   it("an erased person is shown as a former member", () => {
     expect(rewriteOverrideBody(`x\nApproved anyway by Olga Owner: ${REASON}\nHold released by Ada: why not.`)).toBe(`x\nApproved anyway by a former member: ${REASON}\nHold released by a former member: why not.`);
-  });
-});
-
-describe("Slack gets the link, not the box", () => {
-  it("the plan card of a locked plan says where to go past the lock, with the page link; an unlocked one says nothing of it", async () => {
-    const task = (count: number) => ({ taskId: TASK_ID, workflow: blockedPlan(count) }) as never;
-    const sent: Array<{ text: string }> = [];
-    const card = async (count: number) => {
-      sent.length = 0;
-      await registryPlanCard({
-        capabilities: { buttons: 5, taskActions: true }, served: {}, chatTakes: true, requirement: {}, chatMethod: "slack", task: task(count), taskUrl: "https://app.example/tasks/t1", text: "Plan ready.", nowMs: 1_000_000,
-        deliver: async (data) => { sent.push(data); },
-      });
-      return sent[0]?.text ?? "";
-    };
-    expect(await card(2)).toContain(`${OVERRIDE_WORDS.onPage} https://app.example/tasks/t1`);
-    expect(await card(0)).not.toContain(OVERRIDE_WORDS.onPage);
   });
 });

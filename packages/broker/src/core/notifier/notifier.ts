@@ -33,6 +33,8 @@ export interface NotifierPorts {
   /** The task's view for the notifier's own reader (the person-facing one: the task's owner), or undefined when it cannot be read now. */
   viewOf(taskId: string): Promise<TaskView | undefined>;
   bindings(taskId: string): Promise<Binding[]>;
+  /** For a task that waits on a move needing a reason typed on the page (past the plan check, release of a hold): the one sentence a chat adds, with the page's link. Undefined: nothing to add. */
+  pageWords?(taskId: string, view: TaskView): Promise<string | undefined>;
   seen: SeenStore;
   sinks: Partial<Record<TargetKind, Sink>>;
   now: () => number;
@@ -47,11 +49,12 @@ const eventIdOf = (taskId: string, binding: Binding, notice: Notice): string => 
   return `evt_${createHash("sha256").update(JSON.stringify(["notifier", taskId, binding.kind, binding.ref, notice.key, notice.mode, body]), "utf8").digest("base64url").slice(0, 32)}`;
 };
 
-async function notifyBinding(ports: NotifierPorts, view: TaskView, binding: Binding): Promise<Pick<NotifyResult, "sent" | "failed">> {
+async function notifyBinding(ports: NotifierPorts, view: TaskView, binding: Binding, pageWords: string | undefined): Promise<Pick<NotifyResult, "sent" | "failed">> {
   const sink = ports.sinks[binding.kind];
   if (sink === undefined) return { sent: 0, failed: 0 };
   const prev = await ports.seen.read(view.id, binding);
-  const notices = decideNotices({ prev, next: view, target: binding.kind, ctx: binding.ctx ?? {}, now: ports.now() });
+  const ctx: RenderContext = { ...binding.ctx, ...(pageWords === undefined || binding.kind !== "slack" ? {} : { pageWords }) };
+  const notices = decideNotices({ prev, next: view, target: binding.kind, ctx, now: ports.now() });
   let sent = 0;
   for (const notice of notices) {
     const cut = notice.target === "slack" ? notice.message.shortened : 0;
@@ -75,9 +78,11 @@ export function createNotifier(ports: NotifierPorts): { notify(taskId: string): 
       const total: NotifyResult = { sent: 0, failed: 0, skipped: 0 };
       let view: TaskView | undefined;
       let bindings: Binding[];
+      let pageWords: string | undefined;
       try {
         view = await ports.viewOf(taskId);
         bindings = view === undefined ? [] : await ports.bindings(taskId);
+        pageWords = view === undefined || bindings.length === 0 ? undefined : await ports.pageWords?.(taskId, view);
       } catch (error) {
         ports.log("notifier.read_failed", { task: taskId, error: error instanceof Error ? error.name : "unknown" });
         return { ...total, failed: 1 };
@@ -85,7 +90,7 @@ export function createNotifier(ports: NotifierPorts): { notify(taskId: string): 
       if (view === undefined) return { ...total, skipped: 1 };
       for (const binding of bindings) {
         try {
-          const done = await notifyBinding(ports, view, binding);
+          const done = await notifyBinding(ports, view, binding, pageWords);
           total.sent += done.sent;
           total.failed += done.failed;
         } catch (error) {

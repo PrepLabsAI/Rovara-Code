@@ -362,21 +362,6 @@ export interface AttentionDeliveryDependencies {
    */
   companyOf?: ChannelCompanyOf;
   /**
-   * The thread's own "done" line is told by the channel milestones (`core/channel/thread-notices.ts`) while they are on, so the finished-task notice is not sent to the conversation a task was started from as well. It still goes to
-   * the places the person chose, and the other notices (needs you, paused, ready, failed) still go to the thread. Absent: the thread is told as before.
-   */
-  doneToldInThread?: () => boolean;
-  /**
-   * Whether the plan this session waits on already got its approval card in the conversation the task was started from (`core/channel/thread-notices.ts`). The needs-you reminder is then not sent to THAT conversation again; it still
-   * goes to the places the person chose, and every other kind of notice is unchanged. A failure counts as "no card", so the reminder is sent.
-   */
-  planCarded?: (session: AgentSessionRecord) => Promise<boolean>;
-  /**
-   * L4-U5: whether the task's setup message (an earlier pause, or the DEC 254zzz447 setup warning) was already told in the conversation the task was started from (`core/channel/thread-notices.ts` `setupPausedPosted`). The needs-you reminder is then not sent to THAT
-   * conversation as well (one message for the requester); it still goes to the places the person chose. A failure counts as "not told", so the reminder is sent.
-   */
-  setupPausedTold?: (session: AgentSessionRecord) => Promise<boolean>;
-  /**
    * Whether the task itself, read right now, has moved past the state a queued row tells (a plan approved while its "needs you" waited). The session summary the delivery reads can lag the task by a refresh, so a row this says
    * moved on is dropped without a word instead of nagging about something already done. A failure counts as "not moved" (the summary decides, as before). Absent: the summary alone decides.
    */
@@ -579,7 +564,6 @@ interface ResolvedPersonRows {
   current: Array<{ row: PendingRow; line: Line }>;
   allowedSessions: Map<string, AgentSessionRecord>;
   stale: PendingRow[];
-  carded: Set<string>;
 }
 interface PersonRoutes {
   targets: NotifyTarget[];
@@ -798,12 +782,6 @@ async function resolveSetupBrokenRow(deps: AttentionDeliveryDependencies, orgId:
   return { state: "current", line: { title: oneLine(subject.project, TITLE_MAX) || "A project", status: oneLine(setupAdminNoticeWords(open.failedStep, open.fixReady), 400), link: deps.upkeep.setupLink?.(subject.project), kind: "setup_broken" } };
 }
 
-async function isAlreadyCarded(deps: AttentionDeliveryDependencies, kind: AttentionKind, session: AgentSessionRecord): Promise<boolean> {
-  if (kind !== "needs_you") return false;
-  if (deps.planCarded !== undefined && await deps.planCarded(session).catch(() => false)) return true;
-  return deps.setupPausedTold !== undefined && await deps.setupPausedTold(session).catch(() => false);
-}
-
 async function resolveTaskRow(
   deps: AttentionDeliveryDependencies,
   sessions: SessionStore,
@@ -812,7 +790,6 @@ async function resolveTaskRow(
   row: PendingRow,
   current: ReadonlyArray<{ row: PendingRow; line: Line }>,
   allowedSessions: Map<string, AgentSessionRecord>,
-  carded: Set<string>,
 ): Promise<RowResolution> {
   const earlier = current.find((entry) => entry.row.sessionId === row.sessionId);
   if (earlier !== undefined) return { state: "current", line: earlier.line };
@@ -828,8 +805,6 @@ async function resolveTaskRow(
   // A reminder (or the notice of the close) is told only while the task is still in the wait it is about: a person who answered meanwhile, or a new wait of the same kind, drops it.
   const gate = await staleWaitGate(deps.store, session, row);
   if (gate !== undefined) return gate;
-  // A reminder of a long wait is a new message: it is never held back because the thread already has the plan's card.
-  if (row.staleWait === undefined && await isAlreadyCarded(deps, kind, session)) carded.add(row.sessionId);
   allowedSessions.set(row.sessionId, session);
   const link = deps.link?.(session);
   const title = oneLine(access.owner ? session.title : hideEmailAddresses(session.title), TITLE_MAX) || "A task";
@@ -861,7 +836,6 @@ async function resolvePendingRow(
   row: PendingRow,
   current: ReadonlyArray<{ row: PendingRow; line: Line }>,
   allowedSessions: Map<string, AgentSessionRecord>,
-  carded: Set<string>,
 ): Promise<RowResolution> {
   if (row.kind === "upkeep_paused") return resolveUpkeepRow(deps, orgId, developerId, row);
   // A notice that is not a task's status (the admin notice, an admin's stop) is told by its own checks, in its own fixed words.
@@ -870,7 +844,7 @@ async function resolvePendingRow(
     return line === undefined ? { state: "stale" } : { state: "current", line };
   }
   if (row.kind === "setup_broken") return resolveSetupBrokenRow(deps, orgId, developerId, row);
-  return resolveTaskRow(deps, sessions, orgId, developerId, row, current, allowedSessions, carded);
+  return resolveTaskRow(deps, sessions, orgId, developerId, row, current, allowedSessions);
 }
 
 async function resolvePersonRows(
@@ -883,15 +857,14 @@ async function resolvePersonRows(
   const current: Array<{ row: PendingRow; line: Line }> = [];
   const allowedSessions = new Map<string, AgentSessionRecord>();
   const stale: PendingRow[] = [];
-  const carded = new Set<string>();
   // A reminder is read before the ordinary row of the same session: the two are told as ONE line, and that line carries the reminder's words.
   const ordered = [...rows.filter((row) => row.staleWait !== undefined), ...rows.filter((row) => row.staleWait === undefined)];
   for (const row of ordered) {
-    const resolved = await resolvePendingRow(deps, sessions, orgId, developerId, row, current, allowedSessions, carded);
+    const resolved = await resolvePendingRow(deps, sessions, orgId, developerId, row, current, allowedSessions);
     if (resolved.state === "stale") stale.push(row);
     else if (resolved.state === "current") current.push({ row, line: resolved.line });
   }
-  return { current, allowedSessions, stale, carded };
+  return { current, allowedSessions, stale };
 }
 
 async function resolveThreadSessions(
@@ -922,7 +895,6 @@ async function resolvePersonRoutes(
   developerId: string,
   prefs: NotifyPrefs,
   current: ReadonlyArray<{ row: PendingRow }>,
-  carded: ReadonlySet<string>,
   log: Log,
 ): Promise<PersonRoutes> {
   const threadSessions = await resolveThreadSessions(deps.thread, orgId, developerId, current);
@@ -937,8 +909,7 @@ async function resolvePersonRoutes(
   if (targets.length < wanted.length) log({ event: "attention.thread_targets_truncated", dropped: wanted.length - targets.length });
   const routes = [...targets.map((target) => targetKey(target)), ...(goes.email ? [EMAIL_TARGET] : [])];
   // A target tells the person about every row when they chose it (email included), and only about the sessions started there when it is the conversation of a start.
-  const doneInThread = deps.doneToldInThread?.() === true;
-  const appliesTo = (tkey: string, row: PendingRow): boolean => tkey === EMAIL_TARGET || chosen.has(tkey) || (threadSessions.get(tkey)?.sessions.has(row.sessionId) === true && !(doneInThread && row.kind === "done") && !(row.kind === "needs_you" && carded.has(row.sessionId)));
+  const appliesTo = (tkey: string, row: PendingRow): boolean => tkey === EMAIL_TARGET || chosen.has(tkey) || threadSessions.get(tkey)?.sessions.has(row.sessionId) === true;
   return { targets, routes, chosen, address, appliesTo };
 }
 
@@ -1190,12 +1161,12 @@ async function deliverForPerson(
 ): Promise<boolean> {
   const { rows, marker, prefs, digest } = person;
   const { orgId, developerId } = rows[0]!;
-  const { current, allowedSessions, stale, carded } = await resolvePersonRows(deps, sessions, orgId, developerId, rows);
+  const { current, allowedSessions, stale } = await resolvePersonRows(deps, sessions, orgId, developerId, rows);
   for (const row of stale) { await dropRow(row); outcome.dropped += 1; }
   if (current.length === 0) return false;
   // A person who muted notices is told nowhere; the rows go (Home still lists what waits for them).
   if (prefs.muted) { await dropAllRows(current, dropRow); return false; }
-  const personRoutes = await resolvePersonRoutes(deps, email, orgId, developerId, prefs, current, carded, log);
+  const personRoutes = await resolvePersonRoutes(deps, email, orgId, developerId, prefs, current, log);
   // Nowhere to be told: not messaged; the rows go.
   if (personRoutes.routes.length === 0) { await dropAllRows(current, dropRow); return false; }
   const next: SentMarker = { lastAt: marker.lastAt, failures: { ...marker.failures }, retryAt: { ...marker.retryAt }, ...(marker.digestDay === undefined ? {} : { digestDay: marker.digestDay }) };

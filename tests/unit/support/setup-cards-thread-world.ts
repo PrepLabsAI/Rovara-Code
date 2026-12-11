@@ -15,7 +15,7 @@ const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const CONVERSATION: ConversationRef = { channel: "examplechat", tenant: "team1", space: "room1", thread: "main" };
 const clock = { ms: Date.parse("2026-11-17T10:00:00.000Z") };
 
-export interface ThreadWorldOptions { milestones?: boolean; setupUrl?: (project: string) => string | undefined; companyOf?: () => Promise<OrgId | undefined>; closed?: boolean }
+export interface ThreadWorldOptions { setupUrl?: (project: string) => string | undefined; companyOf?: () => Promise<OrgId | undefined>; closed?: boolean }
 
 export class ThreadWorld {
   static readonly TASK = TASK;
@@ -33,8 +33,8 @@ export class ThreadWorld {
     await linkSpace(store, COMPANY, { channel: CONVERSATION.channel, tenant: CONVERSATION.tenant, space: CONVERSATION.space });
     const registry = { get: (point: string, name: string) => (point === "channel" && name === "examplechat" ? adapter : undefined) } as never;
     const handler = channelThreadHandler({
-      store, registry, now: () => clock.ms, footer: "Open it with `rovara open`.",
-      ...(options.milestones === undefined ? {} : { milestones: options.milestones }), ...(options.setupUrl === undefined ? {} : { setupUrl: options.setupUrl }),
+      store, registry, now: () => clock.ms,
+      ...(options.setupUrl === undefined ? {} : { setupUrl: options.setupUrl }),
       ...(options.companyOf === undefined ? {} : { companyOf: async () => await options.companyOf!() }),
     });
     return new ThreadWorld(store, handler, attempts);

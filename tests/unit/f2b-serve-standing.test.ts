@@ -17,7 +17,6 @@ import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps
 import { dispatchRowKey, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
-import { statusLineOf } from "../../packages/broker/src/core/channel/thread-task-actions.js";
 import { reviewRoundOf, standingFactsOf, stateOf, taskStandingFor } from "../../packages/broker/src/core/task-view/index.js";
 import { PENDING_PK } from "../../packages/broker/src/core/notify/index.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
@@ -207,13 +206,11 @@ describe("the web task read serves the standing, and every surface reads the sam
       expect(standing.pill.key).toBe(rule.pill === "decision" ? "needs_you" : rule.pill);
       expect(standing.actions.map((offer) => offer.id).sort()).toEqual(((await world.routes.taskActions(world.own, world.taskId)) ?? []).map((offer) => offer.id).sort());
 
-      // Slack: the in-process standing is the web's, the offers are the standing's own `actions`, and the card's status line is the rule's words
+      // Slack: the in-process standing is the web's and the offers are the standing's own `actions` (the status words are the one notifier's, from the view)
       const slack = (await world.routes.taskStanding(world.own, world.taskId))!;
       expect(slack.statusView).toEqual(task["statusView"]);
       expect(JSON.parse(JSON.stringify(slack.standing))).toEqual(task["standing"]);
       expect(await world.routes.taskActions(world.own, world.taskId)).toEqual(slack.standing.actions);
-      const stored = (await world.runtime.flow.deps.store.get(taskKey(world.taskId)))!;
-      expect(await statusLineOf({ store: world.runtime.flow.deps.store, companyId: FAKE_COMPANY }, stored as never)).toBe(rule.status.state === "needs_you" ? undefined : taskStatusText(rule.status));
 
       // MCP: the lines of agentx_get_task are the served status and pill
       const mcp = DEVELOPER_TOOLS.find((entry) => entry.name === "agentx_get_task")!;
@@ -249,17 +246,16 @@ describe("the web task read serves the standing, and every surface reads the sam
     const lineOf = async () => {
       const task = await world.read();
       const shown = await mcp.handler({ client: { getTask: async () => DeveloperTaskClientViewSchema.parse(task) } } as never, { task_id: world.taskId }, {} as never);
-      const stored = (await world.runtime.flow.deps.store.get(taskKey(world.taskId)))!;
       const summary = await createTaskFactsSource(world.runtime.flow.deps).read(FAKE_COMPANY, world.taskId);
-      return { web: (task["statusView"] as { state: string }).state, mcp: shown.structured["status_text"], slack: await statusLineOf({ store: world.runtime.flow.deps.store, companyId: FAKE_COMPANY }, stored as never), summary: summary?.display?.state };
+      return { web: (task["statusView"] as { state: string }).state, mcp: shown.structured["status_text"], summary: summary?.display?.state };
     };
-    expect(await lineOf()).toEqual({ web: "checking", mcp: "Checking", slack: "Checking", summary: "checking" });
+    expect(await lineOf()).toEqual({ web: "checking", mcp: "Checking", summary: "checking" });
     await track(world, { ci: "pending" });
-    expect(await lineOf()).toEqual({ web: "checking", mcp: "Checking", slack: "Checking", summary: "checking" });
+    expect(await lineOf()).toEqual({ web: "checking", mcp: "Checking", summary: "checking" });
     await track(world, { ci: "failing", failingChecks: ["unit"] });
-    expect(await lineOf()).toEqual({ web: "checking", mcp: "Checking", slack: "Checking", summary: "checking" });
+    expect(await lineOf()).toEqual({ web: "checking", mcp: "Checking", summary: "checking" });
     await track(world);
-    expect(await lineOf()).toEqual({ web: "ready_to_merge", mcp: "Ready to merge", slack: "Ready to merge", summary: "ready_to_merge" });
+    expect(await lineOf()).toEqual({ web: "ready_to_merge", mcp: "Ready to merge", summary: "ready_to_merge" });
   });
 
   it("a pull request that waits reads In review with its Ready to merge line said once", async () => {

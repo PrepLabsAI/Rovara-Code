@@ -1,0 +1,70 @@
+// ONE-PLAN 1210 (PLAN.md 5.6, FABLE-E2E-REVIEW 3.12): the one notifier, wired for one hosted company. `createNotifier` decides and words what each place that follows a task is owed (`core/notifier`); this file gives it the real ports:
+//   viewOf    the task's view as its OWNER reads it (the person-facing reader: the owner's own standing, their offers, never another reader's), from the same `taskStanding` the task page and the `view` route use, with no money (a channel is
+//             read by everyone in it, so the task page holds the figures)
+//   bindings  the chat thread and the Linear agent session the work was started from (`core/notifier/follow.ts`)
+//   seen      what each place was last told, in the State table's task partition (`core/notifier/seen-store.ts`), so a redeploy repeats nothing
+//   sinks     the company's chat adapter and its Linear agent-activity client
+// It is on for every company: there is no switch and no per-environment setting.
+import { OVERRIDE_WORDS, isLoginBypassHold, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { createNotifier, documentSeenStore, followersOf, chatSink, linearActivitySink, type NotifyResult } from "../core/notifier/index.js";
+import type { ChannelMemberRule } from "../core/channel/company.js";
+import { readTask } from "../core/task-flow/reads.js";
+import { planApproveBlocked } from "../core/task-actions/effects/plan.js";
+import { assembleTaskView, type TaskStanding } from "../core/task-view/index.js";
+import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
+import type { TaskFlowDeps } from "../core/task-flow/deps.js";
+import type { LinearAgentActivityPort } from "../plugins/tracker/linear/api.js";
+import type { ChatThreads } from "../core-host/chat-threads.js";
+import { agentActivityIdOf } from "./linear-app-intake.js";
+
+export interface HostedNotifierInputs {
+  companyId: OrgId;
+  /** The company's own store (the same one the thread notices and the ticket updates use). */
+  store: Pick<DocumentStore, "get" | "put">;
+  /** Reads the task record (the flow's own deps). */
+  flow: Pick<TaskFlowDeps, "store">;
+  /** The company's chats, when it has any. */
+  threads?: Pick<ChatThreads, "adapterFor" | "companyOf"> | undefined;
+  isMember?: ChannelMemberRule | undefined;
+  /** The web app's address, for the task's page link. */
+  origin: () => string | undefined;
+  /** The company's Linear agent-activity client, when it has a Linear connection. */
+  linearActivity?: LinearAgentActivityPort | undefined;
+  /** Where the task stands for its owner now (the core's own `taskStanding`). Undefined: the deployment does not serve the owner's moves; the notifier then says nothing. */
+  ownerStanding(caller: { developerId: string; name: string }, taskId: string): Promise<TaskStanding | undefined>;
+  now: () => number;
+  log: (event: string, fields: Record<string, unknown>) => void;
+}
+
+/** The one notifier for one company. `notify` never throws and says nothing for a task it cannot read. */
+export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: string): Promise<NotifyResult> } {
+  const { companyId, store, flow, threads } = inputs;
+  const pageOf = (task: { sessionId?: string | undefined; project?: string | undefined }): string | undefined => (task.sessionId === undefined ? projectPageUrl(inputs.origin(), task.project) : sessionPageUrl(inputs.origin(), task.sessionId));
+  return createNotifier({
+    async viewOf(taskId) {
+      const record = await readTask(flow, taskId);
+      if (record === undefined || record.companyId !== companyId) return undefined;
+      const served = await inputs.ownerStanding({ developerId: record.developerId, name: record.developerName }, taskId);
+      return served === undefined ? undefined : assembleTaskView(record, served.view, { prChecks: served.prChecks });
+    },
+    // The two moves a chat cannot take because they need a reason typed on the page: "Approve anyway" while the plan check's problems lock Approve, and "Release the hold" on a login-bypass hold. The thread is told where they are.
+    async pageWords(taskId, view) {
+      const record = await readTask(flow, taskId);
+      if (record === undefined || record.companyId !== companyId || record.closedAt !== undefined) return undefined;
+      if (view.wait?.code === "PLAN_APPROVAL" && planApproveBlocked(record)) return OVERRIDE_WORDS.onPage;
+      const workflow = record.workflow;
+      return workflow?.stage === "VERIFY" && workflow.state === "BLOCKED" && isLoginBypassHold(workflow.blockReason) ? OVERRIDE_WORDS.holdOnPage : undefined;
+    },
+    bindings: followersOf({
+      store, orgId: companyId, ...(threads === undefined ? { adapterFor: () => undefined } : { adapterFor: (channel: string) => threads.adapterFor(companyId, channel), companyOf: threads.companyOf }),
+      isMember: inputs.isMember, pageOf, log: inputs.log,
+    }),
+    seen: documentSeenStore(store, inputs.now),
+    sinks: {
+      ...(threads === undefined ? {} : { slack: chatSink((channel) => threads.adapterFor(companyId, channel), inputs.now) }),
+      ...(inputs.linearActivity === undefined ? {} : { linear: linearActivitySink(inputs.linearActivity, (sessionId, eventId) => agentActivityIdOf(sessionId, "notifier", eventId)) }),
+    },
+    now: inputs.now,
+    log: inputs.log,
+  });
+}

@@ -20,6 +20,11 @@ export interface RenderContext {
   pageLinkFor?: ((action: TaskViewAction) => string | undefined) | undefined;
   /** A chat mention of the person the gate belongs to (Slack: `<@U123>`), put in front of a Needs you message so the thread notifies them. */
   mention?: string | undefined;
+  /**
+   * One sentence for a move a chat cannot take because it needs a reason typed on the page ("Approve anyway" past the plan check, "Release the hold" on a login-bypass hold): the notifier fills it where the task is in one of those
+   * states (`NotifierPorts.pageWords`), and the message adds it with the task's link. Absent: nothing to add.
+   */
+  pageWords?: string | undefined;
 }
 
 export interface RenderedMessage {
@@ -108,6 +113,9 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   const parts: MessagePart[] = [{ type: "section", text: lead }];
   const detail = stopDetail(view);
   if (detail !== undefined) parts.push({ type: "section", text: fit(detail, counter) });
+  // A plan that waits on a company admin names them (one line, no money): who to ask, beside the "Remind the admins" button the view's action carries.
+  const adminsLine = view.adminWait?.adminsLine;
+  if (adminsLine !== undefined && adminsLine !== "") parts.push({ type: "section", text: fit(adminsLine, counter) });
   const meta = [view.status === "stopped" ? undefined : stageLine(view), proofLine(view), prLine(view)].filter((p): p is string => p !== undefined);
   if (meta.length > 0) parts.push({ type: "context", text: fit(meta.join("\n"), counter) });
   const all = [view.action, ...view.secondary].filter((a): a is TaskViewAction => a !== undefined);
@@ -122,7 +130,9 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   if (page !== undefined && !buttons.some((b) => b.type === "link" && b.url === page)) buttons.push({ type: "link", label: "Open task", url: page, actionId: "rovara_open_task" });
   for (const words of said) parts.push({ type: "context", text: words });
   if (buttons.length > 0) parts.push({ type: "actions", actions: buttons });
-  const plain = [lead, detail, ...said].filter((p): p is string => p !== undefined).join("\n");
+  const pageNote = ctx.pageWords === undefined ? undefined : fit(`${ctx.pageWords}${page === undefined ? "" : ` ${page}`}`, counter, 400);
+  if (pageNote !== undefined) parts.splice(buttons.length > 0 ? parts.length - 1 : parts.length, 0, { type: "context", text: pageNote });
+  const plain = [lead, detail, adminsLine === undefined || adminsLine === "" ? undefined : adminsLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
   return { text: plain, parts, status, headline: view.headline, actionId: view.action?.id, shortened: counter.cut };
 }
 

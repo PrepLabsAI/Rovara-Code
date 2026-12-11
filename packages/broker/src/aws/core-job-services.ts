@@ -107,7 +107,7 @@ export interface BrokerCoreServicesOptions {
   humanEdit?: HumanEditSink | undefined;
   summary?: Pick<SummaryDependencies, "facts" | "cost">;
   /** `adminNotice` (L4-AK1H): whether a person may be told an admin notice now (an owner or admin of the company, read at delivery). Absent: no one is, and a queued admin notice is dropped (fail closed). */
-  notification?: Pick<AttentionDeliveryDependencies, "companyOf" | "access" | "address" | "link" | "thread" | "emailLinks" | "upkeep" | "adminNotice" | "planCarded" | "setupPausedTold" | "taskMoved" | "doneToldInThread"> & Pick<NoticeServiceOptions, "remember"> & { registry?: AttentionDeliveryDependencies["registry"] | undefined };
+  notification?: Pick<AttentionDeliveryDependencies, "companyOf" | "access" | "address" | "link" | "thread" | "emailLinks" | "upkeep" | "adminNotice" | "taskMoved"> & Pick<NoticeServiceOptions, "remember"> & { registry?: AttentionDeliveryDependencies["registry"] | undefined };
   /**
    * Model retirement notices: each notify-deliver pass also checks the model the company's agents are pinned to against the gateway's offered answer (`offered`, the provider's own dates) and queues the 30-day,
    * 7-day and on-the-day admin notices (core/notify/model-retirement-notice.ts), each once. `admins` is the company's owners and admins now. Absent: none is told (a host with no gateway list).
@@ -117,7 +117,11 @@ export interface BrokerCoreServicesOptions {
   threadMoments?: boolean;
   /** R1 + L1 6.2: write a ticket's own moments (the plan waits for review, the task was closed) for a session bound to a tracker ticket, on the company's milestones, so the ticket write-back hears them. Needs `flow.deps.milestones`. */
   ticketMoments?: boolean;
-  threadRefresh?: (orgId: OrgId, sessionId: string, store: DocumentStore) => Promise<void>;
+  /**
+   * ONE-PLAN 1210 (PLAN.md 5.6): the ONE notifier. Told of a task each time its session's summary changes (the one place task changes are already fanned out: the change-triggered refresh and the sweep both end here), it reads the
+   * task's view once and tells each place that follows the task what it is owed, once (`aws/hosted-notifier.ts`). It never throws.
+   */
+  notifier?: { notify(taskId: string): Promise<unknown> } | undefined;
   now?: () => Date;
   log?: (entry: Record<string, unknown>) => void;
 }
@@ -133,6 +137,14 @@ function sessionMomentHooks(input: { threadMoments: boolean; ticketMoments: bool
   if ((!input.threadMoments && !input.ticketMoments) || input.milestones === undefined) return [];
   const { store, now, companyId, log } = input;
   return [ticketMomentsOnChange({ store, milestones: input.milestones, now, ...(input.threadMoments ? { follows: threadFollows({ store }) } : {}), ticketBindings: input.ticketMoments, companyId, log })];
+}
+
+/** The session-change hook of the one notifier: a task session whose summary changed is told to it (the notifier decides whether anyone is owed anything). */
+function notifierHook(notifier: BrokerCoreServicesOptions["notifier"]): readonly SessionChangeHook[] {
+  if (notifier === undefined) return [];
+  return [async (change) => {
+    if (change.session.subject.kind === "task") await notifier.notify(change.session.subject.taskId);
+  }];
 }
 
 type JobServices = Record<"merge-tracking" | "session-sweep" | "session-refresh" | "notify-deliver", CoreService>;
@@ -208,10 +220,9 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     } } };
     // HW5: a session that follows a chat thread gets its `plan_ready` and `closed` moments (the thread's plan card and end line). Written in THIS pass's store; the items and the delivery are the company's milestones (handlers
     // registered). A company with no milestones (no lessons) writes none. A ticket's own moments are written here only where the ticket write-back is wired (`ticketMoments`, R1 + L1 6.2): `ticketBindings` follows it.
-    const moments = sessionMomentHooks({ threadMoments: options.threadMoments === true, ticketMoments: options.ticketMoments === true, milestones: deps.milestones, store, now, companyId, log });
+    const moments = [...sessionMomentHooks({ threadMoments: options.threadMoments === true, ticketMoments: options.ticketMoments === true, milestones: deps.milestones, store, now, companyId, log }), ...notifierHook(options.notifier)];
     const afterRefresh: SummaryDependencies["afterRefresh"] = async (orgId, sessionId) => {
       await settleSteerDeliveriesFor({ store, now: clock, log }, orgId, sessionId);
-      await options.threadRefresh?.(orgId, sessionId, store);
     };
     return createSessionService({ store, ...summary, afterRefresh, notices: noticesFor(store), onChange: moments, now: clock, log });
   };
