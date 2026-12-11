@@ -501,7 +501,7 @@ describe("production release pipeline", () => {
     expect(stagePlan()).toEqual([
       "Source:1:GitHub",
       "Beta:1:CodePreflight,2:ModelGatewayImage,3:ModelGatewayDeploy,4:ModelGatewayCheck,5:ReleaseBeta",
-      "Production:1:CodePreflight,2:ApproveProduction,3:ModelGatewayImage,4:ModelGatewayDeploy,5:ModelGatewayCheck,6:ReleaseProduction",
+      "Production:1:CodePreflight,2:ReportInstallParameters,3:ApproveProduction,4:ModelGatewayImage,5:ModelGatewayDeploy,6:ModelGatewayCheck,7:ReleaseProduction",
     ]);
   });
 
@@ -512,8 +512,8 @@ describe("production release pipeline", () => {
       const orders = stage.Actions.map((action) => action.RunOrder);
       expect(new Set(orders).size, `${name}: no two actions may share a run order`).toBe(orders.length);
       expect(orders).toEqual([...orders].sort((a, b) => a - b));
-      const names = stage.Actions.map((action) => action.Name).filter((actionName) => actionName !== "ApproveProduction");
-      expect(stage.Actions.map((action) => action.Name).slice(0, 2)).toEqual(name === "Production" ? ["CodePreflight", "ApproveProduction"] : ["CodePreflight", "ModelGatewayImage"]);
+      const names = stage.Actions.map((action) => action.Name).filter((actionName) => actionName !== "ApproveProduction" && actionName !== "ReportInstallParameters");
+      expect(stage.Actions.map((action) => action.Name).slice(0, 3)).toEqual(name === "Production" ? ["CodePreflight", "ReportInstallParameters", "ApproveProduction"] : ["CodePreflight", "ModelGatewayImage", "ModelGatewayDeploy"]);
       expect(names).toEqual(["CodePreflight", "ModelGatewayImage", "ModelGatewayDeploy", "ModelGatewayCheck", release]);
       expect(JSON.stringify(stage.Actions.find((action) => action.Name === "CodePreflight")!.Configuration.ProjectName)).toContain(`${name}CodePreflight`);
       template.hasResourceProperties("AWS::CodeBuild::Project", { Name: preflightProject });

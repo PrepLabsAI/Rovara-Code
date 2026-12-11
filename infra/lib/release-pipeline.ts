@@ -62,6 +62,15 @@ export const AGENTX_BETA_PROFILE = "agentx-beta";
 export const AGENTX_CODE_PREFLIGHT_PROJECT_PREFIX = "release-agentx-preflight";
 export const AGENTX_BETA_CODE_PREFLIGHT_PROJECT_NAME = `${AGENTX_CODE_PREFLIGHT_PROJECT_PREFIX}-beta`;
 export const AGENTX_PRODUCTION_CODE_PREFLIGHT_PROJECT_NAME = `${AGENTX_CODE_PREFLIGHT_PROJECT_PREFIX}-production`;
+/**
+ * The install parameters' was / now / same, shown to the approver BEFORE the approval (scripts/release-was-now.ts). Its own project, its own role, its own action (run order 2, after the Code Preflight has closed the gate and
+ * run the port guard on the head): the role holds a read of the control plane stack (DescribeStacks), logs, the read-only clone and the artifact read, and no port-guard names, no KMS and no secret.
+ */
+export const AGENTX_PRODUCTION_PARAMETER_REPORT_PROJECT_NAME = "release-agentx-parameter-report-production";
+export const AGENTX_PRODUCTION_PARAMETER_REPORT_ACTION = "ReportInstallParameters";
+export const PARAMETER_REPORT_NAMESPACE = "ProductionParameterReport";
+/** The variable the report exports: one line, read by the approval summary. */
+export const RELEASE_PARAMETER_CHANGES_VARIABLE = "RELEASE_PARAMETER_CHANGES";
 /** The namespace of the Code source action (must not equal any artifact name). */
 export const CODE_SOURCE_NAMESPACE = "CodeSource";
 export const AGENTX_PRODUCTION_WORKER_REPOSITORY = "agentx-worker-production";
@@ -237,6 +246,8 @@ export class ReleasePipelineStack extends Stack {
       ...releaseProjectSettings(logGroup),
       buildSpec: releaseBuildSpec({
         historyParameter: CODE_HISTORY_PARAMETER.production,
+        // The production release says which account is beta (never the beta role ARN, which only the beta project holds): the release data is chosen by it, and a release that knows no beta account refuses (scripts/release-production.ts).
+        variables: { BETA_ACCOUNT_ID: betaAccountId.valueAsString },
         release: 'npm run release:prod -- --region "$AWS_REGION" --reuse-unchanged-worker --require-existing-foundation $RELEASE_CHECKS',
         afterRelease: [recordReleasedCode(CODE_RELEASED_PARAMETER.production, CODE_HISTORY_PARAMETER.production)],
       }),
@@ -292,6 +303,10 @@ export class ReleasePipelineStack extends Stack {
       portGuardNames: portGuardNames.valueAsString, portGuardKey: portGuardKey.valueAsString,
       releasedCodeArn: releasedCodeArn("production"), codeHistoryArn: codeHistoryArn("production"),
       pipelineArn, connectionArn: connectionArn.valueAsString, useConnection,
+    });
+
+    const parameterReportProject = createParameterReportProject(this, {
+      logGroup, connectionArn: connectionArn.valueAsString, controlPlaneStackArn: scoped("cloudformation", `stack/${AGENTX_RELEASE_STACKS[0]}/*`),
     });
 
     const betaGateway = createModelGatewayProject(this, {
@@ -416,17 +431,18 @@ export class ReleasePipelineStack extends Stack {
       });
 
     const betaGatewayChain = gatewayStageActions("beta", betaGateway.project, gatewayBetaArtifacts, 2, undefined);
-    const prodGatewayChain = gatewayStageActions("production", productionGateway.project, gatewayProdArtifacts, 3, betaGatewayChain.last);
+    const prodGatewayChain = gatewayStageActions("production", productionGateway.project, gatewayProdArtifacts, 4, betaGatewayChain.last);
 
     const approvalText = [
       `Approve THIS run only: pipeline execution #{codepipeline.PipelineExecutionId}.`,
       `Production releases Code commit ${source.variables.commitId} and its model gateway (using Beta's exact image digest).`,
       `Code release ${codeRelease.reference()}, mode ${pipelineMode.reference()}, rollback target ${rollbackTarget.reference()}, gateway digest ${gatewayDigest.reference()}.`,
+      `Install parameters this release sets on production (was / now / same): #{${PARAMETER_REPORT_NAMESPACE}.${RELEASE_PARAMETER_CHANGES_VARIABLE}}.`,
       "Check Beta's logs before you approve. Reject any run that is not the one you meant to release.",
     ].join(" ");
     const productionApproval = new actions.ManualApprovalAction({
       actionName: AGENTX_PRODUCTION_APPROVAL_ACTION,
-      runOrder: 2,
+      runOrder: 3,
       additionalInformation: approvalText,
       timeout: Duration.hours(AGENTX_PRODUCTION_APPROVAL_TIMEOUT_HOURS),
     });
@@ -469,9 +485,16 @@ export class ReleasePipelineStack extends Stack {
               variablesNamespace: CODE_PREFLIGHT_NAMESPACE.production,
               environmentVariables: preflightVars,
             }),
+            new actions.CodeBuildAction({
+              actionName: AGENTX_PRODUCTION_PARAMETER_REPORT_ACTION,
+              project: parameterReportProject,
+              runOrder: 2,
+              input: sourceOutput,
+              variablesNamespace: PARAMETER_REPORT_NAMESPACE,
+            }),
             productionApproval,
             ...prodGatewayChain.actions,
-            codeReleaseAction("ReleaseProduction", project, 6, releaseOutput),
+            codeReleaseAction("ReleaseProduction", project, 7, releaseOutput),
           ],
         },
       ],
@@ -566,6 +589,62 @@ function buildProductionReleasePolicies(
     ...machineImageReleaseStatements(scoped, stack.partition, stack.region),
     useConnection,
   ];
+}
+
+/** One Deny per action prefix: the connection may be used to clone but not to push (a request that needs write permission carries read_write). */
+function readOnlyConnectionDenies(connectionArn: string): iam.PolicyStatement[] {
+  return ["codeconnections", "codestar-connections"].map((prefix) => new iam.PolicyStatement({
+    sid: `ReadOnlyConnectionUse${prefix === "codeconnections" ? "" : "Legacy"}`,
+    effect: iam.Effect.DENY,
+    actions: [`${prefix}:UseConnection`],
+    resources: [connectionArn],
+    conditions: { StringEquals: { [`${prefix}:ProviderPermissionsRequired`]: "read_write" } },
+  }));
+}
+
+interface ParameterReportProjectArgs {
+  logGroup: logs.ILogGroup;
+  connectionArn: string;
+  controlPlaneStackArn: string;
+}
+
+/**
+ * The project of the install parameters' report (scripts/release-was-now.ts). Runs after the Code Preflight: the gate is closed and the port guard has judged the head. Its role is its own and holds only the
+ * read of the control plane stack (DescribeStacks), logs, the read-only clone and (through the pipeline) the read of the source artifact: no port-guard names, no KMS, no SSM, no secret, no write.
+ * It never fails the release on a read problem: the summary then says "could not be compared" and the approver decides with that in front of them.
+ */
+function createParameterReportProject(stack: Stack, args: ParameterReportProjectArgs): codebuild.PipelineProject {
+  const report = new codebuild.PipelineProject(stack, "ProductionParameterReport", {
+    projectName: AGENTX_PRODUCTION_PARAMETER_REPORT_PROJECT_NAME,
+    description: "Shows the install parameters' was / now / same in the production approval summary; read-only (DescribeStacks on the control plane stack)",
+    environment: { buildImage: codebuild.LinuxBuildImage.AMAZON_LINUX_2023_5, computeType: codebuild.ComputeType.MEDIUM },
+    concurrentBuildLimit: 1,
+    timeout: Duration.minutes(15),
+    logging: { cloudWatch: { logGroup: args.logGroup } },
+    buildSpec: parameterReportBuildSpec(),
+  });
+  report.addToRolePolicy(new iam.PolicyStatement({ sid: "ReadControlPlaneParameters", actions: ["cloudformation:DescribeStacks"], resources: [args.controlPlaneStackArn] }));
+  report.addToRolePolicy(new iam.PolicyStatement({ sid: "ReadOnlyClone", actions: ["codeconnections:UseConnection", "codestar-connections:UseConnection"], resources: [args.connectionArn] }));
+  for (const statement of readOnlyConnectionDenies(args.connectionArn)) report.addToRolePolicy(statement);
+  return report;
+}
+
+/** The report's commands: install the pinned tools, install the dependencies, print the lines (to the log) and export the one-line form. Neither step fails the build. */
+export function parameterReportBuildSpec(): codebuild.BuildSpec {
+  return codebuild.BuildSpec.fromObject({
+    version: "0.2",
+    env: { shell: "bash", variables: { ...RELEASE_TOOL_VARIABLES, [RELEASE_PARAMETER_CHANGES_VARIABLE]: "not compared" }, "exported-variables": [RELEASE_PARAMETER_CHANGES_VARIABLE] },
+    phases: {
+      install: { commands: [...RELEASE_TOOL_INSTALL_COMMANDS] },
+      build: {
+        commands: [
+          'npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 || echo "NOTE: dependencies could not be installed; the install parameters cannot be compared" >&2',
+          `${RELEASE_PARAMETER_CHANGES_VARIABLE}="$(npx tsx scripts/release-was-now.ts --environment production --region "$AWS_REGION" --summary)" || ${RELEASE_PARAMETER_CHANGES_VARIABLE}="could not be compared: the report did not run"`,
+          `export ${RELEASE_PARAMETER_CHANGES_VARIABLE}`,
+        ],
+      },
+    },
+  });
 }
 
 interface PreflightProjectArgs {

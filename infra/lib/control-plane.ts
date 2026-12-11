@@ -1,4 +1,6 @@
 import { grantProviderKeySecrets } from "./model-keys.js";
+import { addReleaseEnvironment, type ReleaseEnvironmentName } from "./release-environment.js";
+import { addVerificationResults } from "./verification-results.js";
 import { CODEBUILD_START_OVERRIDE_KEYS } from "./codebuild-start-overrides.js";
 import { resolve } from "node:path";
 import {
@@ -84,6 +86,10 @@ export interface ControlPlaneStackProps extends StackProps {
   apiThrottle?: ApiThrottle;
   /** What the sign-in page calls the environment (signin-env-label.ts); app.ts sets it from the release's context in the legacy deployment only. Absent: the page says the environment's own name. */
   signInEnvLabel?: string;
+  /** Known-failing and verification results on (verification-results.ts): set by app.ts from the release's context, beta only today. Absent: off, the template as it was. */
+  verificationResults?: true;
+  /** Which Rovara environment this release is (release-environment.ts): set by app.ts from the release's context. Absent (a self-hosted install): no variable, the template as it was. */
+  releaseEnvironment?: ReleaseEnvironmentName;
   /** API calls in 5 minutes above which ApiVolumeHigh alarms (api-throttle.ts). Absent: DEFAULT_API_VOLUME_ALARM_THRESHOLD, 1500, in every environment. */
   apiVolumeAlarmThreshold?: number;
 }
@@ -1333,6 +1339,9 @@ export class ControlPlaneStack extends Stack {
       });
       broker.addEnvironment(EGRESS_ADDRESSES_VARIABLE, natEgressAddresses.valueAsString);
     }
+    // M6a: the verification results switch, from the release's context (verification-results.ts); no variable at all when off.
+    addVerificationResults(props?.verificationResults, broker, dispatcher);
+    addReleaseEnvironment(props?.releaseEnvironment, broker, dispatcher);
     broker.addEnvironment("EC2_WORKER_SUBNETS", foundationParameter("Ec2WorkerSubnets"));
     broker.addEnvironment("EC2_WORKER_LAUNCH_TEMPLATE_ID", foundationParameter("Ec2WorkerLaunchTemplateId"));
     // A6: where the State table expires index items itself, the reconciler's legacy sweep is off.

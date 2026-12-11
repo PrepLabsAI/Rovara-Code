@@ -1,0 +1,37 @@
+{
+  "about": "The short written allow-list for scripts/release-data/parity.ts: the only differences between beta's and production's release data that may exist. A row needs its key, the exact beta and production values it allows (any other value, including production ahead of beta, fails), why, who decided and until when; a row whose difference is gone is itself a failure, so the list only shrinks as production catches up. Plan section 12.",
+  "allow": [
+    {
+      "key": "gateway.context.rovaraModelGatewayRovaraAi",
+      "beta": "catalog",
+      "production": "on",
+      "reason": "Beta runs the live model catalog (catalog); production keeps the built-in lists only (on) until the owner's production go moves it (scripts/model-gateway-release/context.ts).",
+      "owner": "owner",
+      "until": "the owner's production go for the live catalog"
+    },
+    {
+      "key": "gateway.context.rovaraAiSourceKinds",
+      "beta": "openai,bedrock,openrouter",
+      "production": "openai,openrouter",
+      "reason": "Beta also offers companies' own Bedrock accounts (bedrock); production does not name it yet (infra/lib/model-gateway-switches.ts, DEC 254zzz524).",
+      "owner": "owner",
+      "until": "the owner's production go for company-owned Bedrock"
+    },
+    {
+      "key": "controlPlane.context.agentxVerificationResults",
+      "beta": "1",
+      "production": "(not set)",
+      "reason": "Known-failing and verification results are on for beta only (M6a, plan 6.1): the path has never run on a hosted environment, so beta proves it first.",
+      "owner": "owner",
+      "until": "the M6a exit cells pass on two beta candidates and the owner approves production"
+    },
+    {
+      "key": "controlPlane.context.agentxSigninEnvLabel",
+      "beta": "beta",
+      "production": "(not set)",
+      "reason": "The sign-in page says \"beta\" in the beta account; production's page says nothing extra (infra/lib/signin-env-label.ts). Wording only.",
+      "owner": "owner",
+      "until": "permanent: a label, not behaviour"
+    }
+  ]
+}

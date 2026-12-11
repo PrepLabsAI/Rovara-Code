@@ -104,7 +104,12 @@ const SETTING_BY_CODE: ReadonlyMap<string, BrokerSettingSpec> = new Map(Object.v
  */
 function logUnknownCodes(variable: string, codes: string[]): void {
   if (codes.length === 0) return;
-  console.log(JSON.stringify({ level: "warn", event: "broker_environment.unknown_codes", variable, codes: [...codes].sort(), detail: "ignored: the environment is from another revision" }));
+  logStartup({ event: "broker_environment.unknown_codes", variable, codes: [...codes].sort(), detail: "ignored: the environment is from another revision" });
+}
+
+/** The one start-up log line of the broker's environment steps: a warning with no company in scope (it runs before any request), naming settings and models, never a secret value. */
+export function logStartup(entry: Record<string, unknown>): void {
+  console.log(JSON.stringify({ level: "warn", ...entry }));
 }
 
 function readList<S extends { code: string; variable: string }>(env: MutableEnvironment, variable: string, byCode: ReadonlyMap<string, S>, valid: RegExp, what: string): Array<{ spec: S; value: string }> {

@@ -52,15 +52,18 @@ describe("AgentXProductionRelease has no Cloud trigger, source, parameter, varia
     const production = pipeline.Stages.find((stage) => stage.Name === "Production")!;
     expect(production.Actions[0]!.Name).toBe("CodePreflight");
     expect(production.Actions[0]!.RunOrder).toBe(1);
-    expect(production.Actions[1]!.Name).toBe("ApproveProduction");
+    // The install parameters' read-only report (its own role) runs second, before the approval (release-pipeline-was-now.test.ts).
+    expect(production.Actions[1]!.Name).toBe("ReportInstallParameters");
     expect(production.Actions[1]!.RunOrder).toBe(2);
+    expect(production.Actions[2]!.Name).toBe("ApproveProduction");
+    expect(production.Actions[2]!.RunOrder).toBe(3);
     for (const stage of pipeline.Stages.filter((candidate) => candidate.Name !== "Production")) {
       for (const action of stage.Actions) {
         expect(JSON.stringify(action.Configuration), `${stage.Name} ${action.Name}`).not.toMatch(/Production(CodePreflight|ModelGateway)|release-agentx-production|ReleaseProduction/u);
       }
     }
     expect(pipeline.Stages.flatMap((stage) => stage.Actions).filter((action) => action.ActionTypeId.Category === "Approval").map((action) => action.Name)).toEqual(["ApproveProduction"]);
-    expect(production.Actions.map((action) => action.ActionTypeId.Category)).toEqual(["Build", "Approval", ...production.Actions.slice(2).map(() => "Build")]);
+    expect(production.Actions.map((action) => action.ActionTypeId.Category)).toEqual(["Build", "Build", "Approval", ...production.Actions.slice(3).map(() => "Build")]);
   });
 
   it("gives no role in the template the right to open the transition, and the Production Preflight closes it first", () => {
