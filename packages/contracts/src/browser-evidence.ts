@@ -10,6 +10,7 @@ import { ArtifactRefSchema, EVIDENCE_ARTIFACT_MAX_BYTES, EVIDENCE_CHECKS_MAX, EV
 import { matchPolicyGlob, validPolicyPath, POLICY_PATTERN_MAX } from "./policy-glob.js";
 import { redactText } from "./redaction.js";
 import { AgentXNameSchema } from "./names.js";
+import { BROWSER_EVIDENCE_FAILED_REQUESTS_UNIT, BrowserTracePairSchema, browserTraceFindings, browserTraceWords, type BrowserTracePair } from "./browser-evidence-trace.js";
 
 // ---- the setting
 
@@ -411,7 +412,7 @@ export type BrowserEvidenceShot = { sha256: string; bytes: Uint8Array };
 /** Slice 4: a page that failed (or showed errors after the change) may carry the video of its load, or the fixed reason there is none. Never both; never on any other page. */
 type VideoOf<Video> = { video?: Video; videoNotKept?: BrowserEvidenceVideoNotKeptReason };
 export type BrowserEvidenceRouteResult<Shot, Video = Shot> =
-  | ({ route: string; status: "shown"; before: Shot; after: Shot; consoleErrors: { before: Count; after: Count } } & VideoOf<Video>)
+  | ({ route: string; status: "shown"; before: Shot; after: Shot; consoleErrors: { before: Count; after: Count }; trace?: BrowserTracePair } & VideoOf<Video>)
   | ({ route: string; status: "not_run"; reason: BrowserEvidenceNotRunReason } & VideoOf<Video>);
 type RunResult<Shot, Video = Shot> = {
   isolation: BrowserEvidenceIsolation;
@@ -434,7 +435,7 @@ const OutcomeBaseSchema = z.object({
   isolation: z.enum(BROWSER_EVIDENCE_ISOLATIONS),
   durationMs: z.number().int().min(0).max(86_400_000),
   routes: z.array(z.discriminatedUnion("status", [
-    z.object({ route: RouteSchema, status: z.literal("shown"), before: JpegRefSchema, after: JpegRefSchema, consoleErrors: z.object({ before: CountSchema, after: CountSchema }).strict(), video: WebmRefSchema.optional(), videoNotKept: NotKeptSchema.optional() }).strict(),
+    z.object({ route: RouteSchema, status: z.literal("shown"), before: JpegRefSchema, after: JpegRefSchema, consoleErrors: z.object({ before: CountSchema, after: CountSchema }).strict(), trace: BrowserTracePairSchema.optional(), video: WebmRefSchema.optional(), videoNotKept: NotKeptSchema.optional() }).strict(),
     z.object({ route: RouteSchema, status: z.literal("not_run"), reason: z.enum(BROWSER_EVIDENCE_NOT_RUN_REASONS), video: WebmRefSchema.optional(), videoNotKept: NotKeptSchema.optional() }).strict(),
   ])).max(BROWSER_EVIDENCE_ROUTES_MAX),
   notShown: z.array(z.object({ route: RouteSchema, reason: z.enum(BROWSER_EVIDENCE_NOT_SHOWN_REASONS) }).strict()).max(BROWSER_EVIDENCE_NOT_SHOWN_MAX),
@@ -455,7 +456,7 @@ const ShotSchema = z.object({ sha256: z.string().regex(/^[a-f0-9]{64}$/u), bytes
 const VideoShotSchema = z.object({ sha256: z.string().regex(/^[a-f0-9]{64}$/u), bytes: z.instanceof(Uint8Array).refine((bytes) => bytes.byteLength > 0 && bytes.byteLength <= BROWSER_EVIDENCE_VIDEO_MAX_BYTES && isWebm(bytes)) }).strict();
 const CapturedSchema = OutcomeBaseSchema.extend({
   routes: z.array(z.discriminatedUnion("status", [
-    z.object({ route: RouteSchema, status: z.literal("shown"), before: ShotSchema, after: ShotSchema, consoleErrors: z.object({ before: CountSchema, after: CountSchema }).strict(), video: VideoShotSchema.optional(), videoNotKept: NotKeptSchema.optional() }).strict(),
+    z.object({ route: RouteSchema, status: z.literal("shown"), before: ShotSchema, after: ShotSchema, consoleErrors: z.object({ before: CountSchema, after: CountSchema }).strict(), trace: BrowserTracePairSchema.optional(), video: VideoShotSchema.optional(), videoNotKept: NotKeptSchema.optional() }).strict(),
     z.object({ route: RouteSchema, status: z.literal("not_run"), reason: z.enum(BROWSER_EVIDENCE_NOT_RUN_REASONS), video: VideoShotSchema.optional(), videoNotKept: NotKeptSchema.optional() }).strict(),
   ])).max(BROWSER_EVIDENCE_ROUTES_MAX),
 }).superRefine((captured, context) => {
@@ -490,13 +491,17 @@ export function browserEvidenceCheck(outcome: BrowserEvidenceOutcome): { check: 
   const checked = checkedOutcome(outcome);
   const shown = checked.routes.filter((row): row is Extract<BrowserEvidenceRouteResult<ArtifactRef>, { status: "shown" }> => row.status === "shown");
   const any = shown.length > 0;
+  const traced = shown.flatMap((row) => (row.trace === undefined ? [] : [{ route: row.route, trace: row.trace }]));
   const check: EvidenceCheckV2 = {
     // `class` is neutral (a picture is not a pass); the stage is the sandbox only when it ran there (a laptop has no stage of its own: the producer says where).
     id: BROWSER_EVIDENCE_CHECK_ID, kind: "visual", label: CHECK_LABEL, ...(checked.isolation === "sandbox" ? { stage: "sandbox" as const } : {}), runBy: "rovara",
     before: any ? "passed" : "not_run", after: any ? "passed" : "not_run", class: "not_rerun", durationMs: checked.durationMs,
     ...(any ? { pairs: shown.map((row) => ({ id: row.route, before: row.before, after: row.after })) } : {}),
+    // M10: the console and network trace of each page's two visits, and the failed request counts beside the console error counts (so a review and a page read them the same way).
+    ...(traced.length === 0 ? {} : { traces: traced.map((row) => ({ id: row.route, before: row.trace.before, after: row.trace.after })) }),
     // Stage 3: the console errors each page printed before and after (name: the page; base: before, head: after), so a review can be told them. A count is a fact about the page, not a result: the check's class stays neutral.
-    ...(any ? { measures: shown.map((row) => ({ name: row.route, unit: BROWSER_EVIDENCE_CONSOLE_ERRORS_UNIT, base: row.consoleErrors.before, head: row.consoleErrors.after, direction: "down_good" as const })) } : {}),
+    ...(any ? { measures: [...shown.map((row) => ({ name: row.route, unit: BROWSER_EVIDENCE_CONSOLE_ERRORS_UNIT, base: row.consoleErrors.before, head: row.consoleErrors.after, direction: "down_good" as const })),
+      ...traced.map((row) => ({ name: row.route, unit: BROWSER_EVIDENCE_FAILED_REQUESTS_UNIT, base: row.trace.before.failedRequests, head: row.trace.after.failedRequests, direction: "down_good" as const }))] } : {}),
   };
   // Slice 4: the videos of failed pages are a check of their own (the same `visual` kind, so never proof): one pair per kept video, the video as its `after`. Neither outcome is claimed (`unknown`): a recording is not a result.
   const videos = checked.routes.flatMap((row) => (row.video === undefined ? [] : [{ id: row.route, after: row.video }]));
@@ -543,6 +548,8 @@ export function browserEvidenceLines(outcome: BrowserEvidenceOutcome | undefined
   const link = typeof options.taskLink === "string" && options.taskLink.length <= TASK_LINK_MAX && TASK_LINK.test(options.taskLink) ? options.taskLink : undefined;
   const where = link === undefined ? " (on the task page, behind sign-in)" : ` (view behind sign-in: ${link})`;
   const errors = (count: number) => (count === 0 ? "" : `, ${String(count)} console error${count === 1 ? "" : "s"} after`);
+  // M10: what is NEW on the page after the change, as a count in words (never the page's own text: a public pull request carries no text an app printed).
+  const fresh = (row: { trace?: BrowserTracePair }) => { const words = row.trace === undefined ? undefined : browserTraceWords(browserTraceFindings(row.trace.before, row.trace.after)); return words === undefined ? "" : `, ${words}`; };
   // Slice 4: a failed page's video, said in words only (kept, behind sign-in; or the fixed reason it is not). Where the file is, and its digest, are never written.
   const video = (row: { video?: unknown; videoNotKept?: BrowserEvidenceVideoNotKeptReason }) => (row.video !== undefined ? " Video of the failure: kept (download behind sign-in)."
     : row.videoNotKept !== undefined ? ` Video of the failure: Not kept: ${BROWSER_EVIDENCE_VIDEO_NOT_KEPT_WORDS[row.videoNotKept]}.` : "");
@@ -550,7 +557,7 @@ export function browserEvidenceLines(outcome: BrowserEvidenceOutcome | undefined
     `${CHECK_LABEL}: ${BROWSER_EVIDENCE_RUN_BY_WORDS[checked.isolation]}. ${BROWSER_EVIDENCE_NOT_PROOF_WORDS}`,
     ...(checked.notRun === undefined ? [] : [`- Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[checked.notRun]}`]),
     ...checked.routes.map((row) => (row.status === "shown"
-      ? `- \`${row.route}\`: before and after screenshots${errors(row.consoleErrors.after)}${where}${video(row)}`
+      ? `- \`${row.route}\`: before and after screenshots${errors(row.consoleErrors.after)}${fresh(row)}${where}${video(row)}`
       : `- \`${row.route}\`: Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[row.reason]}${video(row)}`)),
     ...checked.notShown.map((row) => `- \`${row.route}\`: Not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS[row.reason]}`),
     ...(checked.moreNotShown > 0 ? [`- ${String(checked.moreNotShown)} more changed pages not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS.over_route_cap}`] : []),
