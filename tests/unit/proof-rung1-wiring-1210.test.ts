@@ -2,7 +2,7 @@
 // fail if the rules are only defined and never called. Each names the mutant it kills.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import type { PlanDocument } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, type PlanDocument } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { requirementProofOf } from "../../packages/contracts/src/requirement-proof-rule.js";
 import { isRefusalRequirement, isVisualRequirement, testRequirementProofOf, type ChangedTestSource, type TestRequirementClaim, type TestRequirementInput, type TestRequirementItem } from "../../packages/contracts/src/test-requirement-proof.js";
@@ -189,6 +189,7 @@ function workflowOf(): WorkflowSnapshot {
     reviews: [review("CRITIC"), review("SECURITY")], flow: { rulesVersion: 1, tier: { level: "standard", kinds: ["code_config"], source: "diff", reasons: [], at: now } },
   });
 }
+const stampedProof = { ...(testProof as object), proofRules: PROOF_RULES_VERSION } as never;
 const baseProof: ProofContext = { plan: PLAN, planOnly: true, testProof, checkBaseRuns: { ui: "failed", api: "failed" } };
 const sources = testSourcesOf(patched);
 const live = (reviews: Record<string, TestReviewOutcome>): ProofContext => ({ ...baseProof, testRules: { reviews, testSources: sources } });
@@ -196,13 +197,29 @@ const rowOf = (proof: ProofContext, id: string) => proofParts(workflowOf(), proo
 const FAILED_REVIEW: TestReviewOutcome = { ran: true, verdict: { checks: answer(true), failsForRightReason: answer(false, "it fails on a missing import"), real: answer(true) } };
 
 describe("the proof table reads the rules (the wiring is live)", () => {
-  // Kills: the rules defined and never called: with them off, the same inputs read Proven (the old reading), with them on and no review they must not.
-  it("without the rules the table is as it was; with them and no review yet, a test-backed requirement is not Proven", () => {
-    expect(rowOf(baseProof, "1").result).toBe("proven");
-    const row = rowOf(live({}), "1");
-    expect(row.result).toBe("passed");
-    expect(row.ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked", kind: "test" });
-    expect(row.ruleVerdict!.words).toBe("Could not check: nobody has reviewed Rovara's test yet");
+  // Kills: FAIL OPEN: a stamped proof with no kept review (read before the review ran, or a throw before it was kept) read Proven from the check pass and TESTPROOF alone.
+  it("a stamped proof with no rules kept is NOT Proven (review pending); an unstamped legacy proof is unchanged", () => {
+    // Legacy: verified before the rules (no stamp), nothing kept: the reading it always had.
+    expect(rowOf(baseProof, "1")).toMatchObject({ result: "proven" });
+    expect(rowOf(baseProof, "1").ruleVerdict).toBeUndefined();
+    // Stamped, nothing kept: every requirement a Rovara-written test carries is "could not check", the screen one (whose test text is not known yet) and the refusal one alike.
+    const stamped: ProofContext = { ...baseProof, testProof: stampedProof };
+    for (const id of ["1", "2"]) {
+      const row = rowOf(stamped, id);
+      expect(row.result).toBe("passed");
+      expect(row.ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked", kind: "test" });
+      expect(row.ruleVerdict!.words).toBe("Could not check: nobody has reviewed Rovara's test yet");
+    }
+    const parts = proofParts(workflowOf(), stamped, files)!;
+    expect(proofSummaryOfParts(workflowOf(), parts, stamped, files).requirements.map((entry) => entry.status)).toEqual(["not_proven", "not_proven"]);
+    expect(proofSection(workflowOf(), stamped, undefined, files)!(0).join("\n")).not.toContain("Proven: test");
+  });
+
+  // Kills: the rules being live only through a kept row: with rules live and no review for a requirement, it must read pending too.
+  it("rules live with no review for a requirement: not Proven, and a review that was asked keeps its own reading", () => {
+    const row = rowOf({ ...live({ "2": REVIEWED }), testProof: stampedProof }, "1");
+    expect(row.ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
+    expect(rowOf({ ...live({ "2": REVIEWED }), testProof: stampedProof }, "2").result).toBe("proven");
   });
 
   // Kills: Proven without the independent review passing; and a Proven that forgets how it was proven.
@@ -338,5 +355,43 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     const passesOnOld = { ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict: "does_not_prove", reason: "passed_on_old" })) } as never;
     await runTestReviews(deps, task, { workflow: workflowOf(), proof: { ...baseProof, testProof: passesOnOld }, read: files, files: patched });
     expect(prompts).toHaveLength(0);
+  });
+
+  // Kills: a missing meter counting as "room": the review made unmetered (the lighter flow's reviewers do that; a test review never does).
+  it("an install with no meter makes no call: 'could not be reviewed', never Proven", async () => {
+    const { deps, task, prompts } = world();
+    delete (deps as { tierReviewMeter?: unknown }).tierReviewMeter;
+    const workflow = workflowOf();
+    expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
+    expect(prompts).toHaveLength(0);
+    const kept = await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
+    expect(kept?.reviews["1"]).toMatchObject({ ran: false });
+    expect(kept?.reviews["2"]).toMatchObject({ ran: false });
+    const proof = await proofWithKeptTestRules(deps, task, workflow, { ...baseProof, testProof: stampedProof });
+    expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_checked"], ["passed", "review_not_checked"]]);
+  });
+
+  // Kills: a throw before the row was kept leaving the old reading (Proven): the stamp makes the read fail closed.
+  it("a store that fails before the row is kept leaves a stamped proof 'review pending', and the next run asks again", async () => {
+    const { deps, task, store, prompts } = world();
+    const workflow = workflowOf();
+    const put = store.put.bind(store);
+    (store as { put: unknown }).put = async () => { throw new Error("store down"); };
+    expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("unavailable");
+    (store as { put: unknown }).put = put;
+    expect(await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest)).toBeUndefined();
+    const proof = await proofWithKeptTestRules(deps, task, workflow, { ...baseProof, testProof: stampedProof });
+    expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_asked"], ["passed", "review_not_asked"]]);
+    expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
+    expect(prompts.length).toBeGreaterThan(2);
+  });
+
+  // Kills: a reviewer that throws (not just one that answers badly) leaving no row or a pass.
+  it("a reviewer call that throws is kept as 'could not be reviewed'", async () => {
+    const { deps, task } = world({ call: async () => { throw new Error("boom"); } });
+    const workflow = workflowOf();
+    await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
+    const kept = await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
+    expect(kept?.reviews["1"]).toMatchObject({ ran: false });
   });
 });

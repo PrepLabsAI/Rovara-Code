@@ -6,10 +6,12 @@
 // WHICH      Only a requirement the pure rule has taken as far as the review (a check carrying Rovara's own tests is linked to it, TESTPROOF measured an assertion failing on the original code, the naming or refusal rule held):
 //            a test that fails an earlier rule is never paid a review (`reviewVerdict` comes last).
 // WHO        A separate model call (`reviewRovaraTest`), on the model the checking stage's rule picks, through the install's `tierReviewCall`, metered by the install's `tierReviewMeter` and counted in the per-head and per-task caps
-//            of reviewer calls (`tier-review-budget.ts`) exactly as the lighter flow's reviewers are. No review runs without a meter answer.
-// FAIL CLOSED A reviewer that is not wired, a refusal, a limit, a timeout or an answer that does not read is recorded as `{ ran: false, failure }` and read as "could not check": never proven. A review that was paid for is kept
-//            in a row of its own and never asked again for the same code.
-import { readTestReviewVerdict, TestProofSchema, type ChangedTestSource, type DocumentKey, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
+//            of reviewer calls (`tier-review-budget.ts`) exactly as the lighter flow's reviewers are. No review runs without a meter answer: an install with no `tierReviewMeter` has no review ("could not check"), never an unmetered one.
+// FAIL CLOSED A reviewer that is not wired, a missing meter, a refusal, a limit, a timeout or an answer that does not read is recorded as `{ ran: false, failure }` and read as "could not check": never proven. A review that was paid for
+//            is kept in a row of its own and never asked again for the same code. A proof the worker stamped with the rules version (`PROOF_RULES_VERSION`) and that has NO kept row (a read before the review ran, a throw before the
+//            row was written, a row that does not read) is read by the table with the rules live and nothing reviewed: "review pending", never Proven (`proof-table.ts` `testRequirementInputOf`). Only a proof with no stamp (verified
+//            before the rules) keeps the old reading.
+import { PROOF_RULES_VERSION, readTestReviewVerdict, TestProofSchema, type ChangedTestSource, type DocumentKey, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -83,7 +85,7 @@ export async function readKeptTestRules(deps: Pick<TaskFlowDeps, "store">, works
   }
 }
 
-/** The proof context with the rules live for this code (the kept reviews and test text), or as it was when none are kept. */
+/** The proof context with the rules live for this code (the kept reviews and test text). With none kept it is unchanged: a stamped proof is then read with nothing reviewed by the table itself (fail closed), an unstamped one as it always was. */
 export function withTestRules(proof: ProofContext | undefined, rules: KeptRules | undefined): ProofContext | undefined {
   return proof === undefined || rules === undefined ? proof : { ...proof, testRules: rules };
 }
@@ -106,7 +108,9 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
  */
 function meterOf(deps: TaskFlowDeps, task: TaskRecord, checking: CheckingModel, candidateDigest: string, promptChars: number): (prompt: string) => Promise<TierMeterAnswer> {
   return async (prompt) => {
-    const room = deps.tierReviewMeter === undefined ? true : await deps.tierReviewMeter({ taskId: task.taskId, purpose: "code_review", model: checking.model, promptChars, prompt });
+    // No meter, no review: unlike the lighter flow's reviewers, a test review is never made unmetered ("could not check").
+    if (deps.tierReviewMeter === undefined) return "unavailable";
+    const room = await deps.tierReviewMeter({ taskId: task.taskId, purpose: "code_review", model: checking.model, promptChars, prompt });
     if (room !== true) return room;
     const reserved = await reserveReviewerCall(deps, { taskId: task.taskId, head: `test-review-${candidateDigest}` });
     if (reserved === "ok") return true;
@@ -139,7 +143,8 @@ export interface TestReviewRunInput {
 
 /**
  * Asks the independent review for every requirement the pure rule has taken as far as it, once for the task's current code, and keeps the answers (and the text of the test files the rules read) in a row of their own. Idempotent:
- * a row that is already kept is not asked again. Never throws: whatever stops it leaves the row unwritten (the requirement then reads "nobody has reviewed Rovara's test yet", never proven) and is logged by name only.
+ * a row that is already kept is not asked again. Never throws. A reviewer, model or meter that fails is kept as `{ ran: false }` ("could not be reviewed"); whatever stops the row being written at all leaves it unwritten, and a proof
+ * stamped with the rules version then reads "review pending", never proven (the next verification asks again). Logged by name only.
  */
 export function runTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<"reviewed" | "already" | "not_applicable" | "unavailable"> {
   return tierReviewTask.run({ taskId: task.taskId }, () => reviewsOf(deps, task, input));
@@ -160,17 +165,18 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
     const owed = (parts?.table.rows ?? []).filter((row) => row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked");
     const reviews: Record<string, TestReviewOutcome> = {};
     if (owed.length > 0) {
-      const checking = await checkingModelOf(deps, task.workspaceId);
+      const checking = await checkingModelOf(deps, task.workspaceId).catch(() => undefined);
       const call = deps.tierReviewCall;
       const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
       for (const row of owed) {
         const requirement = parts?.claimTexts.get(row.claimId) ?? row.requirement;
         // An install with no reviewer to call cannot review: that is recorded, so the requirement says "could not be reviewed" and the task never waits on it.
-        reviews[row.claimId] = call === undefined ? { ran: false, failure: "no_reviewer" }
-          : await reviewRovaraTest({ call, model: checking, requirement, testDiff, results: resultsOf(proof, workflow, linkedChecksOf(proof, row.claimId)), meter: meterOf(deps, task, checking, digest, testDiff.length) });
+        // Anything that stops a review (no reviewer, no model, a throw) is kept as "could not be reviewed": the requirement says so in words, and the task never waits on it.
+        reviews[row.claimId] = call === undefined ? { ran: false, failure: "no_reviewer" } : checking === undefined ? { ran: false, failure: "no_model" }
+          : await reviewRovaraTest({ call, model: checking, requirement, testDiff, results: resultsOf(proof, workflow, linkedChecksOf(proof, row.claimId)), meter: meterOf(deps, task, checking, digest, testDiff.length) }).catch((): TestReviewOutcome => ({ ran: false, failure: "review_error" }));
       }
     }
-    await deps.store.put({ item: { ...testReviewsKey(location.workspaceKey, digest), entityType: "TEST_REVIEWS", candidateDigest: digest, reviewedAt: (deps.now?.() ?? new Date()).toISOString(), reviews: JSON.parse(JSON.stringify(reviews)) as never, testSources: JSON.parse(JSON.stringify(testSources)) as never } });
+    await deps.store.put({ item: { ...testReviewsKey(location.workspaceKey, digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: digest, reviewedAt: (deps.now?.() ?? new Date()).toISOString(), reviews: JSON.parse(JSON.stringify(reviews)) as never, testSources: JSON.parse(JSON.stringify(testSources)) as never } });
     return "reviewed";
   } catch (error) {
     log(deps, { event: "test_review.not_kept", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });

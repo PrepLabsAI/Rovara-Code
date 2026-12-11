@@ -6,7 +6,7 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, isRefusalRequirement, isVisualRequirement, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, isRefusalRequirement, isVisualRequirement, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
@@ -561,7 +561,10 @@ const suiteRunCovers = (facts: SuiteFacts, checkId: string, claim: PlanClaim): b
  * only thing that says a test failed there; a check's own pass proves nothing by itself. A check that could not run or was already failing is "not run" for the rule. Undefined when the rules are not live (`testRules` absent).
  */
 export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined): TestRequirementInput | undefined {
-  const rules = input.testRules;
+  // FAIL CLOSED: a proof written under the rules (stamped) with no kept review (not asked yet, or it could not be kept) has the rules live with nothing reviewed: a requirement a Rovara-written test carries reads "review pending",
+  // never Proven. Only a proof with no stamp (verified before the rules) keeps the old reading.
+  const stamped = proof?.proofRules !== undefined && proof.proofRules >= PROOF_RULES_VERSION;
+  const rules = input.testRules ?? (stamped ? { reviews: {}, testSources: [], changedSources: [] } satisfies ProofTestRules : undefined);
   if (rules === undefined) return undefined;
   const recorded = input.recordedCheckIds;
   const matching = proof !== undefined && proofMatchesRecorded(proof, recorded);
@@ -578,6 +581,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
     changedTests: [...rules.testSources, ...(input.changedTestFiles ?? []).filter((file) => !sourced.has(file.path)).map((file) => ({ path: file.path, source: "" }))],
     changedSources: rules.changedSources,
     reviews: rules.reviews,
+    ...(input.testRules === undefined ? { reviewPending: true } : {}),
   };
 }
 

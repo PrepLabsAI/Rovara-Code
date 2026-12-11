@@ -90,8 +90,15 @@ const fakeShape = {
 };
 const fakesWrite = boundedReplies.pipe(z.array(z.object(fakeShape).strict()).refine(uniqueReplies, "unsupported"));
 const fakesRead = boundedReplies.pipe(z.array(z.object(fakeShape)).refine(uniqueReplies, "unsupported"));
+/**
+ * The version of the proof rules a verification was written under (owner 2026-12-10, Rung 1). A proof stamped with it (2 or more) was measured for the rules that need an independent review of a test Rovara wrote: with no review kept,
+ * a requirement such a test carries reads "not checked, review pending", never Proven. A proof with no stamp is from before the rules (a task verified earlier) and keeps the reading it always had.
+ */
+export const PROOF_RULES_VERSION = 2;
 const proofShape = {
   schemaVersion: z.literal(1),
+  /** The proof rules version the worker wrote this under (`PROOF_RULES_VERSION`); absent on a proof written before the rules. Readers accept any whole number, so a newer writer never makes the proof unreadable. */
+  proofRules: z.number().int().min(1).max(1_000).optional(),
   /** The candidate digest of the code the checks passed on. A proof for any other digest is ignored. */
   candidateDigest: z.string().regex(/^[a-f0-9]{64}$/),
   /** no_changed_tests: nothing was run. checked: the checks ran on the original code with the new tests. not_checked: the run could not be made. */

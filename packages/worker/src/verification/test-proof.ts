@@ -18,7 +18,7 @@
 // (--outputFile, --junitxml): then it is per test, for the tests in the changed files. AgentX never alters a customer's command.
 import { lstat, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { TestProofWriteSchema, isTestCommandHead, isValidTestId, redactText, testIdOf, type CheckEntry, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, TestProofWriteSchema, isTestCommandHead, isValidTestId, redactText, testIdOf, type CheckEntry, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening } from "@agentx/contracts";
 import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
 import { runChecks, type CheckPlan, type CheckRunners } from "./checks.js";
@@ -101,7 +101,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const started = now();
   const empty = { added: 0, changed: 0, deleted: 0 };
   const result = (status: TestProof["status"], note: TestProof["note"], changedTests = empty, items: TestProofItem[] = [], weakening: Weakened = { compared: [], notCompared: [] }): TestProof => ({
-    schemaVersion: 1, candidateDigest: options.candidateDigest, status, note, changedTests, items,
+    schemaVersion: 1, proofRules: PROOF_RULES_VERSION, candidateDigest: options.candidateDigest, status, note, changedTests, items,
     ...(weakening.compared.length === 0 ? {} : { weakening: weakening.compared.slice(0, 64) }), ...(weakening.notCompared.length === 0 ? {} : { weakeningNotCompared: weakening.notCompared.slice(0, 64) }), durationMs: Math.max(0, Math.round(now() - started)),
   });
 

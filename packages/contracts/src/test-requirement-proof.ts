@@ -140,6 +140,11 @@ export interface TestRequirementInput {
   changedSources: readonly string[];
   /** The independent review of the test per claim id (`reviewRovaraTest`); a claim with no entry was not asked. */
   reviews: Readonly<Record<string, TestReviewOutcome | undefined>>;
+  /**
+   * The proof is stamped with the rules but no review (and no test text) is kept for this code yet, or it could not be kept: the rules that read the test's text (T4, T5, T5b) cannot be judged, so they are left to the
+   * review, and a claim that passed T1 to T3 reads "review not asked", never Proven. Fails closed: this only ever lowers a reading.
+   */
+  reviewPending?: boolean | undefined;
 }
 
 export interface TestRequirementVerdict {
@@ -333,7 +338,7 @@ export function testRequirementProofOf(input: TestRequirementInput): TestRequire
   for (const claim of input.claims) {
     const checkIds = backedChecksOf(claim.claimId, input);
     if (checkIds.length === 0) continue;
-    const early = measuredVerdict(checkIds, input) ?? (claim.refusal === true ? refusalVerdict(input) : claim.visual ? visualVerdict(claim, input) : undefined);
+    const early = measuredVerdict(checkIds, input) ?? (input.reviewPending === true ? undefined : claim.refusal === true ? refusalVerdict(input) : claim.visual ? visualVerdict(claim, input) : undefined);
     const decided = early === undefined ? reviewVerdict(claim.claimId, input) : { verdict: early };
     verdicts.push({ claimId: claim.claimId, ...decided.verdict, checkIds, ...(decided.review === undefined ? {} : { review: decided.review }) });
   }
