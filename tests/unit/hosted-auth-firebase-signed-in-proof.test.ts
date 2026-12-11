@@ -111,7 +111,7 @@ describe("signed in as a test admin and a test member through Rovara's Firebase 
     expect(verdictOf(await run("base", "form"))).toEqual({ verdict: "not_proven", why: "not-true-on-candidate" });
   });
 
-  it.each([["otherrun", "a session minted by another run (another project)"], ["ghost", "a token for this project and an account the emulator does not hold"]] as const)("refuses %s: nobody signs in and the check reads 'couldn't check', not a pass", async (mode) => {
+  it.each([["otherrun", "a session minted by another run (another project)"], ["ghost", "a token for this project and an account the emulator does not hold"]] as const)("refuses %s: nobody signs in and the check reads 'couldn't check', not a pass", async (mode, _why) => {
     const result = await run("candidate", mode);
     for (const role of ["admin", "member"] as const) { expect(result.sides.base[role].signedIn).toBe(false); expect(result.sides.candidate[role].signedIn).toBe(false); }
     expect(verdictOf(result)).toEqual({ verdict: "couldnt_check", why: "sign-in-failed" });

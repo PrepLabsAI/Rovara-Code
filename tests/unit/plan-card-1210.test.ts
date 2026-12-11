@@ -396,7 +396,7 @@ describe("the fields the approve door will require, listed on the card", () => {
     expect(view?.approval).toEqual({ state: "needs_you", fields: inputs });
     expect(PlanCardViewSchema.safeParse(view).success).toBe(true);
     // A reader who only waits on someone else is told no fields; a plan that needs nothing lists none.
-    expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), { ...core, status: "waiting", action: undefined }, inputs)?.approval.fields).toBeUndefined();
+    expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), { ...(core as object), status: "waiting", action: undefined } as never, inputs)?.approval.fields).toBeUndefined();
     expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "Low" }), core, approvalInputsOf({ decidesHighRisk: true }, { ...facts, risk: "low", runLimit: undefined, notInPlan: undefined } as never))?.approval).toEqual({ state: "needs_you" });
   });
 

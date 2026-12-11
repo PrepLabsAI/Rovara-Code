@@ -37,7 +37,7 @@ const mergeCore = vi.hoisted(() => {
   const ready: MergeReadiness = { ready: true, risk: "low", heads: [{ repositoryId: "demo", number: 7, headSha: "a".repeat(40) }] };
   const pressed: Array<{ requestId: string; expectedHeads: unknown; risk: string }> = [];
   /** Runs at the start of the merge core's press: a test moves the heads here, after the door's confirm check and before the core's own. */
-  const hooks: { onPress?: () => void } = {};
+  const hooks: { onPress?: (() => void) | undefined } = {};
   return { ready, pressed, hooks };
 });
 vi.mock("../../packages/broker/src/core-host/hosted-merge-routes.js", async (importOriginal) => ({
