@@ -7,7 +7,7 @@ import type { EvidenceView, WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
-import { routeNotServed, errorBody, PullRequestResultSchema, openAskOf, rowStandingOf, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
+import { routeNotServed, errorBody, PullRequestResultSchema, openAskOf, rowStandingOf, parseTaskMoneyV1, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
 import { mayMessage, postTaskMessage, readTaskMessages, requireMessageStanding } from "./app/task-message.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
@@ -63,7 +63,8 @@ import { routeTaskScreen, taskScreenRoute } from "./task-screen-routes.js";
 import { involvedListOptions, listInvolvedTasks, wantsInvolved, type InvolvedRowExtras } from "../core/task-flow/involved.js";
 import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
-import type { StandingOptions, TaskStanding } from "../core/task-view/index.js";
+import { assembleTaskView, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
 import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
 import { setTaskModelChange } from "../core/task-flow/model-change.js";
 import { modelMembersOf } from "../core/task-flow/model-picks.js";
@@ -367,7 +368,7 @@ function tokenIdOf(raw: string): string {
   try { return decodeURIComponent(raw); } catch { throw routeNotServed(); }
 }
 
-const GET_ONLY_PATHS: readonly RegExp[] = [TASK_READ, TASK_EVIDENCE, PLAYBOOK, TEST_ENVIRONMENT, SAVED_ENV_IMAGE];
+const GET_ONLY_PATHS: readonly RegExp[] = [TASK_READ, TASK_VIEW_PATH, TASK_EVIDENCE, PLAYBOOK, TEST_ENVIRONMENT, SAVED_ENV_IMAGE];
 const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_CANCEL, TASK_PAGE_FINDINGS, TASK_MESSAGES, TASK_MODEL_CHANGE];
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
@@ -589,7 +590,7 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
     timed(timer, "task_view_of", () => taskViewOf(target.runtime.flow.deps, record)),
     owner ? Promise.resolve(false) : timed(timer, "co_owner", () => isLiveCoOwner(target, record, caller, membership)),
     owner ? timed(timer, "money", () => moneyOf(target, record)) : Promise.resolve(undefined),
-    timed(timer, "standing", () => standingMembers(target, record, caller, membership)),
+    timed(timer, "standing", () => standingRead(target, record, caller, membership)),
     timed(timer, "messages", () => messageMembers(target, record, caller)),
     timed(timer, "viewer_flags", () => viewerFlagMembers(target, record, caller)),
   ]);
@@ -599,7 +600,7 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
       const base = await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue));
       return withDecidedByYou(coOwner ? { ...base, money: await timed(timer, "money", () => moneyOf(target, record)) } : base, target, record, caller, membership);
     })();
-  return { ...shown, ...standing, ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
+  return { ...shown, ...standingMembers(standing, record, shown["money"], typeof messages["canMessage"] === "boolean" ? messages["canMessage"] : undefined), ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
 }
 
 /** Whether the task carries a PR-feedback round the card can show: a review in flight or kept in history, or a fix that came from feedback. */
@@ -639,10 +640,16 @@ async function viewerFlagMembers(target: Mounted, record: TaskRecord, caller: De
  * The messages people sent to Rovara while it worked, each with whether Rovara read it (the `messages` member of the task read). A core task always has it, `[]` when there are none: its presence is how the website knows this
  * install takes messages (older installs omit it, so the contract keeps it optional). A read that fails leaves it out, so a message that exists is never shown as none.
  */
+/** Whether THIS caller may message the task now: the very function the POST route judges by (served only with the company's owner rule, as the route is; otherwise undefined). A read that fails is "no". */
+async function canMessageOf(target: Mounted, record: TaskRecord, caller: DeployedCaller): Promise<boolean | undefined> {
+  const flow = target.runtime.flow.deps;
+  return flow.access.ownerActing === undefined ? undefined : mayMessage(flow, taskCallerOf(caller), record).catch(() => false);
+}
+
 async function messageMembers(target: Mounted, record: TaskRecord, caller: DeployedCaller): Promise<Record<string, unknown>> {
   const flow = target.runtime.flow.deps;
-  // Whether THIS caller may message the task now: the very function the POST route judges by (served only with the company's owner rule, as the route is). A read that fails is "no".
-  const can = flow.access.ownerActing === undefined ? {} : { canMessage: await mayMessage(flow, taskCallerOf(caller), record).catch(() => false) };
+  const canMessage = await canMessageOf(target, record, caller);
+  const can = canMessage === undefined ? {} : { canMessage };
   if ((record.threadNoteCount ?? 0) === 0) return { messages: [], ...can };
   try {
     return { messages: await readTaskMessages(flow.store, record), ...can };
@@ -656,13 +663,19 @@ async function messageMembers(target: Mounted, record: TaskRecord, caller: Deplo
  * members older readers drop (`standing`) or already know (`statusView`, the strict status of the stored summary, now filled). Not served where the deployment does not serve the owner's moves or the reader has no standing; a standing that
  * cannot be read leaves the answer as it was (the page says the status is unavailable), it never fails the read.
  */
-async function standingMembers(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<Record<string, unknown>> {
+async function standingRead(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<TaskStanding | undefined> {
   try {
-    const served = await target.standing?.(membership, caller, record);
-    return served === undefined ? {} : { statusView: served.statusView, standing: served.standing };
+    return await target.standing?.(membership, caller, record);
   } catch {
-    return {};
+    return undefined;
   }
+}
+
+/** The members the standing adds to a task answer: the pill and the status line as before, and the ONE task view (the full view of the same call, so the page, a list row and the `view` route cannot disagree). */
+function standingMembers(served: TaskStanding | undefined, record: TaskRecord, money: unknown, canMessage?: boolean): Record<string, unknown> {
+  if (served === undefined) return {};
+  const view = assembleTaskView(record, served.view, { money: parseTaskMoneyV1(money), prChecks: served.prChecks, canMessage });
+  return { statusView: served.statusView, standing: served.standing, view };
 }
 
 export interface CoreDevRoutes {
@@ -867,6 +880,19 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
   return json(200, { task: { ...view, ...(testing === undefined ? {} : { testing }), ...(blocked === undefined ? {} : { blocked }), ...(evidence === undefined ? {} : { evidence }), ...e2e } });
 }
 
+/**
+ * ONE-PLAN 1210 (M3): `GET /v1/dev/tasks/{taskId}/view`, the task view for this reader and nothing else, with a conditional read (`If-None-Match` names the view's ETag: 304, no body). The task read's own rule decides who may read it, the view is the
+ * one `taskStandingFor` computes (the same call the task read and the list use), and the cost is shown only to a reader who sees the task's money. A deployment that does not serve the owner's moves has no view: the route is then "not on the core yet".
+ */
+async function handleTaskView(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
+  const { target } = ctx;
+  const { task: record } = await decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId });
+  const served = await target.standing?.(ctx.membership, ctx.caller, record);
+  if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
+  const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
+  return taskViewAnswer(ctx.request, assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller) }));
+}
+
 async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
   // Exactly the task read's rule (the flow's owned read: the company, then the company's access rule; another company's task, or none, answers the same "not found"), then the pack kept for
   // exactly the task's current code, as the proof page reads it. A pack that is missing or cannot be read leaves only what Rovara recorded itself.
@@ -891,7 +917,7 @@ function rowStatusExtras(ctx: RouteContext): InvolvedRowExtras {
   return async (task) => {
     try {
       const served = await ctx.target.standing?.(ctx.membership, ctx.caller, task, { offers: "decision-only" });
-      return served === undefined ? {} : { standing: rowStandingOf(served.standing), statusView: served.statusView };
+      return served === undefined ? {} : { standing: rowStandingOf(served.standing), statusView: served.statusView, view: taskRowViewOf(task.taskId, task.workflow, served.view) };
     } catch {
       return {};
     }
@@ -913,6 +939,8 @@ async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutc
   }
   const task = TASK_READ.exec(ctx.path);
   if (task !== null) return await handleTaskRead(ctx, task[1]!);
+  const taskView = TASK_VIEW_PATH.exec(ctx.path);
+  if (taskView !== null) return await handleTaskView(ctx, taskView[1]!);
   const taskSurface = taskSurfaceAnswer(ctx.target, ctx.request, ctx.taskCaller, ctx.caller, ctx.membership);
   if (taskSurface !== undefined) return await taskSurface;
   const evidence = TASK_EVIDENCE.exec(ctx.path);

@@ -1,9 +1,9 @@
 import { rowsFromTariff } from "./model-gateway-openrouter-rows.js";
 import { beforeAll, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { answer, call, caps, claims, mint, now, requestBody, scope, setup } from "./model-gateway-fixture.js";
+import { answer, call, caps, claims, mint, now, requestBody, scope, setup, containing } from "./model-gateway-fixture.js";
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
-import { UnknownPriceSource, type PriceSource } from "../../packages/model-gateway/src/price.js";
+import { UnknownPriceSource, type PriceSource, type ResolvedPrice } from "../../packages/model-gateway/src/price.js";
 import { estimateCall, estimateInputTokens } from "../../packages/model-gateway/src/estimate.js";
 import { guardRequest } from "../../packages/model-gateway/src/guard.js";
 import { fetchAWS } from "../../packages/model-gateway/src/price-sources.js";
@@ -57,11 +57,10 @@ for (const kind of ["image", "document", "audio", "unknown"] as const) it(`M1 re
   expect(result.status).toBe(409); expect(w.holds).toEqual([]); expect(w.assumed).not.toHaveBeenCalled(); expect(w.sent).not.toHaveBeenCalled();
 });
 it("a refused no-runPrice Bedrock-account call logs which check refused, and the answer is unchanged", async () => {
+  // D7: only the checks that are no price doubt still refuse a call: a request whose size cannot be bounded, and a meter that cannot settle.
   const CHANGED = JSON.stringify({ error: { type: "run_price_authorization_required", message: "AI source or price changed; pause this run for fresh authorization." } });
   const cases: Array<[string, PriceSource, unknown, (w: ReturnType<typeof world>) => void]> = [
-    ["price_estimated", UnknownPriceSource, body, () => undefined],
     ["input_unbounded", { priceFor: () => price }, { ...body, messages: [{ role: "user", content: [{ type: 1 }] }] }, () => undefined],
-    ["price_usage_estimated", { priceFor: () => ({ ...price, operatorReview: true }) }, body, () => undefined],
     ["settlement_unavailable", { priceFor: () => price }, body, (w) => { Reflect.set(w.meter, "settleV2", undefined); }],
   ];
   for (const [reason, prices, request, arrange] of cases) {
@@ -72,10 +71,28 @@ it("a refused no-runPrice Bedrock-account call logs which check refused, and the
     expect(w.holds).toEqual([]); expect(w.sent).not.toHaveBeenCalled();
   }
 });
-it("M1 refuses bounded no-runPrice input at an estimated price", async () => {
-  const w = world(UnknownPriceSource);
-  expect((await call(w.deps, body, mint({ mdl: [alias] }))).status).toBe(409);
-  expect(w.holds).toEqual([]); expect(w.assumed).not.toHaveBeenCalled(); expect(w.sent).not.toHaveBeenCalled();
+it("D7: a no-runPrice Bedrock-account call at an estimated, review-held or unknown-price row is sent and charged at the conservative price, never refused", async () => {
+  // The flat ceiling ($100 per million both ways) is the price when nothing prices the model; a row held for operator review (rates saturated) is replaced by it, never held at the largest safe amount.
+  const cases: Array<[string, PriceSource, string, string]> = [
+    ["price_estimated", UnknownPriceSource, "price_estimated", "completed_rates"],
+    ["review-held row", { priceFor: () => ({ ...price, operatorReview: true }) }, "price_operator_review", "flat_ceiling"],
+    // The Anthropic row of the same model prices the call (the dearer of the two rows), and the Bedrock row's own doubt is logged; the flat ceiling is only for a model nothing prices.
+    ["exact Bedrock row unknown but an Anthropic alias is known", { priceFor: (provider) => provider === "anthropic" ? price : undefined }, "price_estimated", "completed_rates"],
+  ];
+  for (const [label, prices, reason, charge] of cases) {
+    const w = world(prices); const logs: unknown[] = []; w.deps.log = (event) => logs.push(event);
+    const result = await call(w.deps, body, mint({ mdl: [alias] }));
+    expect(result.status, label).toBe(200);
+    expect(logs.filter((line) => (line as { event?: unknown }).event === "refused"), label).toEqual([]);
+    expect(logs.filter((line) => (line as { event?: unknown }).event === "price_doubt_charged"), label).toEqual([expect.objectContaining({ charge, reasons: containing(reason) })]);
+    expect(w.sent, label).toHaveBeenCalledTimes(1); expect(w.assumed, label).toHaveBeenCalledTimes(1);
+    // The hold is the conservative worst case: the flat ceiling's, which is above the same call's exact price, and never the saturated amount.
+    const bytes = estimateInputTokens(Buffer.byteLength(JSON.stringify(body)), true);
+    const exact = estimateCall(bytes, 10, { ...price, estimated: false } as ResolvedPrice, 0, true);
+    if (label.includes("alias")) expect(w.holds[0]?.estimateMicros, label).toBeLessThan(estimateCall(bytes, 10, { inputMicrosPerMTok: 100_000_000, outputMicrosPerMTok: 100_000_000, estimated: true } as ResolvedPrice, 0, true));
+    else expect(w.holds[0]?.estimateMicros, label).toBeGreaterThan(exact);
+    expect(w.holds[0]?.estimateMicros, label).toBeLessThan(Number.MAX_SAFE_INTEGER);
+  }
 });
 for (const durable of [false, true]) {
   it(`legacy known bounded input works with exact worst-case hold (${durable})`, async () => {
@@ -144,11 +161,6 @@ it("M3 refuses a mixed-unit partial AWS token tariff", async () => {
   const dims = { cheap: { unit: "1M tokens", pricePerUnit: { USD: "1" } }, dearer: { unit: "1000 tokens", pricePerUnit: { USD: "1" } } };
   const offer = { products: { i: { attributes: { model: "Claude Haiku 4.5", usagetype: "US_input_tokens_standard-Units" } }, o: { attributes: { model: "Claude Haiku 4.5", usagetype: "US_output_tokens_standard-Units" } } }, terms: { OnDemand: { i: { t: { priceDimensions: dims } }, o: { t: { priceDimensions: dims } } } } };
   expect((await fetchAWS({ get: async () => ({ status: 200, body: Buffer.from(JSON.stringify(offer)) }) }, { now, minModels: 1, regions: ["us-west-2"] })).ok).toBe(false);
-});
-it("unknown exact Bedrock price is refused even if an Anthropic alias is known", async () => {
-  const w = world({ priceFor: provider => provider === "anthropic" ? price : undefined });
-  expect((await call(w.deps, body, mint({ mdl: [alias] }))).status).toBe(409);
-  expect(w.holds).toEqual([]); expect(w.assumed).not.toHaveBeenCalled(); expect(w.sent).not.toHaveBeenCalled();
 });
 for (const path of ["chosen", "default", "fallback"] as const) for (const item of ["task", "companyMonth"] as const) it(`caps apply to ${path} Bedrock admission: ${item}`, async () => {
   const w = world();

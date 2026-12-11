@@ -587,6 +587,8 @@ export * from "./task-view-action.js";
 export * from "./typed-stop.js";
 export * from "./proof-record.js";
 export * from "./task-view.js";
+export * from "./task-view-core.js";
+export * from "./task-view-words.js";
 export * from "./project-profile.js";
 export * from "./model-register.js";
 export * from "./proof-words.js";

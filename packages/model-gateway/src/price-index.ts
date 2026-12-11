@@ -2,12 +2,13 @@ import { openRouterAdmitted, openRouterPolicyOf, openRouterRates, type OpenRoute
 import { createHash } from "node:crypto";
 import { completePrice, copyRates, knownLongRates, maxPrice, RATE_KEYS } from "./price-tiers.js";
 import { STALE_ALARM_MS } from "./price-constants.js";
-import { type Price, type PriceKind, type PriceOrigin, type PriceSource, type ResolvedPrice } from "./price.js";
+import { cautiousPrice, type ConservativeRow, type Price, type PriceKind, type PriceOrigin, type PriceSource, type ResolvedPrice } from "./price.js";
 import { PRICE_OVERRIDES, validOverrides } from "./price-overrides.js";
 import { validSnapshot, type PriceSnapshot, type PriceSnapshotStore } from "./price-snapshot.js";
 import { identityKey } from "./price-identity.js";
 import { dearestMediaRates, type MediaRates } from "./media-price.js";
 import { priceBook, lookupPrice, resolved } from "./price-sanity.js";
+import { familyHighest } from "./price-family.js";
 /**
  * Bedrock ids whose geographic inference profiles are priced DIFFERENTLY while the price identity folds them to one name (Amazon Ergo 1.0: US cross-Region
  * $1.10 / $3.30 a million, Global $1.00 / $3.00; and OpenAI's GPT-6.1 Terra, GPT-6.2 Sol and GPT-6 Luna, whose US profile is 10% dearer than Global).
@@ -106,6 +107,20 @@ export class SnapshotPriceSource implements PriceSource {
     }
     if (this.#profileUnpriced(provider, model)) return { ...PROFILE_UNPRICED, priceVersion: this.#snapshot?.version ?? 0 };
     return { ...this.#floored(provider, model, lookupPrice(this.#book, provider, model, kind)), priceVersion: this.#snapshot?.version ?? 0 };
+  }
+  /**
+   * D7: the price a call whose own price is in doubt (an estimate, or held for review) is charged at: the dearest known row of the model's family, else the provider's cautious maximum (the unknown-model rule).
+   * Always an estimate (a correction follows when the model's own row is known). OpenRouter models are never priced from here (they settle at the provider's reported cost).
+   */
+  conservativeFor(provider: string, model: string, kind: PriceKind): ConservativeRow | undefined {
+    if (provider === "openrouter") return undefined;
+    if (this.#now() >= this.#expiresAt) this.#build(this.#snapshot);
+    const family = familyHighest(this.#book.index.values(), provider, model, kind);
+    const version = this.#snapshot === undefined ? {} : { priceVersion: this.#snapshot.version };
+    // A profile-priced id's row may be the other profile's price (up to 10% below its own): its family's dearest row is raised by the unknown-model caution, so the guess errs high.
+    if (family !== undefined) return { price: { ...completePrice(this.#profileUnpriced(provider, model) ? cautiousPrice(family) : family), estimated: true, ...version }, basis: "family_highest" };
+    const maximum = this.#book.maxima.get(JSON.stringify([provider, kind])) ?? this.#book.maxima.get(JSON.stringify([provider, "all"]));
+    return maximum === undefined ? undefined : { price: { ...completePrice(cautiousPrice(maximum)), estimated: true, ...version }, basis: "provider_highest" };
   }
   priceFor(provider: string, model: string): (Price & { origin: PriceOrigin }) | undefined {
     if (provider === "openrouter") { const p = openRouterPolicyOf(this.options.openRouter, model); const at = this.options.openRouter?.fetchedAt(); return p === undefined || p.class !== "priced" || at === undefined ? undefined : { ...openRouterRates(p), origin: { source: "override", fetchedAt: at } }; }

@@ -64,6 +64,10 @@ export type TaskView = {
   /** The capability sentence for the units this task affects ("Proof here: tests and pictures. Not CI."). */
   proofHere: string;
   updatedAt: string;
+  /** Whether THIS reader may send Rovara a message about the task now (the page offers the box only when true). Absent: this Code does not say. */
+  canMessage?: boolean | undefined;
+  /** False while no step has started yet (a task accepted, a first step due, or waiting for a machine): the page shows "machine starting" rather than progress. Absent: this Code does not say. */
+  firstStepStarted?: boolean | undefined;
 };
 
 const usd = z.number().finite().nonnegative();
@@ -98,6 +102,8 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   prs: listOf(PullRequestSchema, 20),
   proofHere: shortText(200).catch(""),
   updatedAt: z.string().min(1).max(64),
+  canMessage: maybe(z.boolean()),
+  firstStepStarted: maybe(z.boolean()),
 });
 
 /** Reads a task view; `undefined` when its required core does not read. */

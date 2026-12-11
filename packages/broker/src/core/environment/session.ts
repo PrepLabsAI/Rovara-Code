@@ -387,6 +387,8 @@ export interface RepoResultDeps {
   store: Pick<DocumentStore, "get" | "put" | "update">; now: () => number; scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined;
   /** SAVE: called once with the row that was just stored; saves it as the repository's next revision when it is clean (auto-save.ts). Best effort: whatever it does or throws, the row stands and the report is answered. */
   autoSave?: ((run: RunScope, row: AutoSaveRow) => Promise<unknown>) | undefined;
+  /** ONE-PLAN 1210 M6b: called once with the row just stored; folds what the run proved into the project's profile (profile-run.ts). Best effort: whatever it does or throws, the row stands and the report is answered. */
+  profile?: ((run: RunScope, row: Record<string, unknown>, scan: ScanRepo | undefined) => Promise<unknown>) | undefined;
 }
 
 /**
@@ -408,7 +410,14 @@ export async function recordRepoResult(deps: RepoResultDeps, run: RunScope, rawB
   });
   if (!written.applied) return { stored: false, repeated: true };
   await Promise.resolve(deps.autoSave?.(run, row as unknown as AutoSaveRow)).catch(() => undefined);
+  await foldIntoProfile(deps, run, row, body);
   return { stored: true };
+}
+
+/** ONE-PLAN 1210 M6b: hands the stored row (and the scan of its commit, from the memo) to the profile hook, when there is one. Best effort: a fault here never reaches the report. */
+async function foldIntoProfile(deps: RepoResultDeps, run: RunScope, row: Record<string, unknown>, body: RepoResultBody): Promise<void> {
+  if (deps.profile === undefined) return;
+  try { await deps.profile(run, row, body.startedFrom === "none" ? undefined : await scanOfRow(deps, run, body)); } catch { /* the row stands */ }
 }
 
 /** The repository's pin in this run. A repository the run kept from an earlier one is not in `repos`, so the worker can never overwrite or confirm it; a start the run did not pin is refused. */

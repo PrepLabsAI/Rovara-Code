@@ -112,7 +112,7 @@ describe("a run is stopped before a call that could pass the task's limit", () =
     const taskId = await w.task();
     await w.book(taskId, 1_000_000);
     expect(await w.runStart(taskId)).toEqual({ allowed: true });
-    expect(await w.reading(taskId)).toEqual({ state: "within" });
+    expect(await w.reading(taskId)).toEqual({ state: "within", taskFigures: { spentMicros: 1_000_000, limitMicros: 5_000_000 } });
   });
 });
 

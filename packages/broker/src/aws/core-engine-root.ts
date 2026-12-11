@@ -95,7 +95,7 @@ import { gatewayRunActualsFrom, gatewayRunChargesReaderFromEnvironment, type Gat
 import { hostedStandingInstructions } from "../core-host/standing-instructions.js";
 import { lifecycleAccess, manageBasisOf } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
-import { sessionAutoSave, sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
+import { sessionAutoSave, sessionProfile, sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
 import { deployedDecisionCards, deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
 import { createDecisionsReconcileService, indexMetricEntry } from "../core-host/decisions-reconcile.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
@@ -744,7 +744,8 @@ export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, comp
       if (settings === undefined || !events.some((event) => event.type === USAGE_EVENT_TYPE)) return booked;
       const taskId = (await store.get((await workspaceKeys({ store, companyId: operation.companyId }, operation.workspaceId)).taskPointerKey()))?.["taskId"];
       const reading = typeof taskId === "string" && taskId !== "" ? await runSpendReading({ store, ledger, settings, now, projectTaskCap, nextCallMicros }, companyId, taskId) : { state: "spend_unknown" as const };
-      return reading.state === "within" ? booked : { ...booked, spendStop: reading.state, ...(reading.figures === undefined ? {} : { spendStopFigures: reading.figures }) };
+      // A run within every limit passes on what the task had spent against its limit, so the callback layer can say the 75% and 90% warnings (core/task-flow/money-warning.ts).
+      return reading.state === "within" ? { ...booked, ...(reading.taskFigures === undefined || typeof taskId !== "string" ? {} : { spendWarningFigures: reading.taskFigures, spendWarningTask: taskId }) } : { ...booked, spendStop: reading.state, ...(reading.figures === undefined ? {} : { spendStopFigures: reading.figures }) };
     },
     holdSweep: createHostedHoldSweep({ store, companyId, now }),
   };
@@ -1771,7 +1772,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // L4-E7: and the stand-in writer's sample data goes to this install's object storage (the broker's own bucket access; keys are `private/<company>/standins/<project>/<digest>`).
           setupAgent: { standInObjects: fixtureObjectPortOf(registry.require("object-storage")), scan: sessionScan({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }), log }),
             // SAVE: a repository the run proved clean is saved as its next revision at once; anything else waits for a person's Save.
-            autoSave: sessionAutoSave({ companyId, store: registry.require("storage"), now: () => now().getTime(), audit: registry.require("audit-sink"), projects: runtime.flow.deps.projects, log }) },
+            autoSave: sessionAutoSave({ companyId, store: registry.require("storage"), now: () => now().getTime(), audit: registry.require("audit-sink"), projects: runtime.flow.deps.projects, log }),
+            // ONE-PLAN 1210 M6b: what the run proved goes into the project's profile (with the run as evidence; secret names only).
+            profile: sessionProfile({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }) }) },
           // Lead 4 W4: a hosted wiki build's callback: the requester's live standing, the project's own code host read for the citation re-read, and THIS company's wiki store as the page sink.
           wikiBuild: wikiBuildCallbackWiring({
             store: registry.require("storage"), companyId, now: () => now().getTime(),

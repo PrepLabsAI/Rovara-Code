@@ -278,19 +278,14 @@ function applyReport(ctx: RunContext, work: Work): void {
   const reported = ctx.tools.report();
   work.asks = [...ctx.tools.asks()];
   if (reported === undefined) return noReport(ctx, work);
-  const before = work.checks;
   work.install = reported.install.map((text) => ({ text }));
-  work.checks = reported.checks.map((check) => ({ id: check.id, label: check.label, text: check.text, ...(check.kind === undefined ? {} : { kind: check.kind }), ...resultOf(before, check.text) }));
+  // A result from before the AI ran belongs to a machine the AI then changed (a check that exited 127 because nothing was installed yet): it is never carried onto the final check. The clean copy runs the final checks (`verifyStep`).
+  work.checks = reported.checks.map((check) => ({ id: check.id, label: check.label, text: check.text, ...(check.kind === undefined ? {} : { kind: check.kind }) }));
   work.outcome = reported.outcome;
   if (reported.limit !== undefined) work.notes.push(redactText(reported.limit));
   if (work.outcome === "failed") work.reason = "install_failed";
   if (work.outcome === "needs_you" || work.asks.length > 0) { work.outcome = "needs_you"; work.reason = ASK_REASONS.find(([kind]) => work.asks.some((ask) => ask.kind === kind))?.[1] ?? "needs_choice"; }
 }
-
-const resultOf = (checks: Work["checks"], text: string): { result?: NonNullable<Work["checks"][number]["result"]> } => {
-  const result = checks.find((known) => known.text === text)?.result;
-  return result === undefined ? {} : { result };
-};
 
 function noReport(ctx: RunContext, work: Work): void {
   if (ctx.state.aiStop !== undefined) return needsYou(work, ctx.state.aiStop);
@@ -311,10 +306,12 @@ function addressAsk(ctx: RunContext, work: Work): void {
 
 async function verifyStep(ctx: RunContext, repository: SetupAgentRepository, work: Work): Promise<void> {
   if (work.outcome !== "ok" && work.outcome !== "limits") return;
-  // Nothing to install is nothing to prove.
-  const verified = work.install.length === 0 || (!ctx.over() && await verifyOnCleanCopy(ctx, repository, work));
-  work.verified = verified;
-  if (!verified && work.outcome === "ok") { work.outcome = "limits"; work.reason ??= "not_checked"; }
+  // Nothing to install is nothing to prove; a check with no result (the AI's own, never run on the final install) still needs the clean copy to run in.
+  const proveInstall = work.install.length > 0;
+  if (!proveInstall && work.checks.every((check) => check.result !== undefined)) { work.verified = true; return; }
+  const proved = !ctx.over() && await verifyOnCleanCopy(ctx, repository, work);
+  work.verified = proveInstall ? proved : true;
+  if (!work.verified && work.outcome === "ok") { work.outcome = "limits"; work.reason ??= "not_checked"; }
 }
 
 /** The final install lines, on a NEW copy at the pinned commit, in a NEW sandbox on a NEW workspace (the agent's own is already removed). True only if every line exits 0. */
@@ -332,6 +329,7 @@ async function verifyOnCleanCopy(ctx: RunContext, repository: SetupAgentReposito
     const directory = await ports.copyRepo(trusted, commitOf(repository), copyRoot, repository.name);
     fresh = freshSandbox(ctx, repository, copyRoot, directory);
     for (const line of work.install) if (await runLine(fresh, line.text, directory) !== 0) return failNote(work, "The install lines did not pass again on a clean copy of the code.");
+    await runCheckResults(ctx, fresh, work, directory);
     return true;
   } catch {
     return failNote(work, "Rovara could not check the install lines on a clean copy.");
@@ -344,8 +342,26 @@ async function verifyOnCleanCopy(ctx: RunContext, repository: SetupAgentReposito
 function freshSandbox(ctx: RunContext, repository: SetupAgentRepository, copyRoot: string, directory: string) {
   const sandbox = ctx.input.ports.createSandbox(ctx.network, { rootPath: copyRoot, id: `${ctx.input.operationId}-verify-${repository.name}` });
   const base = serialize(executionFor(SANDBOX_TARGET, { sandbox }).bashOperations(), ctx.refreshBlocked);
-  const hooks = { beforeCommand: () => ({ allow: !ctx.over() as true }), afterCommand: (record: SetupCommandRecord) => { ctx.emit(record); }, maxTimeoutSeconds: () => ctx.governor.secondsLeft() };
-  return { sandbox, shell: setupAgentShell({ base, hooks, checkFiles: () => ctx.checkFiles([{ ...repository, directory }]), pipefail: true }) };
+  const seen = { record: undefined as SetupCommandRecord | undefined };
+  const hooks = { beforeCommand: () => ({ allow: !ctx.over() as true }), afterCommand: (record: SetupCommandRecord) => { seen.record = record; ctx.emit(record); }, maxTimeoutSeconds: () => ctx.governor.secondsLeft() };
+  return { sandbox, seen, shell: setupAgentShell({ base, hooks, checkFiles: () => ctx.checkFiles([{ ...repository, directory }]), pipefail: true }) };
+}
+
+/**
+ * Each check that has no result yet, once, on the clean copy after its install lines passed, in the repository's own folder (`directory`, `repo/<name>`: where the checks are saved to run and replayed), never the workspace
+ * root. A failing check is a recorded result, as in the first run; a command the run refused (no time left) stays without one (it reads "not run", never "failed").
+ */
+async function runCheckResults(ctx: RunContext, fresh: ReturnType<typeof freshSandbox>, work: Work, directory: string): Promise<void> {
+  for (const check of work.checks) {
+    if (check.result !== undefined) continue;
+    if (ctx.over()) return;
+    const started = ctx.now();
+    fresh.seen.record = undefined;
+    const exitCode = await fresh.shell.operations.exec(check.text, directory, { onData: () => undefined, timeout: CHECK_SECONDS }).then((result) => result.exitCode, () => null);
+    const record = fresh.seen.record as SetupCommandRecord | undefined;
+    if (record === undefined) continue;
+    check.result = { status: record.timedOut ? "slow" : exitCode === 0 ? "passed" : "failed", seconds: Math.round((ctx.now() - started) / 1000) };
+  }
 }
 
 const runLine = (fresh: { shell: SetupAgentShell }, line: string, directory: string): Promise<number | null> =>

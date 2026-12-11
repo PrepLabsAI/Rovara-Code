@@ -5,6 +5,7 @@
 // This package imports nothing of Code's, so the keys, tones, words and action ids a client may want to recognise are inlined below; `tests/contract/code-api-standing.test.ts` proves they equal the ones Code computes with.
 import { z } from "zod";
 import { TaskStatusReaderSchema } from "./task-status.js";
+import { TaskRowViewWireSchema, TaskViewWireSchema } from "./task-view.js";
 
 /** The pill keys Code serves today (a newer Code may add one: read `pill.key` as a string). */
 export const STANDING_PILL_KEYS = ["needs_you", "needs_role", "working", "fixing", "waiting", "in_review", "stopped", "merged", "closed"] as const;
@@ -86,6 +87,8 @@ export type TaskRowStanding = z.infer<typeof TaskRowStandingSchema>;
 export const TaskListRowStatusSchema = z.object({
   standing: TaskRowStandingSchema.optional().catch(undefined),
   statusView: TaskStatusReaderSchema.optional().catch(undefined),
+  /** ONE-PLAN 1210 (M3): the row's task view (status word, headline, whose move, the one action, the stop or the wait): the same core as the task read's `view`, so a row and the page cannot disagree. Absent from a Code without it. */
+  view: TaskRowViewWireSchema.optional().catch(undefined),
 }).passthrough();
 export type TaskListRowStatus = z.infer<typeof TaskListRowStatusSchema>;
 
@@ -100,3 +103,6 @@ export const TaskStopReadSchema = z.object({
   operations: z.array(z.union([z.object({ stopLimit: z.string().min(1).max(40).optional().catch(undefined) }).passthrough(), z.unknown()])).optional().catch(undefined),
 }).passthrough();
 export type TaskStopRead = z.infer<typeof TaskStopReadSchema>;
+
+/** ONE-PLAN 1210 (M3): the task read's `view`, the full task view for the person reading (read tolerantly: a view that does not read is absent, never a failure). */
+export const TaskReadViewMemberSchema = TaskViewWireSchema.optional().catch(undefined);

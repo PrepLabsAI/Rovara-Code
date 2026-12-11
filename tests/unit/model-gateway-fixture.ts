@@ -1,3 +1,4 @@
+import { expect } from "vitest";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { createTaskTokenVerifier } from "../../packages/model-gateway/src/token.js";
 import { StaticInstallRegistry } from "../../packages/model-gateway/src/installs.js";
@@ -7,6 +8,8 @@ import { InMemoryEndedTasks } from "../../packages/model-gateway/src/ended.js";
 import { handleGateway, type GatewayDependencies, type GatewaySink } from "../../packages/model-gateway/src/server.js";
 
 export const now = 1_800_000_000_000;
+/** `expect.stringContaining` typed as the string it matches, for use inside an object a log line is compared with. */
+export const containing = (text: string): string => expect.stringContaining(text) as string;
 export const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 export const kid = createHash("sha256").update(keys.publicKey.export({ type: "spki", format: "der" })).digest("base64url").slice(0, 16);
 export const jwk = { ...keys.publicKey.export({ format: "jwk" }), kid, alg: "RS256", use: "sig", rovara_purpose: "task" };

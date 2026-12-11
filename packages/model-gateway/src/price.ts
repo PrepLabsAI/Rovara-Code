@@ -14,6 +14,8 @@ export interface Price extends TokenRates {
 export type PriceKind = "chat" | "embedding";
 export interface PriceOrigin { source: "litellm" | "aws" | "override"; fetchedAt: number }
 export interface ResolvedPrice extends Price { estimated: boolean; priceVersion?: number; knownTokenPrice?: true }
+/** The price a call in doubt is charged at, and whose rows it came from (`family_highest`: the model's family; `provider_highest`: the provider's cautious maximum). */
+export interface ConservativeRow { price: ResolvedPrice; basis: "family_highest" | "provider_highest" }
 export interface PriceSource {
   quoteBasis?(provider: string, model: string): { version: number; hash: string; fetchedAt: number; model: string } | undefined;
   correctionFor?(provider: string, model: string): (ResolvedPrice & { origin: PriceOrigin; priceVersion: number }) | undefined;
@@ -22,6 +24,8 @@ export interface PriceSource {
   floorFor?(provider: string, model: string): Price | undefined | Promise<Price | undefined>;
   fallbackFor?(provider: string, model: string): "per_request_price" | undefined | Promise<"per_request_price" | undefined>;
   cautiousFor?(provider: string, kind: PriceKind): Price | undefined | Promise<Price | undefined>;
+  /** D7: what a call whose own price is in doubt is charged at: the dearest known row of the model's family, else the provider's cautious maximum; an estimate. Absent or undefined: the gateway's flat ceiling. */
+  conservativeFor?(provider: string, model: string, kind: PriceKind): ConservativeRow | undefined | Promise<ConservativeRow | undefined>;
   /** The model's audio and video prices (product route, corrections of media calls). Absent: no media is priced. */
   mediaFor?(provider: string, model: string): MediaRates | undefined;
   /** Compatibility with R3a sources; snapshot sources use separate rates and kinds. */
