@@ -47,9 +47,12 @@ describe.skipIf(toolsDir === undefined)("the real Firebase Auth emulator behind 
     expect(answer.status).toBe(200);
     return (await answer.json()) as { idToken: string; localId: string };
   };
-  const adminAuth = (name: string) => {
-    const { initializeApp } = requireTools("firebase-admin/app") as typeof import("firebase-admin/app");
-    const { getAuth } = requireTools("firebase-admin/auth") as typeof import("firebase-admin/auth");
+  // `firebase-admin` is in no package.json (it lives only in the directory named above), so its types do not exist here: this is the small part of it the test uses.
+  type AdminClaims = { role?: unknown; admin?: unknown; email_verified?: unknown; aud?: unknown; email?: unknown };
+  type AdminAuth = { verifyIdToken: (token: string, checkRevoked?: boolean) => Promise<AdminClaims>; verifySessionCookie: (cookie: string, checkRevoked?: boolean) => Promise<AdminClaims> };
+  const adminAuth = (name: string): AdminAuth => {
+    const { initializeApp } = requireTools("firebase-admin/app") as { initializeApp: (options: { projectId: string }, name: string) => unknown };
+    const { getAuth } = requireTools("firebase-admin/auth") as { getAuth: (app: unknown) => AdminAuth };
     return getAuth(initializeApp({ projectId: config.firebase.projectId }, name));
   };
 

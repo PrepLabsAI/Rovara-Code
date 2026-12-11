@@ -20,7 +20,7 @@ const plan = (pageChecks: PageCheck[] | undefined = [pageCheck()], extra: Partia
   claims: [{ id: "1", text: 'The orders page has an "Export CSV" button' }, { id: "2", text: "A payment is never charged twice." }],
   notChanging: [], risks: [], decisions: [], ...(pageChecks === undefined ? {} : { pageChecks }), ...extra,
 });
-const table = (over: { plan?: PlanDocument; results?: Array<{ id: string; before: "pass" | "fail" | "not_run"; after: "pass" | "fail" | "not_run" }> | undefined; checkResults?: Array<{ checkId: string; status: "PASS" | "FAILED" }> } = {}) => {
+const table = (over: { plan?: PlanDocument; results?: ReadonlyArray<{ id: string; before: "pass" | "fail" | "not_run"; after: "pass" | "fail" | "not_run" }> | undefined; checkResults?: Array<{ checkId: string; status: "PASS" | "FAILED" }> } = {}) => {
   const p = over.plan ?? plan();
   return buildProofTable({ plan: p, checkResults: over.checkResults ?? [], scenarioRows: [], testProof: undefined, candidateDigest: undefined, ...pageCheckInputOf(p, "results" in over ? over.results : [{ id: "pc1.1", before: "fail", after: "pass" }]) });
 };
@@ -99,7 +99,7 @@ describe("from the pack to the description", () => {
     expect(pageAssertionOutcomesOfPack(pack, DIGEST, "e".repeat(64))).toBeUndefined();
     expect(pageAssertionOutcomesOfPack(pack, DIGEST, undefined)).toBeUndefined();
     // A pack written without the digest (before this rule), or with verdicts and no digest, is never read.
-    const legacy = addBrowserEvidenceToPack(basePack(), { ...outcome(rows), assertionsFor: undefined });
+    const legacy = addBrowserEvidenceToPack(basePack(), (({ assertionsFor: _digest, ...rest }) => rest)(outcome(rows)));
     expect(pageAssertionOutcomesOfPack(legacy, DIGEST, CHECKS_DIGEST)).toBeUndefined();
   });
 
