@@ -1,6 +1,6 @@
 import { beforeAll, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { call, caps, claims, MemorySink, mint, now, setup } from "./model-gateway-fixture.js";
+import { call, caps, claims, MemorySink, mint, now, setup, containing } from "./model-gateway-fixture.js";
 import { handleGateway } from "../../packages/model-gateway/src/server.js";
 import { createAnswersRoutes, ANSWERS_PATH, ANSWERS_STEP } from "../../packages/model-gateway/src/answers-route.js";
 import { toChatCompletions } from "../../packages/model-gateway/src/agent-openai.js";
@@ -281,7 +281,7 @@ it("includes image tokens in the atomic budget hold before any provider send", a
   expect(reserve).toHaveBeenCalledOnce(); expect(reserve.mock.calls[0]![0].estimateMicros).toBeGreaterThan(500);
   expect(f.sent).toHaveLength(0);
 });
-it("checks cache-write evidence in bands reached only by image tokens", async () => {
+it("checks cache-write evidence in bands reached only by image tokens (logged, never refused: D7)", async () => {
   const f = await world(model, true, true); const reserve = vi.spyOn(f.meter, "reserve");
   const prices = f.deps.prices!; const effective = prices.effectiveFor!.bind(prices);
   f.deps.prices = { priceFor: prices.priceFor.bind(prices), quoteBasis: prices.quoteBasis!.bind(prices), effectiveFor: async (...args) => {
@@ -291,14 +291,15 @@ it("checks cache-write evidence in bands reached only by image tokens", async ()
   const block = image(header("png", 8000, 8000));
   f.body.messages[0]!.content.push(...Array.from({ length: 7 }, () => block));
   const result = await call(f.deps, f.body, f.token);
-  expect(result.status).toBe(409); expect(result.text()).toMatch(/cache.write price/iu);
-  expect(reserve).not.toHaveBeenCalled(); expect(f.sent).toHaveLength(0);
+  // The band is still found (the doubt names it), and the call is held and sent at the derived write rate instead of being refused.
+  expect(result.status).toBe(200); expect(f.logs.filter((line) => (line as { event?: unknown }).event === "price_doubt_charged")).toEqual([expect.objectContaining({ reasons: containing("cache_write_price_unknown") })]);
+  expect(reserve).toHaveBeenCalledOnce(); expect(f.sent).toHaveLength(1);
 });
 
 it("rejects otherwise valid image data with a noncanonical base64 suffix", () => {
   for (const suffix of ["!", "\n"]) expect(guard([{ ...image(), source: { ...image().source, data: image().source.data + suffix } }])).toMatchObject({ inputBounded: false });
 });
-it("includes the tool allowance when checking image-reached cache bands", async () => {
+it("includes the tool allowance when checking image-reached cache bands (logged, never refused: D7)", async () => {
   const f = await world(model, true, true); const reserve = vi.spyOn(f.meter, "reserve");
   const prices = f.deps.prices!; const effective = prices.effectiveFor!.bind(prices);
   f.deps.prices = { priceFor: prices.priceFor.bind(prices), quoteBasis: prices.quoteBasis!.bind(prices), effectiveFor: async (...args) => ({ ...await effective(...args), derived: [{ aboveTokens: 32000, keys: ["cacheWrite1hMicrosPerMTok"] }] }) };
@@ -310,8 +311,8 @@ it("includes the tool allowance when checking image-reached cache bands", async 
   const imageInput = forwardedBytes - 6 * block.source.data.length + 5 * 5040 + 320;
   padding.text = "x".repeat(32001 - 4096 - imageInput);
   const result = await call(f.deps, request, f.token);
-  expect(result.status).toBe(409); expect(result.text()).toMatch(/cache.write price/iu);
-  expect(reserve).not.toHaveBeenCalled(); expect(f.sent).toHaveLength(0);
+  expect(result.status).toBe(200); expect(f.logs.filter((line) => (line as { event?: unknown }).event === "price_doubt_charged")).toEqual([expect.objectContaining({ reasons: containing("cache_write_price_unknown") })]);
+  expect(reserve).toHaveBeenCalledOnce(); expect(f.sent).toHaveLength(1);
 });
 
 it.each(["openai", "openrouter", "endpoint"] as const)("%s still refuses valid inline images while accepting plain text", provider => {
@@ -331,13 +332,13 @@ it("keeps the shared stale-authorization sentence for a non-image unbounded bloc
   expect(result.status).toBe(409); expect(result.text()).toContain("AI source or price changed; pause this run for fresh authorization.");
   expect(result.text()).not.toContain("can't be priced"); expect(reserve).not.toHaveBeenCalled(); expect(f.sent).toHaveLength(0);
 });
-it("hosted answers with images require a signed price before any hold or send", async () => {
+it("hosted answers with images and no signed price still end before any hold or send: nothing names the source to bill (503, not a price refusal)", async () => {
   const f = await world(); const reserve = vi.spyOn(f.meter, "reserve");
   f.deps.answers = createAnswersRoutes({ keys: f.deps.agentKeys!, meter: f.meter, companyCaps: f.deps.caps, limits: { limitFor: async () => undefined }, modelLimits: f.deps.modelLimits, transport: f.deps.transport,
     rovaraDefault: { ai: f.deps.agentAi!.rovara!, sources: f.deps.agentAi!.sources } });
   const sink = new MemorySink();
   await handleGateway(f.deps, { method: "POST", url: ANSWERS_PATH, headers: { "content-type": "application/json", "x-api-key": mint({ mdl: [model], stp: ANSWERS_STEP }) }, body: (async function* () { yield Buffer.from(JSON.stringify(f.body)); })() }, sink);
-  expect(sink.status).toBe(409); expect(reserve).not.toHaveBeenCalled(); expect(f.sent).toHaveLength(0);
+  expect(sink.status).toBe(503); expect(reserve).not.toHaveBeenCalled(); expect(f.sent).toHaveLength(0);
 });
 it("fails closed when a truncated JPEG fill-marker run cannot supply a dimension segment", () => {
   expect(guard([image(Buffer.from("ffd8ffffffff", "hex"), "jpeg")])).toMatchObject({ inputBounded: false });

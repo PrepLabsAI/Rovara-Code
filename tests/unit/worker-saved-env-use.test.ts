@@ -2,7 +2,7 @@
 // the generated one with hooks off, and the default branch is fetched and checked out over the seed. ANY failure clones fresh, reports the step, and leaves nothing behind.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { SAVED_ENV_LABEL_KEY, SAVED_ENV_LABEL_REVISION, parseCommandLine, savedEnvRepositoryName, savedEnvStepMarksStale, type ProjectDefinition, type PrepareSavedEnv, type SavedEnvRegistryAuth, type SavedEnvUseStep } from "../../packages/contracts/src/index.js";
 import { prepareWorkspace, type PrepareWorkspaceOptions, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
 import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
+import { commitCandidateWorktree } from "../../packages/worker/src/verification/candidate.js";
 import { checkSeedTree, replaceFileExclusively, savedEnvMaterializer, seededGitConfig, type SavedEnvUseOptions } from "../../packages/worker/src/saved-env/use.js";
 
 const cleanup: string[] = [];
@@ -584,5 +585,22 @@ describe("a failure after the seed was used starts over without it (review B1)",
     const calls: string[] = [];
     await expect(run(f, fakeDocker(f, { pull: 1 }), { project: withSetup(), prepare: { readOnly: false, commandRunner: async () => { calls.push("run"); return { exitCode: 1, stdout: "", stderr: "broken" }; } } })).rejects.toThrow();
     expect(calls).toEqual(["run"]);
+  });
+
+  // Setup base (plan 6.4): a seed made by an earlier install already holds its lock file in the work tree. That is setup output too: it was NOT "there before the install" in any sense the task owns,
+  // so it must stay out of the agent's change in a run whose workspace was seeded (a review run's re-prepared workspace included).
+  it("a lock file the saved environment's seed already holds is setup output, not the agent's change", async () => {
+    const f = await fixture();
+    await writeFile(join(f.image, "seed", "svc", "package-lock.json"), "{\n  \"lockfileVersion\": 3\n}\n");
+    const r = await run(f, fakeDocker(f), { project: withSetup(), prepare: { readOnly: false, bestEffort: {}, commandRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }) } });
+    expect(r.manifest.complete).toBe(true);
+    expect(r.fallbacks).toEqual([]);
+    const root = await realpath(r.rootPath); // the worker names its canonical root
+    const svc = join(root, "svc");
+    expect(existsSync(join(svc, "package-lock.json"))).toBe(true);
+    await writeFile(join(svc, "app.js"), "three\n"); // the agent's change
+    const base = git(svc, "rev-parse", "HEAD");
+    await commitCandidateWorktree([{ repositoryId: "svc", directory: svc, baseCommitSha: base, installBaselineRoot: root }]);
+    expect(git(svc, "diff", "--name-only", base, "HEAD").split("\n").filter(Boolean)).toEqual(["app.js"]);
   });
 });

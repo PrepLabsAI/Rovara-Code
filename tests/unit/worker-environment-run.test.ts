@@ -90,8 +90,10 @@ async function world(options: Options = {}) {
   let control: Parameters<EnvironmentRunPorts["register"]>[0] | undefined;
   const steeredLive: string[] = [];
   let aborted = 0;
+  const cwds: Array<{ sandbox: string; command: string; cwd: string }> = [];
   const opsFor = (id: string): BashOperations => ({
-    async exec(command, _cwd, opts) {
+    async exec(command, cwd, opts) {
+      cwds.push({ sandbox: id, command, cwd });
       if (command === options.stopAt) await control?.abort();
       const key = `${id}|${command}`;
       calls.set(key, (calls.get(key) ?? 0) + 1);
@@ -153,7 +155,7 @@ async function world(options: Options = {}) {
     ...(options.registryCheck === undefined ? {} : { registryCheck: options.registryCheck }),
   };
   const rows = () => callbacks.filter((body) => body["kind"] === "repo_result");
-  return { input, order, callbacks, rows, steeredLive, control: () => control!, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts, aborted: () => aborted, rootPath, copyRoots: copyRoots, cacheSeen, homeCacheSeen };
+  return { input, order, callbacks, cwds, rows, steeredLive, control: () => control!, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts, aborted: () => aborted, rootPath, copyRoots: copyRoots, cacheSeen, homeCacheSeen };
 }
 
 describe("a repository whose scan is clean", () => {
@@ -201,6 +203,46 @@ describe("what starts the AI", () => {
     expect(w.sessionsOpened()).toBe(1);
     expect(w.rows()[0]).toMatchObject({ outcome: "ok", verified: true, install: [{ text: "npm install" }], aiCents: 5 });
     expect(w.order).toContain(`exec:${OPERATION}-verify-web:npm install`);
+  });
+  // Beta 12-10: a Python repository with no install line in its files. Its check `.venv/bin/pytest ...` exited 127 on the first, deterministic run (nothing was installed yet); the AI then built the .venv and the tests passed, but
+  // the stale 127 was carried onto the final check, so the page read "0 of 1 check passed" beside a setup that worked. The final check now runs on the clean copy, in the repository's folder, after the install lines passed.
+  describe("a check that exited 127 before the AI installed what it needs", () => {
+    const CHECK = ".venv/bin/pytest -q --junitxml=reports/junit.xml";
+    const INSTALL = ["python3 -m venv .venv", ".venv/bin/pip install pytest", "mkdir -p reports"];
+    const python = (repo: string) => scanOf(repo, [], [["unit", CHECK]]);
+    const fixed = { withAi: true, scans: { "fx-py-small": python("fx-py-small") }, repos: ["fx-py-small"],
+      exit: ({ sandbox, command }: { sandbox: string; command: string }) => (command === CHECK && !sandbox.includes("-verify-") ? 127 : 0),
+      prompt: async ({ bash, tools }: Parameters<NonNullable<Options["prompt"]>>[0]) => {
+        for (const line of INSTALL) await bash.exec(line, "/work", { onData: () => undefined });
+        await use(tools, "report_repo", { install: INSTALL, checks: [{ id: "unit", label: "pytest unit tests", text: CHECK, kind: "test" }], outcome: "ok" });
+      } } satisfies Options;
+    it("is proved on the clean copy: the check reads passed (never the stale 127), and it ran in the repository's folder, not the workspace root", async () => {
+      const w = await world(fixed);
+      await runEnvironmentSession(w.input);
+      expect(w.rows()[0]).toMatchObject({ outcome: "ok", verified: true, install: INSTALL.map((text) => ({ text })), checks: [{ id: "unit", text: CHECK, result: { status: "passed" } }] });
+      const first = w.cwds.find((entry) => entry.command === CHECK && !entry.sandbox.includes("-verify-"))!;
+      expect(first.cwd).toBe(join(w.rootPath, "repo", "fx-py-small"));
+      const proved = w.cwds.filter((entry) => entry.command === CHECK && entry.sandbox === `${OPERATION}-verify-fx-py-small`);
+      expect(proved).toHaveLength(1);
+      expect(proved[0]!.cwd).toBe(join(w.copyRoots[0]!, "fx-py-small"));
+      expect(proved[0]!.cwd).not.toBe(w.copyRoots[0]);
+      // after every install line, so the .venv exists when the check runs
+      const order = w.order.filter((entry) => entry.startsWith(`exec:${OPERATION}-verify-fx-py-small:`));
+      expect(order.at(-1)).toBe(`exec:${OPERATION}-verify-fx-py-small:${CHECK}`);
+      expect(order).toHaveLength(INSTALL.length + 1);
+    });
+    it("a check that still fails on the clean copy is a recorded failed result, not a setup problem", async () => {
+      const w = await world({ ...fixed, exit: ({ command }) => (command === CHECK ? 1 : 0) });
+      await runEnvironmentSession(w.input);
+      expect(w.rows()[0]).toMatchObject({ verified: true, checks: [{ id: "unit", result: { status: "failed" } }] });
+    });
+    it("a clean copy whose install lines fail leaves the check without a result (not run), never a stale failed one", async () => {
+      const w = await world({ ...fixed, exit: ({ sandbox, command }) => (command === CHECK && !sandbox.includes("-verify-") ? 127 : sandbox.includes("-verify-") && command === INSTALL[1] ? 1 : 0) });
+      await runEnvironmentSession(w.input);
+      const check = (w.rows()[0]!["checks"] as Array<Record<string, unknown>>)[0]!;
+      expect(w.rows()[0]).toMatchObject({ outcome: "limits", verified: false });
+      expect(check["result"]).toBeUndefined();
+    });
   });
   it("with no AI set up, a repository that needs it ends `needs you`, and the other repositories still finish", async () => {
     const w = await world({ repos: ["web", "api"], exit: ({ sandbox, command }) => (sandbox.endsWith("-web") && command === "npm ci" ? 1 : 0) });

@@ -48,8 +48,9 @@ describe("the one route table", () => {
     // AUTH-SESSIONS: seven developer rows, the person's own sessions and sign-in alerts (web app only in practice, full access in the table), after the members sign-ins rows (224 became 231). Only their scope: no schema, no version bump.
     // IDENTITY-LINK (AUTH-IDENTITY #21): four more developer rows, GET /v1/dev/me/identity-link and POST .../start, .../finish and .../decline, full access only (231 became 235). No schema, no version bump.
     // TE-H1 BROWSER-EVIDENCE (Code API 1.43): three app rows, GET, PUT and DELETE /v1/app/projects/{project}/browser-evidence (a project's browser-evidence recipe; company owner or admin only), after the per-repo rules rows (114 became 117). The PUT and DELETE rows carry schemas, so the version moves (1.42 became 1.43).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([235, 117]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("54bf4ad99c572eb89ade36b0ed9a0daed74f104d28d1284aa2afe900f61e6a14");
+    // ONE-PLAN 1210 (M3): one more developer row, GET /v1/dev/tasks/{taskId}/view (the task view alone, with an ETag), 235 became 236; Code API 1.44.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([236, 117]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("48bf8948f789b883cdef70480f4a0b7faadb8e64605efd93a25b4ef2adf15d82");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("a75c18aa15c50623313a312714a5684cfe80513d92a838715275d6517ba0cd08");
   });
 
@@ -66,7 +67,7 @@ describe("the one route table", () => {
       else expect(["id", "method", "path", "requires", "response"].every((key) => keys.includes(key)) && keys.every((key) => ["id", "method", "path", "requires", "webAppOnly", "request", "response", "errors", "example"].includes(key)), keyOf(route)).toBe(true);
     }
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([
-      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.skip", "environment.session.journal", "environment.save", "addresses.read", "addresses.add", "addresses.remove", "environment.revisions", "environment.restore", "environment.builds.read", "environment.builds.start", "secrets.read", "secrets.save", "secrets.delete", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline", "tasks.comments.create", "tasks.comments.resolve",
+      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.skip", "environment.session.journal", "environment.save", "addresses.read", "addresses.add", "addresses.remove", "environment.revisions", "environment.restore", "environment.builds.read", "environment.builds.start", "secrets.read", "secrets.save", "secrets.delete", "tasks.list", "tasks.read", "tasks.view", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline", "tasks.comments.create", "tasks.comments.resolve",
       "company.github.read", "company.slack.read", "slack.channels.list", "slack.channel.read", "company.linear.read",
       "project.rules.read", "project.rules.save",
       "project.browserEvidence.read", "project.browserEvidence.save", "project.browserEvidence.delete",

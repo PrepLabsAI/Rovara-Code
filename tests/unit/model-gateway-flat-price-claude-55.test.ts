@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { call, claims, mint, now, setup } from "./model-gateway-fixture.js";
+import { call, claims, mint, now, setup, containing } from "./model-gateway-fixture.js";
 import { fetchAWS, fetchLiteLLM } from "../../packages/model-gateway/src/price-sources.js";
 import { InMemoryPriceSnapshotStore, validSnapshot } from "../../packages/model-gateway/src/price-snapshot.js";
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
@@ -226,7 +226,7 @@ async function world(catalog: string) {
   const f = setup({ prices, agentKeys: keys, chargeReceipts: { source: (_claims, _model, resolved) => resolved } });
   f.deps.agentAi = { sources, rovara: { ...rovara, transport: f.deps.transport } };
   const sink = await call(f.deps, bigCached(), mint({ mdl: [pi.model], runPrice: grant }));
-  return { sink, lines: refusals(f.logs), sent: f.calls.length, grant };
+  return { sink, lines: refusals(f.logs), sent: f.calls.length, grant, logs: f.logs };
 }
 describe("the server price path for a cached call over 200k input tokens", () => {
   it("Opus 5.5 and Sonnet 5.5 are admitted and sent", async () => {
@@ -235,9 +235,10 @@ describe("the server price path for a cached call over 200k input tokens", () =>
       expect([id, w.sink.status, w.lines, w.sent]).toEqual([id, 200, [], 1]);
     }
   });
-  it("a model not on the list is still refused with cache_write_price_unknown, the call never sent", async () => {
+  it("a model not on the list keeps its derived 2x band: the call is logged as cache_write_price_unknown, sent and charged at the derived rates, never refused (D7)", async () => {
     const w = await world(FABLE);
-    expect(w.lines).toEqual([{ event: "refused", code: "run_price_authorization_required", status: 409, route: "agent", payer: "rovara", reason: "cache_write_price_unknown" }]);
-    expect([w.sink.status, w.sent]).toEqual([409, 0]);
+    expect(w.lines).toEqual([]);
+    expect([w.sink.status, w.sent]).toEqual([200, 1]);
+    expect(w.logs.filter((line) => (line as { event?: unknown }).event === "price_doubt_charged")).toEqual([{ event: "price_doubt_charged", reasons: containing("cache_write_price_unknown"), charge: "completed_rates" }]);
   });
 });

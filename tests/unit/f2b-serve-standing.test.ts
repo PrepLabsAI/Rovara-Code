@@ -532,12 +532,12 @@ describe("a work-list row's standing is cheap: the offers are asked only where t
     return reads;
   }
 
-  it("a normal row (a pull request waits) is bounded and asks no offers, and a decision row still asks for them", async () => {
+  it("a normal row (a step is running) is bounded and asks no offers, a pull request that waits asks them for the view's one action, and a decision row still asks for them", async () => {
     const world = await hosted();
     const asRow = () => world.routes.taskStanding(world.own, world.taskId, { offers: "decision-only" });
     const full = () => world.routes.taskStanding(world.own, world.taskId);
-    await world.put(merging());
-    expect((await full())?.standing.pill.key, "a state that needs nobody").toBe("in_review");
+    await world.put(wf({ stage: "IMPLEMENT", state: "RUNNING", revision: 9 }));
+    expect((await full())?.standing.pill.key, "a state that needs nobody").toBe("working");
     world.faults.ownerReads = 0;
     const rowReads = await readsOf(world, asRow), fullReads = await readsOf(world, full);
     // The owner rule is asked once per standing (the offers take the standing already read, not a second one).
@@ -549,6 +549,14 @@ describe("a work-list row's standing is cheap: the offers are asked only where t
     const [row, whole] = [await asRow(), await full()];
     expect(row?.standing.pill).toEqual(whole?.standing.pill);
     expect(row?.statusView).toEqual(whole?.statusView);
+    // ONE-PLAN 1210 (M3): a pull request that waits is in review, and the row's task view names the person's one action there, so the offers are asked
+    // (the row's view and the task read's view say the same thing); the reads stay bounded and the pill is still the full one's.
+    await world.put(merging());
+    expect((await full())?.standing.pill.key, "a state that needs nobody").toBe("in_review");
+    const waiting = await asRow();
+    expect(waiting?.standing.pill).toEqual((await full())?.standing.pill);
+    expect(waiting?.view).toEqual((await full())?.view);
+    expect(await readsOf(world, asRow)).toBeLessThanOrEqual(DECISION_ROW_READS_MAX);
     // A decision state: the pill depends on the offers, so they are asked, and the row's pill equals the full one.
     await world.put(blockedReview());
     const decision = await asRow();
