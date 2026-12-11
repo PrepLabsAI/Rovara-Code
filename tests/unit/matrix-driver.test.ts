@@ -2,7 +2,7 @@
 // acknowledgements the card asks for, waits for the pull request to settle, reads the surfaces, runs the oracle, ALWAYS cancels the task, and turns a broken fixture or platform into ENV.
 import { describe, expect, it } from "vitest";
 import { BetaApi, hiddenRepoProblem, stringsIn } from "../../scripts/matrix/api.js";
-import { CELLS } from "../../scripts/matrix/cells.js";
+import { CELLS, selectCells } from "../../scripts/matrix/cells.js";
 import { approveBody, planCardOf, runTrial, type DriverContext } from "../../scripts/matrix/driver.js";
 import { scoreTrial } from "../../scripts/matrix/score.js";
 import type { Cell, OracleResult } from "../../scripts/matrix/types.js";
@@ -15,11 +15,13 @@ const PR = "https://github.com/fixture-org/matrix-orders-web/pull/7";
 type Call = { method: string; path: string; body?: Record<string, unknown>; headers: Record<string, string> };
 type Reply = { status?: number; body?: unknown };
 
-interface World { ctx: DriverContext; calls: Call[]; clock: { now: number }; resets: string[]; cleaned: string[][] }
+interface World { ctx: DriverContext; calls: Call[]; clock: { now: number }; resets: string[]; cleaned: string[][]; judgedAfterCalls: number[] }
 
-function world(options: { reads: unknown[]; card?: unknown; resetOk?: boolean; startReply?: Reply; approveStatus?: number; approveStatuses?: number[]; oracle?: OracleResult; latencyMs?: number; failFetch?: (call: Call, nth: number) => boolean }): World {
+function world(options: { reads: unknown[]; card?: unknown; resetOk?: boolean; startReply?: Reply; approveStatus?: number; approveStatuses?: number[]; continueReplies?: Reply[]; oracle?: OracleResult; latencyMs?: number; failFetch?: (call: Call, nth: number) => boolean }): World {
   const nthByPath = new Map<string, number>();
   let approvals = 0;
+  let continues = 0;
+  const judgedAfterCalls: number[] = [];
   const calls: Call[] = [];
   const clock = { now: 0 };
   let readIndex = 0;
@@ -30,6 +32,7 @@ function world(options: { reads: unknown[]; card?: unknown; resetOk?: boolean; s
     if (call.path === "/v1/dev/tasks/task-1") return { body: { task: options.reads[Math.min(readIndex++, options.reads.length - 1)] } };
     if (call.path === "/v1/dev/tasks") return { body: { tasks: [{ taskId: "task-1", ...(options.reads[options.reads.length - 1] as object) }] } };
     if (call.path === "/v1/app/decisions") return { body: options.card === undefined ? { cards: [], total: 0, tabs: {}, details: {}, digests: {}, dropped: 0 } : { cards: [options.card], total: 1, tabs: {}, details: {}, digests: { "approve_plan:p1": DIGEST }, dropped: 0 } };
+    if (call.path.endsWith("/continue")) return options.continueReplies?.[continues++] ?? options.continueReplies?.at(-1) ?? { body: { task: { taskId: "task-1" } } };
     if (call.path.endsWith("/approve")) return { status: options.approveStatuses?.[approvals++] ?? options.approveStatus ?? 200, body: {} };
     return { body: {} };
   };
@@ -48,9 +51,9 @@ function world(options: { reads: unknown[]; card?: unknown; resetOk?: boolean; s
     api: new BetaApi("https://app.beta.example.test/", "bot-token-value", { fetch: fakeFetch, sleep: async (milliseconds) => { clock.now += milliseconds; } }), pollMs: 5000, marker: "[rv-abc12345]", project: (cell) => `proj-${cell.repo}`,
     now: () => clock.now, sleep: async (milliseconds) => { clock.now += milliseconds; },
     fixtures: { reset: async (cell) => { resets.push(cell.id); return options.resetOk ?? true; }, cleanup: async (_cell, urls) => { cleaned.push([...urls]); } },
-    oracle: { judge: async () => options.oracle ?? { ran: true, hiddenPassed: 3, hiddenFailed: 0, changedPaths: ["README.md"] } },
+    oracle: { judge: async () => { judgedAfterCalls.push(calls.length); return options.oracle ?? { ran: true, hiddenPassed: 3, hiddenFailed: 0, changedPaths: ["README.md"] }; } },
   };
-  return { ctx, calls, clock, resets, cleaned };
+  return { ctx, calls, clock, resets, cleaned, judgedAfterCalls };
 }
 
 const building = { statusView: { state: "building" }, updatedAt: "1970-01-01T00:00:00.000Z" };
@@ -279,5 +282,87 @@ describe("the hidden repo's pre-flight", () => {
 
   it("scans every string of a nested answer", () => {
     expect(stringsIn({ a: ["X", { b: "Y" }], c: 3 })).toEqual(["x", "y"]);
+  });
+});
+
+describe("the follow-up step (W9)", () => {
+  const W9 = CELLS.find((cell) => cell.id === "W9")!;
+  const continues = (calls: Call[]): Call[] => calls.filter((call) => call.method === "POST" && call.path === "/v1/dev/tasks/task-1/continue");
+  const taskReads = (calls: Call[]): number[] => calls.flatMap((call, index) => (call.method === "GET" && call.path === "/v1/dev/tasks/task-1" ? [index] : []));
+  // The first ending (two reads settle it), the stale read of it right after the send, the task working again, then the second ending.
+  const twoRounds = [building, withPr, withPr, withPr, building, withPr, withPr];
+
+  it("is selected by default, in its group and by its name", () => {
+    expect(selectCells(CELLS, []).map((cell) => cell.id)).toContain("W9");
+    expect(selectCells(CELLS, ["group:B"]).map((cell) => cell.id)).toContain("W9");
+    expect(selectCells(CELLS, ["W9"]).map((cell) => cell.id)).toEqual(["W9"]);
+  });
+
+  it("sends the cell's second request once the first pull request is open, waits for the task to work again, and judges the pull request only after the second ending", async () => {
+    const { ctx, calls, judgedAfterCalls } = world({ reads: twoRounds });
+    const observation = await runTrial(ctx, W9, 1);
+    const [sent, ...more] = continues(calls);
+    expect(more).toEqual([]);
+    expect(sent!.body).toMatchObject({ instructions: W9.followUp });
+    expect(sent!.body!["requestId"]).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(sent!.headers["authorization"]).toBe("Bearer bot-token-value");
+    expect(taskReads(calls).filter((index) => index < calls.indexOf(sent!))).toHaveLength(3); // the first ending needed two reads of the same ending after the working one
+    expect(observation.followUp).toMatchObject({ httpStatus: 200, accepted: true, restarted: true });
+    expect(observation.timeline.map((point) => point.word)).toContain("working");
+    expect(observation.timeline.filter((point) => point.word !== "working")).toHaveLength(5); // the first ending's two reads, the stale read, the second ending's two reads
+    expect(judgedAfterCalls).toHaveLength(1);
+    expect(judgedAfterCalls[0]).toBeGreaterThan(taskReads(calls).at(-3)!); // after the reads of the second ending, never between the two endings
+    expect(observation.final?.pullRequestUrls).toEqual([PR]);
+    expect(observation.timedOut).toBe(false);
+    expect(observation.oracle).toMatchObject({ ran: true });
+    expect(calls.some((call) => call.path === "/v1/dev/tasks/task-1/cancel")).toBe(true);
+  });
+
+  it("does not take the first ending read again for the second: a task that never starts on the follow-up is judged as it stands, and the record says it never restarted", async () => {
+    const { ctx, calls, clock } = world({ reads: [building, withPr] });
+    const observation = await runTrial(ctx, W9, 1);
+    expect(continues(calls)).toHaveLength(1);
+    expect(observation.followUp).toMatchObject({ accepted: true, restarted: false });
+    expect(observation.timedOut).toBe(false);
+    expect(clock.now).toBeLessThan(W9.timeLimitMinutes * 60_000);
+    expect(observation.oracle).toMatchObject({ ran: true });
+  });
+
+  it("asks again, with the SAME request id, while the product says the task is still busy, and does not wait out the first ending twice", async () => {
+    const busyReply = { status: 409, body: { error: { code: "TASK_BUSY", message: "still working" } } };
+    const { ctx, calls } = world({ reads: twoRounds, continueReplies: [busyReply, busyReply, { status: 200, body: {} }] });
+    const observation = await runTrial(ctx, W9, 1);
+    const sent = continues(calls);
+    expect(sent).toHaveLength(3);
+    expect(new Set(sent.map((call) => call.body!["requestId"])).size).toBe(1);
+    expect(observation.followUp).toMatchObject({ accepted: true, httpStatus: 200 });
+  });
+
+  it("records a refused follow-up as the product answered it, waits for nothing, and judges the first ending", async () => {
+    const { ctx, calls, judgedAfterCalls } = world({ reads: [building, withPr], continueReplies: [{ status: 400, body: { error: { code: "WORKSPACE_BUSY" } } }] });
+    const observation = await runTrial(ctx, W9, 1);
+    expect(continues(calls)).toHaveLength(1);
+    expect(observation.followUp).toEqual(expect.objectContaining({ accepted: false, httpStatus: 400, restarted: false }));
+    expect(judgedAfterCalls).toHaveLength(1);
+    expect(observation.oracle).toMatchObject({ ran: true });
+  });
+
+  it("sends nothing when the first round ended without a pull request, and no other cell ever sends one", async () => {
+    const none = world({ reads: [needsPlan] });
+    const first = await runTrial(none.ctx, W9, 1);
+    expect(continues(none.calls)).toEqual([]);
+    expect(first.followUp).toBeUndefined();
+    const other = world({ reads: [building, withPr] });
+    const second = await runTrial(other.ctx, D1, 1);
+    expect(continues(other.calls)).toEqual([]);
+    expect(second.followUp).toBeUndefined();
+  });
+
+  it("counts both rounds against the cell's one time limit", async () => {
+    const { ctx } = world({ reads: [building, withPr, withPr, withPr, building] });
+    const observation = await runTrial(ctx, W9, 1);
+    expect(observation.followUp).toMatchObject({ accepted: true, restarted: true });
+    expect(observation.timedOut).toBe(true);
+    expect(observation.endedAtMs - observation.startedAtMs).toBeGreaterThanOrEqual(W9.timeLimitMinutes * 60_000);
   });
 });

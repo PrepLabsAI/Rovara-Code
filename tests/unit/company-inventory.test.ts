@@ -230,6 +230,7 @@ it("pins S3 migration text and every catalog constructor caller, including all w
     "packages/broker/src/core/e2e/hosted-authority.ts": [0, 1], // hosted round authority reads the company-scoped catalog and returns an atomic condition; no catalog write.
     "packages/broker/src/core/project-incarnation.ts": [0, 1], // retention reads the existing catalogue witness; no catalogue writer
     "packages/broker/src/core/task-flow/project-source.ts": [0, 1],
+    "packages/broker/src/core/test-env/setup-baseline.ts": [0, 1], // ONE-PLAN 1210 M6a: one read of the project's catalog row for its current revision number (the baseline row's revision); no catalog write.
     "packages/broker/src/core-host/app/lessons-repos.ts": [0, 1],
     "packages/broker/src/core-host/app/projects.ts": [0, 3], // local-only company writer + read (no AWS legacy transaction)
   };

@@ -62,7 +62,7 @@ describe("P1 review: production pipeline", () => {
     // MACHINE-IMAGE round 3 (2026-11-30): re-pinned from ff0777990fc1c107f08477221131e85d1ac9e6edf464a8e830b262bed5a999fb; only TagMachineImages gained Null aws:TagKeys false (see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts).
     // PIPELINE-TRIGGER-ENVIRONMENT (2026-12-06; pin before it: 8589ba63dd0fd376e4232af045b8894c258d30be96bed7f7d798d5d4d5a4dcf4): the mainline push trigger's packages FilePaths include gains aws-adapters, environment and gateway-client. Nothing else changed.
     // RELEASE-DATA-WAS-NOW (2026-12-10): re-pinned from 5afe2804ed169c5ff3c8fa2a029e73f8f8fa313b772a2c8fcb169e3d289a834f; see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts.
-    expect(digest).toBe("ac29d3c255f6ef0cb3865a9ec57a5fba8b2b5ff9e37a42d658543fa3b77f2fde");
+    expect(digest).toBe("3aab8ae653655775f639ad60fc9f5542ba0005db7cef29ab8983f72ee9f85e01");
   });
 });
 

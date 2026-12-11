@@ -14,6 +14,7 @@ import { OperationStatusSchema } from "./operation.js";
 import { cleanDisplayName } from "./display-name.js";
 import { TaskRowStandingSchema } from "@preplabsai/rovara-code-api";
 import { TaskStatusSchema } from "./task-status.js";
+import { TaskRowViewSchema } from "./task-view-core.js";
 
 export const DEVELOPER_TASK_OWNER_ISSUER = "agentx-developer-task";
 
@@ -401,6 +402,8 @@ export const DeveloperTaskListDetailSchema = z.object({
   standing: TaskRowStandingSchema.optional(),
   /** M1 STATUS: the person-free status line of the same rule (`taskStatusText` says it), as the task read's `statusView`. */
   statusView: TaskStatusSchema.optional(),
+  /** ONE-PLAN 1210 (M3): the core of the task view for the person reading the list (stage, status word, headline, whose move, the one action, the stop or the wait): the SAME call and the same words as the task read's `view`, so a row and the page cannot disagree. Left out where the standing is not served. */
+  view: TaskRowViewSchema.optional().catch(undefined),
   /** The block of a task that waits for a place: its place in line, why, and who holds the places (`DeveloperTaskListQueueSchema`). */
   queue: DeveloperTaskListQueueSchema.optional(),
   /** A task that started from the queue under a per-task limit lowered while it waited, as the task read serves it: for a reader who may see the task's money the limit and the card's line with the amount, for any other reader the same line without amounts. Absent on every other task. */

@@ -22,7 +22,8 @@ import { PROJECT_RULES_EXAMPLE, ProjectRulesSaveRequestSchema, ProjectRulesViewS
 import { TaskBlockedWireSchema } from "./task-blocked.js";
 import { TASK_EXISTING_READ_EXAMPLES, TaskCommentCreateRequestSchema, TaskCommentResolveRequestSchema, TaskCommentWriteReadSchema, TaskCommentsReadSchema, TaskDiffReadSchema, TaskEventsReadSchema, TaskEvidenceListSchema, TaskPeopleReadSchema, TaskPlanReadSchema } from "./task-existing-reads.js";
 import { TASK_SPEC_EXAMPLE, TaskSpecReadSchema } from "./task-spec.js";
-import { TaskListRowStatusSchema, TaskStandingWireSchema, TaskStopReadSchema } from "./task-standing.js";
+import { TaskListRowStatusSchema, TaskReadViewMemberSchema, TaskStandingWireSchema, TaskStopReadSchema } from "./task-standing.js";
+import { TASK_VIEW_EXAMPLE, TaskViewReadSchema } from "./task-view.js";
 import { TASK_TIMELINE_EXAMPLE, TaskTimelineReadSchema } from "./task-timeline.js";
 
 /**
@@ -174,7 +175,10 @@ export const ROUTES: readonly Route[] = [
   // Lane STOP-SHOW: the task read also names `workflow.stop` and each operation's `stopLimit` (the limit a spending stop stopped the task at, beside the unchanged words); both optional, so a Code without them reads. Code first: an older client ignores them.
   // F2-B: the task read carries `standing` (where the task stands for the person reading it). The answer is read tolerantly: only `standing` is named here, every other member passes through, and a standing that does not read leaves the answer as it is.
   // Code API 1.29: the task read also names `canRetryFeedback` and `canAnswerQuestions`, whether the person reading may retry the PR feedback and answer the task's questions (each from the function its own route judges with; `false` where the action cannot be taken on the task as it is, and for a script token). Optional and read tolerantly: an older Code serves neither, and a client then offers nothing.
-  { id: "tasks.read", method: "GET", path: "/v1/dev/tasks/{taskId}", requires: "tasks:read", response: z.object({ task: TaskStopReadSchema.extend({ standing: TaskStandingWireSchema.optional().catch(undefined), canRetryFeedback: z.boolean().optional().catch(undefined), canAnswerQuestions: z.boolean().optional().catch(undefined), blocked: TaskBlockedWireSchema.optional().catch(undefined) }) }).passthrough() },
+  { id: "tasks.read", method: "GET", path: "/v1/dev/tasks/{taskId}", requires: "tasks:read", response: z.object({ task: TaskStopReadSchema.extend({ standing: TaskStandingWireSchema.optional().catch(undefined), view: TaskReadViewMemberSchema, canRetryFeedback: z.boolean().optional().catch(undefined), canAnswerQuestions: z.boolean().optional().catch(undefined), blocked: TaskBlockedWireSchema.optional().catch(undefined) }) }).passthrough() },
+  // ONE-PLAN 1210 (Code API 1.44, M3): the task view, one per task and reader: the stage, one of six status words, the headline, whose move, the ONE action, the stop or the wait, the proof summary, the pull requests and the cost. The task read
+  // carries it as `view`, each list row carries its core as `view`, and this route serves it alone with an ETag (a request with If-None-Match naming it gets a bodiless 304: a visible page asks every 3 seconds, a hidden one every 30).
+  { id: "tasks.view", method: "GET", path: "/v1/dev/tasks/{taskId}/view", requires: "tasks:read", response: TaskViewReadSchema, errors: NOT_SERVED_ERRORS, example: { response: TASK_VIEW_EXAMPLE, refusal: NOT_SERVED_REFUSAL } },
   // RD-2.0: the task page's reads. The six that Code already served now name themselves and carry a tolerant response schema (task-existing-reads.ts); the four new ones (spec, checks, changes, timeline) are listed after the proof index below.
   { id: "tasks.events", method: "GET", path: "/v1/dev/tasks/{taskId}/events", requires: "tasks:read", response: TaskEventsReadSchema, example: { response: TASK_EXISTING_READ_EXAMPLES.events } },
   { id: "tasks.plan", method: "GET", path: "/v1/dev/tasks/{taskId}/plan", requires: "tasks:read", response: TaskPlanReadSchema, example: { response: TASK_EXISTING_READ_EXAMPLES.plan } },

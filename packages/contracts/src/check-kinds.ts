@@ -5,8 +5,8 @@
 // Browser-safe and pure: the only module imported here is the scripted-reply provenance (`model-reply-provenance.ts`), which is itself pure and imports nothing.
 import { replyCountsTowardProof } from "./model-reply-provenance.js";
 
-/** The result parts a check can carry. The first four are v1's; `measures` and `pairs` are new in v2. */
-export const CHECK_PARTS = ["tests", "coverage", "findings", "migrations", "measures", "pairs"] as const;
+/** The result parts a check can carry. The first four are v1's; `measures` and `pairs` are new in v2, and `traces` (what a page printed and what its requests answered, before and after) is the visual check's own. */
+export const CHECK_PARTS = ["tests", "coverage", "findings", "migrations", "measures", "pairs", "traces"] as const;
 export type CheckPart = (typeof CHECK_PARTS)[number];
 
 /** A kind id: lower-case words joined by underscores, so it is safe to print and to use as a key. */
@@ -39,7 +39,7 @@ const REGISTRY_ROWS: CheckKindInfo[] = [
   { id: "build", words: "Build", parts: V1_PARTS, countsTowardProof: false },
   { id: "smoke", words: "Smoke test", parts: [...V1_PARTS, "pairs"], countsTowardProof: false },
   { id: "benchmark", words: "Benchmark", parts: ["measures"], countsTowardProof: false },
-  { id: "visual", words: "Visual check", parts: ["pairs", "measures"], countsTowardProof: false },
+  { id: "visual", words: "Visual check", parts: ["pairs", "measures", "traces"], countsTowardProof: false },
   // TE-F10: old vs new prompt answers on the same inputs, judged by an independent judge. It shows a difference; it never proves that a change works.
   { id: "prompt_side_by_side", words: "Old vs new prompt", parts: ["pairs"], countsTowardProof: false },
   { id: "other", words: "Check", parts: ALL_PARTS, countsTowardProof: false },

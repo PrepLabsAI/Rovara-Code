@@ -284,6 +284,7 @@ export * from "./outcomes.js";
 // Proof and evidence (W4/W5): the evidence pack, decision cards, the test environment and service mocks.
 export * from "./check-kinds.js";
 export * from "./browser-evidence.js";
+export * from "./browser-evidence-trace.js";
 export * from "./browser-evidence-wire.js";
 export * from "./browser-evidence-review.js";
 export * from "./device-evidence.js";
@@ -587,6 +588,8 @@ export * from "./task-view-action.js";
 export * from "./typed-stop.js";
 export * from "./proof-record.js";
 export * from "./task-view.js";
+export * from "./task-view-core.js";
+export * from "./task-view-words.js";
 export * from "./project-profile.js";
 export * from "./model-register.js";
 export * from "./release-model-register.js";

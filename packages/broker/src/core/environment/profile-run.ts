@@ -1,0 +1,97 @@
+// ONE-PLAN 1210, M6b: a Get ready run's end becomes proof in the project's profile. The run's repository row says what ran (install, the checks with their pass or fail and seconds, whether the clean copy proved it, the asks a
+// person still has to answer); this file turns it into the `UnitRun` the profile builder reads, with the run as evidence, then reads the repository at the run's commit through its code host (one tree read, the bounded reader
+// the scan uses) and builds the profile of the unit the run covered. Best effort: the run's report never waits on, or fails because of, this.
+//
+// What the run did NOT prove stays missing and is listed as "Not checked" (P5): a Get ready run does not start the app, so Run-the-app stays missing with its fix until a later run proves it.
+// M6a: Test is verified only when the run's baseline was STORED (core/test-env/setup-baseline.ts, the trusted writer): then its count is the real number of tests and `baselineRef` names where the baseline is kept. A test
+// check that ran with no stored baseline (no report that could be believed, a refused run) is not verified: it says so and its fix is to run Get ready again.
+import { boundedReader, profileProject, type StepProof, type UnitRun } from "@agentx/environment";
+import type { CapabilityEvidence, DocumentStore, OrgId } from "@agentx/contracts";
+import type { ScanRepo } from "@preplabsai/rovara-code-api";
+import { changeProjectProfile } from "./profile-store.js";
+import type { ScanRepositoryHandle } from "./scan.js";
+import type { SetupBaselineOutcome } from "../test-env/setup-baseline.js";
+
+const FILE_MAX_BYTES = 256 * 1024;
+const HOST_TIMEOUT_MS = 8_000;
+
+/** The part of a repository's row that the profile reads. */
+export interface ProfileRow {
+  repo: string;
+  commit: string;
+  outcome: string;
+  reason?: string | undefined;
+  verified: boolean;
+  checks: ReadonlyArray<{ id: string; text: string; kind?: string | undefined; result?: { status: "passed" | "failed" | "slow"; seconds: number } | undefined }>;
+  asks: ReadonlyArray<{ kind?: string | undefined; name?: string | undefined }>;
+}
+
+const WORDS: Readonly<Record<string, string>> = Object.freeze({
+  install_failed: "install failed", needs_token: "needs a package token", needs_secret: "needs a secret", needs_address: "needs an address", needs_version: "needs a newer language version", needs_code_change: "needs a code change", slow: "ran out of time",
+});
+
+const stepOf = (check: ProfileRow["checks"][number] | undefined, evidence: CapabilityEvidence): StepProof | undefined =>
+  check?.result === undefined ? undefined : { ok: check.result.status === "passed", evidence, ...(check.result.status === "passed" ? {} : { why: check.result.status === "slow" ? "it ran out of time" : "a check failed" }) };
+
+/**
+ * The Test step the run proved. A stored baseline means the suite ran and its tests were counted, so old failures are told apart: Test is proven even when some of those tests fail. Without one it is never proven from the exit
+ * code alone (`tests` 0, no `baselineRef`: the profile reads that as "the failing tests were not saved").
+ */
+function testProofOf(test: ProfileRow["checks"][number] | undefined, evidence: CapabilityEvidence, baseline: SetupBaselineOutcome | undefined): UnitRun["test"] {
+  if (test?.result === undefined) return undefined;
+  const stored = baseline?.stored === true && test.result.status !== "slow" ? baseline : undefined;
+  const step = stored === undefined ? stepOf(test, evidence) : { ok: true, evidence };
+  return step === undefined ? undefined : { ...step, tests: stored?.tests ?? 0, minutes: Math.ceil(test.result.seconds / 60), baselineRef: stored?.baselineRef ?? "" };
+}
+
+/** What the run proved, as the profile builder reads it. Install is proven by the run's own `ok` (the clean copy ran), a check by its own result. Fixed words for a failure, never output. */
+export function unitRunOfRow(row: ProfileRow, evidence: CapabilityEvidence, now: string, baseline?: SetupBaselineOutcome): UnitRun {
+  const failedInstall = row.outcome !== "ok" && row.reason === "install_failed";
+  const build = row.checks.find((check) => check.kind === "build") ?? row.checks.find((check) => check.kind === "typecheck");
+  const test = testProofOf(row.checks.find((check) => check.kind === "test"), evidence, baseline);
+  const installRan = row.outcome === "ok" || failedInstall || row.checks.some((check) => check.result !== undefined);
+  return {
+    ...(installRan ? { install: { ok: !failedInstall, evidence, ...(failedInstall ? { why: WORDS["install_failed"]! } : {}) } } : {}),
+    ...(stepOf(build, evidence) === undefined ? {} : { build: stepOf(build, evidence)! }),
+    ...(test === undefined ? {} : { test }),
+    cleanCopy: row.verified,
+    access: { canPush: true, evidence: { ...evidence, at: now } },
+  };
+}
+
+/** The repository at the run's commit as a detector sees it: the files' paths from one tree read, and the bounded reader over its host. Undefined when the host cannot list (nothing is guessed). */
+async function readerAt(handle: ScanRepositoryHandle, commit: string) {
+  if (handle.host.repositoryTree === undefined) return undefined;
+  const tree = await handle.host.repositoryTree(handle.repository, commit, handle.scope, { timeoutMs: HOST_TIMEOUT_MS });
+  const paths = tree.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path);
+  const bounded = boundedReader(paths, (path) => handle.host.fileAtRevision(handle.repository, path, commit, handle.scope, { maxBytes: FILE_MAX_BYTES, timeoutMs: HOST_TIMEOUT_MS }));
+  return tree.complete ? bounded.reader : { ...bounded.reader, truncated: true };
+}
+
+export interface RecordProfileDeps { store: Pick<DocumentStore, "get" | "put">; now: () => number; secretsStored: (project: string) => Promise<ReadonlySet<string>> }
+
+/**
+ * The run's repository row, folded into the project's profile. Units are the repository's own; a project of several repositories keeps each unit's path under its repository's name. A run covers the repository's top, so
+ * only the top unit takes this run's proof; the others are profiled on first touch with no run and read as "not checked yet". Returns whether the profile changed. Never throws.
+ */
+export async function recordRunInProfile(deps: RecordProfileDeps, input: { orgId: OrgId; project: string; taskId: string; handle: ScanRepositoryHandle; row: ProfileRow; scan: ScanRepo | undefined; repositoryCount: number; baseline?: SetupBaselineOutcome | undefined }): Promise<boolean> {
+  try {
+    if (input.scan === undefined || input.scan.state === "unavailable") return false;
+    const reader = await readerAt(input.handle, input.row.commit);
+    if (reader === undefined) return false;
+    const at = new Date(deps.now()).toISOString();
+    const evidence: CapabilityEvidence = { runId: input.taskId, commit: input.row.commit, at, logLink: `/projects/${input.project}/setup/runs/${input.taskId}` };
+    const secretsStored = await deps.secretsStored(input.project).catch(() => new Set<string>());
+    const qualify = (path: string): string => (input.repositoryCount <= 1 ? path : path === "." ? input.row.repo : `${input.row.repo}/${path}`);
+    const profile = await profileProject({ projectId: input.project, reader, scan: input.scan, runs: { ".": unitRunOfRow(input.row, evidence, at, input.baseline) }, context: { secretsStored }, now: at, only: ["."] });
+    const mine = profile.units.map((unit) => ({ ...unit, path: qualify(unit.path) }));
+    const next = await changeProjectProfile(deps.store, input.orgId, input.project, (current) => {
+      const kept = (current?.units ?? []).filter((unit) => !mine.some((fresh) => fresh.path === unit.path));
+      const units = [...kept, ...mine];
+      return JSON.stringify(units) === JSON.stringify(current?.units) ? undefined : { projectId: input.project, version: (current?.version ?? 0) + 1, units, updatedAt: at };
+    });
+    return next !== undefined;
+  } catch {
+    return false;
+  }
+}
