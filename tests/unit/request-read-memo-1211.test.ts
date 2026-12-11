@@ -4,6 +4,7 @@ import { GetCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it } from "vitest";
 import { classifyDocumentClientCommand, withRequestMemo } from "../../packages/broker/src/aws/request-read-memo-client.js";
 import { isMemoizedRecord, memoizedRead, memoizingStore, withRequestReadMemo } from "../../packages/broker/src/core/request-read-memo.js";
+import { appliesCodeRetention, codeRetentionStore } from "../../packages/broker/src/core-host/retention.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 
 const TASK = { pk: "DEVTASK#t1", sk: "META" };
@@ -41,6 +42,13 @@ describe("the store with the request memo", () => {
     await store.get(TASK);
     await store.get(TASK);
     expect(reads()).toBe(3);
+  });
+
+  it("keeps the marks of the store it fronts, so a check for Code's retention still finds them on the registry's store", () => {
+    const retained = codeRetentionStore(new MemoryDocumentStore());
+    expect(appliesCodeRetention(retained)).toBe(true);
+    expect(appliesCodeRetention(memoizingStore(retained))).toBe(true);
+    expect(appliesCodeRetention(memoizingStore(new MemoryDocumentStore()))).toBe(false);
   });
 
   it("keeps nothing between two requests", async () => {

@@ -330,6 +330,13 @@ jobs:
           echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
           npx playwright-core install --with-deps chromium
           chmod -R o+rX "$PLAYWRIGHT_BROWSERS_PATH"
+      # Chromium's own sandbox (kept on, packages/verifier/src/executor/local-browser.ts) needs unprivileged user namespaces. GitHub's ubuntu-latest (Ubuntu 24.04) blocks them
+      # (kernel.apparmor_restrict_unprivileged_userns=1), so every Chromium launch aborts with "No usable sandbox!" (the browser and executor tests, CI run 48856263617). This only
+      # turns that CI-runner restriction off, as the Linux Docker job below does; the sandbox itself stays on. Production runners (Amazon Linux 2023) have no such restriction, and a
+      # CodeBuild container or kernel without it ignores the setting.
+      - name: Allow unprivileged user namespaces for Chromium's sandbox
+        run: |
+          (sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || sysctl -w kernel.apparmor_restrict_unprivileged_userns=0) || echo "no AppArmor userns restriction to lift here"
       # tests/unit/model-gateway-dynamodb-local.test.ts runs DynamoDB Local in Docker. Pull it from the GHCR mirror (.github/ci-images.json, copied by the Mirror CI images workflow) with
       # GITHUB_TOKEN, not anonymously from Docker Hub, whose rate limit fails a shard. Only where a Docker daemon runs (the test skips itself without one); a failed pull here only
       # warns, because the test pulls the pinned image itself, with a bounded retry, when its alias is missing.

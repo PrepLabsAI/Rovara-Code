@@ -85,6 +85,8 @@ export function memoizingStore(store: DocumentStore): DocumentStore {
     queryIndex: (request) => store.queryIndex(request),
     transact: (items) => writing(() => store.transact(items)),
   };
+  // A store can carry a marker a later check asks for (Code's retention wrapper marks the table it wraps, `appliesCodeRetention`): the memo is a transparent layer, so the marks of the store it fronts stay on it.
+  for (const mark of Object.getOwnPropertySymbols(store)) Object.defineProperty(memoizing, mark, Object.getOwnPropertyDescriptor(store, mark)!);
   return memoizing;
 }
 
