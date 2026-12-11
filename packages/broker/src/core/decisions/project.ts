@@ -8,8 +8,8 @@
 //   - a Full-path requirements and design pair is ONE card with two tabs that still records two approvals (owner Q1).
 // Anything an item says in words (a title, a question, a path) is flattened to plain text and cut; fixed words come from this file.
 import {
-  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, keepGoingQuestion, KEEP_GOING_NO_ROOM, KEEP_GOING_UNREADABLE, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanCheckPointSchema, PlanFeatureSchema, decisionFriction, canonicalJson,
-  isValidTestId, type CardAction, type PlanCheckPoint, type PlanFeature, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
+  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, keepGoingQuestion, KEEP_GOING_NO_ROOM, KEEP_GOING_UNREADABLE, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanCheckPointSchema, decisionFriction, canonicalJson,
+  isValidTestId, type CardAction, type PlanCheckPoint, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
 } from "@agentx/contracts";
 import { SESSION_ASK_WORDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
 import { DECISION_SPEND_LOW_MAX_USD, riskTierOf, type DecisionLocks, type TierInputs, type TierResult } from "./risk-tier.js";
@@ -71,8 +71,6 @@ export type DecisionItem =
     runLimit?: { currentUsd?: number | undefined; proposedUsd: number } | undefined;
     /** What the request asked for and the plan leaves out ("Not in this plan"); the card asks the person to accept it. Absent: the plan covers every ask. */
     notInPlan?: readonly string[] | undefined;
-    /** Lead 4 PCF: the task's feature as one line, and whether this person may change it (`core/report/plan-feature.ts`). It is not in the digest; one that does not read is left off, never a reason to drop the card. */
-    planFeature?: PlanFeature | undefined;
     /** Slice 2 review fix: the files or the checks could not be read from the plan. The card shows neither chip and is at least medium (risk-tier). */
     unread?: boolean | undefined;
     /** L4-SC (DEC 254z c): the plan proposes a change to the test setup (a mock, a command, a variable, a dependency): one level riskier, and a chip says so. */
@@ -597,7 +595,6 @@ export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { car
   const omitted: string[] = [];
   const runLimit = item.revealMoney === true && item.kind === "approve_plan" ? runLimitMember(item.runLimit, omitted) : undefined;
   const notInPlan = item.kind === "approve_plan" ? notInPlanMember(item.notInPlan, omitted) : undefined;
-  const planFeature = item.kind === "approve_plan" && !closed && item.planFeature !== undefined ? planFeatureMember(item.planFeature, omitted) : undefined;
   const candidate = {
     id, kind: item.kind, ...(item.taskId === undefined ? {} : { taskId: item.taskId }),
     project: plainLine(item.project, 100), title: plainLine(item.title, 80),
@@ -612,7 +609,6 @@ export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { car
     ...planCardMembers(item, closed, omitted),
     ...keepGoingCardMember(item, closed),
     ...(notInPlan === undefined ? {} : { notInPlan }),
-    ...(planFeature === undefined ? {} : { planFeature }),
     rejectReasons: closed || !actions.some((action) => action.kind === "reject") ? [] : [...REJECTABLE_REASONS],
     ...(answered === undefined ? {} : { answeredByRule: { ruleId: plainLine(answered.ruleId, 64), at: answered.at } }),
     status, createdAt: item.createdAt, ...(item.expiresAt === undefined ? {} : { expiresAt: item.expiresAt }),
@@ -632,7 +628,7 @@ export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { car
 }
 
 /** The members of a card that are optional in the schema and are not what the person decides on: the last-resort fallback leaves one out when the card does not read with it. */
-const OPTIONAL_CARD_MEMBERS = ["runLimit", "notInPlan", "planPoints", "needsAdmin", "keepGoing", "planFeature", "answeredByRule", "expiresAt"] as const;
+const OPTIONAL_CARD_MEMBERS = ["runLimit", "notInPlan", "planPoints", "needsAdmin", "keepGoing", "answeredByRule", "expiresAt"] as const;
 /** The chip that says a plan's spend limit is not on the card (the figure could not be shown; Approve stays), appended to the evidence within the card's six places. */
 const withLimitNotShown = (evidence: readonly EvidenceChip[]): EvidenceChip[] => [...evidence.filter((entry) => entry.label !== "Spend limit").slice(0, 5), chip("cost", "Spend limit", "Not shown", "unknown")];
 /** The card's evidence: the words' own chips, and the line that says the spend limit is not shown when the limit was left out. */
@@ -658,14 +654,6 @@ function nextFigures(words: { costUsd?: number | undefined; minutes?: number | u
   if (words.costUsd !== undefined && !cost) omitted.push("next.costUsd");
   if (words.minutes !== undefined && !minutes) omitted.push("next.minutes");
   return { ...(cost ? { costUsd: words.costUsd! } : {}), ...(minutes ? { minutes: words.minutes! } : {}) };
-}
-
-/** The plan's feature line when it reads as one; a feature that does not read is left out and counted. */
-function planFeatureMember(feature: unknown, omitted: string[]): NonNullable<DecisionCard["planFeature"]> | undefined {
-  const parsed = PlanFeatureSchema.safeParse(feature);
-  if (parsed.success) return feature as NonNullable<DecisionCard["planFeature"]>;
-  omitted.push("planFeature");
-  return undefined;
 }
 
 /** The "not in this plan" lines a card shows: up to five, each clipped to the card's line; an entry with nothing to show (blank, or only zero-width characters) is left out and counted, and with none left the member is. */

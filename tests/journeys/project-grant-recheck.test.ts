@@ -46,7 +46,7 @@ function routes(taskId: string, sessionId: string): Route[] {
   const reads: Array<[string, string]> = [
     ["task read", t], ["events", `${t}/events`], ["diff (changes)", `${t}/diff?repository=demo`], ["plan", `${t}/plan`], ["proof / evidence", `${t}/evidence`], ["comments", `${t}/comments`],
     ["people", `${t}/people`], ["readers", `${t}/readers`], ["pr feedback", `${t}/workflow/feedback`], ["task list", "/v1/dev/tasks"], ["involved list", "/v1/dev/tasks?involved=1"],
-    ["decisions list", "/v1/app/decisions"], ["merge state", `/v1/app/tasks/${taskId}/merge`], ["feature choices", `/v1/app/tasks/${taskId}/feature-choices`],
+    ["decisions list", "/v1/app/decisions"], ["merge state", `/v1/app/tasks/${taskId}/merge`],
     ["sessions list", "/v1/app/sessions"], ["session read", `/v1/app/sessions/${sessionId}`], ["session log", `/v1/app/sessions/${sessionId}/log`],
   ];
   const posts: Array<[string, string, unknown]> = [

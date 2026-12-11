@@ -81,13 +81,6 @@ describe("a bad optional member never takes the card down", () => {
     expect(result.omitted).toEqual(expect.arrayContaining(["next.costUsd", "next.minutes"]));
   });
 
-  it("a plan feature that does not read is left out and counted", () => {
-    const result = cardOfItem(plan({ planFeature: "not a feature" }))!;
-    expect(result.card.planFeature).toBeUndefined();
-    expect(hasApprove(result.card)).toBe(true);
-    expect(result.omitted).toEqual(["planFeature"]);
-  });
-
   it("a projection counts the omissions per card and logs each; a card that really cannot be built is still dropped and counted", () => {
     const projection = projectDecisionCards([plan({ notInPlan: ["​"], runLimit: { proposedUsd: 500_000 } }), plan({ subjectId: "plan2", openPath: "https://evil.example/x" })]);
     expect(projection.cards).toHaveLength(1);

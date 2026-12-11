@@ -150,21 +150,6 @@ export const EvidenceChipSchema = z
   .refine((chip) => (chip.kind === "thumbnail") === (chip.href !== undefined), { message: "only a thumbnail has an href", path: ["href"] });
 export type EvidenceChip = z.infer<typeof EvidenceChipSchema>;
 
-/** The sources a task's feature can have (Code's `FEATURE_SOURCES`, lead 4 cost report): a person moved it, chose it, confirmed the tracker's suggestion at plan review, or the tracker or an earlier task gave it. */
-export const PLAN_FEATURE_SOURCES = ["moved", "chosen", "confirmed_at_plan", "tracker", "inherited"] as const;
-export const PLAN_FEATURE_ID_PATTERN = /^ft_[a-f0-9]{20}$/u;
-/**
- * A coding plan's card (lead 4, PCF): the task's feature in ONE line Code words ("Feature: Checkout v2 (from the Linear parent)"), the feature now (null: "No feature"), and whether this person may change it
- * (`canChange`) or make a new feature to put the task under (`canCreate`). Code decides both on every read and again on every press; a card without `canChange` shows the line and no control.
- */
-export const PlanFeatureSchema = z.object({
-  line: z.string().min(1).max(200).regex(NO_HIDDEN, "one plain line"),
-  feature: z.object({ id: z.string().regex(PLAN_FEATURE_ID_PATTERN), name: z.string().min(1).max(320), source: z.enum(PLAN_FEATURE_SOURCES) }).strict().nullable(),
-  canChange: z.boolean(),
-  canCreate: z.boolean(),
-}).strict();
-export type PlanFeature = z.infer<typeof PlanFeatureSchema>;
-
 /** The most plan-check points one plan card lists. */
 export const PLAN_CARD_POINTS_MAX = 6;
 /**
@@ -188,7 +173,7 @@ export const DECISION_CARD_ID_PATTERN = /^[a-z][a-z0-9_]{0,39}:[A-Za-z0-9_-]{1,1
 export const DecisionCardIdSchema = z.string().regex(DECISION_CARD_ID_PATTERN);
 
 /** The members only a coding plan's card carries, with what each says, for the card's own check. */
-const PLAN_ONLY_MEMBERS = [["runLimit", "a run limit"], ["planFeature", "a feature line"], ["needsAdmin", "who may approve it"], ["planPoints", "plan-check points"]] as const;
+const PLAN_ONLY_MEMBERS = [["runLimit", "a run limit"], ["needsAdmin", "who may approve it"], ["planPoints", "plan-check points"]] as const;
 /** A spend card only: the Keep going figures. */
 const KEEP_GOING_ONLY = "only a spend card carries the keep-going figures";
 const planOnlyMembers = (card: { kind: string } & Partial<Record<(typeof PLAN_ONLY_MEMBERS)[number][0], unknown>>): Array<{ member: string; what: string }> =>
@@ -229,8 +214,6 @@ export const DecisionCardSchema = z
      * `acknowledgedNotInPlan` (the person ticked "I accept that these parts are left out"); the server refuses an approve without it, whoever asks.
      */
     notInPlan: z.array(line(200)).min(1).max(5).optional(),
-    /** A coding plan's card only (lead 4, PCF): the task's feature, in one line, and whether this person may change it. Not part of the card's digest: changing the feature never makes a card stale. */
-    planFeature: PlanFeatureSchema.optional(),
     /** A coding plan's card only: the plan's up-to figure is above the amount a company owner or admin alone may approve, and `viewerMay` is whether the person the card is drawn for is one. A card with `viewerMay: false` carries no Approve. Absent: any approver may approve. */
     needsAdmin: z.object({ viewerMay: z.boolean() }).strict().optional(),
     /**

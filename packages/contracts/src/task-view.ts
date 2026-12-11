@@ -73,7 +73,7 @@ export type TaskView = {
   version: number;
   project: { id: string; name: string };
   /** A kind a newer Code adds reads as "unknown". */
-  source: { kind: TaskSourceKind | typeof UNKNOWN; link?: string | undefined; requestedBy: PersonRef };
+  source: { kind: TaskSourceKind | typeof UNKNOWN; requestedBy: PersonRef };
   /** The request as given, never rewritten. */
   asked: string;
   /** The short title Rovara wrote, at most 80 characters. */
@@ -171,7 +171,7 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   id: z.string().min(1).max(256),
   version: z.number().int().nonnegative(),
   project: z.looseObject({ id: z.string().min(1).max(256), name: shortText(120) }),
-  source: z.looseObject({ kind: openEnum(TASK_SOURCE_KINDS), link: maybe(z.string().max(2048)), requestedBy: PersonRefSchema }),
+  source: z.looseObject({ kind: openEnum(TASK_SOURCE_KINDS), requestedBy: PersonRefSchema }),
   asked: z.string().max(100_000),
   title: shortText(TASK_VIEW_TITLE_MAX),
   stage: z.enum(TASK_VIEW_STAGES),
