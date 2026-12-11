@@ -8,13 +8,13 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { E2E_ACCOUNTS_FILE_SEED_PROFILE, SignedInRecipeSchema, type AuthFacts, type SignedInPageAssertion, type SignedInRecipe, type SignedInRoleCheck } from "@agentx/contracts";
 import { startProjectApp, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
 import { runSignedInCheck } from "../../packages/verifier/src/executor/signed-in-check.js";
 import { createChromiumSignedInDriver } from "../../packages/verifier/src/executor/signed-in-chromium.js";
-import { createRepoLogin, envNamesRead, planRepoLogin, seedCredentialFor, seedCredentialsIn, urlHostsIn, type RepoLoginInput } from "../../packages/verifier/src/executor/signed-in-repo-login.js";
+import { configHostsIn, createRepoLogin, envNamesRead, importClosure, planRepoLogin, seedCredentialFor, seedCredentialsIn, storageStateIssued, urlHostsIn, type RepoLoginInput } from "../../packages/verifier/src/executor/signed-in-repo-login.js";
 import { createSignedInRunMaterial, createSignedInSecrets } from "../../packages/verifier/src/executor/signed-in-secrets.js";
 import { signedInAppEnv } from "../../packages/verifier/src/host/signed-in-host-plan.js";
 import { chromiumMustBeInstalledOnCi, skipWithoutChromium } from "../support/chromium-required.js";
@@ -106,6 +106,99 @@ describe("planning the repo's login", () => {
     expect(planRepoLogin(input({ auth: auth({ repoLogin: [] }) }))).toEqual({ ok: false, reason: "no_repo_login" });
     expect(planRepoLogin(input({ auth: undefined }))).toEqual({ ok: false, reason: "no_repo_login" });
     expect(planRepoLogin(input({ files: { "package.json": PACKAGE, "seed.mjs": "await db.insert(users).values(makeUsers());" } }))).toEqual({ ok: false, reason: "no_credentials" });
+  });
+});
+
+describe("what the login imports, and the env and database configs", () => {
+  const CONFIG_NO_URL = CONFIG.replace('use: { baseURL: "http://localhost:3000" }', "use: {}");
+  const setupFiles = (extra: Record<string, string>, setup = SETUP.replace("await page.goto", 'await signIn(page); await page.goto')): RepoLoginInput["files"] => ({ "playwright.config.ts": CONFIG_NO_URL, "tests/auth.setup.ts": `import { signIn } from "./helpers/login";\n${setup}`, ...extra });
+  it("follows the setup's imports and refuses an env read of a CI secret one file away", () => {
+    const files = setupFiles({ "tests/helpers/login.ts": 'export const signIn = async (page) => { await page.getByLabel("Password").fill(process.env.E2E_PASSWORD!); };' });
+    expect(planRepoLogin(input({ files }))).toEqual({ ok: false, reason: "ci_secret" });
+  });
+  it("follows imports several files deep, through a relative path, an alias, and a `.js` that is a `.ts` file", () => {
+    const files = setupFiles({
+      "tests/helpers/login.ts": 'import { creds } from "./deeper/index.js";\nexport const signIn = async (page) => creds;',
+      "tests/helpers/deeper/index.ts": 'import { pick } from "@/lib/creds";\nexport const creds = pick;',
+      "src/lib/creds.ts": 'import { read } from "../../tests/helpers/read";\nexport const pick = read;',
+      "tests/helpers/read.ts": "export const read = process.env.ADMIN_API_TOKEN;",
+    });
+    expect(importClosure(["tests/auth.setup.ts"], files)).toEqual(expect.arrayContaining(["tests/helpers/login.ts", "tests/helpers/deeper/index.ts", "src/lib/creds.ts", "tests/helpers/read.ts"]));
+    expect(planRepoLogin(input({ files }))).toEqual({ ok: false, reason: "ci_secret" });
+  });
+  it("stops following imports at a bounded depth and a bounded number of files", () => {
+    const chain: Record<string, string> = {};
+    for (let index = 0; index < 12; index += 1) chain[`c/f${String(index)}.ts`] = `import "./f${String(index + 1)}";`;
+    expect(importClosure(["c/f0.ts"], chain).length).toBeLessThanOrEqual(6);
+    const wide: Record<string, string> = { "w/entry.ts": Array.from({ length: 80 }, (_unused, index) => `import "./g${String(index)}";`).join("\n") };
+    for (let index = 0; index < 80; index += 1) wide[`w/g${String(index)}.ts`] = "export {};";
+    expect(importClosure(["w/entry.ts"], wide).length).toBeLessThanOrEqual(40);
+  });
+  it("refuses a staging URL one file away, and leaves a file that nothing imports alone", () => {
+    expect(planRepoLogin(input({ files: setupFiles({ "tests/helpers/login.ts": 'export const signIn = async (page) => { await page.goto("https://staging.customer.example/login"); };' }) }))).toEqual({ ok: false, reason: "non_local_url" });
+    const clean = setupFiles({ "tests/helpers/login.ts": "export const signIn = async (page) => { await page.goto(\"/login\"); };", "tests/helpers/unused.ts": "export const x = process.env.E2E_PASSWORD;" });
+    expect(planRepoLogin(input({ files: clean }))).toMatchObject({ ok: true, plan: { kind: "playwright_setup" } });
+  });
+  it("follows a seed's imports, and the file its package script runs", () => {
+    const files = { "package.json": JSON.stringify({ scripts: { "db:seed": "tsx scripts/seed-users.ts" } }), "db/seeds.mjs": SEED, "scripts/seed-users.ts": 'import { secret } from "./lib/secret";\nconsole.log(secret);', "scripts/lib/secret.ts": "export const secret = process.env.SEED_PASSWORD;" };
+    expect(planRepoLogin(input({ files }))).toEqual({ ok: false, reason: "ci_secret" });
+    expect(planRepoLogin(input({ files: { "package.json": PACKAGE, "seed.mjs": `import { x } from "./lib/x.mjs";\n${SEED}`, "lib/x.mjs": "export const x = process.env.STAGING_API_KEY;" } }))).toEqual({ ok: false, reason: "ci_secret" });
+  });
+
+  it("reads the hosts an env file or a database config names, and not a computed one", () => {
+    expect(configHostsIn("DATABASE_URL=postgres://app:pw@db.customer.example:5432/app\nREDIS_HOST=cache.customer.example\n# HOST=commented.example\nAPI_HOST=${OTHER}")).toEqual(["db.customer.example", "cache.customer.example"]);
+    expect(configHostsIn('production:\n  host: <%= ENV["DB_HOST"] %>\ndevelopment:\n  host: localhost\n  port: 5432\ntest:\n  url: mysql2://root@127.0.0.1/app_test')).toEqual(["127.0.0.1", "localhost"]);
+    expect(configHostsIn("DATABASES = {'default': {'HOST': 'pg.customer.example', 'PORT': 5432}}")).toEqual(["pg.customer.example"]);
+  });
+  it("refuses a login when an env file or a database config names a host that is not local", () => {
+    for (const [path, text] of [
+      [".env", "DATABASE_URL=postgres://app:pw@db.customer.example:5432/app"], [".env.test", "REDIS_HOST=cache.customer.example"], ["apps/web/.env.local", "API_URL=https://api.customer.example"],
+      ["config/database.yml", "default: &default\n  adapter: postgresql\n  host: prod-db.customer.example\n"], ["config/redis.yml", "url: rediss://cache.customer.example:6380/0"],
+      ["knexfile.js", 'module.exports = { client: "pg", connection: "postgres://u:p@db.customer.example/app" };'], ["prisma/schema.prisma", 'datasource db { provider = "postgresql" url = "postgres://u:p@db.customer.example/app" }'],
+      ["config/settings.py", "DATABASES = {'default': {'HOST': 'pg.customer.example'}}"],
+    ] as const) expect(planRepoLogin(input({ files: { "package.json": PACKAGE, "seed.mjs": SEED, [path]: text } })), path).toEqual({ ok: false, reason: "non_local_url" });
+  });
+  it("allows env files and database configs that name only the local app, a computed host, or one of the run's services", () => {
+    const files = { "package.json": PACKAGE, "seed.mjs": SEED, ".env": "DATABASE_URL=postgres://postgres@localhost:5432/app\nREDIS_URL=redis://127.0.0.1:6379\nNEXTAUTH_URL=http://localhost:3000", "config/database.yml": 'default:\n  host: <%= ENV["DB_HOST"] %>\ndevelopment:\n  host: localhost\n' };
+    expect(planRepoLogin(input({ files }))).toMatchObject({ ok: true });
+    expect(planRepoLogin(input({ files: { ...files, "config/redis.yml": "host: cache" } }))).toEqual({ ok: false, reason: "non_local_url" });
+    expect(planRepoLogin(input({ files: { ...files, "config/redis.yml": "host: cache" }, serviceHosts: ["cache"] }))).toMatchObject({ ok: true });
+  });
+});
+
+describe("the hook keeps what the login holds", () => {
+  const role = { profileId: "admin", roleRef: "admin", tenantRef: "tenant-a" };
+  const FORM = { path: "/login", emailLabel: "Email", passwordLabel: "Password", submitName: "Sign in" };
+  const hookInput = (page: unknown, context: unknown) => ({ side: "base" as const, page: page as Page, context: context as BrowserContext, origin: "http://127.0.0.1:4317", recipe, role });
+
+  it("registers the seed's email and password before typing them, and returns them when the sign-in throws", async () => {
+    const order: string[] = [];
+    const planResult = planRepoLogin(input());
+    const { repoLogin } = createRepoLogin({
+      planResult, runEnv: {}, form: FORM, run: async () => ({ exitCode: 0 }),
+      register: (values) => { order.push(`register:${String(values.length)}`); },
+    });
+    const page = { goto: async () => { order.push("goto"); throw new Error("the page went away"); } };
+    const done = await repoLogin(hookInput(page, {}));
+    expect(order).toEqual(["register:2", "goto"]);
+    expect(done.status).toBe("failed");
+    expect(done.issued?.map((item) => item.value)).toEqual(["admin@example.test", "dev-password-admin"]);
+  });
+  it("registers a storage state's cookies before loading them, and returns them when loading throws", async () => {
+    const order: string[] = [];
+    const planResult = planRepoLogin(input({ files: { "playwright.config.ts": CONFIG.replace('use: { baseURL: "http://localhost:3000" }', "use: {}"), "tests/auth.setup.ts": SETUP } }));
+    const state = JSON.stringify({ cookies: [{ name: "sid", value: "value-of-the-admin-session", domain: "localhost", path: "/" }], origins: [] });
+    const { repoLogin } = createRepoLogin({ planResult, runEnv: {}, form: FORM, run: async () => ({ exitCode: 0 }), readState: async () => state, register: () => { order.push("register"); } });
+    const context = { addCookies: async () => { order.push("addCookies"); throw new Error("no"); } };
+    const done = await repoLogin(hookInput({}, context));
+    expect(order).toEqual(["register", "addCookies"]);
+    expect(done.status).toBe("failed");
+    expect(done.issued?.map((item) => item.value)).toEqual(["value-of-the-admin-session"]);
+    expect(storageStateIssued("not json", "http://127.0.0.1:4317")).toEqual([]);
+  });
+  it("is refused, and holds nothing, for a refused plan", async () => {
+    const { repoLogin } = createRepoLogin({ planResult: { ok: false, reason: "ci_secret" }, runEnv: {}, form: FORM, run: async () => { throw new Error("must not run"); } });
+    expect(await repoLogin(hookInput({}, {}))).toEqual({ status: "refused" });
   });
 });
 

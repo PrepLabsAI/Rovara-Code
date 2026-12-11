@@ -9,6 +9,7 @@
 //   - an app whose sign-in is hosted by a provider, and an app the profile says has no repo login of that kind.
 // Every value a session holds goes to the issued list, so that R3-2's register is told before the session is used. The text of the command is kept in the record: it is the repo's own script name, and holds no value of the run.
 import { readFile } from "node:fs/promises";
+import { posix } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { z } from "zod";
 import type { AuthFacts } from "@agentx/contracts";
@@ -42,7 +43,8 @@ const ENV_READS: readonly RegExp[] = [
   /\bENV(?:\.fetch\(|\[)\s*["']([A-Z][A-Z0-9_]{1,63})["']/gu, /\benv(?:\.str)?\(\s*["']([A-Z][A-Z0-9_]{1,63})["']/gu,
 ];
 const LOCAL_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|app|[a-z0-9-]+\.localhost)$/iu;
-const URL_LITERAL = /\bhttps?:\/\/([A-Za-z0-9.[\]:-]+)(\/[^\s"'`)<>]*)?/gu;
+// A URL of any scheme that opens a connection (web, database, cache, queue), with its optional user info. Captures the host (with port) and the path.
+const URL_LITERAL = /\b(?:https?|wss?|postgres(?:ql)?|mysql2?|rediss?|mongodb(?:\+srv)?|amqps?):\/\/(?:[^\s"'`/@<>]*@)?([A-Za-z0-9.[\]:-]+)(\/[^\s"'`)<>]*)?/gu;
 const ASSET_PATH = /\.(?:png|jpe?g|gif|svg|webp|ico|css|woff2?)(?:[?#]|$)/iu;
 const XML_NAMESPACE_HOST = /^(?:www\.w3\.org|schemas\.[a-z.]+|json-schema\.org)$/iu;
 
@@ -67,7 +69,7 @@ export function urlHostsIn(text: string): string[] {
 }
 
 /** The first reason the login's files must be refused, or undefined. `serviceHosts` are the run's own services. */
-export function refusalOfLoginFiles(input: Pick<RepoLoginInput, "auth" | "runEnv" | "serviceHosts">, texts: readonly string[]): "ci_secret" | "non_local_url" | undefined {
+export function refusalOfLoginFiles(input: Pick<RepoLoginInput, "auth" | "runEnv" | "serviceHosts">, texts: readonly string[], configTexts: readonly string[] = []): "ci_secret" | "non_local_url" | undefined {
   const person = new Set((input.auth?.env ?? []).filter((entry) => entry.kind === "person").map((entry) => entry.name));
   const own = new Set((input.serviceHosts ?? []).map((host) => host.toLowerCase()));
   // The run's own env: a URL in it that is outside the run's network is refused like a literal one.
@@ -79,8 +81,62 @@ export function refusalOfLoginFiles(input: Pick<RepoLoginInput, "auth" | "runEnv
     }
   }
   for (const text of texts) for (const host of urlHostsIn(text)) if (!LOCAL_HOST.test(host) && !own.has(host)) return "non_local_url";
+  // Env files and the framework's own database and cache configs: the hosts they name must be the local app or one of the run's services.
+  for (const text of configTexts) for (const host of configHostsIn(text)) if (!LOCAL_HOST.test(host) && !own.has(host)) return "non_local_url";
   return undefined;
 }
+
+/** `.env*` files and the framework configs that name a database, cache, queue or API host. */
+export const ENV_FILE_PATH = /(?:^|\/)\.env(?:\.[\w.-]+)?$/u;
+export const DB_CONFIG_PATH = /(?:^|\/)(?:config\/(?:database|mongoid|redis|cable|cache|queue|sidekiq)\.yml|ormconfig\.(?:json|[cm]?[jt]s)|knexfile\.[cm]?[jt]s|prisma\/schema\.prisma|drizzle\.config\.[cm]?[jt]s|sequelize\.config\.[cm]?[jt]s|config\/config\.json|(?:config\/)?settings(?:\/\w+)?\.py)$/u;
+const HOST_KEY = /(?:^|[\s{,(])["']?[\w.-]*host[\w.-]*["']?\s*(?::|=>|=)\s*["']?([^\s"',#}]+)/gimu;
+const NOT_A_LITERAL_HOST = /[<$%{]|\benv\b|process\.env|^(?:~|null|none|nil)$/iu;
+
+/** The hosts an env file or a database config names: the host of any connection URL, and the value of any `host`-like key. A value that is computed (ERB, `$VAR`, `env(...)`) names nothing here. Lowercase, port removed. */
+export function configHostsIn(text: string): string[] {
+  const hosts = new Set<string>(urlHostsIn(text));
+  for (const match of withoutComments(text).matchAll(HOST_KEY)) {
+    const value = (match[1] ?? "").replace(/^["']|["']$/gu, "");
+    if (value.length === 0 || NOT_A_LITERAL_HOST.test(value) || value.startsWith("/") || !/^(?:[A-Za-z0-9][A-Za-z0-9.:-]*|\[[0-9A-Fa-f:]+\])$/u.test(value)) continue;
+    hosts.add(value.replace(/:\d{1,5}$/u, "").toLowerCase());
+  }
+  return [...hosts];
+}
+
+const JS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const IMPORT_SPECIFIERS: readonly RegExp[] = [/\bfrom\s+["']([^"']+)["']/gu, /\bimport\s*\(\s*["']([^"']+)["']\s*\)/gu, /\brequire\s*\(\s*["']([^"']+)["']\s*\)/gu, /^\s*import\s+["']([^"']+)["']/gmu, /\brequire_relative\s+["']([^"']+)["']/gu];
+const CLOSURE_DEPTH = 4;
+const CLOSURE_FILES = 40;
+
+/** The file of the repo a relative (or `@/`, `~/`, `#/` alias) import names, or undefined for a package and for a file that is not among the files. */
+export function resolveImport(from: string, specifier: string, files: Readonly<Record<string, string>>): string | undefined {
+  const bases = specifier.startsWith(".") ? [posix.normalize(posix.join(posix.dirname(from), specifier))] : /^[@~#]\//u.test(specifier) ? [`src/${specifier.slice(2)}`, specifier.slice(2), `app/${specifier.slice(2)}`] : [];
+  for (const base of bases) {
+    if (base.startsWith("..") || base.startsWith("/")) continue;
+    const swapped = /\.[cm]?jsx?$/u.test(base) ? JS_EXTENSIONS.map((extension) => base.replace(/\.[cm]?jsx?$/u, extension)) : [];
+    const found = [base, ...JS_EXTENSIONS.map((extension) => `${base}${extension}`), ...swapped, ...JS_EXTENSIONS.map((extension) => `${base}/index${extension}`), `${base}.rb`].find((candidate) => candidate in files);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** The entry files and every file they import, inside the repo, to a bounded depth and number of files. A login hides its env reads one import away as easily as in its own file. */
+export function importClosure(entries: readonly string[], files: Readonly<Record<string, string>>): string[] {
+  const seen = new Set<string>(entries.filter((path) => path in files));
+  let frontier = [...seen];
+  for (let depth = 0; depth < CLOSURE_DEPTH && frontier.length > 0 && seen.size < CLOSURE_FILES; depth += 1) {
+    const next: string[] = [];
+    for (const path of frontier) for (const pattern of IMPORT_SPECIFIERS) for (const match of (files[path] ?? "").matchAll(pattern)) {
+      const found = match[1] === undefined ? undefined : resolveImport(path, match[1], files);
+      if (found !== undefined && !seen.has(found) && seen.size < CLOSURE_FILES) { seen.add(found); next.push(found); }
+    }
+    frontier = next;
+  }
+  return [...seen];
+}
+
+/** Files of the repo a package script's command names (`tsx scripts/seed.ts`). */
+const scriptFilesOf = (command: string | undefined, files: Readonly<Record<string, string>>): string[] => (command ?? "").split(/\s+/u).map((token) => posix.normalize(token)).filter((token) => token in files);
 
 const seedFilePath = /(?:^|\/)(?:prisma\/seed\.[cm]?[jt]s|db\/seeds?\.(?:rb|[cm]?[jt]s)|seed\.[cm]?[jt]s|scripts\/seed[\w.-]*\.[cm]?[jt]s|src\/seed\.[cm]?[jt]s)$/u;
 const playwrightConfigPath = /(?:^|\/)playwright\.config\.[cm]?[jt]s$/u;
@@ -120,21 +176,23 @@ export function planRepoLogin(input: RepoLoginInput): RepoLoginPlanResult {
   const packageJson = input.files["package.json"];
   const scripts = (() => { try { return (JSON.parse(packageJson ?? "{}") as { scripts?: Record<string, string>; prisma?: { seed?: string } }); } catch { return {}; } })() as { scripts?: Record<string, string>; prisma?: { seed?: string } };
 
+  const configTexts = paths.filter((path) => ENV_FILE_PATH.test(path) || DB_CONFIG_PATH.test(path)).map((path) => input.files[path] ?? "");
   const wantsPlaywright = input.auth.repoLogin.includes("playwright_setup") && setups.length > 0 && project !== undefined;
   const seedCommand = scripts.scripts?.["db:seed"] !== undefined ? "npm run db:seed" : scripts.prisma?.seed !== undefined ? "npx prisma db seed" : scripts.scripts?.["seed"] !== undefined ? "npm run seed" : paths.includes("db/seeds.rb") ? "bin/rails db:seed" : undefined;
   const wantsSeed = input.auth.repoLogin.includes("seed") && seedCommand !== undefined && seeds.length > 0;
   if (!wantsPlaywright && !wantsSeed) return refuse("no_repo_login");
 
   if (wantsPlaywright) {
-    const read = [...setups, ...(config === undefined ? [] : [config])].map((path) => input.files[path] ?? "");
-    const refused = refusalOfLoginFiles(input, read);
+    const read = importClosure([...setups, ...(config === undefined ? [] : [config])], input.files).map((path) => input.files[path] ?? "");
+    const refused = refusalOfLoginFiles(input, read, configTexts);
     if (refused !== undefined) return refuse(refused);
     const storageStates = [...new Set(setups.flatMap((path) => jsonPathsIn(input.files[path] ?? "")))];
     if (storageStates.length > 0) return { ok: true, plan: { kind: "playwright_setup", command: `npx playwright test --project=${project}`, storageStates } };
   }
   if (wantsSeed) {
-    const read = [...seeds, ...(packageJson === undefined ? [] : ["package.json"])].map((path) => input.files[path] ?? "");
-    const refused = refusalOfLoginFiles(input, read);
+    const scriptFiles = [scripts.scripts?.["db:seed"], scripts.prisma?.seed, scripts.scripts?.["seed"]].flatMap((command) => scriptFilesOf(command, input.files));
+    const read = importClosure([...seeds, ...scriptFiles, ...(packageJson === undefined ? [] : ["package.json"])], input.files).map((path) => input.files[path] ?? "");
+    const refused = refusalOfLoginFiles(input, read, configTexts);
     if (refused !== undefined) return refuse(refused);
     const credentials = seeds.flatMap((path) => seedCredentialsIn(input.files[path] ?? "", input.roleRefs));
     if (credentials.length === 0) return refuse("no_credentials");
@@ -175,6 +233,18 @@ export async function loadStorageState(context: BrowserContext, page: Page, orig
   return true;
 }
 
+/** The values of a storage state that belong to the app (what `loadStorageState` would load), as minted values for the register. Nothing when the text does not read. */
+export function storageStateIssued(text: string, origin: string): SignedInIssuedValue[] {
+  try {
+    const parsed = StorageStateSchema.safeParse(JSON.parse(text));
+    if (!parsed.success) return [];
+    return [
+      ...parsed.data.cookies.filter((cookie) => sameLocalHost(cookie.domain, origin)).map((cookie): SignedInIssuedValue => ({ kind: "cookie", name: cookie.name, value: cookie.value, httpOnly: true, minted: true })),
+      ...parsed.data.origins.filter((entry) => sameLocalHost(hostOf(entry.origin), origin)).flatMap((entry) => entry.localStorage.map((item): SignedInIssuedValue => ({ kind: "storage", name: item.name, value: item.value }))),
+    ];
+  } catch { return []; }
+}
+
 /** Signs in through the app's own form with credentials of the repo's own seed. True only when the page moved off the form. */
 export async function signInThroughForm(page: Page, origin: string, form: { path: string; emailLabel: string; passwordLabel: string; submitName: string }, credential: { email: string; password: string }): Promise<boolean> {
   const response = await page.goto(new URL(form.path, origin).href, { waitUntil: "load", timeout: 5_000 });
@@ -200,6 +270,8 @@ export function createRepoLogin(input: {
   run: RepoLoginRunner;
   form: { path: string; emailLabel: string; passwordLabel: string; submitName: string };
   readState?: (path: string) => Promise<string>;
+  /** Told every value the login holds BEFORE it is typed or loaded (the check's `secrets.registerIssued`). The same values are also returned in `issued`, on a throw as well. */
+  register?: (values: readonly SignedInIssuedValue[]) => void;
 }): Readonly<{ repoLogin: SignedInRepoLogin; record: RepoLoginRecord }> {
   const entries: RepoLoginRecordEntry[] = [];
   const ran = new Map<string, Promise<number>>();
@@ -207,22 +279,30 @@ export function createRepoLogin(input: {
   const repoLogin: SignedInRepoLogin = async ({ side, context, page, origin, role }) => {
     if (!input.planResult.ok) return { status: "refused" };
     const plan = input.planResult.plan;
+    // What the login holds, known before anything is typed or loaded. Kept in scope so that a throw below still returns it.
+    let issued: SignedInIssuedValue[] = [];
+    const hold = (values: SignedInIssuedValue[]) => { issued = values; input.register?.(values); };
     try {
       if (!ran.has(side)) {
-        ran.set(side, input.run({ side, command: plan.command, env: input.runEnv }).then((done) => { entries.push({ side, kind: plan.kind, command: plan.command, exitCode: done.exitCode }); return done.exitCode; }));
+        ran.set(side, input.run({ side, command: plan.command, env: input.runEnv }).then(
+          (done) => { entries.push({ side, kind: plan.kind, command: plan.command, exitCode: done.exitCode }); return done.exitCode; },
+          (error: unknown) => { entries.push({ side, kind: plan.kind, command: plan.command, exitCode: -1 }); throw error; },
+        ));
       }
       if ((await ran.get(side)!) !== 0) return { status: "failed" };
       if (plan.kind === "seed") {
         const credential = seedCredentialFor(plan.credentials, role.roleRef);
         if (credential === undefined) return { status: "failed" };
         // The seed's own email and password are told to the register before they are typed: nothing the run writes may carry them.
-        const issued: SignedInIssuedValue[] = [credential.email, credential.password].map((value) => ({ kind: "cookie", name: "repo-seed", value, httpOnly: true, minted: true }));
+        hold([credential.email, credential.password].map((value) => ({ kind: "cookie", name: "repo-seed", value, httpOnly: true, minted: true })));
         return { status: await signInThroughForm(page, origin, input.form, credential) ? "ok" : "failed", issued };
       }
       const file = plan.storageStates.filter((path) => path.toLowerCase().includes(role.roleRef.toLowerCase()));
       if (file.length !== 1) return { status: "failed" };
-      return { status: await loadStorageState(context, page, origin, await readState(file[0]!)) ? "ok" : "failed" };
-    } catch { return { status: "failed" }; }
+      const text = await readState(file[0]!);
+      hold(storageStateIssued(text, origin));
+      return { status: await loadStorageState(context, page, origin, text) ? "ok" : "failed", issued };
+    } catch { return { status: "failed", issued }; }
   };
   return Object.freeze({ repoLogin, record: Object.freeze({ entries: () => [...entries] }) });
 }

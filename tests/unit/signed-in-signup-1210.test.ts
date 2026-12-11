@@ -43,6 +43,27 @@ describe("the confirmation link", () => {
     expect(confirmationLinkFor([text], "a@example.test", "http://127.0.0.1:9")).toBe("http://127.0.0.1:9/confirm?token=second");
     expect(confirmationLinkFor([mail("other@example.test", "http://localhost:1/confirm?token=other")], "a@example.test", "http://127.0.0.1:9")).toBeUndefined();
   });
+  it("never turns a link into one that leaves the app's origin, whatever its form (`//`, backslashes, `@`, encoded characters)", () => {
+    const app = "http://127.0.0.1:9";
+    const forms = [
+      "http://localhost//evil.com/confirm?token=a", "http://localhost/\\evil.com/confirm?token=a", "http://localhost\\evil.com/confirm?token=a", "http://localhost\\\\evil.com/confirm?token=a",
+      "http://localhost@evil.com/confirm?token=a", "http://localhost:80@evil.com/confirm?token=a", "http://evil.com\\@localhost/confirm?token=a", "http://localhost%2F@evil.com/confirm?token=a",
+      "http://127.0.0.1.evil.com/confirm?token=a", "http://localhost.evil.com/confirm?token=a", "http://app.evil.com/confirm?token=a", "http://localhost/%2F%2Fevil.com/confirm?token=a",
+      "http://%6Cocalhost/confirm?token=a", "http://user:pw@127.0.0.1:9/confirm?token=a", "http://localhost///evil.com/confirm?token=a", "http://[::1]//evil.com/confirm?token=a", "http://localhost/confirm?token=a&next=//evil.com",
+    ];
+    for (const form of forms) {
+      const found = confirmationLinkFor([`To: a@example.test\n\nConfirm: ${form}\n`], "a@example.test", app);
+      if (found === undefined) continue;
+      const url = new URL(found);
+      expect(url.origin, form).toBe(app);
+      expect(url.username, form).toBe("");
+      expect(url.hostname, form).not.toContain("evil");
+    }
+    // The ones a naive rewrite turns into a link on another host are refused outright.
+    expect(confirmationLinkFor(["To: a@example.test\n\nConfirm: http://localhost//evil.com/confirm?token=a\n"], "a@example.test", app)).toBeUndefined();
+    expect(confirmationLinkFor(["To: a@example.test\n\nConfirm: http://localhost@evil.com/confirm?token=a\n"], "a@example.test", app)).toBeUndefined();
+    expect(confirmationLinkFor(["To: a@example.test\n\nConfirm: http://localhost/\\evil.com/confirm?token=a\n"], "a@example.test", app)).toBeUndefined();
+  });
   it("reads a quoted-printable mail, as a console mailer prints it", () => {
     const text = "To: a@example.test\n\nConfirm: http://localhost:3000/confirm?token=3Dabc=\n123&amp;x=3D1\n";
     expect(confirmationLinkFor([text], "a@example.test", "http://127.0.0.1:9")).toContain("/confirm?token");
@@ -230,6 +251,15 @@ describe.skipIf(skipWithoutChromium)("path b in a real Chromium: sign up through
   it("says couldn't check when the confirmation mail never comes", async () => {
     const { result } = await runOnce({ mailer: "console", mailSource: { kind: "stdout", read: () => "" }, options: { mailTimeoutMs: 200 } });
     expect(result.proof).toMatchObject({ status: "couldnt_check", reason: "sign_in_failed" });
+  }, 120_000);
+
+  it("records the role command and what it said, without the run's email, when the runner itself throws", async () => {
+    const { result, record } = await runOnce({ mailer: "console", options: { runCommand: async (command) => { throw new Error(`spawn failed: ${command}`); } } });
+    expect(result.proof).toMatchObject({ status: "couldnt_check", reason: "sign_in_failed" });
+    const entry = record.entries().find((item) => item.profileId === "admin");
+    expect(entry?.roleCommand).toMatchObject({ text: ROLE_COMMAND, exitCode: -1 });
+    expect(entry?.roleCommand?.error).toContain("<email>");
+    expect(entry?.roleCommand?.error).not.toMatch(/rovara-admin-/u);
   }, 120_000);
 
   it("says couldn't check when the role command fails", async () => {
