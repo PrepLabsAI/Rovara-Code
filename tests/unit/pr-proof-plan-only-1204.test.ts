@@ -62,14 +62,14 @@ describe("the description of a task whose proof context is the plan alone", () =
 
   it("says which requirement its check covered, and never that the plan is not matched to checks", () => {
     const body = bodyWith(planOnly(plan({ unit: ["1"] })));
-    expect(body).toContain("**Proven** 0 of 1 requirements proven. 1 checked, not proven.");
+    expect(body).toContain("**Proven** 0 of 1 requirements proven. 1 not proven (checked, but nothing shows it would fail without the change).");
     expect(body).not.toContain("not matched to individual checks");
     expect(body).toContain("| 1: README.md ends with the line Beta check. |");
-    expect(body).toContain("| Checked, not proven: this check runs code, so it can't show the text is there |");
+    expect(body).toContain("| Not proven: this check runs code, so it can't show the text is there |");
   });
   it("counts the Not changing item beside the requirement, as the plan card lists it (G1204-68)", () => {
     const body = bodyWith(planOnly(plan({ unit: ["1"], int: ["nc1"] })));
-    expect(body).toContain('**Proven** 0 of 1 requirements proven. 1 checked, not proven. 1 of 1 "Not changing" item checked.');
+    expect(body).toContain('**Proven** 0 of 1 requirements proven. 1 not proven (checked, but nothing shows it would fail without the change). 1 of 1 "Not changing" item checked.');
     expect(bodyWith(planOnly(plan({ unit: ["1"] })))).not.toContain("Not changing");
   });
   it("adds nothing else to the description: no weakening note, no extra thing to check", () => {

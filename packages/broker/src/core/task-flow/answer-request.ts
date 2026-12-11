@@ -14,7 +14,7 @@
 // who, which Ask and why, never the words. Its event id is made of those four, and its facts carry no time or request id, so a replayed refusal names the same event and the trail keeps it once.
 import { z } from "zod";
 import {
-  INTENT_ANSWER_MAX_CHARS, INTENT_NOT_WAITING_MESSAGE, INTENT_QUESTIONS_MAX, ASK_OPTION_IDS, AskOptionIdSchema, IntentAnswerRefusal, WorkflowTransitionError, agentXError, answerIntentQuestions, askAuditFact, openAskOf, when,
+  INTENT_ANSWER_MAX_CHARS, INTENT_NOT_WAITING_MESSAGE, INTENT_QUESTIONS_MAX, ASK_OPTION_IDS, AskOptionIdSchema, IntentAnswerRefusal, WorkflowTransitionError, agentXError, answerIntentQuestions, notAllowedWords, askAuditFact, openAskOf, when,
   type AskSurface, type OpenAsk, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { developerIdOf } from "../sessions/create.js";
@@ -29,7 +29,7 @@ import { commitWorkflow, readWorkspace, runDispatchRow } from "./stage-machine.j
 import { hashJson, iso } from "./support.js";
 import { workspaceKeys } from "./workspace-location.js";
 
-export const ANSWER_NOT_YOURS = "Only the task's owner can answer its questions.";
+export const ANSWER_NOT_YOURS = notAllowedWords("task.answer");
 export const ANSWER_REQUEST_REUSED = "this request_id was already used for other answers or another action on this task; use a new request_id";
 export const ANSWERS_BODY_INVALID = "Answers need a request ID (a UUID), the round you were asked (a whole number), and 1 to 3 answers: each names its question (q1 to q3) and picks an option (a to d), says something (1 to 2,000 characters), or both.";
 /** The prefix of an answer's request key. */

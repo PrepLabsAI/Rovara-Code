@@ -30,7 +30,7 @@ import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { routeNotServed, errorBody,
-  AgentXError, MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, agentXError, companyScoped, when,
+  AgentXError, MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, agentXError, companyScoped, notAllowedWords, when,
   type AuditEvent, type AuditSink, type DocumentKey, type OrgId, type OrgRole, type Principal,
 } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
@@ -85,7 +85,7 @@ export const MERGE_LOCK_MS = 15 * 60_000;
 
 /** The fixed words of this route. */
 export const HOSTED_MERGE_WORDS = {
-  notAllowed: "Only the task's owner, a co-owner, a project admin or a company admin can merge this task.",
+  notAllowed: notAllowedWords("task.merge"),
   notSetUp: "Merging from Rovara is not set up on this install yet; merge the pull request on GitHub.",
   body: "send a requestId (a UUID), the heads and the risk level you were shown, and nothing else",
   inProgress: "A merge of this task is already being made. Reload the page in a moment.",

@@ -57,7 +57,7 @@ function pageChecksMember(mode: "CHECKS" | "IMPLEMENT", recipe: BrowserEvidenceR
 
 /**
  * Rung 3: the plan's signed-in checks with the project's verified app and its sign-in facts, as the dispatch member, only for a verification run of a recipe with no sign-in. None when the plan has no signed-in checks, the project has no verified app
- * (the proof then says "Could not check"), or what would be sent does not read.
+ * (the proof then says "Couldn't check"), or what would be sent does not read.
  */
 async function signedInMember(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, mode: "CHECKS" | "IMPLEMENT", recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): Promise<{ browserEvidenceSignedIn?: SignedInDispatch }> {
   const checks = plan?.signedInChecks;
@@ -106,7 +106,7 @@ export function withoutUnsupportedPageChecks(payload: Record<string, unknown>, f
   log({ event: "browser_evidence_page_checks_dropped_unsupported_worker" });
 }
 
-/** Rung 3: a verification run's signed-in checks go only to a worker that lists the feature; an older worker is sent the run without the field (its strict parse would refuse it) and the signed-in checks read "Could not check". The drop is logged. */
+/** Rung 3: a verification run's signed-in checks go only to a worker that lists the feature; an older worker is sent the run without the field (its strict parse would refuse it) and the signed-in checks read "Couldn't check". The drop is logged. */
 export function withoutUnsupportedSignedInChecks(payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
   if (payload["browserEvidenceSignedIn"] === undefined || features.includes(BROWSER_EVIDENCE_SIGNED_IN_FEATURE)) return;
   delete payload["browserEvidenceSignedIn"];

@@ -272,7 +272,7 @@ describe("the needs-a-secret stop: it names the secret, who can add it and where
     const admin = viewFor(true);
     expect(admin).toMatchObject({ code: "SECRET_MISSING", fixer: "admin", params: { secret: "E2E_DUMMY_API_TOKEN", check: "Unit" }, action: { id: "secret.add", allowed: true } });
     expect(admin.cause).toContain("E2E_DUMMY_API_TOKEN");
-    expect(viewFor(false)).toMatchObject({ code: "SECRET_MISSING", action: { id: "secret.add", allowed: false, whyNot: "An admin can do this." } });
+    expect(viewFor(false)).toMatchObject({ code: "SECRET_MISSING", action: { id: "secret.add", allowed: false, whyNot: "An admin can do this. Ask a company admin." } });
     // the same stop as the `blocked` record's, word for word
     expect(admin.cause).toBe(blockedWhyOf({ workflow, taskId: TASK })!.stop!.cause);
   });

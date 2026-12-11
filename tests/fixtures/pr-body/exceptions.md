@@ -4,7 +4,7 @@
 ## Code failed · High risk · 12 things to check
 
 **Changed** 7 files, +235 -40. 3 tests added.
-**Proven** 0 of 4 requirements proven. 1 failed. 3 checked, not proven. 3 checks ran clean, but none of them proves a requirement. Checks: 1 failed.
+**Proven** 0 of 4 requirements proven. 1 failed. 3 not proven (checked, but nothing shows it would fail without the change). 3 checks ran, but none of them proves a requirement. Checks: 1 failed.
 **Tested against** Postgres (real, the project's image). Stripe (fake made by Rovara, 2 made-up answers).
 **Reviews** Code review passed. Security review passed after the owner accepted its findings. **The owner accepted 1 review finding.** **The second review did not pass.** **Same model as the build.**
 **Risk** High. Changes sensitive paths: src/payments/refund.ts, tests/payments/refund.test.ts.
@@ -20,9 +20,9 @@
 1. **A check failed.** The code is at fault, not the environment.
    - Unit tests
    - a check fails on this change and passed before it
-2. **A requirement is not met.**
+2. **Failed: a requirement is not met.**
    - 1: The invoice page shows subtotal, tax and total.
-3. **A requirement was checked but is not proven.** A check that passed is not proof: it does not show the new tests fail on the original code.
+3. **Not proven: a requirement was checked but is not proven.** A check that passed is not proof: it does not show the new tests fail on the original code.
    - 2: The PDF shows the same three lines. (it was tested only against a Rovara-made mock)
 4. **A service was a fake made by Rovara.** Its answers were made, not recorded from the real service. A pass against it is not proven.
    - Stripe
@@ -43,16 +43,16 @@
     - Merge the app pull request first, then the docs pull request.
 
 <details>
-<summary>Requirements and proof: 0 of 4 proven, 1 failed, 3 checked, not proven</summary>
+<summary>Requirements and proof: 0 of 4 proven, 1 failed, 3 not proven (checked)</summary>
 
 Checks passing with a Rovara-made mock are not Proven.
 
 | Requirement | Evidence | Result |
 | --- | --- | --- |
-| 1: The invoice page shows subtotal, tax and total. | Unit tests (failed) | ❌ failed |
-| 2: The PDF shows the same three lines. | with a Rovara-made mock; not Proven: Integration tests (passed) | Checked, not proven: it was tested only against a Rovara-made mock |
-| 3: An order with no tax shows a zero tax line. | Lint (passed) | Checked, not proven: it passed, but nothing shows it would fail without the change |
-| 4: The tax line follows the customer's region. | Type check (passed) | Checked, not proven: it passed, but nothing shows it would fail without the change |
+| 1: The invoice page shows subtotal, tax and total. | Unit tests (failed) | ❌ Failed |
+| 2: The PDF shows the same three lines. | with a Rovara-made mock; not Proven: Integration tests (passed) | Not proven: it was tested only against a Rovara-made mock |
+| 3: An order with no tax shows a zero tax line. | Lint (passed) | Not proven: it passed, but nothing shows it would fail without the change |
+| 4: The tax line follows the customer's region. | Type check (passed) | Not proven: it passed, but nothing shows it would fail without the change |
 
 What wasn't tested:
 - Mocked service Stripe is mocked (answered from made-up responses)

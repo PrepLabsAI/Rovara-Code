@@ -4,11 +4,11 @@
 //
 // A signed-in check is a page check with a ROLE (`admin` or `member`): the same locators and expectations as rung 2 (a role and a name, or a text; never a selector), run on the base code and on the change as that role. The plan's
 // checks are grouped by requirement into UNITS; a unit is one run of the signed-in runner (`runSignedInOnHost`), and its shape is what the runner's proof rule needs: for every role exactly one positive and one negative
-// assertion (`signedInRoleCheckIssues`). A unit of any other shape is not run: it reads "Could not check: ...".
+// assertion (`signedInRoleCheckIssues`). A unit of any other shape is not run: it reads "Couldn't check: ...".
 //
 // The proof of a requirement from its unit's row is `signedInProofOf` (signed-in-check.ts): Proven only when a positive assertion FAILED on the base for a role, passed on the change, names what the requirement names, and another
-// role's negative says the same element is not there (the admin/member contrast). Every other reading is "checked, not proven", "not proven" (a failure), or "Could not check: <reason>". A requirement a signed-in scenario was planned for
-// and that has no row, no unit or a row kept for other checks reads "Could not check" too: never Proven, never silently missing.
+// role's negative says the same element is not there (the admin/member contrast). Every other reading is "checked, not proven", "not proven" (a failure), or "Couldn't check: <reason>". A requirement a signed-in scenario was planned for
+// and that has no row, no unit or a row kept for other checks reads "Couldn't check" too: never Proven, never silently missing.
 // Browser-safe and pure.
 import { z } from "zod";
 import { isBrowserEvidenceRoute } from "./browser-evidence.js";
@@ -120,15 +120,15 @@ export type SignedInProofReason = SignedInReason | "worker_cannot_run" | "check_
 export interface SignedInRequirementVerdict { claimId: string; result: ScenarioProofResult; reason: SignedInProofReason }
 
 const OWN_WORDS: Readonly<Record<"worker_cannot_run" | "check_shape" | "too_many_checks" | "no_verdict" | "no_check_planned", string>> = {
-  worker_cannot_run: "Could not check: Rovara's signed-in browser check cannot run for this task yet.",
-  check_shape: "Could not check: a signed-in check needs an admin and a member, each with one thing they see and one thing they must not see.",
-  too_many_checks: "Could not check: there were more signed-in checks than Rovara runs at once.",
-  no_verdict: "Could not check: the signed-in browser check did not run for this change.",
-  no_check_planned: "Could not check: the plan asks for a signed-in scenario but names no signed-in browser check to run.",
+  worker_cannot_run: "Couldn't check: Rovara's signed-in browser check cannot run for this task yet.",
+  check_shape: "Couldn't check: a signed-in check needs an admin and a member, each with one thing they see and one thing they must not see.",
+  too_many_checks: "Couldn't check: there were more signed-in checks than Rovara runs at once.",
+  no_verdict: "Couldn't check: the signed-in browser check did not run for this change.",
+  no_check_planned: "Couldn't check: the plan asks for a signed-in scenario but names no signed-in browser check to run.",
 };
-/** The fixed sentence of a signed-in verdict; a "couldn't check" reads "Could not check: ..." like the other kinds. */
+/** The fixed sentence of a signed-in verdict; a "couldn't check" reads "Couldn't check: ..." like the other kinds. */
 export function signedInProofWords(reason: SignedInProofReason): string {
-  return reason in OWN_WORDS ? OWN_WORDS[reason as keyof typeof OWN_WORDS] : SIGNED_IN_WORDS[reason as SignedInReason].replace(/^Couldn't check/u, "Could not check");
+  return reason in OWN_WORDS ? OWN_WORDS[reason as keyof typeof OWN_WORDS] : SIGNED_IN_WORDS[reason as SignedInReason];
 }
 export const SIGNED_IN_PROOF_LABEL = "Browser check as a test admin and a test member";
 
@@ -147,7 +147,7 @@ function verdictOfRow(entry: SignedInUnitEntry & { unit: SignedInUnit }, row: Si
 
 /**
  * One verdict per requirement a signed-in check is linked to, or that a signed-in scenario was planned for (`plannedClaimIds`: the requirements whose planned proof needs a signed-in browser check). `rows` are the worker's, already
- * read for exactly this code and exactly these checks (`undefined`: none were kept, and every unit reads "Could not check"). Pure.
+ * read for exactly this code and exactly these checks (`undefined`: none were kept, and every unit reads "Couldn't check"). Pure.
  */
 export function signedInRequirementProofOf(input: { checks: readonly SignedInCheck[] | undefined; claims: ReadonlyArray<{ claimId: string; text: string }>; plannedClaimIds?: readonly string[] | undefined; rows: readonly SignedInUnitRow[] | undefined }): SignedInRequirementVerdict[] {
   const entries = signedInUnitsOf(input.checks, input.claims);

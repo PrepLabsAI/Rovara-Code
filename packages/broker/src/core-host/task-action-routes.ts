@@ -63,7 +63,7 @@ export interface TaskDoorPress {
  * What the door answers, in the registry's terms. `refused`/`done` are the registry's own result. `moved`: the task is no longer at the version the person saw (nothing was done), with the version it is at. `confirm`: the move waits for the
  * person's yes (nothing was done), with the words to show and the digest of what they say (`confirm_changed`: the person said yes to another confirm than the one shown now, so nothing was done and the new one is here). `not_served`: this deployment does not serve the owner's moves for this person's company.
  */
-export type TaskDoorAnswer = { kind: "result"; result: ActionResult } | { kind: "moved"; version: number } | { kind: "confirm" | "confirm_changed"; words: string; digest: string } | { kind: "not_served" };
+export type TaskDoorAnswer = { kind: "result"; result: ActionResult } | { kind: "moved"; version: number } | { kind: "confirm" | "confirm_changed"; words: string; digest: string; /** The confirm as lines (title, one line each, the button), whole: nothing cut. */ lines: ConfirmLines } | { kind: "not_served" };
 
 /** How long a finished press is remembered, and how many are kept: a double press (a double click, a retry after a lost answer) is the same press for this long. */
 const PRESS_MEMORY_MS = 10 * 60_000;
@@ -258,10 +258,27 @@ export function peopleHostFor(wiring: CoreDevWiring, runtime: CoreRuntime): Peop
 /** The surface the audit names for a press of the web's door: the page, as the page's own security accept does. */
 const DOOR_VIA = "page";
 
-/** The confirm's words as one sentence for a client that shows a line (never empty, never longer than the client reads). */
-function confirmWordsOf(confirm: ConfirmLines): string {
-  const words = [confirm.title, ...confirm.lines].join(" ").replace(/\s+/gu, " ").trim();
-  return (words.length <= CONFIRM_WORDS_MAX ? words : `${words.slice(0, CONFIRM_WORDS_MAX - 1).trimEnd()}\u2026`) || confirm.button;
+/**
+ * The confirm's words as one sentence, for a client that can show only a line (never empty). The risk lines ("Risk: high." and each reason under it) are the part most likely to matter and are NEVER cut: every one is in. The lines after
+ * them (the run limit, the files, what approving starts) are added whole while the sentence stays within what the client reads (`CONFIRM_WORDS_MAX`), and a line that does not fit is left out whole, never cut in the middle. A client that
+ * shows lines reads `confirmLines` instead, which holds everything.
+ */
+export function confirmWordsOf(confirm: ConfirmLines): string {
+  const flat = (text: string): string => text.replace(/\s+/gu, " ").trim();
+  // The risk lines: "Risk: ..." and the bullets that follow it directly (each a reason).
+  const riskAt = new Set<number>();
+  let inRisk = false;
+  for (const [index, line] of confirm.lines.entries()) {
+    inRisk = line.startsWith("Risk:") || (inRisk && line.startsWith("- "));
+    if (inRisk) riskAt.add(index);
+  }
+  let words = flat([confirm.title, ...confirm.lines.filter((_line, index) => riskAt.has(index))].join(" "));
+  for (const [index, line] of confirm.lines.entries()) {
+    if (riskAt.has(index)) continue;
+    const next = flat(`${words} ${line}`);
+    if (next.length <= CONFIRM_WORDS_MAX) words = next;
+  }
+  return words || confirm.button;
 }
 
 /** The door's fence on the view the person saw: a task whose version is not the one sent is stale (nothing is done), and `moved` says what version it is at. */
@@ -288,8 +305,8 @@ async function confirmStep(env: ActionEnv, caller: ActionCaller, press: TaskDoor
   if (described.status === "refused") return { answer: { kind: "result", result: { status: "refused", ...refusal(described.code, described.reason) } } };
   if (described.confirm === undefined) return {};
   const digest = described.confirmDigest ?? "";
-  if (press.confirmed !== true || press.confirmDigest === undefined) return { answer: { kind: "confirm", words: confirmWordsOf(described.confirm), digest } };
-  if (press.confirmDigest !== digest) return { answer: { kind: "confirm_changed", words: confirmWordsOf(described.confirm), digest } };
+  if (press.confirmed !== true || press.confirmDigest === undefined) return { answer: { kind: "confirm", words: confirmWordsOf(described.confirm), digest, lines: described.confirm } };
+  if (press.confirmDigest !== digest) return { answer: { kind: "confirm_changed", words: confirmWordsOf(described.confirm), digest, lines: described.confirm } };
   return { confirmDigest: press.confirmDigest };
 }
 
@@ -390,7 +407,7 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
       const plan = webPlanHostFor({ runtime: target.runtime, wiring: target.wiring, deployed });
       if (plan === undefined) return undefined;
       const facts = await plan.facts(callerOf(deployed, membership.role), task);
-      return facts === undefined ? undefined : approvalInputsOf(plan, facts);
+      return facts === undefined ? undefined : approvalInputsOf(plan, facts, task);
     },
 
     /**
@@ -426,7 +443,7 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
         // A yes that the move itself found stale (the heads moved between the digest check and the move) is answered as every changed confirm is: with the confirm as it is now, and nothing done.
         if (result.status === "refused" && result.reason === "stale" && confirmDigest !== undefined) {
           const again = await confirmStep(env, caller, { ...press, confirmed: undefined }, judged);
-          if ("answer" in again && again.answer.kind === "confirm") return { kind: "confirm_changed", words: again.answer.words, digest: again.answer.digest };
+          if ("answer" in again && again.answer.kind === "confirm") return { kind: "confirm_changed", words: again.answer.words, digest: again.answer.digest, lines: again.answer.lines };
         }
         return { kind: "result", result };
       });

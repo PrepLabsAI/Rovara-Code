@@ -2,10 +2,48 @@
 // their proof sentence by calling these functions, so no surface can say "passed" beside "0 proven": the record is made consistent first (`consistentProof`), then every sentence is derived from the same counts.
 // Pure, browser-safe, no model text: every sentence is fixed words and numbers. Free text (a requirement's own words) is only ever returned as data (`unprovenRequirements`), for the caller to make inert.
 import type { RequirementEvidenceKind } from "./requirement-proof-rule.js";
-import { PROVEN_BY, proofLevelFor, type CheckResult, type ProofLevel, type ProofRequirement, type ProofSummary, type ProvenBy } from "./proof-record.js";
+import { PROOF_SHOWN_STATES, PROVEN_BY, proofLevelFor, type CheckResult, type ProofLevel, type ProofRequirement, type ProofShownState, type ProofSummary, type ProvenBy } from "./proof-record.js";
 
-/** The four proof words a person meets (PLAN.md 7.2). */
-export const PROOF_LEVEL_WORDS: Readonly<Record<ProofLevel, string>> = Object.freeze({ proven: "Proven", partly_proven: "Partly proven", not_proven: "Not proven", could_not_run: "Couldn't check" });
+/**
+ * The four words a person meets on EVERY surface (ONE-PLAN 1210 UX, FABLE-E2E-REVIEW-1211 section 4): Proven (how), Not proven (why), Couldn't check (why), Failed. One spelling: "Couldn't check", never "Could not check". Every internal
+ * state maps to one of them (`SHOWN_PROOF_STATE_OF`) and carries its reason as a sentence; the internal codes themselves never change.
+ */
+export const PROOF_SHOWN_WORDS: Readonly<Record<ProofShownState, string>> = Object.freeze({ proven: "Proven", not_proven: "Not proven", could_not_check: "Couldn't check", failed: "Failed" });
+
+/**
+ * The one table from every internal proof state a surface used to say to the four it says now. The keys are the internal codes of the requirement status (`proven`, `not_proven`, `not_checked`), the proof level (`partly_proven`,
+ * `could_not_run`), the proof table's result (`passed` = checked, not proven; `partly_tested`; `not_tested`; `failed`), the one rule's result (`checked_not_proven`, `could_not_check`) and a check's result (`fail`, `failing_before`).
+ * A check that `pass`ed is not a state of a requirement (it proves nothing alone): the sentence says "ran, but does not prove a requirement" with the reason, under Not proven.
+ */
+export const SHOWN_PROOF_STATE_OF: Readonly<Record<string, ProofShownState>> = Object.freeze({
+  proven: "proven", not_proven: "not_proven", not_checked: "not_proven",
+  partly_proven: "not_proven", could_not_run: "could_not_check",
+  passed: "not_proven", partly_tested: "not_proven", not_tested: "not_proven", failed: "failed",
+  checked_not_proven: "not_proven", could_not_check: "could_not_check",
+  fail: "failed", failing_before: "not_proven",
+});
+
+/** The state a person reads for any internal proof state; an unknown one reads Not proven (never a false Proven). */
+export const shownProofStateOf = (internal: string): ProofShownState => SHOWN_PROOF_STATE_OF[internal] ?? "not_proven";
+/** "Proven", "Not proven: no check covers it", "Couldn't check: the test did not run on the change". The reason is Code's own fixed sentence (a leading state word of its own is dropped, so a word is never said twice). */
+export function proofShownWords(state: ProofShownState, reason?: string | undefined): string {
+  const word = PROOF_SHOWN_WORDS[state];
+  const plain = proofReasonOf(reason);
+  return plain === undefined ? word : `${word}: ${plain}`;
+}
+/** A reason without a state word of its own at its start ("Not proven: no check covers it" is the reason "no check covers it"), or undefined when nothing is left: the row carries the state and the reason apart. */
+export function proofReasonOf(words: string | undefined): string | undefined {
+  const plain = words?.replace(/^(?:Proven|Not proven|Couldn't check|Failed|Checked, not proven)\s*[:-]\s*/iu, "").trim();
+  return plain === undefined || plain === "" ? undefined : plain;
+}
+/** Every state a person can meet, for a surface that lists them. */
+export const PROOF_SHOWN_ORDER: readonly ProofShownState[] = PROOF_SHOWN_STATES;
+
+/** The proof level in the four words (a partly proven task and a task whose checks all ran clean are both Not proven; the reason is the sentence beside it). */
+export const PROOF_LEVEL_WORDS: Readonly<Record<ProofLevel, string>> = Object.freeze({
+  proven: PROOF_SHOWN_WORDS[shownProofStateOf("proven")], partly_proven: PROOF_SHOWN_WORDS[shownProofStateOf("partly_proven")],
+  not_proven: PROOF_SHOWN_WORDS[shownProofStateOf("not_proven")], could_not_run: PROOF_SHOWN_WORDS[shownProofStateOf("could_not_run")],
+});
 
 /** HOW a requirement was proven, in the owner's exact words (2026-12-10). Every surface says one of these beside every "Proven". */
 export const PROVEN_BY_WORDS: Readonly<Record<ProvenBy, string>> = Object.freeze({
@@ -89,7 +127,7 @@ export function checkCounts(proof: ProofSummary): Record<CheckResult, number> {
 }
 
 /**
- * The sentence about the requirements: "Proven: 2 of 2 requirements.", "Partly proven: 1 of 3 requirements. Not proven: no check covers 2 requirements.", "Not proven: no check covers 2 requirements." It never says "passed" and
+ * The sentence about the requirements: "Proven: 2 of 2 requirements.", "Not proven: 1 of 3 requirements proven. No check covers 2 requirements.", "Not proven: no check covers 2 requirements." It never says "passed" and
  * never says "proven" with a number that is not the count of proven requirements, because both come from `proofCounts`.
  */
 export function proofRequirementsSentence(proof: ProofSummary): string {
@@ -98,15 +136,18 @@ export function proofRequirementsSentence(proof: ProofSummary): string {
   if (consistent.level === "could_not_run") return counts.total === 0 ? "Couldn't check: no check could run." : `Couldn't check: no check could run for ${counts.total} ${noun(counts.total)}.`;
   if (counts.total === 0) return "Not proven: the plan names no requirement to prove.";
   if (consistent.level === "proven") return `Proven: ${counts.proven} of ${counts.total} ${noun(counts.total)}.`;
-  // "Partly proven" names the count it is partly of; "Not proven" (nothing proven) goes straight to what is missing, so the words never say "Not proven: 0 of 2 ... Not proven: no check covers 2".
-  if (consistent.level === "partly_proven") return [`Partly proven: ${counts.proven} of ${counts.total} ${noun(counts.total)}.`, ...missingWords(counts)].join(" ");
-  // A failed check: nothing is "Proven" or "Partly proven" beside it, whatever else has passing evidence.
+  // A partly proven task says "Not proven: 1 of 3 requirements proven."; "Not proven" (nothing proven) goes straight to what is missing, so the words never say "Not proven: 0 of 2 ... Not proven: no check covers 2".
+  if (consistent.level === "partly_proven") return [`${PROOF_SHOWN_WORDS.not_proven}: ${counts.proven} of ${counts.total} ${noun(counts.total)} proven.`, ...missingWords(counts).map(lowerLead)].join(" ");
+  // A failed check: nothing is "Proven" beside it, whatever else has passing evidence.
   if (checkCounts(consistent).fail > 0) {
     const passing = counts.proven > 0 ? [`${counts.proven} of ${counts.total} ${noun(counts.total)} had passing evidence.`] : [];
-    return ["Not proven: a check failed.", ...passing, ...missingWords(counts).map((words) => words.replace(/^Not proven: (.)/u, (_all, first: string) => first.toUpperCase()))].join(" ");
+    return [`${PROOF_SHOWN_WORDS.failed}: a check failed.`, ...passing, ...missingWords(counts).map(lowerLead)].join(" ");
   }
   return missingWords(counts).join(" ");
 }
+
+/** A missing-words sentence without its own leading "Not proven:", for after a sentence that already says the state ("Not proven: 1 of 3 requirements proven. No check covers 2 requirements."). */
+const lowerLead = (words: string): string => words.replace(/^Not proven: (.)/u, (_all, first: string) => first.toUpperCase());
 
 /** What is missing, in words: the requirements no check covers, then the ones a check ran for and did not prove. */
 function missingWords(counts: ProofCounts): string[] {
@@ -117,7 +158,7 @@ function missingWords(counts: ProofCounts): string[] {
   return parts;
 }
 
-/** The one-line summary of the checks: "Checks: 4 passed, 1 already failing before this change, 1 failed, 1 couldn't run." Nothing for a record with no check. With no requirement proven, passed checks read "3 checks ran clean, but none of them proves a requirement." */
+/** The one-line summary of the checks: "Checks: 4 passed, 1 already failing before this change, 1 failed, 1 couldn't run." Nothing for a record with no check. With no requirement proven, passed checks read "3 checks ran, but none of them proves a requirement." (the requirements sentence beside it says Not proven) */
 export function proofChecksSentence(proof: ProofSummary): string | undefined {
   if (proof.checks.length === 0) return undefined;
   const counts = checkCounts(proof);
@@ -126,9 +167,9 @@ export function proofChecksSentence(proof: ProofSummary): string | undefined {
     ...(counts.fail > 0 ? [`${counts.fail} failed`] : []),
     ...(counts.could_not_run > 0 ? [`${counts.could_not_run} couldn't run`] : []),
   ];
-  // "Passed" never stands beside "0 proven": when no requirement is proven, the checks that ran clean are said to prove nothing (the one sentence every surface uses).
+  // "Passed" never stands beside "0 proven": when no requirement is proven, the checks that ran are said to prove nothing (the one sentence every surface uses).
   if (counts.pass > 0 && proofCounts(proof).proven === 0) {
-    const clean = counts.pass === 1 ? "1 check ran clean, but it does not prove a requirement." : `${counts.pass} checks ran clean, but none of them proves a requirement.`;
+    const clean = counts.pass === 1 ? "1 check ran, but it does not prove a requirement." : `${counts.pass} checks ran, but none of them proves a requirement.`;
     return rest.length === 0 ? clean : `${clean} Checks: ${rest.join(", ")}.`;
   }
   return `Checks: ${[...(counts.pass > 0 ? [`${counts.pass} passed`] : []), ...rest].join(", ")}.`;

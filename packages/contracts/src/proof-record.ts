@@ -31,7 +31,20 @@ export type ProofTestReview = TestReviewOutcome;
 export const PROVEN_BY = ["browser-signed-in", "browser-signed-out", "test-simulated-sign-in", "test", "file-read"] as const;
 export type ProvenBy = (typeof PROVEN_BY)[number];
 
-export type ProofRequirement = { id: string; text: string; status: RequirementStatus; evidence: EvidenceRef[]; /** How it was proven; required for `proven` (a proven requirement that does not say how reads as not proven). */ provenBy?: ProvenBy | undefined; testReview?: ProofTestReview | undefined };
+/**
+ * The four states a person meets on every surface (ONE-PLAN 1210 UX): Proven (how), Not proven (why), Couldn't check (why), Failed. Every internal state maps to one of them (`shownProofStateOf`, proof-words.ts); the internal codes
+ * (`status`, the proof levels, the table's results) are unchanged. Defined here so the record can carry it; the words and the mapping are in proof-words.ts.
+ */
+export const PROOF_SHOWN_STATES = ["proven", "not_proven", "could_not_check", "failed"] as const;
+export type ProofShownState = (typeof PROOF_SHOWN_STATES)[number];
+
+export type ProofRequirement = {
+  id: string; text: string; status: RequirementStatus; evidence: EvidenceRef[]; /** How it was proven; required for `proven` (a proven requirement that does not say how reads as not proven). */ provenBy?: ProvenBy | undefined; testReview?: ProofTestReview | undefined;
+  /** The state a person reads, one of four (`PROOF_SHOWN_STATES`): `not_checked` and `not_proven` are both "Not proven" with their own reason; a check that could not run is "Couldn't check"; a check that failed is "Failed". Absent: read it from `status`. */
+  state?: ProofShownState | undefined;
+  /** Why it is not proven, could not be checked or failed, as one plain sentence, so the row carries its own reason (the pull request table does). Absent for a proven requirement. */
+  reason?: string | undefined;
+};
 export type ProofCheck = { name: string; command?: string | undefined; result: CheckResult; reason?: string | undefined; link: string };
 export type ProofPicture = { page: string; before?: string | undefined; after: string; consoleErrors: { before: number; after: number }; failedRequests: { before: number; after: number } };
 export type NotCheckedItem = { what: string; why: string; fix?: TaskViewAction | undefined };
@@ -51,7 +64,7 @@ export type ProofRecord = ProofSummary;
 const count = z.number().int().nonnegative();
 const beforeAfter = z.looseObject({ before: count, after: count });
 const TestReviewSchema: z.ZodType<ProofTestReview, unknown> = z.union([z.object({ ran: z.literal(true), verdict: TestReviewVerdictSchema }).strict(), z.object({ ran: z.literal(false), failure: z.string().min(1).max(40) }).strict()]);
-const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), testReview: maybe(TestReviewSchema) });
+const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), testReview: maybe(TestReviewSchema), state: maybe(z.enum(PROOF_SHOWN_STATES)), reason: maybe(shortText(300)) });
 const CheckSchema: z.ZodType<ProofCheck, unknown> = z.looseObject({ name: shortText(120), command: maybe(shortText(1000)), result: z.enum(CHECK_RESULTS), reason: maybe(shortText(300)), link: z.string().max(2048) });
 const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({ page: shortText(300), before: maybe(z.string().max(2048)), after: z.string().max(2048), consoleErrors: beforeAfter, failedRequests: beforeAfter });
 const NotCheckedSchema: z.ZodType<NotCheckedItem, unknown> = z.looseObject({ what: shortText(200), why: shortText(300), fix: maybe(TaskViewActionSchema) });

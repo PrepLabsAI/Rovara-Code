@@ -6,7 +6,7 @@
 // were recorded before the project chose its level (`since`) are not drawn: the choice applies to what happens after it.
 //
 // Everything written here is already redacted when the log was written and is made inert again for the ticket (no mention, no markup, no link but a plain https address Rovara vouches for), one bounded block.
-import { PLAN_CARD_WORDS, TASK_LOG_SURFACE_WORDS, planCardPlainLines, type PlanOneScreen, type TaskLogEntry, type TaskLogEntryOf, type TicketUpdateLevel } from "@agentx/contracts";
+import { PLAN_CARD_WORDS, TASK_LOG_SURFACE_WORDS, planCardApproveLabel, planCardPlainLines, type PlanOneScreen, type TaskLogEntry, type TaskLogEntryOf, type TicketUpdateLevel } from "@agentx/contracts";
 import { inertTicketLine, inertTicketTitle, plainHttpsLink } from "./text.js";
 
 export const ROOT_MAX_CHARS = 6_000;
@@ -89,7 +89,7 @@ const planRootLines = (plan: TaskLogEntryOf<"plan_summary">): string[] => (plan.
 /** The "plan ready" reply: the card and where to decide it, or (no card) the older one-line notice. */
 function planReadyReply(plan: TaskLogEntryOf<"plan_summary"> | undefined, title: string, page: string): string {
   if (plan?.card === undefined) return `Plan ready for review: "${inertTicketTitle(title)}".${plan === undefined ? "" : ` Risk: ${plan.risk}.`} Approve or ask for changes ${page}`;
-  return bounded([...planCardTicketLines(plan.card), `${PLAN_CARD_WORDS.approve} or ${PLAN_CARD_WORDS.askForChanges.toLowerCase()} ${page}`], REPLY_MAX_CHARS);
+  return bounded([...planCardTicketLines(plan.card), `${planCardApproveLabel(plan.card.kind)} or ${PLAN_CARD_WORDS.askForChanges.toLowerCase()} ${page}`], REPLY_MAX_CHARS);
 }
 
 export interface RootInput { title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined }

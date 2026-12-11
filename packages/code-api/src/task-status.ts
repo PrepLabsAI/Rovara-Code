@@ -24,7 +24,7 @@ export const TASK_STATUS_WORDS: Readonly<Record<TaskStatusState, string>> = {
   ready_to_merge: "Ready to merge",
   merged: "Merged",
   closed: "Closed",
-  failed: "Failed",
+  failed: "Stopped",
   finished_run: "Finished its run",
   queued: "Queued",
 };
@@ -45,7 +45,7 @@ const DEFAULT_REASON: Partial<Record<TaskStatusState, string>> = { needs_you: "a
 const lowerFirst = (value: string): string => (/^[A-Z][a-z]/u.test(value) ? value[0]!.toLowerCase() + value.slice(1) : value);
 const noStop = (value: string): string => value.replace(/[.\s]+$/u, "");
 
-/** "Needs you: the checks didn't pass", "Failed: the repository would not clone", "Building", ... The one line every surface shows. A state this build does not know reads "Status unavailable". */
+/** "Needs you: the checks didn't pass", "Stopped: the repository would not clone", "Building", ... The one line every surface shows. A state this build does not know reads "Status unavailable". */
 export function taskStatusText(status: { state: string; reason?: string | undefined }): string {
   const word = (TASK_STATUS_WORDS as Record<string, string>)[status.state];
   if (word === undefined) return "Status unavailable";

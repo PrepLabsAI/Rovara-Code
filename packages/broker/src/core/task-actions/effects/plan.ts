@@ -2,7 +2,7 @@
 // (`chat-slack`): the live person, the task's owner by the `owner` rule, the project grant, the risk ladder and the stale-revision refusal are the gate's. This file only turns the registry's press into the gate's request, with what
 // the person saw (revision and document digest). Cut 1 offers low and medium risk only: a high risk document is decided on the web until the second cut.
 import { agentXError, doubtedCheckSentence, type ActionBinding, type ActionValues, type ConfirmLines, type InputField, type TaskActionRisk } from "@agentx/contracts";
-import { currentDocumentType, waitingDocumentDigest } from "../../decisions/workflow-subject.js";
+import { PLAN_BLOCKED_WORDS, currentDocumentType, planBlockingProblems, waitingDocumentDigest } from "../../decisions/workflow-subject.js";
 import type { TaskRecord } from "../../task-flow/records.js";
 import type { ActionEnv, ActionCaller, Description, PlanFacts, PressContext, Performed } from "../types.js";
 import { inert, listOf, textOf } from "./values.js";
@@ -35,6 +35,14 @@ const documentWaiting = (task: TaskRecord) => {
  * The plan entries are offered while the document waits. With a person (a press, a describe) the card's facts are asked as that person: a high risk document is not offered in this cut, and a person who may not decide it is
  * offered nothing. Without one (the card the thread is given) the state alone decides, and the card's own writer leaves a high risk document without buttons.
  */
+export { PLAN_BLOCKED_WORDS };
+/** Whether the task's plan has blocking problems from its plan check: Approve is not offered, and the door refuses it. */
+export const planApproveBlocked = (task: TaskRecord): boolean => planBlockingProblems(task.workflow).length > 0;
+/** Approve is offered like the other plan moves, except while the plan check's blocking problems stand. */
+export async function planApproveWhen(env: ActionEnv, task: TaskRecord, caller: ActionCaller | undefined): Promise<ActionBinding | undefined> {
+  return planApproveBlocked(task) ? undefined : planWhen(env, task, caller);
+}
+
 export async function planWhen(env: ActionEnv, task: TaskRecord, caller: ActionCaller | undefined): Promise<ActionBinding | undefined> {
   const waiting = documentWaiting(task);
   if (waiting === undefined || env.plan === undefined) return undefined;
@@ -65,15 +73,19 @@ const limitWords = (proposed: number): string => `Accept a run limit of ${dollar
  * THE one place that says which of them a plan needs: the form the door describes, the checks `performApprove` makes and the plan card's `approval.fields` all read this list, so none can ask for more or less than another.
  */
 export interface ApprovalInput {
-  id: "reason" | "left_out_ack" | "limit_ack"; kind: "text" | "tick"; label: string; required: true;
+  id: "reason" | "left_out_ack" | "limit_ack" | "checks" | "trust_checks"; kind: "text" | "tick" | "pick_many"; label: string; required: boolean;
   /** For a tick: the exact value the door expects when it is ticked (`yes`, or the proposed run limit as a plain number string), so no client parses it out of the label. */
   value?: string;
+  /** For a `pick_many` (`checks`, `trust_checks`): the options to tick and the most that may be ticked; the value sent is the list of the ticked option values. Never required. */
+  options?: Array<{ value: string; label: string; selected: boolean }>;
+  max?: number;
 }
 /** The value of a ticked "left out" box. */
 export const LEFT_OUT_VALUE = "yes";
-export function approvalInputsOf(host: { decidesHighRisk?: true | undefined } | undefined, facts: PlanFacts | undefined): ApprovalInput[] {
-  if (facts === undefined) return [];
-  const inputs: ApprovalInput[] = [];
+export function approvalInputsOf(host: { decidesHighRisk?: true | undefined } | undefined, facts: PlanFacts | undefined, task?: TaskRecord): ApprovalInput[] {
+  // With the task: the optional checks and the doubted checks the door also accepts (never required), first, as the form lists them.
+  const inputs: ApprovalInput[] = task === undefined ? [] : [optionalChecks(task), doubtedChecks(task)].filter((input): input is ApprovalInput => input !== undefined);
+  if (facts === undefined) return inputs;
   if (facts.reasonRequired === true) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.blocker, required: true });
   else if (highDecidedBy(host, facts)) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.high, required: true });
   if (leavesOut(facts)) inputs.push({ id: "left_out_ack", kind: "tick", label: LEFT_OUT_TICK, required: true, value: LEFT_OUT_VALUE });
@@ -82,20 +94,23 @@ export function approvalInputsOf(host: { decidesHighRisk?: true | undefined } | 
 }
 const needs = (inputs: readonly ApprovalInput[], id: ApprovalInput["id"]): boolean => inputs.some((input) => input.id === id);
 
-function optionalChecks(task: TaskRecord): InputField | undefined {
+/** The optional checks of the plan, as one input of the approval (the door's `checks` list). */
+function optionalChecks(task: TaskRecord): ApprovalInput | undefined {
   const policy = task.workflow?.checkPolicy;
   if (policy === undefined || policy.optional.length === 0 || currentDocumentType(task.workflow!) !== "plan") return undefined;
-  return { kind: "pick-many", id: "checks", label: "Optional checks to run", min: 0, max: Math.min(100, policy.optional.length),
+  return { id: "checks", kind: "pick_many", label: "Optional checks to run", required: false, max: Math.min(100, policy.optional.length),
     options: policy.optional.map((check) => ({ value: check.id, label: inert(check.label, 100), selected: policy.selectedOptionalIds.includes(check.id) })) };
 }
+/** A `pick_many` input as the registry's form field (the Slack box and any surface that draws the registry's form). */
+const pickManyField = (input: ApprovalInput): InputField => ({ kind: "pick-many", id: input.id, label: input.label, min: 0, max: input.max ?? input.options?.length ?? 0, options: input.options ?? [] });
 
 /** D3: the checks the plan check doubted, as a tick list. A ticked check counts as proof; an unticked one still runs, and is shown as doubted. Absent when the plan check doubted none. */
 export const TRUST_CHECKS_FIELD = "trust_checks";
-function doubtedChecks(task: TaskRecord): InputField | undefined {
+function doubtedChecks(task: TaskRecord): ApprovalInput | undefined {
   const policy = task.workflow?.checkPolicy;
   const doubted = policy?.doubted ?? [];
   if (policy === undefined || doubted.length === 0 || currentDocumentType(task.workflow!) !== "plan") return undefined;
-  return { kind: "pick-many", id: TRUST_CHECKS_FIELD, label: "Checks the plan check doubted: trust any of these so they count as proof", min: 0, max: doubted.length,
+  return { id: TRUST_CHECKS_FIELD, kind: "pick_many", label: "Checks the plan check doubted: trust any of these so they count as proof", required: false, max: doubted.length,
     options: doubted.map((entry) => ({ value: entry.checkId, label: inert(doubtedCheckSentence(entry, false), 400), selected: false })) };
 }
 
@@ -109,11 +124,8 @@ const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
 /** The form of an approval: the checks, the line on why (a design with an open blocker, or a high risk plan the host decides) and the question a plan that leaves parts out puts. The inputs are `approvalInputsOf`'s. */
 function approveFields(env: ActionEnv, task: TaskRecord, facts: PlanFacts | undefined): InputField[] {
   const fields: InputField[] = [];
-  const checks = optionalChecks(task);
-  if (checks !== undefined) fields.push(checks);
-  const trust = doubtedChecks(task);
-  if (trust !== undefined) fields.push(trust);
-  const inputs = approvalInputsOf(env.plan, facts);
+  const inputs = approvalInputsOf(env.plan, facts, task);
+  for (const input of inputs) if (input.kind === "pick_many") fields.push(pickManyField(input));
   const reason = inputs.find((input) => input.id === "reason");
   if (reason !== undefined) fields.push({ kind: "text", id: "reason", label: reason.label, required: true, max: 500 });
   // A plan that leaves parts out is a question put to the person: what it leaves out (each ask and why, as the plan wrote it), then one required tick box. The same list and tick the web card shows.
@@ -169,6 +181,8 @@ function approvalReason(inputs: readonly ApprovalInput[], values: ActionValues):
 }
 
 export async function performApprove(ctx: PressContext): Promise<Performed> {
+  // The plan check's blocking problems lock Approve: nothing is decided, so no `plan_approved` is written.
+  if (planApproveBlocked(ctx.task)) throw agentXError("TASK_ACTION_NOT_OFFERED", PLAN_BLOCKED_WORDS, { reason: "not_offered", writes: "none" });
   const host = ctx.env.plan!;
   const facts = await host.facts(ctx.caller, ctx.task);
   if (facts === undefined || (facts.risk === "high" && !highDecidedBy(host, facts))) throw agentXError("TASK_ACTION_NOT_OFFERED", "this plan is decided on the web", { reason: "not_offered", writes: "none" });

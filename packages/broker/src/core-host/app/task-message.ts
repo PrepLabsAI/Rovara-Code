@@ -16,7 +16,7 @@
 // live delivery or a second charge. No log line, event or error holds a message's text.
 import { createHash } from "node:crypto";
 import {
-  AppNoteSchema, TASK_MESSAGE_MAX_CHARS, WORKFLOW_THREAD_NOTES_MAX, agentXError, redactText,
+  AppNoteSchema, TASK_MESSAGE_MAX_CHARS, WORKFLOW_THREAD_NOTES_MAX, agentXError, notAllowedWords, redactText,
   type AppNote, type DocumentStore, type TaskMessageView, type TransactItem,
 } from "@agentx/contracts";
 import { plainName } from "../../developer/plain-name.js";
@@ -34,7 +34,7 @@ export type MessageChannel = "web" | "slack" | "linear" | "github";
 
 /** The words a refusal says (plain, never a reason code, never the message). */
 export const TASK_MESSAGE_WORDS = {
-  notYours: "Only the task's owner can message Rovara while it works.",
+  notYours: notAllowedWords("task.message"),
   closed: "This task has finished, so Rovara can't read new messages. Start a new task to ask for more.",
   noWorkflow: "This task can't take messages while it runs.",
   full: "This task already holds all the messages it keeps.",

@@ -19,7 +19,7 @@
 import { createHash } from "node:crypto";
 import { applicationNoticeText } from "../e2e/application-notices.js";
 import {
-  EVAL_CI_LINE_PATTERN, INDEX_EXPIRY_ATTRIBUTE, PLAN_CARD_WORDS, SESSION_RETENTION_DAYS, change, orgScoped, planCardPlainText, when,
+  EVAL_CI_LINE_PATTERN, INDEX_EXPIRY_ATTRIBUTE, PLAN_CARD_WORDS, SESSION_RETENTION_DAYS, change, orgScoped, planCardApproveLabel, planCardPlainText, when,
   type AgentSessionRecord, type ChannelEvent, type CodeMilestone, type CodeMilestoneKind, type DocumentKey, type DocumentStore, type OrgId, type PlanOneScreen, type RegistryView, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { CodeMilestoneHandler } from "../milestones/milestones.js";
@@ -352,7 +352,7 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
             channel: conversation.channel, adapter, conversation, kind: "plan_approval", subject: { type: WORKFLOW_DOCUMENT_KIND, id: taskId }, revision: found.revision, artifactDigest: found.artifactDigest, risk, signInOnly: !chatTakes,
             text: cardWords,
             ...(taskUrl === undefined ? {} : { taskUrl }),
-            actions: chatTakes ? [{ decision: "APPROVE", label: PLAN_CARD_WORDS.approve }, ...(asks ? [{ decision: "REQUEST_CHANGES" as const, label: PLAN_CARD_WORDS.askForChanges }] : [])] : [],
+            actions: chatTakes ? [{ decision: "APPROVE", label: planCardApproveLabel(card?.kind ?? currentDocumentType(workflow as WorkflowSnapshot)) }, ...(asks ? [{ decision: "REQUEST_CHANGES" as const, label: PLAN_CARD_WORDS.askForChanges }] : [])] : [],
           });
           return { cardUntil: posted.expiresAt };
         });

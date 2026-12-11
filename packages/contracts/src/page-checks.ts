@@ -164,10 +164,10 @@ export const PAGE_CHECK_PROOF_WORDS: Readonly<Record<PageCheckProofReason, strin
   failed_before_passes_now: "Browser check: failed before, passes now",
   candidate_failed: "Browser check: it fails on the change",
   candidate_not_run: "Browser check: the check did not run on the change",
-  passes_without_change: "Checked, not proven: it passes without the change",
-  negative_only: "Checked, not proven: the check only shows something is absent, and that is true without the change",
-  does_not_name_requirement: "Checked, not proven: the check does not name what the requirement names",
-  base_not_run: "Could not check: the check did not run on the unchanged code",
+  passes_without_change: "Not proven: it passes without the change",
+  negative_only: "Not proven: the check only shows something is absent, and that is true without the change",
+  does_not_name_requirement: "Not proven: the check does not name what the requirement names",
+  base_not_run: "Couldn't check: the check did not run on the unchanged code",
 };
 
 /** What the executor said of one assertion on each side of the run. A missing row is `not_run`. */

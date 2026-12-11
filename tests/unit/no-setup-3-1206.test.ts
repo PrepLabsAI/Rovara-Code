@@ -408,14 +408,14 @@ const lineOf = (body: string, start: string) => body.split("\n").find((line) => 
 describe("3. B: a check that was already failing before the change is not a failure of the change", () => {
   it("B shape: the requirement reads 'not proven (already failing before this change)', the counts match, nothing says failed, and the risk is not raised for a failure", () => {
     const body = bodyOf(B_FAILED_BEFORE, B_PLAN, COMMENT_ONLY);
-    expect(body).not.toContain("A requirement is not met");
+    expect(body).not.toContain("a requirement is not met");
     expect(body).not.toContain("❌");
     expect(body).not.toContain("1 failed");
     expect(body).not.toContain("failed on the latest code");
     // ONE-PLAN 1210: the line ends with the proof record's checks sentence, the words every surface says.
     expect(lineOf(body, "**Proven**")).toBe(`**Proven** 1 of 2 requirements proven. Proven: file contents read. 1 not proven (${ALREADY_FAILING_WORDS}). Checks: 1 passed, 1 already failing before this change.`);
     expect(body).toContain(`Not proven (${ALREADY_FAILING_WORDS}).`);
-    expect(body).toContain(`| 2: Full test suite runs with pytest | Full test suite runs with pytest (${ALREADY_FAILING_WORDS}) | ⚠ not proven (${ALREADY_FAILING_WORDS}) |`);
+    expect(body).toContain(`| 2: Full test suite runs with pytest | Full test suite runs with pytest (${ALREADY_FAILING_WORDS}) | ⚠ Not proven (${ALREADY_FAILING_WORDS}) |`);
     expect(body).toContain(`Requirements and proof: 1 of 2 proven, 1 not proven (${ALREADY_FAILING_WORDS})`);
     // The check itself is listed once as already failing (the old wording, which was right).
     expect(body).toContain("**Already failing before this change**");
@@ -424,7 +424,7 @@ describe("3. B: a check that was already failing before the change is not a fail
 
   it("a failure of the change itself is still a failure: failed requirement, a failed check, and the risk says so", () => {
     const body = bodyOf(B_REGRESSION, B_PLAN, COMMENT_ONLY);
-    expect(body).toContain("A requirement is not met");
+    expect(body).toContain("Failed: a requirement is not met");
     expect(lineOf(body, "**Proven**")).toContain("1 failed");
     expect(lineOf(body, "**Risk**")).toContain("Medium");
     expect(lineOf(body, "**Risk**")).toContain("1 check failed on the latest code");
@@ -439,7 +439,7 @@ describe("3. B: a check that was already failing before the change is not a fail
     expect(requirementsOf(parts)![0]).toMatchObject({ result: "failed" });
     expect(requirementsOf(parts)![0]!.checkAlreadyFailing).toBeUndefined();
     const body = bodyOf(workflow, plan, COMMENT_ONLY);
-    expect(body).toContain("A requirement is not met");
+    expect(body).toContain("Failed: a requirement is not met");
     expect(lineOf(body, "**Proven**")).toContain("1 failed");
     expect(lineOf(body, "**Proven**").split(" Checks:")[0]).not.toContain(ALREADY_FAILING_WORDS);
     expect(lineOf(body, "**Risk**")).toContain("1 check failed on the latest code");
@@ -478,9 +478,9 @@ describe("3. B: a check that was already failing before the change is not a fail
       risk: { level: "low", reasons: [], judged: true }, reviews: { code: "passed", security: "passed", accepted: [], partialDiff: false, sameModel: false },
     };
     const verdict = prVerdictOf(input);
-    expect(verdict.lines.proven).toContain(`1 of 3 requirements proven. Proven: test. 1 not tested. 1 not proven (${ALREADY_FAILING_WORDS}).`);
+    expect(verdict.lines.proven).toContain(`1 of 3 requirements proven. Proven: test. 1 couldn't check (the check couldn't run). 1 not proven (${ALREADY_FAILING_WORDS}).`);
     expect(verdict.items.map((item) => item.title)).toContain(`Not proven (${ALREADY_FAILING_WORDS}).`);
-    expect(verdict.items.map((item) => item.title)).toContain("Not proven (its check couldn't run).");
+    expect(verdict.items.map((item) => item.title)).toContain("Couldn't check: its check couldn't run.");
     expect(verdict.items.some((item) => item.kind === "requirement_failed")).toBe(false);
     expect(verdict.drawers.requirements).toContain(`1 not proven (${ALREADY_FAILING_WORDS})`);
   });
@@ -598,7 +598,7 @@ describe("5. A: a check that could not run is said once", () => {
     expect(body).not.toContain("Check: Unit tests pass for core package (it could not run)");
     // The check is still listed where its result belongs: the first things-to-check item, and the Checks table.
     expect(body.split("\n").filter((line) => line.includes("- Unit tests pass for core package")).length).toBeGreaterThanOrEqual(1);
-    expect(body).toContain("2 requirements are not proven (their checks couldn't run).");
+    expect(body).toContain("Couldn't check: 2 requirements, their checks couldn't run.");
   });
 
   it("a check whose recorded result gave no answer (unknown) is no row of 'Couldn't run', so it is still listed as not tested", () => {

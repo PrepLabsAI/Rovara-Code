@@ -42,14 +42,14 @@ export const SCENARIO_PROOF_WORDS: Readonly<Record<ScenarioProofReason, string>>
   failed_before_passes_now: "Browser check: failed before, passes now",
   candidate_failed: "Browser check: it fails on the change",
   candidate_not_run: "Browser check: the check did not run on the change",
-  passes_without_change: "Checked, not proven: it passes without the change",
-  negative_only: "Checked, not proven: the check only shows something is absent, and that is true without the change",
-  no_positive_assertion: "Checked, not proven: the check does not assert anything the change adds",
-  does_not_name_requirement: "Checked, not proven: the check does not name what the requirement names",
-  base_not_run: "Could not check: the check did not run on the unchanged code",
-  base_failed_before_assertion: "Could not check: the check did not get as far as its assertions on the unchanged code",
-  base_failed_elsewhere: "Could not check: on the unchanged code the check failed at something other than what the change adds",
-  ai_navigation_not_run_on_base: "Could not check: this check navigates with AI, which does not run on the unchanged code",
+  passes_without_change: "Not proven: it passes without the change",
+  negative_only: "Not proven: the check only shows something is absent, and that is true without the change",
+  no_positive_assertion: "Not proven: the check does not assert anything the change adds",
+  does_not_name_requirement: "Not proven: the check does not name what the requirement names",
+  base_not_run: "Couldn't check: the check did not run on the unchanged code",
+  base_failed_before_assertion: "Couldn't check: the check did not get as far as its assertions on the unchanged code",
+  base_failed_elsewhere: "Couldn't check: on the unchanged code the check failed at something other than what the change adds",
+  ai_navigation_not_run_on_base: "Couldn't check: this check navigates with AI, which does not run on the unchanged code",
 };
 
 /** What a scenario row of either round says, cut to what the rule reads (`E2EDisplayScenario`). */

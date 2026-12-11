@@ -2,7 +2,7 @@
 // into the host's signed-in runs, one per requirement (a UNIT), and into the rows the evidence pack keeps (`SignedInUnitRow`: verdicts and fixed reasons, never a page's words, an account or a value of the run).
 //
 //   - A unit of the wrong shape is not run (`check_shape`); more than `SIGNED_IN_UNITS_MAX` units are not run (`too_many_checks`); with no runner here every unit reads `worker_cannot_run`. Each of those is a row, so a signed-in check
-//     is never silently missing: the proof table says "Could not check: <reason>" from it.
+//     is never silently missing: the proof table says "Couldn't check: <reason>" from it.
 //   - A runner is `runSignedInOnHost` made for this host (`signedInUnitRunnerOf`): it is given the unit's roles, assertions and role checks, the profile's app and auth, and what the host knows (started services, a driver). It adds no network and
 //     no secret: those are the recipe's (an internal network, no egress, the run's own secrets, `runSignedInCheck`), exactly as when it is called by itself.
 //   - A runner that throws is "couldn't check" (`host_failed`), never a throw out of here.

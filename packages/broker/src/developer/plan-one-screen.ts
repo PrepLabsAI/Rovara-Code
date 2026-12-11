@@ -2,8 +2,8 @@
 // one line and cut at a word; nothing here is markup. The shape and the words are `@agentx/contracts` `plan-one-screen.ts` (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 sections 3.5 to 3.7).
 import {
   SessionPathSchema,
-  PLAN_CARD_WORDS, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_REQUIREMENTS_MAX, PLAN_ONE_SCREEN_WONT_TOUCH_MAX, PlanOneScreenSchema,
-  planCardChangesRow, planCardCostRow, planCardNoCheckWords, planCardRiskRow, planOneScreenText, redactText,
+  PLAN_CARD_WORDS, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_PROBLEMS_MAX, PLAN_ONE_SCREEN_REQUIREMENTS_MAX, PLAN_ONE_SCREEN_WONT_TOUCH_MAX, PlanOneScreenSchema,
+  planCardApprovalCovers, planCardChangesRow, planCardCostRow, planCardNoCheckWords, planCardRiskRow, planOneScreenText, redactText,
   type PlanBaseExpectation, type PlanCardKind, type PlanCardRequirement, type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type PlanRiskWord, type RunEstimate,
 } from "@agentx/contracts";
 import { permissionKindOf } from "./plan-permission.js";
@@ -197,9 +197,17 @@ export interface PlanOneScreenOptions {
   estimate?: RunEstimate | undefined;
   limitUsd?: number | undefined;
   paths?: boolean | undefined;
+  /** The plan check's blocking problems (the card lists the first three, and says Approve is off). Absent: none. */
+  problems?: readonly string[] | undefined;
 }
 
 type Draft = Omit<PlanOneScreen, "rows" | "nextStep" | "label" | "characters" | "fullCharacters" | "tooBig">;
+
+const PROBLEM_MAX = 160;
+const problemsOf = (problems: readonly string[] | undefined): { problems?: string[] } => {
+  const lines = (problems ?? []).map((problem) => cutWords(problem, PROBLEM_MAX)).filter((line) => line !== "").slice(0, PLAN_ONE_SCREEN_PROBLEMS_MAX);
+  return lines.length === 0 ? {} : { problems: lines };
+};
 
 const costOf = (estimate: RunEstimate | undefined, limitUsd: number | undefined) => ({
   ...(estimate === undefined ? {} : { cost: { lowUsd: estimate.lowUsd, highUsd: estimate.highUsd } }),
@@ -211,7 +219,9 @@ function finish(draft: Draft, kind: PlanCardKind): Omit<PlanOneScreen, "characte
   const wontTouch = draft.wontTouch.length === 0 ? undefined : draft.wontTouch.join(" · ");
   const cost = planCardCostRow({ cost: draft.cost, limitUsd: draft.limitUsd, minutes: draft.minutes });
   return {
-    ...draft, label: PLAN_CARD_WORDS.label[kind], nextStep: PLAN_CARD_WORDS.nextStep[kind],
+    ...draft, label: PLAN_CARD_WORDS.label[kind],
+    // The card lists at most five requirements, but the yes covers all of them: said in the line under the button, beside what approving does next.
+    nextStep: draft.problems !== undefined ? PLAN_CARD_WORDS.blockedNextStep : draft.requirementsMore > 0 ? `${planCardApprovalCovers(draft.requirements.length + draft.requirementsMore)} ${PLAN_CARD_WORDS.nextStep[kind]}` : PLAN_CARD_WORDS.nextStep[kind],
     rows: { changes: planCardChangesRow(draft.files, draft.filesMore), ...(wontTouch === undefined ? {} : { wontTouch }), risk: planCardRiskRow(draft.risk), ...(cost === undefined ? {} : { cost }) },
   };
 }
@@ -239,6 +249,7 @@ function draftOf(plan: PlanDocument, options: PlanOneScreenOptions, everything: 
     ...(notInPlan.length === 0 ? {} : { notInPlan }),
     risk: { word: options.risk, reason: riskReasonOf(plan, options.riskReason) },
     ...costOf(options.estimate, options.limitUsd),
+    ...problemsOf(options.problems),
   };
 }
 
@@ -259,6 +270,32 @@ const shortenAsked = (view: Draft, max: number): Draft => ({ ...view, asked: cut
 
 /** The plan card for one document, always at most `PLAN_ONE_SCREEN_MAX_CHARS` characters of text. */
 export function planOneScreen(plan: PlanDocument, options: PlanOneScreenOptions): PlanOneScreen {
+  return planOneScreenOf(plan, options, undefined).card;
+}
+
+/** One line of a list the card can lose without losing the card: a requirement, a file, a "won't touch" line or a "not in this plan" line. The card then says how many more there are. */
+const DROPPABLE = ["requirements", "files", "wontTouch", "notInPlan"] as const;
+
+/** What a card that was kept by dropping lines tells the caller: the rules that failed, as codes ("requirements.#.text:too_big"), never the text of a line. */
+export interface SalvagedCard { card: PlanOneScreen; dropped: string[] }
+
+/** The rule that failed, as a code a log can hold: the path (an index is `#`) and the issue's kind. Never the value, never the message. */
+export const ruleCodeOf = (issue: { path: ReadonlyArray<PropertyKey>; code: string }): string => `${issue.path.map((part) => (typeof part === "number" ? "#" : String(part))).join(".") || "card"}:${issue.code}`;
+
+/**
+ * The card, or, when one line of it breaks a schema rule (a model's text can), the card without that line: the offending requirement, file or "won't touch" line is dropped and counted in "and N more", and the rest is shown.
+ * `salvage` is called with the code of each failed rule, so the caller can log it. A card that has no line to drop (the failing part is the title, what was asked, the risk or the last requirement) is not made: the error is thrown, with the rules attached.
+ */
+export class PlanCardRulesError extends Error {
+  constructor(readonly rules: readonly string[]) { super("the plan card does not fit its schema"); this.name = "PlanCardRulesError"; }
+}
+export function planOneScreenSalvaging(plan: PlanDocument, options: PlanOneScreenOptions): SalvagedCard {
+  const dropped: string[] = [];
+  const result = planOneScreenOf(plan, options, dropped);
+  return { card: result.card, dropped };
+}
+
+function planOneScreenOf(plan: PlanDocument, options: PlanOneScreenOptions, salvage: string[] | undefined): { card: PlanOneScreen } {
   let draft = draftOf(plan, options, false);
   // Shrink in a fixed order until it fits: fewer files, fewer "won't touch" lines, shorter requirements, shorter words for what was asked, fewer requirements. The risk, the cost and what happens next stay as long as they can.
   const steps: Array<(view: Draft) => Draft> = [
@@ -274,7 +311,42 @@ export function planOneScreen(plan: PlanDocument, options: PlanOneScreenOptions)
   }
   const fullCharacters = planFullCharacters(plan, options.kind);
   // Fails closed: the schema refuses a card over the cap, so a bug here can never show one.
-  return PlanOneScreenSchema.parse(redactedDeep({ ...finish(draft, options.kind), characters: measure(draft, options.kind), fullCharacters, tooBig: fullCharacters > PLAN_ONE_SCREEN_MAX_CHARS }));
+  const build = (from: Draft) => redactedDeep({ ...finish(from, options.kind), characters: measure(from, options.kind), fullCharacters, tooBig: fullCharacters > PLAN_ONE_SCREEN_MAX_CHARS });
+  if (salvage === undefined) return { card: PlanOneScreenSchema.parse(build(draft)) };
+  // Salvage: at most a few rounds, each dropping the lines the failed rules name (a droppable list's item), never anything else.
+  for (let round = 0; round < 12; round += 1) {
+    const parsed = PlanOneScreenSchema.safeParse(build(draft));
+    if (parsed.success) return { card: parsed.data };
+    const rules = parsed.error.issues.map(ruleCodeOf);
+    const drops = parsed.error.issues.flatMap((issue) => {
+      const [list, index] = issue.path;
+      return DROPPABLE.includes(list as (typeof DROPPABLE)[number]) && typeof index === "number" ? [{ list: list as (typeof DROPPABLE)[number], index }] : [];
+    });
+    salvage.push(...rules.filter((rule) => !salvage.includes(rule)));
+    if (drops.length === 0 || (drops.some((drop) => drop.list === "requirements") && draft.requirements.length <= drops.filter((drop) => drop.list === "requirements").length)) throw new PlanCardRulesError(rules);
+    draft = withoutLines(draft, drops);
+  }
+  throw new PlanCardRulesError(salvage);
+}
+
+/** The draft without the lines named (by list and position); the counts say how many more there are, so "and N more" and "N files" stay true. */
+function withoutLines(draft: Draft, drops: ReadonlyArray<{ list: (typeof DROPPABLE)[number]; index: number }>): Draft {
+  const at = (list: (typeof DROPPABLE)[number]): Set<number> => new Set(drops.filter((drop) => drop.list === list).map((drop) => drop.index));
+  const requirements = at("requirements");
+  const files = at("files");
+  const wont = at("wontTouch");
+  const notInPlan = at("notInPlan");
+  const keptNotInPlan = draft.notInPlan?.filter((_line, index) => !notInPlan.has(index));
+  const { notInPlan: _left, ...rest } = draft;
+  return {
+    ...rest,
+    requirements: draft.requirements.filter((_entry, index) => !requirements.has(index)),
+    requirementsMore: draft.requirementsMore + requirements.size,
+    files: draft.files.filter((_path, index) => !files.has(index)),
+    filesMore: draft.filesMore + files.size,
+    wontTouch: draft.wontTouch.filter((_line, index) => !wont.has(index)),
+    ...(keptNotInPlan === undefined || keptNotInPlan.length === 0 ? {} : { notInPlan: keptNotInPlan }),
+  };
 }
 
 /** How many top-level claims no check or scenario proves ("not planned"): the same reading as the card's proof line. */

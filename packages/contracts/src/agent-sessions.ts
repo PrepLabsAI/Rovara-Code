@@ -117,7 +117,7 @@ export const SESSION_LEVELS = ["view", "use", "edit"] as const;
 /** What a status says in one or two words on a tile, with no colour or icon to carry it: the fixed words of `STATUS_WORDS` where there are some, else the status plainly. */
 export const SESSION_STATUS_WORDS: Record<(typeof SESSION_STATUSES)[number], string> = {
   starting: "Starting", running: "Running", needs_person: STATUS_WORDS.needs_person, paused: STATUS_WORDS.paused, waiting: STATUS_WORDS.waiting, stopped: STATUS_WORDS.stopped,
-  succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled",
+  succeeded: "Succeeded", failed: "Stopped", cancelled: "Cancelled",
 };
 
 export const LEVEL_WORDS = { view: "can view", use: "can use", edit: "can edit" } as const;

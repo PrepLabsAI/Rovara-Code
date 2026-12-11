@@ -208,7 +208,7 @@ describe("the proof table reads the rules (the wiring is live)", () => {
       const row = rowOf(stamped, id);
       expect(row.result).toBe("passed");
       expect(row.ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked", kind: "test" });
-      expect(row.ruleVerdict!.words).toBe("Could not check: nobody has reviewed Rovara's test yet");
+      expect(row.ruleVerdict!.words).toBe("Couldn't check: nobody has reviewed Rovara's test yet");
     }
     const parts = proofParts(workflowOf(), stamped, files)!;
     expect(proofSummaryOfParts(workflowOf(), parts, stamped, files).requirements.map((entry) => entry.status)).toEqual(["not_proven", "not_proven"]);
@@ -226,7 +226,9 @@ describe("the proof table reads the rules (the wiring is live)", () => {
   it("a requirement is Proven only after the review passed, and a role requirement says the sign-in was simulated", () => {
     const row = rowOf(live({ "1": REVIEWED, "2": REVIEWED }), "1");
     expect(row.result).toBe("proven");
-    expect(row.ruleVerdict).toMatchObject({ result: "proven", provenBy: ["test"], simulatedSignIn: true });
+    // "Admins see a button" is no permission split and no refusal: the word alone no longer says the sign-in was simulated (ONE-PLAN 1210 UX item 9); the refusal requirement does.
+    expect(row.ruleVerdict).toMatchObject({ result: "proven", provenBy: ["test"], simulatedSignIn: false });
+    expect(rowOf(live({ "1": REVIEWED, "2": REVIEWED }), "2").ruleVerdict).toMatchObject({ result: "proven", simulatedSignIn: true });
     const section = proofSection(workflowOf(), live({ "1": REVIEWED, "2": REVIEWED }), undefined, files)!(0).join("\n");
     expect(section).toContain("Proven: test (sign-in simulated)");
   });
@@ -253,7 +255,7 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     const proof = live({ "1": unavailable, "2": unavailable });
     const parts = proofParts(workflowOf(), proof, files)!;
     expect(parts.table.rows.map((row) => row.result)).toEqual(["passed", "passed"]);
-    expect(parts.table.rows[0]!.ruleVerdict!.words).toBe("Could not check: Rovara's test could not be reviewed");
+    expect(parts.table.rows[0]!.ruleVerdict!.words).toBe("Couldn't check: Rovara's test could not be reviewed");
     expect(proofSummaryOfParts(workflowOf(), parts, proof, files).requirements.map((entry) => [entry.status, entry.testReview])).toEqual([["not_proven", unavailable], ["not_proven", unavailable]]);
   });
 

@@ -12,7 +12,7 @@
 // transaction BEFORE the stop runs, so a
 // repeat (or a race of two) stops nothing more and answers the task as it is now; the same id used for another action on the task is refused.
 import { createHash } from "node:crypto";
-import { DeveloperTaskActionRequestSchema, INDEX_EXPIRY_ATTRIBUTE, agentXError, change, when, type OrgRole, type TransactItem } from "@agentx/contracts";
+import { DeveloperTaskActionRequestSchema, INDEX_EXPIRY_ATTRIBUTE, agentXError, change, notAllowedWords, when, type OrgRole, type TransactItem } from "@agentx/contracts";
 import { roleMay } from "../../developer/role-may.js";
 import { recordAudit, stageAudit } from "./admission.js";
 import { taskNotFound } from "./access.js";
@@ -49,7 +49,7 @@ function ownerNoticeItems(deps: TaskFlowDeps, task: TaskRecord, caller: StopCall
   } }];
 }
 
-export const STOP_NOT_YOURS = "Only the task's owner or a company admin can stop this task.";
+export const STOP_NOT_YOURS = notAllowedWords("task.stop");
 /** The legacy cancel's own words for a closed task (aws/developer-tasks.ts CLOSED_TASK), so the route answers as it always has. */
 export const LEGACY_CLOSED_TASK = "this task is closed; start a new one with agentx_start_task";
 /** The admin cancel's answer for a workspace that is not this company's core task's: the legacy route's own words for a missing workspace. */

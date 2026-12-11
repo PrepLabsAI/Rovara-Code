@@ -6,7 +6,7 @@
 // element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary, type ProvenBy } from "@agentx/contracts";
+import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, proofReasonOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary, type ProvenBy } from "@agentx/contracts";
 import type { NotTestedItem, ProofCheckResult, ProofEvidence, ProofRow, ProofScenarioRow, ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
@@ -189,14 +189,25 @@ function whyNotProven(row: ProofRow): string {
 /** The verdict's reason, when the assertions say the requirement is not proven. */
 const verdictWhy = (verdict: AssertionVerdict): string | undefined => (verdict !== undefined && "notProven" in verdict ? verdict.notProven : undefined);
 
+/**
+ * The state a person reads for a requirement that is not proven, one of four (`shownProofStateOf`, the one table): a check or an assertion that failed is Failed; a check that could not run, or an unchanged code that was not run, is Couldn't check;
+ * everything else (no check covers it, only partly tested, checked but not proven) is Not proven. The reason sentence goes beside it in the row.
+ */
+function shownStateOf(row: ProofRow, ruled: string | undefined, assertionWhy: string | undefined): ProofShownState {
+  if (row.result === "failed" || ruled === "failed" || assertionWhy === ASSERTION_FAILED_WORDS) return shownProofStateOf("failed");
+  const couldNot = row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked");
+  if (ruled === "could_not_check" || couldNot || assertionWhy?.startsWith("couldn't check") === true) return shownProofStateOf("could_not_check");
+  return shownProofStateOf(row.result === "partly_tested" ? "partly_tested" : "not_proven");
+}
+
 /** Why a requirement is not proven, and whether a check ran for it: a picture alone is evidence beside the requirement, never a check for it. */
-function unprovenReading(row: ProofRow, verdict: AssertionVerdict, hasPicture: boolean, fileReadRefused: boolean): { status: ProofRequirement["status"]; why: string } {
+function unprovenReading(row: ProofRow, verdict: AssertionVerdict, hasPicture: boolean, fileReadRefused: boolean): { status: ProofRequirement["status"]; why: string; state: ProofShownState } {
   // Rung 1: the rule for a test Rovara wrote in its own change says why in its own fixed words (a review that failed names the reviewer's one line).
   const ruled = row.ruleVerdict !== undefined && row.ruleVerdict.result !== "proven" ? row.ruleVerdict : undefined;
   const reason = verdictWhy(verdict);
-  if (fileReadRefused) return { status: "not_proven", why: reason ?? FILE_READ_NOT_TEXT_WORDS };
+  if (fileReadRefused) return { status: "not_proven", why: reason ?? FILE_READ_NOT_TEXT_WORDS, state: "not_proven" };
   const checked = row.result === "failed" || row.result === "partly_tested" || row.result === "passed" || reason !== undefined || ruled?.result === "checked_not_proven";
-  return { status: checked ? "not_proven" : "not_checked", why: ruled?.words ?? reason ?? (hasPicture && row.result === "not_tested" ? PICTURE_ONLY_WORDS : whyNotProven(row)) };
+  return { status: checked ? "not_proven" : "not_checked", why: ruled?.words ?? reason ?? (hasPicture && row.result === "not_tested" ? PICTURE_ONLY_WORDS : whyNotProven(row)), state: shownStateOf(row, ruled?.result, reason) };
 }
 
 /** Assertions on the thing the requirement names, frozen with the plan, held on the candidate and failing on the base: the checks that prove it. They never override a failure of the table's own checks. */
@@ -216,10 +227,14 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   const verdict = assertionVerdict(row.claimId, text, input);
   // The independent review of Rovara's test goes on the record with the requirement it was asked about, proven or not.
   const testReview = row.ruleVerdict?.review;
-  const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy): ProofRequirement => ({ id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(testReview === undefined ? {} : { testReview }) });
+  const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy, shown?: { state: ProofShownState; why: string }): ProofRequirement => ({
+    id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(testReview === undefined ? {} : { testReview }),
+    // The row carries its own state (one of four) and, when it is not proven, the reason (ONE-PLAN 1210 UX), like the pull request table.
+    state: shown?.state ?? "proven", ...(shown === undefined || proofReasonOf(shown.why) === undefined ? {} : { reason: clean(proofReasonOf(shown.why)!, 300) }),
+  });
   const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string } => {
     const reading = unprovenReading(row, verdict, pictures.length > 0, fileReadRefused);
-    return { requirement: make(reading.status, pictures), why: reading.why };
+    return { requirement: make(reading.status, pictures, undefined, { state: reading.state, why: reading.why }), why: reading.why };
   };
   // A failing assertion for the requirement: not proven, whatever else passed.
   if (verdictWhy(verdict) === ASSERTION_FAILED_WORDS) return unproven();

@@ -49,15 +49,15 @@ export function stageLine(view: Pick<TaskView, "stage" | "status">): string {
   return STAGE_ORDER.map((stage, index) => `${index < at ? "✓" : index === at ? (view.status === "stopped" ? "✕" : "●") : "○"} ${STAGE_LABEL[stage]}`).join("   ");
 }
 
-/** "Proven 3 of 3 · 2 not checked": the honest line (P5). Said only once the task is at or past Proof. */
+/** "Proven 3 of 3 · 2 not proven": the honest line (P5). Said only once the task is at or past Proof. */
 export function proofLine(view: Pick<TaskView, "proof" | "stage" | "status">): string | undefined {
   if (view.stage === "plan" || view.stage === "build") return undefined;
   const { requirements, notChecked, level } = view.proof;
-  if (level === "could_not_run") return "Proof: could not run";
+  if (level === "could_not_run") return "Proof: Couldn't check";
   const proven = requirements.filter((r) => r.status === "proven").length;
   const total = requirements.length;
   const first = total === 0 ? "Proof: none recorded" : `Proven ${String(proven)} of ${String(total)}`;
-  return notChecked.length === 0 ? first : `${first} · ${String(notChecked.length)} not checked`;
+  return notChecked.length === 0 ? first : `${first} · ${String(notChecked.length)} not proven`;
 }
 
 /** "$0.62 of $5". */

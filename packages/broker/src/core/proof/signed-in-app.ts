@@ -1,5 +1,5 @@
 // Rung 3: the app a signed-in check runs against, read from the project's profile (never from the task or the plan): the first unit whose app capability is VERIFIED (Get ready proved the start and the ready path answered) and whose scan read
-// how it signs in. An app that did not start, or whose sign-in the scan did not read, gives none: the signed-in checks then read "Could not check", never a guess.
+// how it signs in. An app that did not start, or whose sign-in the scan did not read, gives none: the signed-in checks then read "Couldn't check", never a guess.
 import type { ProjectProfile, SignedInDispatchApp } from "@agentx/contracts";
 
 export function signedInAppOf(profile: Pick<ProjectProfile, "units"> | undefined): SignedInDispatchApp | undefined {

@@ -48,7 +48,7 @@ describe("one view, one set of words: every surface renders the same status word
   it("the done word carries the outcome; the proof line is honest about what was not checked", () => {
     expect(statusWordOf(done)).toBe("Done · Merged");
     const chat = renderMessage(done, ctx);
-    expect(JSON.stringify(chat.parts)).toContain("Proven 3 of 3 · 2 not checked");
+    expect(JSON.stringify(chat.parts)).toContain("Proven 3 of 3 · 2 not proven");
     expect(JSON.stringify(chat.parts)).toContain("$0.62 of $5");
   });
 

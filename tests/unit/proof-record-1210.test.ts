@@ -67,7 +67,7 @@ describe("no contradiction state can be rendered from a proof record", () => {
       expect(consistent.requirements.every((entry) => entry.status !== "proven" || entry.evidence.length > 0)).toBe(true);
       if (counts.proven === 0 && counts.total > 0) expect(sentence, JSON.stringify(record)).not.toMatch(/^Proven|Partly proven/u);
       if (consistent.level === "proven") expect(sentence).toBe(`Proven: ${counts.proven} of ${counts.total} ${counts.total === 1 ? "requirement" : "requirements"}.`);
-      if (counts.notChecked > 0 && consistent.level !== "could_not_run") expect(sentence).toContain(`Not proven: no check covers ${counts.notChecked} ${counts.notChecked === 1 ? "requirement" : "requirements"}.`);
+      if (counts.notChecked > 0 && consistent.level !== "could_not_run") expect(sentence.toLowerCase()).toContain(`no check covers ${counts.notChecked} ${counts.notChecked === 1 ? "requirement" : "requirements"}.`);
       // The merge box says the same sentence, so "Ready to merge" cannot stand beside "0 of 2 proven".
       const box = mergeBoxProofWords(record);
       expect(box.sentence === `Proven ${counts.proven} of ${counts.total}` ? consistent.level === "proven" : box.sentence === sentence).toBe(true);
@@ -139,7 +139,7 @@ describe("a requirement a check proves is proven, and one nothing covers is said
     expect(record.requirements.map((entry) => [entry.id, entry.status])).toEqual([["1", "proven"], ["2", "not_checked"]]);
     expect(record.level).toBe("partly_proven");
     expect(record.notChecked.map((gap) => gap.why)).toContain("no check or scenario covers it");
-    expect(proofRequirementsSentence(record)).toBe("Partly proven: 1 of 2 requirements. Not proven: no check covers 1 requirement.");
+    expect(proofRequirementsSentence(record)).toBe("Not proven: 1 of 2 requirements proven. No check covers 1 requirement.");
     const body = workflowPullRequestBody(task, workflow, "# Plan\n", undefined, { changedFiles: files, proof });
     expect(proofLineOf(body)).toContain("1 of 2 requirements proven.");
     expect(proofLineOf(body)).toContain("Not proven: no check covers 1 requirement.");
@@ -287,7 +287,7 @@ describe("visual proof (FABLE-VISUAL-PROOF-1210): a picture never proves; an ass
     expect(record.checks).toMatchObject([{ name: "Unit tests", result: "pass" }]);
     expect(record.requirements.map((requirement) => requirement.status)).toEqual(["not_checked", "not_checked"]);
     expect(record.level).toBe("not_proven");
-    expect(proofChecksSentence(record)).toBe("1 check ran clean, but it does not prove a requirement.");
+    expect(proofChecksSentence(record)).toBe("1 check ran, but it does not prove a requirement.");
   });
 
   it("proven with a failing check means not proven: the level, the words and the merge box never say proven", () => {
@@ -296,8 +296,8 @@ describe("visual proof (FABLE-VISUAL-PROOF-1210): a picture never proves; an ass
     expect(proofLevelFor([proven], [{ result: "pass" }, { result: "fail" }])).toBe("not_proven");
     expect(proofLevelFor([proven, requirement("2", "not_checked")], [{ result: "fail" }])).toBe("not_proven");
     const record: ProofSummary = { level: "proven", requirements: [proven], checks: [{ name: "lint", result: "fail", link: "" }], pictures: [], notChecked: [] };
-    expect(proofRequirementsSentence(record)).toBe("Not proven: a check failed. 1 of 1 requirement had passing evidence.");
-    expect(mergeBoxProofWords(record)).toEqual({ sentence: "Not proven: a check failed. 1 of 1 requirement had passing evidence.", canAskForChecks: true });
+    expect(proofRequirementsSentence(record)).toBe("Failed: a check failed. 1 of 1 requirement had passing evidence.");
+    expect(mergeBoxProofWords(record)).toEqual({ sentence: "Failed: a check failed. 1 of 1 requirement had passing evidence.", canAskForChecks: true });
     expect(consistentProof(record).level).toBe("not_proven");
   });
 

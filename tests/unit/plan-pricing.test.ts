@@ -182,12 +182,12 @@ describe("a Full plan's limit is the ceiling, raised to twice the up-to figure w
     expect(await taskLimitFreezeOps({})({ task: {}, ...approve })).toEqual([]);
   });
 
-  it("the plan card's words: 'This plan: usually about $Y, up to $Z'", () => {
+  it("the plan card's words: 'This plan: about $Y to $Z'", () => {
     const estimate = planEstimateOf(estimateTask({ path: "FULL", scope: "rest", size: planSizeFrom({ files: 1, workItems: 1, checks: 1 }), stages: sonnetStages() }), { currentLimitUsd: 10, maximumUsd: 50 });
     expect(estimate).toMatchObject({ lowUsd: 0.49, highUsd: 1.37, runLimitUsd: 10, stopAtUsd: 10 });
     // The flag that the figures are the plan's own is never inside the estimate (an older build's strict estimate has no such key).
     expect(Object.keys(estimate)).not.toContain("pricedFromPlan");
-    expect(planEstimateWords(estimate.lowUsd, estimate.highUsd)).toBe("This plan: usually about $0.49, up to $1.37");
+    expect(planEstimateWords(estimate.lowUsd, estimate.highUsd)).toBe("This plan: about $0.49 to $1.37");
     expect(planEstimateWords(1, 1)).toBe("This plan: about $1.00");
   });
 });

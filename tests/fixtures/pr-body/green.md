@@ -4,7 +4,7 @@
 ## Verified · Low risk · 1 thing to check
 
 **Changed** 4 files, +86 -12. 2 tests added.
-**Proven** 1 of 3 requirements proven. Proven: test. 2 checked, not proven.
+**Proven** 1 of 3 requirements proven. Proven: test. 2 not proven (checked, but nothing shows it would fail without the change).
 **Tested against** Postgres (real, the project's image). Stripe (recorded fake, recorded 34 days ago).
 **Reviews** Code review and security review passed. The second review found no blocking finding.
 **Risk** Low. A small change with no sensitive paths, dependency changes or open concerns.
@@ -16,13 +16,13 @@
    - Test weakening: could not compare (no test report to compare)
 
 <details>
-<summary>Requirements and proof: 1 of 3 proven, 2 checked, not proven</summary>
+<summary>Requirements and proof: 1 of 3 proven, 2 not proven (checked)</summary>
 
 | Requirement | Evidence | Result |
 | --- | --- | --- |
 | 1: The invoice page shows subtotal, tax and total. | Unit tests (passed, fails on the original code) | ✅ Proven: test |
-| 2: The PDF shows the same three lines. | Integration tests (passed) | Checked, not proven: it passed, but nothing shows it would fail without the change |
-| 3: An order with no tax shows a zero tax line. | Lint (passed) | Checked, not proven: it passed, but nothing shows it would fail without the change |
+| 2: The PDF shows the same three lines. | Integration tests (passed) | Not proven: it passed, but nothing shows it would fail without the change |
+| 3: An order with no tax shows a zero tax line. | Lint (passed) | Not proven: it passed, but nothing shows it would fail without the change |
 
 What wasn't tested:
 - Stripe: answers were recorded on 2026-10-14; real behaviour may have changed

@@ -19,7 +19,7 @@ const record = (over: Partial<ProofSummary> = {}): ProofSummary => ({
 describe("the description's Proven line carries the record's checks sentence", () => {
   it("a check that failed before the change is said the way the task page says it, beside a count that is never 'passed, 0 proven'", () => {
     const verdict = prVerdictOf({ ...base, proof: record() });
-    expect(verdict.lines.proven).toContain("1 check ran clean, but it does not prove a requirement. Checks: 1 already failing before this change.");
+    expect(verdict.lines.proven).toContain("1 check ran, but it does not prove a requirement. Checks: 1 already failing before this change.");
     expect(verdict.lines.proven).not.toMatch(/\bpassed\b/u);
     expect(verdict.lines.proven).toContain("0 of 2 requirements proven");
     expect(verdict.result).not.toMatch(/passed · 0 of/u);
@@ -35,8 +35,8 @@ describe("passed never sits beside 0 proven (the shared checks sentence)", () =>
   const proven = { id: "1", text: "Adds", status: "proven" as const, provenBy: "test" as const, evidence: [{ kind: "check" as const, label: "t", link: "" }] };
   const unproven = { id: "2", text: "Multiplies", status: "not_checked" as const, evidence: [] };
   it("no requirement proven: the clean checks are said to prove nothing, in every surface's words", () => {
-    expect(proofChecksSentence(record({ checks: checks("pass", "pass", "pass") }))).toBe("3 checks ran clean, but none of them proves a requirement.");
-    expect(proofChecksSentence(record({ checks: checks("pass", "fail") }))).toBe("1 check ran clean, but it does not prove a requirement. Checks: 1 failed.");
+    expect(proofChecksSentence(record({ checks: checks("pass", "pass", "pass") }))).toBe("3 checks ran, but none of them proves a requirement.");
+    expect(proofChecksSentence(record({ checks: checks("pass", "fail") }))).toBe("1 check ran, but it does not prove a requirement. Checks: 1 failed.");
     expect(proofLine(record({ checks: checks("pass", "pass", "pass") }))).not.toMatch(/\bpassed\b/u);
   });
   it("at least one requirement proven: the plain 'Checks: N passed' stays; no check passed: no clean words", () => {
@@ -45,7 +45,7 @@ describe("passed never sits beside 0 proven (the shared checks sentence)", () =>
   });
   it("the pull request's line and the merge box say the same sentence", () => {
     const failed = record({ checks: checks("pass", "pass", "pass", "fail") });
-    const sentence = "3 checks ran clean, but none of them proves a requirement. Checks: 1 failed.";
+    const sentence = "3 checks ran, but none of them proves a requirement. Checks: 1 failed.";
     expect(prVerdictOf({ ...base, proof: failed }).lines.proven).toContain(sentence);
     expect(mergeBoxProofLine(failed)).toContain(sentence);
   });
@@ -60,7 +60,7 @@ describe("the merge box's proof line", () => {
     const words = mergeBoxProofLine(record());
     expect(words).toContain("Proof: Not proven: no check covers 2 requirements.");
     expect(words).toContain("Ask for more checks, or mark it ready anyway.");
-    expect(words).toContain("1 check ran clean, but it does not prove a requirement. Checks: 1 already failing before this change.");
+    expect(words).toContain("1 check ran, but it does not prove a requirement. Checks: 1 already failing before this change.");
     expect(words).not.toMatch(/\bpassed\b/u);
     expect(words).not.toMatch(/Proven 0 of/u);
   });

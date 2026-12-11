@@ -11,7 +11,7 @@
 //   - 400 CONFIG_INVALID, reason `link_action`: the id names a link (an `href`), which is opened and never posted.
 //   - every other refusal: the registry's own code, reason and `writes`.
 import { TaskActionPressRequestSchema } from "@preplabsai/rovara-code-api";
-import { AgentXError, TASK_ACTION_IDS, TaskViewActionIdSchema, agentXError, errorBody, routeNotServed, type TaskActionRefusalReason, type TaskView, type TaskViewAction } from "@agentx/contracts";
+import { AgentXError, TASK_ACTION_IDS, TaskViewActionIdSchema, agentXError, errorBody, notAllowedWords, routeNotServed, type TaskActionRefusalReason, type TaskView, type TaskViewAction } from "@agentx/contracts";
 import { parseBody } from "../core/task-flow/owner-round.js";
 import type { BrokerResponse } from "../handler.js";
 import type { CompanyMembership, DeployedCaller } from "./dev-routes.js";
@@ -36,7 +36,8 @@ export const DOOR_WORDS = {
 const REFUSAL_WORDS: Readonly<Record<TaskActionRefusalReason, string>> = {
   not_linked: "Your chat account is not linked to Rovara.",
   not_found: "There is no such task of yours.",
-  not_yours: "You can't do that on this task.",
+  // `not_yours` says the move's own words (`notAllowedWords`), the table every surface reads; this is only the fallback.
+  not_yours: notAllowedWords(),
   not_offered: "That isn't available on this task now.",
   stale: DOOR_WORDS.stale,
   busy: "Rovara is busy with this task. Try again in a moment.",
@@ -80,11 +81,11 @@ export async function taskActionDoorAnswer(input: TaskActionDoorInput): Promise<
   switch (answer.kind) {
     case "not_served": throw routeNotServed(DOOR_WORDS.notServed);
     case "moved": return json(409, { error: { ...errorBody(agentXError("TASK_ACTION_STALE", DOOR_WORDS.stale, { reason: "stale", writes: "none" })).error, version: answer.version } });
-    case "confirm": return json(200, { confirm: answer.words, confirmDigest: answer.digest });
-    case "confirm_changed": return json(409, { error: errorBody(agentXError("TASK_ACTION_STALE", DOOR_WORDS.confirmChanged, { reason: "stale", writes: "none" })).error, confirm: answer.words, confirmDigest: answer.digest });
+    case "confirm": return json(200, { confirm: answer.words, confirmDigest: answer.digest, confirmLines: answer.lines });
+    case "confirm_changed": return json(409, { error: errorBody(agentXError("TASK_ACTION_STALE", DOOR_WORDS.confirmChanged, { reason: "stale", writes: "none" })).error, confirm: answer.words, confirmDigest: answer.digest, confirmLines: answer.lines });
     case "result": {
       const { result } = answer;
-      if (result.status === "refused") throw agentXError(result.code, REFUSAL_WORDS[result.reason], { reason: result.reason, writes: result.writes });
+      if (result.status === "refused") throw agentXError(result.code, result.said ?? (result.reason === "not_yours" ? notAllowedWords(input.actionId) : REFUSAL_WORDS[result.reason]), { reason: result.reason, writes: result.writes });
       // Made (or the same press made before). The view is read again; a view that cannot be read leaves the press as an empty answer: the page reads the view itself.
       return json(200, await input.view().then((view) => ({ view }), () => ({})));
     }

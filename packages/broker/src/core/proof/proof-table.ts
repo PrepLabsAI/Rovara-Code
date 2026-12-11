@@ -14,6 +14,7 @@ import { testProofPullRequestLines } from "../../developer/test-proof-lines.js";
 import { commandNamesDocument, commandReadsDocument, documentsNamedBy } from "./content-only.js";
 import { agentReplyStatuses, type AgentRepliesStatus } from "./agent-replies.js";
 import { inertLine } from "./inert-text.js";
+import { isServerRefusalClaim, permissionKindOf } from "../../developer/plan-permission.js";
 
 const CLAIM_TEXT_MAX = 300;
 const LABEL_MAX = 120;
@@ -164,7 +165,7 @@ export interface ProofTableInput {
   pageChecks?: readonly PageCheckProofVerdict[] | undefined;
   /**
    * Rung 3: the verdicts of the plan's signed-in browser checks (`signedInInputOf`), one per requirement a signed-in check or a signed-in scenario is planned for. Each is evidence of kind `signed_in`, ranked by the same weakest-wins rule;
-   * a signed-in check that did not run reads "Could not check: <reason>", never Proven and never missing. Absent: nothing signed-in was planned.
+   * a signed-in check that did not run reads "Couldn't check: <reason>", never Proven and never missing. Absent: nothing signed-in was planned.
    */
   signedIn?: readonly SignedInRequirementVerdict[] | undefined;
   /** Used only when its `candidateDigest` equals `candidateDigest`; otherwise ignored, as if absent. */
@@ -221,7 +222,7 @@ export function pageCheckInputOf(plan: Pick<PlanDocument, "claims" | "pageChecks
 const SIGNED_IN_PROVEN_LABEL = PROVEN_BY_WORDS["browser-signed-in"];
 const SIGNED_IN_STATE: Readonly<Record<SignedInRequirementVerdict["result"], ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
 
-/** The signed-in evidence of the requirements in `covered`: one row per verdict. A proven one says so in the one fixed phrase; any other says what happened in the verdict's own fixed sentence ("Could not check: <reason>" when it did not run). */
+/** The signed-in evidence of the requirements in `covered`: one row per verdict. A proven one says so in the one fixed phrase; any other says what happened in the verdict's own fixed sentence ("Couldn't check: <reason>" when it did not run). */
 function signedInEvidenceFor(verdicts: readonly SignedInRequirementVerdict[] | undefined, covered: ReadonlySet<string>): ProofEvidence[] {
   return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId)).map((verdict): ProofEvidence => ({
     kind: "signed_in", label: verdict.result === "proven" ? SIGNED_IN_PROVEN_LABEL : signedInProofWords(verdict.reason), state: SIGNED_IN_STATE[verdict.result],
@@ -236,7 +237,7 @@ function signedInScenarioClaimIds(plan: Pick<PlanDocument, "e2e" | "scenarioProv
 
 /**
  * Rung 3: the signed-in part of `ProofTableInput` for a plan: its signed-in checks judged by `signedInRequirementProofOf` over the rows the browser evidence run kept for exactly these checks (`rows`; undefined when it kept none, which reads "Could not
- * check"), plus a "Could not check" for each requirement a signed-in scenario was planned for and no signed-in check runs. Nothing for a plan with neither. A pure function.
+ * check"), plus a "Couldn't check" for each requirement a signed-in scenario was planned for and no signed-in check runs. Nothing for a plan with neither. A pure function.
  */
 export function signedInInputOf(plan: Pick<PlanDocument, "claims" | "signedInChecks" | "e2e" | "scenarioProves">, rows: readonly SignedInUnitRow[] | undefined): { signedIn?: readonly SignedInRequirementVerdict[] } {
   const planned = signedInScenarioClaimIds(plan);
@@ -680,9 +681,12 @@ function scenarioEvidenceOf(scenarioProves: Readonly<Record<string, readonly str
 }
 
 /** The rule's verdict as the row keeps it (its fixed words, the kinds that proved it, whether the test simulates the sign-in). */
-function ruleVerdictOf(ruled: RequirementProofVerdict | undefined, claimText: string, scenarioSignedIn: boolean): ProofRuleVerdict | undefined {
+/** A requirement the plan's permission split names (a sign-in rule or a server refusal): only these may read "sign-in simulated". */
+const isPermissionClaim = (plan: Parameters<typeof permissionKindOf>[0], claim: Parameters<typeof permissionKindOf>[1]): boolean => permissionKindOf(plan, claim) !== undefined || isServerRefusalClaim(claim);
+
+function ruleVerdictOf(ruled: RequirementProofVerdict | undefined, claimText: string, scenarioSignedIn: boolean, permissionClaim: boolean): ProofRuleVerdict | undefined {
   if (ruled === undefined) return undefined;
-  return { result: ruled.result, reason: ruled.reason, kind: ruled.kind, provenBy: ruled.provenBy, words: requirementProofWords(ruled), ...(ruled.review === undefined ? {} : { review: ruled.review }), simulatedSignIn: simulatesSignIn(claimText), ...(scenarioSignedIn ? { scenarioSignedIn: true } : {}) };
+  return { result: ruled.result, reason: ruled.reason, kind: ruled.kind, provenBy: ruled.provenBy, words: requirementProofWords(ruled), ...(ruled.review === undefined ? {} : { review: ruled.review }), simulatedSignIn: permissionClaim && simulatesSignIn(claimText), ...(scenarioSignedIn ? { scenarioSignedIn: true } : {}) };
 }
 
 /** The row's `designSections` member: only when some section names the requirement. */
@@ -808,7 +812,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const designSections = input.designLinks?.get(claim.id);
     // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
     const notProvenWhy = whyNotProvenOf(claim, ancestors, result, ruled, evidence, checksUsed);
-    const ruleVerdict = ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).some((id) => covered.has(id)));
+    const ruleVerdict = ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).some((id) => covered.has(id)), isPermissionClaim(plan, claim));
     // A requirement the rule proves is proven by a test that failed on the original code: never "the tests could not load there".
     const basis = ruled?.result === "proven" ? {} : basisOf(result, provenOnEvidence, has("proven"), suiteProves);
     rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...designSectionsField(designSections), ...(ruleVerdict === undefined ? {} : { ruleVerdict }) });

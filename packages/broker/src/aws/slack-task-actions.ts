@@ -213,7 +213,7 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
   async function settle(action: SlackBlockAction, id: TaskActionId, taskId: string, result: ActionResult | { notLinked: true }, afterUnknown = false): Promise<void> {
     if ("notLinked" in result) { await tell(action.responseUrl, (await deps.linkNotice?.(action.thread, action.userId).catch(() => undefined)) ?? taskActionRefusalWords("not_linked")); return; }
     // The first look at this press never answered, so "not offered" or "out of date" may be the press itself having been taken: say that, never "the task moved on" as if it were someone else's doing.
-    if (result.status === "refused") { await tell(action.responseUrl, afterUnknown && result.writes === "none" && MAYBE_TAKEN_REASONS.has(result.reason) ? TASK_ACTION_MAYBE_TAKEN_WORDS : taskActionRefusalWords(result.reason, result.writes)); return; }
+    if (result.status === "refused") { await tell(action.responseUrl, afterUnknown && result.writes === "none" && MAYBE_TAKEN_REASONS.has(result.reason) ? TASK_ACTION_MAYBE_TAKEN_WORDS : (result.said ?? taskActionRefusalWords(result.reason, result.writes, id))); return; }
     if (result.status === "replayed") { await tell(action.responseUrl, TASK_ACTION_REPLAYED_WORDS); return; }
     if (result.said !== undefined) { const next = result.status === "done" ? result.next : undefined; await tell(action.responseUrl, result.said, next === undefined ? undefined : nextBlocks(next, taskId, result.said)); return; }
     const decided = { channel: action.thread.channelId, ts: action.messageTs, ...decidedCard(action.messageText, taskActionDoneLine(id)) };
@@ -296,7 +296,7 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
     if (answer.mode !== "describe") { await show(messageTaskModal(label, NOT_TAKEN_WORDS)); return; }
     const description = answer.description;
     // A refusal is answered INSTEAD of a form: someone who may not act sees no finding, no close preview, no figure.
-    if (description.status === "refused") { await show(messageTaskModal(label, taskActionRefusalWords(description.reason))); return; }
+    if (description.status === "refused") { await show(messageTaskModal(label, taskActionRefusalWords(description.reason, "none", pressed.id))); return; }
     const context: TaskFormContext = {
       a: pressed.id, t: pressed.taskId, r: pressed.revision, ...(pressed.digest === undefined ? {} : { d: pressed.digest }), ...(description.confirmDigest === undefined ? {} : { c: description.confirmDigest }),
       s: action.thread.teamId, h: action.thread.channelId, ts: action.thread.threadTs, u: action.userId, w: action.userTeamId, m: action.messageTs, x: action.messageText,
@@ -351,7 +351,7 @@ async function submitForm(deps: TaskActionPressDeps, sent: Submitted, viewId: st
   if ("notLinked" in described) return refusedView(sent.label, taskActionRefusalWords("not_linked"));
   if (described.mode !== "describe") return refusedView(sent.label, NOT_TAKEN_WORDS);
   const description = described.description;
-  if (description.status === "refused") return refusedView(sent.label, taskActionRefusalWords(description.reason));
+  if (description.status === "refused") return refusedView(sent.label, taskActionRefusalWords(description.reason, "none", context.a));
   if (description.confirm !== undefined && description.confirmDigest !== context.c) return formAgain(sent, "Review this, then press the button again to go ahead.", description);
   const requestKey = `view:${viewId}:${context.a}:${String(context.r)}:${context.d ?? ""}`;
   // From here the move may be made: a call that fails or is waited out says nothing about it, so the person is never told to press again (the form is answered within Slack's three seconds, so it cannot wait longer).
@@ -372,7 +372,7 @@ async function settleSubmitted(deps: TaskActionPressDeps, sent: Submitted, resul
   const { context } = sent;
   const log = deps.log ?? (() => undefined);
   log("task_action.answered", { action: context.a, status: result.status, ...(result.status === "refused" ? { reason: result.reason, writes: result.writes } : {}) });
-  if (result.status === "refused") return result.reason === "needs_input" ? formAgain(sent, "Fill in what is needed, then press the button again.", shown) : refusedView(sent.label, taskActionRefusalWords(result.reason, result.writes));
+  if (result.status === "refused") return result.reason === "needs_input" ? formAgain(sent, "Fill in what is needed, then press the button again.", shown) : refusedView(sent.label, taskActionRefusalWords(result.reason, result.writes, context.a));
   if (result.status === "replayed") return { response_action: "clear" };
   if (result.said !== undefined) return refusedView(sent.label, result.said);
   try { await sendSlackEdit(deps, { channel: context.h, ts: context.m, ...decidedCard(context.x ?? "", taskActionDoneLine(context.a)) }); } catch (error) { log("task_action.card_update_failed", { errorName: errorName(error) }); }

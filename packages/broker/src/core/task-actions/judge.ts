@@ -4,10 +4,12 @@ import { AgentXError, ActionBindingSchema, isTaskActionRefusalReason, type Actio
 import { readTask } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { entryOf } from "./entries.js";
+import { PLAN_BLOCKED_WORDS, planApproveBlocked } from "./effects/plan.js";
 import { satisfies, standingOf } from "./standing.js";
 import type { ActionCaller, ActionEnv, Standing, TaskActionEntry } from "./types.js";
 
-export interface Refusal { code: AgentXErrorCode; reason: TaskActionRefusalReason; writes: TaskActionWrites }
+/** `said`: the words of a refusal that has more to say than its reason (Approve is off while the plan check's problems stand); a surface that draws it shows these instead of the reason's fixed line. */
+export interface Refusal { code: AgentXErrorCode; reason: TaskActionRefusalReason; writes: TaskActionWrites; said?: string }
 export const refusal = (code: AgentXErrorCode, reason: TaskActionRefusalReason, writes: TaskActionWrites = "none"): Refusal => ({ code, reason, writes });
 
 /** The reason a code stands for when a throw site named none (a stable map by code, never by the sentence). `writes` is never taken from a code. */
@@ -60,7 +62,7 @@ export async function judgeNow(env: ActionEnv, caller: ActionCaller, press: { ac
   if (fenced !== undefined) return fenced;
   if (task.closedAt !== undefined && entry.id !== "people.view") return refusal("TASK_ACTION_NOT_OFFERED", "closed");
   const offered = await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined);
-  if (offered === undefined) return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
+  if (offered === undefined) return entry.id === "plan.approve" && planApproveBlocked(task) ? { ...refusal("TASK_ACTION_NOT_OFFERED", "not_offered"), said: PLAN_BLOCKED_WORDS } : refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
   return { entry, task, standing, binding: offered };
 }
 

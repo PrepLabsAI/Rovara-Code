@@ -364,7 +364,8 @@ export const TASK_STATUS_WORDS: Record<TaskStatusState, string> = {
   ready_to_merge: "Ready to merge",
   merged: "Merged",
   closed: "Closed",
-  failed: "Failed",
+  // Owner decision (2026-12-11): a task that ends unfinished says "Stopped" and why, never "Failed" ("Failed" stays the word of a requirement's check in the proof states). The state code stays `failed`.
+  failed: "Stopped",
   finished_run: "Finished its run",
   queued: "Queued",
 };
@@ -399,6 +400,38 @@ export const ACTION_WORDS: Readonly<Record<TaskActionId, { label: string; done: 
   "people.set-role": { label: "Change role", done: "Role changed." },
   "people.take-ownership": { label: "Take ownership", done: "You are now the owner." },
 };
+
+/**
+ * THE ONE table of "not allowed" refusals (ONE-PLAN 1210 UX, FABLE-E2E-REVIEW-1211 section 4): what a person who may not take a move is told, on every surface that refuses it: the web's action door, the Slack buttons, the Slack Stop button and Linear's
+ * Stop and messages. The same refusal reads the same on all four. Keyed by the action's id (`task.message` is a message to Rovara while it works). Fixed words, no name, no model text.
+ */
+export const NOT_ALLOWED_WORDS: Readonly<Record<TaskActionId | "task.message", string>> = {
+  "plan.approve": "Only the person who asked, a project maintainer or a company admin can approve this plan.",
+  "plan.request-changes": "Only the task's owner can ask for changes to this plan.",
+  "plan.reject": "Only the task's owner can reject this plan.",
+  "step.retry": "Only the task's owner can retry this step.",
+  "work.send-back": "Only the task's owner can send this work back.",
+  "findings.resolve": "Only the task's owner can resolve these findings.",
+  "feedback.fix": "Only the task's owner can decide this pull request feedback.",
+  "feedback.dismiss": "Only the task's owner can decide this pull request feedback.",
+  "feedback.answer": "Only the task's owner can decide this pull request feedback.",
+  "feedback.retry-review": "Only the task's owner can retry this review.",
+  "pull-request.keep": "Only the task's owner can keep the pull request as it is.",
+  "task.close": "Only the task's owner can close this task.",
+  "task.stop": "Only the task's owner or a company admin can stop this task.",
+  "task.merge": "Only the task's owner, a co-owner, a project admin or a company admin can merge this task.",
+  "task.continue": "Only the task's owner can send more instructions.",
+  "task.review": "Only the task's owner can ask for the reviews again.",
+  "pull-request.open": "Only the task's owner can open the pull request.",
+  "task.answer": "Only the task's owner can answer its questions.",
+  "people.view": "Only the task's owner can see who is on this task.",
+  "people.add": "Only the task's owner can add people to this task.",
+  "people.set-role": "Only the task's owner can change a person's role on this task.",
+  "people.take-ownership": "Only a person on this task's People list can take ownership of it.",
+  "task.message": "Only the task's owner can message Rovara while it works.",
+};
+/** What a person who may not take this move is told; any other (or no) move is the owner's plain refusal. */
+export const notAllowedWords = (actionId?: string): string => (actionId !== undefined && Object.hasOwn(NOT_ALLOWED_WORDS, actionId) ? NOT_ALLOWED_WORDS[actionId as keyof typeof NOT_ALLOWED_WORDS] : "Only the task's owner can do that.");
 
 /** The retry's label, by the step that stopped. */
 export function stepRetryLabel(stage: string): string {
