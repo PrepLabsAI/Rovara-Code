@@ -121,10 +121,11 @@ export function sourceMessage(reason: SourceReason): string {
 /** One Rovara call, in tokens: about 4K fresh input, 40K cached input, 4K cache write and 1.2K output (the broker's own CALL_MIX, pinned equal by a test). */
 export const CALL_MIX_TOKENS = Object.freeze({ input: 4_000, output: 1_200, cacheRead: 40_000, cacheWrite: 4_000 });
 /**
- * Whether calls to this model carry a prompt cache: only Claude on the Anthropic key or Bedrock InvokeModel (the broker's `modelHasPromptCache`, pinned equal by a test; this package cannot import the broker's contracts).
- * Every other route drops the cache markers.
+ * Whether calls to this model get a cache discount: Claude on the Anthropic key or Bedrock InvokeModel, and every OpenAI or OpenRouter model (they cache on their own and report `cached_tokens`). The broker's
+ * `modelHasPromptCache`, pinned equal by a test; this package cannot import the broker's contracts. Other Bedrock models and own endpoints get none.
  */
-export const reachableHasPromptCache = (model: Pick<ReachableModel, "source" | "id">): boolean => (model.source === "anthropic" || model.source === "bedrock") && /(?:^|\.)claude-/iu.test(model.id);
+export const reachableHasPromptCache = (model: Pick<ReachableModel, "source" | "id">): boolean =>
+  model.source === "openai" || model.source === "openrouter" || ((model.source === "anthropic" || model.source === "bedrock") && /(?:^|\.)claude-/iu.test(model.id));
 /**
  * The price of one call on that mix, in micro-dollars. A model with no cached-input price pays its input price on the cached tokens; one with no cache-write price pays its input price on the write
  * tokens (design 2.3). A model named (`model`) that has no prompt cache pays its input price on both, whatever cache prices its list shows. Never negative; a model with no price has none.

@@ -26,12 +26,16 @@ describe("the price of one call on Rovara's own mix", () => {
   it("prices a model with no prompt cache at full input on the cached tokens, and a Claude model with its cache prices", () => {
     const listed = { inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000, cacheReadMicrosPerMTok: 300_000, cacheWriteMicrosPerMTok: 3_750_000 };
     const flat = Math.round((4_000 * 3_000_000 + 1_200 * 15_000_000 + 40_000 * 3_000_000 + 4_000 * 3_000_000) / 1e6);
-    expect(callPriceMicros(listed, { source: "openai", id: "gpt-5.2" })).toBe(flat);
-    expect(callPriceMicros(listed, { source: "openrouter", id: "anthropic/claude-sonnet-4-6" })).toBe(flat);
-    expect(callPriceMicros(listed, { source: "anthropic", id: "claude-sonnet-4-6" })).toBe(Math.round((4_000 * 3_000_000 + 1_200 * 15_000_000 + 40_000 * 300_000 + 4_000 * 3_750_000) / 1e6));
+    expect(callPriceMicros(listed, { source: "bedrock", id: "us.amazon.nova-pro-v1:0" })).toBe(flat);
+    expect(callPriceMicros(listed, { source: "endpoint", id: "local-model" })).toBe(flat);
+    const discounted = Math.round((4_000 * 3_000_000 + 1_200 * 15_000_000 + 40_000 * 300_000 + 4_000 * 3_750_000) / 1e6);
+    expect(callPriceMicros(listed, { source: "anthropic", id: "claude-sonnet-4-6" })).toBe(discounted);
+    // OpenAI and OpenRouter cache on their own and the gateway bills the cached tokens, so they keep the discount.
+    expect(callPriceMicros(listed, { source: "openai", id: "gpt-5.2" })).toBe(discounted);
+    expect(callPriceMicros(listed, { source: "openrouter", id: "anthropic/claude-sonnet-4-6" })).toBe(discounted);
   });
   it("names the same models as the broker's cache rule", () => {
-    const cases = [["anthropic", "anthropic", "claude-sonnet-4-6"], ["bedrock", "amazon-bedrock", "us.anthropic.claude-sonnet-4-6"], ["bedrock", "amazon-bedrock", "us.amazon.nova-pro-v1:0"], ["openai", "openai", "gpt-5.2"], ["openrouter", "openrouter", "anthropic/claude-sonnet-4-6"]] as const;
+    const cases = [["anthropic", "anthropic", "claude-sonnet-4-6"], ["bedrock", "amazon-bedrock", "us.anthropic.claude-sonnet-4-6"], ["bedrock", "amazon-bedrock", "us.amazon.nova-pro-v1:0"], ["openai", "openai", "gpt-5.2"], ["openrouter", "openrouter", "anthropic/claude-sonnet-4-6"], ["openrouter", "openrouter", "moonshotai/kimi-k2"], ["bedrock", "amazon-bedrock", "moonshot.kimi-k2-thinking"]] as const;
     for (const [source, provider, id] of cases) expect(reachableHasPromptCache({ source, id })).toBe(modelHasPromptCache({ provider, modelId: id }));
   });
 });
