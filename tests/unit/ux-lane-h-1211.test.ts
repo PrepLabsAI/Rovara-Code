@@ -8,7 +8,7 @@ import {
   blockWorkflow, createCandidateManifest, createWorkflowSnapshot, installFailedLinkOf, notAllowedWords, planCardApprovalCovers, planCardApproveLabel, planCardCostRow, proofShownWords, proofReasonOf, provenByOfRuleKinds,
   shownProofStateOf, startQuoteWords, stopFixLinkOf, stopOf, taskStatusText, type PlanDocument, type RunEstimate, type TaskViewCore,
 } from "@agentx/contracts";
-import { planOneScreen, planOneScreenSalvaging, planOneScreenText } from "../../packages/broker/src/developer/plan-one-screen.js";
+import { PlanCardRulesError, planOneScreen, planOneScreenSalvaging, planOneScreenText } from "../../packages/broker/src/developer/plan-one-screen.js";
 import { permissionKindOf } from "../../packages/broker/src/developer/plan-permission.js";
 import { planCardResultOfDocument, planCardViewOf } from "../../packages/broker/src/core/task-view/plan-card.js";
 import { planBlockingProblems } from "../../packages/broker/src/core/decisions/workflow-subject.js";
@@ -79,6 +79,14 @@ describe("plan card: an unusable card is logged and salvaged, or said (item 4)",
     expect(kept.card.requirementsMore).toBe(1);
     expect(kept.dropped).toEqual(["requirements.#.id:too_big"]);
     for (const rule of kept.dropped) expect(rule).not.toContain("xxxx");
+  });
+
+  it("a left-out line that breaks a rule is never dropped: the card is unavailable, so the tick never loses its list", () => {
+    const left = planDocument({ claims: [{ id: "1", text: "Fine requirement" }], notInPlan: ["Ships the report", "   "] } as never);
+    expect(() => planOneScreenSalvaging(left, { kind: "plan", risk: "Low" })).toThrow(PlanCardRulesError);
+    const intact = planOneScreenSalvaging(planDocument({ claims: [{ id: "1", text: "Fine requirement" }], notInPlan: ["Ships the report"] } as never), { kind: "plan", risk: "Low" });
+    expect(intact.card.notInPlan).toEqual(["Ships the report"]);
+    expect(intact.dropped).toEqual([]);
   });
 
   it("a document that cannot be a card says why in plain words, and the view carries it", () => {
@@ -256,7 +264,7 @@ describe("decision 1: a task that ends unfinished says Stopped, never Failed", (
 
 describe("decision 2: the plan check's blocking problems lock Approve", () => {
   const critique = (points: Array<{ severity: "blocking" | "note"; text: string }>) => ({
-    status: "done", revisions: 1,
+    status: "done", revisions: 0,
     critiques: [{ verdict: "revise", points: points.map((point, index) => ({ id: `p${String(index)}`, ...point })), model: { provider: "p", modelId: "m", company: "other" } }],
   });
   const workflowWith = (points: Array<{ severity: "blocking" | "note"; text: string }>, extra: Record<string, unknown> = {}) => ({ path: "QUICK", reviewPhase: "IMPLEMENTATION_PLAN", stage: "PLAN_REVIEW", state: "WAITING", critique: critique(points), ...extra });

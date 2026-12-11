@@ -396,14 +396,14 @@ describe("the fields the approve door will require, listed on the card", () => {
     expect(view?.approval).toEqual({ state: "needs_you", fields: inputs });
     expect(PlanCardViewSchema.safeParse(view).success).toBe(true);
     // A reader who only waits on someone else is told no fields; a plan that needs nothing lists none.
-    expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), { ...core, status: "waiting", action: undefined }, inputs)?.approval.fields).toBeUndefined();
+    expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), { ...(core as object), status: "waiting", action: undefined } as never, inputs)?.approval.fields).toBeUndefined();
     expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "Low" }), core, approvalInputsOf({ decidesHighRisk: true }, { ...facts, risk: "low", runLimit: undefined, notInPlan: undefined } as never))?.approval).toEqual({ state: "needs_you" });
   });
 
   it("is accepted by the door exactly: every listed field is needed and nothing else is", async () => {
     const host = hostFor(facts);
     const inputs = approvalInputsOf(host, facts as never);
-    const given = { reason: "Reviewed the schema change.", left_out_ack: "yes", limit_ack: "20" };
+    const given: Record<string, string> = { reason: "Reviewed the schema change.", left_out_ack: "yes", limit_ack: "20" };
     expect(await performApprove(press(host, given) as never)).toEqual({ status: "started" });
     expect(host.decide).toHaveBeenCalledTimes(1);
     for (const input of inputs) {

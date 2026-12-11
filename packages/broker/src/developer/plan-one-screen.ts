@@ -273,8 +273,8 @@ export function planOneScreen(plan: PlanDocument, options: PlanOneScreenOptions)
   return planOneScreenOf(plan, options, undefined).card;
 }
 
-/** One line of a list the card can lose without losing the card: a requirement, a file, a "won't touch" line or a "not in this plan" line. The card then says how many more there are. */
-const DROPPABLE = ["requirements", "files", "wontTouch", "notInPlan"] as const;
+/** One line of a list the card can lose without losing the card: a requirement, a file or a "won't touch" line. The card then says how many more there are. A "not in this plan" line is never droppable: the left-out tick must have its visible list, so a card whose line breaks a rule is unavailable. */
+const DROPPABLE = ["requirements", "files", "wontTouch"] as const;
 
 /** What a card that was kept by dropping lines tells the caller: the rules that failed, as codes ("requirements.#.text:too_big"), never the text of a line. */
 export interface SalvagedCard { card: PlanOneScreen; dropped: string[] }
@@ -335,17 +335,13 @@ function withoutLines(draft: Draft, drops: ReadonlyArray<{ list: (typeof DROPPAB
   const requirements = at("requirements");
   const files = at("files");
   const wont = at("wontTouch");
-  const notInPlan = at("notInPlan");
-  const keptNotInPlan = draft.notInPlan?.filter((_line, index) => !notInPlan.has(index));
-  const { notInPlan: _left, ...rest } = draft;
   return {
-    ...rest,
+    ...draft,
     requirements: draft.requirements.filter((_entry, index) => !requirements.has(index)),
     requirementsMore: draft.requirementsMore + requirements.size,
     files: draft.files.filter((_path, index) => !files.has(index)),
     filesMore: draft.filesMore + files.size,
     wontTouch: draft.wontTouch.filter((_line, index) => !wont.has(index)),
-    ...(keptNotInPlan === undefined || keptNotInPlan.length === 0 ? {} : { notInPlan: keptNotInPlan }),
   };
 }
 

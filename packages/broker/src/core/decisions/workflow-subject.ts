@@ -14,6 +14,7 @@ import {
   type DecisionRisk, type DocumentKey, type DocumentStore, type OrgId, type PolicySubject, type Principal, type TransactItem, type WorkflowArtifact, type WorkflowOwnerAuthority, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { WORKFLOW_BREAKDOWN_REFUSALS } from "../../developer/workflow-actions.js";
+import { standingBlockingTexts } from "../../rovara-code/critique-lines.js";
 import { SubjectRefusal, type AppliedDecision, type DecisionAttempt, type DecisionSubject, type LoadedSubject } from "./approval-gate.js";
 import { workflowWriteOps } from "../task-flow/flow-guard.js";
 import { combinedChecks } from "../task-flow/transaction-checks.js";
@@ -126,7 +127,8 @@ export function currentDocumentType(workflow: WorkflowSnapshot): "plan" | "requi
 export function planBlockingProblems(workflow: WorkflowSnapshot | undefined): string[] {
   // Only while the plan waits for its decision: an approval already taken is replayed as it is, never refused for a problem the check once found.
   if (workflow === undefined || workflow.stage !== "PLAN_REVIEW" || workflow.state !== "WAITING" || currentDocumentType(workflow) !== "plan") return [];
-  return (workflow.critique?.critiques.at(-1)?.points ?? []).filter((point) => point.severity === "blocking").map((point) => point.text);
+  // The same rule as the card's count: a check of an earlier version of the plan (revised since, the second check never landed) stands for nothing.
+  return standingBlockingTexts(workflow.critique);
 }
 
 /** Why Approve is off while the plan check's blocking problems stand; "Ask for changes" is still offered. Every door (the task's buttons, the decision route, chat) refuses an approval with these words. */
