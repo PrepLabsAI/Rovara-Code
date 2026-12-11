@@ -1,6 +1,6 @@
 // FABLE-E2E-REVIEW-1211 lane A (planner): rung 2 gets a producer, and the proving test is written against something that exists today.
 //   2.1  the planner prompt asks for `pageChecks` ONLY when the project's verified profile says the app starts (and only in a coding plan with the plan-quality guidance); a page requirement with no page check is flagged
-//        (a warning on the card, never a revision); the plan card's "how it's proven" sentence reads a page check as a browser check.
+//        (a warning on the card; row 130 of FABLE-GAP-TRIAGE-1211 then sends the plan back once for it); the plan card's "how it's proven" sentence reads a page check as a browser check.
 //   2.4  the planner is told to write the proving test against something that exists on the base; a check whose test the plan creates alone is flagged (a warning, never a revision).
 //   3.6  the page-check naming rule has a stop-word and generic-word list and needs a meaningful word: `getByText("the")` and the page's own title name nothing.
 import { describe, expect, it } from "vitest";
@@ -109,14 +109,14 @@ describe("2.1 the plan check flags a page requirement with no page check", () =>
 
   it("flags a requirement that names a page when the app starts and no page check proves it", () => {
     const found = codes(pagePlan(), true).find((finding) => finding.code === "page-check-missing");
-    expect(found).toMatchObject({ code: "page-check-missing", claimIds: ["1"], revisable: false });
+    expect(found).toMatchObject({ code: "page-check-missing", claimIds: ["1"], revisable: true });
     expect(found!.ownerSentence).toContain("no browser check of that page is planned");
   });
 
-  it("is a warning for the card: never an automatic revision", () => {
+  it("is sent back to the planner once, and still shown on the card", () => {
     const findings = codes(pagePlan(), true);
     expect(findings.some((finding) => finding.code === "page-check-missing")).toBe(true);
-    expect(autoRevisableFindings(findings, true).some((finding) => finding.code === "page-check-missing")).toBe(false);
+    expect(autoRevisableFindings(findings, true).some((finding) => finding.code === "page-check-missing")).toBe(true);
   });
 
   it("says nothing when the app is not known to start", () => {
@@ -431,11 +431,11 @@ describe("review fixes: coverage needs naming, the naming check is wired, the wi
     expect(uncovered(plan({ signedInChecks: unnamed }))).toContain("1");
   });
 
-  it("flags a page check that names nothing its requirement names, as a warning for the card", () => {
+  it("flags a page check that names nothing its requirement names, and the planner is sent back once for it", () => {
     expect(notNaming(plan({ pageChecks: [pageCheck()] }))).toBeUndefined();
     const found = notNaming(plan({ pageChecks: [pageCheck({ expect: [{ kind: "visible", by: { role: "heading", name: "Orders" } }] })] }));
-    expect(found).toMatchObject({ code: "page-check-not-naming", checkIds: ["pc1"], revisable: false });
-    expect(autoRevisableFindings([found!], true)).toEqual([]);
+    expect(found).toMatchObject({ code: "page-check-not-naming", checkIds: ["pc1"], revisable: true });
+    expect(autoRevisableFindings([found!], true)).toEqual([found]);
     expect(found!.ownerSentence).toContain("pc1");
   });
 

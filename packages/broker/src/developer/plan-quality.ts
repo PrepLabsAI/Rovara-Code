@@ -584,7 +584,7 @@ function browserCheckCoverage(plan: PlanDocument): string[] {
   }).flatMap(withAncestors);
 }
 
-/** `page-check-not-naming`: a page check that names nothing the requirements it proves name. A warning on the card, never a revision (the planner was told what a name is). */
+/** `page-check-not-naming`: a page check that names nothing the requirements it proves name. Shown on the card; the planner revises the plan once for it. */
 function pageCheckNamingFindings(plan: PlanDocument): PlanQualityFinding[] {
   const ids = pageChecksNotNamingTheirClaims(plan.pageChecks ?? [], allClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })));
   return ids.length === 0 ? [] : [planQualityFinding({ code: "page-check-not-naming", checkIds: ids })];
@@ -677,7 +677,7 @@ const SIGN_IN_WORDS = /\b(?:sign(?:ed|s)?[ -]?in|log(?:ged|s)?[ -]?in|authentica
 
 /**
  * `page-check-missing` (rung 2, FABLE-E2E-REVIEW-1211 2.1): the project's app starts, and a top-level requirement names a page (`/orders`) that needs no sign-in, but no page check proves it or a claim under it. A requirement the plan gave
- * a `noCheck` reason, one that is about who may see or do something, and one a page check already proves are left alone. Shown on the card, never revised by itself: the planner was asked for page checks up front.
+ * a `noCheck` reason, one that is about who may see or do something, and one a page check already proves are left alone. Shown on the card, and the planner revises the plan once for it (it was asked for page checks up front).
  */
 function pageCheckFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
   if (needs.appStarts !== true) return [];

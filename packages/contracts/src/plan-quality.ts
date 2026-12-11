@@ -39,9 +39,9 @@ export const PLAN_QUALITY_CODES = [
   "scenario-base-mismatch",
   /** A requirement about who may do or see something (a role or permission) has no claim that a person without it is refused when calling the action directly (the server, not the screen), and no explicit "no check, reads Not proven" for it. A hidden button is not a locked door. */
   "permission-server-claim-missing",
-  /** The app starts and a requirement names a page that needs no sign-in, but no page check proves it (rung 2 has no producer if the planner never writes one). Shown on the card, never revised by itself, never blocks. */
+  /** The app starts and a requirement names a page that needs no sign-in, but no page check proves it (rung 2 has no producer if the planner never writes one). Shown on the card and never blocks; the planner revises the plan once for it. */
   "page-check-missing",
-  /** A page check looks for nothing the requirement it proves names (or only for the page's own title or a common word), so it cannot prove it. Shown on the card, never revised by itself, never blocks. */
+  /** A page check looks for nothing the requirement it proves names (or only for the page's own title or a common word), so it cannot prove it. Shown on the card and never blocks; the planner revises the plan once for it. */
   "page-check-not-naming",
   /** A check runs a test file, and the plan creates every file that test could load: on the unchanged code the test cannot load, so the rule will say it needed new code and never prove the claim. Shown on the card, never revised by itself, never blocks. */
   "test-needs-new-files",
@@ -92,8 +92,8 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "check-base-mismatch": true,
   "scenario-base-mismatch": true,
   "permission-server-claim-missing": true,
-  "page-check-missing": false,
-  "page-check-not-naming": false,
+  "page-check-missing": true,
+  "page-check-not-naming": true,
   "test-needs-new-files": false,
   "claim-names-path": true,
   "plan-too-big": false,
