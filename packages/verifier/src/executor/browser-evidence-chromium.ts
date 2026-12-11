@@ -34,6 +34,9 @@ const PROBE_TIMEOUT_MS = 1_000;
 const STOP_GRACE_MS = 3_000;
 const STOP_KILLED_MS = 2_000;
 const CLOSE_MS = 5_000;
+/** After the page's load, the page's own requests are given this long to finish, and then this long of quiet, before the page is read and frozen: an app prints its errors when an answer to a request it made on load comes back, which is after "load" (on a loaded machine, well after). An app that never goes quiet (polling, a stream) is read at the cap. */
+const NETWORK_SETTLE_MAX_MS = 2_000;
+const NETWORK_QUIET_MS = 150;
 /** One step of a sign-in (a field that is not there, a button that does nothing) and the wait for the signed-in page: past these it is a sign-in that did not work, not a run that ran out of time. */
 const SIGN_IN_STEP_MS = 5_000;
 const SIGN_IN_WAIT_MS = 6_000;
@@ -343,6 +346,21 @@ async function bounded<T>(work: Promise<T>, ms: number): Promise<T> {
     return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new StepTimeout()), Math.max(1, ms)); })]);
   } finally { if (timer !== undefined) clearTimeout(timer); }
 }
+/** Watches the page's requests from the first one; `settled(capMs)` resolves when none is in flight and none has started or ended for `NETWORK_QUIET_MS`, or at the cap. Reads nothing from the page, so a page that never yields cannot hold it. */
+function watchNetwork(page: Page): { settled(capMs: number): Promise<void> } {
+  const inFlight = new Set<unknown>();
+  let last = Date.now();
+  page.on("request", (item) => { inFlight.add(item); last = Date.now(); });
+  const ended = (item: unknown) => { inFlight.delete(item); last = Date.now(); };
+  page.on("requestfinished", ended);
+  page.on("requestfailed", ended);
+  return {
+    async settled(capMs) {
+      const stopAt = Date.now() + Math.max(0, capMs);
+      while (Date.now() < stopAt && (inFlight.size > 0 || Date.now() - last < NETWORK_QUIET_MS)) await pause(25);
+    },
+  };
+}
 const timedOut = (error: unknown) => error instanceof Error && error.name === "TimeoutError";
 const originOf = (url: string): string | undefined => { try { return new URL(url).origin; } catch { return undefined; } };
 
@@ -454,6 +472,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       // The page's own errors only: a console error about a request Rovara blocked (another origin) is not the change's.
       // M10: the same events, kept as a trace (the lines the page printed and the requests of its own origin that failed or were refused), up to the moment the page is frozen. Every other origin is blocked by Rovara, so its failures are not the change's.
       const recorder = createBrowserTraceRecorder();
+      const network = watchNetwork(page);
       page.on("console", (message) => { if ((message.type() === "error" || message.type() === "warning") && originOf(message.location().url) === origin) recorder.consoleMessage(message.type(), scrubVisibleText(message.text())); });
       page.on("pageerror", (error) => { recorder.consoleMessage("error", scrubVisibleText(error.message)); });
       // Rung 2: a page whose renderer crashed shows nothing, and a check on it is "could not check", never a failure.
@@ -497,6 +516,8 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
         return { ok: false, reason: timedOut(error) ? "time_limit" : "page_did_not_load" };
       }
       try {
+        // Let what the page asked for on load come back, so the errors it prints on the answers are in the trace (and the page is the one a person sees), before it is read and frozen.
+        await bounded(network.settled(Math.min(NETWORK_SETTLE_MAX_MS, left())), left());
         if ((await everyFrame(false)) !== "clean") return { ok: false, reason: "capture_failed" };
         // Freeze, then cut the network: the page's own scripts stop, so no re-render can bring the raw text back, and no late answer brings new data; then scrub what changed since, and verify.
         // What the page did up to here is the visit; the freeze and the cut-off network that follow are Rovara's, so they are not recorded.

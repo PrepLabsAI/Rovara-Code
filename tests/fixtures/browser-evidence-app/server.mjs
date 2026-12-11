@@ -58,7 +58,7 @@ const routes = {
   "/slot-label": shell(`<h1>Settings</h1><x-field>abcd1234</x-field><script>customElements.define("x-field", class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: "open" }).innerHTML = "<dl><dt>API key:</dt><dd><slot></slot></dd></dl>"; } });</script>`),
   // Sign-in forms laid out on one line: they must be shown.
   "/signin-inline": shell(`<h1>Sign in</h1><form><label>Password:</label> <input type="password" value="hunter2-y"><button>Sign in</button></form><p><label>Password: <input type="password"></label> <a href="/forgot">Forgot?</a></p>`),
-  // M10 traces: the same page on both sides. On the candidate (BE_REGRESS=1) it prints a warning and a console error, asks for an order (a path with an id) that answers 500, and asks for an asset that is missing (404);
+  // M10 traces: the same page on both sides. On the candidate (BE_REGRESS=1) it prints a warning and a console error, asks for an order (a path with an id) that answers 500 a third of a second AFTER the page has loaded (the console error is printed on that answer, so the trace must wait for requests the page made on load), and asks for an asset that is missing (404);
   // on the base code the same requests are fine, so only the candidate's trace has anything new. The "?secret=" query must never reach a trace.
   "/trace": shell(`<h1>Orders</h1><p id="out">loading</p><script>
     fetch("/api/orders/1234567?secret=abcd").then((r) => { document.getElementById("out").textContent = String(r.status); ${regress ? 'console.error("orders failed: " + location.origin + "/api/orders/1234567?token=abcd"); console.warn("deprecated call");' : ""} });
@@ -115,7 +115,7 @@ createServer((request, response) => {
   const late = /^\/late-fetch\/(\d{1,4})\/(a|b)$/.exec(url.pathname);
   if (late !== null) { response.writeHead(200, { "content-type": "text/html; charset=utf-8" }); response.end(lateFetch(Number(late[1]), late[2])); return; }
   if (url.pathname.startsWith("/api/orders/")) {
-    if (regress) { response.writeHead(500, { "content-type": "application/json" }); response.end("{}"); return; }
+    if (regress) { setTimeout(() => { response.writeHead(500, { "content-type": "application/json" }); response.end("{}"); }, 300); return; }
     response.writeHead(200, { "content-type": "application/json" }); response.end("{}"); return;
   }
   if (url.pathname === "/regress") {
